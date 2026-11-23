@@ -29,6 +29,13 @@ thread_local! {
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
+/// Test mode (MDPLAY_TEST_OFFSCREEN=1): the window is created far off-screen, shown without
+/// activation, never takes the foreground and neither reads nor writes the saved placement, so
+/// automated runs cannot disturb the person using the machine.
+fn offscreen() -> bool {
+    std::env::var_os("MDPLAY_TEST_OFFSCREEN").is_some_and(|v| v != "0" && !v.is_empty())
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -127,8 +134,8 @@ pub fn create(hook: Option<HookProc>) -> isize {
             class.as_ptr(),
             title.as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            if offscreen() { -32000 } else { CW_USEDEFAULT },
+            if offscreen() { -32000 } else { CW_USEDEFAULT },
             (1100.0 * sys_dpi) as i32,
             (700.0 * sys_dpi) as i32,
             std::ptr::null_mut(),
@@ -150,7 +157,11 @@ pub fn create(hook: Option<HookProc>) -> isize {
         let txt = colorref(theme::TEXT);
         DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR as u32, (&txt as *const u32).cast::<c_void>(), 4);
 
-        restore_placement(hwnd);
+        if offscreen() {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        } else {
+            restore_placement(hwnd);
+        }
 
         let (w, h) = client_size(hwnd);
         APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
@@ -164,7 +175,9 @@ pub fn destroy() {
     let hwnd = HWND_MAIN.get();
     if hwnd != 0 {
         unsafe {
-            save_placement(hwnd as HWND);
+            if !offscreen() {
+                save_placement(hwnd as HWND);
+            }
             KillTimer(hwnd as HWND, TIMER_ID);
             HWND_MAIN.set(0);
             DestroyWindow(hwnd as HWND);
@@ -177,6 +190,9 @@ pub fn destroy() {
 pub fn activate() {
     let hwnd = HWND_MAIN.get() as HWND;
     if hwnd.is_null() {
+        return;
+    }
+    if offscreen() {
         return;
     }
     unsafe {
@@ -215,6 +231,9 @@ pub fn event(_kind: i32, _value: f64) {
 // ---- placement (a cfg_string in foobar2000's configuration) ----
 
 unsafe fn save_placement(hwnd: HWND) {
+    if offscreen() {
+        return;
+    }
     let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
     wp.length = size_of::<WINDOWPLACEMENT>() as u32;
     if unsafe { GetWindowPlacement(hwnd, &mut wp) } == 0 {
