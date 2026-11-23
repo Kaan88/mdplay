@@ -1,0 +1,183 @@
+//! The shot runner: renders the interface's states to PNG with no window and no foobar2000 (over
+//! the fake host). `tests/shots.ps1` runs it with `MDPLAY_SHOTS_DIR` set; without it the test still
+//! renders every state and checks the frames, and writes nothing. The names in `NAMES` are the
+//! list `tests/shots.ps1` checks for: a new visible state goes into both.
+
+use super::*;
+use crate::host::fake;
+use std::time::Instant;
+
+/// Every shot, in the order they are rendered.
+const NAMES: [&str; 11] = [
+    "stopped",
+    "playing",
+    "seek-drag",
+    "volume-drag",
+    "paused",
+    "order-open",
+    "menu-open",
+    "status-override",
+    "narrow",
+    "scale-150",
+    "long-title-hour",
+];
+
+const ORDERS: [&str; 7] = [
+    "Default",
+    "Repeat (playlist)",
+    "Repeat (track)",
+    "Random",
+    "Shuffle (tracks)",
+    "Shuffle (albums)",
+    "Shuffle (folders)",
+];
+
+fn host(playing: Option<(f64, f64, bool)>) {
+    fake::reset();
+    fake::with(|h| {
+        h.orders = ORDERS.iter().map(|s| s.to_string()).collect();
+        h.volume = -18.0;
+    });
+    if let Some((pos, len, paused)) = playing {
+        fake::play(pos, len, paused);
+        let t = |s: f64| fmt_time(s);
+        fake::with(|h| {
+            h.status_text = format!(
+                "FLAC | 900 kbps | 44100 Hz | stereo | {} / {}",
+                t(pos),
+                t(len)
+            )
+        });
+    }
+}
+
+fn new_app(w: u32, h: u32, scale: f32) -> App {
+    App::new(scale, w, h)
+}
+
+fn click_at(a: &mut App, x: f32, y: f32) {
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_move(px, py, false);
+    a.mouse_down(px, py);
+    a.mouse_up(px, py);
+}
+
+fn hover_at(a: &mut App, x: f32, y: f32) {
+    a.mouse_move((x * a.scale) as i32, (y * a.scale) as i32, false);
+}
+
+/// Paints a state and returns the time of a second, warm paint in milliseconds (the first one
+/// loads the fonts).
+fn render(a: &mut App) -> f64 {
+    a.paint();
+    a.dirty = true;
+    let t = Instant::now();
+    a.paint();
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+#[test]
+fn the_shots_render_and_each_state_looks_different() {
+    let out = std::env::var_os("MDPLAY_SHOTS_DIR").map(std::path::PathBuf::from);
+    let mut frames: Vec<(&str, Vec<u8>, f64)> = Vec::new();
+    let mut shot = |name: &'static str, a: &mut App| {
+        let ms = render(a);
+        if let Some(dir) = &out {
+            a.bitmap()
+                .write_png(&dir.join(format!("{name}.png")))
+                .expect("write the PNG");
+        }
+        frames.push((name, a.bitmap().pixels.clone(), ms));
+    };
+
+    // Stopped.
+    host(None);
+    let mut a = new_app(1100, 700, 1.0);
+    shot("stopped", &mut a);
+
+    // Playing, a minute into a four-minute track.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    shot("playing", &mut a);
+    let lay = layout(a.w, a.h);
+
+    // A seek in progress, held at three quarters.
+    let track = lay.seek.inset(6.0);
+    let (px, py) = ((track.x + track.w * 0.75) as i32, lay.seek.cy() as i32);
+    a.mouse_move(px, py, false);
+    a.mouse_down(px, py);
+    shot("seek-drag", &mut a);
+    a.cancel_drag();
+
+    // Volume being dragged to about -40 dB.
+    let track = lay.volume.inset(8.0);
+    let (px, py) = ((track.x + track.w * 0.4) as i32, lay.volume.cy() as i32);
+    a.mouse_move(px, py, false);
+    a.mouse_down(px, py);
+    shot("volume-drag", &mut a);
+    a.cancel_drag();
+
+    // Paused.
+    host(Some((61.0, 245.0, true)));
+    let mut a = new_app(1100, 700, 1.0);
+    hover_at(&mut a, lay.buttons[1].cx(), lay.buttons[1].cy());
+    shot("paused", &mut a);
+
+    // The playback order dropdown open, a row highlighted.
+    host(Some((61.0, 245.0, false)));
+    fake::with(|h| h.order = 3);
+    let mut a = new_app(1100, 700, 1.0);
+    click_at(&mut a, lay.order.cx(), lay.order.cy());
+    a.paint();
+    a.key_down(0x28);
+    a.key_down(0x28);
+    shot("order-open", &mut a);
+
+    // The main menu (≡) open.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    click_at(&mut a, lay.menu.cx(), lay.menu.cy());
+    a.paint();
+    a.key_down(0x28);
+    shot("menu-open", &mut a);
+
+    // foobar2000's menu hint in the status bar.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_status_override(Some("Open the Preferences dialog".into()));
+    shot("status-override", &mut a);
+
+    // The narrowest window.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(MIN_W as u32, MIN_H as u32, 1.0);
+    shot("narrow", &mut a);
+
+    // 150% scale: the same layout in 1.5x the pixels.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1650, 1050, 1.5);
+    shot("scale-150", &mut a);
+
+    // A track over an hour (hours in the time) and a very long status line.
+    host(Some((3725.0, 7384.0, false)));
+    fake::with(|h| {
+        h.status_text = "FLAC | 1411 kbps | 96000 Hz | 5.1 surround | 1:02:05 / 2:03:04 | ReplayGain track -7.2 dB | a very long extra field that does not fit in the window at all | and another one after it, to be cut off at the right edge".into();
+    });
+    let mut a = new_app(1100, 700, 1.0);
+    shot("long-title-hour", &mut a);
+
+    // The names above and the list tests/shots.ps1 checks agree.
+    let names: Vec<&str> = frames.iter().map(|f| f.0).collect();
+    assert_eq!(names, NAMES);
+    // Every state is its own picture: no two shots of the same size are the same.
+    for (i, f) in frames.iter().enumerate() {
+        for g in &frames[i + 1..] {
+            if f.1.len() == g.1.len() {
+                assert!(f.1 != g.1, "{} and {} are the same picture", f.0, g.0);
+            }
+        }
+    }
+    for (name, _, ms) in &frames {
+        println!("shot {name}: warm paint {ms:.2} ms");
+        assert!(*ms < 100.0, "{name} took {ms} ms to paint");
+    }
+}

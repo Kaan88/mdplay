@@ -828,4 +828,6 @@ fn seek_bar(p: &mut Painter, r: Rect, t: f32, active: bool, enabled: bool) {
 }
 
 #[cfg(test)]
+mod shots;
+#[cfg(test)]
 mod tests;
