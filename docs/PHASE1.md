@@ -39,7 +39,11 @@ Other choices
 - **Closing the window** runs foobar2000's Exit command; `shutdown()` then destroys the window.
 - **Placement** saved to a `cfg_string` (`rcNormalPosition,maximized`) on `WM_EXITSIZEMOVE` and at shutdown; restored only if still on a monitor.
 - **Re-entrancy**: input only queues `Action`s; they run after the app state's `RefCell` borrow is released, because host calls (e.g. Exit) can call `shutdown` synchronously. Every `extern "C"` entry and the WndProc are wrapped in `catch_unwind`.
-- **Test mode**: `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with `SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow`, and neither reads nor writes the saved placement.
+- **Test mode**: `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with `SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow` or `SetCapture`, and neither reads nor writes the saved placement.
+- **Drags**: a drag/press is cancelled on `WM_CAPTURECHANGED` (capture went elsewhere) and by any `WM_MOUSEMOVE` without `MK_LBUTTON`. An open popup consumes only Esc/Up/Down/Enter; any other key (Alt+F4, shortcuts) closes it and passes through.
+- **C++ side**: every `mdp_host_*` catches C++ exceptions (reported with `console::complain`) and returns a safe default; the title-format cache is file-scope and cleared in `shutdown()` via `mdp_host_shutdown`.
+- **Placement** is stored in screen coordinates (converted from/to the workspace coordinates of `WINDOWPLACEMENT`), clamped into the nearest monitor's work area on restore; a window minimized from maximized is saved as maximized.
+- **Scripts**: Release only (a Debug MSBuild config would mix `/MTd` with the release Rust lib). `testbed.ps1` only deletes a `-Dest` strictly inside the repo that carries its `.mdplay-testbed` marker and never overlaps the source install; `start/stop-testbed.ps1` require the marker; `install.ps1` refuses if any foobar2000 process has an unreadable path (elevated).
 
 ## C ABI (`component/src/mdplay_abi.h`)
 Rust exports (called by the shim): `mdp_ui_init(hook, flags) -> HWND`, `mdp_ui_shutdown`, `mdp_ui_activate`, `mdp_ui_hide`, `mdp_ui_is_visible`,

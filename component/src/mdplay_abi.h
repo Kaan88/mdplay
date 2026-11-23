@@ -55,7 +55,8 @@ int32_t mdp_host_key(uint32_t vk);                          // 1 if a foobar2000
 int32_t mdp_host_cfg_get(char* buf, int32_t cap);           // persisted window placement string
 void    mdp_host_cfg_set(const char* value);
 
-void    mdp_host_log(const char* text);                     // foobar2000 console
+void    mdp_host_log(const char* text);
+void    mdp_host_shutdown(void);                            // releases cached service refs (call after mdp_ui_shutdown)                     // foobar2000 console
 
 #ifdef __cplusplus
 }

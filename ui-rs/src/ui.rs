@@ -341,8 +341,23 @@ impl App {
         }
     }
 
-    pub fn mouse_move(&mut self, px: i32, py: i32) {
+    /// Abandons any drag or press in progress (capture lost, button no longer down).
+    pub fn cancel_drag(&mut self) {
+        if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
+            self.vol_drag = false;
+            self.seek_drag = None;
+            self.pressed = Hit::None;
+            self.dirty = true;
+        }
+    }
+
+    /// `left_down`: the message said the left button is held (MK_LBUTTON). A move without it
+    /// means the button-up was missed (capture lost), so no drag may continue.
+    pub fn mouse_move(&mut self, px: i32, py: i32, left_down: bool) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if !left_down {
+            self.cancel_drag();
+        }
         if let Some(menu) = &mut self.menu {
             if menu.pointer(x, y) {
                 self.dirty = true;
@@ -463,7 +478,11 @@ impl App {
                         self.choose(c);
                     }
                 }
-                _ => {}
+                _ => {
+                    // Not a menu key (Alt+F4, a shortcut...): close the popup and let it through.
+                    self.close_menu();
+                    return false;
+                }
             }
             self.dirty = true;
             return true;

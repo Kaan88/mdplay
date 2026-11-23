@@ -15,7 +15,7 @@ namespace {
 			if (!wnd) throw std::runtime_error("mdplay: could not create the main window");
 			return static_cast<fb2k::hwnd_t>(wnd);
 		}
-		void shutdown() override { mdp_ui_shutdown(); }
+		void shutdown() override { mdp_ui_shutdown(); mdp_host_shutdown(); }
 		void activate() override { mdp_ui_activate(); }
 		void hide() override { mdp_ui_hide(); }
 		bool is_visible() override { return mdp_ui_is_visible() != 0; }

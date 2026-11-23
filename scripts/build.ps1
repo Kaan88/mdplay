@@ -4,7 +4,7 @@
 #   .\scripts\build.ps1            # incremental
 #   .\scripts\build.ps1 -Clean     # rebuild everything from scratch
 param(
-    [ValidateSet("Debug", "Release")]
+    [ValidateSet("Release")]   # Debug would link the release Rust lib against the debug CRT (/MTd)
     [string]$Configuration = "Release",
     [string]$PlatformToolset = "",
     [switch]$Clean

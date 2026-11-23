@@ -3,7 +3,8 @@
 #   .\scripts\post.ps1 -ProcessId 1234 -X 72 -Y 23             # click
 #   .\scripts\post.ps1 -ProcessId 1234 -X 450 -Y 23 -Wheel 1   # wheel notch(es) at that point
 #   .\scripts\post.ps1 -ProcessId 1234 -Close                  # WM_CLOSE
-param([Parameter(Mandatory)][int]$ProcessId, [int]$X, [int]$Y, [int]$Wheel = 0, [switch]$Close, [switch]$Key, [int]$Vk = 0)
+#   .\scripts\post.ps1 -ProcessId 1234 -Raw 0x215 -Wp 0 -Lp 1  # any message, verbatim (e.g. WM_CAPTURECHANGED)
+param([Parameter(Mandatory)][int]$ProcessId, [int]$X, [int]$Y, [int]$Wheel = 0, [switch]$Close, [switch]$Key, [int]$Vk = 0, [int]$Raw = 0, [int]$Wp = 0, [int]$Lp = 0)
 Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public static class Post {
@@ -32,12 +33,14 @@ public static class Post {
     long wp = ((long)(notches * 120) & 0xffff) << 16;
     PostMessage(h, 0x20A, (IntPtr)wp, Lp(p.X, p.Y));
   }
+  public static void Raw(IntPtr h, uint m, int w, int l) { PostMessage(h, m, (IntPtr)w, (IntPtr)l); }
   public static void Msg(IntPtr h, uint m, int w) { PostMessage(h, m, (IntPtr)w, IntPtr.Zero); }
 }
 "@
 $h = [Post]::Find([uint32]$ProcessId)
 if ($h -eq [IntPtr]::Zero) { throw "mdplay window not found for pid $ProcessId" }
-if ($Close) { [Post]::Msg($h, 0x10, 0) }
+if ($Raw -ne 0) { [Post]::Raw($h, [uint32]$Raw, $Wp, $Lp) }
+elseif ($Close) { [Post]::Msg($h, 0x10, 0) }
 elseif ($Key) { [Post]::Msg($h, 0x100, $Vk) }
 elseif ($Wheel -ne 0) { [Post]::Wheel($h, $X, $Y, $Wheel) }
 else { [Post]::Click($h, $X, $Y) }

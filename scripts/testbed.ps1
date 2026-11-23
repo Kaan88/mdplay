@@ -21,14 +21,24 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if (-not [System.IO.Path]::IsPathRooted($Dest)) { $Dest = Join-Path $root $Dest }
+$Dest = [System.IO.Path]::GetFullPath($Dest).TrimEnd([char]92, '/')
+$rootFull = [System.IO.Path]::GetFullPath($root).TrimEnd([char]92, '/')
+$srcFull = [System.IO.Path]::GetFullPath($Source).TrimEnd([char]92, '/')
+function Test-Inside([string]$child, [string]$parent) { $child.StartsWith($parent + [char]92, [StringComparison]::OrdinalIgnoreCase) }
+# The destination gets deleted and recreated, so it must be unmistakably a throw-away directory.
+if (-not (Test-Inside $Dest $rootFull)) { throw "refusing: -Dest must be strictly inside the repository ($rootFull), got $Dest" }
+if ($Dest -ieq $srcFull -or (Test-Inside $Dest $srcFull) -or (Test-Inside $srcFull $Dest)) { throw "refusing: -Dest ($Dest) overlaps the source install ($srcFull)" }
 if (-not (Test-Path (Join-Path $Source "foobar2000.exe"))) { throw "no foobar2000.exe in $Source" }
+$marker = Join-Path $Dest ".mdplay-testbed"
 
 if (Test-Path $Dest) {
-    $running = Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) }
-    if ($running) { throw "a foobar2000 from $Dest is running (pid $($running.Id)); close it first" }
+    if (-not (Test-Path $marker)) { throw "refusing to delete ${Dest}: it has no .mdplay-testbed marker (not created by this script)" }
+    $running = Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or $_.Path.StartsWith($Dest + [char]92, [StringComparison]::OrdinalIgnoreCase) }
+    if ($running) { throw "a foobar2000 from $Dest (or one whose path cannot be read) is running (pid $($running.Id)); close it first" }
     Remove-Item -Recurse -Force $Dest
 }
 New-Item -ItemType Directory -Force $Dest | Out-Null
+Set-Content -Path $marker -Value "created by scripts/testbed.ps1; safe to delete" -Encoding ascii
 Write-Host "Copying program files from $Source -> $Dest (no profile)"
 & robocopy $Source $Dest /E /XD profile /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }

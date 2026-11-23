@@ -26,6 +26,7 @@ thread_local! {
     static HOOK: Cell<Option<HookProc>> = const { Cell::new(None) };
     static HWND_MAIN: Cell<isize> = const { Cell::new(0) };
     static TRACKING: Cell<bool> = const { Cell::new(false) };
+    static PENDING_STATUS: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
@@ -76,7 +77,16 @@ fn sync_window() {
     if hwnd == 0 {
         return;
     }
-    let (dirty, title) = with_app(|a| (a.dirty, a.title.clone())).unwrap_or_default();
+    // A status override that arrived while the app was borrowed is applied now.
+    if let Some(p) = PENDING_STATUS.with(|p| p.borrow_mut().take()) {
+        if with_app(|a| a.set_status_override(p.clone())).is_none() {
+            PENDING_STATUS.with(|q| *q.borrow_mut() = Some(p));
+        }
+    }
+    // Borrowed (re-entrant call): leave the title and repaint to the next sync.
+    let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
+        return;
+    };
     let changed = LAST_TITLE.with(|t| {
         let mut t = t.borrow_mut();
         if *t != title {
@@ -218,7 +228,7 @@ pub fn is_visible() -> bool {
 }
 
 pub fn set_status_override(text: Option<String>) {
-    with_app(|a| a.set_status_override(text));
+    PENDING_STATUS.with(|p| *p.borrow_mut() = Some(text));
     sync_window();
 }
 
@@ -230,6 +240,15 @@ pub fn event(_kind: i32, _value: f64) {
 
 // ---- placement (a cfg_string in foobar2000's configuration) ----
 
+/// Offset between workspace coordinates (what WINDOWPLACEMENT uses) and screen coordinates on
+/// `mon`: the work area's origin relative to the monitor's.
+unsafe fn work_info(mon: HMONITOR) -> Option<MONITORINFO> {
+    let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    (unsafe { GetMonitorInfoW(mon, &mut mi) } != 0).then_some(mi)
+}
+
+/// Saves "left,top,right,bottom,maximized" with the rectangle in SCREEN coordinates.
 unsafe fn save_placement(hwnd: HWND) {
     if offscreen() {
         return;
@@ -239,8 +258,14 @@ unsafe fn save_placement(hwnd: HWND) {
     if unsafe { GetWindowPlacement(hwnd, &mut wp) } == 0 {
         return;
     }
-    let r = wp.rcNormalPosition;
-    let max = wp.showCmd == SW_SHOWMAXIMIZED as u32;
+    let mut r = wp.rcNormalPosition;
+    if let Some(mi) = unsafe { work_info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) } {
+        let (dx, dy) = (mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+        r = RECT { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy };
+    }
+    // A window minimized from the maximized state restores to maximized.
+    let max = wp.showCmd == SW_SHOWMAXIMIZED as u32
+        || (wp.showCmd == SW_SHOWMINIMIZED as u32 && wp.flags & WPF_RESTORETOMAXIMIZED != 0);
     host::cfg_set(&format!("{},{},{},{},{}", r.left, r.top, r.right, r.bottom, u8::from(max)));
 }
 
@@ -249,16 +274,27 @@ unsafe fn restore_placement(hwnd: HWND) {
     let v: Vec<i32> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
     let mut show = SW_SHOWNORMAL;
     if let [l, t, r, b, max] = v[..] {
-        let rect = RECT { left: l, top: t, right: r, bottom: b };
-        // Only if the saved rectangle is still on a monitor.
-        if r - l >= 200 && b - t >= 150 && unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) }.is_null() == false {
-            let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
-            wp.length = size_of::<WINDOWPLACEMENT>() as u32;
-            wp.showCmd = SW_HIDE as u32;
-            wp.rcNormalPosition = rect;
-            unsafe { SetWindowPlacement(hwnd, &wp) };
-            if max != 0 {
-                show = SW_SHOWMAXIMIZED;
+        let mut rect = RECT { left: l, top: t, right: r, bottom: b };
+        if r - l >= 200 && b - t >= 150 {
+            // The nearest monitor to the saved rectangle; shift/shrink it into that monitor's work
+            // area so the caption is reachable even if the monitor layout changed.
+            let mon = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
+            if let Some(mi) = unsafe { work_info(mon) } {
+                let work = mi.rcWork;
+                let (w, h) = ((r - l).min(work.right - work.left), (b - t).min(work.bottom - work.top));
+                let x = l.clamp(work.left, (work.right - w).max(work.left));
+                let y = t.clamp(work.top, (work.bottom - h).max(work.top));
+                // Back to workspace coordinates for SetWindowPlacement.
+                let (dx, dy) = (work.left - mi.rcMonitor.left, work.top - mi.rcMonitor.top);
+                rect = RECT { left: x - dx, top: y - dy, right: x - dx + w, bottom: y - dy + h };
+                let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+                wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+                wp.showCmd = SW_HIDE as u32;
+                wp.rcNormalPosition = rect;
+                unsafe { SetWindowPlacement(hwnd, &wp) };
+                if max != 0 {
+                    show = SW_SHOWMAXIMIZED;
+                }
             }
         }
     }
@@ -358,7 +394,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 unsafe { TrackMouseEvent(&mut t) };
                 TRACKING.set(true);
             }
-            with_app(|a| a.mouse_move(lo_i16(lp), hi_i16(lp)));
+            with_app(|a| a.mouse_move(lo_i16(lp), hi_i16(lp), wp & 1 != 0));
             run_actions();
             Some(0)
         }
@@ -369,7 +405,11 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            unsafe { SetCapture(hwnd) };
+            // Test mode has no real mouse: capturing would make Windows synthesize a button-less
+            // WM_MOUSEMOVE from the real cursor position, which (correctly) cancels the press.
+            if !offscreen() {
+                unsafe { SetCapture(hwnd) };
+            }
             with_app(|a| a.mouse_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
             Some(0)
@@ -380,7 +420,19 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             run_actions();
             Some(0)
         }
-        WM_CAPTURECHANGED => None,
+        WM_CAPTURECHANGED => {
+            // Capture went to another window (Alt+Tab, a dialog): the drag cannot continue.
+            if lp != hwnd as isize {
+                with_app(|a| a.cancel_drag());
+                sync_window();
+            }
+            None
+        }
+        WM_NCDESTROY => {
+            unsafe { KillTimer(hwnd, TIMER_ID) };
+            HWND_MAIN.set(0);
+            None
+        }
         WM_MOUSEWHEEL => {
             // Wheel coordinates are in screen space.
             let mut pt = windows_sys::Win32::Foundation::POINT { x: lo_i16(lp), y: hi_i16(lp) };

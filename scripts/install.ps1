@@ -5,7 +5,7 @@
 #   .\scripts\install.ps1 -Target C:\Users\you\Desktop\foobar2000
 param(
     [string]$Target = "",
-    [ValidateSet("Debug", "Release")]
+    [ValidateSet("Release")]
     [string]$Configuration = "Release"
 )
 $ErrorActionPreference = "Stop"
@@ -15,7 +15,11 @@ $Target = (Resolve-Path $Target).Path
 $exe = Join-Path $Target "foobar2000.exe"
 if (-not (Test-Path $exe)) { throw "no foobar2000.exe in $Target (run scripts\testbed.ps1 first?)" }
 
-$running = Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path -ieq $exe) }
+$procs = @(Get-Process foobar2000 -ErrorAction SilentlyContinue)
+# An elevated foobar2000 hides its Path from a non-elevated shell: assume it could be the target.
+$unknown = $procs | Where-Object { -not $_.Path }
+if ($unknown) { throw "a foobar2000 process (pid $($unknown.Id -join ', ')) has an unreadable path (elevated?); cannot tell whether it is $Target. Close it and retry." }
+$running = $procs | Where-Object { $_.Path -ieq $exe }
 if ($running) { throw "foobar2000 from $Target is running (pid $($running.Id)); close it before installing" }
 
 $dll = Join-Path $root "component\build\$Configuration\x64\foo_ui_mdplay.dll"
