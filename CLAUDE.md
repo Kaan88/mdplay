@@ -83,8 +83,8 @@ with its own audio engine, replaced by the component.
     plain words. The message ends with a `Co-Authored-By` line naming the model. Never push, tag
     or publish without the owner.
 13. **Report plainly**: what was run, what was not, what was not verified. Nothing counts as
-    working until it has run on Windows, and nothing is merged before the Wine check
-    (`docs/PLAN.md`, phases).
+    working until it has run on Windows. Wine is checked once, as the roadmap's last goal, before
+    the first release (D-019).
 
 ## Keeping these documents true
 

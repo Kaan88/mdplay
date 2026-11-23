@@ -87,14 +87,16 @@ Seen on the testbed (off-screen, silent, posted messages only):
 
 Not verified:
 
-- **Shift and Ctrl with the list keys.** Posted messages cannot set `GetKeyState`, and synthetic
-  input is forbidden; unit-tested only.
+- **Shift and Ctrl with the list keys on Windows.** Posted messages cannot set `GetKeyState`; seen
+  left alone only under Wine (D-019).
 - **Regroup after a removal.** A posted Delete does not reach foobar2000's shortcuts.
 - **A playlist switch during a worker build**, and the new playlist's groups winning.
 - **A tag over 1023 bytes of multibyte text** on the testbed (WAV INFO tags are ASCII); bound by
   `pure_test` only.
 - **The first header shown when the groups arrive under the view**: unit-tested only.
-- **Wine.** The Phase 1 check (D-004) is still owed, and nothing since ran there.
+- **Wine.** One run of slice 2a (D-019): painting, fonts, input, playback and the saved layout
+  work; resize and placement from the X side with no window manager did not. The full check is the
+  roadmap's last goal, under a real window manager.
 - **CI and the release.** No workflow has run: GitHub refuses to start the jobs because the
   account's Actions budget is used up.
 - **DPI and monitors.** Only 100% on one monitor live; 150% exists as shots and unit tests only.
@@ -121,10 +123,8 @@ Not verified:
 - **A change between the first load and `on_init` that keeps the item count** (a tag edit, an
   in-place replace) is not seen by the groups: the headers show the old text until the next change
   (D-018).
-- **A build whose completion could not be posted** leaves the groups pending until the next
-  playlist change (D-018).
-- **Page Up/Down move a page of items**, which with headers in the window is more than a screen of
-  rows.
+- **A build whose completion could not be posted** stays pending until the next change (D-018).
+  **Page Up/Down move a page of items**, more than a screen of rows when headers show.
 - **Partial info** completing without a playlist `on_items_modified` would leave a merged group
   until the next change. Not checked.
 - **Tabs are mouse-only** (no keyboard, reordering or close button); **the layout is not a file**,
@@ -138,11 +138,11 @@ Not verified:
 
 ## Next
 
-1. The Phase 1 Wine check (D-004), with Phases 2 and 3 included.
-2. Phase 3, slice 2b: the right-click menu from `contextmenu_manager`, drawn by mdplay (the owner
+1. Phase 3, slice 2b: the right-click menu from `contextmenu_manager`, drawn by mdplay (the owner
    chose an own-drawn menu over the native one).
-3. Slice 2c: an album art column through `album_art_manager_v2`, loaded off the main thread.
-4. Layout Editing Mode; then the menu bar from `mainmenu_commands` and a command palette.
+2. Slice 2c: an album art column through `album_art_manager_v2`, loaded off the main thread.
+3. Layout Editing Mode; then the menu bar from `mainmenu_commands` and a command palette.
+4. Last: the Wine check of everything (D-019), with a window manager.
 
 Being worked on in other sessions: a native loudness meter and visualizer for mdplay and Default UI
 (`foobar_plugin\NATIVE_METER_SCOPE.md`), and `docs/PANELS.md`, which plans the other panels.

@@ -366,3 +366,33 @@ foobar2000 says the items changed (D-011).
 
 Would overturn it: run_hook proving unsafe off the main thread (then a chunked main-thread build), a
 measured pass so fast that the worker is not needed, or collapsible groups (then the map gains state).
+
+## D-019. Wine is checked once, as the roadmap's last goal, not at every phase
+
+**2026-11-24.** Replaces D-004's "every phase is checked under Wine as well as on Windows before it
+is merged" (the rest of D-004 stands: Linux through Wine is in scope, and mdplay keeps to plain
+Win32 and GDI blits of a software-painted bitmap). On the owner's word, phases are merged once they
+have run on Windows; the Wine check becomes the last goal of the roadmap, run once over everything
+built, before the first release. CLAUDE.md rule 13 changes with it.
+
+One Wine run was made before this decision, on 2026-11-24, of `main` at Phase 3 slice 2a: Debian 13,
+Wine 10.0 (Debian's package, 64-bit only), foobar2000 x64 from a copy of the testbed, on a private
+Xvfb display with no window manager, input by xdotool on that display, ALSA's dummy sound card. Seen
+working: the window, the whole frame painted, DejaVu Sans standing in for Segoe UI; the toolbar
+(pause, the volume drag, the order dropdown and the menu, both drawn by mdplay); the playlist with
+its five columns and album headers; click, double click, Down and Enter; Shift+Down and Ctrl+Down
+left alone (the first time the modified keys were exercised with a real key state); a divider drag
+and a tab click; playback with the seekbar and the status line moving; the layout, volume, playlist
+and focus all back after a clean `/exit` and a restart. Not working there: a resize or move made from
+the X side reached the window but mdplay neither laid out again nor saved the placement, so the
+frame drew clipped and the old position came back. With no window manager Wine may not send
+`WM_SIZE` for a geometry it did not ask for; that is a guess, to be settled in the final check
+under a real window manager.
+
+Why: a Wine run per phase costs a VM session for a constraint that the architecture already keeps
+(D-006: nothing Wine renders badly is used), and the one run made found nothing in the painting or
+the input that a later phase is likely to break.
+
+Would overturn it: a phase that adds an API outside plain Win32 and GDI (a hosted element, WebView2
+in Phase 5), which is checked under Wine when it is built, or a Wine regression found late that a
+per-phase check would have caught cheaply.

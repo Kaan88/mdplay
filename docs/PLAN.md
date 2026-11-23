@@ -13,7 +13,8 @@ doing everything else, so its stock behaviour and every installed component come
   build is not planned.
 - **Linux through Wine is in scope** (D-004). mdplay stays Wine-friendly: plain Win32 and GDI
   blits of a software-painted bitmap, no Direct2D, DirectComposition or other APIs Wine renders
-  badly. Every phase is checked under Wine as well as on Windows before it is merged.
+  badly. Phases are merged once they run on Windows; Wine is checked once, as the last goal
+  (D-019).
 - **Install:** `profile\user-components-x64\foo_ui_mdplay\foo_ui_mdplay.dll`. Chosen in
   Preferences > Display > User interface module; Default UI stays installed as the fallback.
 
@@ -88,7 +89,8 @@ component's commands, Spotify via foo_librespot.
 ### 1. Skeleton (merged)
 - [x] Shim + staticlib build (x64), install script, selectable as UI module, clean switch back to Default UI
 - [x] Window: native caption in Windows 11 dark mode (custom mdshared caption later), painter running, DPI aware
-- [ ] Wine check of the Phase 1 build (fonts, painting, input, placement)
+- [x] Wine check of the Phase 1 build: run with Phase 3 slice 2a, 2026-11-24 (D-019); resize and
+      placement with no window manager are left for the final check
 - [x] Toolbar: transport, playback order, volume, seekbar, wired to `playback_control`; status bar text by title format
 - [x] Unit tests, shots, no CPU at idle, CI (the conventions step)
 
@@ -136,3 +138,7 @@ component's commands, Spotify via foo_librespot.
 - [ ] Theme file (colours, fonts, metrics) and a theme editor; default = the owner's current dark look
 - [ ] Startup cost, memory, large playlists
 - [ ] Optional: import the current DUI layout (`profile\theme.fth`) as a starting layout
+
+### 8. Wine (the last goal, D-019)
+- [ ] One check of everything built, under Wine with a real window manager, before the first release:
+      painting and fonts, input, resize and placement (open since the 2026-11-24 run), DPI, playback
