@@ -217,6 +217,12 @@ impl Layout {
         solve_node(&self.root, area)
     }
 
+    /// The rectangle the element `element` is drawn in, or None when the tree has no such slot
+    /// (a tab stack counts only its active slot). This is how an element finds its own area.
+    pub fn element_rect(&self, area: Rect, element: &str) -> Option<Rect> {
+        self.solve(area).element(&self.root, element)
+    }
+
     /// The split a path names, for a drag to write its new fractions into.
     pub fn split_mut(&mut self, path: &[usize]) -> Option<&mut Split> {
         split_mut(&mut self.root, path)
@@ -255,6 +261,7 @@ impl Layout {
             toks: &toks,
             at: 0,
             nodes: 0,
+            ids: Vec::new(),
         };
         p.open()?;
         if p.atom()? != FORMAT {
@@ -426,6 +433,29 @@ impl Solved {
                 None
             }
             SolvedKind::Slot => None,
+        }
+    }
+
+    /// The rectangle the element `element` is drawn in within this solve, walking `tree` beside it.
+    /// A tab stack counts only its active slot, whose area is the one under the strip.
+    pub fn element(&self, tree: &Node, element: &str) -> Option<Rect> {
+        match (tree, &self.kind) {
+            (Node::Slot(slot), _) => (slot.element == element).then_some(self.rect),
+            (
+                Node::Tabs(t),
+                SolvedKind::Tabs {
+                    content, active, ..
+                },
+            ) => {
+                let slot = t.children.get(*active)?;
+                (slot.element == element).then_some(*content)
+            }
+            (Node::Split(sp), SolvedKind::Split { children, .. }) => sp
+                .children
+                .iter()
+                .zip(children.iter())
+                .find_map(|(child, solved)| solved.element(child, element)),
+            _ => None,
         }
     }
 }
@@ -629,6 +659,8 @@ struct Parser<'t, 'a> {
     toks: &'t [Tok<'a>],
     at: usize,
     nodes: usize,
+    /// Every element id read so far, so a second one for the same element is refused.
+    ids: Vec<&'a str>,
 }
 
 impl<'t, 'a> Parser<'t, 'a> {
@@ -658,6 +690,10 @@ impl<'t, 'a> Parser<'t, 'a> {
     }
 
     /// `(slot id)`, `(tabs active (slot id)...)` or `(split h|v frac min ... child...)`.
+    /// Malformed text is refused rather than guessed at: a negative or non-finite number, a
+    /// fraction sum of zero, fewer children than sizes, and a repeated element id all return None.
+    /// A repeated id matters because there is one of each element: a tree naming `playlist` twice
+    /// would draw two playlists reading one set of rows.
     fn node(&mut self, depth: usize) -> Option<Node> {
         if depth > MAX_DEPTH {
             return None;
@@ -670,9 +706,12 @@ impl<'t, 'a> Parser<'t, 'a> {
         let node = match self.atom()? {
             "slot" => {
                 let id = self.atom()?;
-                if !valid_id(id) {
+                // One element, one place: a tree that names the same element twice would draw it
+                // twice, and there is one of each. The second one makes the tree unreadable.
+                if !valid_id(id) || self.ids.contains(&id) {
                     return None;
                 }
+                self.ids.push(id);
                 self.close()?;
                 Node::Slot(Slot::new(id))
             }

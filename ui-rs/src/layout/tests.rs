@@ -444,7 +444,7 @@ fn the_text_format_names_every_node_and_keeps_the_tab_titles() {
         "(mdplay-layout 1
           (split h 0.3 10 0.7 20
             (slot album-art)
-            (tabs 2 (slot playlist) (slot album-art) (slot console))))",
+            (tabs 2 (slot playlist) (slot now-playing) (slot console))))",
     );
     let text = l.to_text();
     for want in [
@@ -473,6 +473,28 @@ fn a_dragged_fraction_survives_the_round_trip() {
         panic!("a split");
     };
     assert!(near(children[0].rect.w, 337.0), "{}", children[0].rect.w);
+}
+
+#[test]
+fn an_element_named_twice_is_refused() {
+    // There is one of each element. A tree that names `playlist` twice would draw two views over
+    // one set of rows, each finding the other's rect, so the text is refused like any other bad
+    // one and the shipped tree stands.
+    let twice = "(mdplay-layout 1 (split h 0.5 0 0.5 0 (slot playlist) (slot playlist)))";
+    assert!(Layout::parse(twice).is_none());
+    assert_eq!(Layout::parse_or_default(twice), Layout::default_layout());
+    // Twice inside one tab stack, and once in a stack and once beside it: the same refusal.
+    let same_stack = "(mdplay-layout 1 (tabs 0 (slot console) (slot console)))";
+    assert!(Layout::parse(same_stack).is_none());
+    let nested = "(mdplay-layout 1 (split v 0.5 0 0.5 0 (tabs 0 (slot console)) (slot console)))";
+    assert!(Layout::parse(nested).is_none());
+    // Different ids are fine, and the shipped tree still reads back.
+    let both = "(mdplay-layout 1 (split h 0.5 0 0.5 0 (slot playlist) (slot console)))";
+    assert!(Layout::parse(both).is_some());
+    assert_eq!(
+        Layout::parse(&Layout::default_layout().to_text()),
+        Some(Layout::default_layout())
+    );
 }
 
 #[test]
@@ -545,11 +567,12 @@ fn a_deep_or_large_tree_is_refused_rather_than_recursed_into() {
     assert_eq!(Layout::parse_or_default(&text), Layout::default_layout());
 }
 
-/// `levels` splits nested in each other's last child: 2*levels+1 nodes in the tree.
+/// `levels` splits nested in each other's last child: 2*levels+1 nodes in the tree. Every slot has
+/// its own id, since a tree naming one element twice is refused.
 fn chain(levels: usize) -> String {
     let mut s = String::new();
-    for _ in 0..levels {
-        s.push_str("(split h 1 0 1 0 (slot a) ");
+    for i in 0..levels {
+        s.push_str(&format!("(split h 1 0 1 0 (slot a{i}) "));
     }
     s.push_str("(slot b)");
     for _ in 0..levels {
@@ -574,8 +597,8 @@ fn a_tree_deeper_than_the_limit_is_refused_even_though_it_has_few_nodes() {
 fn a_shallow_tree_with_too_many_nodes_is_refused() {
     let tabs = |n: usize| {
         let mut s = String::from("(mdplay-layout 1 (tabs 0");
-        for _ in 0..n {
-            s.push_str(" (slot a)");
+        for i in 0..n {
+            s.push_str(&format!(" (slot t{i})"));
         }
         s.push_str("))");
         s
@@ -628,4 +651,51 @@ fn the_default_layout_is_a_split_of_album_art_and_a_playlist_under_a_tab_stack()
     assert_eq!(t.active, 0);
     let titles: Vec<&str> = t.children.iter().map(Slot::title).collect();
     assert_eq!(titles, ["Now playing", "Spectrum", "Console"]);
+}
+
+// ---- an element finds its own area ----
+
+#[test]
+fn an_element_rect_is_where_the_solver_put_its_slot() {
+    let l = layout(H);
+    let area = Rect::new(10.0, 20.0, 1001.0, 600.0);
+    let a = l.element_rect(area, "a").expect("slot a");
+    let b = l.element_rect(area, "b").expect("slot b");
+    assert_eq!(a, Rect::new(10.0, 20.0, 250.0, 600.0));
+    assert_eq!(b.x, a.right() + SPLIT_W);
+    assert!((b.right() - area.right()).abs() < EPS);
+    assert_eq!(l.element_rect(area, "album-art"), None, "not in this tree");
+}
+
+#[test]
+fn an_element_in_a_tab_stack_is_its_content_area_and_only_when_active() {
+    let text = "(mdplay-layout 1 (tabs 1 (slot playlist) (slot album-art)))";
+    let l = layout(text);
+    let area = Rect::new(0.0, 0.0, 400.0, 300.0);
+    let r = l.element_rect(area, "album-art").expect("the active tab");
+    assert_eq!(r.y, TAB_H);
+    assert!((r.bottom() - area.bottom()).abs() < EPS);
+    assert_eq!(
+        l.element_rect(area, "playlist"),
+        None,
+        "a tab that is not showing is not drawn, so it has no area"
+    );
+}
+
+#[test]
+fn the_default_layout_gives_the_playlist_the_area_the_tree_solved_for_it() {
+    let l = Layout::default_layout();
+    let area = Rect::new(0.0, 76.0, 1100.0, 598.0);
+    let r = l.element_rect(area, "playlist").expect("the playlist");
+    let s = l.solve(area);
+    let right = s.find(&[1]).expect("the right column");
+    let SolvedKind::Split { children, .. } = &right.kind else {
+        panic!("a split");
+    };
+    assert_eq!(r, children[0].rect, "the playlist is the top of the stack");
+    assert!(r.y == area.y && r.w > 0.0 && r.h > 0.0);
+    assert_eq!(
+        l.element_rect(area, "album-art"),
+        Some(s.find(&[0]).unwrap().rect)
+    );
 }

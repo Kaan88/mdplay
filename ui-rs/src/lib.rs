@@ -6,6 +6,7 @@
 
 mod host;
 pub mod layout;
+mod playlist;
 mod theme;
 mod ui;
 mod win;

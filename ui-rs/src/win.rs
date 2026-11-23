@@ -96,6 +96,8 @@ fn run_actions() {
                 Action::Volume(v) => host::volume_set(v),
                 Action::Order(i) => host::order_set(i),
                 Action::Cmd(c) => host::cmd(c),
+                Action::PlSelect(i) => host::pl_select(i),
+                Action::PlPlay(i) => host::pl_play(i),
             }
         }
         with_app(|a| a.refresh());
@@ -308,9 +310,10 @@ pub fn set_status_override(text: Option<String>) {
     sync_window();
 }
 
-pub fn event(_kind: i32, _value: f64) {
-    // Every event just means "re-read the state"; the app diffs it and repaints if needed.
-    with_app(|a| a.refresh());
+pub fn event(kind: i32, _value: f64) {
+    // Every event means "re-read the state"; the app diffs it and repaints if needed. A playlist
+    // content change is the one that also throws away the formatted rows.
+    with_app(|a| a.event(kind));
     sync_window();
 }
 
@@ -546,10 +549,18 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             sync_window();
             Some(0)
         }
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+        WM_LBUTTONDOWN => {
             TEST_DOWN.set(offscreen());
             unsafe { SetCapture(hwnd) };
             with_app(|a| a.mouse_down(lo_i16(lp), hi_i16(lp)));
+            run_actions();
+            Some(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            // The second press of a double click: it selects like any click and then plays the row.
+            TEST_DOWN.set(offscreen());
+            unsafe { SetCapture(hwnd) };
+            with_app(|a| a.double_click(lo_i16(lp), hi_i16(lp)));
             run_actions();
             Some(0)
         }

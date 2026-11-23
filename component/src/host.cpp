@@ -22,6 +22,18 @@ static cfg_string g_cfg_layout(guid_cfg_layout, "");
 
 static std::map<std::string, titleformat_object::ptr> g_tf_cache;
 
+// A compiled script by its text; the same cache serves the status bar and the playlist rows.
+static titleformat_object::ptr tf_cached(const char* script) {
+	auto it = g_tf_cache.find(script);
+	if (it == g_tf_cache.end()) {
+		titleformat_object::ptr obj;
+		if (!titleformat_compiler::get()->compile(obj, script)) return nullptr;
+		if (g_tf_cache.size() > 64) g_tf_cache.clear();
+		it = g_tf_cache.emplace(script, obj).first;
+	}
+	return it->second;
+}
+
 static int32_t copy_out(const char* s, size_t n, char* buf, int32_t cap) {
 	if (!buf || cap <= 0) return -1;
 	size_t k = n < (size_t)(cap - 1) ? n : (size_t)(cap - 1);
@@ -83,17 +95,85 @@ MDP_CATCH_VOID
 }
 int32_t mdp_host_format_playing(const char* script, char* buf, int32_t cap) { MDP_TRY
 	if (!script) return -1;
-	auto it = g_tf_cache.find(script);
-	if (it == g_tf_cache.end()) {
-		titleformat_object::ptr obj;
-		if (!titleformat_compiler::get()->compile(obj, script)) return -1;
-		if (g_tf_cache.size() > 64) g_tf_cache.clear();
-		it = g_tf_cache.emplace(script, obj).first;
-	}
+	auto obj = tf_cached(script);
+	if (!obj.is_valid()) return -1;
 	pfc::string8 out;
-	if (!playback_control::get()->playback_format_title(nullptr, out, it->second, nullptr, playback_control::display_level_all)) return -1;
+	if (!playback_control::get()->playback_format_title(nullptr, out, obj, nullptr, playback_control::display_level_all)) return -1;
 	return copy_out(out.c_str(), out.length(), buf, cap);
 MDP_CATCH(-1)
+}
+
+// ---- the active playlist (the playlist view) -------------------------------------------------
+
+static bool has_active_playlist() {
+	auto pm = playlist_manager::get();
+	return pm->get_active_playlist() != pfc::infinite_size;
+}
+
+int32_t mdp_host_pl_count(void) { MDP_TRY
+	if (!has_active_playlist()) return 0;
+	return (int32_t)playlist_manager::get()->activeplaylist_get_item_count();
+MDP_CATCH(0)
+}
+int32_t mdp_host_pl_focus(void) { MDP_TRY
+	if (!has_active_playlist()) return -1;
+	t_size f = playlist_manager::get()->activeplaylist_get_focus_item();
+	return f == pfc::infinite_size ? -1 : (int32_t)f;
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pl_playing(void) { MDP_TRY
+	auto pm = playlist_manager::get();
+	t_size pl = pfc::infinite_size, item = pfc::infinite_size;
+	if (!pm->get_playing_item_location(&pl, &item)) return -1;
+	if (pl != pm->get_active_playlist()) return -1;
+	return (int32_t)item;
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pl_format_item(const char* script, int32_t index, char* buf, int32_t cap) { MDP_TRY
+	if (!script || index < 0 || !has_active_playlist()) return -1;
+	auto pm = playlist_manager::get();
+	if ((t_size)index >= pm->activeplaylist_get_item_count()) return -1;
+	// The formatter has nothing to format without the item's handle (a path that is gone, say);
+	// its call has no result to check, so the handle is what says whether a row can be drawn.
+	metadb_handle_ptr item;
+	if (!pm->activeplaylist_get_item_handle(item, (t_size)index)) return -1;
+	if (!item.is_valid()) return -1;
+	auto obj = tf_cached(script);
+	if (!obj.is_valid()) return -1;
+	pfc::string8 out;
+	pm->activeplaylist_item_format_title((t_size)index, nullptr, out, obj, nullptr, playback_control::display_level_all);
+	return copy_out(out.c_str(), out.length(), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap) { MDP_TRY
+	if (!buf || cap <= 0 || first < 0) return -1;
+	auto pm = playlist_manager::get();
+	if (!has_active_playlist()) return 0;
+	t_size n = pm->activeplaylist_get_item_count();
+	for (int32_t i = 0; i < cap; i++) {
+		t_size item = (t_size)first + (t_size)i;
+		buf[i] = item < n && pm->activeplaylist_is_item_selected(item) ? 1 : 0;
+	}
+	return (int32_t)n;
+MDP_CATCH(-1)
+}
+void mdp_host_pl_select(int32_t index) { MDP_TRY
+	if (index < 0 || !has_active_playlist()) return;
+	auto pm = playlist_manager::get();
+	if ((t_size)index >= pm->activeplaylist_get_item_count()) return;
+	// One selection, as a click makes: the old selection goes, then this item is the only one.
+	pm->activeplaylist_clear_selection();
+	pm->activeplaylist_set_selection_single((t_size)index, true);
+	pm->activeplaylist_set_focus_item((t_size)index);
+	pm->activeplaylist_ensure_visible((t_size)index);
+MDP_CATCH_VOID
+}
+void mdp_host_pl_play(int32_t index) { MDP_TRY
+	if (index < 0 || !has_active_playlist()) return;
+	auto pm = playlist_manager::get();
+	if ((t_size)index >= pm->activeplaylist_get_item_count()) return;
+	pm->activeplaylist_execute_default_action((t_size)index);
+MDP_CATCH_VOID
 }
 void mdp_host_cmd(int32_t cmd) { MDP_TRY
 	switch (cmd) {
@@ -126,7 +206,9 @@ MDP_CATCH(-1)
 void mdp_host_layout_set(const char* v) { MDP_TRY g_cfg_layout.set(v ? v : ""); MDP_CATCH_VOID
 }
 void mdp_host_log(const char* text) { MDP_TRY console::info(text); MDP_CATCH_VOID
-}void mdp_host_shutdown(void) { g_tf_cache.clear(); }
+}
+void mdp_host_shutdown(void) { MDP_TRY g_tf_cache.clear(); MDP_CATCH_VOID
+}
 
 } // extern "C"
 
@@ -160,12 +242,52 @@ namespace {
 		mdplay_order_callback() : playlist_callback_single_impl_base(flag_on_playback_order_changed) {}
 		void on_playback_order_changed(t_size index) override { mdp_ui_event(MDP_EV_ORDER, (double)index); }
 	};
+}
+
+// The active playlist can change from anywhere (another component, foobar2000's own commands, an
+// external file operation). Content changes arrive as MDP_EV_PLAYLIST so the view re-formats the
+// rows it shows; selection and focus changes as MDP_EV_SELECTION, which never re-formats. Both are
+// event-driven: nothing polls, and nothing is registered for on_items_modified_fromplayback, which
+// would fire on every playback tick.
+namespace {
+	class mdplay_playlist_callback : public playlist_callback_single_impl_base {
+	public:
+		mdplay_playlist_callback() : playlist_callback_single_impl_base(
+			flag_on_items_added | flag_on_items_reordered | flag_on_items_removed |
+			flag_on_items_modified | flag_on_items_replaced |
+			flag_on_items_selection_change | flag_on_item_focus_change | flag_on_playlist_switch) {}
+		void on_items_added(t_size, metadb_handle_list_cref, const bit_array&) override { mdp_ui_event(MDP_EV_PLAYLIST, 0); }
+		void on_items_reordered(const t_size*, t_size) override { mdp_ui_event(MDP_EV_PLAYLIST, 0); }
+		void on_items_removed(const bit_array&, t_size, t_size) override { mdp_ui_event(MDP_EV_PLAYLIST, 0); }
+		void on_items_modified(const bit_array&) override { mdp_ui_event(MDP_EV_PLAYLIST, 0); }
+		void on_items_replaced(const bit_array&, const pfc::list_base_const_t<playlist_callback::t_on_items_replaced_entry>&) override {
+			mdp_ui_event(MDP_EV_PLAYLIST, 0);
+		}
+		void on_playlist_switch() override { mdp_ui_event(MDP_EV_PLAYLIST, 0); }
+		void on_items_selection_change(const bit_array&, const bit_array&) override { mdp_ui_event(MDP_EV_SELECTION, 0); }
+		void on_item_focus_change(t_size, t_size) override { mdp_ui_event(MDP_EV_SELECTION, 0); }
+	};
 
 	class mdplay_initquit : public initquit {
 		std::unique_ptr<mdplay_order_callback> m_order;
+		std::unique_ptr<mdplay_playlist_callback> m_playlist;
 	public:
-		void on_init() override { m_order = std::make_unique<mdplay_order_callback>(); }
-		void on_quit() override { m_order.reset(); }
+		void on_init() override {
+			// An allocation that throws here would unwind out of foobar2000's own init chain: the
+			// callback is a nicety, the component is not, so a failure leaves it out.
+			try {
+				m_order = std::make_unique<mdplay_order_callback>();
+				m_playlist = std::make_unique<mdplay_playlist_callback>();
+			} catch (std::exception const& e) {
+				console::complain("mdplay", e);
+				m_order.reset();
+				m_playlist.reset();
+			} catch (...) {}
+		}
+		void on_quit() override {
+			m_order.reset();
+			m_playlist.reset();
+		}
 	};
 	static initquit_factory_t<mdplay_initquit> g_initquit;
 }

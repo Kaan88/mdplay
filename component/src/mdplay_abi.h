@@ -27,6 +27,8 @@ enum mdp_event {
     MDP_EV_TIME      = 5,   // value: seconds
     MDP_EV_VOLUME    = 6,   // value: dB
     MDP_EV_ORDER     = 7,   // value: new index
+    MDP_EV_PLAYLIST  = 8,   // the active playlist's items changed: re-read and re-format the rows
+    MDP_EV_SELECTION = 9,   // the active playlist's selection or focus changed
 };
 void    mdp_ui_event(int32_t kind, double value);
 
@@ -47,6 +49,21 @@ void    mdp_host_order_set(int32_t index);
 
 // Formats `script` against the now-playing track (compiled scripts are cached). -1: nothing playing.
 int32_t mdp_host_format_playing(const char* script, char* buf, int32_t cap);
+
+// ---- the active playlist (the playlist view) -----------------------------------------------
+// Read index by index, so the view asks only for the rows it draws. A playlist item's text is
+// formatted with that item as the context, which is what gives %list_index% and friends.
+int32_t mdp_host_pl_count(void);                            // items in the active playlist, 0 if none
+int32_t mdp_host_pl_focus(void);                            // the focused item, -1 when none
+int32_t mdp_host_pl_playing(void);                          // the item playing in the active playlist, -1
+// Formats `script` against item `index` (compiled scripts are cached). -1: no such item.
+int32_t mdp_host_pl_format_item(const char* script, int32_t index, char* buf, int32_t cap);
+// One byte per item, 1 selected / 0 not, for up to `cap` items from `first`; returns the active
+// playlist's item count (-1 on failure). The view reads only the window it shows.
+int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap);
+// Selects item `index` alone, focuses it and makes foobar2000 show it; plays it.
+void    mdp_host_pl_select(int32_t index);
+void    mdp_host_pl_play(int32_t index);
 
 enum mdp_cmd { MDP_CMD_PREFERENCES = 0, MDP_CMD_EXIT = 1, MDP_CMD_SWITCH_DEFAULT_UI = 2 };
 void    mdp_host_cmd(int32_t cmd);
