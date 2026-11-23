@@ -1,0 +1,311 @@
+#![windows_subsystem = "windows"]
+extern crate native_windows_derive as nwd;
+extern crate native_windows_gui as nwg;
+
+mod opusfile;
+use nwd::NwgUi;
+use nwg::NativeUi;
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use std::cell::RefCell;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const ORDERS: [&str; 4] = ["Default", "Repeat (playlist)", "Repeat (track)", "Shuffle (tracks)"];
+const EXTS: [&str; 7] = ["mp3", "flac", "wav", "ogg", "m4a", "aac", "opus"];
+/// Volume slider spans 0 dB down to this (estimated; slider 0 = silence).
+const MIN_DB: f32 = -60.0;
+
+#[derive(Clone)]
+struct Track {
+    path: PathBuf,
+    artist: String,
+    album: String,
+    trackno: Option<u32>,
+    title: String,
+    secs: Option<u64>,
+}
+
+struct Playlist {
+    name: String,
+    tracks: Vec<Track>,
+}
+
+#[derive(Default)]
+struct State {
+    lists: Vec<Playlist>,
+    active: usize,
+    play_list: usize,
+    current: Option<usize>,
+    view: Vec<usize>,
+    filter: String,
+    paused: bool,
+    audio: Option<(OutputStream, OutputStreamHandle)>,
+    sink: Option<Sink>,
+    frames: u32,
+    shot: Option<String>,
+    ticks: u32,
+    rng: u64,
+    perm: Vec<usize>,
+    perm_pos: Option<usize>,
+    stop_after: bool,
+    follow_cursor: bool,
+    cursor_follows: bool,
+    muted: bool,
+    sort_col: i32,
+    sort_desc: bool,
+}
+
+impl State {
+    fn rnd(&mut self) -> u64 {
+        self.rng ^= self.rng << 13; self.rng ^= self.rng >> 7; self.rng ^= self.rng << 17;
+        self.rng
+    }
+    fn playing(&self) -> Option<&Track> {
+        self.current.and_then(|c| self.lists.get(self.play_list).and_then(|l| l.tracks.get(c)))
+    }
+}
+
+#[derive(Default, NwgUi)]
+pub struct App {
+    #[nwg_control(size: (980, 620), position: (120, 80), title: "Tunebox", flags: "WINDOW|RESIZABLE|MINIMIZE_BOX|MAXIMIZE_BOX", accept_files: true)]
+    #[nwg_events(OnWindowClose: [App::exit], OnResize: [App::layout], OnHorizontalScroll: [App::on_scroll], OnFileDrop: [App::dropped(SELF, EVT_DATA)])]
+    window: nwg::Window,
+
+    #[nwg_control(text: "&File", parent: window)]
+    m_file: nwg::Menu,
+    #[nwg_control(text: "Add files...", parent: m_file)]
+    #[nwg_events(OnMenuItemSelected: [App::add_files])]
+    mi_add: nwg::MenuItem,
+    #[nwg_control(text: "Add folder...", parent: m_file)]
+    #[nwg_events(OnMenuItemSelected: [App::add_folder])]
+    mi_folder: nwg::MenuItem,
+    #[nwg_control(parent: m_file)]
+    sep1: nwg::MenuSeparator,
+    #[nwg_control(text: "New playlist", parent: m_file)]
+    #[nwg_events(OnMenuItemSelected: [App::new_playlist])]
+    mi_newpl: nwg::MenuItem,
+    #[nwg_control(text: "Load playlist...", parent: m_file)]
+    #[nwg_events(OnMenuItemSelected: [App::load_m3u])]
+    mi_load: nwg::MenuItem,
+    #[nwg_control(text: "Save playlist...", parent: m_file)]
+    #[nwg_events(OnMenuItemSelected: [App::save_m3u])]
+    mi_save: nwg::MenuItem,
+    #[nwg_control(text: "Rename playlist to search text", parent: m_file)]
+    #[nwg_events(OnMenuItemSelected: [App::rename_playlist])]
+    mi_rename: nwg::MenuItem,
+    #[nwg_control(text: "Remove playlist", parent: m_file)]
+    #[nwg_events(OnMenuItemSelected: [App::remove_playlist])]
+    mi_rmpl: nwg::MenuItem,
+    #[nwg_control(text: "Clear playlist", parent: m_file)]
+    #[nwg_events(OnMenuItemSelected: [App::clear])]
+    mi_clear: nwg::MenuItem,
+    #[nwg_control(parent: m_file)]
+    sep2: nwg::MenuSeparator,
+    #[nwg_control(text: "Exit", parent: m_file)]
+    #[nwg_events(OnMenuItemSelected: [App::exit])]
+    mi_exit: nwg::MenuItem,
+
+    #[nwg_control(text: "&Edit", parent: window)]
+    m_edit: nwg::Menu,
+    #[nwg_control(text: "Remove selected\tDel", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::remove_selected])]
+    mi_remove: nwg::MenuItem,
+    #[nwg_control(text: "Crop (keep only selected)", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::crop])]
+    mi_crop: nwg::MenuItem,
+    #[nwg_control(text: "Remove duplicates", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::remove_dupes])]
+    mi_dupes: nwg::MenuItem,
+    #[nwg_control(text: "Remove dead items", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::remove_dead])]
+    mi_dead: nwg::MenuItem,
+    #[nwg_control(text: "Select all\tCtrl+A", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::select_all])]
+    mi_selall: nwg::MenuItem,
+    #[nwg_control(parent: m_edit)]
+    sep3: nwg::MenuSeparator,
+    #[nwg_control(text: "Sort by artist/album", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::sort_artist])]
+    mi_sort_artist: nwg::MenuItem,
+    #[nwg_control(text: "Sort by title", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::sort_title])]
+    mi_sort_title: nwg::MenuItem,
+    #[nwg_control(text: "Sort by file path", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::sort_path])]
+    mi_sort_path: nwg::MenuItem,
+    #[nwg_control(text: "Randomize order", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::randomize])]
+    mi_randomize: nwg::MenuItem,
+    #[nwg_control(parent: m_edit)]
+    sep4: nwg::MenuSeparator,
+    #[nwg_control(text: "Properties\tAlt+Enter", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::properties])]
+    mi_props: nwg::MenuItem,
+    #[nwg_control(text: "Open containing folder", parent: m_edit)]
+    #[nwg_events(OnMenuItemSelected: [App::open_folder])]
+    mi_openf: nwg::MenuItem,
+
+    #[nwg_control(text: "&Playback", parent: window)]
+    m_play: nwg::Menu,
+    #[nwg_control(text: "Play", parent: m_play)]
+    #[nwg_events(OnMenuItemSelected: [App::play])]
+    mi_play: nwg::MenuItem,
+    #[nwg_control(text: "Pause\tSpace", parent: m_play)]
+    #[nwg_events(OnMenuItemSelected: [App::pause])]
+    mi_pause: nwg::MenuItem,
+    #[nwg_control(text: "Stop", parent: m_play)]
+    #[nwg_events(OnMenuItemSelected: [App::stop])]
+    mi_stop: nwg::MenuItem,
+    #[nwg_control(text: "Next", parent: m_play)]
+    #[nwg_events(OnMenuItemSelected: [App::next])]
+    mi_next: nwg::MenuItem,
+    #[nwg_control(text: "Previous", parent: m_play)]
+    #[nwg_events(OnMenuItemSelected: [App::prev])]
+    mi_prev: nwg::MenuItem,
+    #[nwg_control(text: "Random", parent: m_play)]
+    #[nwg_events(OnMenuItemSelected: [App::random])]
+    mi_rand: nwg::MenuItem,
+    #[nwg_control(text: "Seek ahead 10 s\tRight", parent: m_play)]
+    #[nwg_events(OnMenuItemSelected: [App::seek_fwd])]
+    mi_seekf: nwg::MenuItem,
+    #[nwg_control(text: "Seek back 10 s\tLeft", parent: m_play)]
+    #[nwg_events(OnMenuItemSelected: [App::seek_back])]
+    mi_seekb: nwg::MenuItem,
+    #[nwg_control(parent: m_play)]
+    sep5: nwg::MenuSeparator,
+    #[nwg_control(text: "Stop after current", parent: m_play, check: false)]
+    #[nwg_events(OnMenuItemSelected: [App::toggle_sac])]
+    mi_sac: nwg::MenuItem,
+    #[nwg_control(text: "Playback follows cursor", parent: m_play, check: false)]
+    #[nwg_events(OnMenuItemSelected: [App::toggle_follow])]
+    mi_follow: nwg::MenuItem,
+    #[nwg_control(text: "Cursor follows playback", parent: m_play, check: true)]
+    #[nwg_events(OnMenuItemSelected: [App::toggle_cursor])]
+    mi_cursor: nwg::MenuItem,
+    #[nwg_control(text: "Mute", parent: m_play, check: false)]
+    #[nwg_events(OnMenuItemSelected: [App::toggle_mute])]
+    mi_mute: nwg::MenuItem,
+
+    #[nwg_control(text: "■", parent: window)]
+    #[nwg_events(OnButtonClick: [App::stop])]
+    b_stop: nwg::Button,
+    #[nwg_control(text: "▶", parent: window)]
+    #[nwg_events(OnButtonClick: [App::play])]
+    b_play: nwg::Button,
+    #[nwg_control(text: "❚❚", parent: window)]
+    #[nwg_events(OnButtonClick: [App::pause])]
+    b_pause: nwg::Button,
+    #[nwg_control(text: "⏮", parent: window)]
+    #[nwg_events(OnButtonClick: [App::prev])]
+    b_prev: nwg::Button,
+    #[nwg_control(text: "⏭", parent: window)]
+    #[nwg_events(OnButtonClick: [App::next])]
+    b_next: nwg::Button,
+    #[nwg_control(text: "?", parent: window)]
+    #[nwg_events(OnButtonClick: [App::random])]
+    b_rand: nwg::Button,
+    #[nwg_control(parent: window, collection: ORDERS.iter().map(|s| s.to_string()).collect(), selected_index: Some(0))]
+    order: nwg::ComboBox<String>,
+    #[nwg_control(parent: window, range: Some(0..100), pos: Some(100))]
+    volume: nwg::TrackBar,
+    #[nwg_control(parent: window, range: Some(0..1000), pos: Some(0))]
+    seek: nwg::TrackBar,
+
+    #[nwg_control(parent: window, text: "Playlist:")]
+    l_pl: nwg::Label,
+    #[nwg_control(parent: window)]
+    #[nwg_events(OnComboxBoxSelection: [App::switch_playlist])]
+    playlists: nwg::ComboBox<String>,
+    #[nwg_control(parent: window, placeholder_text: Some("Search this playlist"))]
+    #[nwg_events(OnTextInput: [App::search_changed])]
+    search: nwg::TextInput,
+
+    #[nwg_control(parent: window, list_style: nwg::ListViewStyle::Detailed, ex_flags: nwg::ListViewExFlags::FULL_ROW_SELECT | nwg::ListViewExFlags::GRID)]
+    #[nwg_events(OnListViewDoubleClick: [App::play_selected], OnListViewColumnClick: [App::sort(SELF, EVT_DATA)], OnKeyPress: [App::key(SELF, EVT_DATA)], OnListViewItemChanged: [App::selection_info])]
+    list: nwg::ListView,
+
+    #[nwg_control(parent: window, text: "Stopped.")]
+    status: nwg::StatusBar,
+
+    #[nwg_control(parent: window, interval: Duration::from_millis(16), active: true)]
+    #[nwg_events(OnTimerTick: [App::tick])]
+    timer: nwg::AnimationTimer,
+
+    #[nwg_resource(title: "Add files", action: nwg::FileDialogAction::Open, multiselect: true, filters: "Audio(*.mp3;*.flac;*.wav;*.ogg;*.m4a;*.aac;*.opus)|All files(*.*)")]
+    dlg_files: nwg::FileDialog,
+    #[nwg_resource(title: "Add folder", action: nwg::FileDialogAction::OpenDirectory)]
+    dlg_folder: nwg::FileDialog,
+    #[nwg_resource(title: "Load playlist", action: nwg::FileDialogAction::Open, filters: "Playlists(*.m3u;*.m3u8)|All files(*.*)")]
+    dlg_load: nwg::FileDialog,
+    #[nwg_resource(title: "Save playlist", action: nwg::FileDialogAction::Save, filters: "M3U8 playlist(*.m3u8)")]
+    dlg_save: nwg::FileDialog,
+
+    st: RefCell<State>,
+}
+
+fn fmt_time(s: u64) -> String {
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+fn data_dir() -> PathBuf {
+    let base = std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
+    let d = base.join("Tunebox");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+fn is_audio(p: &Path) -> bool {
+    p.extension().map(|e| EXTS.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false)
+}
+
+fn make_track(p: &Path) -> Track {
+    use lofty::prelude::*;
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let (mut artist, mut title) = match stem.split_once(" - ") {
+        Some((a, t)) => (a.trim().to_string(), t.trim().to_string()),
+        None => (p.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), stem.clone()),
+    };
+    let (mut album, mut trackno, mut secs) = (String::new(), None, None);
+    if let Ok(tf) = lofty::read_from_path(p) {
+        let d = tf.properties().duration().as_secs();
+        if d > 0 { secs = Some(d); }
+        if let Some(tag) = tf.primary_tag().or_else(|| tf.first_tag()) {
+            if let Some(a) = tag.artist() { artist = a.to_string(); }
+            if let Some(t) = tag.title() { title = t.to_string(); }
+            if let Some(a) = tag.album() { album = a.to_string(); }
+            trackno = tag.track();
+        }
+    }
+    if secs.is_none() {
+        secs = if opusfile::is_opus(p) {
+            opusfile::decode(p).and_then(|b| b.total_duration()).map(|d| d.as_secs())
+        } else {
+            File::open(p).ok().and_then(|f| Decoder::new(BufReader::new(f)).ok()).and_then(|d| d.total_duration()).map(|d| d.as_secs())
+        };
+    }
+    Track { path: p.to_path_buf(), artist, album, trackno, title, secs }
+}
+
+fn walk(d: &Path, out: &mut Vec<PathBuf>, depth: u32) {
+    if depth > 8 { return; }
+    if let Ok(rd) = std::fs::read_dir(d) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() { walk(&p, out, depth + 1) } else { out.push(p) }
+        }
+    }
+}
+
+/// Paths listed in an .m3u/.m3u8 file, relative entries resolved against its folder.
+fn read_m3u(file: &Path) -> Vec<PathBuf> {
+    let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    std::fs::read_to_string(file).unwrap_or_default().lines()
+        .map(|l| l.trim().trim_start_matches('\u{feff}'))
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| { let p = PathBuf::from(l); if p.is_absolute() { p } else { dir.join(p) } })
+        .collect()
+}
+
+fn db_to_gain(db: f32) -> f32 { 10f32.powf(db / 20.0) }

@@ -1,0 +1,437 @@
+    VerticalLayout {
+        spacing: 0;
+
+        // Toolbar: transport buttons, output and DSP choosers, seek bar, volume.
+        Rectangle {
+            height: 30px;
+            background: Theme.chrome;
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 8px;
+                spacing: 1px;
+                VerticalLayout { alignment: center; ToolButton { icon: "stop"; clicked => { root.action("stop"); } } }
+                VerticalLayout { alignment: center; ToolButton { icon: "play"; clicked => { root.action("play"); } } }
+                VerticalLayout { alignment: center; ToolButton { icon: "pause"; clicked => { root.action("pause"); } } }
+                VerticalLayout { alignment: center; ToolButton { icon: "prev"; clicked => { root.action("prev"); } } }
+                VerticalLayout { alignment: center; ToolButton { icon: "next"; clicked => { root.action("next"); } } }
+                VerticalLayout { alignment: center; ToolButton { icon: "random"; clicked => { root.action("random"); } } }
+                Rectangle { width: 10px; }
+                Bar {
+                    horizontal-stretch: 1;
+                    y: 5px;
+                    value: root.position;
+                    enabled: root.playing;
+                    moved(v) => { root.seek(v); }
+                }
+                Rectangle { width: 12px; }
+                Text { text: "Output:"; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+                VerticalLayout {
+                    alignment: center;
+                    padding-left: 4px;
+                    ComboBox { width: 170px; height: 22px; model: ["Default sound device"]; current-index: 0; }
+                }
+                Rectangle { width: 10px; }
+                Text { text: "DSP:"; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+                VerticalLayout {
+                    alignment: center;
+                    padding-left: 4px;
+                    ComboBox {
+                        width: 150px;
+                        height: 22px;
+                        model: ["(none)", "Equalizer"];
+                        current-index: root.eq-on ? 1 : 0;
+                        selected => { root.pref-changed("eq-on", self.current-index); }
+                    }
+                }
+                Rectangle { width: 12px; }
+                VerticalLayout {
+                    alignment: center;
+                    Bar {
+                        width: 110px;
+                        wheel-step: 0.05;
+                        value: root.muted ? 0 : root.volume / 100;
+                        moved(v) => { root.volume-changed(v * 100); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 3px;
+
+            // Left column: playlist manager / properties / album list, now-playing card, artwork.
+            if root.show-panel: Rectangle {
+                width: 300px;
+                background: Theme.pane;
+                VerticalLayout {
+                    spacing: 0;
+                    HorizontalLayout {
+                        height: 20px;
+                        alignment: start;
+                        SmallTab { name: "Playlists"; active: root.panel-tab == 0; clicked => { root.panel-tab = 0; } }
+                        SmallTab { name: "Properties"; active: root.panel-tab == 2; clicked => { root.panel-tab = 2; } }
+                        SmallTab { name: "Album list"; active: root.panel-tab == 1; clicked => { root.panel-tab = 1; } }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 120px;
+                        if root.panel-tab == 0: VerticalLayout {
+                            Rectangle {
+                                height: 20px;
+                                background: Theme.header;
+                                HorizontalLayout {
+                                    HeaderCell { horizontal-stretch: 1; label: "Playlist name"; }
+                                    HeaderCell { width: 44px; label: "Items"; align: right; }
+                                    HeaderCell { width: 62px; label: "Duration"; align: right; }
+                                    HeaderCell { width: 64px; label: "Total size"; align: right; }
+                                }
+                            }
+                            ListView {
+                                vertical-stretch: 1;
+                                for tab[i] in root.tabs: Rectangle {
+                                    height: 19px;
+                                    background: pta.has-hover ? Theme.hover : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Cell { horizontal-stretch: 1; text: tab.name; color: tab.active ? Theme.group : Theme.text; }
+                                        Cell { width: 44px; text: tab.items; horizontal-alignment: right; color: tab.active ? Theme.group : Theme.text; }
+                                        Cell { width: 62px; text: tab.duration; horizontal-alignment: right; color: tab.active ? Theme.group : Theme.text; }
+                                        Cell { width: 64px; text: tab.size; horizontal-alignment: right; color: tab.active ? Theme.group : Theme.text; }
+                                    }
+                                    pta := TouchArea {
+                                        clicked => { root.tab-clicked(i); }
+                                        double-clicked => { root.tab-clicked(i); root.action("rename-pl"); }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 4px;
+                                Button { text: "New"; height: 22px; clicked => { root.action("new-pl"); } }
+                                Button { text: "Rename"; height: 22px; clicked => { root.action("rename-pl"); } }
+                                Button { text: "Remove"; height: 22px; clicked => { root.action("remove-pl"); } }
+                            }
+                        }
+                        if root.panel-tab == 2: ScrollView {
+                            Text { x: 6px; y: 4px; width: parent.width - 12px; text: root.side-props; font-size: 11px; color: Theme.text; wrap: word-wrap; }
+                        }
+                        if root.panel-tab == 1: VerticalLayout {
+                            padding: 4px;
+                            spacing: 4px;
+                            LineEdit {
+                                placeholder-text: "Filter library";
+                                text <=> root.lib-filter;
+                                edited(t) => { root.lib-filter-edited(t); }
+                            }
+                            ListView {
+                                vertical-stretch: 1;
+                                for r[i] in root.lib-rows: Rectangle {
+                                    height: 19px;
+                                    background: i == root.lib-focus ? Theme.sel : lta.has-hover ? Theme.hover : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 4px + r.depth * 14px;
+                                        padding-right: 4px;
+                                        spacing: 4px;
+                                        Cell { width: 10px; text: r.depth == 0 ? (r.expanded ? "▾" : "▸") : ""; color: Theme.dim; }
+                                        Cell { horizontal-stretch: 1; text: r.label; font-weight: r.depth == 0 ? 600 : 400; }
+                                        Cell { text: r.count; color: Theme.dim; font-size: 11px; }
+                                    }
+                                    lta := TouchArea {
+                                        clicked => { root.lib-clicked(i); }
+                                        double-clicked => { root.lib-double(i); }
+                                    }
+                                }
+                            }
+                            Text { text: root.lib-status; font-size: 11px; color: Theme.dim; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Button { text: "Add folder"; height: 22px; clicked => { root.action("lib-add-folder"); } }
+                                Button { text: "Rescan"; height: 22px; clicked => { root.action("lib-rescan"); } }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    // Now-playing card.
+                    VerticalLayout {
+                        padding: 14px;
+                        padding-top: 10px;
+                        spacing: 2px;
+                        Text { text: root.panel-artist-caps; font-size: 11px; font-weight: 700; color: Theme.dim; letter-spacing: 0.5px; overflow: elide; }
+                        Text { text: root.panel-title; font-size: 18px; font-weight: 700; color: Theme.strong; overflow: elide; }
+                        Text { text: root.panel-album; font-size: 12px; font-italic: true; color: Theme.dim; overflow: elide; }
+                        Rectangle { height: 8px; }
+                        GridLayout {
+                            spacing-horizontal: 10px;
+                            spacing-vertical: 8px;
+                            Row {
+                                InfoCell { label: "RESOLUTION"; value: root.info-rate; }
+                                InfoCell { label: "BITRATE"; value: root.info-bitrate; }
+                            }
+                            Row {
+                                InfoCell { label: "FORMAT / CHANNELS"; value: root.info-format; }
+                                InfoCell { label: "PLAY COUNT"; value: root.info-plays; }
+                            }
+                            Row {
+                                InfoCell { label: "REPLAYGAIN"; value: root.info-rg; }
+                                InfoCell { label: "SOURCE"; value: root.info-source; }
+                            }
+                        }
+                        Rectangle { height: 6px; }
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: root.panel-info; font-size: 10px; color: Theme.dim; overflow: elide; }
+                            Text { text: root.panel-length; font-size: 10px; color: Theme.dim; }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    HorizontalLayout {
+                        height: 20px;
+                        alignment: start;
+                        SmallTab { name: "Artwork"; active: true; }
+                    }
+                    // Artwork.
+                    Rectangle {
+                        height: 240px;
+                        background: Theme.pane;
+                        if root.has-cover: Image {
+                            width: parent.width - 16px;
+                            height: parent.height - 16px;
+                            source: root.cover;
+                            image-fit: contain;
+                        }
+                        if !root.has-cover: Path {
+                            width: 48px;
+                            height: 48px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            fill: Theme.dim;
+                            commands: "M 9 3 L 21 1 L 21 16 A 3 3 0 1 1 19 13.2 L 19 5 L 11 6.3 L 11 18 A 3 3 0 1 1 9 15.2 Z";
+                        }
+                    }
+                }
+            }
+
+            // Right column: playlist chooser, grouped playlist, visualizer.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 0;
+                Rectangle {
+                    height: 26px;
+                    background: Theme.chrome;
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 6px;
+                        Text { text: "Playlist:"; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            ComboBox {
+                                height: 22px;
+                                model: root.tab-names;
+                                current-index: root.active-tab;
+                                selected => { root.tab-clicked(self.current-index); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            LineEdit {
+                                width: 240px;
+                                height: 22px;
+                                placeholder-text: "Search (artist:x  date:2005  -word)";
+                                text <=> root.search-text;
+                                edited(t) => { root.search-edited(t); }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.pane;
+                    VerticalLayout {
+                        spacing: 0;
+                        Rectangle {
+                            height: 22px;
+                            background: Theme.header;
+                            HorizontalLayout {
+                                if root.group: HeaderCell { width: root.cover-col; label: "Album cover"; clicked => { root.header(1); } }
+                                HeaderCell { width: 26px; label: "P"; clicked => { root.header(0); } }
+                                HeaderCell { width: 60px; label: "Track no"; clicked => { root.header(2); } }
+                                HeaderCell { width: 26%; label: root.group ? "Artist" : "Artist/album"; clicked => { root.header(1); } }
+                                HeaderCell { horizontal-stretch: 1; label: "Title / track artist"; clicked => { root.header(3); } }
+                                if root.show-genre: HeaderCell { width: 90px; label: "Genre"; clicked => { root.header(6); } }
+                                if root.show-date: HeaderCell { width: 50px; label: "Date"; clicked => { root.header(7); } }
+                                if root.show-plays: HeaderCell { width: 44px; label: "Plays"; align: right; clicked => { root.header(8); } }
+                                HeaderCell { width: 70px; label: "Duration"; align: right; clicked => { root.header(4); } }
+                                HeaderCell { width: 110px; label: "ReplayGain status"; align: center; }
+                            }
+                        }
+                        list-focus := FocusScope {
+                            vertical-stretch: 1;
+                            key-pressed(e) => {
+                                if (root.key(
+                                        e.text == Key.Delete ? "delete" : e.text == Key.Return ? "enter" : e.text == Key.UpArrow ? "up"
+                                            : e.text == Key.DownArrow ? "down" : e.text == Key.LeftArrow ? "left" : e.text == Key.RightArrow ? "right"
+                                            : e.text == " " ? "space" : e.text,
+                                        e.modifiers.control, e.modifiers.alt, e.modifiers.shift)) {
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            ContextMenuArea {
+                                Menu {
+                                    MenuItem { title: "Play"; activated => { root.action("play-focused"); } }
+                                    MenuItem { title: "Add to playback queue"; activated => { root.action("enqueue"); } }
+                                    MenuItem { title: "Remove from playback queue"; activated => { root.action("dequeue"); } }
+                                    MenuSeparator { }
+                                    MenuItem { title: "Cut"; activated => { root.action("cut"); } }
+                                    MenuItem { title: "Copy"; activated => { root.action("copy"); } }
+                                    MenuItem { title: "Paste"; activated => { root.action("paste"); } }
+                                    MenuItem { title: "Remove"; activated => { root.action("remove"); } }
+                                    MenuItem { title: "Crop"; activated => { root.action("crop"); } }
+                                    MenuSeparator { }
+                                    Menu {
+                                        title: "ReplayGain";
+                                        MenuItem { title: "Scan selection as albums (by tags)"; activated => { root.action("rg-scan"); } }
+                                    }
+                                    Menu {
+                                        title: "Convert";
+                                        MenuItem { title: "To WAV..."; activated => { root.action("convert"); } }
+                                    }
+                                    Menu {
+                                        title: "File operations";
+                                        MenuItem { title: "Rename to..."; activated => { root.action("rename-files"); } }
+                                        MenuItem { title: "Move to..."; activated => { root.action("move-files"); } }
+                                        MenuItem { title: "Delete file(s)"; activated => { root.action("delete-files"); } }
+                                    }
+                                    MenuItem { title: "Open containing folder"; activated => { root.action("open-folder"); } }
+                                    MenuSeparator { }
+                                    MenuItem { title: "Properties"; activated => { root.action("props"); } }
+                                }
+                                ListView {
+                                    content-y <=> root.list-scroll;
+                                    for g in root.groups: VerticalLayout {
+                                        spacing: 0;
+                                        if g.title != "": Rectangle {
+                                            height: Theme.group-h;
+                                            HorizontalLayout {
+                                                padding-left: 4px;
+                                                spacing: 8px;
+                                                gt := Text { text: g.title; font-size: 15px; color: Theme.group; vertical-alignment: center; overflow: elide; }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    alignment: center;
+                                                    Rectangle { height: 1px; background: Theme.group; opacity: 0.6; }
+                                                }
+                                                Rectangle { width: 12px; }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            height: g.title != "" ? max(root.cover-col, g.tracks.length * Theme.row-h) : g.tracks.length * Theme.row-h;
+                                            if root.group: Rectangle {
+                                                width: root.cover-col;
+                                                background: Theme.alt;
+                                                if g.has-cover: Image { width: parent.width; height: parent.height; source: g.cover; image-fit: cover; }
+                                                if !g.has-cover: Path {
+                                                    y: 0;
+                                                    width: 40px;
+                                                    height: 40px;
+                                                    viewbox-width: 24;
+                                                    viewbox-height: 24;
+                                                    fill: Theme.border;
+                                                    commands: "M 9 3 L 21 1 L 21 16 A 3 3 0 1 1 19 13.2 L 19 5 L 11 6.3 L 11 18 A 3 3 0 1 1 9 15.2 Z";
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: start;
+                                                for row in g.tracks: Rectangle {
+                                                    height: Theme.row-h;
+                                                    background: row.selected ? Theme.sel : transparent;
+                                                    border-width: row.focused ? 1px : 0px;
+                                                    border-color: Theme.sel-border;
+                                                    HorizontalLayout {
+                                                        Cell { width: 26px; text: row.mark; horizontal-alignment: center; color: Theme.group; }
+                                                        Cell { width: 60px; text: row.num; horizontal-alignment: right; font-weight: 600; }
+                                                        Rectangle { width: 8px; }
+                                                        Cell { width: 26%; text: row.artist; font-weight: 600; }
+                                                        Cell { horizontal-stretch: 1; text: row.title; font-weight: 600; color: row.playing ? Theme.group : Theme.strong; }
+                                                        if root.show-genre: Cell { width: 90px; text: row.genre; }
+                                                        if root.show-date: Cell { width: 50px; text: row.date; horizontal-alignment: center; }
+                                                        if root.show-plays: Cell { width: 44px; text: row.plays; horizontal-alignment: right; }
+                                                        Cell { width: 70px; text: row.dur; horizontal-alignment: right; font-weight: 600; }
+                                                        Cell { width: 110px; text: row.rg; horizontal-alignment: center; }
+                                                    }
+                                                    TouchArea {
+                                                        pointer-event(e) => {
+                                                            if (e.kind == PointerEventKind.down && (e.button == PointerEventButton.left || (e.button == PointerEventButton.right && !row.selected))) {
+                                                                list-focus.focus();
+                                                                root.row-clicked(row.index, e.modifiers.control, e.modifiers.shift);
+                                                            }
+                                                        }
+                                                        double-clicked => { root.row-double(row.index); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Visualizer: spectrum with frequency scale, mid/side meters.
+                if root.show-vis: Rectangle {
+                    height: 170px;
+                    background: Theme.vis-bg;
+                    Rectangle { height: 1px; y: 0; background: Theme.border; }
+                    HorizontalLayout {
+                        padding: 6px;
+                        padding-top: 10px;
+                        spacing: 6px;
+                        VerticalLayout {
+                            width: 54px;
+                            for l in ["20.0 kHz", "10.0 kHz", "5.00 kHz", "2.00 kHz", "1.00 kHz", "500 Hz", "200 Hz", "100 Hz", "50 Hz"]: Text {
+                                vertical-stretch: 1;
+                                text: l;
+                                font-size: 10px;
+                                color: Theme.dim;
+                                vertical-alignment: center;
+                            }
+                        }
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            for v in root.spectrum: Rectangle {
+                                Rectangle {
+                                    y: parent.height * (1 - v);
+                                    height: parent.height * v;
+                                    background: @linear-gradient(0deg, #1f5f8b 0%, #3aa0c8 60%, #a8e6ff 100%);
+                                }
+                            }
+                        }
+                        Rectangle { width: 10px; }
+                        HorizontalLayout {
+                            width: 70px;
+                            spacing: 10px;
+                            Meter { label: "M"; level: root.peak; }
+                            Meter { label: "S"; level: root.side-peak; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Status bar.
+        Rectangle {
+            height: 22px;
+            background: Theme.chrome;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 8px;
+                Text { horizontal-stretch: 1; text: root.status; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                Text { text: root.time-text; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+            }
+        }
+    }
+

@@ -1,0 +1,631 @@
+
+impl App {
+    fn init(&self, shot: Option<String>) {
+        for (i, (name, w)) in [("Playing", 60), ("Artist/album", 250), ("Track no", 70), ("Title / track artist", 380), ("Duration", 80)].iter().enumerate() {
+            self.list.insert_column(nwg::InsertListViewColumn { index: Some(i as i32), fmt: None, width: Some(*w), text: Some(name.to_string()) });
+        }
+        self.list.set_headers_enabled(true);
+        {
+            let mut st = self.st.borrow_mut();
+            st.shot = shot;
+            st.cursor_follows = true;
+            st.rng = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
+            st.audio = OutputStream::try_default().ok();
+            st.lists = Self::load_lists();
+        }
+        self.refresh_playlists();
+        self.refresh_list();
+        self.layout();
+    }
+
+    /// playlists.txt: "#PLAYLIST name" lines followed by file paths. The older single-list file is read too.
+    fn load_lists() -> Vec<Playlist> {
+        let mut lists: Vec<Playlist> = Vec::new();
+        let dir = data_dir();
+        let text = std::fs::read_to_string(dir.join("playlists.txt"))
+            .or_else(|_| std::fs::read_to_string(dir.join("playlist.txt")))
+            .unwrap_or_default();
+        for l in text.lines().filter(|l| !l.is_empty()) {
+            if let Some(name) = l.strip_prefix("#PLAYLIST ") {
+                lists.push(Playlist { name: name.to_string(), tracks: Vec::new() });
+            } else {
+                if lists.is_empty() { lists.push(Playlist { name: "Default Playlist".into(), tracks: Vec::new() }); }
+                let p = PathBuf::from(l);
+                if p.exists() { lists.last_mut().unwrap().tracks.push(make_track(&p)); }
+            }
+        }
+        if lists.is_empty() { lists.push(Playlist { name: "Default Playlist".into(), tracks: Vec::new() }); }
+        lists
+    }
+
+    fn save(&self) {
+        let st = self.st.borrow();
+        let mut out = String::new();
+        for pl in &st.lists {
+            out += &format!("#PLAYLIST {}\n", pl.name);
+            for t in &pl.tracks { out += &format!("{}\n", t.path.to_string_lossy()); }
+        }
+        let _ = std::fs::write(data_dir().join("playlists.txt"), out);
+    }
+
+    fn layout(&self) {
+        let (w, h) = self.window.size();
+        let (w, h) = (w as i32, h as i32);
+        let bw = 34;
+        for (i, b) in [&self.b_stop, &self.b_play, &self.b_pause, &self.b_prev, &self.b_next, &self.b_rand].iter().enumerate() {
+            b.set_position(4 + i as i32 * (bw + 2), 4);
+            b.set_size(bw as u32, 26);
+        }
+        let x = 4 + 6 * (bw + 2) + 8;
+        self.order.set_position(x, 5);
+        self.order.set_size(150, 24);
+        self.volume.set_position(x + 160, 4);
+        self.volume.set_size(120, 26);
+        let sx = x + 290;
+        self.seek.set_position(sx, 4);
+        self.seek.set_size((w - sx - 4).max(50) as u32, 26);
+        self.l_pl.set_position(6, 40);
+        self.l_pl.set_size(52, 20);
+        self.playlists.set_position(60, 36);
+        self.playlists.set_size(240, 24);
+        let sw = 280;
+        self.search.set_position((w - sw - 6).max(310), 36);
+        self.search.set_size(sw as u32, 24);
+        let top = 66;
+        let sb = 24;
+        self.list.set_position(0, top);
+        self.list.set_size(w as u32, (h - top - sb).max(10) as u32);
+    }
+
+    fn refresh_playlists(&self) {
+        let (names, active) = { let st = self.st.borrow(); (st.lists.iter().map(|p| format!("{} [{}]", p.name, p.tracks.len())).collect::<Vec<_>>(), st.active) };
+        self.playlists.set_collection(names);
+        self.playlists.set_selection(Some(active));
+        let name = self.st.borrow().lists[active].name.clone();
+        self.window.set_text(&format!("Tunebox - {}", name));
+    }
+
+    fn refresh_list(&self) {
+        let mut st = self.st.borrow_mut();
+        let f = st.filter.to_lowercase();
+        let pl = &st.lists[st.active];
+        let view: Vec<usize> = (0..pl.tracks.len()).filter(|&i| {
+            if f.is_empty() { return true; }
+            let t = &pl.tracks[i];
+            f.split_whitespace().all(|w| t.artist.to_lowercase().contains(w) || t.album.to_lowercase().contains(w) || t.title.to_lowercase().contains(w))
+        }).collect();
+        self.list.set_redraw(false);
+        self.list.clear();
+        for &i in &view {
+            let t = &pl.tracks[i];
+            let mark = if st.play_list == st.active && st.current == Some(i) { if st.paused { "❚❚" } else { "▶" } } else { "" };
+            let aa = if t.album.is_empty() { t.artist.clone() } else { format!("{} - {}", t.artist, t.album) };
+            let row = [mark.to_string(), aa, t.trackno.map(|n| format!("{:02}", n)).unwrap_or_default(), t.title.clone(), t.secs.map(fmt_time).unwrap_or_else(|| "?".into())];
+            self.list.insert_items_row(None, &row);
+        }
+        self.list.set_redraw(true);
+        st.view = view;
+    }
+
+    /// Track indices (in the shown playlist) of the selected rows.
+    fn selected(&self) -> Vec<usize> {
+        let st = self.st.borrow();
+        let mut v: Vec<usize> = self.list.selected_items().into_iter().filter_map(|r| st.view.get(r).copied()).collect();
+        v.sort_unstable();
+        v
+    }
+
+    fn focused(&self) -> Option<usize> {
+        self.list.selected_item().and_then(|r| self.st.borrow().view.get(r).copied())
+    }
+
+    fn select_track(&self, idx: usize) {
+        let row = self.st.borrow().view.iter().position(|&i| i == idx);
+        if let Some(r) = row {
+            for s in self.list.selected_items() { self.list.select_item(s, false); }
+            self.list.select_item(r, true);
+            self.list.ensure_visible(r);
+        }
+    }
+
+    fn add_paths(&self, paths: Vec<PathBuf>) {
+        let mut files = Vec::new();
+        for p in paths {
+            if p.is_dir() { let mut v = Vec::new(); walk(&p, &mut v, 0); v.sort(); files.extend(v); } else { files.push(p); }
+        }
+        {
+            let mut st = self.st.borrow_mut();
+            let a = st.active;
+            for p in files.into_iter().filter(|p| is_audio(p)) { st.lists[a].tracks.push(make_track(&p)); }
+            st.perm.clear();
+        }
+        self.after_edit();
+    }
+
+    fn after_edit(&self) {
+        self.refresh_list();
+        self.refresh_playlists();
+        self.save();
+        self.selection_info();
+    }
+
+    fn add_files(&self) {
+        if self.dlg_files.run(Some(&self.window)) {
+            if let Ok(items) = self.dlg_files.get_selected_items() { self.add_paths(items.into_iter().map(PathBuf::from).collect()); }
+        }
+    }
+
+    fn add_folder(&self) {
+        if self.dlg_folder.run(Some(&self.window)) {
+            if let Ok(item) = self.dlg_folder.get_selected_item() { self.add_paths(vec![PathBuf::from(item)]); }
+        }
+    }
+
+    fn dropped(&self, data: &nwg::EventData) {
+        let files = data.on_file_drop().files();
+        let mut paths = Vec::new();
+        for f in files {
+            let p = PathBuf::from(f);
+            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if ext == "m3u" || ext == "m3u8" { paths.extend(read_m3u(&p)); } else { paths.push(p); }
+        }
+        self.add_paths(paths);
+    }
+
+    fn new_playlist(&self) {
+        {
+            let mut st = self.st.borrow_mut();
+            let n = st.lists.len() + 1;
+            st.lists.push(Playlist { name: format!("New Playlist ({})", n), tracks: Vec::new() });
+            st.active = st.lists.len() - 1;
+        }
+        self.after_edit();
+    }
+
+    fn rename_playlist(&self) {
+        let name = self.search.text().trim().to_string();
+        if name.is_empty() {
+            nwg::modal_info_message(&self.window, "Rename playlist", "Type the new name into the search box, then choose this again.");
+            return;
+        }
+        { let mut st = self.st.borrow_mut(); let a = st.active; st.lists[a].name = name; st.filter.clear(); }
+        self.search.set_text("");
+        self.after_edit();
+    }
+
+    fn remove_playlist(&self) {
+        let playing_here = { let st = self.st.borrow(); st.current.is_some() && st.play_list == st.active };
+        if playing_here { self.stop(); }
+        {
+            let mut st = self.st.borrow_mut();
+            let a = st.active;
+            st.lists.remove(a);
+            if st.lists.is_empty() { st.lists.push(Playlist { name: "Default Playlist".into(), tracks: Vec::new() }); }
+            if st.play_list > a { st.play_list -= 1; }
+            st.active = a.min(st.lists.len() - 1);
+        }
+        self.after_edit();
+    }
+
+    fn switch_playlist(&self) {
+        if let Some(i) = self.playlists.selection() {
+            { let mut st = self.st.borrow_mut(); if i >= st.lists.len() || i == st.active { return; } st.active = i; }
+            self.refresh_list();
+            self.refresh_playlists();
+            self.selection_info();
+        }
+    }
+
+    fn load_m3u(&self) {
+        if self.dlg_load.run(Some(&self.window)) {
+            if let Ok(f) = self.dlg_load.get_selected_item() {
+                let f = PathBuf::from(f);
+                let name = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Playlist".into());
+                {
+                    let mut st = self.st.borrow_mut();
+                    let tracks = read_m3u(&f).into_iter().filter(|p| p.exists() && is_audio(p)).map(|p| make_track(&p)).collect();
+                    st.lists.push(Playlist { name, tracks });
+                    st.active = st.lists.len() - 1;
+                }
+                self.after_edit();
+            }
+        }
+    }
+
+    fn save_m3u(&self) {
+        if self.dlg_save.run(Some(&self.window)) {
+            if let Ok(f) = self.dlg_save.get_selected_item() {
+                let mut f = PathBuf::from(f);
+                if f.extension().is_none() { f.set_extension("m3u8"); }
+                let st = self.st.borrow();
+                let pl = &st.lists[st.active];
+                let mut out = String::from("#EXTM3U\n");
+                for t in &pl.tracks {
+                    out += &format!("#EXTINF:{},{} - {}\n{}\n", t.secs.map(|s| s as i64).unwrap_or(-1), t.artist, t.title, t.path.to_string_lossy());
+                }
+                if std::fs::write(&f, out).is_err() { nwg::modal_error_message(&self.window, "Save playlist", "Could not write that file."); }
+            }
+        }
+    }
+
+    fn clear(&self) {
+        let playing_here = { let st = self.st.borrow(); st.current.is_some() && st.play_list == st.active };
+        if playing_here { self.stop(); }
+        { let mut st = self.st.borrow_mut(); let a = st.active; st.lists[a].tracks.clear(); }
+        self.after_edit();
+    }
+
+    fn start(&self, list: usize, idx: usize) {
+        {
+            let mut st = self.st.borrow_mut();
+            if let Some(s) = st.sink.take() { s.stop(); }
+            st.current = None;
+            st.paused = false;
+            let Some(t) = st.lists.get(list).and_then(|l| l.tracks.get(idx)) else { return };
+            let path = t.path.clone();
+            let Some((_, h)) = st.audio.as_ref() else { drop(st); self.status.set_text(0, "No audio device."); return };
+            let Ok(sink) = Sink::try_new(h) else { return };
+            let ok = if opusfile::is_opus(&path) {
+                opusfile::decode(&path).map(|b| sink.append(b)).is_some()
+            } else {
+                File::open(&path).ok().and_then(|f| Decoder::new(BufReader::new(f)).ok()).map(|d| sink.append(d)).is_some()
+            };
+            if !ok { drop(st); self.status.set_text(0, "Could not open that file."); return; }
+            sink.set_volume(self.gain(st.muted));
+            st.sink = Some(sink);
+            if st.play_list != list { st.perm.clear(); }
+            st.play_list = list;
+            st.current = Some(idx);
+        }
+        let (follow, active) = { let st = self.st.borrow(); (st.cursor_follows, st.active) };
+        if follow && active != list {
+            self.st.borrow_mut().active = list;
+            self.refresh_playlists();
+        }
+        self.refresh_list();
+        if follow || active == list { self.select_track(idx); }
+    }
+
+    fn gain(&self, muted: bool) -> f32 {
+        let pos = self.volume.pos();
+        if muted || pos == 0 { 0.0 } else { db_to_gain(MIN_DB * (100 - pos) as f32 / 100.0) }
+    }
+
+    fn volume_db_text(&self) -> String {
+        let pos = self.volume.pos();
+        if self.st.borrow().muted { "muted".into() } else if pos == 0 { "-∞ dB".into() } else { format!("{:.1} dB", MIN_DB * (100 - pos) as f32 / 100.0) }
+    }
+
+    fn play_selected(&self) {
+        let a = self.st.borrow().active;
+        if let Some(i) = self.focused() { self.start(a, i); }
+    }
+
+    fn play(&self) {
+        let (cur, paused) = { let st = self.st.borrow(); (st.current, st.paused) };
+        if paused {
+            if let Some(s) = &self.st.borrow().sink { s.play(); }
+            self.st.borrow_mut().paused = false;
+            self.refresh_list();
+        } else if cur.is_none() {
+            let a = self.st.borrow().active;
+            let i = self.focused().or_else(|| self.st.borrow().view.first().copied()).unwrap_or(0);
+            self.start(a, i);
+        }
+    }
+
+    fn pause(&self) {
+        {
+            let mut st = self.st.borrow_mut();
+            if st.current.is_none() { return; }
+            st.paused = !st.paused;
+            if let Some(s) = &st.sink { if st.paused { s.pause() } else { s.play() } }
+        }
+        self.refresh_list();
+    }
+
+    fn stop(&self) {
+        {
+            let mut st = self.st.borrow_mut();
+            if let Some(s) = st.sink.take() { s.stop(); }
+            st.current = None;
+            st.paused = false;
+        }
+        self.seek.set_pos(0);
+        self.refresh_list();
+        self.selection_info();
+    }
+
+    /// (playlist, track) to play next by the playback order (MECHANICS.md).
+    /// dir: +1 next, -1 previous. auto: the track ended by itself.
+    fn following(&self, dir: i32, auto: bool) -> Option<(usize, usize)> {
+        let (follow, active, pl, cur) = { let st = self.st.borrow(); (st.follow_cursor, st.active, st.play_list, st.current) };
+        // Playback follows cursor (flag of 0x549156/0x549251/0x549336): a focused item other than the
+        // playing one is played instead of stepping.
+        if follow {
+            if let Some(f) = self.focused() {
+                if pl != active || Some(f) != cur { return Some((active, f)); }
+            }
+        }
+        let list = if cur.is_some() { pl } else { active };
+        let n = self.st.borrow().lists[list].tracks.len();
+        if n == 0 { return None; }
+        let cur = if list == pl { cur.filter(|&c| c < n) } else { None };
+        let mode = self.order.selection().unwrap_or(0);
+        if mode == 3 { return self.shuffle_step(list, dir).map(|i| (list, i)); }
+        let Some(c) = cur else { return Some((list, if dir > 0 { 0 } else { n - 1 })) };
+        if mode == 2 && auto { return Some((list, c)); }
+        let wrap = mode == 1 || mode == 2;
+        let next = if dir > 0 {
+            if c + 1 < n { Some(c + 1) } else if wrap { Some(0) } else { None }
+        } else if c > 0 { Some(c - 1) } else if wrap { Some(n - 1) } else { None };
+        next.map(|i| (list, i))
+    }
+
+    /// Shuffle: walk a random permutation so every track plays once before repeating.
+    fn shuffle_step(&self, list: usize, dir: i32) -> Option<usize> {
+        let mut st = self.st.borrow_mut();
+        let n = st.lists[list].tracks.len();
+        if n == 0 { return None; }
+        if st.perm.len() != n {
+            let mut p: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() { let j = (st.rnd() % (i as u64 + 1)) as usize; p.swap(i, j); }
+            st.perm = p;
+            st.perm_pos = None;
+        }
+        if let Some(c) = st.current.filter(|_| st.play_list == list) { st.perm_pos = st.perm.iter().position(|&x| x == c); }
+        let pos = match st.perm_pos {
+            None => if dir > 0 { 0 } else { n - 1 },
+            Some(p) => if dir > 0 { (p + 1) % n } else { (p + n - 1) % n },
+        };
+        st.perm_pos = Some(pos);
+        Some(st.perm[pos])
+    }
+
+    fn next(&self) { if let Some((l, i)) = self.following(1, false) { self.start(l, i) } }
+    fn prev(&self) { if let Some((l, i)) = self.following(-1, false) { self.start(l, i) } }
+
+    fn random(&self) {
+        let pick = {
+            let mut st = self.st.borrow_mut();
+            let a = st.active;
+            let n = st.lists[a].tracks.len();
+            if n == 0 { None } else {
+                let mut r = (st.rnd() % n as u64) as usize;
+                if n > 1 && st.play_list == a && Some(r) == st.current { r = (r + 1) % n; }
+                Some((a, r))
+            }
+        };
+        if let Some((l, i)) = pick { self.start(l, i); }
+    }
+
+    fn seek_by(&self, delta: f64) {
+        let st = self.st.borrow();
+        if let Some(s) = &st.sink {
+            let len = st.playing().and_then(|t| t.secs).unwrap_or(u64::MAX) as f64;
+            let to = (s.get_pos().as_secs_f64() + delta).clamp(0.0, (len - 1.0).max(0.0));
+            let _ = s.try_seek(Duration::from_secs_f64(to));
+        }
+    }
+    fn seek_fwd(&self) { self.seek_by(10.0) }
+    fn seek_back(&self) { self.seek_by(-10.0) }
+
+    fn on_scroll(&self) {
+        let st = self.st.borrow();
+        if let Some(s) = &st.sink {
+            s.set_volume(self.gain(st.muted));
+            if let Some(len) = st.playing().and_then(|t| t.secs) {
+                let want = self.seek.pos() as f64 / 1000.0 * len as f64;
+                let have = s.get_pos().as_secs_f64();
+                if (want - have).abs() > 2.0 { let _ = s.try_seek(Duration::from_secs_f64(want)); }
+            }
+        }
+        drop(st);
+        self.status.set_text(0, &format!("Volume: {}", self.volume_db_text()));
+    }
+
+    /// Status line when stopped: selection count and length, or the playlist's.
+    fn selection_info(&self) {
+        if self.st.borrow().current.is_some() { return; }
+        let sel = self.selected();
+        let st = self.st.borrow();
+        let pl = &st.lists[st.active];
+        let (n, total, what) = if sel.len() > 1 {
+            (sel.len(), sel.iter().filter_map(|&i| pl.tracks[i].secs).sum::<u64>(), "selected")
+        } else {
+            (pl.tracks.len(), pl.tracks.iter().filter_map(|t| t.secs).sum::<u64>(), "in playlist")
+        };
+        self.status.set_text(0, &format!("Stopped. {} item{} {}, total length {}", n, if n == 1 { "" } else { "s" }, what, fmt_time(total)));
+    }
+
+    fn tick(&self) {
+        let shot = {
+            let mut st = self.st.borrow_mut();
+            st.frames += 1;
+            st.ticks += 1;
+            if st.shot.is_some() && st.frames >= 120 { st.shot.take() } else { None }
+        };
+        if let Some(path) = shot {
+            if let Some(h) = self.window.handle.hwnd() { capture(h as isize, &path); }
+            nwg::stop_thread_dispatch();
+            return;
+        }
+        if self.st.borrow().ticks % 15 != 0 { return; }
+        let info = {
+            let st = self.st.borrow();
+            match (st.playing(), &st.sink) {
+                (Some(t), Some(s)) => {
+                    let pos = s.get_pos().as_secs();
+                    if let Some(len) = t.secs { if len > 0 { self.seek.set_pos((pos * 1000 / len).min(1000) as usize); } }
+                    let ext = t.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+                    let state = if st.paused { "Paused" } else { "Playing" };
+                    Some((s.empty(), format!("{} | {} | {} - {} | {} / {} | {}", state, ext, t.artist, t.title, fmt_time(pos), t.secs.map(fmt_time).unwrap_or("?".into()), st.lists[st.play_list].name)))
+                }
+                _ => None,
+            }
+        };
+        let Some((ended, text)) = info else { return };
+        self.status.set_text(0, &text);
+        if ended {
+            if std::mem::take(&mut self.st.borrow_mut().stop_after) { self.mi_sac.set_checked(false); self.stop(); return; }
+            match self.following(1, true) { Some((l, i)) => self.start(l, i), None => self.stop() }
+        }
+    }
+
+    fn toggle_sac(&self) {
+        let v = { let mut st = self.st.borrow_mut(); st.stop_after = !st.stop_after; st.stop_after };
+        self.mi_sac.set_checked(v);
+    }
+    fn toggle_follow(&self) {
+        let v = { let mut st = self.st.borrow_mut(); st.follow_cursor = !st.follow_cursor; st.follow_cursor };
+        self.mi_follow.set_checked(v);
+    }
+    fn toggle_cursor(&self) {
+        let v = { let mut st = self.st.borrow_mut(); st.cursor_follows = !st.cursor_follows; st.cursor_follows };
+        self.mi_cursor.set_checked(v);
+    }
+    fn toggle_mute(&self) {
+        let v = { let mut st = self.st.borrow_mut(); st.muted = !st.muted; st.muted };
+        self.mi_mute.set_checked(v);
+        if let Some(s) = &self.st.borrow().sink { s.set_volume(self.gain(v)); }
+        self.status.set_text(0, &format!("Volume: {}", self.volume_db_text()));
+    }
+
+    /// Change the shown playlist's order or contents, keeping the playing track marked.
+    fn edit_active(&self, f: impl FnOnce(&mut Vec<Track>, &mut State)) {
+        let lost = {
+            let mut st = self.st.borrow_mut();
+            let a = st.active;
+            let here = st.play_list == a;
+            let cur = if here { st.playing().map(|t| t.path.clone()) } else { None };
+            let mut tracks = std::mem::take(&mut st.lists[a].tracks);
+            f(&mut tracks, &mut st);
+            st.lists[a].tracks = tracks;
+            if here { st.perm.clear(); }
+            match cur {
+                Some(p) => { let n = st.lists[a].tracks.iter().position(|t| t.path == p); st.current = n; n.is_none() }
+                None => false,
+            }
+        };
+        if lost { self.stop(); }
+        self.after_edit();
+    }
+
+    fn sort_by(&self, col: i32, desc: bool) {
+        self.edit_active(|tracks, _| {
+            let key = |t: &Track| -> (String, u64, String) { match col {
+                1 => (format!("{}\u{1}{}", t.artist.to_lowercase(), t.album.to_lowercase()), t.trackno.unwrap_or(0) as u64, t.title.to_lowercase()),
+                2 => (String::new(), t.trackno.unwrap_or(0) as u64, t.title.to_lowercase()),
+                4 => (String::new(), t.secs.unwrap_or(0), String::new()),
+                5 => (t.path.to_string_lossy().to_lowercase(), 0, String::new()),
+                _ => (t.title.to_lowercase(), 0, String::new()),
+            }};
+            tracks.sort_by(|a, b| key(a).cmp(&key(b)));
+            if desc { tracks.reverse(); }
+        });
+    }
+
+    fn sort(&self, data: &nwg::EventData) {
+        if let nwg::EventData::OnListViewItemIndex { column_index, .. } = data {
+            let col = *column_index as i32;
+            if col == 0 { return; }
+            let desc = { let mut st = self.st.borrow_mut(); st.sort_desc = st.sort_col == col && !st.sort_desc; st.sort_col = col; st.sort_desc };
+            self.sort_by(col, desc);
+        }
+    }
+    fn sort_artist(&self) { self.sort_by(1, false) }
+    fn sort_title(&self) { self.sort_by(3, false) }
+    fn sort_path(&self) { self.sort_by(5, false) }
+
+    fn randomize(&self) {
+        self.edit_active(|tracks, st| {
+            for i in (1..tracks.len()).rev() { let j = (st.rnd() % (i as u64 + 1)) as usize; tracks.swap(i, j); }
+        });
+    }
+
+    fn remove_selected(&self) {
+        let sel = self.selected();
+        if sel.is_empty() { return; }
+        self.edit_active(|tracks, _| { for &i in sel.iter().rev() { if i < tracks.len() { tracks.remove(i); } } });
+    }
+
+    fn crop(&self) {
+        let sel = self.selected();
+        if sel.is_empty() { return; }
+        self.edit_active(|tracks, _| {
+            let keep: Vec<Track> = sel.iter().filter_map(|&i| tracks.get(i).cloned()).collect();
+            *tracks = keep;
+        });
+    }
+
+    fn remove_dupes(&self) {
+        self.edit_active(|tracks, _| {
+            let mut seen = std::collections::HashSet::new();
+            tracks.retain(|t| seen.insert(t.path.to_string_lossy().to_lowercase()));
+        });
+    }
+
+    fn remove_dead(&self) {
+        self.edit_active(|tracks, _| tracks.retain(|t| t.path.exists()));
+    }
+
+    fn select_all(&self) {
+        for i in 0..self.list.len() { self.list.select_item(i, true); }
+        self.selection_info();
+    }
+
+    fn search_changed(&self) {
+        self.st.borrow_mut().filter = self.search.text();
+        self.refresh_list();
+    }
+
+    fn properties(&self) {
+        let Some(i) = self.focused() else { return };
+        let t = { let st = self.st.borrow(); st.lists[st.active].tracks[i].clone() };
+        let mut info = format!("Artist: {}\r\nTitle: {}\r\nAlbum: {}\r\nTrack: {}\r\nLength: {}\r\n",
+            t.artist, t.title, t.album, t.trackno.map(|n| n.to_string()).unwrap_or_default(), t.secs.map(fmt_time).unwrap_or("?".into()));
+        if let Ok(tf) = lofty::read_from_path(&t.path) {
+            use lofty::prelude::*;
+            let p = tf.properties();
+            if let Some(b) = p.audio_bitrate() { info += &format!("Bitrate: {} kbps\r\n", b); }
+            if let Some(r) = p.sample_rate() { info += &format!("Sample rate: {} Hz\r\n", r); }
+            if let Some(c) = p.channels() { info += &format!("Channels: {}\r\n", c); }
+            if let Some(tag) = tf.primary_tag().or_else(|| tf.first_tag()) {
+                if let Some(g) = tag.genre() { info += &format!("Genre: {}\r\n", g); }
+                if let Some(y) = tag.year() { info += &format!("Year: {}\r\n", y); }
+            }
+        }
+        let size = std::fs::metadata(&t.path).map(|m| m.len()).unwrap_or(0);
+        info += &format!("File size: {:.1} MB\r\nPath: {}", size as f64 / 1_048_576.0, t.path.display());
+        nwg::modal_info_message(&self.window, "Properties", &info);
+    }
+
+    fn open_folder(&self) {
+        let Some(i) = self.focused() else { return };
+        let p = { let st = self.st.borrow(); st.lists[st.active].tracks[i].path.clone() };
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+    }
+
+    fn key(&self, data: &nwg::EventData) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+        let k = data.on_key();
+        let ctrl = unsafe { GetKeyState(0x11) } < 0;
+        let alt = unsafe { GetKeyState(0x12) } < 0;
+        match k {
+            x if x == nwg::keys::DELETE => self.remove_selected(),
+            x if x == nwg::keys::RETURN && alt => self.properties(),
+            x if x == nwg::keys::RETURN => self.play_selected(),
+            x if x == nwg::keys::SPACE => self.pause(),
+            0x41 if ctrl => self.select_all(),
+            0x46 if ctrl => self.search.set_focus(),
+            0x25 if ctrl => self.seek_back(),
+            0x27 if ctrl => self.seek_fwd(),
+            _ => {}
+        }
+    }
+
+    fn exit(&self) {
+        nwg::stop_thread_dispatch();
+    }
+}
+

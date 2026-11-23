@@ -1,0 +1,44 @@
+# Tunebox
+
+A private, from-scratch music player for Windows modelled on **foobar2000**, written in **Rust** with a **Slint** UI (no egui).
+Playback rules were taken from a static analysis of `foobar2000.exe` (see [`docs/MECHANICS.md`](docs/MECHANICS.md)).
+
+![Tunebox](docs/screenshots/current.png)
+
+## Features
+- Playlists with undo/redo, playback queue, resume of last track/position
+- Playback orders: Default, Repeat (playlist), Repeat (track), Shuffle (tracks); cursor/playback follow modes
+- Formats via rodio/symphonia (MP3, FLAC, WAV, OGG, M4A/AAC) plus Opus (`opus` + `ogg`)
+- Media library (folder scan, artist/album tree, search)
+- 10-band equalizer with preamp & presets, spectrum + peak visualizer
+- ReplayGain (track/album) and an EBU R128 scanner that writes tags
+- File tools: convert to WAV, rename from tags, move, send to recycle bin
+- Global media keys, light/dark theme
+
+## Build & run
+Requirements: Rust (stable, MSVC toolchain) and CMake (needed by the `opus` crate; `.cargo/config.toml` sets `CMAKE_POLICY_VERSION_MINIMUM`).
+
+```powershell
+cargo run --release
+```
+
+`tunebox.exe --screenshot out.png` renders the window for ~2 s, saves a PNG and exits.
+
+## Layout
+| Path | Contents |
+|---|---|
+| `src/main.rs` | App entry, UI wiring and event handlers |
+| `src/core.rs` | Player state, playlists, playback orders, persistence |
+| `src/dsp.rs` | Equalizer, sample tap, spectrum/peak analysis |
+| `src/tools.rs` | Library scan, ReplayGain scan, convert/rename/move, media keys |
+| `src/opusfile.rs` | Opus/Ogg decoder |
+| `ui/app.slint` | Slint UI definition (Fluent style) |
+| `build.rs` | Slint compile + Windows manifest |
+| `docs/` | Mechanics sheet (`MECHANICS.md`, `mechanics.json`), screenshots, reverse-engineering notes and evidence (`reverse-engineering/`) |
+| `archive/legacy-nwg/` | Earlier native-windows-gui prototype fragments (not built) |
+| `archive/patch-scripts/` | One-off Python scripts used to apply feature batches (already applied) |
+| `research/craft-run/` | Metadata and logs from the generation run (checks, activity log, usage) |
+
+## Status
+Builds and starts; playback mechanics are documented but not yet measured against the original at runtime.
+Private project — not affiliated with foobar2000.
