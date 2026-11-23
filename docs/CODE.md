@@ -10,9 +10,9 @@ are the ones in `scripts/` and `tests/`; the names and arguments below are their
 
 | Path | What it holds |
 |---|---|
-| `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v2`, `src/host.cpp` the SDK wrappers and callbacks, `src/mdplay_abi.h` the C ABI, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
-| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format, `playlist.rs` the playlist element, `ui/tests.rs`, `layout/tests.rs` and `playlist/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
-| `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `testbed-resize.ps1`, `measure.ps1`, `test-wavs.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
+| `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v2`, `src/host.cpp` the SDK wrappers, callbacks and album groups, `src/mdplay_abi.h` the C ABI, `src/pure.h` the shim's SDK-free arithmetic and `src/pure_test.cpp` its test program (not in the DLL), `src/timing.h` the timing sink, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
+| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format, `playlist.rs` the playlist element with `playlist/columns.rs` (the column model and its geometry) and `playlist/rows.rs` (the row map), `ui/tests.rs`, `layout/tests.rs` and `playlist/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
+| `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `testbed-resize.ps1`, `measure.ps1`, `test-wavs.ps1`, `test-shim.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
 | `tests/` | `shots.ps1`, the shot runner's wrapper. |
 | `tools/` | The release's scripts: `changelog-notes.ps1` reads `CHANGELOG.md` for the version, the notes and whether anything is due; `test-changelog-notes.ps1` is its self-test. |
 | `docs/` | `STATE.md`, `PLAN.md`, `DECISIONS.md`, `DESIGN.md`, `CODE.md`, `CI.md`, `PHASE1.md`, `screenshots/`; `MECHANICS.md`, `mechanics.json` and `reverse-engineering/` are reference for the old standalone player. |
@@ -72,26 +72,54 @@ cargo test --release --workspace --no-fail-fast
 ```
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
-calls, and `layout.rs` is pure. There are 88 tests in `ui-rs/src/ui/tests.rs`, covering the volume
-curve and its wheel, seek math and drags, `fmt_time`, the order list and dropdown, popup keys and
-clicks, `cancel_drag` (a cancelled drag keeps and saves what it moved to), status override and
-title, layout at several sizes and at 150%, the timer rules, the layout area (divider hover and
-cursor, drag from the centre and off it, minimums, no repaint without a change, tab stacks, tab
-hover and click, and what is saved and when it is), the playlist in the window (a click selects and
-focuses, a double click plays but not on the scrollbar, the wheel scrolls, the list keys
-move/select/play and go to foobar2000 until the playlist is clicked, a scrollbar press reads the
-rows it jumped to, a resize and a DPI change read the rows that came into view, a tab or a layout
-that newly shows the playlist reads its rows at once, the scrollbar drags, an event drops edited
-titles) and painting every state. There are 33 in `ui-rs/src/layout/tests.rs`: fractions, minimums,
-dividers, tab strips and their hit test, the active tab, an element finding its own area, the
-default layout, drag clamping, the text format's round trip, and its refusal of malformed input, of
-a repeated element id, of trees too deep, of trees with too many nodes, and of oversized text.
-There are 24 in `ui-rs/src/playlist/tests.rs`: the visible-row window, row hit testing through the
+calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs` are pure. There are 173.
+
+There are 92 in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel, seek math and
+drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag` (a cancelled
+drag keeps and saves what it moved to), status override and title, layout at several sizes and at
+150%, the timer rules, the layout area (divider hover and cursor, drag from the centre and off it,
+minimums, no repaint without a change, tab stacks, tab hover and click, and what is saved and when
+it is), the playlist in the window (a click selects and focuses, a double click plays but not on
+the scrollbar, the wheel scrolls, the list keys move/select/play and go to foobar2000 until the
+playlist is clicked, a scrollbar press reads the rows it jumped to, a resize and a DPI change read
+the rows that came into view, a tab or a layout that newly shows the playlist reads its rows at
+once, the scrollbar drags, an event drops edited titles, `MDP_EV_GROUPS` regroups and keeps the
+cells, a click or a double click on a header selects and plays nothing, Down steps over a header
+onto the next album) and painting every state.
+
+There are 33 in `ui-rs/src/layout/tests.rs`: fractions, minimums, dividers, tab strips and their
+hit test, the active tab, an element finding its own area, the default layout, drag clamping, the
+text format's round trip, and its refusal of malformed input, of a repeated element id, of trees
+too deep, of trees with too many nodes, and of oversized text.
+
+There are 45 in `ui-rs/src/playlist/tests.rs`: the visible-row window, row hit testing through the
 scroll, clamping, that only on-screen rows are formatted and kept (and that a long scroll past the
 cache limit leaves the visible rows titled), the selection window, a failed selection read that is
 not an empty playlist, the click's own selection, the scrollbar and its drag, an item index outside
-the playlist, and that the marks, the partly scrolled row and the empty state are drawn. One more
-test is the shot runner below.
+the playlist, and that the marks, the partly scrolled row and the empty state are drawn; and, for
+the columns and groups, the column spans with their minimum and their cut, right alignment,
+`split_cells` on malformed replies, one host call per row, the row map and the maps it refuses,
+that only the headers on screen are formatted and the groups are read once per change, pending
+groups (flat with no map, the old headers kept at the same count, nothing asked until the event),
+the scroll limit counting headers, revealing an album's first item with its header, the top item
+kept and the first header shown when the groups arrive, the selection read for items rather than
+rows, a header never drawn selected, a map built for another count, a cell cut on a character, and
+that `host.rs`'s event numbers and limits match `mdplay_abi.h`.
+
+There are 2 in `ui-rs/src/win.rs`: an event the borrowed app could not take is latched and
+delivered once it is free. One more test is the shot runner below.
+
+The shim's own arithmetic is tested apart, with no foobar2000 and no Cargo:
+
+```powershell
+.\scripts\test-shim.ps1
+```
+
+It finds Visual Studio as `build.ps1` does, builds `component\src\pure_test.cpp` with
+`cl /std:c++20 /EHsc /W4 /WX` into `component\build\pure_test\`, runs it, and fails on a compile
+error or a non-zero exit. Its checks bind `pure.h`: the UTF-8 cut, row packing, the group starts and
+the group state machine (an out-of-date completion, an info-only change during a build, a failed
+build). `pure_test.cpp` is not in the vcxproj, so it is not in the DLL.
 
 fmt and clippy must be clean before a push; CI fails on either.
 
@@ -106,11 +134,13 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The twenty-three states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
+The twenty-eight states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,
 `layout-splitter-drag`, `layout-tabs`, `layout-tab-hover`, `layout-tab-click`, `playlist-empty`,
-`playlist-many`, `playlist-scrollbar-drag`, `playlist-selection`, `playlist-tab`. A new visible state goes into both `NAMES` and the test. The
+`playlist-many`, `playlist-scrollbar-drag`, `playlist-selection`, `playlist-tab`,
+`playlist-columns`, `playlist-grouped`, `playlist-grouped-scrolled`, `playlist-grouped-narrow`,
+`playlist-grouped-150`. A new visible state goes into both `NAMES` and the test. The
 test prints the warm paint time of each state and fails at 100 ms, and prints the time of 100 parses
 of the shipped layout tree (the one thing the launch path adds, D-015).
 
@@ -122,6 +152,13 @@ in a tab stack with the empty message, `playlist-many` five hundred rows scrolle
 scrollbar thumb, `playlist-scrollbar-drag` the same rows with the thumb held mid-drag,
 `playlist-selection` a playing mark on one row, three selected rows and the focus
 frame, and `playlist-tab` the playlist's tab clicked in a stack of three, its rows drawn at once.
+The columns and groups: `playlist-columns` 40 flat rows in the five columns at 1100x700 (numbers
+right-aligned, a playing row, a selected and focused row); `playlist-grouped` six albums of ten
+under their headers (one album with no date, one track with a guest artist), with a playing row, a
+selection of three and the focus; `playlist-grouped-scrolled` the same scrolled 13.5 rows, a header
+mid-view and the top row cut; `playlist-grouped-narrow` at 660x420, the flexible columns at their
+minimum, cells elided and the right columns cut; `playlist-grouped-150` `playlist-grouped` at
+150%.
 
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the
 same size are identical, and writes nothing.
@@ -215,6 +252,14 @@ instance (also no window is touched):
 .\testbed\foobar2000.exe /add .\testbed\tracks\*.wav
 ```
 
+`-Albums <n>` splits the tracks into `n` runs of consecutive tracks, each its own album
+(`Test Album 1`, ...) with one artist, so album grouping has real groups to draw; without it every
+track is on `Test Album` with cycling artists, which makes nearly one group per track.
+
+```powershell
+.\scripts\test-wavs.ps1 -Count 12 -Albums 3    # three albums of four tracks
+```
+
 They are digital silence, so a run is inaudible. Each is two seconds long, so playback moves on by
 itself; take a shot within a second of starting one. `/add` of the same path adds it again, which
 is how a playlist gets long enough to scroll.
@@ -223,8 +268,21 @@ Coordinates at 100% in a wide window, from `docs/PHASE1.md` and `layout()`: tran
 at x = 27, 63, 99, 135, 171, 207, y = 23; order dropdown x 240..390; volume x 408..528 (its groove is
 inset 8, so the drawn track is 416..520); seekbar y 46..76; menu button x = client width - 27. The
 default layout's playlist slot at 1100x700 is x 276..1100, y 76..494, one row 22 px, so row `i` is
-centred at y = 87 + 22·`i`; its scrollbar is the last 12 px of that slot. Prefer deriving positions
+centred at y = 87 + 22·`i` in a flat playlist (a grouped one has a header row above each album's
+first track, so count rows, not items); its scrollbar is the last 12 px of that slot. Prefer deriving positions
 from `layout()` the way `shots.rs` does.
+
+### The shim's environment variables
+
+Read once, at the first `mdp_host_pl_groups` or the first timing line, whichever comes first; an
+absent, empty or malformed value is ignored. Set them in the shell before `start-testbed.ps1`, whose
+foobar2000 inherits them.
+
+| Variable | Effect |
+|---|---|
+| `MDPLAY_GROUP_SYNC_MAX=<n>` | the largest playlist whose groups are built on the main thread (default 2000); `0` sends every build to the worker, so the 60-item testbed can drive that path |
+| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first `WM_PAINT` comes after and is not in it), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)` |
+| `MDPLAY_LOG_FILE=<path>` | with `MDPLAY_LOG_TIMING`, the same lines appended to that file, one open-append-close each, so an off-screen run whose console cannot be read gets them too |
 
 ## Measure
 
@@ -247,9 +305,14 @@ Frame time comes from the shot runner's per-state warm paint time. That is the p
 bitmap, not the `SetDIBitsToDevice` blit, and it runs off-screen, so it is a lower bound for what a
 window costs.
 
-Startup time and the memory added over Default UI have **not** been measured. The intended way is
-written in `docs/PLAN.md`: the time `win::create` takes between `mdp_ui_init` and the first frame,
-and start-to-window of the testbed with mdplay against the same testbed configured for Default UI.
+Startup time is read from the shim's `ui_init` line (`MDPLAY_LOG_TIMING=1`, with
+`MDPLAY_LOG_FILE` for an off-screen run): it times `mdp_ui_init` from entry to return. That is
+the budget's span less the first paint, which runs afterwards from foobar2000's message loop and is
+not timed (a warm paint is 1–2.3 ms in the shot runner). For a cold figure, persist a playlist (`/add`, then `stop-testbed.ps1`)
+and start a fresh testbed process over it; take three starts per size, and read the
+`groups ... first` line beside it. The figures are in `docs/STATE.md`. The memory added over
+Default UI has **not** been measured; the intended way is in `docs/PLAN.md`: private bytes of the
+testbed with mdplay against the same testbed configured for Default UI.
 
 ## Install
 
@@ -279,8 +342,8 @@ Default UI stays installed: without `foo_ui_std.dll` foobar2000 2.26.3 refuses t
 
 ## CI
 
-`.github/workflows/ci.yml` runs fmt, clippy, the tests, the shot runner and the DLL build on
-`windows-latest`; `docs/CI.md` lists the steps. Run all of it locally first and let CI confirm.
+`.github/workflows/ci.yml` runs fmt, clippy, the tests, the shot runner, the DLL build and its
+check, and the shim's pure test on `windows-latest`; `docs/CI.md` lists the steps. Run all of it locally first and let CI confirm.
 
 ## Release
 

@@ -298,3 +298,71 @@ stays in mdplay rather than markdown-shared-rs: it is the foobar2000 bridge, not
 Would overturn it: hosting Default UI's playlist element in Phase 4 instead, or the owner's
 columns and album grouping needing more than one format string — then the element grows its own
 column model, still reading foobar2000's items rather than storing them.
+
+## D-017. The playlist view has its own column model, formatted one row per call
+
+**2026-11-24.** Replaces D-016's one format string (D-016 named this as what would overturn it).
+`ui-rs/src/playlist/columns.rs` holds the columns: a name, a cell (foobar2000's playing indicator,
+drawn by mdplay, or a title-format script), a fixed or weighted width and an alignment. The shipped
+model is Default UI's stock five: Playing; Artist/album `[%album artist%][ - %album%]`; Track no
+`[%discnumber%.]%tracknumber%`, right; Title / track artist `%title%[ // %track artist%]`; Duration
+`[%length%]`, right. A row is formatted by one `mdp_host_pl_format_row` call that takes every
+script and answers NUL-separated texts, each through the playlist's own formatter, so `%list_index%`
+and friends behave as before. `mdp_host_pl_format_item` is removed. The columns are not stored and
+cannot be edited in this slice. The shim's title-format cache gained a larger bound (256 entries), a
+no-allocation lookup and a remembered compile failure. The shim's cut, row packing, key hash, group
+starts and group state machine live in an SDK-free `component/src/pure.h` with its own test program
+(`pure_test.cpp`, run by `scripts/test-shim.ps1`).
+
+Why: the owner's columns are Default UI's (their configuration holds no custom playlist-view
+columns), and widths, alignment and elision need each column's text apart; NUL cannot occur in a
+formatted text, so the reply is unambiguous, and one call per row keeps the cost per visible row at
+one handle lookup (D-016's virtualisation is unchanged). Nothing is stored because nothing could
+write it yet: a stored format with no editor is only a migration burden.
+
+Would overturn it: a column editor (then the model gets its own cfg_string and a versioned text, as
+D-015 did for the layout), or a column needing playback fields per tick.
+
+## D-018. Album groups are found by the shim, mapped to rows by the view, built off the main thread above 2000 items
+
+**2026-11-24.** Refines D-016's "stores nothing": the shim keeps one derived index, the group start
+items of the active playlist, never a copy of its items. Item 0 starts a group and item i starts one
+when `[%album artist% - ]['['%date%']' ]%album%`, formatted from its own static info, differs from
+item i-1's; the header text is formatted by the same code, so it always reads as its key. Each group
+gets a header row of the same height as a track row above it, never collapsed. The view turns the
+starts into a row map (row of item, item or header of row, each a binary search). Groups are built
+on the first `mdp_host_pl_groups` call after a playlist content change, infos read in batches of
+4096 (`metadb_v2::queryMulti_`) where available, else one `get_info_ref` per item: on the main
+thread up to 2000 items, otherwise on a below-normal `fb2k::splitTask` worker with `run_hook`,
+installed through `fb2k::inMainThread` only if no change came since (a generation counter), and
+announced by `MDP_EV_GROUPS`. Both paths use `queryMulti_`, never `queryMultiParallel_`: the plain
+query calls back on the calling thread, so one compiled script is never run on two threads at once,
+and the SDK does not say `run_hook` may be. Both paths go through the same state machine. An
+info-only change (`on_items_modified`) during a build lets it finish and asks once more, so a burst
+costs one rebuild. `initquit::on_init` keeps the groups the first load built when the active
+playlist and its item count are still the ones that build saw, so a start runs one pass, not two;
+the residual risk is a change between that load and `on_init` that keeps the count (a tag edit, an
+in-place replace), whose headers show the old text until the next change. Until the groups arrive
+the view keeps its previous headers when the item count is unchanged, and is drawn flat otherwise;
+the top item stays where it was when the headers arrive, and when that item is the first of its
+album and had no header above it, the new header becomes the top row. Selection changes never
+regroup. A build whose completion could not be posted leaves the groups pending until the next
+playlist change.
+
+Why: header rows move every row below them, so the scroll limit, the scrollbar and hit testing need
+the count of headers above any row, and that needs every item's key once; at the owner's playlist
+sizes that is not cheap enough for the main thread or the 50 ms startup budget. 2000 items is kept
+as the threshold because a 2000-item playlist's first pass on a fresh testbed start cost 4.75–4.99
+ms (1.50 ms warm, after `/add`), under the 10 ms the threshold allows; 20 000 items took 38–43 ms on
+the worker, off the main thread, and 13.78 ms when forced onto the main thread
+(`MDPLAY_GROUP_SYNC_MAX=100000`, which made `ui_init` 24.70 ms). Measured as the shim's `ui_init`
+(`mdp_ui_init` with `App::new`, the first load and the main-thread pass; the first `WM_PAINT`
+comes after it from foobar2000's message loop and is not in the figure), a start
+cost 5.6–6.3 ms with an empty playlist, 10.5–16.2 ms with 2000 items persisted and 10.1–17.1 ms
+with 20 000; there is no figure from before this slice, since the timing line is new, and the empty
+playlist is the nearest baseline. So the first build after a start is not sent to the worker
+regardless (`g_group_first_async` stays false). Nothing polls: a build happens only after
+foobar2000 says the items changed (D-011).
+
+Would overturn it: run_hook proving unsafe off the main thread (then a chunked main-thread build), a
+measured pass so fast that the worker is not needed, or collapsible groups (then the map gains state).

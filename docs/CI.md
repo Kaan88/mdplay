@@ -37,11 +37,11 @@ otherwise.
 3. `Swatinem/rust-cache@v2`, `workspaces: ui-rs`, `key: ui-rs`.
 4. `cargo fmt --all --check`.
 5. `cargo clippy --release --workspace --all-targets -- -D warnings`.
-6. `cargo test --release --workspace --no-fail-fast` - the 145 unit tests, and the shot-runner test,
+6. `cargo test --release --workspace --no-fail-fast` - the 172 unit tests, and the shot-runner test,
    which here writes no PNG (no `MDPLAY_SHOTS_DIR`). The target and rustflags come from
    `ui-rs/.cargo/config.toml`: `x86_64-pc-windows-msvc`, `+crt-static`, `windows_raw_dylib`.
 7. **Shot runner (smoke test)** — `if: ${{ !cancelled() }}`, `working-directory: .` (the repository
-   root, overriding the job default), `shell: pwsh`, `./tests/shots.ps1`. It renders the twenty-three
+   root, overriding the job default), `shell: pwsh`, `./tests/shots.ps1`. It renders the twenty-eight
    states into `ui-rs/target/shots`, checks every named PNG exists and is a PNG, and prints each
    state's warm paint time. Because of the `!cancelled()` condition it runs even after fmt, clippy
    or the tests failed, so a broken check still produces pictures to look at.
@@ -66,7 +66,13 @@ otherwise.
 5. **No C++ runtime dependency** — `shell: pwsh`, `./scripts/check_dll.ps1`. It runs
    `dumpbin /dependents` on the DLL, fails if anything imports `msvcp*`, `vcruntime*`, `concrt*`,
    `vccorlib*`, `ucrtbase` or `api-ms-win-crt*`, and fails if `shared.dll` is not imported (D-007).
-6. `actions/upload-artifact@v7`, artifact `foo_ui_mdplay`, path
+6. **The shim's pure test (pure_test.cpp, not part of the DLL)** — `shell: pwsh`,
+   `./scripts/test-shim.ps1`. It finds Visual Studio through `vswhere`, builds
+   `component/src/pure_test.cpp` with `cl /std:c++20 /EHsc /W4 /WX` into
+   `component/build/pure_test/` and runs it: the UTF-8 cut, row packing, the group starts and the
+   group-build state machine of `component/src/pure.h`. A warning, a compile error or a failed check
+   fails the job.
+7. `actions/upload-artifact@v7`, artifact `foo_ui_mdplay`, path
    `dist/foo_ui_mdplay.fb2k-component`, `if-no-files-found: error`, `retention-days: 14`.
 
 ## What `ci.yml` does not do
@@ -142,6 +148,7 @@ cd ..
 .\tests\shots.ps1
 .\scripts\build.ps1
 .\scripts\check_dll.ps1
+.\scripts\test-shim.ps1
 ```
 
 The release has no local equivalent beyond those, except the changelog half, which runs on its own:

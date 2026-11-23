@@ -22,18 +22,23 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 | File | What it holds |
 |---|---|
 | `component/src/ui.cpp` | the `user_interface_v2` service |
-| `component/src/host.cpp` | SDK wrappers behind the C ABI, and the callbacks |
+| `component/src/host.cpp` | SDK wrappers behind the C ABI, the callbacks, the album groups |
 | `component/src/mdplay_abi.h` | the C ABI, both directions |
+| `component/src/pure.h` | the shim's SDK-free arithmetic: UTF-8 cut, row packing, key hash, group starts, the group state machine |
+| `component/src/pure_test.cpp` | the test program for `pure.h`; not part of the DLL (`scripts/test-shim.ps1`) |
+| `component/src/timing.h` | `mdplay_timing`, the shim's timing sink (`MDPLAY_LOG_TIMING`); not part of the ABI |
 | `component/src/main.cpp` | the component's version block and file-name check |
 | `ui-rs/src/lib.rs` | the exported `mdp_ui_*` functions, `guard` |
 | `ui-rs/src/win.rs` | the window, its procedure, placement, the timer, the blit |
 | `ui-rs/src/ui.rs` | `App`: state, toolbar geometry, painting, input; no Win32 calls |
 | `ui-rs/src/layout.rs` | the layout tree: splits, tab stacks, slots, the solver and the text format; no Win32 |
 | `ui-rs/src/layout/tests.rs` | tests of the tree, the solver and the format |
-| `ui-rs/src/playlist.rs` | the playlist element: virtualised rows, selection and marks, scroll; no Win32 |
-| `ui-rs/src/playlist/tests.rs` | tests of the element's rows, geometry, selection and drawing |
+| `ui-rs/src/playlist.rs` | the playlist element: virtualised rows, columns, group headers, selection and marks, scroll; no Win32 |
+| `ui-rs/src/playlist/columns.rs` | the shipped column model, the group script, and the pure column geometry |
+| `ui-rs/src/playlist/rows.rs` | `RowMap`: which row is a header and which an item, pure |
+| `ui-rs/src/playlist/tests.rs` | tests of the element's rows, columns, groups, geometry, selection and drawing |
 | `ui-rs/src/ui/tests.rs` | the unit tests, over the fake host |
-| `ui-rs/src/ui/shots.rs` | the shot runner: twenty-three states to PNG, no window |
+| `ui-rs/src/ui/shots.rs` | the shot runner: twenty-eight states to PNG, no window |
 | `ui-rs/src/host.rs` | safe wrappers of the shim's functions; a fake of the host under test |
 | `ui-rs/src/theme.rs` | the colours, as constants and as an mdshared `Palette` |
 
@@ -46,14 +51,31 @@ and `show_now_playing` forward to Rust. `query_capability` answers no to everyth
 
 `host.cpp` holds the wrappers. Every `mdp_host_*` runs under `MDP_TRY`/`MDP_CATCH`: a C++ exception
 is reported with `console::complain` and the function returns a safe default (D-007). Compiled
-title-format scripts are cached in a file-scope map and cleared at shutdown. It registers two
+title-format scripts are cached in a file-scope map shared by the status bar, the window title, the
+columns and the group key: looked up by `string_view` (no allocation for a hit), a script that does
+not compile kept as a null entry (one compile, not one per row per frame), bounded at 256 entries
+with a wholesale clear as the last resort, and cleared at shutdown. It registers two
 callbacks, both forwarding to `mdp_ui_event`: a `play_callback_static` (new track, stop, pause,
 seek, time, volume, dynamic info, edited) and, between `initquit::on_init` and `on_quit`,
 `playlist_callback_single` handlers for the playback order and for the active playlist
 (`MDP_EV_PLAYLIST` when its items change, `MDP_EV_SELECTION` when the selection or focus moves).
 `on_init` makes its two callbacks inside a `try`: an allocation that threw there would unwind
 through foobar2000's own start-up, so a failure only leaves the callbacks out. Nothing subscribes to
-`on_items_modified_fromplayback`, which would fire on every playback tick.
+`on_items_modified_fromplayback`, which would fire on every playback tick. Every playlist content
+callback marks the album groups stale before it raises `MDP_EV_PLAYLIST` (see the playlist view);
+`on_items_modified` marks them stale as an info-only change. At its end `on_init` raises one
+`MDP_EV_PLAYLIST`, because the first load inside `mdp_ui_init` ran before the callbacks were
+registered; it keeps the groups that load built when the active playlist and its item count are the
+ones the build saw, so a start runs one group pass, not two (D-018 names the residual risk).
+`mdp_host_shutdown` marks the groups stale too, which aborts a running build and makes its late
+completion find a newer generation.
+
+The arithmetic of the shim (the UTF-8 cut, row packing, the FNV-1a key hash, the group starts and
+the group state machine) is in `pure.h`, which includes no SDK header; `host.cpp` reaches that
+arithmetic only through it, so `pure_test.cpp` tests the code the DLL ships. `ui.cpp` times
+`mdp_ui_init` with `QueryPerformanceCounter` and, only with `MDPLAY_LOG_TIMING` set, reports it
+through `mdplay_timing` (`timing.h`) as `mdplay timing: ui_init X ms`, to the console and, with
+`MDPLAY_LOG_FILE` set, appended to that file; a failure on the way is ignored.
 
 ## The C ABI
 
@@ -67,12 +89,33 @@ yet) and `mdp_ui_event(kind, value)`. The shim exports `mdp_host_pb_command`, `p
 keyboard shortcuts through `keyboard_shortcut_manager::on_keydown_auto`), `cfg_get/cfg_set` (the
 saved placement), `layout_get/layout_set` (the saved layout tree, its own `cfg_string`, D-015),
 `log` (the console) and `shutdown`, plus the active playlist's `pl_count`, `pl_focus`,
-`pl_playing`, `pl_format_item(script, item, buf, cap)`, `pl_selection(first, buf, cap)` (one byte
-per item, for the window the view shows) and the actions `pl_select(item)` and `pl_play(item)`.
-Strings are UTF-8. Buffer functions return the number of bytes written or -1; `pl_selection` is the
-one that does not fill a string: it returns the active playlist's item count, or -1 when it could
-not read, which is why `host::pl_selection` answers `Option` and a failed read is not an empty
-playlist.
+`pl_playing`, `pl_format_row`, `pl_groups`, `pl_group_text`, `pl_selection(first, buf, cap)` (one
+byte per item, for the window the view shows) and the actions `pl_select(item)` and `pl_play(item)`.
+Strings are UTF-8. Buffer functions return the number of bytes written without the NUL, or -1;
+three answer otherwise:
+
+- `pl_selection` fills no string: it returns the active playlist's item count, or -1 when it could
+  not read, which is why `host::pl_selection` answers `Option` and a failed read is not an empty
+  playlist.
+- `pl_format_row(index, scripts, count, buf, cap)` formats `count` scripts (1 to
+  `MDP_ROW_SCRIPTS_MAX` = 16) against one item through the playlist's own formatter and writes the
+  texts in order, each followed by a NUL, each cut on a UTF-8 boundary to `MDP_CELL_MAX - 1` = 1023
+  bytes and to what leaves room for the NULs after it. It returns the bytes written with every NUL
+  included, or -1. `host::split_cells` parses the reply and refuses anything that is not exactly
+  `count` pieces ending in a NUL, with no path that can panic.
+- `pl_groups(script, starts, cap)` returns the number of album groups and writes the first `cap`
+  start items (a NULL `starts` or `cap` <= 0 asks the count only); 0 for an empty or absent
+  playlist, -1 for no groups (no script, one that does not compile, a failed build), and -2 while a
+  build runs on the worker, after which `MDP_EV_GROUPS` (10) says to ask again. `host::pl_groups`
+  answers `Groups::Ready(starts)`, `Pending` or `Off`, and `Off` unless its second call (the fill)
+  answers the count its first one did.
+
+`pl_group_text(index, script, buf, cap)` formats the group script for one item exactly as the key
+is formatted (static info, no playlist or playback fields), so a header reads as its key. Events
+from the shim are `MDP_EV_PLAYLIST` (8), `MDP_EV_SELECTION` (9) and `MDP_EV_GROUPS` (10);
+`MDP_EV_GROUPS` is raised from an `fb2k::inMainThread` callback, never inside another `mdp_host_*`
+call. `playlist/tests.rs` reads `mdplay_abi.h` with `include_str!` and fails if its event numbers
+and its two limits differ from `host.rs`'s constants.
 Everything is called on the main thread only.
 
 When the ABI changes, change the header, the C++ side, `host.rs` and the fake in `host.rs`
@@ -244,43 +287,101 @@ stack answers only for its active slot.
 ## The playlist view
 
 The element in the slot named `playlist` is the active playlist, drawn from foobar2000's own data
-(D-016). It is in `ui-rs/src/playlist.rs`, state and geometry only; the one place that reads the
-host is `Playlist::load`, and painting reads what `load` read, so a paint never calls into
-foobar2000.
+(D-016), in columns (D-017) under a header row per album group (D-018). It is in
+`ui-rs/src/playlist.rs`, with the column model in `playlist/columns.rs` and the row map in
+`playlist/rows.rs`, state and geometry only; the one place that reads the host is
+`Playlist::load` (and `reveal`, which formats rows it scrolls into view), and painting reads what
+they read, so a paint never calls into foobar2000.
+
+**Columns.** The model is fixed and not stored: Default UI's stock five, Playing (24 px, the
+playing mark), Artist/album `[%album artist%][ - %album%]` (flex 1.0), Track no
+`[%discnumber%.]%tracknumber%` (44 px, right), Title / track artist `%title%[ // %track artist%]`
+(flex 1.4) and Duration `[%length%]` (56 px, right). `columns::spans` gives each its span across
+the row less the scrollbar gutter: the fixed ones their width, the rest shared by weight with each
+flexible one at least `FLEX_MIN` = 48 px, left to right, cut at the right edge and never negative.
+`columns::text_x` places a cell's text `PAD` = 6 px inside its span; right-aligned text that does
+not fit is laid out as left-aligned, so it is elided at its own right and never drawn over the
+column to its left. A file with no track number shows `?` in Track no, as Default UI's stock column
+does. Both are pure, so a resize re-formats nothing.
+
+**Groups.** The group script, `[%album artist% - ]['['%date%']' ]%album%`, is the key and the
+header text. The shim answers the start items (`pl_groups`); `RowMap` turns them into rows: a
+header row above each start, `rows()` = items + groups, and `row(r)`, `row_of(item)` and
+`is_start(item)` each a binary search, so nothing is per item (100 000 items in 8 000 albums is
+64 KB of starts). A header row is `ROW_H` like an item row, so the scroll limit, the scrollbar and
+hit testing count rows and stay uniform. A map that is not valid (not from 0, not strictly
+ascending, past the end) is refused and the view is flat, and a map built for another item count
+is never used. The groups are asked for only when stale: after `MDP_EV_PLAYLIST` (`invalidate`,
+which also drops the cells and headers), after `MDP_EV_GROUPS` (`groups_changed`, which keeps the
+cells), or when a load finds the count moved without an event. `Ready` installs the map; `Pending`
+keeps the current map while the item count is unchanged (its headers re-formatted for the new
+items) and is flat otherwise; `Off` is flat. Either way nothing is asked again until the next event,
+so nothing polls while a build runs (D-011).
+
+In the shim, a build on the main thread runs inside the call for up to 2000 items
+(`g_sync_max`); above that the handles are snapshotted and the keys are computed on a
+below-normal `fb2k::splitTask` worker, whose result is installed through `fb2k::inMainThread` only
+if its generation is still current, and announced with `MDP_EV_GROUPS`. Both paths read infos with
+`metadb_v2::queryMulti_` in chunks of 4096 (an abort check between chunks), falling back to
+`get_info_ref` per item when `metadb_v2` is absent, hash each key with FNV-1a 64 into its index
+(infos arrive in any order), and take a start wherever a key differs from the one before. Both go
+through `group_fsm`: a full change aborts a running build; an info-only change while one runs lets
+it finish and its completion asks again, so a burst of `on_items_modified` costs one rebuild. A
+record whose info is not loaded yet is keyed against empty info, and the `on_items_modified` that
+follows its read regroups it.
+
+**Installing a new map** keeps the item at the top of the window where it was: the anchor is the
+top row's item (for a header, its group's first item), clamped to the new count, and the scroll
+moves by the headers that came or went above it. When the anchor is the first item of its album and
+had no header above it, the new header becomes the top row, so groups that arrive under a view at
+the top do not hide the first header above the window.
 
 **Virtualised.** `load(rect)` asks for the item count, the focus and the playing item, then for the
-selection and the titles of the rows a view of `rect` shows — `visible_rows` turns the scroll
-offset and the height into a `(first, count)` window, and only those rows are formatted (19 at
-1100x700). Each title is formatted by foobar2000 from one string,
-`%list_index%. %artist% - %title%`, so the numbering is foobar2000's own 1-based index and the
-row's metadata is its. Titles are kept in a map capped at 256 entries, so scrolling back costs no
-host call; the map is trimmed *before* a window is formatted, keeping the rows about to be drawn, so
-a long scroll never blanks the rows on screen. `MDP_EV_PLAYLIST` (items added, removed, reordered,
-edited, playlist switched) throws the map away and the visible rows are formatted again, while
-`MDP_EV_SELECTION` only re-reads. `App::resize` (a new size or DPI), `App::set_layout` and a tab
-that comes to the front re-read at once, because each of them can bring a different window of rows
-into view or show the playlist where it was not shown.
+selection of the items whose rows a view of `rect` shows — `visible_rows` turns the scroll offset
+and the height into a `(first, count)` window of rows (19 at 1100x700), and the row map turns that
+into the item range and the groups whose headers are in it. Only those are formatted: one
+`pl_format_row` call per new item with the four text scripts, one `pl_group_text` per new header.
+Cells and headers are kept in two maps capped at 256 entries each, so scrolling back costs no host
+call; each map is trimmed *before* a window is formatted, keeping the rows about to be drawn, so a
+long scroll never blanks the rows on screen. A row the host could not answer is kept blank and not
+asked for again until the playlist changes. If the selection read's item count differs from
+`pl_count`'s, the count is taken from it and the groups are asked for again. `MDP_EV_PLAYLIST`
+(items added, removed, reordered, replaced, edited, playlist switched) throws the cells, headers and
+groups away; `MDP_EV_GROUPS` re-reads the groups only; `MDP_EV_SELECTION` re-reads the selection
+and focus. `App::resize` (a new size or DPI), `App::set_layout` and a tab that comes to the front
+re-read at once, because each of them can bring a different window of rows into view or show the
+playlist where it was not shown.
 
-**Drawing.** Rows are `ROW_H` = 22 logical px: the playing row is filled with `PLAYING` and marked
-with an `ACCENT` triangle at its left, selected rows are tinted with `ACCENT` at 16%, and the
-focused row carries a one-device-pixel `ACCENT` frame drawn inside the row so the selection under
-it still shows. The text is `Face::Ui` at 13, elided at the row's end, and keeps a 16 px gutter
-clear when the scrollbar shows. `mdshared-ui`'s overlay scrollbar (`scroll::scrollbar`) is drawn in
-the last 12 px while the playlist is longer than the view, thin at rest and wider while dragged.
-An empty playlist says "The active playlist is empty." centred in `MUTED`.
+**Drawing.** Rows are `ROW_H` = 22 logical px. An item row: the playing row is filled with
+`PLAYING` and marked with an `ACCENT` triangle in the Playing column, selected rows are tinted with
+`ACCENT` at 16%, and the focused row carries a one-device-pixel `ACCENT` frame drawn inside the row
+so the selection under it still shows. Each text cell is `Face::Ui` at 13 in `TEXT`, drawn inside
+its own span's clip, so nothing spills into a neighbour; its width is measured once and kept beside
+the text until the text is dropped or the Painter's scale changes, so a steady repaint measures
+nothing, and a cell that does not fit is elided. A header row: the header text in `Face::Semibold`
+at 13 from `PAD`, elided at the row's end, then a `LINE` hairline at the row's centre to the right
+edge when at least 16 px are left; never filled, tinted or framed. Rows keep a 16 px gutter clear
+when the scrollbar shows. `mdshared-ui`'s overlay scrollbar (`scroll::scrollbar`) is drawn in the
+last 12 px while the rows are longer than the view, thin at rest and wider while dragged. An empty
+playlist says "The active playlist is empty." centred in `MUTED`.
 
 **Input.** A press on a row selects it and focuses it at once (`mark_selected` sets an overlay the
 next `load` clears) and asks foobar2000 to match through `pl_select`, which clears the old
 selection, selects that item, focuses it and makes foobar2000 show it; a double-click
 (`WM_LBUTTONDBLCLK`) also sends `pl_play`, foobar2000's own default action for that item, unless
-the pointer is on the scrollbar, which scrolls and plays nothing. The wheel
+the pointer is on the scrollbar, which scrolls and plays nothing. A press or double click on a
+header row selects and plays nothing (`row_at` answers the *item* at a point, none on a header) but
+still gives the playlist the list keys. The wheel
 moves three rows a notch; a press on the scrollbar grabs the thumb where it was taken hold of (or
 jumps to the pointer off it) and the drag follows the pointer through
 `scroll::offset_for_thumb`; a press that jumps the view reads the rows it jumped to there and then,
 so a scrollbar click with no drag leaves no blank rows. Both scroll paths clamp at the ends and ask
 for no repaint at them.
-Arrow keys, Page Up/Down, Home and End move the focus by one row, a page or to the ends, select it
-and scroll it whole into view; Enter plays the focused item. The list keys go to the playlist only
+Arrow keys, Page Up/Down, Home and End move the focus by one item, a page of items or to the ends
+(headers are never focused, so Down steps over a header onto the next album), select it and scroll
+it whole into view, with the header above it when it is its album's first item (when the view is
+too short for both, the item wins); Enter plays the focused item. With headers in the window a page
+of items spans more than a screen of rows. The list keys go to the playlist only
 after it has been clicked or scrolled (or after any press inside it); a press anywhere else gives
 them back to foobar2000's shortcut manager. Only a bare key is a list key: with Shift, Ctrl or Alt
 held (read with `GetKeyState`; `WM_SYSKEYDOWN` counts as Alt) it is left to the shortcut manager.
@@ -288,9 +389,17 @@ A key that only scrolls back to the focus reads the selection of the rows it bri
 drag that resizes the playlist does. A press on a divider still wins over the element
 inside its 5 px grab band, so a splitter next to the playlist can be taken hold of.
 
-Not part of this slice: playlist tabs, drag and drop, the context menu, album grouping and the
-art column, inline search, and columns beyond the one format string; the playing row is not
-scrolled into view on its own.
+**Events while the app is borrowed.** `win::event` reaches the app through `with_app`, which does
+nothing while the app is already borrowed (a call back from the host inside one of the app's own
+calls). `MDP_EV_PLAYLIST`, `MDP_EV_GROUPS` and `MDP_EV_SELECTION` that arrive then are latched, one
+bit per kind, and `sync_window`, which every event and every run of actions ends in, delivers them
+through `deliver_latched`, playlist first, each once; still borrowed, they stay latched for the next
+turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
+
+Not part of this slice: a column title bar, resizing, sorting and an editor (and so a stored column
+model), clicking a header to select its album, collapsing groups, album art, the context menu,
+playlist tabs, drag and drop and inline search; the playing row is not scrolled into view on its
+own.
 
 ## The status bar
 

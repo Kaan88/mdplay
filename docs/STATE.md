@@ -2,140 +2,148 @@
 
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
-`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-23 on `main`, after
-`integ-phase2-3` was merged into it.
+`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-24 on `main`, with Phase 3
+slice 2a (columns and album grouping) built.
 
 ## Branches
 
-The repository is private on GitHub (`Kaan88/mdplay`). `main` now holds Phase 1, the releases
-machinery, Phase 2's layout tree and saved layout, and Phase 3's first playlist view. The merge is
-local until the owner pushes it. `integ-phase2-3` is merged and can be deleted. The pushed history
-was scrubbed of personal data, so an older local clone has different hashes and must not be pushed.
+The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phase 1, the releases
+machinery, Phase 2's layout tree and saved layout, Phase 3's first playlist view and, from this
+slice, its columns and album groups. Slice 2a is not pushed; pushing is the owner's. The pushed
+history was scrubbed of personal data, so an older local clone has different hashes and must not
+be pushed.
 
 ## What is built
 
 **Phase 1, the skeleton.** `foo_ui_mdplay.dll` (x64, static CRT) registers a `user_interface_v2`;
-the Rust side owns one plain Win32 window (`mdplay_main_window`), paints the whole frame into a
-software bitmap and blits it with one `SetDIBitsToDevice`. Toolbar (transport, order dropdown,
-volume, menu), seekbar row, status bar with foobar2000's title format, window title, placement in a
-`cfg_string` restored onto the nearest monitor, DPI-aware, and a 200 ms timer that runs only while a
-track plays, unpaused, in a visible window (D-011). Every call crosses the C ABI in `mdplay_abi.h`.
+Rust owns one Win32 window, paints it into a software bitmap and blits it with `SetDIBitsToDevice`.
+Toolbar, seekbar row, status bar, window title, saved placement, DPI-aware, and a 200 ms timer only
+while a track plays in a visible window (D-011). Every call crosses the C ABI in `mdplay_abi.h`.
 
-**Phase 2: the layout tree and the saved layout** (D-014, D-015).
+**Phase 2: the layout tree and the saved layout** (D-014, D-015). `ui-rs/src/layout.rs`, pure:
+splits, tab stacks and slots solved into rectangles; the versioned text `(mdplay-layout 1 ...)`
+with a `parse` that never panics; dividers and tabs drawn and dragged; the tree in its own
+`cfg_string`, written only when a drag that moved ends or a tab is chosen.
 
-- `ui-rs/src/layout.rs`, pure and Win32-free: `Split` (h/v, one fraction and one minimum per child),
-  `Tabs` (a stack of slots, one active) and `Slot` (an element id), solved into rectangles with
-  minimums respected or shrunk together; `set_boundary` moves a divider and keeps both fractions in
-  `[0, pair]`, so a drag to the end never saves a value `parse` refuses.
-- The versioned text format `(mdplay-layout 1 ...)`: `to_text`, and `parse` (never panics; refuses
-  bad form, version, ids, counts, numbers, depth and size), with `parse_or_default` behind it.
-- Painting between the seekbar row and the status bar: slots, tab strips, hairline dividers, the
-  divider under the pointer drawn 3 px in `ACCENT`, and the resize cursors. A divider's grab band
-  wins over the element under it. A tab takes a press.
-- The tree lives in its own `cfg_string` (GUID `7C41D2A6-…`), read by `App::new`. It is written when
-  a divider drag that moved ends (or loses capture), and when a tab is chosen; nothing else writes.
+**Phase 3, slice 1: the playlist view** (D-016). The slot named `playlist` draws foobar2000's
+active playlist, virtualised: only the rows on screen are read and formatted. Marks for playing,
+selected and focused rows; click, double click, wheel, scrollbar drag and track press;
+Up/Down/Page/Home/End/Enter once the playlist has been clicked or scrolled, bare keys only. Events
+re-read; nothing polls.
 
-**Phase 3, slice 1: the playlist view** (D-016).
+**Phase 3, slice 2a: columns and album groups** (D-017, D-018).
 
-- The slot named `playlist` draws foobar2000's active playlist, virtualised: only the selection and
-  titles of the rows on screen are read, so a 100 000-item playlist costs what a ten-item one costs.
-  Titles are `%list_index%. %artist% - %title%`, cached in a map bounded at 256.
-- Marks for playing, selected and focused rows; click, double click, wheel, scrollbar drag and track
-  press; Up/Down/Page/Home/End/Enter once the playlist has been clicked or scrolled. Only bare keys
-  are list keys: with Shift, Ctrl or Alt held they stay foobar2000's shortcuts.
-- Events re-read; nothing polls. A resize, DPI change, new layout, tab change, divider drag or a key
-  that scrolls back to the focus re-reads at once, so a stopped window has no blank rows.
+- Default UI's stock five columns, the owner's own (their configuration has no custom ones):
+  Playing, Artist/album, Track no, Title / track artist, Duration, fixed and flexible widths,
+  right-aligned numbers, each cell clipped to its column and elided. Fixed in code, not stored.
+- One `mdp_host_pl_format_row` call per visible row formats all four scripts;
+  `mdp_host_pl_format_item` is gone.
+- A header row above each album, keyed on `[%album artist% - ]['['%date%']' ]%album%`, its text
+  formatted by the same code as the key. The shim builds the group starts on the main thread up to
+  2000 items and on a below-normal worker above that (announced by `MDP_EV_GROUPS`), both through
+  `metadb_v2::queryMulti_` and one state machine; the view maps them to rows with binary searches.
+- While a build is pending the view keeps its headers if the count is unchanged; the top item stays
+  put when the headers arrive. Headers are never selected, focused or played.
+- Events lost to a borrowed app (playlist, groups, selection) are latched in `win.rs` and delivered
+  on the next `sync_window`.
+- The shim's arithmetic is in an SDK-free `pure.h`, tested by `pure_test.cpp`
+  (`scripts/test-shim.ps1`, also a step of `ci.yml`'s component job).
+- `MDPLAY_LOG_TIMING=1` (with `MDPLAY_LOG_FILE=<path>`) logs `ui_init` and each group build;
+  `MDPLAY_GROUP_SYNC_MAX` moves the threshold for tests (`docs/CODE.md`).
 
-**Not built yet:** Layout Editing Mode, the menu bar and command palette, real elements in every
-slot but `playlist`, playlist tabs, columns beyond the one format string, album grouping, inline
-search, context menu and drag and drop.
+**Not built yet:** the right-click menu (2b), the art column (2c), a column title bar, resizing,
+sorting and editor, header click to select an album, collapsing, Layout Editing Mode, the menu bar
+and palette, elements in the other slots, playlist tabs, inline search and drag and drop.
 
-**Tests: 146**: 88 in `ui-rs/src/ui/tests.rs`, 33 in `layout/tests.rs`, 24 in `playlist/tests.rs`,
-and the shot runner's twenty-three states. Every fix has a test that fails with it reverted.
+**Tests: 173**: 92 in `ui-rs/src/ui/tests.rs`, 33 in `layout/tests.rs`, 45 in `playlist/tests.rs`,
+2 in `win.rs`, and the shot runner's twenty-eight states; plus the shim's `pure_test`. Every fix has
+a test that fails with it reverted.
 
 ## Releases
 
-On `main`, never run (D-013; the branch's layout and playlist decisions were renumbered D-014 to
-D-016 when it was merged, so `main`'s published numbers stay as they were):
-
-- **`CHANGELOG.md`** in Keep a Changelog form with `## Unreleased` and no version heading, so
-  nothing is released. It describes Phase 1 only; Phases 2 and 3 are not in it yet.
-- **`.github/workflows/release.yml`**: on a push to `main` that touches `CHANGELOG.md`, or
-  `workflow_dispatch`. It reads the first version heading with `tools/changelog-notes.ps1`, builds
-  and checks like `ci.yml`, packages `foo_ui_mdplay-<version>.fb2k-component` with `SHA256SUMS`,
-  tags `v<version>` and publishes a GitHub release. `docs/CI.md` has the steps and the recovery.
-- **The version lives in `CHANGELOG.md` only.** The DLL has no version resource.
+Never run (D-013). `CHANGELOG.md` has `## Unreleased` and no version heading, so nothing is
+released; it describes Phases 1 and 2 and slice 1, not 2a. `release.yml` and its recovery are in
+`docs/CI.md`. The version lives in `CHANGELOG.md` only.
 
 ## What was verified, and what was not
 
-Verified on Windows for the merged tree: `cargo fmt --all --check` and `cargo clippy --release
---workspace --all-targets -- -D warnings` clean; `cargo test --release --workspace` 146 passed;
-`tests/shots.ps1` wrote all twenty-three PNGs; `scripts/build.ps1` built the DLL (2700 KB) and
-`check_dll.ps1` found no C++ runtime import. For the releases: both workflows parse as YAML,
-`tools/test-changelog-notes.ps1` passes (39 checks), and every PowerShell step of both jobs was run
-against a scratch repository with `gh` stubbed (29 checks).
+Verified on Windows (2026-11-24): `cargo fmt --all --check` and `cargo clippy --release
+--workspace --all-targets -- -D warnings` clean; `cargo test --release --workspace` 173 passed;
+`tests/shots.ps1` wrote all twenty-eight PNGs; `scripts/test-shim.ps1` passed; `scripts/build.ps1`
+built the DLL (2796 KB) and `check_dll.ps1` found no C++ runtime import.
 
-Verified on the testbed (off-screen, silent, posted messages only) for `integ-phase2-3` before the
-review fixes: a fresh start drew the shipped tree over 60 silent tagged items; a divider drag, a tab
-click, resizes, a scrollbar-track press, wheel, click, double click, Down and Enter all behaved; a
-playlist in a tab stack's second tab drew at once; the saved tree survived `stop-testbed.ps1` and a
-restart. Phase 1's controls were checked there when it was built (`docs/PHASE1.md`).
+Seen on the testbed (off-screen, silent, posted messages only):
+
+- Headers and the five columns draw over real foobar2000 items, and each header reads as its key.
+  Track no shows `?` for a file with no track number, as Default UI's stock column does.
+- The groups are rebuilt after an `/add`.
+- The worker path (`MDPLAY_GROUP_SYNC_MAX=0`) at 20 000 items: grouped, End reaches the last row,
+  the window stays responsive.
+- `stop-testbed.ps1` during and after a 20 000-item `/add` closed cleanly in 0.5 s (whether a build
+  was in flight at that moment is not proven).
+- The slice 1 review fixes: click then Down moves the focus, a posted Alt+Down (`WM_SYSKEYDOWN`) is
+  ignored, Enter plays, a divider drag while stopped leaves the rows drawn, and the dragged
+  divider survives a restart.
 
 Not verified:
 
-- **The review fixes on the testbed.** The four fixes after the branch review (negative fraction,
-  divider-drag reload, modified keys, scroll-only key) are unit-tested only; a real Shift+Down was
-  never pressed. The DLL with them was built but not loaded.
-- **Wine.** The Phase 1 check (D-004) is still owed, and nothing from Phases 2 and 3 ran there.
+- **Shift and Ctrl with the list keys.** Posted messages cannot set `GetKeyState`, and synthetic
+  input is forbidden; unit-tested only.
+- **Regroup after a removal.** A posted Delete does not reach foobar2000's shortcuts.
+- **A playlist switch during a worker build**, and the new playlist's groups winning.
+- **A tag over 1023 bytes of multibyte text** on the testbed (WAV INFO tags are ASCII); bound by
+  `pure_test` only.
+- **The first header shown when the groups arrive under the view**: unit-tested only.
+- **Wine.** The Phase 1 check (D-004) is still owed, and nothing since ran there.
 - **CI and the release.** No workflow has run: GitHub refuses to start the jobs because the
-  account's Actions budget is used up. So the job graph, actions, runners and `gh release create`
-  are unproven.
-- **DPI and monitors.** Only 100% on one monitor; 150% exists as shots and unit tests only.
-- **Startup time and private memory.** Not measured (see the budgets).
-- **Large playlists on the testbed.** Unit-tested at 10 000 items; the testbed had 60.
-- **`override_statusbar_text`**: implemented, never provoked by the core.
-- **Placement restore**: checked in an on-screen run before test mode existed, not since.
-- **Pixels.** Shots must render, differ and paint quickly; there is no pixel baseline.
+  account's Actions budget is used up.
+- **DPI and monitors.** Only 100% on one monitor live; 150% exists as shots and unit tests only.
+- **Memory added over Default UI.** Not measured; only mdplay's own private bytes are.
+- **`override_statusbar_text`** never provoked; **placement restore** not checked since test mode;
+  no pixel baseline.
 
 ## Budgets (`docs/PLAN.md`)
 
 | Budget | Target | Measured |
 |---|---|---|
-| Startup time | under 50 ms | not measured; Phase 2 added one 211-byte `cfg_string` read and one 1.05 µs parse |
-| Private memory added | under 15 MiB | not measured |
-| Frame time | under 8 ms at 1100x700, at 100% and 150% | 0.21–1.38 ms warm paint per state at 100%, 1.89 ms at 150%, into the bitmap only |
-| CPU at idle | nothing while stopped, paused or minimized | stopped 0.08%, paused 0.04% of one core (`86f087e`); no timer or poll added since |
-| Launch path | `init` creates a window and paints once | plus one `cfg_string` read and one bounded parse; nothing scanned or fetched |
+| Startup time | under 50 ms | shim's `ui_init` (the first paint not included), cold, 3 starts each: empty playlist 5.6–6.3 ms; 2000 items persisted 10.5–16.2 ms (group pass 4.75–4.99 ms on the main thread, 1.50 ms warm); 20 000 persisted 10.1–17.1 ms (pass 38–43 ms on the worker, off the main thread); 20 000 forced onto the main thread 24.70 ms (pass 13.78 ms). No figure from before this slice: the line is new |
+| Private memory added | under 15 MiB | not measured against Default UI; mdplay's testbed at 20 000 items: 12.9 MiB private stopped, 21.5 MiB playing |
+| Frame time | under 8 ms at 1100x700, at 100% and 150% | new states, warm paint: `playlist-columns` 1.02 ms, `playlist-grouped` 1.05, `-scrolled` 1.10, `-narrow` 0.45, `-150` 2.34; the older states 0.21–1.38 ms (1.89 at 150%) when last recorded; into the bitmap only |
+| CPU at idle | nothing while stopped, paused or minimized | `measure.ps1`, 45 s per state, 20 000 items: stopped 0.03%, paused 0.07%, stopped minimized 0.00%, playing 0.90%, playing minimized 0.45% of one core; no timer or poll added |
+| Launch path | `init` creates a window and paints once | plus one `cfg_string` read, one bounded parse, and one group pass (main thread up to 2000 items) or a handle snapshot (above) |
 
 ## Known problems and open items
 
-- **The release has never run**, and its second half cannot be undone in one step: the tag is pushed
-  before `gh release create`, so a failure between them leaves a tag without a release, and the next
-  push reports `nothing to release`. `docs/CI.md` has the recovery.
-- **`CHANGELOG.md` does not mention Phases 2 and 3.** Add them under `## Unreleased` before the first
+- **`CHANGELOG.md` does not mention slice 2a.** Add it under `## Unreleased` before the first
   release.
-- **Tabs are mouse-only**: no keyboard, no reordering, no close button.
-- **The layout is not a file**: not exported or imported, by decision (D-015).
+- **The release has never run**; its tag is pushed before `gh release create` (recovery in
+  `docs/CI.md`).
+- **A change between the first load and `on_init` that keeps the item count** (a tag edit, an
+  in-place replace) is not seen by the groups: the headers show the old text until the next change
+  (D-018).
+- **A build whose completion could not be posted** leaves the groups pending until the next
+  playlist change (D-018).
+- **Page Up/Down move a page of items**, which with headers in the window is more than a screen of
+  rows.
+- **Partial info** completing without a playlist `on_items_modified` would leave a merged group
+  until the next change. Not checked.
+- **Tabs are mouse-only** (no keyboard, reordering or close button); **the layout is not a file**,
+  by decision (D-015); **small windows compress the layout** (at 660x260 the tab stack is 52 px).
 - **Phase 1 gaps still open**: no menu bar, no tooltips; `show_now_playing` does nothing; `hide`
-  minimizes. The playing row is not scrolled into view.
-- **`docs/PLAN.md` ticks "CI" as done in Phase 1**, but no workflow has run (see above).
-- **Small windows compress the layout**: minimums that do not fit shrink together; at 660x260 the
-  tab stack is 52 px high.
-- **`foo_ui_std.dll` cannot be removed** from a 2.26.3 install, even with mdplay selected.
-- **Core dialogs** (Preferences, error popups) are real windows; automated runs avoid them.
-- **`docs/PHASE1.md`** describes the always-on 200 ms poll that D-011 replaced; it is a record of
-  Phase 1, not of what the code does now.
+  minimizes; the playing row is not scrolled into view. `docs/PLAN.md` ticks "CI" in Phase 1,
+  but no workflow has run.
+- **`foo_ui_std.dll` cannot be removed** from a 2.26.3 install, even with mdplay selected. **Core
+  dialogs** (Preferences, error popups) are real windows; automated runs avoid them.
+- **`docs/PHASE1.md`** describes the always-on 200 ms poll that D-011 replaced; it is a record.
 
 ## Next
 
-1. Run the merged build on the testbed: the review fixes, especially Shift/Ctrl/Alt with the list
-   keys, and a divider drag while stopped.
-2. The Phase 1 Wine check (D-004), now with Phases 2 and 3 included.
-3. Phase 3, slice 2: the owner's columns, album grouping with an art column, and the right-click
-   menu from `contextmenu_manager`.
+1. The Phase 1 Wine check (D-004), with Phases 2 and 3 included.
+2. Phase 3, slice 2b: the right-click menu from `contextmenu_manager`, drawn by mdplay (the owner
+   chose an own-drawn menu over the native one).
+3. Slice 2c: an album art column through `album_art_manager_v2`, loaded off the main thread.
 4. Layout Editing Mode; then the menu bar from `mainmenu_commands` and a command palette.
 
-Being worked on in other sessions: a native loudness meter and visualizer that runs in both mdplay
-and Default UI (`foobar_plugin\NATIVE_METER_SCOPE.md`), and `docs/PANELS.md`, which plans lyrics,
-artist info, covers and other panels and what goes into `markdown-shared-rs`.
+Being worked on in other sessions: a native loudness meter and visualizer for mdplay and Default UI
+(`foobar_plugin\NATIVE_METER_SCOPE.md`), and `docs/PANELS.md`, which plans the other panels.
 The first release is the owner renaming `## Unreleased` in `CHANGELOG.md`, after the above.

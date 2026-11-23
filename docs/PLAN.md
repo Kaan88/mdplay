@@ -105,6 +105,10 @@ component's commands, Spotify via foo_librespot.
   - [x] S1: the active playlist with virtualised rows, one title-format column
         (`%list_index%. %artist% - %title%`), playing/selection/focus marks, wheel and scrollbar,
         click/double-click, list keys (D-016)
+  - [x] S2a: the owner's columns (Default UI's stock five, fixed, one host call per row) and a
+        header row above each album group, built off the main thread above 2000 items (D-017, D-018)
+  - [ ] S2b: the right-click menu from `contextmenu_manager`, drawn by mdplay
+  - [ ] S2c: an album art column (`album_art_manager_v2`, loaded off the main thread)
 - [ ] Inline search; drag and drop (files, reorder, between lists)
 - [ ] Right-click menu from `contextmenu_manager`; playlist tabs and playlist manager
 
