@@ -5,10 +5,11 @@
 
 use super::*;
 use crate::host::fake;
+use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 15] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -20,6 +21,10 @@ const NAMES: [&str; 11] = [
     "narrow",
     "scale-150",
     "long-title-hour",
+    "layout-default",
+    "layout-splitter-hover",
+    "layout-splitter-drag",
+    "layout-tabs",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -53,6 +58,17 @@ fn host(playing: Option<(f64, f64, bool)>) {
 
 fn new_app(w: u32, h: u32, scale: f32) -> App {
     App::new(scale, w, h)
+}
+
+/// The first divider of the app's layout, for the hover and drag states.
+fn first_splitter(a: &App) -> Splitter {
+    let area = layout(a.w, a.h).main;
+    a.lay
+        .solve(area)
+        .splitters()
+        .into_iter()
+        .next()
+        .expect("the default layout has a divider")
 }
 
 fn click_at(a: &mut App, x: f32, y: f32) {
@@ -164,6 +180,37 @@ fn the_shots_render_and_each_state_looks_different() {
     });
     let mut a = new_app(1100, 700, 1.0);
     shot("long-title-hour", &mut a);
+
+    // The layout as it ships, in a window with room to see all of it.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1400, 900, 1.0);
+    shot("layout-default", &mut a);
+
+    // The vertical divider between the album art and the playlist, hovered.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    let sp = first_splitter(&a);
+    hover_at(&mut a, sp.rect.cx(), sp.rect.cy());
+    shot("layout-splitter-hover", &mut a);
+
+    // The same divider dragged 140 px to the right: the columns resize, minima kept.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    let sp = first_splitter(&a);
+    let (x, y) = (sp.rect.cx(), sp.rect.cy());
+    a.mouse_down(x as i32, y as i32);
+    a.mouse_move((x + 140.0) as i32, y as i32, true);
+    shot("layout-splitter-drag", &mut a);
+    a.mouse_up((x + 140.0) as i32, y as i32);
+
+    // A layout that is one tab stack, with its second tab showing.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse("(mdplay-layout 1 (tabs 1 (slot playlist) (slot album-art) (slot console)))")
+            .expect("the format"),
+    );
+    shot("layout-tabs", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();
