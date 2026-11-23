@@ -2,6 +2,8 @@
 //! window); everything is in logical px and drawn with mdshared's `Painter` into a `Bitmap`.
 
 use crate::host::{self, PlayState};
+use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
+use crate::playlist::{self, Playlist};
 use crate::theme::{self, ACCENT, BAR, BG, HOVER, LINE, MUTED, PRESS, TEXT};
 use mdshared_text::Bitmap;
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
@@ -31,6 +33,10 @@ pub enum Action {
     Volume(f32),
     Order(i32),
     Cmd(i32),
+    /// Select and focus an item of the active playlist.
+    PlSelect(usize),
+    /// Play an item of the active playlist.
+    PlPlay(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -41,6 +47,8 @@ enum Hit {
     Volume,
     Seek,
     Menu,
+    /// The playlist view (which row it is on is found from the pointer when it matters).
+    Playlist,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -49,6 +57,44 @@ enum Choice {
     Preferences,
     SwitchDefault,
     Exit,
+}
+
+/// The modifier keys held at a key press (win.rs reads them with `GetKeyState`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+impl Mods {
+    pub const NONE: Mods = Mods {
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+}
+
+/// What the pointer over the window asks the system cursor to be (win.rs sets it on
+/// `WM_SETCURSOR`); the splitter resize cursors are the only ones the layout adds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cursor {
+    Arrow,
+    /// Over a vertical divider: it moves left and right.
+    SizeWe,
+    /// Over a horizontal divider: it moves up and down.
+    SizeNs,
+}
+
+/// A splitter being dragged: where in the tree the split is, and how far from the divider the
+/// pointer grabbed it, so the divider does not jump under the pointer. `moved` says the drag found
+/// a new place for it, which is what makes it worth saving.
+struct SplitDrag {
+    path: Vec<usize>,
+    index: usize,
+    dir: Dir,
+    grab: f32,
+    moved: bool,
 }
 
 const BUTTONS: [(i32, &str); 6] = [
@@ -227,6 +273,17 @@ pub struct App {
     pressed: Hit,
     seek_drag: Option<f64>,
     vol_drag: bool,
+    /// The layout put between the toolbar and the status bar (D-014).
+    lay: Layout,
+    split_drag: Option<SplitDrag>,
+    hover_split: Option<Splitter>,
+    /// The tab under the pointer, drawn brighter than the others (D-015).
+    hover_tab: Option<TabHit>,
+    /// The playlist element in the layout slot named `playlist` (D-016).
+    playlist: Playlist,
+    /// Whether the list keys go to the playlist: set by clicking or scrolling it, so a key press
+    /// elsewhere keeps going to foobar2000's own shortcuts.
+    playlist_keys: bool,
     menu: Option<Menu<Choice>>,
     status_override: Option<String>,
     status: String,
@@ -249,6 +306,12 @@ impl App {
             pressed: Hit::None,
             seek_drag: None,
             vol_drag: false,
+            lay: Layout::parse_or_default(&host::layout_get()),
+            split_drag: None,
+            hover_split: None,
+            hover_tab: None,
+            playlist: Playlist::default(),
+            playlist_keys: false,
             menu: None,
             status_override: None,
             status: STATUS_STOPPED.into(),
@@ -269,6 +332,9 @@ impl App {
         if self.bmp.width != w_px || self.bmp.height != h_px {
             self.bmp = Bitmap::new(w_px, h_px);
         }
+        // A new size or DPI moves the slot's edges and changes how many rows fit: the window the
+        // view keeps no longer matches it, so it is read again here rather than left blank.
+        self.reload_playlist();
         self.dirty = true;
     }
 
@@ -279,6 +345,80 @@ impl App {
     /// The playback state as last read; win.rs uses it to decide whether the timer runs.
     pub fn play_state(&self) -> PlayState {
         self.st.play
+    }
+
+    /// The area the layout tree fills: between the seekbar row and the status bar.
+    fn main_rect(&self) -> Rect {
+        layout(self.w, self.h).main
+    }
+
+    /// Replaces the tree, as a saved or edited layout will. Hover and drag belonged to the old
+    /// tree and are forgotten. Nothing is saved: this is what reads a stored tree and what the
+    /// shots swap trees with.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_layout(&mut self, tree: Layout) {
+        self.lay = tree;
+        self.split_drag = None;
+        self.hover_split = None;
+        self.hover_tab = None;
+        // The tree that just arrived may show the playlist where it was not shown before.
+        self.reload_playlist();
+        self.dirty = true;
+    }
+
+    /// Writes the tree to foobar2000's configuration. Only a finished change calls this: a divider
+    /// drag that ended somewhere new, or a tab that was chosen; never a pointer move (D-015).
+    fn save_layout(&self) {
+        host::layout_set(&self.lay.to_text());
+    }
+
+    fn splitter_at(&self, x: f32, y: f32) -> Option<Splitter> {
+        self.lay.solve(self.main_rect()).splitter_at(x, y)
+    }
+
+    /// The tab under a point, if any.
+    fn tab_at(&self, x: f32, y: f32) -> Option<TabHit> {
+        self.lay.solve(self.main_rect()).tab_at(x, y)
+    }
+
+    /// Chooses a tab: the tree's active index moves, the window repaints and the new tree is saved.
+    /// A click on the tab that already shows changes nothing and writes nothing.
+    fn activate_tab(&mut self, hit: &TabHit) {
+        if self.lay.set_active(&hit.path, hit.index) {
+            self.dirty = true;
+            self.hover_tab = Some(hit.clone());
+            // The slot that just came to the front may be the playlist, which was not drawn a
+            // moment ago: its rows are read now rather than on the next foobar2000 event.
+            if self.reload_playlist() {
+                self.dirty = true;
+            }
+            self.save_layout();
+        }
+    }
+
+    /// The area the playlist view is drawn in: the slot named `playlist`, if the layout has one.
+    fn playlist_rect(&self) -> Option<Rect> {
+        self.lay.element_rect(self.main_rect(), playlist::ELEMENT)
+    }
+
+    /// Reads the playlist rows the view shows now; true when something drawn changed.
+    fn reload_playlist(&mut self) -> bool {
+        self.playlist.load(self.playlist_rect())
+    }
+
+    /// What the cursor should be where the pointer is: a splitter says how it moves (win.rs
+    /// sets it on `WM_SETCURSOR`, so a still pointer costs nothing).
+    pub fn cursor(&self) -> Cursor {
+        let dir = self
+            .split_drag
+            .as_ref()
+            .map(|d| d.dir)
+            .or_else(|| self.hover_split.as_ref().map(|s| s.dir));
+        match dir {
+            Some(Dir::H) => Cursor::SizeWe,
+            Some(Dir::V) => Cursor::SizeNs,
+            None => Cursor::Arrow,
+        }
     }
 
     /// The status bar text: foobar2000's override while it has one, else ours.
@@ -341,6 +481,21 @@ impl App {
                 .then(|| host::format_playing(TITLE_SCRIPT))
                 .flatten(),
         );
+        if self.reload_playlist() {
+            self.dirty = true;
+        }
+    }
+
+    /// foobar2000's events: re-read everything. A change to the active playlist's items also drops
+    /// the formatted titles, so edited metadata shows; a selection or focus change keeps them.
+    pub fn event(&mut self, kind: i32) {
+        match kind {
+            host::EV_PLAYLIST => self.playlist.invalidate(),
+            // Selection and focus moved; the rows on screen are re-read, not re-formatted.
+            host::EV_SELECTION => {}
+            _ => {}
+        }
+        self.refresh();
     }
 
     // ---- painting ----
@@ -465,14 +620,23 @@ impl App {
         let seekable = st.play.playing && len > 0.0;
         seek_bar(&mut p, lay.seek, frac, active && seekable, seekable);
 
-        // Main area placeholder.
-        p.text_center(
-            Face::Ui,
-            15.0,
-            lay.main,
-            "Layout comes in Phase 2",
-            mix(MUTED, BG, 0.35),
+        // The layout area: splits, tab stacks and element slots, then the divider a pointer is
+        // over (or dragging) drawn brighter on top (D-014).
+        let solved = self.lay.solve(lay.main);
+        paint_layout(
+            &mut p,
+            self.lay.root(),
+            &solved,
+            &mut Vec::new(),
+            self.hover_tab.as_ref(),
+            &self.playlist,
+            &pal,
         );
+        if let Some(mark) = &self.hover_split
+            && let Some(r) = solved.splitter(&mark.path, mark.index)
+        {
+            p.fill(divider_highlight(mark.dir, r), ACCENT);
+        }
 
         // Status bar.
         p.fill(lay.status, BAR);
@@ -520,6 +684,8 @@ impl App {
             Hit::Menu
         } else if lay.seek.contains(x, y) {
             Hit::Seek
+        } else if self.playlist_rect().is_some_and(|r| r.contains(x, y)) {
+            Hit::Playlist
         } else {
             Hit::None
         }
@@ -532,6 +698,20 @@ impl App {
             self.seek_drag = None;
             self.pressed = Hit::None;
             self.dirty = true;
+        }
+        // A scrollbar drag ends where it is; the rows it scrolled to stay.
+        if self.playlist.end_drag() {
+            self.dirty = true;
+        }
+        // A splitter drag that visibly moved the divider keeps the sizes it reached and is saved
+        // here: a lost capture (Alt+Tab, another window grabbing the mouse) is not an undo, and a
+        // divider that stays where it was dragged is a change the next start must show.
+        if let Some(drag) = self.split_drag.take() {
+            self.hover_split = None;
+            self.dirty = true;
+            if drag.moved {
+                self.save_layout();
+            }
         }
     }
 
@@ -548,6 +728,10 @@ impl App {
             }
             return;
         }
+        if self.split_drag.is_some() {
+            self.drag_splitter(x, y);
+            return;
+        }
         let lay = layout(self.w, self.h);
         if self.vol_drag {
             self.set_volume_from(&lay, x);
@@ -558,16 +742,43 @@ impl App {
             self.dirty = true;
             return;
         }
+        if self.playlist.is_dragging() {
+            if let Some(r) = self.playlist_rect()
+                && self.playlist.drag_to(r, y)
+            {
+                self.reload_playlist();
+                self.dirty = true;
+            }
+            return;
+        }
         let h = self.hit(x, y);
-        if h != self.hover {
+        // An element is drawn under the divider's grab band too, so a divider can still be taken
+        // hold of where the playlist reaches it.
+        let split = if (h == Hit::None || h == Hit::Playlist) && lay.main.contains(x, y) {
+            self.splitter_at(x, y)
+        } else {
+            None
+        };
+        let tab = if h == Hit::None && split.is_none() {
+            self.tab_at(x, y)
+        } else {
+            None
+        };
+        // Repaint only when what is under the pointer actually changed (D-011): moving inside a
+        // panel, along the same divider or across the same tab asks for nothing.
+        if h != self.hover || split != self.hover_split || tab != self.hover_tab {
             self.hover = h;
+            self.hover_split = split;
+            self.hover_tab = tab;
             self.dirty = true;
         }
     }
 
     pub fn mouse_leave(&mut self) {
-        if self.hover != Hit::None {
+        if self.hover != Hit::None || self.hover_split.is_some() || self.hover_tab.is_some() {
             self.hover = Hit::None;
+            self.hover_split = None;
+            self.hover_tab = None;
             self.dirty = true;
         }
     }
@@ -583,9 +794,65 @@ impl App {
             return;
         }
         let lay = layout(self.w, self.h);
+        let solved = self.lay.solve(lay.main);
+        let splitter = if lay.main.contains(x, y) {
+            solved.splitter_at(x, y)
+        } else {
+            None
+        };
+        if let Some(sp) = splitter {
+            let pointer = match sp.dir {
+                Dir::H => x,
+                Dir::V => y,
+            };
+            // The divider's left/top edge is where the child before it ends, which is the
+            // origin `set_boundary` sizes from; measuring the grab from the centre would
+            // shift the divider by half a pixel as the drag starts.
+            let boundary = match sp.dir {
+                Dir::H => sp.rect.x,
+                Dir::V => sp.rect.y,
+            };
+            self.split_drag = Some(SplitDrag {
+                path: sp.path.clone(),
+                index: sp.index,
+                dir: sp.dir,
+                grab: pointer - boundary,
+                moved: false,
+            });
+            self.hover_split = Some(sp);
+            self.hover_tab = None;
+            self.pressed = Hit::None;
+            self.dirty = true;
+            return;
+        }
         let h = self.hit(x, y);
+        if h != Hit::Playlist {
+            self.playlist_keys = false;
+        }
+        if h == Hit::None {
+            // A tab takes the press: it shows its own slot from then on (nothing to drag, and
+            // the click is complete on the press, as a tab strip behaves elsewhere).
+            if let Some(tab) = solved.tab_at(x, y) {
+                self.activate_tab(&tab);
+                self.pressed = Hit::None;
+                return;
+            }
+        }
         self.pressed = h;
         match h {
+            Hit::Playlist => {
+                self.playlist_keys = true;
+                if let Some(r) = solved.element(self.lay.root(), playlist::ELEMENT) {
+                    match self.playlist.press(r, x, y) {
+                        Some(row) => self.select_row(row),
+                        // A press on the scrollbar moved the view even if no drag follows: the
+                        // rows that came in are read now, not on the next event.
+                        None => {
+                            self.reload_playlist();
+                        }
+                    }
+                }
+            }
             Hit::Volume => {
                 self.vol_drag = true;
                 self.set_volume_from(&lay, x);
@@ -595,6 +862,34 @@ impl App {
             }
             _ => {}
         }
+        self.dirty = true;
+    }
+
+    /// A double click: the second press (which selects as any click does), then play the row.
+    pub fn double_click(&mut self, px: i32, py: i32) {
+        self.mouse_down(px, py);
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.pressed != Hit::Playlist {
+            return;
+        }
+        let Some(r) = self.playlist_rect() else {
+            return;
+        };
+        // The scrollbar is not a row: a double click on it scrolls, it does not play.
+        if self.playlist.on_scrollbar(r, x, y) {
+            return;
+        }
+        if let Some(row) = self.playlist.row_at(r, x, y) {
+            // The press above already selected it; this is the second click's own act.
+            self.pending.push(Action::PlPlay(row));
+            self.dirty = true;
+        }
+    }
+
+    /// Selects one playlist row here and now, and asks foobar2000 to match.
+    fn select_row(&mut self, row: usize) {
+        self.playlist.mark_selected(row);
+        self.pending.push(Action::PlSelect(row));
         self.dirty = true;
     }
 
@@ -615,6 +910,21 @@ impl App {
             }
             return;
         }
+        if let Some(drag) = self.split_drag.take() {
+            self.hover_split = self.splitter_at(x, y);
+            self.hover_tab = None;
+            self.dirty = true;
+            // The tree is written when the drag ends, and only when it ended somewhere new.
+            if drag.moved {
+                self.save_layout();
+            }
+            return;
+        }
+        if self.playlist.end_drag() {
+            self.pressed = Hit::None;
+            self.dirty = true;
+            return;
+        }
         let pressed = std::mem::replace(&mut self.pressed, Hit::None);
         self.vol_drag = false;
         if let Some(pos) = self.seek_drag.take() {
@@ -630,6 +940,56 @@ impl App {
             }
         }
         self.dirty = true;
+    }
+
+    /// Moves the dragged divider to the pointer, keeping both neighbours at their minimums.
+    /// Nothing is asked for a repaint while the pointer stays clamped against one.
+    fn drag_splitter(&mut self, x: f32, y: f32) {
+        let Some(drag) = self.split_drag.as_ref() else {
+            return;
+        };
+        let (path, index, dir, grab) = (drag.path.clone(), drag.index, drag.dir, drag.grab);
+        let solved = self.lay.solve(self.main_rect());
+        let Some(node) = solved.find(&path) else {
+            return;
+        };
+        let SolvedKind::Split { children, .. } = &node.kind else {
+            return;
+        };
+        let Some(a) = children.get(index) else {
+            return;
+        };
+        if children.get(index + 1).is_none() {
+            return;
+        }
+        let pointer = match dir {
+            Dir::H => x,
+            Dir::V => y,
+        };
+        let start = match dir {
+            Dir::H => a.rect.x,
+            Dir::V => a.rect.y,
+        };
+        let avail: f32 = children
+            .iter()
+            .map(|c| match dir {
+                Dir::H => c.rect.w,
+                Dir::V => c.rect.h,
+            })
+            .sum();
+        let Some(split) = self.lay.split_mut(&path) else {
+            return;
+        };
+        // a's new extent in px; `b` is whatever the pair leaves.
+        if split.set_boundary(index, pointer - grab - start, avail)
+            && let Some(drag) = self.split_drag.as_mut()
+        {
+            drag.moved = true;
+            self.dirty = true;
+            // The playlist's slot may have changed size: a divider drag queues no action, so
+            // nothing else reads the rows it now shows (or clamps its scroll) until an event.
+            self.reload_playlist();
+        }
     }
 
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
@@ -648,11 +1008,22 @@ impl App {
             self.st.volume = db;
             self.pending.push(Action::Volume(db));
             self.dirty = true;
+        } else if let Some(r) = self.playlist_rect()
+            && r.contains(x, y)
+        {
+            // The wheel scrolls the rows; a notch moves three of them.
+            if self.playlist.scroll_by(-notches * playlist::WHEEL_ROWS, r) {
+                self.playlist_keys = true;
+                self.reload_playlist();
+                self.dirty = true;
+            }
         }
     }
 
-    /// A key press the window did not get from the menu: returns true if consumed here.
-    pub fn key_down(&mut self, vk: u32) -> bool {
+    /// A key press the window did not get from the menu: returns true if consumed here. `mods`
+    /// is the modifier state at the press; the list keys take only a bare key, so Shift, Ctrl
+    /// and Alt combinations stay foobar2000's shortcuts.
+    pub fn key_down(&mut self, vk: u32, mods: Mods) -> bool {
         const VK_ESCAPE: u32 = 0x1B;
         const VK_RETURN: u32 = 0x0D;
         const VK_UP: u32 = 0x26;
@@ -679,7 +1050,59 @@ impl App {
             self.dirty = true;
             return true;
         }
-        false
+        if mods != Mods::NONE {
+            return false;
+        }
+        self.list_keys(vk)
+    }
+
+    /// The list keys, when the playlist is what the keyboard is pointed at. Arrow, page, Home and
+    /// End move the focus and select, Enter plays: all of it through foobar2000's own playlist, so
+    /// its default action runs. Returns whether the key was consumed.
+    fn list_keys(&mut self, vk: u32) -> bool {
+        const VK_RETURN: u32 = 0x0D;
+        const VK_PRIOR: u32 = 0x21;
+        const VK_NEXT: u32 = 0x22;
+        const VK_END: u32 = 0x23;
+        const VK_HOME: u32 = 0x24;
+        const VK_UP: u32 = 0x26;
+        const VK_DOWN: u32 = 0x28;
+        if !self.playlist_keys || self.playlist.count() == 0 {
+            return false;
+        }
+        let Some(r) = self.playlist_rect() else {
+            return false;
+        };
+        let last = self.playlist.count() - 1;
+        let at = self.playlist.focus().unwrap_or(0);
+        let page = playlist::page(r);
+        let target = match vk {
+            VK_UP => at.saturating_sub(1),
+            VK_DOWN => (at + 1).min(last),
+            VK_PRIOR => at.saturating_sub(page),
+            VK_NEXT => (at + page).min(last),
+            VK_HOME => 0,
+            VK_END => last,
+            VK_RETURN => {
+                self.pending.push(Action::PlPlay(at));
+                self.dirty = true;
+                return true;
+            }
+            _ => return false,
+        };
+        let moved = self.playlist.focus() != Some(target);
+        if moved {
+            self.select_row(target);
+        }
+        if self.playlist.reveal(r) {
+            self.dirty = true;
+            // A key that only scrolls back to the focus queues nothing, so no refresh follows:
+            // read the selection for the rows it brought into view here.
+            if !moved {
+                self.reload_playlist();
+            }
+        }
+        true
     }
 
     fn close_menu(&mut self) {
@@ -824,6 +1247,119 @@ fn seek_bar(p: &mut Painter, r: Rect, t: f32, active: bool, enabled: bool) {
     if active {
         let kx = track.x + track.w * t;
         p.rbox(Rect::new(kx - 6.0, r.cy() - 6.0, 12.0, 12.0), 6.0, TEXT);
+    }
+}
+
+/// The layout area, node by node: a slot is its element (the playlist draws its rows; the rest are
+/// placeholders until Phases 4–5), a tab stack is its strip over the active slot, and a split
+/// draws its children and a hairline divider in each gap. `path` is where in the tree the node
+/// being drawn sits, so a hovered tab can be the one under the pointer.
+#[allow(clippy::too_many_arguments)]
+fn paint_layout(
+    p: &mut Painter,
+    node: &Node,
+    s: &Solved,
+    path: &mut Vec<usize>,
+    hover_tab: Option<&TabHit>,
+    pl: &Playlist,
+    pal: &Palette,
+) {
+    match (node, &s.kind) {
+        (Node::Slot(slot), SolvedKind::Slot) => element(p, Some(slot), s.rect, pl, pal),
+        (
+            Node::Tabs(t),
+            SolvedKind::Tabs {
+                strip,
+                tabs,
+                content,
+                active,
+            },
+        ) => {
+            p.fill(*strip, BAR);
+            // Tabs run past a narrow strip; everything drawn for it stays inside.
+            let clip = p.clip(*strip);
+            let hovered = hover_tab
+                .filter(|h| h.path.as_slice() == path.as_slice())
+                .map(|h| h.index);
+            for (i, (slot, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
+                let on = i == *active;
+                if on {
+                    p.fill(*r, BG);
+                    p.fill(Rect::new(r.x, r.bottom() - 2.0, r.w, 2.0), ACCENT);
+                } else if hovered == Some(i) {
+                    p.fill(*r, HOVER);
+                } else if i > 0 {
+                    let hair = p.px();
+                    p.fill(Rect::new(r.x, r.y + 7.0, hair, (r.h - 14.0).max(0.0)), LINE);
+                }
+                p.text(
+                    Face::Ui,
+                    12.0,
+                    r.x + 10.0,
+                    r.cy(),
+                    slot.title(),
+                    if on || hovered == Some(i) {
+                        TEXT
+                    } else {
+                        MUTED
+                    },
+                    (r.w - 14.0).max(0.0),
+                );
+            }
+            p.restore(clip);
+            let hair = p.px();
+            p.fill(
+                Rect::new(strip.x, strip.bottom() - hair, strip.w, hair),
+                LINE,
+            );
+            element(p, t.children.get(*active), *content, pl, pal);
+        }
+        (
+            Node::Split(sp),
+            SolvedKind::Split {
+                splitters,
+                children,
+                ..
+            },
+        ) => {
+            for (i, (child, solved)) in sp.children.iter().zip(children.iter()).enumerate() {
+                path.push(i);
+                paint_layout(p, child, solved, path, hover_tab, pl, pal);
+                path.pop();
+            }
+            for r in splitters {
+                p.fill(*r, LINE);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One element's area: the playlist draws its rows, everything else is the placeholder panel with
+/// the element's name until the real element exists.
+fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, pl: &Playlist, pal: &Palette) {
+    match slot {
+        Some(s) if s.element == playlist::ELEMENT => pl.paint(p, r, pal),
+        Some(s) => panel(p, r, s.title()),
+        None => panel(p, r, ""),
+    }
+}
+
+/// One element's placeholder until the element itself exists: its name centred in a panel.
+fn panel(p: &mut Painter, r: Rect, title: &str) {
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    p.frame(r, 0.0, BAR, LINE);
+    p.text_center(Face::Ui, 13.0, r, title, MUTED);
+}
+
+/// A divider grown to the 3 logical px it is drawn at while hovered or dragged.
+fn divider_highlight(dir: Dir, r: Rect) -> Rect {
+    const HL: f32 = 3.0;
+    match dir {
+        Dir::H => Rect::new(r.cx() - HL / 2.0, r.y, HL, r.h),
+        Dir::V => Rect::new(r.x, r.cy() - HL / 2.0, r.w, HL),
     }
 }
 

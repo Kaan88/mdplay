@@ -12,6 +12,8 @@ pub const ACCENT: Rgb = rgb(0x4fa3a5);
 pub const LINE: Rgb = rgb(0x2a2a2a);
 pub const HOVER: Rgb = rgb(0x2a2a2a);
 pub const PRESS: Rgb = rgb(0x363636);
+/// The row of the item that is playing.
+pub const PLAYING: Rgb = rgb(0x1d2b2c);
 
 pub fn palette() -> Palette {
     Palette {

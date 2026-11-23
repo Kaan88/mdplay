@@ -278,9 +278,9 @@ fn the_order_dropdown_lists_the_orders_checks_the_active_one_and_sends_the_chose
         [("Default", false), ("Repeat", false), ("Random", true)]
     );
 
-    a.key_down(VK_DOWN); // first row
-    a.key_down(VK_DOWN); // second row: Repeat
-    assert!(a.key_down(VK_RETURN));
+    a.key_down(VK_DOWN, Mods::NONE); // first row
+    a.key_down(VK_DOWN, Mods::NONE); // second row: Repeat
+    assert!(a.key_down(VK_RETURN, Mods::NONE));
     assert_eq!(actions(&mut a), ["Order(1)"]);
     assert!(a.menu.is_none());
 }
@@ -339,7 +339,7 @@ fn open_main_menu(a: &mut App) {
 fn with_no_popup_open_the_app_consumes_no_key() {
     let mut a = app();
     for vk in [VK_ESCAPE, VK_RETURN, VK_UP, VK_DOWN, 0x41, 0x20] {
-        assert!(!a.key_down(vk), "{vk:#x}");
+        assert!(!a.key_down(vk, Mods::NONE), "{vk:#x}");
     }
 }
 
@@ -348,7 +348,7 @@ fn an_open_popup_consumes_escape_up_down_and_enter() {
     for vk in [VK_UP, VK_DOWN, VK_RETURN] {
         let mut a = app();
         open_main_menu(&mut a);
-        assert!(a.key_down(vk), "{vk:#x}");
+        assert!(a.key_down(vk, Mods::NONE), "{vk:#x}");
         assert!(
             a.menu.is_some(),
             "{vk:#x} must not close it with nothing chosen"
@@ -356,7 +356,7 @@ fn an_open_popup_consumes_escape_up_down_and_enter() {
     }
     let mut a = app();
     open_main_menu(&mut a);
-    assert!(a.key_down(VK_ESCAPE));
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
     assert!(a.menu.is_none());
 }
 
@@ -364,12 +364,12 @@ fn an_open_popup_consumes_escape_up_down_and_enter() {
 fn enter_chooses_the_highlighted_item_and_closes_the_popup() {
     let mut a = app();
     open_main_menu(&mut a);
-    a.key_down(VK_RETURN); // nothing highlighted yet: eaten, chooses nothing
+    a.key_down(VK_RETURN, Mods::NONE); // nothing highlighted yet: eaten, chooses nothing
     assert!(a.menu.is_some());
     assert!(actions(&mut a).is_empty());
-    a.key_down(VK_DOWN); // Preferences
-    a.key_down(VK_DOWN); // Switch to Default UI
-    a.key_down(VK_RETURN);
+    a.key_down(VK_DOWN, Mods::NONE); // Preferences
+    a.key_down(VK_DOWN, Mods::NONE); // Switch to Default UI
+    a.key_down(VK_RETURN, Mods::NONE);
     assert_eq!(actions(&mut a), ["Cmd(2)"]);
     assert!(a.menu.is_none());
 }
@@ -379,7 +379,7 @@ fn modifier_keys_alone_change_nothing_and_every_other_key_closes_the_popup_and_p
     for vk in [0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5] {
         let mut a = app();
         open_main_menu(&mut a);
-        assert!(a.key_down(vk), "modifier {vk:#x} is consumed");
+        assert!(a.key_down(vk, Mods::NONE), "modifier {vk:#x} is consumed");
         assert!(
             a.menu.is_some(),
             "modifier {vk:#x} must not close the popup"
@@ -391,7 +391,7 @@ fn modifier_keys_alone_change_nothing_and_every_other_key_closes_the_popup_and_p
     ] {
         let mut a = app();
         open_main_menu(&mut a);
-        assert!(!a.key_down(vk), "{vk:#x} must pass through");
+        assert!(!a.key_down(vk, Mods::NONE), "{vk:#x} must pass through");
         assert!(a.menu.is_none(), "{vk:#x} closes the popup");
     }
 }
@@ -681,7 +681,12 @@ fn every_part_of_the_toolbar_is_hit_where_it_is_drawn() {
     assert_eq!(a.hit(l.volume.cx(), l.volume.cy()), Hit::Volume);
     assert_eq!(a.hit(l.menu.cx(), l.menu.cy()), Hit::Menu);
     assert_eq!(a.hit(l.seek.cx(), l.seek.cy()), Hit::Seek);
-    assert_eq!(a.hit(l.main.cx(), l.main.cy()), Hit::None);
+    // The layout area: the playlist is an element you can hit, a placeholder panel is not.
+    let playlist = a
+        .playlist_rect()
+        .expect("the default layout has a playlist");
+    assert_eq!(a.hit(playlist.cx(), playlist.cy()), Hit::Playlist);
+    assert_eq!(a.hit(60.0, l.main.cy()), Hit::None, "the album art panel");
 }
 
 #[test]
@@ -703,8 +708,941 @@ fn painting_draws_every_state_without_panicking() {
     let lay = layout(a.w, a.h);
     click(&mut a, lay.order.cx(), lay.order.cy());
     a.paint();
-    a.key_down(VK_ESCAPE);
+    a.key_down(VK_ESCAPE, Mods::NONE);
     click(&mut a, lay.menu.cx(), lay.menu.cy());
     a.paint();
     assert!(a.bitmap().pixels.windows(2).any(|w| w[0] != w[1]));
+}
+
+// ---- the layout area between the toolbar and the status bar ----
+
+fn main_area(a: &App) -> Rect {
+    layout(a.w, a.h).main
+}
+
+fn solved_main(a: &App) -> Solved {
+    a.lay.solve(main_area(a))
+}
+
+fn splitter_at(a: &App, path: &[usize], index: usize) -> Splitter {
+    solved_main(a)
+        .splitters()
+        .into_iter()
+        .find(|s| s.path == path && s.index == index)
+        .unwrap_or_else(|| panic!("no splitter {path:?} [{index}]"))
+}
+
+#[test]
+fn the_layout_tree_fills_the_rows_between_the_toolbar_and_the_status_bar() {
+    let a = app();
+    let l = layout(a.w, a.h);
+    let s = solved_main(&a);
+    assert_eq!(s.rect, l.main);
+    let SolvedKind::Split {
+        dir,
+        children,
+        splitters,
+    } = &s.kind
+    else {
+        panic!("the default layout is a split");
+    };
+    assert_eq!(*dir, Dir::H);
+    assert_eq!(children.len(), 2);
+    assert_eq!(splitters.len(), 1);
+    assert_eq!(l.main.y, TOOL_H + SEEK_H);
+    assert!((l.main.bottom() - l.status.y).abs() < 0.01);
+}
+
+#[test]
+fn hovering_a_divider_shows_the_resize_cursor_and_repaints_only_on_a_change() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.paint();
+    a.mouse_move(sp.rect.cx() as i32, sp.rect.cy() as i32, false);
+    assert_eq!(a.hover_split.as_ref().map(|s| s.index), Some(0));
+    assert_eq!(a.cursor(), Cursor::SizeWe);
+    assert!(a.dirty);
+    a.paint();
+    // Along the same divider nothing changed, so nothing is asked for (D-011).
+    a.mouse_move(sp.rect.cx() as i32, (sp.rect.cy() + 50.0) as i32, false);
+    assert!(!a.dirty, "the same divider is not a change");
+    // Over a panel: the arrow again, and one repaint.
+    a.mouse_move(600, 400, false);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+    assert!(a.dirty);
+    assert!(a.hover_split.is_none());
+}
+
+#[test]
+fn the_divider_between_stacked_panes_uses_the_up_down_cursor() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[1], 0);
+    a.mouse_move(sp.rect.cx() as i32, sp.rect.cy() as i32, false);
+    assert_eq!(a.cursor(), Cursor::SizeNs);
+    assert_eq!(
+        a.hover_split.as_ref().map(|s| (s.path.clone(), s.index)),
+        Some((vec![1], 0))
+    );
+}
+
+#[test]
+fn dragging_a_divider_moves_it_by_the_pointer_and_sends_nothing() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let before = solved_main(&a).find(&[0]).unwrap().rect.w;
+    a.mouse_down(sp.rect.cx() as i32, sp.rect.cy() as i32);
+    assert!(a.split_drag.is_some());
+    assert_eq!(a.cursor(), Cursor::SizeWe);
+    a.mouse_move((sp.rect.cx() + 100.0) as i32, sp.rect.cy() as i32, true);
+    let after = solved_main(&a).find(&[0]).unwrap().rect.w;
+    assert!((after - before - 100.0).abs() < 1.0, "{before} -> {after}");
+    a.mouse_up((sp.rect.cx() + 100.0) as i32, sp.rect.cy() as i32);
+    assert!(a.split_drag.is_none());
+    assert!(
+        actions(&mut a).is_empty(),
+        "a divider tells foobar2000 nothing"
+    );
+}
+
+#[test]
+fn a_dragged_divider_stops_at_both_minimums_and_then_asks_for_no_repaint() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.mouse_down(sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_move(-1000, sp.rect.cy() as i32, true);
+    let left = solved_main(&a).find(&[0]).unwrap().rect.w;
+    assert!(
+        (left - 150.0).abs() < 0.01,
+        "the left column stops at 150: {left}"
+    );
+    a.paint();
+    a.mouse_move(-2000, sp.rect.cy() as i32, true);
+    assert!(!a.dirty, "still against the minimum: no repaint");
+    a.mouse_move(5000, sp.rect.cy() as i32, true);
+    let right = solved_main(&a).find(&[1]).unwrap().rect.w;
+    assert!(
+        (right - 240.0).abs() < 0.01,
+        "the right column stops at 240: {right}"
+    );
+}
+
+#[test]
+fn a_press_off_the_divider_centre_moves_it_by_exactly_the_pointer_distance() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let before = solved_main(&a).find(&[0]).unwrap().rect.w;
+    // Inside the grab band but about 3 px to the right of the divider: the press alone must not
+    // move it, and the drag must follow the pointer one-for-one.
+    let x = sp.rect.x as i32 + 4;
+    let y = sp.rect.cy() as i32;
+    a.mouse_down(x, y);
+    assert!(
+        (solved_main(&a).find(&[0]).unwrap().rect.w - before).abs() < 0.01,
+        "a press does not move the divider"
+    );
+    a.mouse_move(x + 100, y, true);
+    let after = solved_main(&a).find(&[0]).unwrap().rect.w;
+    assert!(
+        (after - before - 100.0).abs() < 0.01,
+        "the divider followed the pointer exactly: {before} -> {after}"
+    );
+}
+
+#[test]
+fn a_cancelled_divider_drag_keeps_what_it_reached_and_forgets_the_hover() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.mouse_down(sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_move((sp.rect.cx() + 80.0) as i32, sp.rect.cy() as i32, true);
+    let w = solved_main(&a).find(&[0]).unwrap().rect.w;
+    a.cancel_drag();
+    assert!(a.split_drag.is_none());
+    assert_eq!(solved_main(&a).find(&[0]).unwrap().rect.w, w);
+    assert!(
+        a.hover_split.is_none(),
+        "the interrupted divider is not left hovered"
+    );
+    assert_eq!(a.cursor(), Cursor::Arrow);
+    assert!(actions(&mut a).is_empty());
+    // The next move finds the divider where it now is.
+    let moved = splitter_at(&a, &[], 0);
+    assert_ne!(moved.rect, sp.rect, "the drag moved it");
+    a.mouse_move(moved.rect.cx() as i32, moved.rect.cy() as i32, false);
+    assert_eq!(a.hover_split.as_ref().map(|s| s.index), Some(0));
+}
+
+#[test]
+fn leaving_the_window_forgets_the_divider_and_its_cursor() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.mouse_move(sp.rect.cx() as i32, sp.rect.cy() as i32, false);
+    assert!(a.hover_split.is_some());
+    a.mouse_leave();
+    assert!(a.hover_split.is_none());
+    assert_eq!(a.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn a_click_on_a_panel_is_neither_a_drag_nor_a_command() {
+    let mut a = app();
+    // The album art slot is still a placeholder panel: a click there does nothing at all.
+    click(&mut a, 80.0, 300.0);
+    assert!(a.split_drag.is_none());
+    assert!(actions(&mut a).is_empty());
+}
+
+#[test]
+fn a_tab_stack_can_be_the_whole_layout_area() {
+    let mut a = app();
+    let tree =
+        Layout::parse("(mdplay-layout 1 (tabs 1 (slot playlist) (slot album-art) (slot console)))")
+            .expect("the format");
+    a.set_layout(tree);
+    assert!(a.dirty);
+    let area = main_area(&a);
+    let s = solved_main(&a);
+    let SolvedKind::Tabs {
+        strip,
+        tabs,
+        content,
+        active,
+    } = &s.kind
+    else {
+        panic!("a tab stack");
+    };
+    assert_eq!(*active, 1);
+    assert_eq!(tabs.len(), 3);
+    assert_eq!(strip.y, area.y);
+    assert!((content.bottom() - area.bottom()).abs() < 0.01);
+    assert!(s.splitters().is_empty());
+    a.paint();
+    a.mouse_move(600, 400, false);
+    assert!(a.hover_split.is_none(), "a tab stack has no dividers");
+    assert_eq!(a.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn a_new_layout_forgets_the_divider_of_the_old_one() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.mouse_move(sp.rect.cx() as i32, sp.rect.cy() as i32, false);
+    assert!(a.hover_split.is_some());
+    a.set_layout(Layout::default_layout());
+    assert!(a.hover_split.is_none() && a.split_drag.is_none());
+    assert_eq!(a.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn the_divider_under_the_pointer_is_drawn_brighter() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.paint();
+    let plain = a.bitmap().pixels.clone();
+    a.mouse_move(sp.rect.cx() as i32, sp.rect.cy() as i32, false);
+    a.paint();
+    assert!(plain != a.bitmap().pixels, "the hovered divider is drawn");
+}
+
+#[test]
+fn at_150_percent_a_divider_is_hit_where_it_is_drawn() {
+    fake::reset();
+    let mut a = App::new(1.5, 1650, 1050);
+    let sp = splitter_at(&a, &[], 0);
+    let (px, py) = ((sp.rect.cx() * 1.5) as i32, (sp.rect.cy() * 1.5) as i32);
+    a.mouse_move(px, py, false);
+    assert_eq!(a.cursor(), Cursor::SizeWe);
+    assert!(a.hover_split.is_some());
+}
+
+// ---- tabs and the saved tree (D-015) ----
+
+/// The layout tree each write to the fake host's configuration carried since the last call.
+fn layout_writes() -> Vec<String> {
+    let calls = fake::with(|h| std::mem::take(&mut h.calls));
+    calls
+        .iter()
+        .filter_map(|c| c.strip_prefix("layout set ").map(str::to_string))
+        .collect()
+}
+
+/// The whole layout area as one tab stack, the first tab showing.
+const TABS: &str = "(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art) (slot console)))";
+
+fn tab_app() -> App {
+    let mut a = app();
+    a.set_layout(Layout::parse(TABS).expect("the format"));
+    a
+}
+
+/// The tab stack's drawn tabs and the one showing.
+fn tabs_of(a: &App) -> (Vec<Rect>, usize) {
+    let SolvedKind::Tabs { tabs, active, .. } = &solved_main(a).kind else {
+        panic!("a tab stack");
+    };
+    (tabs.clone(), *active)
+}
+
+#[test]
+fn clicking_a_tab_makes_it_the_one_showing_and_saves_the_tree_once() {
+    let mut a = tab_app();
+    let (tabs, active) = tabs_of(&a);
+    assert_eq!(active, 0);
+    a.paint();
+    click(&mut a, tabs[2].cx(), tabs[2].cy());
+    assert_eq!(tabs_of(&a).1, 2, "the third tab shows");
+    assert!(a.dirty, "the new tab is painted");
+    let w = layout_writes();
+    assert_eq!(w.len(), 1, "one tab change, one write");
+    assert_eq!(
+        Layout::parse(&w[0]).expect("the saved text is a layout"),
+        a.lay
+    );
+    assert!(
+        actions(&mut a).is_empty(),
+        "a tab click asks foobar2000 for nothing but the tree"
+    );
+}
+
+#[test]
+fn clicking_the_tab_that_already_shows_writes_nothing() {
+    let mut a = tab_app();
+    let (tabs, _) = tabs_of(&a);
+    a.paint();
+    click(&mut a, tabs[0].cx(), tabs[0].cy());
+    assert_eq!(tabs_of(&a).1, 0);
+    assert!(layout_writes().is_empty(), "nothing changed");
+}
+
+#[test]
+fn hovering_a_tab_repaints_only_when_the_tab_under_the_pointer_changes() {
+    let mut a = tab_app();
+    let (tabs, _) = tabs_of(&a);
+    a.paint();
+    a.mouse_move(tabs[1].cx() as i32, tabs[1].cy() as i32, false);
+    assert_eq!(a.hover_tab.as_ref().map(|t| t.index), Some(1));
+    assert_eq!(a.cursor(), Cursor::Arrow, "a tab keeps the arrow");
+    assert!(a.dirty);
+    a.paint();
+    // Along the same tab nothing changed, so nothing is asked for (D-011).
+    a.mouse_move((tabs[1].right() - 2.0) as i32, tabs[1].cy() as i32, false);
+    assert!(!a.dirty, "the same tab is not a change");
+    // Down into the content: the hover goes and one repaint follows.
+    a.mouse_move(600, 400, false);
+    assert!(a.hover_tab.is_none() && a.dirty);
+    assert!(layout_writes().is_empty(), "a hover saves nothing");
+}
+
+#[test]
+fn a_click_on_a_panel_hovers_nothing_and_saves_nothing() {
+    let mut a = tab_app();
+    click(&mut a, 600.0, 400.0);
+    assert!(a.hover_tab.is_none());
+    assert!(layout_writes().is_empty());
+}
+
+#[test]
+fn at_150_percent_a_tab_is_hit_where_it_is_drawn() {
+    fake::reset();
+    let mut a = App::new(1.5, 1650, 1050);
+    a.set_layout(Layout::parse(TABS).expect("the format"));
+    let (tabs, _) = tabs_of(&a);
+    let (px, py) = ((tabs[1].cx() * 1.5) as i32, (tabs[1].cy() * 1.5) as i32);
+    a.mouse_move(px, py, false);
+    assert_eq!(a.hover_tab.as_ref().map(|t| t.index), Some(1));
+    a.mouse_down(px, py);
+    a.mouse_up(px, py);
+    assert_eq!(tabs_of(&a).1, 1);
+}
+
+#[test]
+fn a_divider_drag_is_saved_once_when_it_ends() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 60, y, true);
+    a.mouse_move(x + 140, y, true);
+    assert!(
+        layout_writes().is_empty(),
+        "no write while the pointer moves"
+    );
+    a.mouse_up(x + 140, y);
+    let w = layout_writes();
+    assert_eq!(w.len(), 1, "the drag ended once");
+    let saved = Layout::parse(&w[0]).expect("the saved text is a layout");
+    assert_eq!(saved, a.lay);
+    // What was saved is what is on screen: the left column grew by the drag.
+    let SolvedKind::Split { children, .. } = &solved_main(&a).kind else {
+        panic!("a split");
+    };
+    assert!(
+        (children[0].rect.w - 415.0).abs() < 2.0,
+        "the dragged column: {}",
+        children[0].rect.w
+    );
+}
+
+#[test]
+fn a_press_on_a_divider_that_moves_nowhere_saves_nothing() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x, y, true);
+    a.mouse_up(x, y);
+    assert!(layout_writes().is_empty(), "the tree did not change");
+}
+
+#[test]
+fn a_cancelled_drag_saves_the_tree_it_moved_to() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 90, y, true);
+    // The capture is lost (Alt+Tab, another window taking the mouse): no button-up arrives.
+    a.cancel_drag();
+    let saved = layout_writes();
+    assert_eq!(saved.len(), 1, "the divider stayed where it was dragged");
+    let before = a.lay.clone();
+    fake::reset();
+    fake::with(|h| h.layout = saved[0].clone());
+    let b = App::new(1.0, 1100, 700);
+    assert_eq!(b.lay, before);
+}
+
+#[test]
+fn a_cancelled_press_that_never_moved_saves_nothing() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x, y, true);
+    a.cancel_drag();
+    assert!(layout_writes().is_empty(), "the tree did not change");
+}
+
+#[test]
+fn the_tree_a_drag_left_is_the_tree_the_next_start_shows() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 140, y, true);
+    a.mouse_up(x + 140, y);
+    let saved = layout_writes();
+    assert_eq!(saved.len(), 1);
+    // A restart: the same stored text, a fresh app, the same tree.
+    let before = a.lay.clone();
+    fake::reset();
+    fake::with(|h| h.layout = saved[0].clone());
+    let b = App::new(1.0, 1100, 700);
+    assert_eq!(b.lay, before);
+    assert_eq!(
+        layout_writes(),
+        Vec::<String>::new(),
+        "a start writes nothing"
+    );
+}
+
+#[test]
+fn a_stored_layout_is_read_when_the_window_is_made() {
+    fake::reset();
+    let text = "(mdplay-layout 1 (split h 0.6 200 0.4 200 (slot playlist) (slot album-art)))";
+    fake::with(|h| h.layout = text.into());
+    let a = App::new(1.0, 1100, 700);
+    assert_eq!(a.lay, Layout::parse(text).expect("the format"));
+}
+
+#[test]
+fn a_stored_layout_that_cannot_be_read_falls_back_to_the_default() {
+    for bad in [
+        "",
+        "garbage",
+        "(mdplay-layout 2 (slot a))",
+        "(mdplay-layout 1 (split h 0.5 0",
+        "(mdplay-layout 1 (slot a b))",
+    ] {
+        fake::reset();
+        fake::with(|h| h.layout = bad.into());
+        let a = App::new(1.0, 1100, 700);
+        assert_eq!(a.lay, Layout::default_layout(), "{bad:?}");
+    }
+}
+
+// ---- the playlist view (D-016) ----
+
+/// An active playlist of `n` items with nothing selected, focused or playing.
+fn fake_playlist(n: usize) {
+    fake::with(|h| {
+        h.pl = (1..=n)
+            .map(|i| format!("{i}. Artist - Track {i}"))
+            .collect();
+        h.pl_selected = vec![false; n];
+        h.pl_focus = -1;
+        h.pl_playing = -1;
+    });
+}
+
+fn playlist_area(a: &App) -> Rect {
+    a.playlist_rect()
+        .expect("the default layout has a playlist")
+}
+
+/// The middle of a row, in pixels as a posted message would carry it.
+fn row_point(a: &App, row: usize) -> (i32, i32) {
+    let r = playlist_area(a);
+    (
+        (r.x + 40.0) as i32,
+        (r.y + (row as f32 + 0.5) * playlist::ROW_H) as i32,
+    )
+}
+
+/// What the UI queued, as text, without running it.
+fn queued(a: &App) -> Vec<String> {
+    a.pending.iter().map(|x| format!("{x:?}")).collect()
+}
+
+/// Runs the queued actions against the fake host, as win.rs would, then re-reads. Only the
+/// playlist actions are applied; anything else (a toolbar click) is just dropped.
+fn apply(a: &mut App) {
+    let acts = std::mem::take(&mut a.pending);
+    for act in &acts {
+        match act {
+            Action::PlSelect(i) => unsafe { fake::mdp_host_pl_select(*i as i32) },
+            Action::PlPlay(i) => unsafe { fake::mdp_host_pl_play(*i as i32) },
+            _ => {}
+        }
+    }
+    a.refresh();
+}
+
+#[test]
+fn a_click_in_the_playlist_selects_the_row_under_the_pointer() {
+    let mut a = app();
+    fake_playlist(50);
+    a.refresh();
+    let (x, y) = row_point(&a, 3);
+    click(&mut a, x as f32, y as f32);
+    assert_eq!(queued(&a), ["PlSelect(3)"]);
+    // It shows at once, before foobar2000 has answered.
+    assert!(a.playlist.is_selected(3));
+    assert_eq!(a.playlist.focus(), Some(3));
+    assert!(!a.playlist.is_selected(2));
+    // And foobar2000 agrees when the action has run.
+    apply(&mut a);
+    assert_eq!(fake::with(|h| h.pl_focus), 3);
+    assert_eq!(
+        fake::with(|h| h.pl_selected.iter().filter(|s| **s).count()),
+        1
+    );
+    assert!(a.playlist.is_selected(3));
+    assert!(!a.playlist.is_selected(2));
+}
+
+#[test]
+fn a_double_click_plays_the_row_it_is_on() {
+    let mut a = app();
+    fake_playlist(50);
+    a.refresh();
+    let (x, y) = row_point(&a, 5);
+    a.mouse_move(x, y, false);
+    a.double_click(x, y);
+    assert_eq!(queued(&a), ["PlSelect(5)", "PlPlay(5)"]);
+    apply(&mut a);
+    assert_eq!(fake::with(|h| h.pl_playing), 5);
+    assert_eq!(a.playlist.playing(), Some(5));
+}
+
+#[test]
+fn a_click_on_the_empty_playlist_selects_nothing() {
+    let mut a = app();
+    let (x, y) = row_point(&a, 2); // where a row would be
+    click(&mut a, x as f32, y as f32);
+    assert!(queued(&a).is_empty());
+    assert_eq!(a.playlist.count(), 0);
+    assert!(
+        a.playlist_keys,
+        "the view still takes the keys once clicked"
+    );
+}
+
+#[test]
+fn the_wheel_over_the_playlist_scrolls_only_there() {
+    let mut a = app();
+    fake_playlist(500);
+    a.refresh();
+    let (x, y) = row_point(&a, 4);
+    let (_, shown) = playlist::visible_rows(playlist_area(&a), 0.0);
+    a.wheel(x, y, -1.0);
+    assert_eq!(a.playlist.scroll(), 3.0 * playlist::ROW_H);
+    assert!(a.playlist_keys);
+    // The rows the notch brought in were read, not drawn blank.
+    let (first, now) = playlist::visible_rows(playlist_area(&a), a.playlist.scroll());
+    for row in shown.max(first)..first + now {
+        assert!(!a.playlist.title(row).is_empty(), "row {row} is blank");
+    }
+    a.wheel(x, y, 1.0);
+    assert_eq!(a.playlist.scroll(), 0.0);
+    a.wheel(x, y, 1.0);
+    assert_eq!(a.playlist.scroll(), 0.0, "the top is the top");
+    // Over the album art nothing scrolls.
+    a.wheel(80, 300, -1.0);
+    assert_eq!(a.playlist.scroll(), 0.0);
+}
+
+#[test]
+fn the_list_keys_move_the_focus_select_and_play() {
+    let mut a = app();
+    fake_playlist(100);
+    a.refresh();
+    let (x, y) = row_point(&a, 2);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+    assert_eq!(queued(&a), ["PlSelect(3)"]);
+    assert_eq!(a.playlist.focus(), Some(3));
+    apply(&mut a);
+
+    let page = playlist::page(playlist_area(&a));
+    assert!(a.key_down(0x22, Mods::NONE)); // PageDown
+    assert_eq!(queued(&a), [format!("PlSelect({})", 3 + page)]);
+    apply(&mut a);
+    assert_eq!(a.playlist.focus(), Some(3 + page));
+
+    assert!(a.key_down(0x24, Mods::NONE)); // Home
+    assert_eq!(queued(&a), ["PlSelect(0)"]);
+    apply(&mut a);
+
+    assert!(a.key_down(0x23, Mods::NONE)); // End
+    assert_eq!(queued(&a), ["PlSelect(99)"]);
+    apply(&mut a);
+
+    assert!(a.key_down(0x21, Mods::NONE)); // PageUp from the end
+    assert_eq!(queued(&a), [format!("PlSelect({})", 99 - page)]);
+    apply(&mut a);
+
+    assert!(a.key_down(VK_RETURN, Mods::NONE));
+    assert_eq!(queued(&a), [format!("PlPlay({})", 99 - page)]);
+    apply(&mut a);
+    assert_eq!(fake::with(|h| h.pl_playing), (99 - page) as i32);
+}
+
+#[test]
+fn the_keys_follow_the_focus_off_screen_and_stop_at_both_ends() {
+    let mut a = app();
+    fake_playlist(100);
+    a.refresh();
+    let (x, y) = row_point(&a, 0);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert!(a.key_down(VK_UP, Mods::NONE), "consumed");
+    assert!(queued(&a).is_empty(), "the first row is already focused");
+    assert!(a.key_down(0x23, Mods::NONE)); // End
+    apply(&mut a);
+    assert!(
+        a.playlist.scroll() > 0.0,
+        "the last row was scrolled into view"
+    );
+    assert_eq!(a.playlist.focus(), Some(99));
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+    assert!(queued(&a).is_empty(), "the last row is the end");
+    assert_eq!(a.playlist.focus(), Some(99));
+}
+
+#[test]
+fn the_list_keys_go_to_foobar2000_until_the_playlist_is_clicked() {
+    let mut a = app();
+    fake_playlist(50);
+    a.refresh();
+    assert!(
+        !a.key_down(VK_DOWN, Mods::NONE),
+        "no element has the keys yet"
+    );
+    let (x, y) = row_point(&a, 0);
+    click(&mut a, x as f32, y as f32);
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+    apply(&mut a);
+    // A press on the toolbar takes the keys back.
+    let lay = layout(a.w, a.h);
+    click(&mut a, lay.buttons[0].cx(), lay.buttons[0].cy());
+    apply(&mut a);
+    assert!(!a.key_down(VK_DOWN, Mods::NONE));
+}
+
+#[test]
+fn the_playlist_scrollbar_drags_the_rows() {
+    let mut a = app();
+    fake_playlist(5_000);
+    a.refresh();
+    let r = playlist_area(&a);
+    let (x, y) = ((r.right() - 4.0) as i32, (r.y + 5.0) as i32);
+    a.mouse_move(x, y, false);
+    a.mouse_down(x, y);
+    assert!(a.playlist.is_dragging());
+    assert!(
+        queued(&a).is_empty(),
+        "the bar is not a row: nothing selected"
+    );
+    a.mouse_move(x, (r.bottom() - 4.0) as i32, true);
+    assert!(a.playlist.scroll() > 0.0);
+    // The drag read the rows it scrolled to.
+    let (first, shown) = playlist::visible_rows(r, a.playlist.scroll());
+    for row in first..first + shown {
+        assert!(!a.playlist.title(row).is_empty(), "row {row} is blank");
+    }
+    a.mouse_up(x, (r.bottom() - 4.0) as i32);
+    assert!(!a.playlist.is_dragging());
+}
+
+#[test]
+fn a_divider_drag_that_grows_the_playlist_reads_the_rows_it_uncovers() {
+    let mut a = app();
+    fake_playlist(200);
+    a.refresh();
+    let before = playlist_area(&a);
+    let (_, shown) = playlist::visible_rows(before, 0.0);
+    // A row just below the old view is selected in foobar2000.
+    let below = shown;
+    fake::with(|h| h.pl_selected[below] = true);
+    a.refresh();
+    let sp = splitter_at(&a, &[1], 0);
+    assert!(
+        sp.rect.cy() > before.bottom() - 1.0,
+        "the divider is under the playlist"
+    );
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x, y + 200, true);
+    let after = playlist_area(&a);
+    assert!(
+        after.h > before.h + 2.0 * playlist::ROW_H,
+        "{} -> {}",
+        before.h,
+        after.h
+    );
+    let (first, now) = playlist::visible_rows(after, a.playlist.scroll());
+    assert!(first + now > below, "the selected row came into view");
+    for row in shown..first + now {
+        assert!(!a.playlist.title(row).is_empty(), "row {row} is blank");
+    }
+    assert!(a.playlist.is_selected(below), "its selection was read too");
+    a.mouse_up(x, y + 200);
+}
+
+#[test]
+fn a_modified_list_key_is_left_to_foobar2000() {
+    let mut a = app();
+    fake_playlist(50);
+    a.refresh();
+    let (x, y) = row_point(&a, 2);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    let alt = Mods {
+        alt: true,
+        ..Mods::NONE
+    };
+    for mods in [shift, ctrl, alt] {
+        for vk in [VK_UP, VK_DOWN, 0x21, 0x22, 0x23, 0x24, VK_RETURN] {
+            assert!(!a.key_down(vk, mods), "{vk:#x} with {mods:?} is a shortcut");
+            assert!(queued(&a).is_empty(), "{vk:#x} with {mods:?} queued");
+        }
+    }
+    assert_eq!(a.playlist.focus(), Some(2), "nothing moved");
+    // The bare key still belongs to the list.
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+}
+
+#[test]
+fn a_key_that_only_scrolls_back_to_the_focus_reads_the_selection_there() {
+    let mut a = app();
+    fake_playlist(100);
+    a.refresh();
+    let (x, y) = row_point(&a, 0);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert!(a.playlist.is_selected(0));
+    // Scroll far from the focused first row with the wheel, which reads only that window.
+    a.wheel(x, y, -30.0);
+    assert!(a.playlist.scroll() > playlist::ROW_H * 5.0);
+    // Up on the first row moves no focus and queues nothing; it only scrolls back.
+    assert!(a.key_down(VK_UP, Mods::NONE));
+    assert!(queued(&a).is_empty());
+    assert_eq!(a.playlist.scroll(), 0.0);
+    assert!(
+        a.playlist.is_selected(0),
+        "the selection of the rows it came back to was read"
+    );
+}
+
+#[test]
+fn the_playing_item_and_the_selection_show_up_in_the_window() {
+    let mut a = app();
+    fake_playlist(50);
+    a.refresh();
+    a.paint();
+    let plain = a.bitmap().pixels.clone();
+    fake::with(|h| {
+        h.pl_selected[1] = true;
+        h.pl_focus = 1;
+        h.pl_playing = 2;
+    });
+    a.refresh();
+    assert!(a.playlist.is_selected(1));
+    assert_eq!(a.playlist.playing(), Some(2));
+    a.paint();
+    assert!(
+        plain != a.bitmap().pixels,
+        "the marks are drawn in the layout area"
+    );
+}
+
+#[test]
+fn a_playlist_event_drops_the_titles_and_a_selection_event_keeps_them() {
+    let mut a = app();
+    fake_playlist(5);
+    a.refresh();
+    assert_eq!(a.playlist.title(0), "1. Artist - Track 1");
+    fake::with(|h| h.pl[0] = "Edited".into());
+    a.event(host::EV_SELECTION);
+    assert_eq!(
+        a.playlist.title(0),
+        "1. Artist - Track 1",
+        "a selection change keeps the formatted rows"
+    );
+    a.event(host::EV_PLAYLIST);
+    assert_eq!(a.playlist.title(0), "Edited");
+}
+
+#[test]
+fn the_playlist_asks_only_for_the_rows_it_shows() {
+    let mut a = app();
+    fake_playlist(10_000);
+    fake::with(|h| h.calls.clear());
+    a.refresh();
+    let asked: Vec<i32> = fake::with(|h| {
+        h.calls
+            .iter()
+            .filter_map(|c| c.strip_prefix("pl_format "))
+            .filter_map(|c| c.rsplit(' ').next()?.parse().ok())
+            .collect()
+    });
+    let r = playlist_area(&a);
+    let (_, shown) = playlist::visible_rows(r, 0.0);
+    assert_eq!(asked.len(), shown, "one window: {asked:?}");
+    assert!(asked.iter().all(|i| *i >= 0 && (*i as usize) < shown));
+}
+
+/// An app whose stored tree is `text`: what it draws is what the tree says, with nothing formatted
+/// for a playlist that tree does not show.
+fn app_with_layout(text: &str) -> App {
+    fake::reset();
+    fake::with(|h| h.layout = text.into());
+    App::new(1.0, 1100, 700)
+}
+
+#[test]
+fn a_resize_reads_the_rows_that_came_into_view() {
+    let mut a = app();
+    fake_playlist(500);
+    a.refresh();
+    let before = playlist::visible_rows(playlist_area(&a), 0.0).1;
+    // A taller window shows rows that were never on screen. They are read on the resize itself,
+    // so a window that is resized and then left alone has no blank rows waiting for an event.
+    a.resize(1100, 700 + 6 * playlist::ROW_H as u32, 1.0);
+    let (_, after) = playlist::visible_rows(playlist_area(&a), 0.0);
+    assert!(after > before, "the window grew: {before} -> {after}");
+    for i in before..after {
+        let want = format!("{}. Artist - Track {}", i + 1, i + 1);
+        assert_eq!(a.playlist.title(i), want, "row {i} was read on the resize");
+    }
+}
+
+#[test]
+fn a_dpi_change_reads_the_rows_that_came_into_view() {
+    // The same pixels at 150% are fewer rows; back at 100% they are more than were ever read.
+    fake::reset();
+    fake_playlist(500);
+    let mut a = App::new(1.5, 1650, 1050);
+    a.refresh();
+    let before = playlist::visible_rows(playlist_area(&a), 0.0).1;
+    a.resize(1650, 1050, 1.0);
+    let (_, after) = playlist::visible_rows(playlist_area(&a), 0.0);
+    assert!(after > before, "100% shows more: {before} -> {after}");
+    for i in before..after {
+        assert!(
+            !a.playlist.title(i).is_empty(),
+            "row {i} was read after the DPI change"
+        );
+    }
+}
+
+#[test]
+fn a_press_on_the_scrollbar_track_reads_the_rows_it_jumped_to() {
+    let mut a = app();
+    fake_playlist(5_000);
+    a.refresh();
+    let r = playlist_area(&a);
+    // A press low in the track below the thumb jumps the view down without any drag.
+    let (x, y) = ((r.right() - 4.0) as i32, (r.bottom() - 6.0) as i32);
+    a.mouse_down(x, y);
+    assert!(a.playlist.scroll() > 0.0, "the press jumped the view");
+    let top = (a.playlist.scroll() / playlist::ROW_H).floor() as usize;
+    assert!(
+        !a.playlist.title(top).is_empty(),
+        "row {top} was read on the press, not left blank"
+    );
+    a.mouse_up(x, y);
+}
+
+#[test]
+fn a_double_click_on_the_scrollbar_does_not_play_a_row() {
+    let mut a = app();
+    fake_playlist(5_000);
+    a.refresh();
+    let r = playlist_area(&a);
+    let (x, y) = ((r.right() - 4.0) as i32, (r.y + 30.0) as i32);
+    a.mouse_move(x, y, false);
+    a.double_click(x, y);
+    assert!(
+        queued(&a).is_empty(),
+        "the scrollbar is not a row: nothing selected, nothing played"
+    );
+}
+
+#[test]
+fn a_layout_that_shows_the_playlist_reads_its_rows_at_once() {
+    let mut a = app_with_layout("(mdplay-layout 1 (slot album-art))");
+    fake_playlist(20);
+    assert_eq!(a.playlist.count(), 0, "the tree shows no playlist");
+    // The same tree, with the playlist showing: the rows are read here rather than waiting for
+    // the next foobar2000 event, so a fresh layout has no blank panel.
+    a.set_layout(Layout::parse("(mdplay-layout 1 (slot playlist))").expect("the format"));
+    assert_eq!(a.playlist.count(), 20);
+    assert_eq!(a.playlist.title(0), "1. Artist - Track 1");
+}
+
+#[test]
+fn switching_to_the_tab_that_holds_the_playlist_reads_its_rows_at_once() {
+    let mut a = app_with_layout("(mdplay-layout 1 (tabs 0 (slot album-art) (slot playlist)))");
+    fake_playlist(20);
+    assert_eq!(a.playlist.count(), 0, "the playlist's tab is not showing");
+    let (tabs, active) = tabs_of(&a);
+    assert_eq!(active, 0);
+    click(&mut a, tabs[1].cx(), tabs[1].cy());
+    assert_eq!(tabs_of(&a).1, 1, "the playlist's tab shows");
+    assert_eq!(a.playlist.count(), 20);
+    assert_eq!(
+        a.playlist.title(0),
+        "1. Artist - Track 1",
+        "the rows are there the moment the tab shows them"
+    );
 }

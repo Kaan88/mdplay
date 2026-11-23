@@ -24,6 +24,9 @@ could otherwise make again, differently, without knowing.
 | How it is tested | D-009, D-010 |
 | Idle cost | D-011 |
 | Releases | D-013 |
+| The layout tree | D-014 |
+| The saved layout and tab clicks | D-015 |
+| The playlist view | D-016 |
 
 ---
 
@@ -212,3 +215,86 @@ takes its notes from. Tagging by hand would allow a tag with no notes and no bui
 Would overturn it: a version that must be read from the binary (a version resource that Preferences >
 Components shows) — then the resource holds the number and the workflow checks `CHANGELOG.md` against
 it; or releases made somewhere other than GitHub releases of this repository.
+
+## D-014. The layout is mdplay's own pure tree, saved as versioned text
+
+**2026-11-23.** The main area is a tree of `Split` (horizontal or vertical, one fraction and one
+minimum size in logical px per child), `Tabs` (a stack of element slots with one active) and
+`Slot` (an element id). It lives in `ui-rs/src/layout.rs`, has no Win32 and no painter, and is
+solved into rectangles for the content area. A child never goes below its minimum; when the
+minimums alone do not fit they shrink together so the children still fill the area. Splitters are
+dragged with both neighbours clamped to their minimums. The tree is written and read as one
+versioned s-expression, `(mdplay-layout 1 ...)`; the parser never panics and refuses anything it
+does not understand (format, version, form, id, counts, non-finite or negative numbers, depth over
+24, more than 256 nodes, over 64 KiB), and an unreadable tree falls back to the shipped layout.
+The format is mdplay's own, not Default UI's `theme.fth`.
+
+Why: a pure tree is tested without a window (D-010) and keeps the window, painting and input thin;
+it is also the Wine-safe shape, since nothing new touches an API Wine may render badly (D-004).
+Fractions rather than pixels survive a resize, and minimums in logical px survive a DPI change.
+Text that a person can read and a strict parser cannot be hurt by matters on the launch path and
+in foobar2000's configuration (D-007). The toolbar, its slider math and this engine stay in mdplay
+rather than markdown-shared-rs (D-012). Storing the text in a `cfg_var` and exporting it is the
+step after this one; this entry covers the model and the format.
+
+Would overturn it: hosting Default UI elements whose own layout model must be kept, or importing
+`theme.fth` (Phase 7) proving that another model is needed.
+
+## D-015. The layout is stored in its own cfg_var; a finished drag or a chosen tab writes it
+
+**2026-11-23.** The tree is kept in foobar2000's configuration as its own `cfg_string` (GUID
+`7C41D2A6-5E83-4B97-9A10-6D2F8C4E51B3`), reached through `mdp_host_layout_get` /
+`mdp_host_layout_set` in the shim's C ABI, never through the placement string. `App::new` reads it,
+installs `Layout::parse_or_default` and gets the shipped tree for anything missing, truncated or
+unreadable. It is written only when the tree actually changed: a divider drag that ended somewhere
+new, or a tab that was clicked. Never on a pointer move, a hover or a start. `App::set_layout`
+(what installs a stored or edited tree) writes nothing. The active tab is part of the tree, so a
+click on a tab is a layout change and is saved with it; a click on the tab already showing changes
+nothing and writes nothing. A tab takes the press rather than the release, as a tab strip does
+elsewhere. Exporting and importing the text as a file is dropped for now: it is not needed to carry
+a layout across a restart, and it would be a new decision if it comes back.
+
+Why: a dragged splitter that dies with the window is a broken layout editor, and a `cfg_var` is the
+storage that needs no file, no path and no new dependency (D-001, D-008). Writing on every move
+would put a config write on the pointer path; one write per finished change costs nothing at idle
+(D-011). Its own key, not the placement's, so one broken value cannot take the other with it, and
+each falls back on its own. The read at start adds one config string and one bounded parse to the
+launch path: 211 bytes for the shipped tree, 1.00 µs a parse in the release build (printed by the
+shot runner), against a 50 ms budget.
+
+Unlike the placement (D-010), the layout **is** read and written in test mode. It carries no screen
+position, the testbed has its own profile, and the restart check of this slice (drag a splitter,
+close, start again) needs it. Nothing else about test mode changes.
+
+Would overturn it: a layout that has to be shared between machines or edited as a file (then a file
+next to the profile, and this entry is replaced), or foobar2000's configuration proving unreliable
+for it.
+
+## D-016. The playlist view reads foobar2000's active playlist, row by row, and stores nothing
+
+**2026-11-23.** The element in the layout's `playlist` slot is mdplay's own playlist view over
+**foobar2000's active playlist**. It is virtualised: `Playlist::load` asks the shim for the item
+count, the focus and the playing item, and then only for the selection and titles of the rows a
+view of its rectangle actually shows; a 100 000-item playlist costs the same as a ten-item one and
+no title is formatted before it can be seen. Titles come from foobar2000's title formatter through
+one default string, `%list_index%. %artist% - %title%`, one column for now. Selection, focus,
+"which one plays", select and play are the playlist manager's own; mdplay keeps no copy of the
+playlist and no list of its items. Changes arrive as `playlist_callback_single` events:
+`MDP_EV_PLAYLIST` for items added, removed, reordered, replaced, edited or a playlist switch (which
+drops the formatted rows), `MDP_EV_SELECTION` for selection and focus (which does not), and
+`on_items_modified_fromplayback` is deliberately not subscribed, so a playing tick formats nothing.
+A click selects at once (an overlay the next read clears) and then asks foobar2000 to match; a
+double click also runs foobar2000's default action for the item.
+
+Why: it follows D-001 and D-008 — foobar2000 owns playlists, title formatting and playback, and
+mdplay draws them — and D-011 — nothing polls, and work happens only when a callback or a person
+asks for it. Virtualising is what makes it viable at the owner's playlist sizes: formatting is the
+expensive part and it happens once per visible row. Reading index by index keeps the C ABI flat
+(D-003) and testable: `host.rs`'s fake answers the same calls, so the element is tested with no
+window and no foobar2000 (D-010), and everything is drawn with the Painter only (D-004). The view
+stays in mdplay rather than markdown-shared-rs: it is the foobar2000 bridge, not a generic list
+(D-012).
+
+Would overturn it: hosting Default UI's playlist element in Phase 4 instead, or the owner's
+columns and album grouping needing more than one format string — then the element grows its own
+column model, still reading foobar2000's items rather than storing them.

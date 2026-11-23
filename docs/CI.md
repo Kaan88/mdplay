@@ -4,8 +4,8 @@ What `.github/workflows/ci.yml` and `.github/workflows/release.yml` run, step by
 are. Everything is on `windows-latest` except the release's changelog job, which needs only
 PowerShell: there is no Wine job.
 
-**State of the files:** both are committed and neither has ever run — the repository has no remote, so
-nothing has been pushed and GitHub has never seen them. The action versions below match the sister
+**State of the files:** both are committed and pushed to GitHub, and neither has ever run: GitHub refuses to
+start the jobs because the account's Actions budget is used up. The action versions below match the sister
 repositories (`../hub`, `../markdown-editor-ai`, the two most recently updated) and the releases they
 name exist: `actions/checkout` v7.0.1 and `actions/upload-artifact` v7.0.2 are published; `../mv` and
 `../markdown-shared-rs` are still on `@v4` and are the ones behind. `docs/STATE.md` records that
@@ -37,11 +37,11 @@ otherwise.
 3. `Swatinem/rust-cache@v2`, `workspaces: ui-rs`, `key: ui-rs`.
 4. `cargo fmt --all --check`.
 5. `cargo clippy --release --workspace --all-targets -- -D warnings`.
-6. `cargo test --release --workspace --no-fail-fast` — the 43 unit tests, and the shot-runner test,
+6. `cargo test --release --workspace --no-fail-fast` - the 145 unit tests, and the shot-runner test,
    which here writes no PNG (no `MDPLAY_SHOTS_DIR`). The target and rustflags come from
    `ui-rs/.cargo/config.toml`: `x86_64-pc-windows-msvc`, `+crt-static`, `windows_raw_dylib`.
 7. **Shot runner (smoke test)** — `if: ${{ !cancelled() }}`, `working-directory: .` (the repository
-   root, overriding the job default), `shell: pwsh`, `./tests/shots.ps1`. It renders the eleven
+   root, overriding the job default), `shell: pwsh`, `./tests/shots.ps1`. It renders the twenty-three
    states into `ui-rs/target/shots`, checks every named PNG exists and is a PNG, and prints each
    state's warm paint time. Because of the `!cancelled()` condition it runs even after fmt, clippy
    or the tests failed, so a broken check still produces pictures to look at.

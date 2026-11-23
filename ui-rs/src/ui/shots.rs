@@ -5,10 +5,11 @@
 
 use super::*;
 use crate::host::fake;
+use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 23] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -20,6 +21,18 @@ const NAMES: [&str; 11] = [
     "narrow",
     "scale-150",
     "long-title-hour",
+    "layout-default",
+    "layout-splitter-hover",
+    "layout-splitter-hover-h",
+    "layout-splitter-drag",
+    "layout-tabs",
+    "layout-tab-hover",
+    "layout-tab-click",
+    "playlist-empty",
+    "playlist-many",
+    "playlist-scrollbar-drag",
+    "playlist-selection",
+    "playlist-tab",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -55,11 +68,47 @@ fn new_app(w: u32, h: u32, scale: f32) -> App {
     App::new(scale, w, h)
 }
 
+/// An active playlist of `n` formatted titles, with what is selected, focused and playing.
+fn active_playlist(n: usize, selected: &[usize], focus: i32, playing: i32) {
+    fake::with(|h| {
+        h.pl = (1..=n)
+            .map(|i| format!("{i:>3}. Artist {} - Track title {}", i % 9 + 1, i))
+            .collect();
+        h.pl_selected = vec![false; n];
+        for i in selected {
+            h.pl_selected[*i] = true;
+        }
+        h.pl_focus = focus;
+        h.pl_playing = playing;
+    });
+}
+
+/// The first divider of the app's layout, for the hover and drag states.
+fn first_splitter(a: &App) -> Splitter {
+    let area = layout(a.w, a.h).main;
+    a.lay
+        .solve(area)
+        .splitters()
+        .into_iter()
+        .next()
+        .expect("the default layout has a divider")
+}
+
 fn click_at(a: &mut App, x: f32, y: f32) {
     let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
     a.mouse_move(px, py, false);
     a.mouse_down(px, py);
     a.mouse_up(px, py);
+}
+
+/// The tabs of the whole-area tab stack a shot installed.
+fn tab_rects(a: &App) -> Vec<Rect> {
+    let area = layout(a.w, a.h).main;
+    let solved = a.lay.solve(area);
+    let SolvedKind::Tabs { tabs, .. } = &solved.kind else {
+        panic!("the shot's layout is one tab stack");
+    };
+    tabs.clone()
 }
 
 fn hover_at(a: &mut App, x: f32, y: f32) {
@@ -129,8 +178,8 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     click_at(&mut a, lay.order.cx(), lay.order.cy());
     a.paint();
-    a.key_down(0x28);
-    a.key_down(0x28);
+    a.key_down(0x28, Mods::NONE);
+    a.key_down(0x28, Mods::NONE);
     shot("order-open", &mut a);
 
     // The main menu (≡) open.
@@ -138,7 +187,7 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     click_at(&mut a, lay.menu.cx(), lay.menu.cy());
     a.paint();
-    a.key_down(0x28);
+    a.key_down(0x28, Mods::NONE);
     shot("menu-open", &mut a);
 
     // foobar2000's menu hint in the status bar.
@@ -165,6 +214,127 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     shot("long-title-hour", &mut a);
 
+    // The layout as it ships, in a window with room to see all of it.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1400, 900, 1.0);
+    shot("layout-default", &mut a);
+
+    // The vertical divider between the album art and the playlist, hovered.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    let sp = first_splitter(&a);
+    hover_at(&mut a, sp.rect.cx(), sp.rect.cy());
+    shot("layout-splitter-hover", &mut a);
+
+    // The horizontal divider in the right column (between the playlist and the tab stack),
+    // hovered: its band runs across, not down.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    let sp = a
+        .lay
+        .solve(layout(a.w, a.h).main)
+        .splitters()
+        .into_iter()
+        .find(|s| s.dir == crate::layout::Dir::V)
+        .expect("the default layout has a horizontal divider");
+    hover_at(&mut a, sp.rect.cx(), sp.rect.cy());
+    shot("layout-splitter-hover-h", &mut a);
+
+    // The same divider dragged 140 px to the right: the columns resize, minima kept.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    let sp = first_splitter(&a);
+    let (x, y) = (sp.rect.cx(), sp.rect.cy());
+    a.mouse_down(x as i32, y as i32);
+    a.mouse_move((x + 140.0) as i32, y as i32, true);
+    shot("layout-splitter-drag", &mut a);
+    a.mouse_up((x + 140.0) as i32, y as i32);
+
+    // A layout that is one tab stack, with its second tab showing.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse("(mdplay-layout 1 (tabs 1 (slot playlist) (slot album-art) (slot console)))")
+            .expect("the format"),
+    );
+    shot("layout-tabs", &mut a);
+
+    // The same stack with the pointer over a tab that is not showing.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse("(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art) (slot console)))")
+            .expect("the format"),
+    );
+    let tabs = tab_rects(&a);
+    hover_at(&mut a, tabs[1].cx(), tabs[1].cy());
+    shot("layout-tab-hover", &mut a);
+
+    // A tab clicked: the third one now shows, its content replaced.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse("(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art) (slot console)))")
+            .expect("the format"),
+    );
+    let tabs = tab_rects(&a);
+    click_at(&mut a, tabs[2].cx(), tabs[2].cy());
+    shot("layout-tab-click", &mut a);
+
+    // The playlist element in its own tab stack, empty: the strip above the empty message.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse(
+            "(mdplay-layout 1 (split h 0.25 150 0.75 240 (slot album-art) (tabs 0 (slot playlist) (slot console))))",
+        )
+        .expect("the format"),
+    );
+    shot("playlist-empty", &mut a);
+
+    // Five hundred rows, scrolled down to the middle: the scrollbar and the rows that came in.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(500, &[], -1, 260);
+    let mut a = new_app(1100, 700, 1.0);
+    let main = layout(a.w, a.h).main;
+    let (px, py) = (main.cx() as i32, (main.y + 40.0) as i32);
+    a.wheel(px, py, -60.0);
+    shot("playlist-many", &mut a);
+
+    // The same rows with the scrollbar thumb held mid-drag: the thumb is drawn pressed.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(500, &[], -1, 260);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a
+        .playlist_rect()
+        .expect("the default layout has a playlist");
+    let (bx, by) = ((r.right() - 4.0) as i32, (r.y + 5.0) as i32);
+    a.mouse_move(bx, by, false);
+    a.mouse_down(bx, by);
+    a.mouse_move(bx, (r.y + r.h * 0.5) as i32, true);
+    assert!(a.playlist.is_dragging(), "the thumb is held");
+    shot("playlist-scrollbar-drag", &mut a);
+    a.mouse_up(bx, (r.y + r.h * 0.5) as i32);
+
+    // A selection of three rows, one of them the focus, and the playing mark on another.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(14, &[2, 3, 4], 3, 1);
+    let mut a = new_app(1100, 700, 1.0);
+    shot("playlist-selection", &mut a);
+
+    // A tab stack that holds the playlist, the playlist's tab newly chosen: its rows are drawn at
+    // once, with no event in between (the tab press reads them).
+    host(Some((61.0, 245.0, false)));
+    active_playlist(40, &[3], 3, 1);
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse("(mdplay-layout 1 (tabs 0 (slot album-art) (slot playlist) (slot console)))")
+            .expect("the format"),
+    );
+    let tabs = tab_rects(&a);
+    click_at(&mut a, tabs[1].cx(), tabs[1].cy());
+    shot("playlist-tab", &mut a);
+
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();
     assert_eq!(names, NAMES);
@@ -180,4 +350,17 @@ fn the_shots_render_and_each_state_looks_different() {
         println!("shot {name}: warm paint {ms:.2} ms");
         assert!(*ms < 100.0, "{name} took {ms} ms to paint");
     }
+    // The launch path reads the saved tree and parses it once (D-015): what a parse of the shipped
+    // tree costs, printed so the budget in docs/STATE.md can cite a figure. Not an assertion.
+    let text = Layout::default_layout().to_text();
+    let t = Instant::now();
+    let mut parsed = 0;
+    for _ in 0..100 {
+        parsed += usize::from(Layout::parse(&text).is_some());
+    }
+    println!(
+        "layout parse: {:.2} us per tree ({parsed} of 100 of a {} byte tree)",
+        t.elapsed().as_secs_f64() * 1e4,
+        text.len()
+    );
 }

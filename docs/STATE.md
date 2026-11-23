@@ -1,148 +1,141 @@
 # State
 
-Where mdplay stands: what `main` has, what this branch adds, what is built, what is next, what is
-known to be wrong. Rewritten in place, never appended to; under 150 lines. The plan is
-`docs/PLAN.md`, the choices are `docs/DECISIONS.md`, the code map is `docs/CODE.md`.
-
-Written 2026-11-23, on `main`.
+Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
+Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
+`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-23 on `main`, after
+`integ-phase2-3` was merged into it.
 
 ## Branches
 
-The repository is private on GitHub (`Kaan88/mdplay`); `main` and `integ-phase2-3` are pushed. The
-pushed history was scrubbed of personal data (all commits are by the `Kaan88` noreply identity); any
-older local clone has different hashes and must not be pushed.
-
-| Branch | What it is |
-|---|---|
-| `main` | Phase 1, the docs, CI and automatic releases: the component, its scripts, `CLAUDE.md`, `docs/`, 43 unit tests, the shot runner, `ci.yml`, `release.yml`, `CHANGELOG.md`, `tools/`. The superseded standalone player is in `archive/standalone/`. |
-| `integ-phase2-3` | Not merged, not finally reviewed. `main` as of before the release work plus Phase 2 slices (layout tree, splitters, tab stacks, saved layout, tab clicks) and a basic virtualised playlist view over the active playlist. It has its own `docs/STATE.md`, with 142 tests and 21 shots, and a build of it was installed by the owner. |
-
-Merging `integ-phase2-3` into `main` will conflict in `docs/DECISIONS.md` (both sides use D-013: the
-release decision on `main`, the layout tree on the branch; renumber the release entry to D-016 and
-update its references), `docs/STATE.md` (rewrite, do not merge text), `docs/CI.md` and
-`docs/CODE.md`. The owner decided to review that branch properly before it is merged.
+The repository is private on GitHub (`Kaan88/mdplay`). `main` now holds Phase 1, the releases
+machinery, Phase 2's layout tree and saved layout, and Phase 3's first playlist view. The merge is
+local until the owner pushes it. `integ-phase2-3` is merged and can be deleted. The pushed history
+was scrubbed of personal data, so an older local clone has different hashes and must not be pushed.
 
 ## What is built
 
-Phase 1, the skeleton. `docs/PHASE1.md` is the account of how it was built:
+**Phase 1, the skeleton.** `foo_ui_mdplay.dll` (x64, static CRT) registers a `user_interface_v2`;
+the Rust side owns one plain Win32 window (`mdplay_main_window`), paints the whole frame into a
+software bitmap and blits it with one `SetDIBitsToDevice`. Toolbar (transport, order dropdown,
+volume, menu), seekbar row, status bar with foobar2000's title format, window title, placement in a
+`cfg_string` restored onto the nearest monitor, DPI-aware, and a 200 ms timer that runs only while a
+track plays, unpaused, in a visible window (D-011). Every call crosses the C ABI in `mdplay_abi.h`.
 
-- **The component**: `foo_ui_mdplay.dll`, x64 Release, static CRT, registering a
-  `user_interface_v2`. All foobar2000 access goes through the C ABI in
-  `component/src/mdplay_abi.h`.
-- **The window**: a plain Win32 `WS_OVERLAPPEDWINDOW` (class `mdplay_main_window`), native caption
-  in Windows 11 dark mode, DPI aware, minimum 660x260 logical px. The whole frame is composed into
-  a software bitmap and blitted with one `SetDIBitsToDevice`.
-- **The toolbar**: stop, play, pause, previous, next, random; the playback-order dropdown; the
-  volume slider (-100 dB "mute" to 0 dB, wheel 2 dB a notch); the menu button (Preferences, Switch
-  to Default UI, Exit). Below it the seekbar row, a placeholder main area and the status bar.
-- **Status bar and title**: foobar2000's title format for the track line, "Playback stopped."
-  otherwise, and foobar2000's menu-hint override while it lasts. The window title is
-  `[%artist% - ]%title% [mdplay]` while a track plays or is paused.
-- **Input and state**: transport and order go to `playback_control`; a seek is sent on release;
-  keys go to foobar2000's shortcut manager except Esc/Up/Down/Enter inside an open popup. State is
-  re-read on foobar2000's callbacks, and a 200 ms timer runs only while playing, unpaused and
-  visible.
-- **Window placement**: written to a `cfg_string` as `left,top,right,bottom,maximized` on
-  `WM_EXITSIZEMOVE` and in `destroy()`; neither write happens in off-screen test mode. On restore a
-  saved rectangle of at least 200x150 takes the work area of the nearest monitor
-  (`MONITOR_DEFAULTTONEAREST`) and is shifted and shrunk into it, so a changed monitor layout moves
-  the window rather than losing it; the placement is never dropped for being off every monitor. Only
-  a string that does not parse to five numbers, or a rectangle under 200x150, is ignored.
-- **Tests**: 43 unit tests over a fake host (volume curve, seek math, time formatting, order
-  mapping, popup keys, drags, status and title, layout, timer rules, painting) and one shot-runner
-  test that renders eleven states, asserts that no two frames of the same size are identical (`narrow`
-  and `scale-150` have sizes of their own, so they are compared with nothing) and that each paints
-  in under 100 ms.
+**Phase 2: the layout tree and the saved layout** (D-014, D-015).
+
+- `ui-rs/src/layout.rs`, pure and Win32-free: `Split` (h/v, one fraction and one minimum per child),
+  `Tabs` (a stack of slots, one active) and `Slot` (an element id), solved into rectangles with
+  minimums respected or shrunk together; `set_boundary` moves a divider and keeps both fractions in
+  `[0, pair]`, so a drag to the end never saves a value `parse` refuses.
+- The versioned text format `(mdplay-layout 1 ...)`: `to_text`, and `parse` (never panics; refuses
+  bad form, version, ids, counts, numbers, depth and size), with `parse_or_default` behind it.
+- Painting between the seekbar row and the status bar: slots, tab strips, hairline dividers, the
+  divider under the pointer drawn 3 px in `ACCENT`, and the resize cursors. A divider's grab band
+  wins over the element under it. A tab takes a press.
+- The tree lives in its own `cfg_string` (GUID `7C41D2A6-…`), read by `App::new`. It is written when
+  a divider drag that moved ends (or loses capture), and when a tab is chosen; nothing else writes.
+
+**Phase 3, slice 1: the playlist view** (D-016).
+
+- The slot named `playlist` draws foobar2000's active playlist, virtualised: only the selection and
+  titles of the rows on screen are read, so a 100 000-item playlist costs what a ten-item one costs.
+  Titles are `%list_index%. %artist% - %title%`, cached in a map bounded at 256.
+- Marks for playing, selected and focused rows; click, double click, wheel, scrollbar drag and track
+  press; Up/Down/Page/Home/End/Enter once the playlist has been clicked or scrolled. Only bare keys
+  are list keys: with Shift, Ctrl or Alt held they stay foobar2000's shortcuts.
+- Events re-read; nothing polls. A resize, DPI change, new layout, tab change, divider drag or a key
+  that scrolls back to the focus re-reads at once, so a stopped window has no blank rows.
+
+**Not built yet:** Layout Editing Mode, the menu bar and command palette, real elements in every
+slot but `playlist`, playlist tabs, columns beyond the one format string, album grouping, inline
+search, context menu and drag and drop.
+
+**Tests: 146**: 88 in `ui-rs/src/ui/tests.rs`, 33 in `layout/tests.rs`, 24 in `playlist/tests.rs`,
+and the shot runner's twenty-three states. Every fix has a test that fails with it reverted.
 
 ## Releases
 
-On `main`, never run (D-013):
+On `main`, never run (D-013; the branch's layout and playlist decisions were renumbered D-014 to
+D-016 when it was merged, so `main`'s published numbers stay as they were):
 
-- **`CHANGELOG.md`** in Keep a Changelog form, newest first, with `## Unreleased` and no version
-  heading: nothing is released while the first version heading is absent. It describes what Phase 1
-  does in plain words.
-- **`.github/workflows/release.yml`**: a push to `main` that touches `CHANGELOG.md`, or
-  `workflow_dispatch`. Job `changelog` (ubuntu, `pwsh`) tests and runs `tools/changelog-notes.ps1`
-  against the remote's tags and reports `nothing to release` when there is no version heading or the
-  tag already exists. Job `release` (windows, only when a release is due) runs the same toolchain,
-  cache, tests, `scripts/build.ps1` and `scripts/check_dll.ps1` as `ci.yml`, names the package
-  `foo_ui_mdplay-<version>.fb2k-component`, writes `SHA256SUMS`, tags the built commit
-  `v<version>` and publishes a GitHub release with the changelog entry as its notes. `docs/CI.md`
-  has the steps and how to recover a half-finished release.
-- **The version lives in `CHANGELOG.md` only**: the DLL has no version resource and neither file
-  has a version that the other must match.
+- **`CHANGELOG.md`** in Keep a Changelog form with `## Unreleased` and no version heading, so
+  nothing is released. It describes Phase 1 only; Phases 2 and 3 are not in it yet.
+- **`.github/workflows/release.yml`**: on a push to `main` that touches `CHANGELOG.md`, or
+  `workflow_dispatch`. It reads the first version heading with `tools/changelog-notes.ps1`, builds
+  and checks like `ci.yml`, packages `foo_ui_mdplay-<version>.fb2k-component` with `SHA256SUMS`,
+  tags `v<version>` and publishes a GitHub release. `docs/CI.md` has the steps and the recovery.
+- **The version lives in `CHANGELOG.md` only.** The DLL has no version resource.
 
 ## What was verified, and what was not
 
-Verified in the testbed (foobar2000 2.26.3 x64, off-screen, silent) when Phase 1 was made; the
-detail is in `docs/PHASE1.md`, "Verification". In short: a clean build; the DLL loads with mdplay
-selected; play, pause, stop, seek, next/prev/random, the order dropdown, volume and the menu work;
-closing exits cleanly; the DLL is 2.6 MB and imports only system DLLs plus `shared.dll`.
+Verified on Windows for the merged tree: `cargo fmt --all --check` and `cargo clippy --release
+--workspace --all-targets -- -D warnings` clean; `cargo test --release --workspace` 146 passed;
+`tests/shots.ps1` wrote all twenty-three PNGs; `scripts/build.ps1` built the DLL (2700 KB) and
+`check_dll.ps1` found no C++ runtime import. For the releases: both workflows parse as YAML,
+`tools/test-changelog-notes.ps1` passes (39 checks), and every PowerShell step of both jobs was run
+against a scratch repository with `gh` stubbed (29 checks).
 
-Verified for the releases on 2026-11-23, without running a workflow: both workflow files parse as
-YAML; the two `tools/` scripts parse and `tools/test-changelog-notes.ps1` passes locally (39 checks,
-including no heading, a version, a suffix, an existing tag and CRLF line endings); and every
-PowerShell step of both jobs was taken out of the file and run the way a runner runs it, against a
-scratch git repository with a bare remote, with a dummy package and `gh` stubbed (29 checks): the
-version and notes it reads, the rename, `SHA256SUMS`, the tag on the built commit, and the argument
-list given to `gh release create`.
+Verified on the testbed (off-screen, silent, posted messages only) for `integ-phase2-3` before the
+review fixes: a fresh start drew the shipped tree over 60 silent tagged items; a divider drag, a tab
+click, resizes, a scrollbar-track press, wheel, click, double click, Down and Enter all behaved; a
+playlist in a tab stack's second tab drew at once; the saved tree survived `stop-testbed.ps1` and a
+restart. Phase 1's controls were checked there when it was built (`docs/PHASE1.md`).
 
 Not verified:
 
-- **Wine.** The Phase 1 check under Wine has not been done, although D-004 asks for it before a
-  phase is merged.
-- **Neither workflow has run on GitHub**: the repository was only just pushed, so the job graph, the action versions, the
-  runners and `gh release create` are unproven.
-- **No release has been made**: `CHANGELOG.md` still says `## Unreleased`, which is the intended
-  state until the owner renames it.
-- **DPI and monitors.** Only 100% on one monitor has been seen; `WM_DPICHANGED` is unexercised.
-- **`override_statusbar_text`**: implemented, never provoked by the core in the testbed.
+- **The review fixes on the testbed.** The four fixes after the branch review (negative fraction,
+  divider-drag reload, modified keys, scroll-only key) are unit-tested only; a real Shift+Down was
+  never pressed. The DLL with them was built but not loaded.
+- **Wine.** The Phase 1 check (D-004) is still owed, and nothing from Phases 2 and 3 ran there.
+- **CI and the release.** No workflow has run: GitHub refuses to start the jobs because the
+  account's Actions budget is used up. So the job graph, actions, runners and `gh release create`
+  are unproven.
+- **DPI and monitors.** Only 100% on one monitor; 150% exists as shots and unit tests only.
+- **Startup time and private memory.** Not measured (see the budgets).
+- **Large playlists on the testbed.** Unit-tested at 10 000 items; the testbed had 60.
+- **`override_statusbar_text`**: implemented, never provoked by the core.
 - **Placement restore**: checked in an on-screen run before test mode existed, not since.
-- **Pixels.** The shot runner checks that every state renders, differs and is quick; there is no
-  pixel baseline, so a state that changes how it looks is not caught.
+- **Pixels.** Shots must render, differ and paint quickly; there is no pixel baseline.
 
 ## Budgets (`docs/PLAN.md`)
 
 | Budget | Target | Measured |
 |---|---|---|
-| Startup time | under 50 ms | not measured |
+| Startup time | under 50 ms | not measured; Phase 2 added one 211-byte `cfg_string` read and one 1.05 µs parse |
 | Private memory added | under 15 MiB | not measured |
-| Frame time | under 8 ms at 1100x700, at 100% and 150% | 0.1–0.9 ms warm paint per shot state, painting into the bitmap only, not the blit (`d603969`) |
-| CPU at idle | nothing while stopped, paused or minimized | stopped 0.66% → 0.08%, paused 0.43% → 0.04% of one core, by `scripts/measure.ps1` on the testbed (`86f087e`); the minimized states are not recorded |
-| Launch path | nothing scanned, loaded or fetched in `init` | no change since Phase 1: `win::create` makes the window and paints once |
+| Frame time | under 8 ms at 1100x700, at 100% and 150% | 0.21–1.38 ms warm paint per state at 100%, 1.89 ms at 150%, into the bitmap only |
+| CPU at idle | nothing while stopped, paused or minimized | stopped 0.08%, paused 0.04% of one core (`86f087e`); no timer or poll added since |
+| Launch path | `init` creates a window and paints once | plus one `cfg_string` read and one bounded parse; nothing scanned or fetched |
 
 ## Known problems and open items
 
-- **`foo_ui_std.dll` cannot be removed** from a 2.26.3 install: without it foobar2000 stops with
-  "one or more of the installed components have been damaged", even with mdplay selected (tried).
-  Default UI also stays installed as the way back.
-- **No main area yet**: a placeholder. No menu bar, no tooltips; `show_now_playing` does nothing;
-  `hide` minimizes.
-- **Core dialogs** (Preferences, error popups) are real windows the component cannot move off-screen,
-  so automated runs avoid opening them.
-- **CI has never been looked at.** `.github/workflows/ci.yml`, `scripts/check_dll.ps1` and the
-  pinned-SHA-256 `scripts/fetch_sdk.ps1` are on `main` and pushed; a run may have started on the
-  push, and its result has not been read.
 - **The release has never run**, and its second half cannot be undone in one step: the tag is pushed
-  before `gh release create`, so a failure between them leaves a tag without a release and the next
-  push reports `nothing to release` (the tag exists). `docs/CI.md` has the recovery.
-- **`docs/PLAN.md` ticks "CI" as done in Phase 1**; the workflow is on `main` now, but it has never
-  run (see above).
-- **`docs/PHASE1.md` describes the always-on 200 ms poll**; D-011 and `86f087e` replaced it with a
-  timer that runs only while playing and visible. That document is the record of Phase 1, not of
-  what the code does now.
+  before `gh release create`, so a failure between them leaves a tag without a release, and the next
+  push reports `nothing to release`. `docs/CI.md` has the recovery.
+- **`CHANGELOG.md` does not mention Phases 2 and 3.** Add them under `## Unreleased` before the first
+  release.
+- **Tabs are mouse-only**: no keyboard, no reordering, no close button.
+- **The layout is not a file**: not exported or imported, by decision (D-015).
+- **Phase 1 gaps still open**: no menu bar, no tooltips; `show_now_playing` does nothing; `hide`
+  minimizes. The playing row is not scrolled into view.
+- **`docs/PLAN.md` ticks "CI" as done in Phase 1**, but no workflow has run (see above).
+- **Small windows compress the layout**: minimums that do not fit shrink together; at 660x260 the
+  tab stack is 52 px high.
+- **`foo_ui_std.dll` cannot be removed** from a 2.26.3 install, even with mdplay selected.
+- **Core dialogs** (Preferences, error popups) are real windows; automated runs avoid them.
+- **`docs/PHASE1.md`** describes the always-on 200 ms poll that D-011 replaced; it is a record of
+  Phase 1, not of what the code does now.
 
 ## Next
 
-Phase 2, layout engine and editing (`docs/PLAN.md`; slices 1 and 2 exist on `integ-phase2-3`):
+1. Run the merged build on the testbed: the review fixes, especially Shift/Ctrl/Alt with the list
+   keys, and a divider drag while stopped.
+2. The Phase 1 Wine check (D-004), now with Phases 2 and 3 included.
+3. Phase 3, slice 2: the owner's columns, album grouping with an art column, and the right-click
+   menu from `contextmenu_manager`.
+4. Layout Editing Mode; then the menu bar from `mainmenu_commands` and a command palette.
 
-1. Splitters (h/v), tab stacks, element slots, drag-resize; the layout saved in foobar2000's config
-   (`cfg_var`) and to an export file.
-2. Layout Editing Mode: replace, split, add tab, remove, move, copy-paste elements.
-3. A menu bar built from `mainmenu_commands`, so every installed component's items appear, and a
-   command palette over the same.
-
-First, whoever picks this up: read the first CI run on GitHub (`gh run list`), then review
-`integ-phase2-3` (`git diff main...integ-phase2-3`; its last max-effort review was cut off) and merge it
-as described under Branches. The Phase 1 Wine check is still owed. The first release is the owner
-renaming `## Unreleased` in `CHANGELOG.md`, and only after the code has been checked.
+Being worked on in other sessions: a native loudness meter and visualizer that runs in both mdplay
+and Default UI (`foobar_plugin\NATIVE_METER_SCOPE.md`), and `docs/PANELS.md`, which plans lyrics,
+artist info, covers and other panels and what goes into `markdown-shared-rs`.
+The first release is the owner renaming `## Unreleased` in `CHANGELOG.md`, after the above.
