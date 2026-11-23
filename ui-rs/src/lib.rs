@@ -5,6 +5,7 @@
 //! may unwind into C++, so each runs inside `guard`.
 
 mod host;
+pub mod layout;
 mod theme;
 mod ui;
 mod win;
