@@ -30,8 +30,10 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 | `ui-rs/src/ui.rs` | `App`: state, toolbar geometry, painting, input; no Win32 calls |
 | `ui-rs/src/layout.rs` | the layout tree: splits, tab stacks, slots, the solver and the text format; no Win32 |
 | `ui-rs/src/layout/tests.rs` | tests of the tree, the solver and the format |
+| `ui-rs/src/playlist.rs` | the playlist element: virtualised rows, selection and marks, scroll; no Win32 |
+| `ui-rs/src/playlist/tests.rs` | tests of the element's rows, geometry, selection and drawing |
 | `ui-rs/src/ui/tests.rs` | the unit tests, over the fake host |
-| `ui-rs/src/ui/shots.rs` | the shot runner: fifteen states to PNG, no window |
+| `ui-rs/src/ui/shots.rs` | the shot runner: eighteen states to PNG, no window |
 | `ui-rs/src/host.rs` | safe wrappers of the shim's functions; a fake of the host under test |
 | `ui-rs/src/theme.rs` | the colours, as constants and as an mdshared `Palette` |
 
@@ -47,8 +49,10 @@ script cache) runs under `MDP_TRY`/`MDP_CATCH`: a C++ exception is reported with
 and the function returns a safe default (D-007). Compiled title-format scripts are cached in a
 file-scope map and cleared at shutdown. It registers two callbacks, both forwarding to
 `mdp_ui_event`: a `play_callback_static` (new track, stop, pause, seek, time, volume, dynamic info,
-edited) and, between `initquit::on_init` and `on_quit`, a `playlist_callback_single_impl_base` for the
-playback order.
+edited) and, between `initquit::on_init` and `on_quit`, `playlist_callback_single` handlers for the
+playback order and for the active playlist (`MDP_EV_PLAYLIST` when its items change,
+`MDP_EV_SELECTION` when the selection or focus moves). Nothing subscribes to
+`on_items_modified_fromplayback`, which would fire on every playback tick.
 
 ## The C ABI
 
@@ -60,8 +64,11 @@ yet) and `mdp_ui_event(kind, value)`. The shim exports `mdp_host_pb_command`, `p
 `volume_get/set` (dB, -100 to 0), `order_count/name/get/set`, `format_playing(script, buf, cap)`
 (-1 when nothing plays), `cmd` (preferences, exit, switch to Default UI), `key(vk)` (foobar2000's
 keyboard shortcuts through `keyboard_shortcut_manager::on_keydown_auto`), `cfg_get/cfg_set` (the
-saved placement), `log` (the console) and `shutdown`. Strings are UTF-8. Buffer functions return
-the length or -1. Everything is called on the main thread only.
+saved placement), `log` (the console) and `shutdown`, plus the active playlist's
+`pl_count`, `pl_focus`, `pl_playing`, `pl_format_item(script, item, buf, cap)`,
+`pl_selection(first, buf, cap)` (one byte per item, for the window the view shows) and the actions
+`pl_select(item)` and `pl_play(item)`. Strings are UTF-8. Buffer functions return the length or -1.
+Everything is called on the main thread only.
 
 When the ABI changes, change the header, the C++ side, `host.rs` and the fake in `host.rs`
 together; the fake is why a missed function fails to compile under test.
@@ -156,14 +163,14 @@ px each), then is raised to its minimum; if the minimums alone do not fit, they 
 together so the children still fill the area instead of overflowing it. Solving the same tree
 twice gives the same rectangles, so nothing repaints unless the tree or the area changed.
 
-**Drawing.** `App::paint` fills the main area with the tree: a slot is a `BAR` panel with a `LINE`
+**Drawing.** `App::paint` fills the main area with the tree: a slot draws its element — the playlist
+its rows (next section) — and every other element is still a placeholder `BAR` panel with a `LINE`
 frame and its title centred in `MUTED`; a tab stack is a 26 px strip (`TAB_H`) over the active slot,
 its tabs at most 120 px wide (`TAB_W`) and shrinking evenly when the strip is narrow, the active one
 filled with `BG` and underlined in `ACCENT`, the others separated by hairlines; a split draws its
 children and a `LINE` hairline in each gap. The tab strip is clipped to itself, so tabs past its
 right edge are cut instead of drawn over the next pane. The strip takes no click yet: the active tab
-comes from the tree. The placeholder panels are what is on screen until Phase 3 supplies the
-elements.
+comes from the tree.
 
 **Input.** `WM_SETCURSOR` asks `App::cursor` and gets `SizeWe` over a vertical divider and `SizeNs`
 over a horizontal one, else the arrow; splitter hover and drag are the only cursors the layout
@@ -203,6 +210,51 @@ layout. The format is mdplay's own, not Default UI's `.fth`; storing it in a `cf
 export file is the next step. `App::set_layout` installs a tree and forgets hover and drag from
 the old one.
 
+`Layout::element_rect(area, "playlist")` (or `Solved::element`) answers where a named slot is
+drawn, which is how an element finds its own area and where input asks whether it hit one; a tab
+stack answers only for its active slot.
+
+## The playlist view
+
+The element in the slot named `playlist` is the active playlist, drawn from foobar2000's own data
+(D-014). It is in `ui-rs/src/playlist.rs`, state and geometry only; the one place that reads the
+host is `Playlist::load`, and painting reads what `load` read, so a paint never calls into
+foobar2000.
+
+**Virtualised.** `load(rect)` asks for the item count, the focus and the playing item, then for the
+selection and the titles of the rows a view of `rect` shows — `visible_rows` turns the scroll
+offset and the height into a `(first, count)` window, and only those rows are formatted (19 at
+1100x700). Each title is formatted by foobar2000 from one string,
+`%list_index%. %artist% - %title%`, so the numbering is foobar2000's own 1-based index and the
+row's metadata is its. Titles are kept in a map capped at 256 entries, so scrolling back costs no
+host call; `MDP_EV_PLAYLIST` (items added, removed, reordered, edited, playlist switched) throws
+the map away and the visible rows are formatted again, while `MDP_EV_SELECTION` only re-reads.
+
+**Drawing.** Rows are `ROW_H` = 22 logical px: the playing row is filled with `PLAYING` and marked
+with an `ACCENT` triangle at its left, selected rows are tinted with `ACCENT` at 16%, and the
+focused row carries a one-device-pixel `ACCENT` frame drawn inside the row so the selection under
+it still shows. The text is `Face::Ui` at 13, elided at the row's end, and keeps a 16 px gutter
+clear when the scrollbar shows. `mdshared-ui`'s overlay scrollbar (`scroll::scrollbar`) is drawn in
+the last 12 px while the playlist is longer than the view, thin at rest and wider while dragged.
+An empty playlist says "The active playlist is empty." centred in `MUTED`.
+
+**Input.** A press on a row selects it and focuses it at once (`mark_selected` sets an overlay the
+next `load` clears) and asks foobar2000 to match through `pl_select`, which clears the old
+selection, selects that item, focuses it and makes foobar2000 show it; a double-click
+(`WM_LBUTTONDBLCLK`) also sends `pl_play`, foobar2000's own default action for that item. The wheel
+moves three rows a notch; a press on the scrollbar grabs the thumb where it was taken hold of (or
+jumps to the pointer off it) and the drag follows the pointer through
+`scroll::offset_for_thumb`; both scroll paths clamp at the ends and ask for no repaint at them.
+Arrow keys, Page Up/Down, Home and End move the focus by one row, a page or to the ends, select it
+and scroll it whole into view; Enter plays the focused item. The list keys go to the playlist only
+after it has been clicked or scrolled (or after any press inside it); a press anywhere else gives
+them back to foobar2000's shortcut manager. A press on a divider still wins over the element
+inside its 5 px grab band, so a splitter next to the playlist can be taken hold of.
+
+Not part of this slice: playlist tabs, drag and drop, the context menu, album grouping and the
+art column, inline search, and columns beyond the one format string; the playing row is not
+scrolled into view on its own.
+
 ## The status bar
 
 Left-aligned muted text. While playing, the title-format
@@ -232,5 +284,6 @@ sets a flag so that the button-less move Windows sends on `SetCapture` counts as
 
 Keyboard: an open popup consumes only Esc (close), Up and Down (step), Enter (choose) and the bare
 modifier keys; any other key (Alt+F4, a shortcut) closes the popup and passes through to
-foobar2000's shortcut manager (`mdp_host_key`). With no popup open, every key goes to the shortcut
+foobar2000's shortcut manager (`mdp_host_key`). With no popup open and the playlist holding the
+list keys, the list keys are consumed as described above; every other key goes to the shortcut
 manager. There are no tooltips yet.

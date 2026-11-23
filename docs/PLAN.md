@@ -101,6 +101,9 @@ component's commands, Spotify via foo_librespot.
 
 ### 3. Playlist elements
 - [ ] Playlist view: virtualised, title-format columns, album grouping with art column, the owner's current columns
+  - [x] S1: the active playlist with virtualised rows, one title-format column
+        (`%list_index%. %artist% - %title%`), playing/selection/focus marks, wheel and scrollbar,
+        click/double-click, list keys (D-014)
 - [ ] Selection/focus/playing marks, keyboard navigation, inline search, drag and drop (files, reorder, between lists)
 - [ ] Right-click menu from `contextmenu_manager`; playlist tabs and playlist manager
 

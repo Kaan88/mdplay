@@ -24,6 +24,7 @@ could otherwise make again, differently, without knowing.
 | How it is tested | D-009, D-010 |
 | Idle cost | D-011 |
 | The layout tree | D-013 |
+| The playlist view | D-014 |
 
 ---
 
@@ -216,3 +217,32 @@ step after this one; this entry covers the model and the format.
 
 Would overturn it: hosting Default UI elements whose own layout model must be kept, or importing
 `theme.fth` (Phase 7) proving that another model is needed.
+
+## D-014. The playlist view reads foobar2000's active playlist, row by row, and stores nothing
+
+**2026-11-23.** The element in the layout's `playlist` slot is mdplay's own playlist view over
+**foobar2000's active playlist**. It is virtualised: `Playlist::load` asks the shim for the item
+count, the focus and the playing item, and then only for the selection and titles of the rows a
+view of its rectangle actually shows; a 100 000-item playlist costs the same as a ten-item one and
+no title is formatted before it can be seen. Titles come from foobar2000's title formatter through
+one default string, `%list_index%. %artist% - %title%`, one column for now. Selection, focus,
+"which one plays", select and play are the playlist manager's own; mdplay keeps no copy of the
+playlist and no list of its items. Changes arrive as `playlist_callback_single` events:
+`MDP_EV_PLAYLIST` for items added, removed, reordered, replaced, edited or a playlist switch (which
+drops the formatted rows), `MDP_EV_SELECTION` for selection and focus (which does not), and
+`on_items_modified_fromplayback` is deliberately not subscribed, so a playing tick formats nothing.
+A click selects at once (an overlay the next read clears) and then asks foobar2000 to match; a
+double click also runs foobar2000's default action for the item.
+
+Why: it follows D-001 and D-008 — foobar2000 owns playlists, title formatting and playback, and
+mdplay draws them — and D-011 — nothing polls, and work happens only when a callback or a person
+asks for it. Virtualising is what makes it viable at the owner's playlist sizes: formatting is the
+expensive part and it happens once per visible row. Reading index by index keeps the C ABI flat
+(D-003) and testable: `host.rs`'s fake answers the same calls, so the element is tested with no
+window and no foobar2000 (D-010), and everything is drawn with the Painter only (D-004). The view
+stays in mdplay rather than markdown-shared-rs: it is the foobar2000 bridge, not a generic list
+(D-012).
+
+Would overturn it: hosting Default UI's playlist element in Phase 4 instead, or the owner's
+columns and album grouping needing more than one format string — then the element grows its own
+column model, still reading foobar2000's items rather than storing them.

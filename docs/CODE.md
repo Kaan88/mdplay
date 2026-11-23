@@ -11,8 +11,8 @@ are the ones in `scripts/` and `tests/`; the names and arguments below are their
 | Path | What it holds |
 |---|---|
 | `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v2`, `src/host.cpp` the SDK wrappers and callbacks, `src/mdplay_abi.h` the C ABI, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
-| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format, `ui/tests.rs` and `layout/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
-| `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `measure.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
+| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format, `playlist.rs` the playlist element, `ui/tests.rs`, `layout/tests.rs` and `playlist/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
+| `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `measure.ps1`, `test-wavs.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
 | `tests/` | `shots.ps1`, the shot runner's wrapper. |
 | `docs/` | `STATE.md`, `PLAN.md`, `DECISIONS.md`, `DESIGN.md`, `CODE.md`, `CI.md`, `PHASE1.md`, `screenshots/`; `MECHANICS.md`, `mechanics.json` and `reverse-engineering/` are reference for the old standalone player. |
 | `archive/standalone/` | The first mdplay, a player with its own audio engine and Slint UI. History; it does not build the component. |
@@ -70,14 +70,21 @@ cargo test --release --workspace --no-fail-fast
 ```
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
-calls, and `layout.rs` is pure. There are 56 tests in `ui-rs/src/ui/tests.rs`, covering the volume
+calls, and `layout.rs` is pure. There are 67 tests in `ui-rs/src/ui/tests.rs`, covering the volume
 curve and its wheel, seek math and drags, `fmt_time`, the order list and dropdown, popup keys and
 clicks, `cancel_drag`, status override and title, layout at several sizes and at 150%, the timer
 rules, the layout area (divider hover and cursor, drag from the centre and off it, minimums, no
-repaint without a change, a cancelled drag, tab stacks) and painting every state. There are 24 more
-in `ui-rs/src/layout/tests.rs`: fractions, minimums, dividers, tab strips, the default layout, drag
-clamping, the text format's round trip, and its refusal of malformed input, of trees too deep, of
-trees with too many nodes, and of oversized text. One more test is the shot runner below.
+repaint without a change, a cancelled drag, tab stacks), the playlist in the window (a click
+selects and focuses, a double click plays, the wheel scrolls, the list keys move/select/play and go
+to foobar2000 until the playlist is clicked, the scrollbar drags, an event drops edited titles) and
+painting every state. There are 27 in `ui-rs/src/layout/tests.rs`: fractions, minimums, dividers,
+tab strips, an element finding its own area, the default layout, drag clamping, the text format's
+round trip, and its refusal of malformed input, of trees too deep, of trees with too many nodes,
+and of oversized text. There are 22 in `ui-rs/src/playlist/tests.rs`: the visible-row window, row
+hit testing through the scroll, clamping, that only on-screen rows are formatted and kept, the
+selection window, the click's own selection, the scrollbar and its drag, an item index outside the
+playlist, and that the marks, the partly scrolled row and the empty state are drawn. One more test
+is the shot runner below.
 
 fmt and clippy must be clean before a push; CI fails on either.
 
@@ -92,11 +99,16 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The fifteen states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
+The eighteen states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-drag`,
-`layout-tabs`. A new visible state goes into both `NAMES` and the test. The test prints the warm
-paint time of each state and fails at 100 ms.
+`layout-tabs`, `playlist-empty`, `playlist-many`, `playlist-selection`. A new visible state goes
+into both `NAMES` and the test. The test prints the warm paint time of each state and fails at
+100 ms.
+
+The three playlist states show: `playlist-empty` the playlist as its own tab stack with the empty
+message, `playlist-many` five hundred rows scrolled to row 181 with the scrollbar thumb, and
+`playlist-selection` a playing mark on row 2, three selected rows and the focus frame on row 4.
 
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the
 same size are identical, and writes nothing.
@@ -164,10 +176,29 @@ still alive and its exe is the testbed's own — exactly the check in `scripts/m
 `.\testbed\foobar2000.exe` by itself, with no such instance, starts a visible, unguarded foobar2000
 on the desktop, which is what rule 7 forbids.
 
+To give the playlist rows to show, write silent WAVs that carry tags and `/add` them to the running
+instance (also no window is touched):
+
+```powershell
+.\scripts\test-wavs.ps1                        # 12 tagged, silent 2 s WAVs in testbed\tracks
+.\testbed\foobar2000.exe /add .\testbed\tracks\*.wav
+```
+
+They are digital silence, so a run is inaudible. Each is two seconds long, so playback moves on by
+itself; take a shot within a second of starting one. `/add` of the same path adds it again, which
+is how a playlist gets long enough to scroll.
+
+`screenshot.ps1` needs **Windows PowerShell**: under PowerShell 7 its `Add-Type` cannot reference
+`System.Drawing` and the script stops. Run it as
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\screenshot.ps1 -ProcessId <id> -Out <png>`.
+`post.ps1` works in both.
+
 Coordinates at 100% in a wide window, from `docs/PHASE1.md` and `layout()`: transport buttons centred
 at x = 27, 63, 99, 135, 171, 207, y = 23; order dropdown x 240..390; volume x 408..528 (its groove is
-inset 8, so the drawn track is 416..520); seekbar y 46..76; menu button x = client width - 27. Prefer
-deriving positions from `layout()` the way `shots.rs` does.
+inset 8, so the drawn track is 416..520); seekbar y 46..76; menu button x = client width - 27. The
+default layout's playlist slot at 1100x700 is x 276..1100, y 76..494, one row 22 px, so row `i` is
+centred at y = 87 + 22·`i`; its scrollbar is the last 12 px of that slot. Prefer deriving positions
+from `layout()` the way `shots.rs` does.
 
 ## Measure
 
