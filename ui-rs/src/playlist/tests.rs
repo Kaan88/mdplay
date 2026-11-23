@@ -26,13 +26,13 @@ fn items(n: usize) {
     });
 }
 
-/// The rows whose titles the host was asked for since the last `items`, in the order asked.
+/// The rows whose cells the host was asked for since the last `items`, in the order asked.
 fn formatted() -> Vec<usize> {
     let calls = fake::with(|h| h.calls.clone());
     calls
         .iter()
-        .filter_map(|c| c.strip_prefix("pl_format "))
-        .filter_map(|c| c.rsplit(' ').next()?.parse().ok())
+        .filter_map(|c| c.strip_prefix("pl_row "))
+        .filter_map(|c| c.split(' ').next()?.parse().ok())
         .collect()
 }
 
@@ -473,4 +473,507 @@ fn a_view_with_no_area_draws_nothing_and_does_not_panic() {
         Rect::new(0.0, 0.0, 0.0, 0.0),
         &crate::theme::palette(),
     );
+}
+
+// ---- columns (D-017) ----
+
+use columns::{Align, COLUMNS, FLEX_MIN, PAD, SCRIPTS};
+use rows::{Row, RowMap};
+
+#[test]
+fn columns_share_the_width_fixed_first_then_flex_by_weight() {
+    let s = columns::spans(&COLUMNS, 0.0, 800.0);
+    assert_eq!(s.len(), 5);
+    for w in s.windows(2) {
+        assert!((w[0].0 + w[0].1 - w[1].0).abs() < 1e-3, "contiguous: {s:?}");
+    }
+    assert_eq!(s[0], (0.0, 24.0), "Playing");
+    assert_eq!(s[2].1, 44.0, "Track no");
+    assert_eq!(s[4].1, 56.0, "Duration");
+    let rest = 800.0 - 24.0 - 44.0 - 56.0;
+    assert!((s[1].1 - rest / 2.4).abs() < 1e-3, "{s:?}");
+    assert!((s[3].1 - rest * 1.4 / 2.4).abs() < 1e-3, "{s:?}");
+    let total: f32 = s.iter().map(|x| x.1).sum();
+    assert!((total - 800.0).abs() < 1e-3);
+    assert!((s[4].0 + s[4].1 - 800.0).abs() < 1e-3);
+    // SCRIPTS is what COLUMNS holds, in order, and the names are Default UI's.
+    let texts: Vec<&std::ffi::CStr> = COLUMNS
+        .iter()
+        .filter_map(|c| match c.cell {
+            columns::Cell::Text(t) => Some(t),
+            columns::Cell::Playing => None,
+        })
+        .collect();
+    assert_eq!(texts, SCRIPTS);
+    let names: Vec<&str> = COLUMNS.iter().map(|c| c.name).collect();
+    assert_eq!(
+        names,
+        [
+            "Playing",
+            "Artist/album",
+            "Track no",
+            "Title / track artist",
+            "Duration"
+        ]
+    );
+}
+
+#[test]
+fn columns_that_do_not_fit_keep_their_minimum_and_are_cut_at_the_edge() {
+    let s = columns::spans(&COLUMNS, 10.0, 150.0);
+    assert_eq!(s[0], (10.0, 24.0));
+    assert_eq!(s[1], (34.0, FLEX_MIN), "flex kept at its minimum");
+    assert_eq!(s[2], (82.0, 44.0));
+    assert_eq!(s[3], (126.0, 34.0), "cut at the edge");
+    assert_eq!(s[4], (160.0, 0.0), "wholly past the edge");
+    for (x, w) in &s {
+        assert!(*w >= 0.0 && x + w <= 160.0 + 1e-3, "{s:?}");
+    }
+    // Nothing at all, or nonsense: still no negative width.
+    for w in [0.0, -50.0, f32::NAN] {
+        for (x, sw) in columns::spans(&COLUMNS, 10.0, w) {
+            assert!(sw >= 0.0 && x <= 10.0 + 1e-3, "{w}: {x} {sw}");
+        }
+    }
+}
+
+#[test]
+fn right_aligned_text_ends_at_the_padding_and_too_wide_text_starts_left() {
+    // Fitting: right-aligned ends PAD from the span's right edge, drawn whole.
+    let (x, max) = columns::text_x(Align::Right, 100.0, 44.0, 20.0);
+    assert_eq!(x, 100.0 + 44.0 - PAD - 20.0);
+    assert!(max.is_infinite());
+    // Left-aligned starts PAD in, elided to the span less both pads.
+    assert_eq!(
+        columns::text_x(Align::Left, 100.0, 44.0, 20.0),
+        (100.0 + PAD, 44.0 - 2.0 * PAD)
+    );
+    // Too wide for its span: laid out from the left edge, never left of the span.
+    let (x, max) = columns::text_x(Align::Right, 100.0, 44.0, 80.0);
+    assert_eq!((x, max), (100.0 + PAD, 44.0 - 2.0 * PAD));
+    // A span narrower than its padding gets no room at all, never a negative one.
+    assert_eq!(columns::text_x(Align::Left, 0.0, 4.0, 10.0).1, 0.0);
+}
+
+#[test]
+fn cells_split_on_nul_and_a_malformed_reply_is_no_row() {
+    use crate::host::split_cells;
+    assert_eq!(
+        split_cells(b"a\0b\0", 4, 2),
+        Some(vec!["a".into(), "b".into()])
+    );
+    assert_eq!(
+        split_cells(b"\0\0", 2, 2),
+        Some(vec![String::new(), String::new()])
+    );
+    // The reply is `n` bytes; what lies after it in the buffer is not read.
+    assert_eq!(
+        split_cells(b"a\0b\0junk", 4, 2),
+        Some(vec!["a".into(), "b".into()])
+    );
+    assert_eq!(split_cells(b"a\0b", 3, 2), None, "no final NUL");
+    assert_eq!(split_cells(b"a\0b\0", 4, 3), None, "too few pieces");
+    assert_eq!(split_cells(b"a\0b\0", 4, 1), None, "too many pieces");
+    assert_eq!(split_cells(b"a\0b\0", 9, 2), None, "n past the buffer");
+    assert_eq!(split_cells(b"a\0b\0", -1, 2), None);
+    assert_eq!(split_cells(b"a\0b\0", i32::MIN, 2), None);
+    assert_eq!(split_cells(b"", 0, 0), None);
+    assert_eq!(split_cells(b"\0", 1, 0), None);
+    assert_eq!(split_cells(b"\0", 1, 5), None);
+}
+
+#[test]
+fn one_host_call_formats_a_row_with_every_text_column() {
+    items(10);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    let rows = calls_of("pl_row ");
+    let want: Vec<String> = (0..10).map(|i| format!("pl_row {i} 4")).collect();
+    assert_eq!(rows, want, "one call per row, the four text columns");
+    assert!(!rows.iter().any(|c| c.ends_with(" 5")));
+}
+
+// ---- the row map (D-018) ----
+
+#[test]
+fn the_row_map_puts_a_header_above_each_group() {
+    let m = RowMap::grouped(10, vec![0, 3, 7]).expect("a valid map");
+    assert_eq!(m.rows(), 13);
+    assert_eq!(m.row(0), Some(Row::Header(0)));
+    assert_eq!(m.row(1), Some(Row::Item(0)));
+    assert_eq!(m.row(4), Some(Row::Header(1)));
+    assert_eq!(m.row(5), Some(Row::Item(3)));
+    assert_eq!(m.row(8), Some(Row::Item(6)));
+    assert_eq!(m.row(9), Some(Row::Header(2)));
+    assert_eq!(m.row(12), Some(Row::Item(9)));
+    assert_eq!(m.row(13), None);
+    for i in 0..10 {
+        assert_eq!(m.row(m.row_of(i)), Some(Row::Item(i)), "item {i}");
+    }
+    assert!(m.is_start(3) && !m.is_start(4));
+    assert_eq!(m.group_start(2), Some(7));
+    assert_eq!(m.group_start(3), None);
+    // Flat: row r is item r.
+    let f = RowMap::flat(4);
+    assert_eq!(f.rows(), 4);
+    assert_eq!(f.row(3), Some(Row::Item(3)));
+    assert_eq!(f.row(4), None);
+    assert_eq!(f.row_of(2), 2);
+}
+
+/// Groups of `size` items over the fake's current playlist.
+fn group_keys(size: usize) {
+    fake::with(|h| {
+        h.pl_keys = Some(
+            (0..h.pl.len())
+                .map(|i| format!("Album {}", i / size))
+                .collect(),
+        );
+    });
+}
+
+/// The host calls made since they were last cleared that start with `prefix`.
+fn calls_of(prefix: &str) -> Vec<String> {
+    fake::with(|h| h.calls.clone())
+        .into_iter()
+        .filter(|c| c.starts_with(prefix))
+        .collect()
+}
+
+#[test]
+fn a_group_map_that_is_not_valid_is_drawn_flat() {
+    assert!(RowMap::grouped(0, vec![]).is_some());
+    assert!(RowMap::grouped(0, vec![0]).is_none());
+    let bad: [&[i32]; 7] = [
+        &[1, 3],
+        &[0, 5, 3],
+        &[0, 3, 3],
+        &[0, 10],
+        &[0, -1],
+        &[-5],
+        &[],
+    ];
+    for raw in bad {
+        items(10);
+        fake::with(|h| h.pl_groups_raw = Some(raw.to_vec()));
+        let mut pl = Playlist::default();
+        pl.load(Some(rect()));
+        assert_eq!(pl.rows(), 10, "{raw:?}");
+        for r in 0..10 {
+            assert_eq!(pl.map().row(r), Some(Row::Item(r)), "{raw:?}");
+        }
+        assert!(calls_of("pl_gtext").is_empty(), "no header for {raw:?}");
+        paint(&pl, W as u32, H as u32);
+    }
+}
+
+#[test]
+fn a_grouped_view_formats_only_the_items_and_headers_on_screen() {
+    items(10_000);
+    group_keys(10);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    // 19 rows: a header, ten items, a header, seven items.
+    assert_eq!(formatted(), (0..17).collect::<Vec<_>>());
+    assert_eq!(calls_of("pl_gtext"), ["pl_gtext 0", "pl_gtext 10"]);
+    assert_eq!(calls_of("pl_groups"), ["pl_groups 0", "pl_groups 1000"]);
+    assert_eq!(pl.rows(), 11_000);
+    assert_eq!(pl.head(10), "Album 1");
+    fake::with(|h| h.calls.clear());
+    pl.load(Some(rect()));
+    for _ in 0..20 {
+        pl.scroll_by(7.0, rect());
+        pl.load(Some(rect()));
+    }
+    assert!(
+        calls_of("pl_groups").is_empty(),
+        "the map is read once per change, not per load"
+    );
+    // Every header asked for while scrolling was one that came on screen: at most one or two per
+    // seven-row step, and the window's own are the last asked.
+    let (first, shown) = pl.window(rect());
+    let (_, groups) = pl.contents(first, shown);
+    let last: Vec<String> = groups.map(|g| format!("pl_gtext {}", g * 10)).collect();
+    let asked = calls_of("pl_gtext");
+    assert!(asked.len() <= 20 * 2, "{asked:?}");
+    assert!(asked.ends_with(&last), "{asked:?} ends with {last:?}");
+}
+
+#[test]
+fn a_playlist_change_regroups_and_a_selection_change_does_not() {
+    items(50);
+    group_keys(5);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    fake::with(|h| h.calls.clear());
+    pl.load(Some(rect()));
+    assert!(calls_of("pl_groups").is_empty(), "a selection change");
+    pl.invalidate();
+    pl.load(Some(rect()));
+    assert_eq!(calls_of("pl_groups"), ["pl_groups 0", "pl_groups 10"]);
+}
+
+#[test]
+fn pending_groups_draw_flat_and_ask_nothing_until_the_event() {
+    items(30);
+    group_keys(10);
+    fake::with(|h| h.pl_groups_pending = true);
+    let mut pl = Playlist::default();
+    for _ in 0..3 {
+        pl.load(Some(rect()));
+        assert_eq!(pl.rows(), 30, "flat while pending");
+    }
+    assert_eq!(calls_of("pl_groups"), ["pl_groups 0"], "asked once");
+    fake::with(|h| h.pl_groups_pending = false);
+    pl.groups_changed();
+    assert!(pl.load(Some(rect())), "the headers came");
+    assert_eq!(pl.rows(), 33);
+    assert_eq!(pl.map().row(0), Some(Row::Header(0)));
+}
+
+#[test]
+fn pending_groups_keep_the_old_headers_while_the_count_is_unchanged() {
+    items(30);
+    group_keys(10);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    assert_eq!(pl.rows(), 33);
+    let before: Vec<Option<Row>> = (0..33).map(|r| pl.map().row(r)).collect();
+    pl.invalidate();
+    fake::with(|h| {
+        h.pl_groups_pending = true;
+        h.calls.clear();
+    });
+    pl.load(Some(rect()));
+    assert_eq!(pl.rows(), 33, "the headers stay");
+    let after: Vec<Option<Row>> = (0..33).map(|r| pl.map().row(r)).collect();
+    assert_eq!(before, after);
+    assert_eq!(calls_of("pl_gtext"), ["pl_gtext 0", "pl_gtext 10"]);
+    assert_eq!(pl.head(0), "Album 0");
+}
+
+#[test]
+fn row_at_is_no_item_on_a_header_and_items_shift_by_the_headers_above() {
+    items(6);
+    fake::with(|h| h.pl_keys = Some(["a", "a", "a", "b", "b", "b"].map(String::from).to_vec()));
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    let at = |row: f32| pl.row_at(rect(), 10.0, (row + 0.5) * ROW_H);
+    assert_eq!(at(0.0), None, "the first header");
+    assert_eq!(at(1.0), Some(0));
+    assert_eq!(at(4.0), None, "the second header");
+    assert_eq!(at(5.0), Some(3));
+    assert_eq!(at(7.0), Some(5));
+    assert_eq!(at(8.0), None, "past the end");
+    assert_eq!(
+        pl.row_kind_at(rect(), 10.0, 4.5 * ROW_H),
+        Some(Row::Header(1))
+    );
+}
+
+#[test]
+fn the_scroll_limit_counts_the_header_rows() {
+    items(20);
+    group_keys(4);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    assert_eq!(pl.rows(), 25);
+    pl.scroll_by(1_000.0, rect());
+    assert_eq!(pl.scroll(), 150.0, "25 rows of 22 px in 400 px");
+}
+
+#[test]
+fn revealing_an_album_s_first_item_shows_its_header() {
+    items(100);
+    group_keys(10);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    pl.scroll_by(1_000.0, rect());
+    fake::with(|h| h.pl_focus = 50);
+    pl.load(Some(rect()));
+    assert!(pl.reveal(rect()));
+    let r = pl.map().row_of(50);
+    assert_eq!(
+        pl.scroll(),
+        (r - 1) as f32 * ROW_H,
+        "the header above is shown"
+    );
+    // A focus in the middle of an album shows its own row only.
+    pl.scroll_by(1_000.0, rect());
+    fake::with(|h| h.pl_focus = 55);
+    pl.load(Some(rect()));
+    pl.reveal(rect());
+    assert_eq!(pl.scroll(), pl.map().row_of(55) as f32 * ROW_H);
+    // A view one row high cannot show both: the item row wins.
+    let one = Rect::new(0.0, 0.0, W, ROW_H);
+    pl.scroll_by(10_000.0, one);
+    fake::with(|h| h.pl_focus = 50);
+    pl.load(Some(one));
+    pl.reveal(one);
+    assert_eq!(pl.scroll(), r as f32 * ROW_H, "the item row is in view");
+    assert_eq!(pl.row_at(one, 10.0, 1.0), Some(50));
+}
+
+#[test]
+fn the_view_keeps_its_top_item_when_the_groups_arrive() {
+    items(1_000);
+    group_keys(10);
+    fake::with(|h| h.pl_groups_pending = true);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    // Item 505, in the middle of an album: it stays the top row exactly. (An album's first item
+    // gets its header above it: `the_first_header_shows_when_the_groups_arrive_under_the_view`.)
+    pl.scroll_by(505.0, rect());
+    pl.load(Some(rect()));
+    assert_eq!(pl.row_at(rect(), 10.0, 1.0), Some(505));
+    fake::with(|h| h.pl_groups_pending = false);
+    pl.groups_changed();
+    pl.load(Some(rect()));
+    assert_eq!(pl.rows(), 1_100);
+    assert_eq!(
+        pl.row_at(rect(), 10.0, 1.0),
+        Some(505),
+        "the top row is still item 505"
+    );
+    // A removal leaving fewer items than the anchor: no panic, the scroll is clamped.
+    items(100);
+    group_keys(10);
+    pl.invalidate();
+    pl.load(Some(rect()));
+    assert_eq!(pl.rows(), 110);
+    assert_eq!(pl.scroll(), max_scroll(110, rect()));
+}
+
+#[test]
+fn selection_is_read_for_the_items_on_screen_not_the_rows() {
+    items(10_000);
+    group_keys(10);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    // 19 rows on screen, two of them headers.
+    assert_eq!(selection_reads(), vec![(0, 17)]);
+    fake::with(|h| h.calls.clear());
+    pl.scroll_by(12.0, rect());
+    pl.load(Some(rect()));
+    // Row 12 is item 10 (the header of album 1 is row 11); rows 12..31 hold album 1's ten
+    // items, album 2's header, and eight of album 2's items.
+    assert_eq!(selection_reads(), vec![(10, 18)]);
+}
+
+#[test]
+fn a_header_row_is_drawn_unlike_an_item_and_never_selected() {
+    items(30);
+    fake::with(|h| h.pl_selected[0] = true);
+    let mut flat = Playlist::default();
+    flat.load(Some(rect()));
+    let fpx = paint(&flat, W as u32, H as u32);
+    group_keys(10);
+    let mut grouped = Playlist::default();
+    grouped.load(Some(rect()));
+    assert!(grouped.is_selected(0));
+    let gpx = paint(&grouped, W as u32, H as u32);
+    let at = |px: &[u8], x: usize, y: usize| px[(y * W as usize + x) * 4..][..4].to_vec();
+    let band = |px: &[u8]| px[..(ROW_H as usize) * W as usize * 4].to_vec();
+    assert!(
+        band(&fpx) != band(&gpx),
+        "the header band is drawn unlike item 0"
+    );
+    // Background: a pixel left of the text in an unselected item row (item 5, row 6).
+    let bg = at(&gpx, 1, (6.5 * ROW_H) as usize);
+    assert_eq!(at(&gpx, 1, 11), bg, "the header carries no selection tint");
+    assert!(
+        at(&gpx, 1, (1.5 * ROW_H) as usize) != bg,
+        "the selected item below it does"
+    );
+    assert!(at(&fpx, 1, 11) != bg, "flat, row 0 is the selected item");
+    // The header's text is drawn: the band is not plain background.
+    let text = (0..ROW_H as usize).any(|y| (0..200).any(|x| at(&gpx, x, y) != bg));
+    assert!(text, "the header text is drawn");
+}
+
+#[test]
+fn a_map_built_for_another_count_is_not_used_and_the_next_load_regroups() {
+    items(30);
+    group_keys(10);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    assert_eq!(pl.rows(), 33);
+    items(20);
+    group_keys(10);
+    pl.load(None);
+    assert_eq!(pl.rows(), 20, "the map for 30 is not used");
+    for r in 0..20 {
+        assert_eq!(pl.map().row(r), Some(Row::Item(r)));
+    }
+    assert_eq!(pl.map().row(20), None, "no header beyond");
+    paint(&pl, W as u32, H as u32);
+    assert!(calls_of("pl_groups").is_empty(), "hidden: nothing read");
+    pl.load(Some(rect()));
+    assert_eq!(calls_of("pl_groups"), ["pl_groups 0", "pl_groups 2"]);
+    assert_eq!(pl.rows(), 22);
+}
+
+#[test]
+fn a_cell_cut_by_the_fake_host_is_cut_on_a_character() {
+    items(1);
+    let long = "é".repeat(1_000);
+    fake::with(|h| {
+        h.pl_cols.insert(
+            SCRIPTS[0].to_str().expect("ASCII").to_string(),
+            vec![long.clone()],
+        );
+    });
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    let c = pl.cell(0, 0);
+    assert_eq!(c.len(), 1_022, "1023 bytes cut back to a whole character");
+    assert!(!c.contains('\u{FFFD}'));
+    assert_eq!(pl.cell(0, 1), "Item 1", "the next cell is whole");
+}
+
+#[test]
+fn abi_constants_match_the_header() {
+    let h: String = include_str!("../../../component/src/mdplay_abi.h")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    for want in [
+        format!("MDP_EV_PLAYLIST={},", host::EV_PLAYLIST),
+        format!("MDP_EV_SELECTION={},", host::EV_SELECTION),
+        format!("MDP_EV_GROUPS={},", host::EV_GROUPS),
+        format!("#defineMDP_ROW_SCRIPTS_MAX{}", host::ROW_SCRIPTS_MAX),
+        format!("#defineMDP_CELL_MAX{}", host::CELL_MAX),
+    ] {
+        assert!(h.contains(&want), "mdplay_abi.h has no {want}");
+    }
+}
+
+#[test]
+fn the_first_header_shows_when_the_groups_arrive_under_the_view() {
+    // The worker path: the view drew flat at the top (no map yet), then the groups arrive. The
+    // album of the top item starts there, so its header is the top row, not hidden above it.
+    items(1_000);
+    group_keys(10);
+    fake::with(|h| h.pl_groups_pending = true);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    assert_eq!(pl.scroll(), 0.0);
+    fake::with(|h| h.pl_groups_pending = false);
+    pl.groups_changed();
+    pl.load(Some(rect()));
+    assert_eq!(pl.scroll(), 0.0, "the view stays at the very top");
+    assert_eq!(pl.row_kind_at(rect(), 10.0, 1.0), Some(Row::Header(0)));
+    assert_eq!(pl.row_at(rect(), 10.0, ROW_H + 1.0), Some(0));
+    // The same for an album's first item further down: its header, then the item.
+    let mut pl = Playlist::default();
+    fake::with(|h| h.pl_groups_pending = true);
+    pl.load(Some(rect()));
+    pl.scroll_by(500.0, rect());
+    pl.load(Some(rect()));
+    assert_eq!(pl.row_at(rect(), 10.0, 1.0), Some(500));
+    fake::with(|h| h.pl_groups_pending = false);
+    pl.groups_changed();
+    pl.load(Some(rect()));
+    assert_eq!(pl.row_kind_at(rect(), 10.0, 1.0), Some(Row::Header(50)));
+    assert_eq!(pl.row_at(rect(), 10.0, ROW_H + 1.0), Some(500));
 }

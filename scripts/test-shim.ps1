@@ -1,0 +1,20 @@
+# Builds and runs the shim's SDK-free test, component\src\pure_test.cpp: the row packer, the UTF-8
+# cut, the group starts and the group-build state machine in component\src\pure.h. It is not part
+# of the DLL. Fails if it does not compile cleanly at /W4 /WX or if any check fails.
+#
+#   .\scripts\test-shim.ps1
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vs) { throw "Visual Studio with C++ tools not found" }
+$vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found at $vcvars" }
+$src = Join-Path $root "component\src\pure_test.cpp"
+$out = Join-Path $root "component\build\pure_test"
+New-Item -ItemType Directory -Force $out | Out-Null
+$exe = Join-Path $out "pure_test.exe"
+cmd /c "`"$vcvars`" >nul && cl /nologo /std:c++20 /EHsc /W4 /WX /Fo`"$out\\`" /Fe`"$exe`" `"$src`""
+if ($LASTEXITCODE -ne 0) { throw "pure_test.cpp did not compile" }
+& $exe
+if ($LASTEXITCODE -ne 0) { throw "pure_test failed (exit $LASTEXITCODE)" }

@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 23] = [
+const NAMES: [&str; 28] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -33,6 +33,11 @@ const NAMES: [&str; 23] = [
     "playlist-scrollbar-drag",
     "playlist-selection",
     "playlist-tab",
+    "playlist-columns",
+    "playlist-grouped",
+    "playlist-grouped-scrolled",
+    "playlist-grouped-narrow",
+    "playlist-grouped-150",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -68,12 +73,94 @@ fn new_app(w: u32, h: u32, scale: f32) -> App {
     App::new(scale, w, h)
 }
 
-/// An active playlist of `n` formatted titles, with what is selected, focused and playing.
+/// The column scripts' texts for one track, as foobar2000 would format them.
+fn put_cells(h: &mut fake::Host, cells: [String; 4]) {
+    for (script, text) in crate::playlist::columns::SCRIPTS.iter().zip(cells) {
+        h.pl_cols
+            .entry(script.to_str().expect("ASCII").to_string())
+            .or_default()
+            .push(text);
+    }
+}
+
+/// A duration that looks like one, from a track's number.
+fn length(i: usize) -> String {
+    let s = 150 + (i * 37) % 210;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// An active playlist of `n` tracks in their columns, flat (no groups), with what is selected,
+/// focused and playing.
 fn active_playlist(n: usize, selected: &[usize], focus: i32, playing: i32) {
     fake::with(|h| {
         h.pl = (1..=n)
             .map(|i| format!("{i:>3}. Artist {} - Track title {}", i % 9 + 1, i))
             .collect();
+        h.pl_cols.clear();
+        for i in 1..=n {
+            let guest = if i % 7 == 0 { " // Guest Singer" } else { "" };
+            put_cells(
+                h,
+                [
+                    format!("Artist {} - Album {}", i % 9 + 1, i / 12 + 1),
+                    format!("1.{:02}", (i - 1) % 12 + 1),
+                    format!("Track title {i}{guest}"),
+                    length(i),
+                ],
+            );
+        }
+        h.pl_selected = vec![false; n];
+        for i in selected {
+            h.pl_selected[*i] = true;
+        }
+        h.pl_focus = focus;
+        h.pl_playing = playing;
+    });
+}
+
+/// Six albums of ten tracks, grouped by album: one has no date, one track has a guest artist and
+/// one album's name is long enough to be elided in a narrow window.
+fn grouped_playlist(selected: &[usize], focus: i32, playing: i32) {
+    const ALBUMS: [(&str, &str, &str); 6] = [
+        ("Nadia Reid", "2017", "Preservation"),
+        ("Low", "2018", "Double Negative"),
+        ("Grouper", "", "Ruins"),
+        (
+            "Bill Callahan",
+            "2013",
+            "Dream River (the long name of a deluxe edition, remastered)",
+        ),
+        ("Julia Holter", "2015", "Have You in My Wilderness"),
+        ("Sufjan Stevens", "2005", "Illinois"),
+    ];
+    fake::with(|h| {
+        h.pl.clear();
+        h.pl_cols.clear();
+        let mut keys = Vec::new();
+        for (a, (artist, date, album)) in ALBUMS.iter().enumerate() {
+            let key = if date.is_empty() {
+                format!("{artist} - {album}")
+            } else {
+                format!("{artist} - [{date}] {album}")
+            };
+            for t in 1..=10 {
+                let i = a * 10 + t;
+                let guest = if i == 14 { " // Sharon Van Etten" } else { "" };
+                h.pl.push(format!("{artist} - Song {t}"));
+                keys.push(key.clone());
+                put_cells(
+                    h,
+                    [
+                        format!("{artist} - {album}"),
+                        format!("{t}"),
+                        format!("Song number {t} of {album}{guest}"),
+                        length(i),
+                    ],
+                );
+            }
+        }
+        let n = h.pl.len();
+        h.pl_keys = Some(keys);
         h.pl_selected = vec![false; n];
         for i in selected {
             h.pl_selected[*i] = true;
@@ -334,6 +421,51 @@ fn the_shots_render_and_each_state_looks_different() {
     let tabs = tab_rects(&a);
     click_at(&mut a, tabs[1].cx(), tabs[1].cy());
     shot("playlist-tab", &mut a);
+
+    // Forty tracks in their five columns, flat: right-aligned numbers and durations, the playing
+    // mark on row 1, the selection and focus on row 3.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(40, &[3], 3, 1);
+    let mut a = new_app(1100, 700, 1.0);
+    shot("playlist-columns", &mut a);
+
+    // Six albums, each under its header: an album with no date, a track with a guest, the
+    // playing mark on item 12, items 14 to 16 selected and the focus on 15.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    assert_eq!(a.playlist.rows(), 66, "six headers");
+    shot("playlist-grouped", &mut a);
+
+    // The same scrolled 13.5 rows: a header mid-view and the top row cut in half.
+    let r = a
+        .playlist_rect()
+        .expect("the default layout has a playlist");
+    assert!(a.playlist.scroll_by(13.5, r));
+    a.reload_playlist();
+    shot("playlist-grouped-scrolled", &mut a);
+
+    // A narrow window whose playlist is a narrow column (the default layout gives it about 500
+    // px at this size, where every column still fits): the flexible columns at their minimum,
+    // cells and headers elided, the title cut at the edge and the duration gone past it.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(660, 420, 1.0);
+    a.set_layout(
+        Layout::parse(
+            "(mdplay-layout 1 (split h 0.7 150 0.3 120 (slot album-art) (slot playlist)))",
+        )
+        .expect("the format"),
+    );
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    assert!(r.w < 24.0 + 44.0 + 56.0 + 2.0 * crate::playlist::columns::FLEX_MIN + 16.0);
+    shot("playlist-grouped-narrow", &mut a);
+
+    // The grouped view at 150%.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1650, 1050, 1.5);
+    shot("playlist-grouped-150", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

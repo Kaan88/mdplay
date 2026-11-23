@@ -487,12 +487,15 @@ impl App {
     }
 
     /// foobar2000's events: re-read everything. A change to the active playlist's items also drops
-    /// the formatted titles, so edited metadata shows; a selection or focus change keeps them.
+    /// the formatted cells and the groups, so edited metadata shows; a selection or focus change
+    /// keeps them; the groups being ready re-reads the groups alone.
     pub fn event(&mut self, kind: i32) {
         match kind {
             host::EV_PLAYLIST => self.playlist.invalidate(),
             // Selection and focus moved; the rows on screen are re-read, not re-formatted.
             host::EV_SELECTION => {}
+            // A build off the main thread finished: the groups are read, the cells are kept.
+            host::EV_GROUPS => self.playlist.groups_changed(),
             _ => {}
         }
         self.refresh();
@@ -846,7 +849,8 @@ impl App {
                     match self.playlist.press(r, x, y) {
                         Some(row) => self.select_row(row),
                         // A press on the scrollbar moved the view even if no drag follows: the
-                        // rows that came in are read now, not on the next event.
+                        // rows that came in are read now, not on the next event. A press on a
+                        // group header selects nothing (and still gives the view the keys).
                         None => {
                             self.reload_playlist();
                         }

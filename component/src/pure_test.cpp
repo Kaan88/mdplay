@@ -1,0 +1,181 @@
+// The shim's pure arithmetic, tested without foobar2000: pure.h is the code host.cpp ships, so a
+// check that fails here is a fault in the component. Never part of the DLL (not in the vcxproj);
+// built and run by our own step: cl /std:c++20 /EHsc /W4 /WX pure_test.cpp.
+//
+// Each check fails if the fix it covers in pure.h is reverted: the cut without the boundary walk
+// returns 1023, the one without the k > 0 guard underflows, the packing without the NUL room
+// overruns the buffer, and the state machine's generation, dirty and failure rules each have a
+// check of their own.
+#include "pure.h"
+#include <cstdio>
+#include <string>
+#include <vector>
+
+static int g_failed = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        if (!(cond)) {                                                           \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);          \
+            ++g_failed;                                                          \
+        }                                                                        \
+    } while (0)
+
+static void check_utf8_cut() {
+    std::string e;  // 2000 bytes of the two-byte character é
+    for (int i = 0; i < 1000; ++i) e += "\xC3\xA9";
+    CHECK(utf8_cut(e.data(), e.size(), 1023) == 1022);
+    CHECK(utf8_cut("\x80" "abc", 4, 0) == 0);          // max 0, no underflow
+    CHECK(utf8_cut("\x80\x80\x80\x80", 4, 3) == 0);    // continuation bytes down to 0
+    CHECK(utf8_cut("abc", 3, 10) == 3);                // already fits
+    CHECK(utf8_cut("abc", 3, 3) == 3);
+    CHECK(utf8_cut("", 0, 0) == 0);
+    CHECK(utf8_cut(e.data(), e.size(), 1024) == 1024);  // a cut before the next character
+}
+
+static void check_pack_row() {
+    char buf[4096];
+    std::string big(2000, 'a');
+    std::string_view three[3] = {std::string_view(big), std::string_view("b"), std::string_view("c")};
+    std::string_view one[1] = {std::string_view(big)};
+
+    // cap == count: one empty text each, every byte a NUL, count returned
+    std::string_view empty[2] = {std::string_view(), std::string_view()};
+    memset(buf, 'x', sizeof buf);
+    CHECK(pack_row(empty, 2, buf, 2) == 2);
+    CHECK(buf[0] == 0 && buf[1] == 0 && buf[2] == 'x');
+
+    // a long first text leaves room for the NUL of every text after it
+    memset(buf, 'x', sizeof buf);
+    CHECK(pack_row(three, 3, buf, 1000) == 1000);
+    CHECK(buf[996] == 'a' && buf[997] == 0 && buf[998] == 0 && buf[999] == 0);
+
+    // with room to spare the later texts are there, each after its own NUL
+    memset(buf, 'x', sizeof buf);
+    CHECK(pack_row(three, 3, buf, 2048) == 1028);
+    CHECK(buf[1022] == 'a' && buf[1023] == 0 && buf[1024] == 'b' && buf[1025] == 0);
+    CHECK(buf[1026] == 'c' && buf[1027] == 0);
+
+    // each text is capped at k_cell_max - 1 bytes, however large the buffer
+    memset(buf, 'x', sizeof buf);
+    CHECK(pack_row(one, 1, buf, 4096) == 1024);
+    CHECK(buf[1022] == 'a' && buf[1023] == 0 && buf[1024] == 'x');
+
+    // argument faults
+    CHECK(pack_row(three, 3, buf, 2) == -1);  // cap < count
+    CHECK(pack_row(three, 0, buf, 8) == -1);
+    std::string_view many[17] = {};
+    CHECK(pack_row(many, 17, buf, 4096) == -1);
+    CHECK(pack_row(many, 16, buf, 4096) == 16);
+    CHECK(pack_row(nullptr, 1, buf, 8) == -1);
+    CHECK(pack_row(one, 1, nullptr, 8) == -1);
+}
+
+static void check_group_starts() {
+    std::vector<int32_t> out;
+    const uint64_t keys[6] = {1, 1, 2, 2, 2, 1};
+    group_starts(keys, 6, out);
+    CHECK((out == std::vector<int32_t>{0, 2, 5}));
+
+    group_starts(nullptr, 0, out);
+    CHECK(out.empty());
+
+    const uint64_t one[1] = {7};
+    group_starts(one, 1, out);
+    CHECK((out == std::vector<int32_t>{0}));
+}
+
+static void check_group_fsm() {
+    {   // a completion with an older generation is ignored
+        group_fsm f;
+        const uint32_t g1 = f.begin(true);
+        f.invalidate(false);
+        const uint32_t g2 = f.begin(true);
+        CHECK(g1 != g2);
+        CHECK(f.complete(g1, true) == group_fsm::ignore);
+        CHECK(f.st == group_fsm::building);
+        CHECK(f.complete(g2, true) == group_fsm::install);
+        CHECK(f.st == group_fsm::ready);
+    }
+    {   // invalidate while building bumps the generation and the late completion is ignored
+        group_fsm f;
+        const uint32_t g = f.begin(true);
+        CHECK(f.invalidate(false));
+        CHECK(f.gen != g);
+        CHECK(f.st == group_fsm::stale);
+        CHECK(f.complete(g, true) == group_fsm::ignore);
+    }
+    {   // an info-only invalidate while building keeps the generation and asks for one more build
+        group_fsm f;
+        const uint32_t g = f.begin(true);
+        CHECK(!f.invalidate(true));
+        CHECK(f.gen == g);
+        CHECK(f.dirty);
+        CHECK(f.st == group_fsm::building);
+        CHECK(f.complete(g, true) == group_fsm::ask_again);
+        CHECK(!f.dirty);
+        CHECK(f.st == group_fsm::stale);
+        CHECK(f.gen == g);
+    }
+    {   // an info-only invalidate when nothing is building is a full one
+        group_fsm f;
+        const uint32_t g = f.begin(true);
+        CHECK(f.complete(g, true) == group_fsm::install);
+        CHECK(f.invalidate(true));
+        CHECK(f.gen == g + 1);
+        CHECK(f.st == group_fsm::stale);
+    }
+    {   // a failed completion goes to failed
+        group_fsm f;
+        const uint32_t g = f.begin(true);
+        CHECK(f.complete(g, false) == group_fsm::fail);
+        CHECK(f.st == group_fsm::failed);
+    }
+    {   // a full invalidate clears dirty
+        group_fsm f;
+        f.begin(true);
+        CHECK(!f.invalidate(true));
+        CHECK(f.dirty);
+        CHECK(f.invalidate(false));
+        CHECK(!f.dirty);
+        CHECK(f.st == group_fsm::stale);
+    }
+    {   // the main-thread build runs through the same machine and installs
+        group_fsm f;
+        const uint32_t g = f.begin(false);
+        CHECK(f.st == group_fsm::building);
+        CHECK(f.gen == g);
+        CHECK(f.complete(g, true) == group_fsm::install);
+        CHECK(f.st == group_fsm::ready);
+    }
+    {   // an info-only change during a main-thread build is not lost: the state goes stale and the
+        // next ask rebuilds, instead of the completion silently installing
+        group_fsm f;
+        const uint32_t g = f.begin(false);
+        CHECK(!f.invalidate(true));
+        CHECK(f.gen == g);
+        CHECK(f.dirty);
+        CHECK(f.st == group_fsm::building);
+        CHECK(f.complete(g, true) == group_fsm::ask_again);
+        CHECK(f.st == group_fsm::stale);
+        CHECK(!f.dirty);
+        CHECK(f.gen == g);
+    }
+    {   // a completion that does not belong to a running build is ignored
+        group_fsm f;
+        CHECK(f.complete(0, true) == group_fsm::ignore);
+    }
+}
+
+int main() {
+    check_utf8_cut();
+    check_pack_row();
+    check_group_starts();
+    check_group_fsm();
+    if (g_failed) {
+        std::printf("pure_test: %d check(s) failed\n", g_failed);
+        return 1;
+    }
+    std::printf("pure_test: all checks passed\n");
+    return 0;
+}

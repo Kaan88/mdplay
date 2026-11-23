@@ -29,6 +29,7 @@ enum mdp_event {
     MDP_EV_ORDER     = 7,   // value: new index
     MDP_EV_PLAYLIST  = 8,   // the active playlist's items changed: re-read and re-format the rows
     MDP_EV_SELECTION = 9,   // the active playlist's selection or focus changed
+    MDP_EV_GROUPS    = 10,  // the groups mdp_host_pl_groups answered -2 for are ready: ask again
 };
 void    mdp_ui_event(int32_t kind, double value);
 
@@ -56,8 +57,39 @@ int32_t mdp_host_format_playing(const char* script, char* buf, int32_t cap);
 int32_t mdp_host_pl_count(void);                            // items in the active playlist, 0 if none
 int32_t mdp_host_pl_focus(void);                            // the focused item, -1 when none
 int32_t mdp_host_pl_playing(void);                          // the item playing in the active playlist, -1
-// Formats `script` against item `index` (compiled scripts are cached). -1: no such item.
-int32_t mdp_host_pl_format_item(const char* script, int32_t index, char* buf, int32_t cap);
+// ---- columns and album groups (Phase 3 slice 2a, D-017, D-018) --------------------------------
+#define MDP_ROW_SCRIPTS_MAX 16      // scripts one mdp_host_pl_format_row call takes at most
+#define MDP_CELL_MAX        1024    // bytes one formatted text may take in a row, its NUL included
+
+// Formats `count` scripts (1..MDP_ROW_SCRIPTS_MAX) against item `index`, the item as context (so
+// %list_index% works; compiled scripts are cached). `buf` receives the texts in script order, each
+// followed by a NUL: "" for a NULL script, one that does not compile or one that formats empty.
+// Each text is cut at a UTF-8 boundary to MDP_CELL_MAX - 1 bytes, and to what leaves room for the
+// NULs after it; a text never holds a NUL. Unlike the other buffer calls it returns the bytes
+// written with every NUL included (so at least `count`), or -1: no such item, `scripts` or `buf`
+// NULL, `count` out of range, or `cap` < `count`. One call per row: one handle lookup, then one run
+// per script.
+int32_t mdp_host_pl_format_row(int32_t index, const char* const* scripts, int32_t count,
+                               char* buf, int32_t cap);
+
+// The active playlist's album groups by `script`: item 0 starts a group, and item i starts one when
+// `script` formatted from its own static info differs from item i-1's. Returns the number of groups
+// and writes the first `cap` start indices, ascending, to `starts` (`starts` NULL or `cap` <= 0
+// asks the count only). The first call after a playlist change, or with another script than the
+// last call, builds them: on the main thread before returning when the playlist is small enough,
+// otherwise on a worker, and then it returns -2 until MDP_EV_GROUPS says they are ready (a playlist
+// change on the way cancels the build, and its MDP_EV_PLAYLIST is the signal instead; a change of
+// item info only, while a build runs, lets it finish and MDP_EV_GROUPS then asks again). -1: no
+// groups (a NULL or empty script, one that does not compile, a build that failed); asked again
+// after the next playlist change. 0: an empty playlist, or none active. Calling it again before a
+// change reads the groups built, it does not build again.
+int32_t mdp_host_pl_groups(const char* script, int32_t* starts, int32_t cap);
+
+// The text a group header shows: `script` formatted for item `index` exactly as the group key is
+// (static info, no playlist or playback fields), so the header always reads as its key. Cut at a
+// UTF-8 boundary to cap - 1 bytes and NUL-terminated; returns the bytes written without the NUL, or
+// -1 (no such item, NULL script or buf, cap <= 0, a script that does not compile).
+int32_t mdp_host_pl_group_text(int32_t index, const char* script, char* buf, int32_t cap);
 // One byte per item, 1 selected / 0 not, for up to `cap` items from `first`; returns the active
 // playlist's item count (-1 on failure). The view reads only the window it shows.
 int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap);

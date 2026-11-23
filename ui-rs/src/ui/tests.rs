@@ -1531,8 +1531,8 @@ fn the_playlist_asks_only_for_the_rows_it_shows() {
     let asked: Vec<i32> = fake::with(|h| {
         h.calls
             .iter()
-            .filter_map(|c| c.strip_prefix("pl_format "))
-            .filter_map(|c| c.rsplit(' ').next()?.parse().ok())
+            .filter_map(|c| c.strip_prefix("pl_row "))
+            .filter_map(|c| c.split(' ').next()?.parse().ok())
             .collect()
     });
     let r = playlist_area(&a);
@@ -1645,4 +1645,90 @@ fn switching_to_the_tab_that_holds_the_playlist_reads_its_rows_at_once() {
         "1. Artist - Track 1",
         "the rows are there the moment the tab shows them"
     );
+}
+
+// ---- album groups (D-018) ----
+
+/// An active playlist of `n` items in albums of `size`, nothing selected, focused or playing.
+fn grouped_playlist(n: usize, size: usize) {
+    fake_playlist(n);
+    fake::with(|h| h.pl_keys = Some((0..n).map(|i| format!("Album {}", i / size)).collect()));
+}
+
+fn calls_of(prefix: &str) -> Vec<String> {
+    fake::with(|h| h.calls.clone())
+        .into_iter()
+        .filter(|c| c.starts_with(prefix))
+        .collect()
+}
+
+#[test]
+fn the_groups_event_regroups_and_keeps_the_formatted_cells() {
+    let mut a = app();
+    grouped_playlist(30, 10);
+    a.refresh();
+    assert_eq!(a.playlist.rows(), 33);
+    fake::with(|h| h.calls.clear());
+    a.event(host::EV_GROUPS);
+    assert_eq!(calls_of("pl_groups"), ["pl_groups 0", "pl_groups 3"]);
+    assert!(calls_of("pl_row").is_empty(), "the cells are kept");
+    assert!(calls_of("pl_gtext").is_empty(), "and the headers");
+}
+
+#[test]
+fn a_click_on_a_group_header_selects_nothing_and_takes_the_list_keys() {
+    let mut a = app();
+    grouped_playlist(30, 10);
+    a.refresh();
+    let (x, y) = row_point(&a, 0);
+    click(&mut a, x as f32, y as f32);
+    assert!(queued(&a).is_empty(), "a header is not an item");
+    assert_eq!(a.playlist.focus(), None);
+    assert!(a.key_down(VK_DOWN, Mods::NONE), "the view has the keys");
+}
+
+/// Down from an album's last item, which is scrolled off the top, onto the next album's first
+/// item, which is the top row with its header just above the view: the focus steps over the
+/// header (headers are never focused), and the view moves up one row so that header shows. Without
+/// the header rule in `reveal` the item is already whole on screen and nothing would scroll.
+#[test]
+fn down_steps_over_a_header_onto_the_next_album() {
+    let mut a = app();
+    grouped_playlist(50, 10);
+    a.refresh();
+    let r = playlist_area(&a);
+    // Item 9, the last of album 0, is row 10.
+    let (x, y) = row_point(&a, 10);
+    click(&mut a, x as f32, y as f32);
+    assert_eq!(queued(&a), ["PlSelect(9)"]);
+    apply(&mut a);
+    // Scroll so item 10 (row 12) is the top row: album 1's header (row 11) is just above.
+    assert!(a.playlist.scroll_by(12.0, r));
+    a.refresh();
+    assert_eq!(a.playlist.row_at(r, r.x + 40.0, r.y + 1.0), Some(10));
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+    assert_eq!(queued(&a), ["PlSelect(10)"], "the header is stepped over");
+    apply(&mut a);
+    assert_eq!(a.playlist.scroll(), 11.0 * playlist::ROW_H);
+    assert_eq!(
+        a.playlist.row_kind_at(r, r.x + 40.0, r.y + 1.0),
+        Some(playlist::rows::Row::Header(1)),
+        "album 1's header is the top row"
+    );
+    assert_eq!(
+        a.playlist
+            .row_at(r, r.x + 40.0, r.y + playlist::ROW_H + 1.0),
+        Some(10)
+    );
+}
+
+#[test]
+fn a_double_click_on_a_header_plays_nothing() {
+    let mut a = app();
+    grouped_playlist(30, 10);
+    a.refresh();
+    let (x, y) = row_point(&a, 11);
+    a.mouse_move(x, y, false);
+    a.double_click(x, y);
+    assert!(queued(&a).is_empty(), "nothing selected, nothing played");
 }

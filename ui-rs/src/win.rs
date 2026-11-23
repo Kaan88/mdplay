@@ -35,6 +35,10 @@ thread_local! {
     /// Whether the seekbar timer is running (see `sync_timer`).
     static TIMER_ON: Cell<bool> = const { Cell::new(false) };
     static PENDING_STATUS: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+    /// foobar2000 events that arrived while the app was borrowed, one bit per kind (`latch`);
+    /// `sync_window` delivers them on the next turn, so a lost EV_GROUPS cannot leave the view
+    /// without its headers until some later change.
+    static PENDING_EVENTS: Cell<u8> = const { Cell::new(0) };
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The cursor last put on the window, so a mouse move only calls SetCursor when it changed.
     static LAST_CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
@@ -130,12 +134,52 @@ fn sync_timer() {
     }
 }
 
+/// The event kinds that are latched, in the order they are delivered: the playlist first, since
+/// it re-reads everything the others do.
+const LATCHED: [i32; 3] = [host::EV_PLAYLIST, host::EV_GROUPS, host::EV_SELECTION];
+
+/// Remembers an event the app could not take now. Kinds outside `LATCHED` are dropped: every
+/// other event only asks for a re-read, which the next refresh does anyway.
+fn latch(kind: i32) {
+    if let Some(k) = LATCHED.iter().position(|l| *l == kind) {
+        PENDING_EVENTS.set(PENDING_EVENTS.get() | 1 << k);
+    }
+}
+
+/// The latched kinds, each once, in `LATCHED` order; the latch is empty afterwards.
+fn take_latched() -> Vec<i32> {
+    let bits = PENDING_EVENTS.replace(0);
+    LATCHED
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| bits & 1 << k != 0)
+        .map(|(_, kind)| *kind)
+        .collect()
+}
+
+/// Delivers the events that arrived while the app was borrowed; still borrowed (or no app),
+/// they stay latched for the next turn.
+fn deliver_latched() {
+    let kinds = take_latched();
+    if !kinds.is_empty()
+        && with_app(|a| {
+            for k in &kinds {
+                a.event(*k);
+            }
+        })
+        .is_none()
+    {
+        kinds.iter().for_each(|k| latch(*k));
+    }
+}
+
 /// Applies the app's title and repaints when it changed.
 fn sync_window() {
     let hwnd = HWND_MAIN.get();
     if hwnd == 0 {
         return;
     }
+    deliver_latched();
     sync_timer();
     // A status override that arrived while the app was borrowed is applied now.
     if let Some(p) = PENDING_STATUS.with(|p| p.borrow_mut().take())
@@ -313,7 +357,9 @@ pub fn set_status_override(text: Option<String>) {
 pub fn event(kind: i32, _value: f64) {
     // Every event means "re-read the state"; the app diffs it and repaints if needed. A playlist
     // content change is the one that also throws away the formatted rows.
-    with_app(|a| a.event(kind));
+    if with_app(|a| a.event(kind)).is_none() {
+        latch(kind);
+    }
     sync_window();
 }
 
@@ -658,5 +704,68 @@ unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap) {
             &bi,
             DIB_RGB_COLORS,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_the_app_could_not_take_is_delivered_on_the_next_turn() {
+        take_latched();
+        latch(host::EV_GROUPS);
+        latch(host::EV_PLAYLIST);
+        latch(host::EV_GROUPS);
+        // Not a latched kind: a re-read the next refresh does anyway.
+        latch(5);
+        assert_eq!(take_latched(), [host::EV_PLAYLIST, host::EV_GROUPS]);
+        assert!(take_latched().is_empty(), "delivered once");
+        latch(host::EV_SELECTION);
+        assert_eq!(take_latched(), [host::EV_SELECTION]);
+    }
+
+    /// An app over the fake host with a grouped playlist, installed where `with_app` finds it.
+    fn install_app() {
+        crate::host::fake::reset();
+        crate::host::fake::with(|h| {
+            h.pl = (0..30).map(|i| format!("Item {i}")).collect();
+            h.pl_selected = vec![false; 30];
+            h.pl_keys = Some((0..30).map(|i| format!("Album {}", i / 10)).collect());
+        });
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        crate::host::fake::with(|h| h.calls.clear());
+    }
+
+    fn groups_asked() -> usize {
+        crate::host::fake::with(|h| {
+            h.calls
+                .iter()
+                .filter(|c| c.starts_with("pl_groups"))
+                .count()
+        })
+    }
+
+    #[test]
+    fn an_event_the_borrowed_app_missed_is_latched_and_delivered_once_it_is_free() {
+        take_latched();
+        install_app();
+        // The app is borrowed (a re-entrant call from the host): the event is latched, not lost.
+        APP.with(|a| {
+            let _held = a.borrow_mut();
+            event(host::EV_GROUPS, 0.0);
+        });
+        assert_eq!(groups_asked(), 0, "nothing reached the app");
+        // Still borrowed on the next turn: delivery fails and the kind stays latched.
+        APP.with(|a| {
+            let _held = a.borrow_mut();
+            deliver_latched();
+        });
+        assert_eq!(groups_asked(), 0);
+        // Free: delivered, once.
+        deliver_latched();
+        assert!(groups_asked() > 0, "the latched EV_GROUPS was delivered");
+        assert!(take_latched().is_empty(), "and the latch is empty");
+        APP.with(|a| *a.borrow_mut() = None);
     }
 }

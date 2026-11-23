@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "mdplay_abi.h"
+#include "timing.h"
 
 // {6D0F3A52-7C1E-4B9A-8E21-5A4C9B7D1F30}
 static const GUID guid_mdplay_ui = { 0x6d0f3a52, 0x7c1e, 0x4b9a, { 0x8e, 0x21, 0x5a, 0x4c, 0x9b, 0x7d, 0x1f, 0x30 } };
@@ -11,7 +12,19 @@ namespace {
 		GUID get_guid() override { return guid_mdplay_ui; }
 
 		fb2k::hwnd_t init(HookProc_t hook) override {
+			// The cost of creating mdplay's window: mdp_ui_init runs App::new, the first load and the
+			// group pass when it runs on the main thread. The first WM_PAINT comes later, from
+			// foobar2000's message loop, and is not in this figure. Reported only with
+			// MDPLAY_LOG_TIMING set; QueryPerformanceCounter and the arithmetic cannot throw.
+			LARGE_INTEGER freq, from, to;
+			QueryPerformanceFrequency(&freq);
+			QueryPerformanceCounter(&from);
 			void* wnd = mdp_ui_init(reinterpret_cast<mdp_hook_proc>(hook), 0);
+			QueryPerformanceCounter(&to);
+			const double ms = freq.QuadPart > 0
+				? (double)(to.QuadPart - from.QuadPart) * 1000.0 / (double)freq.QuadPart
+				: 0.0;
+			mdplay_timing("mdplay timing: ui_init %.2f ms", ms);
 			if (!wnd) throw std::runtime_error("mdplay: could not create the main window");
 			return static_cast<fb2k::hwnd_t>(wnd);
 		}

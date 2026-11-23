@@ -1,6 +1,6 @@
 //! The shim's C ABI (component/src/mdplay_abi.h) as safe wrappers. Main thread only.
 
-use std::ffi::{CString, c_char};
+use std::ffi::{CStr, CString, c_char};
 
 #[cfg(test)]
 use fake::*;
@@ -22,12 +22,16 @@ unsafe extern "C" {
     fn mdp_host_pl_count() -> i32;
     fn mdp_host_pl_focus() -> i32;
     fn mdp_host_pl_playing() -> i32;
-    fn mdp_host_pl_format_item(
-        script: *const c_char,
+    fn mdp_host_pl_format_row(
         index: i32,
+        scripts: *const *const c_char,
+        count: i32,
         buf: *mut c_char,
         cap: i32,
     ) -> i32;
+    fn mdp_host_pl_groups(script: *const c_char, starts: *mut i32, cap: i32) -> i32;
+    fn mdp_host_pl_group_text(index: i32, script: *const c_char, buf: *mut c_char, cap: i32)
+    -> i32;
     fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32) -> i32;
     fn mdp_host_pl_select(index: i32);
     fn mdp_host_pl_play(index: i32);
@@ -56,6 +60,23 @@ pub const CMD_SWITCH_DEFAULT_UI: i32 = 2;
 pub const EV_PLAYLIST: i32 = 8;
 /// The active playlist's selection or focus changed: re-read, keep the formatted rows.
 pub const EV_SELECTION: i32 = 9;
+/// The album groups `pl_groups` answered "pending" for are ready: ask again (D-018).
+pub const EV_GROUPS: i32 = 10;
+/// Scripts one `pl_format_row` call takes at most (`MDP_ROW_SCRIPTS_MAX`).
+pub const ROW_SCRIPTS_MAX: usize = 16;
+/// Bytes one formatted text may take in a row, its NUL included (`MDP_CELL_MAX`).
+pub const CELL_MAX: usize = 1024;
+
+/// The active playlist's album groups, as `pl_groups` found them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Groups {
+    /// The first item of each group, ascending (empty for an empty playlist).
+    Ready(Vec<usize>),
+    /// Being built off the main thread: `EV_GROUPS` says when to ask again.
+    Pending,
+    /// No groups: the script does not work, the build failed, or the answer made no sense.
+    Off,
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct PlayState {
@@ -140,12 +161,82 @@ pub fn pl_focus() -> i32 {
 pub fn pl_playing() -> i32 {
     unsafe { mdp_host_pl_playing() }
 }
-/// `script` formatted with item `index` of the active playlist as its context; None when there is
-/// no such item.
-pub fn pl_format_item(script: &str, index: usize) -> Option<String> {
-    let s = c(script);
+/// Item `index` of the active playlist formatted by each of `scripts` (at most
+/// `ROW_SCRIPTS_MAX`), one host call for the row; None when there is no such item or the answer
+/// cannot be read. The scripts are `'static` literals, so a row allocates none of them.
+pub fn pl_format_row(index: usize, scripts: &[&CStr]) -> Option<Vec<String>> {
+    if scripts.is_empty() || scripts.len() > ROW_SCRIPTS_MAX {
+        return None;
+    }
     let i = i32::try_from(index).ok()?;
-    read(|b, cap| unsafe { mdp_host_pl_format_item(s.as_ptr(), i, b, cap) })
+    let mut ptrs = [std::ptr::null::<c_char>(); ROW_SCRIPTS_MAX];
+    for (p, s) in ptrs.iter_mut().zip(scripts) {
+        *p = s.as_ptr();
+    }
+    let count = i32::try_from(scripts.len()).ok()?;
+    let mut buf = vec![0u8; scripts.len() * CELL_MAX];
+    let cap = i32::try_from(buf.len()).ok()?;
+    let n =
+        unsafe { mdp_host_pl_format_row(i, ptrs.as_ptr(), count, buf.as_mut_ptr().cast(), cap) };
+    split_cells(&buf, n, scripts.len())
+}
+
+/// The texts of a `pl_format_row` answer: `n` bytes of `buf`, each text followed by a NUL. None
+/// unless there are exactly `count` of them and the answer ends on a NUL inside the buffer. No
+/// path here can panic, whatever `n` and the bytes are.
+pub fn split_cells(buf: &[u8], n: i32, count: usize) -> Option<Vec<String>> {
+    let n = usize::try_from(n).ok()?;
+    if n < 1 || count > n || n > buf.len() {
+        return None;
+    }
+    let last = n.checked_sub(1)?;
+    if *buf.get(last)? != 0 {
+        return None;
+    }
+    let cells: Vec<String> = buf
+        .get(..last)?
+        .split(|b| *b == 0)
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect();
+    (cells.len() == count).then_some(cells)
+}
+
+/// The active playlist's album groups by `script` (D-018): asks the count, then the starts.
+pub fn pl_groups(script: &CStr) -> Groups {
+    let g = unsafe { mdp_host_pl_groups(script.as_ptr(), std::ptr::null_mut(), 0) };
+    if g == -2 {
+        return Groups::Pending;
+    }
+    let Ok(n) = usize::try_from(g) else {
+        return Groups::Off;
+    };
+    if n == 0 {
+        return Groups::Ready(Vec::new());
+    }
+    // The count is outside data: a wild one is refused rather than allowed to abort the process.
+    let mut starts: Vec<i32> = Vec::new();
+    if starts.try_reserve_exact(n).is_err() {
+        return Groups::Off;
+    }
+    starts.resize(n, 0);
+    let again = unsafe { mdp_host_pl_groups(script.as_ptr(), starts.as_mut_ptr(), g) };
+    if again != g {
+        return Groups::Off;
+    }
+    starts
+        .into_iter()
+        .map(|s| usize::try_from(s).ok())
+        .collect::<Option<Vec<usize>>>()
+        .map_or(Groups::Off, Groups::Ready)
+}
+
+/// The text the header of the group starting at item `index` shows: its key, formatted by the
+/// shim's own key code. None when there is no such item or the script does not work.
+pub fn pl_group_text(index: usize, script: &CStr) -> Option<String> {
+    let i = i32::try_from(index).ok()?;
+    read_cap(CELL_MAX, |b, cap| unsafe {
+        mdp_host_pl_group_text(i, script.as_ptr(), b, cap)
+    })
 }
 /// One byte per item, 1 selected / 0 not, for `count` items from `first`, with the active
 /// playlist's item count the shim reports after the read. `None` when the shim could not read it:
@@ -207,6 +298,7 @@ pub fn log(text: &str) {
 pub mod fake {
     use super::*;
     use std::cell::RefCell;
+    use std::collections::HashMap;
 
     #[derive(Default)]
     pub struct Host {
@@ -228,6 +320,16 @@ pub mod fake {
         pub pl_playing: i32,
         /// Makes `pl_selection` answer -1, as the shim does when the read throws.
         pub pl_sel_fails: bool,
+        /// Per column script, one text per item; a script not in it answers the item's `pl` entry.
+        pub pl_cols: HashMap<String, Vec<String>>,
+        /// One group key per item; `None` makes `pl_groups` answer -1 (no groups, drawn flat).
+        pub pl_keys: Option<Vec<String>>,
+        /// Makes `pl_groups` answer -2: the groups are being built.
+        pub pl_groups_pending: bool,
+        /// Answered by `pl_groups` verbatim, to feed the view maps that make no sense.
+        pub pl_groups_raw: Option<Vec<i32>>,
+        /// The script `pl_groups` was last asked with.
+        pub pl_group_script: String,
         /// Keys the shortcut manager "handles".
         pub handled_keys: Vec<u32>,
         pub placement: String,
@@ -354,24 +456,151 @@ pub mod fake {
     pub unsafe fn mdp_host_pl_playing() -> i32 {
         with(|h| h.pl_playing)
     }
-    pub unsafe fn mdp_host_pl_format_item(
-        script: *const c_char,
+    /// The length of `b` cut to at most `max` bytes on a UTF-8 character boundary, as the shim's
+    /// `utf8_cut` does.
+    fn utf8_cut(b: &[u8], max: usize) -> usize {
+        if b.len() <= max {
+            return b.len();
+        }
+        let mut k = max;
+        while k > 0 && b.get(k).is_some_and(|c| c & 0xC0 == 0x80) {
+            k -= 1;
+        }
+        k
+    }
+
+    /// A C string from the caller, or None for NULL.
+    unsafe fn text_of(p: *const c_char) -> Option<String> {
+        // SAFETY: a non-NULL pointer from the wrapper is a NUL-terminated string.
+        (!p.is_null()).then(|| {
+            unsafe { std::ffi::CStr::from_ptr(p) }
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+
+    /// The shim's `pack_row`: each text cut to what leaves room for every NUL after it, and to
+    /// `CELL_MAX - 1` bytes, then its NUL. Returns the bytes written, every NUL included.
+    fn pack_row(texts: &[String], buf: *mut u8, cap: usize) -> usize {
+        let count = texts.len();
+        let mut at = 0usize;
+        for (k, t) in texts.iter().enumerate() {
+            // A text ends at its first NUL, as the shim's strlen does.
+            let b = t.as_bytes();
+            let b = &b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())];
+            let room = cap
+                .saturating_sub(at)
+                .saturating_sub(count - k)
+                .min(CELL_MAX - 1);
+            let n = utf8_cut(b, room);
+            // SAFETY: `at + n + 1 <= cap`: the room left a byte for this NUL and every later one.
+            unsafe {
+                std::ptr::copy_nonoverlapping(b.as_ptr(), buf.add(at), n);
+                buf.add(at + n).write(0);
+            }
+            at += n + 1;
+        }
+        at
+    }
+
+    pub unsafe fn mdp_host_pl_format_row(
         index: i32,
+        scripts: *const *const c_char,
+        count: i32,
         buf: *mut c_char,
         cap: i32,
     ) -> i32 {
+        with(|h| h.calls.push(format!("pl_row {index} {count}")));
+        if scripts.is_null()
+            || buf.is_null()
+            || count < 1
+            || count as usize > ROW_SCRIPTS_MAX
+            || cap < count
+        {
+            return -1;
+        }
+        let Some(item) = usize::try_from(index)
+            .ok()
+            .filter(|i| with(|h| *i < h.pl.len()))
+        else {
+            return -1;
+        };
+        let texts: Vec<String> = (0..count as usize)
+            .map(|k| {
+                // SAFETY: the caller passes `count` script pointers.
+                let script = unsafe { text_of(*scripts.add(k)) };
+                script.map_or_else(String::new, |s| {
+                    with(|h| {
+                        h.pl_cols
+                            .get(&s)
+                            .and_then(|v| v.get(item))
+                            .or_else(|| h.pl.get(item))
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+                })
+            })
+            .collect();
+        pack_row(&texts, buf.cast::<u8>(), cap as usize) as i32
+    }
+    pub unsafe fn mdp_host_pl_groups(script: *const c_char, starts: *mut i32, cap: i32) -> i32 {
+        with(|h| h.calls.push(format!("pl_groups {cap}")));
         // SAFETY: the wrapper passes a NUL-terminated string.
-        let script = unsafe { std::ffi::CStr::from_ptr(script) }
-            .to_string_lossy()
-            .into_owned();
-        let text = with(|h| {
-            h.calls.push(format!("pl_format {script} {index}"));
-            usize::try_from(index)
-                .ok()
-                .and_then(|i| h.pl.get(i))
-                .cloned()
+        let Some(script) = (unsafe { text_of(script) }).filter(|s| !s.is_empty()) else {
+            return -1;
+        };
+        let answer: Result<Vec<i32>, i32> = with(|h| {
+            h.pl_group_script = script;
+            if h.pl_groups_pending {
+                return Err(-2);
+            }
+            if let Some(raw) = &h.pl_groups_raw {
+                return Ok(raw.clone());
+            }
+            let keys = h.pl_keys.as_ref().ok_or(-1)?;
+            let key = |i: usize| keys.get(i).map_or("", String::as_str);
+            Ok((0..h.pl.len())
+                .filter(|i| *i == 0 || key(*i) != key(i - 1))
+                .map(|i| i as i32)
+                .collect())
         });
-        text.map_or(-1, |t| put(&t, buf, cap))
+        let v = match answer {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        if !starts.is_null() && cap > 0 {
+            for (k, s) in v.iter().take(cap as usize).enumerate() {
+                // SAFETY: the caller passes room for `cap` starts.
+                unsafe { starts.add(k).write(*s) };
+            }
+        }
+        v.len() as i32
+    }
+    pub unsafe fn mdp_host_pl_group_text(
+        index: i32,
+        script: *const c_char,
+        buf: *mut c_char,
+        cap: i32,
+    ) -> i32 {
+        with(|h| h.calls.push(format!("pl_gtext {index}")));
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        if unsafe { text_of(script) }.is_none() || buf.is_null() || cap <= 0 {
+            return -1;
+        }
+        let key = with(|h| {
+            let i = usize::try_from(index).ok().filter(|i| *i < h.pl.len())?;
+            Some(h.pl_keys.as_ref()?.get(i).cloned().unwrap_or_default())
+        });
+        let Some(key) = key else {
+            return -1;
+        };
+        let n = utf8_cut(key.as_bytes(), cap as usize - 1);
+        // SAFETY: the caller passes a writable buffer of `cap` bytes, and `n < cap`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(key.as_ptr(), buf.cast::<u8>(), n);
+            buf.cast::<u8>().add(n).write(0);
+        }
+        n as i32
     }
     pub unsafe fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32) -> i32 {
         with(|h| {

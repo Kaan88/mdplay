@@ -4,11 +4,13 @@
 #
 #   .\scripts\test-wavs.ps1                       # twelve files into testbed\tracks
 #   .\scripts\test-wavs.ps1 -Count 3 -Dir testbed\more
+#   .\scripts\test-wavs.ps1 -Count 12 -Albums 3   # three albums of four tracks, one artist each,
+#                                                 # so album grouping has real groups to draw
 #
 # Then, with a testbed already running off-screen (scripts\start-testbed.ps1):
 #   .\testbed\foobar2000.exe /add .\testbed\tracks\*.wav
 # The same file added twice is added twice, so /add again makes the playlist longer.
-param([string]$Dir = "testbed\tracks", [int]$Count = 12)
+param([string]$Dir = "testbed\tracks", [int]$Count = 12, [int]$Albums = 0)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if (-not [System.IO.Path]::IsPathRooted($Dir)) { $Dir = Join-Path $root $Dir }
@@ -87,6 +89,16 @@ $titles = @(
 for ($i = 0; $i -lt $Count; $i++) {
     $title = $titles[$i % $titles.Length]
     $name = "{0:00} - {1}.wav" -f ($i + 1), ($title -replace '[\\/:*?"<>|]', '')
-    [SilentWav]::Write((Join-Path $Dir $name), $artists[$i % $artists.Length], $title, "Test Album")
+    if ($Albums -gt 0) {
+        # Consecutive runs of tracks share an album and its artist.
+        $per = [math]::Ceiling($Count / $Albums)
+        $a = [math]::Floor($i / $per)
+        $artist = $artists[$a % $artists.Length]
+        $album = "Test Album {0}" -f ($a + 1)
+    } else {
+        $artist = $artists[$i % $artists.Length]
+        $album = "Test Album"
+    }
+    [SilentWav]::Write((Join-Path $Dir $name), $artist, $title, $album)
 }
 Write-Host "$Count silent WAVs in $Dir"
