@@ -105,8 +105,6 @@ Not verified:
 - **`docs/PHASE1.md` describes the always-on 200 ms poll**; D-011 and `86f087e` replaced it with a
   timer that runs only while playing and visible. That document is the record of Phase 1, not of
   what the code does now.
-- **`docs/DESIGN.md` says the minimum is 520x260 logical px**; `ui-rs/src/ui.rs` says `MIN_W` 660,
-  `MIN_H` 260.
 
 ## Next
 
