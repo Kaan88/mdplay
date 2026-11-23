@@ -216,6 +216,12 @@ impl Layout {
         solve_node(&self.root, area)
     }
 
+    /// The rectangle the element `element` is drawn in, or None when the tree has no such slot
+    /// (a tab stack counts only its active slot). This is how an element finds its own area.
+    pub fn element_rect(&self, area: Rect, element: &str) -> Option<Rect> {
+        self.solve(area).element(&self.root, element)
+    }
+
     /// The split a path names, for a drag to write its new fractions into.
     pub fn split_mut(&mut self, path: &[usize]) -> Option<&mut Split> {
         split_mut(&mut self.root, path)
@@ -364,6 +370,29 @@ impl Solved {
     pub fn splitter(&self, path: &[usize], index: usize) -> Option<Rect> {
         match &self.find(path)?.kind {
             SolvedKind::Split { splitters, .. } => splitters.get(index).copied(),
+            _ => None,
+        }
+    }
+
+    /// The rectangle the element `element` is drawn in within this solve, walking `tree` beside it.
+    /// A tab stack counts only its active slot, whose area is the one under the strip.
+    pub fn element(&self, tree: &Node, element: &str) -> Option<Rect> {
+        match (tree, &self.kind) {
+            (Node::Slot(slot), _) => (slot.element == element).then_some(self.rect),
+            (
+                Node::Tabs(t),
+                SolvedKind::Tabs {
+                    content, active, ..
+                },
+            ) => {
+                let slot = t.children.get(*active)?;
+                (slot.element == element).then_some(*content)
+            }
+            (Node::Split(sp), SolvedKind::Split { children, .. }) => sp
+                .children
+                .iter()
+                .zip(children.iter())
+                .find_map(|(child, solved)| solved.element(child, element)),
             _ => None,
         }
     }

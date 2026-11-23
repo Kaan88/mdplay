@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 15] = [
+const NAMES: [&str; 18] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -25,6 +25,9 @@ const NAMES: [&str; 15] = [
     "layout-splitter-hover",
     "layout-splitter-drag",
     "layout-tabs",
+    "playlist-empty",
+    "playlist-many",
+    "playlist-selection",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -58,6 +61,21 @@ fn host(playing: Option<(f64, f64, bool)>) {
 
 fn new_app(w: u32, h: u32, scale: f32) -> App {
     App::new(scale, w, h)
+}
+
+/// An active playlist of `n` formatted titles, with what is selected, focused and playing.
+fn active_playlist(n: usize, selected: &[usize], focus: i32, playing: i32) {
+    fake::with(|h| {
+        h.pl = (1..=n)
+            .map(|i| format!("{i:>3}. Artist {} - Track title {}", i % 9 + 1, i))
+            .collect();
+        h.pl_selected = vec![false; n];
+        for i in selected {
+            h.pl_selected[*i] = true;
+        }
+        h.pl_focus = focus;
+        h.pl_playing = playing;
+    });
 }
 
 /// The first divider of the app's layout, for the hover and drag states.
@@ -211,6 +229,32 @@ fn the_shots_render_and_each_state_looks_different() {
             .expect("the format"),
     );
     shot("layout-tabs", &mut a);
+
+    // The playlist element in its own tab stack, empty: the strip above the empty message.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse(
+            "(mdplay-layout 1 (split h 0.25 150 0.75 240 (slot album-art) (tabs 0 (slot playlist) (slot console))))",
+        )
+        .expect("the format"),
+    );
+    shot("playlist-empty", &mut a);
+
+    // Five hundred rows, scrolled down to the middle: the scrollbar and the rows that came in.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(500, &[], -1, 260);
+    let mut a = new_app(1100, 700, 1.0);
+    let main = layout(a.w, a.h).main;
+    let (px, py) = (main.cx() as i32, (main.y + 40.0) as i32);
+    a.wheel(px, py, -60.0);
+    shot("playlist-many", &mut a);
+
+    // A selection of three rows, one of them the focus, and the playing mark on another.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(14, &[2, 3, 4], 3, 1);
+    let mut a = new_app(1100, 700, 1.0);
+    shot("playlist-selection", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();
