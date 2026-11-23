@@ -1,0 +1,29 @@
+#include "stdafx.h"
+#include "mdplay_abi.h"
+
+// {6D0F3A52-7C1E-4B9A-8E21-5A4C9B7D1F30}
+static const GUID guid_mdplay_ui = { 0x6d0f3a52, 0x7c1e, 0x4b9a, { 0x8e, 0x21, 0x5a, 0x4c, 0x9b, 0x7d, 0x1f, 0x30 } };
+
+namespace {
+	class mdplay_user_interface : public user_interface_v2 {
+	public:
+		const char* get_name() override { return "mdplay"; }
+		GUID get_guid() override { return guid_mdplay_ui; }
+
+		fb2k::hwnd_t init(HookProc_t hook) override {
+			void* wnd = mdp_ui_init(reinterpret_cast<mdp_hook_proc>(hook), 0);
+			if (!wnd) throw std::runtime_error("mdplay: could not create the main window");
+			return static_cast<fb2k::hwnd_t>(wnd);
+		}
+		void shutdown() override { mdp_ui_shutdown(); }
+		void activate() override { mdp_ui_activate(); }
+		void hide() override { mdp_ui_hide(); }
+		bool is_visible() override { return mdp_ui_is_visible() != 0; }
+		void override_statusbar_text(const char* text) override { mdp_ui_override_status(text); }
+		void revert_statusbar_text() override { mdp_ui_override_status(nullptr); }
+		void show_now_playing() override { mdp_ui_show_now_playing(); }
+		bool query_capability(const GUID&) override { return false; }
+	};
+
+	static user_interface_factory<mdplay_user_interface> g_factory;
+}

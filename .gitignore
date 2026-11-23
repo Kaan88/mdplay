@@ -6,3 +6,14 @@
 .idea/
 Thumbs.db
 desktop.ini
+
+# mdplay component
+/testbed/
+/dist/
+/component/third_party/
+/component/build/
+/component/x64/
+/ui-rs/target/
+*.obj
+*.tlog
+.claude/
