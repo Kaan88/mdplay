@@ -27,9 +27,11 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 | `component/src/main.cpp` | the component's version block and file-name check |
 | `ui-rs/src/lib.rs` | the exported `mdp_ui_*` functions, `guard` |
 | `ui-rs/src/win.rs` | the window, its procedure, placement, the timer, the blit |
-| `ui-rs/src/ui.rs` | `App`: state, layout, painting, input; no Win32 calls |
+| `ui-rs/src/ui.rs` | `App`: state, toolbar geometry, painting, input; no Win32 calls |
+| `ui-rs/src/layout.rs` | the layout tree: splits, tab stacks, slots, the solver and the text format; no Win32 |
+| `ui-rs/src/layout/tests.rs` | tests of the tree, the solver and the format |
 | `ui-rs/src/ui/tests.rs` | the unit tests, over the fake host |
-| `ui-rs/src/ui/shots.rs` | the shot runner: eleven states to PNG, no window |
+| `ui-rs/src/ui/shots.rs` | the shot runner: fifteen states to PNG, no window |
 | `ui-rs/src/host.rs` | safe wrappers of the shim's functions; a fake of the host under test |
 | `ui-rs/src/theme.rs` | the colours, as constants and as an mdshared `Palette` |
 
@@ -111,8 +113,8 @@ Colours are the constants in `theme.rs` (the owner's dark foobar2000 look) and t
 Logical px, in `layout()`: a toolbar 46 high with six transport buttons (stop, play, pause,
 previous, next, random; 34 square, 2 apart), the playback-order dropdown (150 wide), the volume
 slider (120 wide) with its dB text, and the menu button (≡) at the right edge; under it the seekbar
-row (30 high) with the elapsed time at the left and the length at the right. The main area below is
-a placeholder until Phase 2. The status bar is 26 high at the bottom.
+row (30 high) with the elapsed time at the left and the length at the right. The area below is the
+layout tree (next section). The status bar is 26 high at the bottom.
 
 - **Buttons:** Play is "unpause if paused, else start". Stop and Pause are dimmed while stopped. Play
   is tinted while playing, Pause while paused.
@@ -130,6 +132,72 @@ a placeholder until Phase 2. The status bar is 26 high at the bottom.
   foobar2000 says is seekable, so a non-seekable stream moves nothing.
 - **Menu (≡):** Preferences, Switch to Default UI (opens Preferences > Display, because the core has
   no API to set the module), Exit.
+
+## The layout tree
+
+The area between the seekbar row and the status bar is mdplay's layout: a tree in
+`ui-rs/src/layout.rs` of
+
+- **`Slot`** — one element, by id (`"playlist"`, `"album-art"`, ...). Until the elements
+  themselves exist it draws as a placeholder panel with the element's name.
+- **`Tabs`** — a stack of slots with one `active`; a strip over the active slot. Only slots go in
+  a stack; a split inside a tab is not offered.
+- **`Split`** — horizontal or vertical children, each with a fraction of the split's extent and a
+  minimum size in logical px.
+
+The tree is pure: no Win32, no painter, no host. `Layout::solve(area)` turns it into `Solved`
+rectangles, `Solved::splitters()` lists every divider with the path of the split that holds it, and
+`Split::set_boundary` moves one boundary. That purity is why the model is tested without a window
+(D-013, D-010).
+
+**Solving.** The fractions are normalised when solving, so a hand-edited or dragged tree never has
+to add up to one. Each child gets its fraction of the area minus the dividers (`SPLIT_W` = 1 logical
+px each), then is raised to its minimum; if the minimums alone do not fit, they are scaled down
+together so the children still fill the area instead of overflowing it. Solving the same tree
+twice gives the same rectangles, so nothing repaints unless the tree or the area changed.
+
+**Drawing.** `App::paint` fills the main area with the tree: a slot is a `BAR` panel with a `LINE`
+frame and its title centred in `MUTED`; a tab stack is a 26 px strip (`TAB_H`) over the active slot,
+its tabs at most 120 px wide (`TAB_W`) and shrinking evenly when the strip is narrow, the active one
+filled with `BG` and underlined in `ACCENT`, the others separated by hairlines; a split draws its
+children and a `LINE` hairline in each gap. The tab strip is clipped to itself, so tabs past its
+right edge are cut instead of drawn over the next pane. The placeholder panels are what is on
+screen until Phase 3 supplies the elements.
+
+**Input.** `WM_SETCURSOR` asks `App::cursor` and gets `SizeWe` over a vertical divider and `SizeNs`
+over a horizontal one, else the arrow; splitter hover and drag are the only cursors the layout
+adds. A pointer within 5 logical px of a divider (`GRAB`) is a splitter hover: it repaints once,
+drawing the divider 3 px wide in `ACCENT`. Pressing there starts a drag that remembers the pointer's
+offset from the divider, so the divider does not jump; each move computes the child's new extent in
+px, writes it through `Split::set_boundary` (which clamps both neighbours to their minimums) and
+solves again. A drag against a minimum changes nothing and asks for no repaint. `cancel_drag` (lost
+capture, button-up missed) ends the drag and keeps the sizes it reached; nothing here talks to
+foobar2000. All of it is event-driven, so a still pointer costs nothing (D-011).
+
+**The text format.** `Layout::to_text` writes one versioned s-expression, `Layout::parse` reads it:
+
+```
+(mdplay-layout 1
+  (split h 0.25 150 0.75 240
+    (slot album-art)
+    (split v 0.7 200 0.3 100
+      (slot playlist)
+      (tabs 0
+        (slot now-playing)
+        (slot spectrum)
+        (slot console)))))
+```
+
+A split lists one `fraction minimum` pair per child before the children; a tab stack writes its
+active index then its slots. Indentation is cosmetic: parsing is token-based. It never panics and
+never trusts input: it refuses a different format or version, an unknown form, an id that is not a
+plain token (letters, digits, `.`, `-`, `_`, at most 64), a child count that does not match the
+fraction count, an active tab out of range, a non-finite or negative fraction or minimum, a zero
+fraction sum, more than 24 levels of nesting, more than 256 nodes, or more than 64 KiB of text.
+Anything refused leaves the caller to `Layout::parse_or_default`, which returns the shipped
+layout. The format is mdplay's own, not Default UI's `.fth`; storing it in a `cfg_var` and an
+export file is the next step. `App::set_layout` installs a tree and forgets hover and drag from
+the old one.
 
 ## The status bar
 

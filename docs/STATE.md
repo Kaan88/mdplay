@@ -4,78 +4,68 @@ Where mdplay stands: what `main` has, what this branch adds, what is built, what
 known to be wrong. Rewritten in place, never appended to; under 150 lines. The plan is
 `docs/PLAN.md`, the choices are `docs/DECISIONS.md`, the code map is `docs/CODE.md`.
 
-Written 2026-11-23, on branch `conventions`.
+Written 2026-11-23, on branch `phase2-layout`.
 
 ## Branches
 
 | Branch | Head | What it is |
 |---|---|---|
-| `main` | `ca42cb8` | Phase 1 merged (`2988969`): the component, its scripts, `docs/PHASE1.md`, `docs/ROADMAP.md`. The first mdplay, a standalone player, is still at the repository root (`Cargo.toml`, `src/`, `ui/`). No `CLAUDE.md`, no `docs/DECISIONS.md`, no `docs/PLAN.md`, no unit tests, no shot runner, and the 200 ms poll still runs always. |
-| `conventions` | this branch | `main` plus what `git log main..conventions` lists: the first four by subject are below, the rest are the documentation corrections and the CI, SDK-download and DLL-check groundwork. |
+| `main` | `9044886` | Phase 1 merged: the component, its window, toolbar, status bar and placement; 43 unit tests, the shot runner, D-011's timer, CI, docs. `conventions` is at the same commit. |
+| `phase2-layout` | this branch | `main` plus Phase 2 slice 1: the layout tree, its solver and text format (`07b3482`), drawing it and dragging its splitters (`2d694de`), and four shots for it (`0816e8d`), then the documentation commit. |
 | `phase1` | `0a25771` | The Phase 1 line, merged into `main`; history. |
 
-No remote and no tag: nothing has been pushed, and the CI workflow has never run (see open items).
-
-### The first four commits `conventions` adds over `main`
-
-1. `0a7ffa2` *mdplay: move the superseded standalone player to archive/standalone* — the repository
-   root no longer builds a program.
-2. `f60b6f0` *docs: CLAUDE.md, DECISIONS.md and PLAN.md in the owner's conventions* — `ROADMAP.md` is
-   folded into `PLAN.md` and removed; the README describes the component.
-3. `86f087e` *mdplay: unit tests, fmt and clippy clean, no CPU at idle* — 43 unit tests against a
-   fake of the shim; the always-on 200 ms poll replaced by a timer that runs only while a track
-   plays, is not paused and the window is visible (D-011); `scripts/measure.ps1`.
-4. `d603969` *mdplay: a headless shot runner for the interface states* — eleven states rendered to
-   PNG with no window and no foobar2000, with the warm paint time of each.
+No remote and no tag: nothing has been pushed, and the CI workflow has never run.
 
 ## What is built
 
-Phase 1, the skeleton. `docs/PHASE1.md` is the account of how it was built:
+**Phase 1, the skeleton.** `foo_ui_mdplay.dll` registers a `user_interface_v2`; the Rust side owns
+one plain Win32 window (`mdplay_main_window`), paints the whole frame into a software bitmap and
+blits it with one `SetDIBitsToDevice`. Toolbar (transport, playback order, volume, menu), seekbar
+row, status bar with foobar2000's title format, placement in a `cfg_string`, DPI-aware, and a 200 ms
+timer that runs only while a track plays, unpaused, in a visible window (D-011). Every foobar2000
+call crosses the C ABI in `component/src/mdplay_abi.h`.
 
-- **The component**: `foo_ui_mdplay.dll`, x64 Release, static CRT, registering a
-  `user_interface_v2`. All foobar2000 access goes through the C ABI in
-  `component/src/mdplay_abi.h`.
-- **The window**: a plain Win32 `WS_OVERLAPPEDWINDOW` (class `mdplay_main_window`), native caption
-  in Windows 11 dark mode, DPI aware, minimum 660x260 logical px. The whole frame is composed into
-  a software bitmap and blitted with one `SetDIBitsToDevice`.
-- **The toolbar**: stop, play, pause, previous, next, random; the playback-order dropdown; the
-  volume slider (-100 dB "mute" to 0 dB, wheel 2 dB a notch); the menu button (Preferences, Switch
-  to Default UI, Exit). Below it the seekbar row, a placeholder main area and the status bar.
-- **Status bar and title**: foobar2000's title format for the track line, "Playback stopped."
-  otherwise, and foobar2000's menu-hint override while it lasts. The window title is
-  `[%artist% - ]%title% [mdplay]` while a track plays or is paused.
-- **Input and state**: transport and order go to `playback_control`; a seek is sent on release;
-  keys go to foobar2000's shortcut manager except Esc/Up/Down/Enter inside an open popup. State is
-  re-read on foobar2000's callbacks, and a 200 ms timer runs only while playing, unpaused and
-  visible.
-- **Window placement**: written to a `cfg_string` as `left,top,right,bottom,maximized` on
-  `WM_EXITSIZEMOVE` and in `destroy()`; neither write happens in off-screen test mode. On restore a
-  saved rectangle of at least 200x150 takes the work area of the nearest monitor
-  (`MONITOR_DEFAULTTONEAREST`) and is shifted and shrunk into it, so a changed monitor layout moves
-  the window rather than losing it; the placement is never dropped for being off every monitor. Only
-  a string that does not parse to five numbers, or a rectangle under 200x150, is ignored.
-- **Tests**: 43 unit tests over a fake host (volume curve, seek math, time formatting, order
-  mapping, popup keys, drags, status and title, layout, timer rules, painting) and one shot-runner
-  test that renders eleven states, asserts that no two frames of the same size are identical (`narrow`
-  and `scale-150` have sizes of their own, so they are compared with nothing) and that each paints
-  in under 100 ms.
+**Phase 2, slice 1: the layout tree** (D-013).
+
+- `ui-rs/src/layout.rs`, pure and Win32-free: `Split` (h/v, one fraction and one minimum logical-px
+  size per child), `Tabs` (a stack of slots, one active) and `Slot` (an element id); solved into
+  rectangles, minimums respected, minimums that do not fit shrunk together; `set_boundary` moves one
+  divider.
+- The versioned text format `(mdplay-layout 1 ...)`: `to_text`, `parse` (never panics; refuses bad
+  form, version, ids, counts, numbers, depth and size) and `parse_or_default`.
+- Painting between the seekbar row and the status bar: each slot a placeholder panel with the
+  element's name, a tab stack a strip over the active slot, a split a hairline divider.
+- Input: a divider is grabbed in a 5 px band, shows the `SizeWe`/`SizeNs` cursor via `WM_SETCURSOR`,
+  highlights in `ACCENT`, and drags with both neighbours kept at their minimums. Hover and drag
+  repaint only when the thing under the pointer changed; no timer was added.
+- Not built yet: the layout is not saved (no `cfg_var`, no export file), tabs take no click, there
+  is no editing mode and no element yet (the panels are placeholders).
+
+**Tests: 78.** 55 in `ui-rs/src/ui/tests.rs`, 22 in `ui-rs/src/layout/tests.rs`, and the shot
+runner, which renders fifteen states.
 
 ## What was verified, and what was not
 
-Verified in the testbed (foobar2000 2.26.3 x64, off-screen, silent) when Phase 1 was made; the
-detail is in `docs/PHASE1.md`, "Verification". In short: a clean build; the DLL loads with mdplay
-selected; play, pause, stop, seek, next/prev/random, the order dropdown, volume and the menu work;
-closing exits cleanly; the DLL is 2.6 MB and imports only system DLLs plus `shared.dll`.
+Verified on Windows on this machine, for this slice: `cargo fmt --all --check` clean;
+`cargo clippy --release --workspace --all-targets -- -D warnings` clean; `cargo test --release
+--workspace` 78 passed; `tests/shots.ps1` wrote all fifteen PNGs and every state differs from every
+other of its size. The four new shots were looked at: `layout-default` (the shipped tree, album art
+left, playlist over a Now playing/Spectrum/Console stack right), `layout-splitter-hover` (the first
+divider drawn 3 px in `ACCENT` with the resize cursor state), `layout-splitter-drag` (the same
+divider 140 px right, the columns resized), `layout-tabs` (one tab stack filling the area, second tab
+active).
 
 Not verified:
 
-- **Wine.** The Phase 1 check under Wine has not been done, although D-004 asks for it before a
-  phase is merged.
-- **DPI and monitors.** Only 100% on one monitor has been seen; `WM_DPICHANGED` is unexercised.
-- **`override_statusbar_text`**: implemented, never provoked by the core in the testbed.
-- **Placement restore**: checked in an on-screen run before test mode existed, not since.
-- **Pixels.** The shot runner checks that every state renders, differs and is quick; there is no
-  pixel baseline, so a state that changes how it looks is not caught.
+- **A live window.** This slice ran no foobar2000 and no testbed; the component was not built and
+  the cursor, the drag and the repaint behaviour were not seen with a real mouse. They are unit
+  tested over the fake host only.
+- **Wine.** The Phase 1 Wine check (D-004) is still not done; nothing in this slice was run there.
+- **DPI on a display.** 150% exists only as a rendered shot, not on a monitor.
+- **CPU at idle.** No testbed run was made this slice and the figure was not re-measured; the
+  reason it cannot move: no timer was added, and solving runs only from a paint or a pointer move.
+- **Startup time and private memory.** Still not measured.
+- **Persistence.** Nothing is read from or written to foobar2000 yet, so a drag is lost on exit.
 
 ## Budgets (`docs/PLAN.md`)
 
@@ -83,37 +73,37 @@ Not verified:
 |---|---|---|
 | Startup time | under 50 ms | not measured |
 | Private memory added | under 15 MiB | not measured |
-| Frame time | under 8 ms at 1100x700, at 100% and 150% | 0.1–0.9 ms warm paint per shot state, painting into the bitmap only, not the blit (`d603969`) |
-| CPU at idle | nothing while stopped, paused or minimized | stopped 0.66% → 0.08%, paused 0.43% → 0.04% of one core, by `scripts/measure.ps1` on the testbed (`86f087e`); the minimized states are not recorded |
-| Launch path | nothing scanned, loaded or fetched in `init` | no change since Phase 1: `win::create` makes the window and paints once |
+| Frame time | under 8 ms at 1100x700, at 100% and 150% | 0.22–1.61 ms warm paint per shot state at 100%, 2.22 ms at 150% (the layout states 0.98–1.61 ms), into the bitmap only, not the blit (`0816e8d`) |
+| CPU at idle | nothing while stopped, paused or minimized | unchanged from Phase 1 (stopped 0.08%, paused 0.04% of one core) by construction: no new timer, no polling (`2d694de`) |
+| Launch path | nothing scanned, loaded or fetched in `init` | no change: the default tree is built in code, nothing is parsed at startup |
 
 ## Known problems and open items
 
+- **The layout is not saved.** Every start shows the default tree; a dragged splitter lasts until
+  the window closes. The text format is ready for the `cfg_var` and export step.
+- **Tabs are drawn, not switched.** Clicking a tab does nothing yet; the active tab comes from the
+  tree, which nothing but the default and the tests sets today.
+- **No elements yet.** Every slot is a placeholder panel with its name; the playlist, album art and
+  the rest arrive in Phases 3–5.
+- **Small windows compress the layout.** When the minimums of a split do not fit, they shrink
+  proportionally instead of the window growing or the pane disappearing; at 660x260 the tab stack is
+  52 px high. By design, but the look was only seen in the `narrow` shot.
 - **`foo_ui_std.dll` cannot be removed** from a 2.26.3 install: without it foobar2000 stops with
-  "one or more of the installed components have been damaged", even with mdplay selected (tried).
-  Default UI also stays installed as the way back.
-- **No main area yet**: a placeholder. No menu bar, no tooltips; `show_now_playing` does nothing;
-  `hide` minimizes.
+  "one or more of the installed components have been damaged", even with mdplay selected. Default UI
+  stays as the way back.
 - **Core dialogs** (Preferences, error popups) are real windows the component cannot move off-screen,
   so automated runs avoid opening them.
-- **CI has never run.** `.github/workflows/ci.yml`, `scripts/check_dll.ps1`, `docs/DESIGN.md` and the
-  pinned-SHA-256 `scripts/fetch_sdk.ps1` are all committed on this branch, but the repository has no
-  remote: nothing is pushed, so no workflow has run and nothing is known to pass.
-- **`docs/PLAN.md` ticks "CI" as done in Phase 1**; the workflow is in a commit now, but it has never
-  run (see above).
-- **`docs/PHASE1.md` describes the always-on 200 ms poll**; D-011 and `86f087e` replaced it with a
-  timer that runs only while playing and visible. That document is the record of Phase 1, not of
-  what the code does now.
+- **CI has never run.** The workflow is committed, but the repository has no remote.
+- **`docs/PHASE1.md`** describes the always-on 200 ms poll; D-011 replaced it. That document is the
+  record of Phase 1, not of what the code does now.
 
 ## Next
 
-Phase 2, layout engine and editing (`docs/PLAN.md`):
+1. Phase 2, the saved layout: store the tree in a `cfg_var` through the shim, read it on `init`,
+   write it on `WM_EXITSIZEMOVE`/shutdown, and an export/import file. Then tick the PLAN item.
+2. Tab clicks: make the strip choose the active slot, with a repaint and no idle cost.
+3. Layout Editing Mode: replace, split, add tab, remove, move, copy-paste elements.
+4. A menu bar built from `mainmenu_commands`, and a command palette over the same.
 
-1. Splitters (h/v), tab stacks, element slots, drag-resize; the layout saved in foobar2000's config
-   (`cfg_var`) and to an export file.
-2. Layout Editing Mode: replace, split, add tab, remove, move, copy-paste elements.
-3. A menu bar built from `mainmenu_commands`, so every installed component's items appear, and a
-   command palette over the same.
-
-Before Phase 2 is called done: the Phase 1 Wine check, and a first CI run once the repository has a
-remote.
+Before Phase 2 is called done: the Phase 1 Wine check, a first CI run once the repository has a
+remote, and the budget measurements this slice could not make.

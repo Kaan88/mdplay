@@ -11,7 +11,7 @@ are the ones in `scripts/` and `tests/`; the names and arguments below are their
 | Path | What it holds |
 |---|---|
 | `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v2`, `src/host.cpp` the SDK wrappers and callbacks, `src/mdplay_abi.h` the C ABI, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
-| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, layout, painting and input, `ui/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
+| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format, `ui/tests.rs` and `layout/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
 | `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `measure.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
 | `tests/` | `shots.ps1`, the shot runner's wrapper. |
 | `docs/` | `STATE.md`, `PLAN.md`, `DECISIONS.md`, `DESIGN.md`, `CODE.md`, `CI.md`, `PHASE1.md`, `screenshots/`; `MECHANICS.md`, `mechanics.json` and `reverse-engineering/` are reference for the old standalone player. |
@@ -69,11 +69,14 @@ cargo clippy --release --workspace --all-targets -- -D warnings
 cargo test --release --workspace --no-fail-fast
 ```
 
-The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, and `ui.rs` has no
-Win32 calls. There are 43 tests in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel,
-seek math and drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag`,
-status override and title, layout at several sizes and at 150%, the timer rules, and painting every
-state. One more test is the shot runner below.
+The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
+calls, and `layout.rs` is pure. There are 55 tests in `ui-rs/src/ui/tests.rs`, covering the volume
+curve and its wheel, seek math and drags, `fmt_time`, the order list and dropdown, popup keys and
+clicks, `cancel_drag`, status override and title, layout at several sizes and at 150%, the timer
+rules, the layout area (divider hover and cursor, drag, minimums, no repaint without a change, tab
+stacks) and painting every state. There are 22 more in `ui-rs/src/layout/tests.rs`: fractions,
+minimums, dividers, tab strips, the default layout, drag clamping, the text format's round trip and
+its refusal of malformed, deep or oversized input. One more test is the shot runner below.
 
 fmt and clippy must be clean before a push; CI fails on either.
 
@@ -88,9 +91,10 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The eleven states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
+The fifteen states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
-`long-title-hour`. A new visible state goes into both `NAMES` and the test. The test prints the warm
+`long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-drag`,
+`layout-tabs`. A new visible state goes into both `NAMES` and the test. The test prints the warm
 paint time of each state and fails at 100 ms.
 
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the

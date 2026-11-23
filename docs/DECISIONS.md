@@ -23,6 +23,7 @@ could otherwise make again, differently, without knowing.
 | How it is built (window, ABI, panics) | D-006, D-007 |
 | How it is tested | D-009, D-010 |
 | Idle cost | D-011 |
+| The layout tree | D-013 |
 
 ---
 
@@ -191,3 +192,27 @@ the shared repo, and mdplay will swap its own copies for it in a later step.
 Why: no duplicate work, and the shared repo stays lean.
 
 Would overturn it: nothing foreseen.
+
+## D-013. The layout is mdplay's own pure tree, saved as versioned text
+
+**2026-11-23.** The main area is a tree of `Split` (horizontal or vertical, one fraction and one
+minimum size in logical px per child), `Tabs` (a stack of element slots with one active) and
+`Slot` (an element id). It lives in `ui-rs/src/layout.rs`, has no Win32 and no painter, and is
+solved into rectangles for the content area. A child never goes below its minimum; when the
+minimums alone do not fit they shrink together so the children still fill the area. Splitters are
+dragged with both neighbours clamped to their minimums. The tree is written and read as one
+versioned s-expression, `(mdplay-layout 1 ...)`; the parser never panics and refuses anything it
+does not understand (format, version, form, id, counts, non-finite or negative numbers, depth over
+24, more than 256 nodes, over 64 KiB), and an unreadable tree falls back to the shipped layout.
+The format is mdplay's own, not Default UI's `theme.fth`.
+
+Why: a pure tree is tested without a window (D-010) and keeps the window, painting and input thin;
+it is also the Wine-safe shape, since nothing new touches an API Wine may render badly (D-004).
+Fractions rather than pixels survive a resize, and minimums in logical px survive a DPI change.
+Text that a person can read and a strict parser cannot be hurt by matters on the launch path and
+in foobar2000's configuration (D-007). The toolbar, its slider math and this engine stay in mdplay
+rather than markdown-shared-rs (D-012). Storing the text in a `cfg_var` and exporting it is the
+step after this one; this entry covers the model and the format.
+
+Would overturn it: hosting Default UI elements whose own layout model must be kept, or importing
+`theme.fth` (Phase 7) proving that another model is needed.
