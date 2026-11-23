@@ -476,6 +476,28 @@ fn a_dragged_fraction_survives_the_round_trip() {
 }
 
 #[test]
+fn a_boundary_dragged_to_either_end_still_saves_a_loadable_layout() {
+    // Three children with zero minimums: the px -> fraction round trip once left the
+    // neighbour at -1.19e-7, which `parse` refuses, so the next start lost the layout.
+    let text = "(mdplay-layout 1 (split h 0.3681184 0 0.85262215 0 0.1267768 0 \
+                (slot a) (slot b) (slot c)))";
+    for index in 0..2 {
+        for size in [5000.0, -5000.0] {
+            let mut l = layout(text);
+            l.split_mut(&[]).unwrap().set_boundary(index, size, 2793.0);
+            let split = l.split_mut(&[]).unwrap();
+            assert!(
+                split.sizes.iter().all(|&s| s >= 0.0),
+                "index {index}, size {size}: {:?}",
+                split.sizes
+            );
+            let saved = l.to_text();
+            assert!(Layout::parse(&saved).is_some(), "refused: {saved}");
+        }
+    }
+}
+
+#[test]
 fn an_element_named_twice_is_refused() {
     // There is one of each element. A tree that names `playlist` twice would draw two views over
     // one set of rows, each finding the other's rect, so the text is refused like any other bad

@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 21] = [
+const NAMES: [&str; 23] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -23,12 +23,14 @@ const NAMES: [&str; 21] = [
     "long-title-hour",
     "layout-default",
     "layout-splitter-hover",
+    "layout-splitter-hover-h",
     "layout-splitter-drag",
     "layout-tabs",
     "layout-tab-hover",
     "layout-tab-click",
     "playlist-empty",
     "playlist-many",
+    "playlist-scrollbar-drag",
     "playlist-selection",
     "playlist-tab",
 ];
@@ -176,8 +178,8 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     click_at(&mut a, lay.order.cx(), lay.order.cy());
     a.paint();
-    a.key_down(0x28);
-    a.key_down(0x28);
+    a.key_down(0x28, Mods::NONE);
+    a.key_down(0x28, Mods::NONE);
     shot("order-open", &mut a);
 
     // The main menu (≡) open.
@@ -185,7 +187,7 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     click_at(&mut a, lay.menu.cx(), lay.menu.cy());
     a.paint();
-    a.key_down(0x28);
+    a.key_down(0x28, Mods::NONE);
     shot("menu-open", &mut a);
 
     // foobar2000's menu hint in the status bar.
@@ -223,6 +225,20 @@ fn the_shots_render_and_each_state_looks_different() {
     let sp = first_splitter(&a);
     hover_at(&mut a, sp.rect.cx(), sp.rect.cy());
     shot("layout-splitter-hover", &mut a);
+
+    // The horizontal divider in the right column (between the playlist and the tab stack),
+    // hovered: its band runs across, not down.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    let sp = a
+        .lay
+        .solve(layout(a.w, a.h).main)
+        .splitters()
+        .into_iter()
+        .find(|s| s.dir == crate::layout::Dir::V)
+        .expect("the default layout has a horizontal divider");
+    hover_at(&mut a, sp.rect.cx(), sp.rect.cy());
+    shot("layout-splitter-hover-h", &mut a);
 
     // The same divider dragged 140 px to the right: the columns resize, minima kept.
     host(Some((61.0, 245.0, false)));
@@ -284,6 +300,21 @@ fn the_shots_render_and_each_state_looks_different() {
     let (px, py) = (main.cx() as i32, (main.y + 40.0) as i32);
     a.wheel(px, py, -60.0);
     shot("playlist-many", &mut a);
+
+    // The same rows with the scrollbar thumb held mid-drag: the thumb is drawn pressed.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(500, &[], -1, 260);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a
+        .playlist_rect()
+        .expect("the default layout has a playlist");
+    let (bx, by) = ((r.right() - 4.0) as i32, (r.y + 5.0) as i32);
+    a.mouse_move(bx, by, false);
+    a.mouse_down(bx, by);
+    a.mouse_move(bx, (r.y + r.h * 0.5) as i32, true);
+    assert!(a.playlist.is_dragging(), "the thumb is held");
+    shot("playlist-scrollbar-drag", &mut a);
+    a.mouse_up(bx, (r.y + r.h * 0.5) as i32);
 
     // A selection of three rows, one of them the focus, and the playing mark on another.
     host(Some((61.0, 245.0, false)));

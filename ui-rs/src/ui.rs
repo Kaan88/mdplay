@@ -59,6 +59,22 @@ enum Choice {
     Exit,
 }
 
+/// The modifier keys held at a key press (win.rs reads them with `GetKeyState`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+impl Mods {
+    pub const NONE: Mods = Mods {
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+}
+
 /// What the pointer over the window asks the system cursor to be (win.rs sets it on
 /// `WM_SETCURSOR`); the splitter resize cursors are the only ones the layout adds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -970,6 +986,9 @@ impl App {
         {
             drag.moved = true;
             self.dirty = true;
+            // The playlist's slot may have changed size: a divider drag queues no action, so
+            // nothing else reads the rows it now shows (or clamps its scroll) until an event.
+            self.reload_playlist();
         }
     }
 
@@ -1001,8 +1020,10 @@ impl App {
         }
     }
 
-    /// A key press the window did not get from the menu: returns true if consumed here.
-    pub fn key_down(&mut self, vk: u32) -> bool {
+    /// A key press the window did not get from the menu: returns true if consumed here. `mods`
+    /// is the modifier state at the press; the list keys take only a bare key, so Shift, Ctrl
+    /// and Alt combinations stay foobar2000's shortcuts.
+    pub fn key_down(&mut self, vk: u32, mods: Mods) -> bool {
         const VK_ESCAPE: u32 = 0x1B;
         const VK_RETURN: u32 = 0x0D;
         const VK_UP: u32 = 0x26;
@@ -1028,6 +1049,9 @@ impl App {
             }
             self.dirty = true;
             return true;
+        }
+        if mods != Mods::NONE {
+            return false;
         }
         self.list_keys(vk)
     }
@@ -1066,11 +1090,17 @@ impl App {
             }
             _ => return false,
         };
-        if self.playlist.focus() != Some(target) {
+        let moved = self.playlist.focus() != Some(target);
+        if moved {
             self.select_row(target);
         }
         if self.playlist.reveal(r) {
             self.dirty = true;
+            // A key that only scrolls back to the focus queues nothing, so no refresh follows:
+            // read the selection for the rows it brought into view here.
+            if !moved {
+                self.reload_playlist();
+            }
         }
         true
     }

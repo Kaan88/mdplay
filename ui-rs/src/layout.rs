@@ -146,7 +146,9 @@ impl Split {
         if !hi.is_finite() || hi < lo {
             return false;
         }
-        let frac = size.clamp(lo, hi) / avail * total;
+        // The px -> fraction round trip can land an ulp outside [0, pair]; `parse` refuses a
+        // negative fraction, so an unclamped remainder would make the saved layout unloadable.
+        let frac = (size.clamp(lo, hi) / avail * total).clamp(0.0, pair);
         if (frac - self.sizes[index]).abs() < 1e-6 {
             return false;
         }

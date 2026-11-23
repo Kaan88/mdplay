@@ -225,9 +225,17 @@ fn a_failed_selection_read_is_not_an_empty_playlist() {
         "with no flags, nothing is drawn selected"
     );
     // The read working again brings the selection back.
-    fake::with(|h| h.pl_sel_fails = false);
-    pl.load(Some(rect()));
+    fake::with(|h| {
+        h.pl_sel_fails = false;
+        h.pl_selected[2] = true;
+    });
+    assert!(
+        pl.load(Some(rect())),
+        "the flags came back, so a pixel changes"
+    );
     assert_eq!(pl.count(), 5);
+    assert!(pl.is_selected(2), "the recovered read is drawn");
+    assert!(!pl.is_selected(1));
 }
 
 #[test]
@@ -440,7 +448,17 @@ fn a_partly_scrolled_row_is_still_drawn() {
     pl.load(Some(rect()));
     pl.scroll_by(0.5, rect());
     let px = paint(&pl, W as u32, H as u32);
-    assert!(px.chunks(4).any(|c| c != &px[0..4]), "something was drawn");
+    // Row 0's title reaches the top half-row, which row 1's glyphs never do: if the half-hidden
+    // row were skipped, that strip would be plain background. The scrollbar column is left out.
+    let bg = &px[0..4];
+    let strip = (ROW_H / 2.0) as usize;
+    let drawn = (0..strip).any(|y| {
+        (0..W as usize - 20).any(|x| {
+            let i = (y * W as usize + x) * 4;
+            &px[i..i + 4] != bg
+        })
+    });
+    assert!(drawn, "the half-scrolled first row was drawn");
     // The top half row is index 0, still painted from its own y above the view.
     assert_eq!(pl.row_at(rect(), 5.0, 0.0), Some(0));
 }

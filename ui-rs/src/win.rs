@@ -604,7 +604,14 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wp as u32;
-            let consumed = with_app(|a| a.key_down(vk)).unwrap_or(false);
+            // A key held down has its high bit set. WM_SYSKEYDOWN is Alt (or F10) by definition.
+            let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k as i32) } < 0;
+            let mods = crate::ui::Mods {
+                shift: held(VK_SHIFT),
+                ctrl: held(VK_CONTROL),
+                alt: msg == WM_SYSKEYDOWN || held(VK_MENU),
+            };
+            let consumed = with_app(|a| a.key_down(vk, mods)).unwrap_or(false);
             if consumed {
                 run_actions();
                 return Some(0);

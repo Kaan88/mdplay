@@ -278,9 +278,9 @@ fn the_order_dropdown_lists_the_orders_checks_the_active_one_and_sends_the_chose
         [("Default", false), ("Repeat", false), ("Random", true)]
     );
 
-    a.key_down(VK_DOWN); // first row
-    a.key_down(VK_DOWN); // second row: Repeat
-    assert!(a.key_down(VK_RETURN));
+    a.key_down(VK_DOWN, Mods::NONE); // first row
+    a.key_down(VK_DOWN, Mods::NONE); // second row: Repeat
+    assert!(a.key_down(VK_RETURN, Mods::NONE));
     assert_eq!(actions(&mut a), ["Order(1)"]);
     assert!(a.menu.is_none());
 }
@@ -339,7 +339,7 @@ fn open_main_menu(a: &mut App) {
 fn with_no_popup_open_the_app_consumes_no_key() {
     let mut a = app();
     for vk in [VK_ESCAPE, VK_RETURN, VK_UP, VK_DOWN, 0x41, 0x20] {
-        assert!(!a.key_down(vk), "{vk:#x}");
+        assert!(!a.key_down(vk, Mods::NONE), "{vk:#x}");
     }
 }
 
@@ -348,7 +348,7 @@ fn an_open_popup_consumes_escape_up_down_and_enter() {
     for vk in [VK_UP, VK_DOWN, VK_RETURN] {
         let mut a = app();
         open_main_menu(&mut a);
-        assert!(a.key_down(vk), "{vk:#x}");
+        assert!(a.key_down(vk, Mods::NONE), "{vk:#x}");
         assert!(
             a.menu.is_some(),
             "{vk:#x} must not close it with nothing chosen"
@@ -356,7 +356,7 @@ fn an_open_popup_consumes_escape_up_down_and_enter() {
     }
     let mut a = app();
     open_main_menu(&mut a);
-    assert!(a.key_down(VK_ESCAPE));
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
     assert!(a.menu.is_none());
 }
 
@@ -364,12 +364,12 @@ fn an_open_popup_consumes_escape_up_down_and_enter() {
 fn enter_chooses_the_highlighted_item_and_closes_the_popup() {
     let mut a = app();
     open_main_menu(&mut a);
-    a.key_down(VK_RETURN); // nothing highlighted yet: eaten, chooses nothing
+    a.key_down(VK_RETURN, Mods::NONE); // nothing highlighted yet: eaten, chooses nothing
     assert!(a.menu.is_some());
     assert!(actions(&mut a).is_empty());
-    a.key_down(VK_DOWN); // Preferences
-    a.key_down(VK_DOWN); // Switch to Default UI
-    a.key_down(VK_RETURN);
+    a.key_down(VK_DOWN, Mods::NONE); // Preferences
+    a.key_down(VK_DOWN, Mods::NONE); // Switch to Default UI
+    a.key_down(VK_RETURN, Mods::NONE);
     assert_eq!(actions(&mut a), ["Cmd(2)"]);
     assert!(a.menu.is_none());
 }
@@ -379,7 +379,7 @@ fn modifier_keys_alone_change_nothing_and_every_other_key_closes_the_popup_and_p
     for vk in [0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5] {
         let mut a = app();
         open_main_menu(&mut a);
-        assert!(a.key_down(vk), "modifier {vk:#x} is consumed");
+        assert!(a.key_down(vk, Mods::NONE), "modifier {vk:#x} is consumed");
         assert!(
             a.menu.is_some(),
             "modifier {vk:#x} must not close the popup"
@@ -391,7 +391,7 @@ fn modifier_keys_alone_change_nothing_and_every_other_key_closes_the_popup_and_p
     ] {
         let mut a = app();
         open_main_menu(&mut a);
-        assert!(!a.key_down(vk), "{vk:#x} must pass through");
+        assert!(!a.key_down(vk, Mods::NONE), "{vk:#x} must pass through");
         assert!(a.menu.is_none(), "{vk:#x} closes the popup");
     }
 }
@@ -708,7 +708,7 @@ fn painting_draws_every_state_without_panicking() {
     let lay = layout(a.w, a.h);
     click(&mut a, lay.order.cx(), lay.order.cy());
     a.paint();
-    a.key_down(VK_ESCAPE);
+    a.key_down(VK_ESCAPE, Mods::NONE);
     click(&mut a, lay.menu.cx(), lay.menu.cy());
     a.paint();
     assert!(a.bitmap().pixels.windows(2).any(|w| w[0] != w[1]));
@@ -1273,9 +1273,15 @@ fn the_wheel_over_the_playlist_scrolls_only_there() {
     fake_playlist(500);
     a.refresh();
     let (x, y) = row_point(&a, 4);
+    let (_, shown) = playlist::visible_rows(playlist_area(&a), 0.0);
     a.wheel(x, y, -1.0);
     assert_eq!(a.playlist.scroll(), 3.0 * playlist::ROW_H);
     assert!(a.playlist_keys);
+    // The rows the notch brought in were read, not drawn blank.
+    let (first, now) = playlist::visible_rows(playlist_area(&a), a.playlist.scroll());
+    for row in shown.max(first)..first + now {
+        assert!(!a.playlist.title(row).is_empty(), "row {row} is blank");
+    }
     a.wheel(x, y, 1.0);
     assert_eq!(a.playlist.scroll(), 0.0);
     a.wheel(x, y, 1.0);
@@ -1293,30 +1299,30 @@ fn the_list_keys_move_the_focus_select_and_play() {
     let (x, y) = row_point(&a, 2);
     click(&mut a, x as f32, y as f32);
     apply(&mut a);
-    assert!(a.key_down(VK_DOWN));
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
     assert_eq!(queued(&a), ["PlSelect(3)"]);
     assert_eq!(a.playlist.focus(), Some(3));
     apply(&mut a);
 
     let page = playlist::page(playlist_area(&a));
-    assert!(a.key_down(0x22)); // PageDown
+    assert!(a.key_down(0x22, Mods::NONE)); // PageDown
     assert_eq!(queued(&a), [format!("PlSelect({})", 3 + page)]);
     apply(&mut a);
     assert_eq!(a.playlist.focus(), Some(3 + page));
 
-    assert!(a.key_down(0x24)); // Home
+    assert!(a.key_down(0x24, Mods::NONE)); // Home
     assert_eq!(queued(&a), ["PlSelect(0)"]);
     apply(&mut a);
 
-    assert!(a.key_down(0x23)); // End
+    assert!(a.key_down(0x23, Mods::NONE)); // End
     assert_eq!(queued(&a), ["PlSelect(99)"]);
     apply(&mut a);
 
-    assert!(a.key_down(0x21)); // PageUp from the end
+    assert!(a.key_down(0x21, Mods::NONE)); // PageUp from the end
     assert_eq!(queued(&a), [format!("PlSelect({})", 99 - page)]);
     apply(&mut a);
 
-    assert!(a.key_down(VK_RETURN));
+    assert!(a.key_down(VK_RETURN, Mods::NONE));
     assert_eq!(queued(&a), [format!("PlPlay({})", 99 - page)]);
     apply(&mut a);
     assert_eq!(fake::with(|h| h.pl_playing), (99 - page) as i32);
@@ -1330,16 +1336,16 @@ fn the_keys_follow_the_focus_off_screen_and_stop_at_both_ends() {
     let (x, y) = row_point(&a, 0);
     click(&mut a, x as f32, y as f32);
     apply(&mut a);
-    assert!(a.key_down(VK_UP), "consumed");
+    assert!(a.key_down(VK_UP, Mods::NONE), "consumed");
     assert!(queued(&a).is_empty(), "the first row is already focused");
-    assert!(a.key_down(0x23)); // End
+    assert!(a.key_down(0x23, Mods::NONE)); // End
     apply(&mut a);
     assert!(
         a.playlist.scroll() > 0.0,
         "the last row was scrolled into view"
     );
     assert_eq!(a.playlist.focus(), Some(99));
-    assert!(a.key_down(VK_DOWN));
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
     assert!(queued(&a).is_empty(), "the last row is the end");
     assert_eq!(a.playlist.focus(), Some(99));
 }
@@ -1349,16 +1355,19 @@ fn the_list_keys_go_to_foobar2000_until_the_playlist_is_clicked() {
     let mut a = app();
     fake_playlist(50);
     a.refresh();
-    assert!(!a.key_down(VK_DOWN), "no element has the keys yet");
+    assert!(
+        !a.key_down(VK_DOWN, Mods::NONE),
+        "no element has the keys yet"
+    );
     let (x, y) = row_point(&a, 0);
     click(&mut a, x as f32, y as f32);
-    assert!(a.key_down(VK_DOWN));
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
     apply(&mut a);
     // A press on the toolbar takes the keys back.
     let lay = layout(a.w, a.h);
     click(&mut a, lay.buttons[0].cx(), lay.buttons[0].cy());
     apply(&mut a);
-    assert!(!a.key_down(VK_DOWN));
+    assert!(!a.key_down(VK_DOWN, Mods::NONE));
 }
 
 #[test]
@@ -1377,8 +1386,101 @@ fn the_playlist_scrollbar_drags_the_rows() {
     );
     a.mouse_move(x, (r.bottom() - 4.0) as i32, true);
     assert!(a.playlist.scroll() > 0.0);
+    // The drag read the rows it scrolled to.
+    let (first, shown) = playlist::visible_rows(r, a.playlist.scroll());
+    for row in first..first + shown {
+        assert!(!a.playlist.title(row).is_empty(), "row {row} is blank");
+    }
     a.mouse_up(x, (r.bottom() - 4.0) as i32);
     assert!(!a.playlist.is_dragging());
+}
+
+#[test]
+fn a_divider_drag_that_grows_the_playlist_reads_the_rows_it_uncovers() {
+    let mut a = app();
+    fake_playlist(200);
+    a.refresh();
+    let before = playlist_area(&a);
+    let (_, shown) = playlist::visible_rows(before, 0.0);
+    // A row just below the old view is selected in foobar2000.
+    let below = shown;
+    fake::with(|h| h.pl_selected[below] = true);
+    a.refresh();
+    let sp = splitter_at(&a, &[1], 0);
+    assert!(
+        sp.rect.cy() > before.bottom() - 1.0,
+        "the divider is under the playlist"
+    );
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x, y + 200, true);
+    let after = playlist_area(&a);
+    assert!(
+        after.h > before.h + 2.0 * playlist::ROW_H,
+        "{} -> {}",
+        before.h,
+        after.h
+    );
+    let (first, now) = playlist::visible_rows(after, a.playlist.scroll());
+    assert!(first + now > below, "the selected row came into view");
+    for row in shown..first + now {
+        assert!(!a.playlist.title(row).is_empty(), "row {row} is blank");
+    }
+    assert!(a.playlist.is_selected(below), "its selection was read too");
+    a.mouse_up(x, y + 200);
+}
+
+#[test]
+fn a_modified_list_key_is_left_to_foobar2000() {
+    let mut a = app();
+    fake_playlist(50);
+    a.refresh();
+    let (x, y) = row_point(&a, 2);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    let alt = Mods {
+        alt: true,
+        ..Mods::NONE
+    };
+    for mods in [shift, ctrl, alt] {
+        for vk in [VK_UP, VK_DOWN, 0x21, 0x22, 0x23, 0x24, VK_RETURN] {
+            assert!(!a.key_down(vk, mods), "{vk:#x} with {mods:?} is a shortcut");
+            assert!(queued(&a).is_empty(), "{vk:#x} with {mods:?} queued");
+        }
+    }
+    assert_eq!(a.playlist.focus(), Some(2), "nothing moved");
+    // The bare key still belongs to the list.
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+}
+
+#[test]
+fn a_key_that_only_scrolls_back_to_the_focus_reads_the_selection_there() {
+    let mut a = app();
+    fake_playlist(100);
+    a.refresh();
+    let (x, y) = row_point(&a, 0);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert!(a.playlist.is_selected(0));
+    // Scroll far from the focused first row with the wheel, which reads only that window.
+    a.wheel(x, y, -30.0);
+    assert!(a.playlist.scroll() > playlist::ROW_H * 5.0);
+    // Up on the first row moves no focus and queues nothing; it only scrolls back.
+    assert!(a.key_down(VK_UP, Mods::NONE));
+    assert!(queued(&a).is_empty());
+    assert_eq!(a.playlist.scroll(), 0.0);
+    assert!(
+        a.playlist.is_selected(0),
+        "the selection of the rows it came back to was read"
+    );
 }
 
 #[test]
