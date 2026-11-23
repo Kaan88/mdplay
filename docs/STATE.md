@@ -11,7 +11,7 @@ Written 2026-11-23, on branch `conventions`.
 | Branch | Head | What it is |
 |---|---|---|
 | `main` | `ca42cb8` | Phase 1 merged (`2988969`): the component, its scripts, `docs/PHASE1.md`, `docs/ROADMAP.md`. The first mdplay, a standalone player, is still at the repository root (`Cargo.toml`, `src/`, `ui/`). No `CLAUDE.md`, no `docs/DECISIONS.md`, no `docs/PLAN.md`, no unit tests, no shot runner, and the 200 ms poll still runs always. |
-| `conventions` | this branch | `main` plus what `git log main..conventions` lists: five commits when this was written, six with the corrections, one more per commit afterwards. The first four by subject are below. |
+| `conventions` | this branch | `main` plus what `git log main..conventions` lists: the first four by subject are below, the rest are the documentation corrections and the CI, SDK-download and DLL-check groundwork. |
 | `phase1` | `0a25771` | The Phase 1 line, merged into `main`; history. |
 
 No remote and no tag: nothing has been pushed, and the CI workflow has never run (see open items).
@@ -96,12 +96,11 @@ Not verified:
   `hide` minimizes.
 - **Core dialogs** (Preferences, error popups) are real windows the component cannot move off-screen,
   so automated runs avoid opening them.
-- **The documentation set is one step behind the worktree.** `docs/DESIGN.md`,
-  `.github/workflows/ci.yml` and `scripts/check_dll.ps1` are new and uncommitted, and
-  `scripts/fetch_sdk.ps1` has uncommitted changes (a pinned SHA-256 for the SDK download). That is
-  work in progress, not part of the four commits; it is not pushed either, and no CI run exists.
-- **`docs/PLAN.md` ticks "CI" as done in Phase 1** although `.github/workflows/ci.yml` is not in any
-  commit, and the repository has no remote for it to run on.
+- **CI has never run.** `.github/workflows/ci.yml`, `scripts/check_dll.ps1`, `docs/DESIGN.md` and the
+  pinned-SHA-256 `scripts/fetch_sdk.ps1` are all committed on this branch, but the repository has no
+  remote: nothing is pushed, so no workflow has run and nothing is known to pass.
+- **`docs/PLAN.md` ticks "CI" as done in Phase 1**; the workflow is in a commit now, but it has never
+  run (see above).
 - **`docs/PHASE1.md` describes the always-on 200 ms poll**; D-011 and `86f087e` replaced it with a
   timer that runs only while playing and visible. That document is the record of Phase 1, not of
   what the code does now.
@@ -116,5 +115,5 @@ Phase 2, layout engine and editing (`docs/PLAN.md`):
 3. A menu bar built from `mainmenu_commands`, so every installed component's items appear, and a
    command palette over the same.
 
-Before Phase 2 is called done: the Phase 1 Wine check, and the CI workflow, `check_dll.ps1` and
-`DESIGN.md` committed.
+Before Phase 2 is called done: the Phase 1 Wine check, and a first CI run once the repository has a
+remote.

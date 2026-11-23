@@ -34,7 +34,7 @@ The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
 | Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
 | Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |
 | C++ | MSVC, Release x64 only. `build.ps1` picks the toolset: `v145` for MSVC 14.5x, else `v143`; `-PlatformToolset` overrides it. |
-| foobar2000 SDK | `component/third_party/foobar2000_sdk` (ignored), put there by `fetch_sdk.ps1`: an existing copy is kept; else it copies from `-From` or the sibling `foobar_plugin` checkout; else it downloads `SDK-2026-10-01.7z` (`-Version`). The copy in this worktree also checks the archive against a pinned SHA-256. |
+| foobar2000 SDK | `component/third_party/foobar2000_sdk` (ignored), put there by `fetch_sdk.ps1`: it keeps an existing copy; else copies from `-From` or the sibling `foobar_plugin` checkout; else downloads `SDK-2026-10-01.7z` (`-Version`) into a fresh temporary folder, checks the archive against a pinned SHA-256 and unpacks it with Windows' own `tar.exe`. `-From none` skips the local copy, so only the download runs (what CI does). `-Dest` is refused if it exists, is not empty and holds no `foobar2000\SDK` marker. |
 
 Moving the shared pin is a deliberate step: change both `rev` lines in `ui-rs/Cargo.toml`, build
 mdplay, build the other apps that pin it, and only then commit.
@@ -55,9 +55,10 @@ on the first run.
 `dist\foo_ui_mdplay.fb2k-component` with the DLL under `x64\` so an x86 foobar2000 ignores it.
 Debug is not offered: a Debug MSBuild configuration would mix `/MTd` with the release Rust lib.
 
-`scripts/check_dll.ps1` (in this worktree, not yet committed) runs `dumpbin /dependents` on the DLL,
-fails if anything imports the C++ runtime (`msvcp*`, `vcruntime*`, `concrt*`, `vccorlib*`,
-`ucrtbase`, `api-ms-win-crt*`), and fails if `shared.dll` is not imported (D-007).
+`scripts/check_dll.ps1` runs `dumpbin /dependents` on the DLL, fails if anything imports the C++
+runtime (`msvcp*`, `vcruntime*`, `concrt*`, `vccorlib*`, `ucrtbase`, `api-ms-win-crt*`), and fails if
+`shared.dll` is not imported (D-007). It fails with a clear message when there is no Visual Studio
+with the C++ tools to take `dumpbin` from.
 
 ## Unit tests, fmt and clippy
 

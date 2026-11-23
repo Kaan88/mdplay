@@ -3,12 +3,12 @@
 What `.github/workflows/ci.yml` runs, step by step, as the file is. Everything is on
 `windows-latest`; there is no Linux job and no Wine job.
 
-**State of the file:** it is not in any commit yet (it sits untracked in the worktree), the repository
-has no remote, and it has therefore never run. As written it cannot pass yet: the `component` job's
-last step runs `scripts/check_dll.ps1`, which is untracked too. The SDK download is not the problem —
-the committed `scripts/fetch_sdk.ps1` already fetches `SDK-2026-10-01.7z` with `curl.exe` and unpacks
-it with a bare `tar.exe`; the uncommitted change only adds a pinned SHA-256 check to that path.
-`docs/STATE.md` records this.
+**State of the file:** it is committed on branch `conventions` and has never run — the repository has
+no remote, so nothing has been pushed and GitHub has never seen it. The action versions below match the
+sister repositories (`../hub`, `../markdown-editor-ai`, the two most recently updated) and the releases
+they name exist: `actions/checkout` v7.0.1 and `actions/upload-artifact` v7.0.2 are published; `../mv`
+and `../markdown-shared-rs` are still on `@v4` and should be bumped the same way. `docs/STATE.md`
+records this.
 
 ## When it runs
 
@@ -58,9 +58,8 @@ otherwise.
    `ui-rs` job).
 4. **Build the component (Rust staticlib, then MSBuild, static CRT)** — `shell: pwsh`,
    `./scripts/build.ps1`. There is no local SDK copy on the runner, so `fetch_sdk.ps1` takes its
-   download path: the official `SDK-2026-10-01.7z` from foobar2000.org, unpacked with `tar.exe`. The
-   committed version does not check the archive's hash; the uncommitted change adds a pinned SHA-256
-   check, which a committed workflow would then get. The script then runs `cargo build --release` in
+   download path: the official `SDK-2026-10-01.7z` from foobar2000.org, checked against the pinned
+   SHA-256 and unpacked with Windows' own `tar.exe`. The script then runs `cargo build --release` in
    `ui-rs/`, finds Visual Studio through `vswhere`, runs MSBuild `Release|x64`, and writes
    `component/build/Release/x64/foo_ui_mdplay.dll` and `dist/foo_ui_mdplay.fb2k-component`.
 5. **No C++ runtime dependency** — `shell: pwsh`, `./scripts/check_dll.ps1`. It runs
