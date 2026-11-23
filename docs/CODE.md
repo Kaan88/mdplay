@@ -146,11 +146,17 @@ Driving and looking at it — posted window messages only, no synthetic input, n
 matches `-TitleLike` — so it works off-screen, and writes a PNG.
 
 Playback for a testbed can also be started from the command line, without sending anything to the
-window:
+window — **only for a testbed that is already running off-screen**, started with
+`start-testbed.ps1` as above:
 
 ```powershell
 .\testbed\foobar2000.exe /play .\testbed\test_silent.wav    # /pause and /stop too
 ```
+
+`/play` goes to whichever instance owns that profile, so first confirm the instance you started is
+still alive and its exe is the testbed's own — exactly the check in `scripts/measure.ps1`. Running
+`.\testbed\foobar2000.exe` by itself, with no such instance, starts a visible, unguarded foobar2000
+on the desktop, which is what rule 7 forbids.
 
 Coordinates at 100% in a wide window, from `docs/PHASE1.md`: transport buttons centred at x = 27, 63,
 99, 135, 171, 207, y = 23; order dropdown x 240..390; volume x 416..520; seekbar y 46..76; menu
@@ -166,11 +172,12 @@ and after a change that could move one.
 .\scripts\measure.ps1 -Seconds 60 -Dir testbed
 ```
 
-It starts a testbed instance itself, waits 5 s, and samples the process's total processor time and
-private bytes in five states: stopped, playing, paused, playing minimized, stopped minimized. It then
-stops the instance. It refuses to continue if the process it started has exited or is not the
-testbed's own exe. The budget is that stopped, paused and minimized cost nothing; compare against an
-idle foobar2000 of the same build, where a few ms over the window is noise.
+It starts a testbed instance itself; with `start-testbed.ps1`'s own 5 s wait, that is 10 s before the
+first sample. It samples the process's total processor time and private bytes in five states:
+stopped, playing, paused, playing minimized, stopped minimized. It then stops the instance. Before
+sending anything it refuses to continue if the process it started has exited or its exe is not the
+testbed's own. The budget is that stopped, paused and minimized cost nothing; compare against an idle
+foobar2000 of the same build, where a few ms over the window is noise.
 
 Frame time comes from the shot runner's per-state warm paint time. That is the paint into the
 bitmap, not the `SetDIBitsToDevice` blit, and it runs off-screen, so it is a lower bound for what a

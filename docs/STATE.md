@@ -11,22 +11,22 @@ Written 2026-11-23, on branch `conventions`.
 | Branch | Head | What it is |
 |---|---|---|
 | `main` | `ca42cb8` | Phase 1 merged (`2988969`): the component, its scripts, `docs/PHASE1.md`, `docs/ROADMAP.md`. The first mdplay, a standalone player, is still at the repository root (`Cargo.toml`, `src/`, `ui/`). No `CLAUDE.md`, no `docs/DECISIONS.md`, no `docs/PLAN.md`, no unit tests, no shot runner, and the 200 ms poll still runs always. |
-| `conventions` | `d603969` | `main` plus the four commits below. |
+| `conventions` | this branch | `main` plus what `git log main..conventions` lists: five commits when this was written, six with the corrections, one more per commit afterwards. The first four by subject are below. |
 | `phase1` | `0a25771` | The Phase 1 line, merged into `main`; history. |
 
 No remote and no tag: nothing has been pushed, and the CI workflow has never run (see open items).
 
-### What `conventions` adds over `main`
+### The first four commits `conventions` adds over `main`
 
-1. `0a7ffa2` — the superseded standalone player moved to `archive/standalone/`; the repository root
-   no longer builds a program.
-2. `f60b6f0` — `CLAUDE.md`, `docs/DECISIONS.md` (D-001 to D-012) and `docs/PLAN.md`; `ROADMAP.md` is
+1. `0a7ffa2` *mdplay: move the superseded standalone player to archive/standalone* — the repository
+   root no longer builds a program.
+2. `f60b6f0` *docs: CLAUDE.md, DECISIONS.md and PLAN.md in the owner's conventions* — `ROADMAP.md` is
    folded into `PLAN.md` and removed; the README describes the component.
-3. `86f087e` — 43 unit tests against a fake of the shim, fmt and clippy clean; the always-on 200 ms
-   poll replaced by a timer that runs only while a track plays, is not paused and the window is
-   visible (D-011); `scripts/measure.ps1`.
-4. `d603969` — the shot runner: eleven interface states rendered to PNG with no window and no
-   foobar2000, with the warm paint time of each.
+3. `86f087e` *mdplay: unit tests, fmt and clippy clean, no CPU at idle* — 43 unit tests against a
+   fake of the shim; the always-on 200 ms poll replaced by a timer that runs only while a track
+   plays, is not paused and the window is visible (D-011); `scripts/measure.ps1`.
+4. `d603969` *mdplay: a headless shot runner for the interface states* — eleven states rendered to
+   PNG with no window and no foobar2000, with the warm paint time of each.
 
 ## What is built
 
@@ -48,12 +48,17 @@ Phase 1, the skeleton. `docs/PHASE1.md` is the account of how it was built:
   keys go to foobar2000's shortcut manager except Esc/Up/Down/Enter inside an open popup. State is
   re-read on foobar2000's callbacks, and a 200 ms timer runs only while playing, unpaused and
   visible.
-- **Window placement**: saved in a `cfg_string` on exit-size-move and at shutdown, restored only if
-  it is still on a monitor.
+- **Window placement**: written to a `cfg_string` as `left,top,right,bottom,maximized` on
+  `WM_EXITSIZEMOVE` and in `destroy()`; neither write happens in off-screen test mode. On restore a
+  saved rectangle of at least 200x150 takes the work area of the nearest monitor
+  (`MONITOR_DEFAULTTONEAREST`) and is shifted and shrunk into it, so a changed monitor layout moves
+  the window rather than losing it; the placement is never dropped for being off every monitor. Only
+  a string that does not parse to five numbers, or a rectangle under 200x150, is ignored.
 - **Tests**: 43 unit tests over a fake host (volume curve, seek math, time formatting, order
   mapping, popup keys, drags, status and title, layout, timer rules, painting) and one shot-runner
-  test that renders eleven states, asserts no two are identical and that each paints in under
-  100 ms.
+  test that renders eleven states, asserts that no two frames of the same size are identical (`narrow`
+  and `scale-150` have sizes of their own, so they are compared with nothing) and that each paints
+  in under 100 ms.
 
 ## What was verified, and what was not
 

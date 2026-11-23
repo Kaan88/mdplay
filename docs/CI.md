@@ -4,10 +4,11 @@ What `.github/workflows/ci.yml` runs, step by step, as the file is. Everything i
 `windows-latest`; there is no Linux job and no Wine job.
 
 **State of the file:** it is not in any commit yet (it sits untracked in the worktree), the repository
-has no remote, and it has therefore never run. It also calls `scripts/check_dll.ps1`, which is
-untracked too, and relies on the uncommitted change to `scripts/fetch_sdk.ps1` that pins the SDK
-archive's SHA-256. Until those are committed, CI as written cannot pass. `docs/STATE.md` records
-this.
+has no remote, and it has therefore never run. As written it cannot pass yet: the `component` job's
+last step runs `scripts/check_dll.ps1`, which is untracked too. The SDK download is not the problem —
+the committed `scripts/fetch_sdk.ps1` already fetches `SDK-2026-10-01.7z` with `curl.exe` and unpacks
+it with a bare `tar.exe`; the uncommitted change only adds a pinned SHA-256 check to that path.
+`docs/STATE.md` records this.
 
 ## When it runs
 
@@ -57,9 +58,10 @@ otherwise.
    `ui-rs` job).
 4. **Build the component (Rust staticlib, then MSBuild, static CRT)** — `shell: pwsh`,
    `./scripts/build.ps1`. There is no local SDK copy on the runner, so `fetch_sdk.ps1` takes its
-   download path: the official `SDK-2026-10-01.7z` from foobar2000.org, checked against the pinned
-   SHA-256. The script then runs `cargo build --release` in `ui-rs/`, finds Visual Studio through
-   `vswhere`, runs MSBuild `Release|x64`, and writes
+   download path: the official `SDK-2026-10-01.7z` from foobar2000.org, unpacked with `tar.exe`. The
+   committed version does not check the archive's hash; the uncommitted change adds a pinned SHA-256
+   check, which a committed workflow would then get. The script then runs `cargo build --release` in
+   `ui-rs/`, finds Visual Studio through `vswhere`, runs MSBuild `Release|x64`, and writes
    `component/build/Release/x64/foo_ui_mdplay.dll` and `dist/foo_ui_mdplay.fb2k-component`.
 5. **No C++ runtime dependency** — `shell: pwsh`, `./scripts/check_dll.ps1`. It runs
    `dumpbin /dependents` on the DLL, fails if anything imports `msvcp*`, `vcruntime*`, `concrt*`,
