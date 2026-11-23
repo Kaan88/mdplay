@@ -4,11 +4,13 @@
 
 use crate::host;
 use crate::theme;
-use crate::ui::{Action, App, MIN_H, MIN_W};
+use crate::ui::{Action, App, MIN_H, MIN_W, wants_tick};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::*;
@@ -30,6 +32,8 @@ thread_local! {
     /// as 'button held', as they would for a person holding the button.
     static TEST_DOWN: Cell<bool> = const { Cell::new(false) };
     static TRACKING: Cell<bool> = const { Cell::new(false) };
+    /// Whether the seekbar timer is running (see `sync_timer`).
+    static TIMER_ON: Cell<bool> = const { Cell::new(false) };
     static PENDING_STATUS: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -75,17 +79,43 @@ fn run_actions() {
     sync_window();
 }
 
+/// Runs the timer only while it has something to move: a track playing, not paused, in a window
+/// that is visible and not minimized (`wants_tick`). Stopped, paused or minimized, nothing wakes
+/// the process; foobar2000's callbacks bring every other change. Starting it re-reads the state,
+/// which went stale while the timer was off.
+fn sync_timer() {
+    let hwnd = HWND_MAIN.get();
+    if hwnd == 0 {
+        return;
+    }
+    let Some(play) = with_app(|a| a.play_state()) else {
+        return;
+    };
+    let want = wants_tick(play, is_visible());
+    if want == TIMER_ON.get() {
+        return;
+    }
+    TIMER_ON.set(want);
+    if want {
+        unsafe { SetTimer(hwnd as HWND, TIMER_ID, TIMER_MS, None) };
+        with_app(|a| a.refresh());
+    } else {
+        unsafe { KillTimer(hwnd as HWND, TIMER_ID) };
+    }
+}
+
 /// Applies the app's title and repaints when it changed.
 fn sync_window() {
     let hwnd = HWND_MAIN.get();
     if hwnd == 0 {
         return;
     }
+    sync_timer();
     // A status override that arrived while the app was borrowed is applied now.
-    if let Some(p) = PENDING_STATUS.with(|p| p.borrow_mut().take()) {
-        if with_app(|a| a.set_status_override(p.clone())).is_none() {
-            PENDING_STATUS.with(|q| *q.borrow_mut() = Some(p));
-        }
+    if let Some(p) = PENDING_STATUS.with(|p| p.borrow_mut().take())
+        && with_app(|a| a.set_status_override(p.clone())).is_none()
+    {
+        PENDING_STATUS.with(|q| *q.borrow_mut() = Some(p));
     }
     // Borrowed (re-entrant call): leave the title and repaint to the next sync.
     let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
@@ -117,7 +147,10 @@ fn scale_of(hwnd: HWND) -> f32 {
 fn client_size(hwnd: HWND) -> (u32, u32) {
     let mut r: RECT = unsafe { std::mem::zeroed() };
     unsafe { GetClientRect(hwnd, &mut r) };
-    ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
+    (
+        (r.right - r.left).max(1) as u32,
+        (r.bottom - r.top).max(1) as u32,
+    )
 }
 
 pub fn create(hook: Option<HookProc>) -> isize {
@@ -165,11 +198,26 @@ pub fn create(hook: Option<HookProc>) -> isize {
 
         // Dark title bar, tinted to the toolbar (Windows 11 honours the caption colour).
         let one: u32 = 1;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&one as *const u32).cast::<c_void>(), 4);
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&one as *const u32).cast::<c_void>(),
+            4,
+        );
         let cap = colorref(theme::BAR);
-        DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR as u32, (&cap as *const u32).cast::<c_void>(), 4);
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR as u32,
+            (&cap as *const u32).cast::<c_void>(),
+            4,
+        );
         let txt = colorref(theme::TEXT);
-        DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR as u32, (&txt as *const u32).cast::<c_void>(), 4);
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR as u32,
+            (&txt as *const u32).cast::<c_void>(),
+            4,
+        );
 
         if offscreen() {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -179,7 +227,6 @@ pub fn create(hook: Option<HookProc>) -> isize {
 
         let (w, h) = client_size(hwnd);
         APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
-        SetTimer(hwnd, TIMER_ID, TIMER_MS, None);
         sync_window();
         hwnd as isize
     }
@@ -193,6 +240,7 @@ pub fn destroy() {
                 save_placement(hwnd as HWND);
             }
             KillTimer(hwnd as HWND, TIMER_ID);
+            TIMER_ON.set(false);
             HWND_MAIN.set(0);
             DestroyWindow(hwnd as HWND);
         }
@@ -264,13 +312,28 @@ unsafe fn save_placement(hwnd: HWND) {
     }
     let mut r = wp.rcNormalPosition;
     if let Some(mi) = unsafe { work_info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) } {
-        let (dx, dy) = (mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
-        r = RECT { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy };
+        let (dx, dy) = (
+            mi.rcWork.left - mi.rcMonitor.left,
+            mi.rcWork.top - mi.rcMonitor.top,
+        );
+        r = RECT {
+            left: r.left + dx,
+            top: r.top + dy,
+            right: r.right + dx,
+            bottom: r.bottom + dy,
+        };
     }
     // A window minimized from the maximized state restores to maximized.
     let max = wp.showCmd == SW_SHOWMAXIMIZED as u32
         || (wp.showCmd == SW_SHOWMINIMIZED as u32 && wp.flags & WPF_RESTORETOMAXIMIZED != 0);
-    host::cfg_set(&format!("{},{},{},{},{}", r.left, r.top, r.right, r.bottom, u8::from(max)));
+    host::cfg_set(&format!(
+        "{},{},{},{},{}",
+        r.left,
+        r.top,
+        r.right,
+        r.bottom,
+        u8::from(max)
+    ));
 }
 
 unsafe fn restore_placement(hwnd: HWND) {
@@ -278,19 +341,32 @@ unsafe fn restore_placement(hwnd: HWND) {
     let v: Vec<i32> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
     let mut show = SW_SHOWNORMAL;
     if let [l, t, r, b, max] = v[..] {
-        let mut rect = RECT { left: l, top: t, right: r, bottom: b };
+        let mut rect = RECT {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        };
         if r - l >= 200 && b - t >= 150 {
             // The nearest monitor to the saved rectangle; shift/shrink it into that monitor's work
             // area so the caption is reachable even if the monitor layout changed.
             let mon = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
             if let Some(mi) = unsafe { work_info(mon) } {
                 let work = mi.rcWork;
-                let (w, h) = ((r - l).min(work.right - work.left), (b - t).min(work.bottom - work.top));
+                let (w, h) = (
+                    (r - l).min(work.right - work.left),
+                    (b - t).min(work.bottom - work.top),
+                );
                 let x = l.clamp(work.left, (work.right - w).max(work.left));
                 let y = t.clamp(work.top, (work.bottom - h).max(work.top));
                 // Back to workspace coordinates for SetWindowPlacement.
                 let (dx, dy) = (work.left - mi.rcMonitor.left, work.top - mi.rcMonitor.top);
-                rect = RECT { left: x - dx, top: y - dy, right: x - dx + w, bottom: y - dy + h };
+                rect = RECT {
+                    left: x - dx,
+                    top: y - dy,
+                    right: x - dx + w,
+                    bottom: y - dy + h,
+                };
                 let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
                 wp.length = size_of::<WINDOWPLACEMENT>() as u32;
                 wp.showCmd = SW_HIDE as u32;
@@ -344,11 +420,11 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut ps);
                 APP.with(|a| {
-                    if let Ok(mut g) = a.try_borrow_mut() {
-                        if let Some(app) = g.as_mut() {
-                            app.paint();
-                            blit(hdc, app.bitmap());
-                        }
+                    if let Ok(mut g) = a.try_borrow_mut()
+                        && let Some(app) = g.as_mut()
+                    {
+                        app.paint();
+                        blit(hdc, app.bitmap());
                     }
                 });
                 EndPaint(hwnd, &ps);
@@ -360,14 +436,23 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 let (w, h) = client_size(hwnd);
                 let s = scale_of(hwnd);
                 with_app(|a| a.resize(w, h, s));
-                sync_window();
             }
+            // Minimized or restored: the timer follows (sync_timer).
+            sync_window();
             Some(0)
         }
         WM_DPICHANGED => {
             unsafe {
                 let r = &*(lp as *const RECT);
-                SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
             let (w, h) = client_size(hwnd);
             let s = ((wp & 0xffff) as f32).max(96.0) / 96.0;
@@ -378,9 +463,20 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         WM_GETMINMAXINFO => {
             unsafe {
                 let s = scale_of(hwnd);
-                let mut r = RECT { left: 0, top: 0, right: (MIN_W * s) as i32, bottom: (MIN_H * s) as i32 };
+                let mut r = RECT {
+                    left: 0,
+                    top: 0,
+                    right: (MIN_W * s) as i32,
+                    bottom: (MIN_H * s) as i32,
+                };
                 let dpi = GetDpiForWindow(hwnd).max(96);
-                AdjustWindowRectExForDpi(&mut r, GetWindowLongW(hwnd, GWL_STYLE) as u32, 0, GetWindowLongW(hwnd, GWL_EXSTYLE) as u32, dpi);
+                AdjustWindowRectExForDpi(
+                    &mut r,
+                    GetWindowLongW(hwnd, GWL_STYLE) as u32,
+                    0,
+                    GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
+                    dpi,
+                );
                 let mm = &mut *(lp as *mut MINMAXINFO);
                 mm.ptMinTrackSize.x = r.right - r.left;
                 mm.ptMinTrackSize.y = r.bottom - r.top;
@@ -394,7 +490,12 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_MOUSEMOVE => {
             if !TRACKING.get() {
-                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let mut t = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
                 unsafe { TrackMouseEvent(&mut t) };
                 TRACKING.set(true);
             }
@@ -435,12 +536,16 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_NCDESTROY => {
             unsafe { KillTimer(hwnd, TIMER_ID) };
+            TIMER_ON.set(false);
             HWND_MAIN.set(0);
             None
         }
         WM_MOUSEWHEEL => {
             // Wheel coordinates are in screen space.
-            let mut pt = windows_sys::Win32::Foundation::POINT { x: lo_i16(lp), y: hi_i16(lp) };
+            let mut pt = windows_sys::Win32::Foundation::POINT {
+                x: lo_i16(lp),
+                y: hi_i16(lp),
+            };
             unsafe { ScreenToClient(hwnd, &mut pt) };
             let delta = hi_i16(wp as isize) as f32 / 120.0;
             with_app(|a| a.wheel(pt.x, pt.y, delta));

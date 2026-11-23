@@ -138,3 +138,21 @@ namespace {
 	};
 	static play_callback_static_factory_t<mdplay_play_callback> g_pcb;
 }
+
+// The playback order can be changed elsewhere (Playback menu, another component). There is no UI
+// timer polling for it, so the change arrives as an event. The callback exists between init and quit.
+namespace {
+	class mdplay_order_callback : public playlist_callback_single_impl_base {
+	public:
+		mdplay_order_callback() : playlist_callback_single_impl_base(flag_on_playback_order_changed) {}
+		void on_playback_order_changed(t_size index) override { mdp_ui_event(MDP_EV_ORDER, (double)index); }
+	};
+
+	class mdplay_initquit : public initquit {
+		std::unique_ptr<mdplay_order_callback> m_order;
+	public:
+		void on_init() override { m_order = std::make_unique<mdplay_order_callback>(); }
+		void on_quit() override { m_order.reset(); }
+	};
+	static initquit_factory_t<mdplay_initquit> g_initquit;
+}

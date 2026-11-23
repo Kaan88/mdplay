@@ -2,6 +2,10 @@
 
 use std::ffi::{CString, c_char};
 
+#[cfg(test)]
+use fake::*;
+
+#[cfg(not(test))]
 unsafe extern "C" {
     fn mdp_host_pb_command(cmd: i32);
     fn mdp_host_pb_state() -> i32;
@@ -115,4 +119,164 @@ pub fn cfg_set(value: &str) {
 pub fn log(text: &str) {
     let s = c(text);
     unsafe { mdp_host_log(s.as_ptr()) }
+}
+
+/// The shim replaced by plain state, so the UI can be tested with no foobar2000 and no window. The
+/// functions have the shim's names and signatures, so a change to the C ABI that is not mirrored
+/// in the wrappers above fails to compile under test. State is per test thread.
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    pub struct Host {
+        /// Bits as `mdp_host_pb_state`: 1 playing, 2 paused, 4 seekable.
+        pub state: i32,
+        pub position: f64,
+        pub length: f64,
+        pub volume: f32,
+        pub orders: Vec<String>,
+        pub order: i32,
+        /// What `format_playing` answers for the status script and for the title script.
+        pub status_text: String,
+        pub title_text: String,
+        /// Keys the shortcut manager "handles".
+        pub handled_keys: Vec<u32>,
+        pub placement: String,
+        /// Everything the UI asked of the host, as readable strings.
+        pub calls: Vec<String>,
+    }
+
+    thread_local! {
+        static HOST: RefCell<Host> = RefCell::new(Host {
+            volume: -20.0,
+            orders: vec!["Default".into(), "Repeat".into(), "Random".into()],
+            ..Host::default()
+        });
+    }
+
+    /// Runs `f` on this thread's fake host.
+    pub fn with<R>(f: impl FnOnce(&mut Host) -> R) -> R {
+        HOST.with(|h| f(&mut h.borrow_mut()))
+    }
+
+    /// Back to a stopped player with three playback orders.
+    pub fn reset() {
+        with(|h| {
+            *h = Host {
+                volume: -20.0,
+                orders: vec!["Default".into(), "Repeat".into(), "Random".into()],
+                ..Host::default()
+            }
+        });
+    }
+
+    /// A playing (or paused) seekable track of `length` seconds at `position`.
+    pub fn play(position: f64, length: f64, paused: bool) {
+        with(|h| {
+            h.state = 1 | 4 | if paused { 2 } else { 0 };
+            h.position = position;
+            h.length = length;
+            h.status_text = "FLAC | 900 kbps | 44100 Hz | stereo | 1:00 / 3:00".into();
+            h.title_text = "Artist - Song".into();
+        });
+    }
+
+    fn put(text: &str, buf: *mut c_char, cap: i32) -> i32 {
+        let b = text.as_bytes();
+        if b.len() + 1 > cap as usize {
+            return -1;
+        }
+        // SAFETY: the caller passes a writable buffer of `cap` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), buf.cast::<u8>(), b.len()) };
+        b.len() as i32
+    }
+
+    pub unsafe fn mdp_host_pb_command(cmd: i32) {
+        with(|h| h.calls.push(format!("pb {cmd}")));
+    }
+    pub unsafe fn mdp_host_pb_state() -> i32 {
+        with(|h| h.state)
+    }
+    pub unsafe fn mdp_host_pb_position() -> f64 {
+        with(|h| h.position)
+    }
+    pub unsafe fn mdp_host_pb_length() -> f64 {
+        with(|h| h.length)
+    }
+    pub unsafe fn mdp_host_pb_seek(seconds: f64) {
+        with(|h| h.calls.push(format!("seek {seconds}")));
+    }
+    pub unsafe fn mdp_host_volume_get() -> f32 {
+        with(|h| h.volume)
+    }
+    pub unsafe fn mdp_host_volume_set(db: f32) {
+        with(|h| {
+            h.volume = db;
+            h.calls.push(format!("volume {db}"));
+        });
+    }
+    pub unsafe fn mdp_host_order_count() -> i32 {
+        with(|h| h.orders.len() as i32)
+    }
+    pub unsafe fn mdp_host_order_name(index: i32, buf: *mut c_char, cap: i32) -> i32 {
+        let name = with(|h| h.orders.get(index as usize).cloned());
+        name.map_or(-1, |n| put(&n, buf, cap))
+    }
+    pub unsafe fn mdp_host_order_get() -> i32 {
+        with(|h| h.order)
+    }
+    pub unsafe fn mdp_host_order_set(index: i32) {
+        with(|h| {
+            h.order = index;
+            h.calls.push(format!("order {index}"));
+        });
+    }
+    pub unsafe fn mdp_host_format_playing(
+        script: *const c_char,
+        buf: *mut c_char,
+        cap: i32,
+    ) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let script = unsafe { std::ffi::CStr::from_ptr(script) }
+            .to_string_lossy()
+            .into_owned();
+        let (playing, text) = with(|h| {
+            let t = if script == crate::ui::STATUS_PLAYING {
+                h.status_text.clone()
+            } else {
+                h.title_text.clone()
+            };
+            (h.state & 1 != 0, t)
+        });
+        if playing { put(&text, buf, cap) } else { -1 }
+    }
+    pub unsafe fn mdp_host_cmd(cmd: i32) {
+        with(|h| h.calls.push(format!("cmd {cmd}")));
+    }
+    pub unsafe fn mdp_host_key(vk: u32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("key {vk:#x}"));
+            i32::from(h.handled_keys.contains(&vk))
+        })
+    }
+    pub unsafe fn mdp_host_cfg_get(buf: *mut c_char, cap: i32) -> i32 {
+        let s = with(|h| h.placement.clone());
+        put(&s, buf, cap)
+    }
+    pub unsafe fn mdp_host_cfg_set(value: *const c_char) {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let v = unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| h.placement = v);
+    }
+    pub unsafe fn mdp_host_log(text: *const c_char) {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let t = unsafe { std::ffi::CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| h.calls.push(format!("log {t}")));
+    }
 }

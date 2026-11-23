@@ -19,7 +19,13 @@ fn guard<R: Default>(what: &str, f: impl FnOnce() -> R) -> R {
     })
 }
 
-pub type HookProc = unsafe extern "system" fn(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize, ret: *mut isize) -> i32;
+pub type HookProc = unsafe extern "system" fn(
+    hwnd: *mut c_void,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+    ret: *mut isize,
+) -> i32;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mdp_ui_init(hook: Option<HookProc>, _flags: u32) -> *mut c_void {
@@ -53,7 +59,11 @@ pub unsafe extern "C" fn mdp_ui_override_status(text: *const c_char) {
     let t = if text.is_null() {
         None
     } else {
-        Some(unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned())
+        Some(
+            unsafe { CStr::from_ptr(text) }
+                .to_string_lossy()
+                .into_owned(),
+        )
     };
     guard("override_status", || win::set_status_override(t))
 }
