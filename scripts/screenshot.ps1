@@ -17,6 +17,7 @@ public static class Shot {
     EnumWindows((h, p) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid && IsWindowVisible(h)) l.Add(h); return true; }, IntPtr.Zero);
     return l;
   }
+  public static long Area(IntPtr h) { RECT r; GetWindowRect(h, out r); return (long)(r.R - r.L) * (r.B - r.T); }
   public static string Title(IntPtr h) { var s = new StringBuilder(256); GetWindowText(h, s, 256); return s.ToString(); }
   public static string Where(IntPtr h) { RECT r; GetWindowRect(h, out r); return r.L + "," + r.T + " " + (r.R - r.L) + "x" + (r.B - r.T); }
   public static System.Drawing.Bitmap Capture(IntPtr h) {
@@ -29,7 +30,8 @@ public static class Shot {
 "@
 $wins = [Shot]::Find([uint32]$ProcessId) | Where-Object { -not $TitleLike -or ([Shot]::Title($_) -like $TitleLike) }
 if (-not $wins) { throw "no visible window for pid $ProcessId" }
-$h = $wins | Select-Object -First 1
+# the process can own small helper windows with similar titles: take the largest match
+$h = $wins | Sort-Object { [Shot]::Area($_) } -Descending | Select-Object -First 1
 $path = if ([System.IO.Path]::IsPathRooted($Out)) { $Out } else { Join-Path (Get-Location) $Out }
 New-Item -ItemType Directory -Force (Split-Path -Parent $path) | Out-Null
 $bmp = [Shot]::Capture($h)

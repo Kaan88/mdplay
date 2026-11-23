@@ -3,7 +3,9 @@
 param([string]$Dir = "testbed")
 $root = Split-Path -Parent $PSScriptRoot
 if (-not [System.IO.Path]::IsPathRooted($Dir)) { $Dir = Join-Path $root $Dir }
-if (-not (Test-Path (Join-Path $Dir ".mdplay-testbed"))) { throw "$Dir is not a testbed created by scripts/testbed.ps1 (no .mdplay-testbed marker)" }
+$Dir = [System.IO.Path]::GetFullPath($Dir).TrimEnd([char]92, '/')
+# Stopping needs no marker, but only ever a foobar2000 whose exe lives strictly inside this repo.
+if (-not $Dir.StartsWith(([System.IO.Path]::GetFullPath($root).TrimEnd([char]92, '/')) + [char]92, [StringComparison]::OrdinalIgnoreCase)) { throw "$Dir is not inside the repository" }
 $exe = Join-Path $Dir "foobar2000.exe"
 $ps = Get-Process foobar2000 -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $exe }
 foreach ($p in $ps) {

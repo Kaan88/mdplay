@@ -25,6 +25,10 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static HOOK: Cell<Option<HookProc>> = const { Cell::new(None) };
     static HWND_MAIN: Cell<isize> = const { Cell::new(0) };
+    /// Test mode only: a posted click is between its down and up. SetCapture makes Windows send a
+    /// button-less WM_MOUSEMOVE from the real cursor position; while this is set such moves count
+    /// as 'button held', as they would for a person holding the button.
+    static TEST_DOWN: Cell<bool> = const { Cell::new(false) };
     static TRACKING: Cell<bool> = const { Cell::new(false) };
     static PENDING_STATUS: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
@@ -394,7 +398,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 unsafe { TrackMouseEvent(&mut t) };
                 TRACKING.set(true);
             }
-            with_app(|a| a.mouse_move(lo_i16(lp), hi_i16(lp), wp & 1 != 0));
+            with_app(|a| a.mouse_move(lo_i16(lp), hi_i16(lp), wp & 1 != 0 || TEST_DOWN.get()));
             run_actions();
             Some(0)
         }
@@ -405,24 +409,25 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            // Test mode has no real mouse: capturing would make Windows synthesize a button-less
-            // WM_MOUSEMOVE from the real cursor position, which (correctly) cancels the press.
-            if !offscreen() {
-                unsafe { SetCapture(hwnd) };
-            }
+            TEST_DOWN.set(offscreen());
+            unsafe { SetCapture(hwnd) };
             with_app(|a| a.mouse_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
             Some(0)
         }
         WM_LBUTTONUP => {
-            unsafe { ReleaseCapture() };
+            // Release the capture only AFTER mouse_up: ReleaseCapture sends WM_CAPTURECHANGED
+            // synchronously, which cancels the press that mouse_up is about to complete.
+            TEST_DOWN.set(false);
             with_app(|a| a.mouse_up(lo_i16(lp), hi_i16(lp)));
             run_actions();
+            unsafe { ReleaseCapture() };
             Some(0)
         }
         WM_CAPTURECHANGED => {
             // Capture went to another window (Alt+Tab, a dialog): the drag cannot continue.
             if lp != hwnd as isize {
+                TEST_DOWN.set(false);
                 with_app(|a| a.cancel_drag());
                 sync_window();
             }
@@ -444,10 +449,12 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wp as u32;
-            if with_app(|a| a.key_down(vk)).unwrap_or(false) {
+            let consumed = with_app(|a| a.key_down(vk)).unwrap_or(false);
+            if consumed {
                 run_actions();
                 return Some(0);
             }
+            sync_window(); // the popup may just have been closed by a key we pass through
             if host::key(vk) {
                 return Some(0);
             }

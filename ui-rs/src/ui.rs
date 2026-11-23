@@ -478,6 +478,8 @@ impl App {
                         self.choose(c);
                     }
                 }
+                // Modifier keys alone (Shift, Ctrl, Alt and their L/R variants) change nothing.
+                0x10 | 0x11 | 0x12 | 0xA0..=0xA5 => return true,
                 _ => {
                     // Not a menu key (Alt+F4, a shortcut...): close the popup and let it through.
                     self.close_menu();

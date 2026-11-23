@@ -23,7 +23,7 @@ $root = Split-Path -Parent $PSScriptRoot
 if (-not [System.IO.Path]::IsPathRooted($Dest)) { $Dest = Join-Path $root $Dest }
 $Dest = [System.IO.Path]::GetFullPath($Dest).TrimEnd([char]92, '/')
 $rootFull = [System.IO.Path]::GetFullPath($root).TrimEnd([char]92, '/')
-$srcFull = [System.IO.Path]::GetFullPath($Source).TrimEnd([char]92, '/')
+$srcFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Source).TrimEnd([char]92, '/')
 function Test-Inside([string]$child, [string]$parent) { $child.StartsWith($parent + [char]92, [StringComparison]::OrdinalIgnoreCase) }
 # The destination gets deleted and recreated, so it must be unmistakably a throw-away directory.
 if (-not (Test-Inside $Dest $rootFull)) { throw "refusing: -Dest must be strictly inside the repository ($rootFull), got $Dest" }
