@@ -3,7 +3,7 @@
 Where mdplay stands: what `main` has, what this branch adds, what is built, what is next, what is
 known to be wrong. Rewritten in place, never appended to; under 150 lines. The plan is
 `docs/PLAN.md`, the choices are `docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written
-2026-11-23, on branch `integ-phase2-3` (Phase 2 and Phase 3 slice 1 merged).
+2026-11-23 on `integ-phase2-3`, Phase 2 and Phase 3 slice 1 merged.
 
 ## Branches
 
@@ -130,13 +130,13 @@ Not verified:
   52 px high. By design, but the look was only seen in the `narrow` shot.
 - **`foo_ui_std.dll` cannot be removed** from a 2.26.3 install: without it foobar2000 stops with
   "one or more of the installed components have been damaged", even with mdplay selected.
-- **Core dialogs** (Preferences, error popups) are real windows the component cannot move off-screen,
-  so automated runs avoid opening them.
+- **Core dialogs** (Preferences, error popups) are real windows; automated runs avoid opening them.
 - **CI has never run.** The workflow is committed, but the repository has no remote.
-- **`docs/PHASE1.md`** describes the always-on 200 ms poll; D-011 replaced it, so that document is the
+- **`docs/PHASE1.md`** describes the always-on 200 ms poll; D-011 replaced it, so that document is a
   record of Phase 1, not of what the code does now.
 
 ## Next
+
 1. Phase 3, slice 2: the owner's columns, album grouping with an art column, and the right-click menu
    from `contextmenu_manager`.
 2. Layout Editing Mode: replace, split, add tab, remove, move, copy-paste elements, and what a
