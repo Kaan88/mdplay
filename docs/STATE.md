@@ -41,14 +41,14 @@ call crosses the C ABI in `component/src/mdplay_abi.h`.
 - Not built yet: the layout is not saved (no `cfg_var`, no export file), tabs take no click, there
   is no editing mode and no element yet (the panels are placeholders).
 
-**Tests: 78.** 55 in `ui-rs/src/ui/tests.rs`, 22 in `ui-rs/src/layout/tests.rs`, and the shot
+**Tests: 81.** 56 in `ui-rs/src/ui/tests.rs`, 24 in `ui-rs/src/layout/tests.rs`, and the shot
 runner, which renders fifteen states.
 
 ## What was verified, and what was not
 
 Verified on Windows on this machine, for this slice: `cargo fmt --all --check` clean;
 `cargo clippy --release --workspace --all-targets -- -D warnings` clean; `cargo test --release
---workspace` 78 passed; `tests/shots.ps1` wrote all fifteen PNGs and every state differs from every
+--workspace` 81 passed; `tests/shots.ps1` wrote all fifteen PNGs and every state differs from every
 other of its size. The four new shots were looked at: `layout-default` (the shipped tree, album art
 left, playlist over a Now playing/Spectrum/Console stack right), `layout-splitter-hover` (the first
 divider drawn 3 px in `ACCENT` with the resize cursor state), `layout-splitter-drag` (the same

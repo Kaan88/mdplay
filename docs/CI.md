@@ -36,7 +36,7 @@ otherwise.
 3. `Swatinem/rust-cache@v2`, `workspaces: ui-rs`, `key: ui-rs`.
 4. `cargo fmt --all --check`.
 5. `cargo clippy --release --workspace --all-targets -- -D warnings`.
-6. `cargo test --release --workspace --no-fail-fast` - the 78 unit tests, and the shot-runner test,
+6. `cargo test --release --workspace --no-fail-fast` - the 80 unit tests, and the shot-runner test,
    which here writes no PNG (no `MDPLAY_SHOTS_DIR`). The target and rustflags come from
    `ui-rs/.cargo/config.toml`: `x86_64-pc-windows-msvc`, `+crt-static`, `windows_raw_dylib`.
 7. **Shot runner (smoke test)** — `if: ${{ !cancelled() }}`, `working-directory: .` (the repository

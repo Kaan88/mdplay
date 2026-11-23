@@ -161,17 +161,21 @@ frame and its title centred in `MUTED`; a tab stack is a 26 px strip (`TAB_H`) o
 its tabs at most 120 px wide (`TAB_W`) and shrinking evenly when the strip is narrow, the active one
 filled with `BG` and underlined in `ACCENT`, the others separated by hairlines; a split draws its
 children and a `LINE` hairline in each gap. The tab strip is clipped to itself, so tabs past its
-right edge are cut instead of drawn over the next pane. The placeholder panels are what is on
-screen until Phase 3 supplies the elements.
+right edge are cut instead of drawn over the next pane. The strip takes no click yet: the active tab
+comes from the tree. The placeholder panels are what is on screen until Phase 3 supplies the
+elements.
 
 **Input.** `WM_SETCURSOR` asks `App::cursor` and gets `SizeWe` over a vertical divider and `SizeNs`
 over a horizontal one, else the arrow; splitter hover and drag are the only cursors the layout
-adds. A pointer within 5 logical px of a divider (`GRAB`) is a splitter hover: it repaints once,
-drawing the divider 3 px wide in `ACCENT`. Pressing there starts a drag that remembers the pointer's
-offset from the divider, so the divider does not jump; each move computes the child's new extent in
-px, writes it through `Split::set_boundary` (which clamps both neighbours to their minimums) and
-solves again. A drag against a minimum changes nothing and asks for no repaint. `cancel_drag` (lost
-capture, button-up missed) ends the drag and keeps the sizes it reached; nothing here talks to
+adds. `WM_SETCURSOR` arrives before the move that changes a hover, so the move syncs the cursor
+after updating it; a lost capture or a missed button-up clears the hover with the drag, so the
+arrow comes back with it. A pointer within 5 logical px of a divider (`GRAB`) is a splitter hover:
+it repaints once, drawing the divider 3 px wide in `ACCENT`. Pressing there starts a drag that
+remembers the pointer's offset from the divider's edge, so the divider neither jumps on the press
+nor lags the pointer; each move computes the child's new extent in px, writes it through
+`Split::set_boundary` (which clamps both neighbours to their minimums) and solves again. A drag
+against a minimum changes nothing and asks for no repaint. `cancel_drag` (lost capture, button-up
+missed) ends the drag, keeps the sizes it reached and forgets the hover; nothing here talks to
 foobar2000. All of it is event-driven, so a still pointer costs nothing (D-011).
 
 **The text format.** `Layout::to_text` writes one versioned s-expression, `Layout::parse` reads it:

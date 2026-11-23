@@ -70,13 +70,14 @@ cargo test --release --workspace --no-fail-fast
 ```
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
-calls, and `layout.rs` is pure. There are 55 tests in `ui-rs/src/ui/tests.rs`, covering the volume
+calls, and `layout.rs` is pure. There are 56 tests in `ui-rs/src/ui/tests.rs`, covering the volume
 curve and its wheel, seek math and drags, `fmt_time`, the order list and dropdown, popup keys and
 clicks, `cancel_drag`, status override and title, layout at several sizes and at 150%, the timer
-rules, the layout area (divider hover and cursor, drag, minimums, no repaint without a change, tab
-stacks) and painting every state. There are 22 more in `ui-rs/src/layout/tests.rs`: fractions,
-minimums, dividers, tab strips, the default layout, drag clamping, the text format's round trip and
-its refusal of malformed, deep or oversized input. One more test is the shot runner below.
+rules, the layout area (divider hover and cursor, drag from the centre and off it, minimums, no
+repaint without a change, a cancelled drag, tab stacks) and painting every state. There are 24 more
+in `ui-rs/src/layout/tests.rs`: fractions, minimums, dividers, tab strips, the default layout, drag
+clamping, the text format's round trip, and its refusal of malformed input, of trees too deep, of
+trees with too many nodes, and of oversized text. One more test is the shot runner below.
 
 fmt and clippy must be clean before a push; CI fails on either.
 

@@ -93,7 +93,8 @@ component's commands, Spotify via foo_librespot.
 - [x] Unit tests, shots, no CPU at idle, CI (the conventions step)
 
 ### 2. Layout engine and editing
-- [x] Splitters (h/v), tab stacks, element slots, drag-resize
+- [x] Splitters (h/v), tab stacks (drawn, not yet switchable), element slots, drag-resize
+- [ ] Tab clicks: the strip chooses the active slot
 - [ ] The layout saved in foobar2000's config (cfg_var) + export file
 - [ ] Layout Editing Mode: replace/split/add tab/remove/move/copy-paste elements
 - [ ] Menu bar built from `mainmenu_commands` (all components' items appear), command palette over the same
