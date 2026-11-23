@@ -24,6 +24,7 @@ could otherwise make again, differently, without knowing.
 | How it is tested | D-009, D-010 |
 | Idle cost | D-011 |
 | The layout tree | D-013 |
+| The saved layout and tab clicks | D-014 |
 
 ---
 
@@ -216,3 +217,34 @@ step after this one; this entry covers the model and the format.
 
 Would overturn it: hosting Default UI elements whose own layout model must be kept, or importing
 `theme.fth` (Phase 7) proving that another model is needed.
+
+## D-014. The layout is stored in its own cfg_var; a finished drag or a chosen tab writes it
+
+**2026-11-23.** The tree is kept in foobar2000's configuration as its own `cfg_string` (GUID
+`7C41D2A6-5E83-4B97-9A10-6D2F8C4E51B3`), reached through `mdp_host_layout_get` /
+`mdp_host_layout_set` in the shim's C ABI, never through the placement string. `App::new` reads it,
+installs `Layout::parse_or_default` and gets the shipped tree for anything missing, truncated or
+unreadable. It is written only when the tree actually changed: a divider drag that ended somewhere
+new, or a tab that was clicked. Never on a pointer move, a hover or a start. `App::set_layout`
+(what installs a stored or edited tree) writes nothing. The active tab is part of the tree, so a
+click on a tab is a layout change and is saved with it; a click on the tab already showing changes
+nothing and writes nothing. A tab takes the press rather than the release, as a tab strip does
+elsewhere. Exporting and importing the text as a file is dropped for now: it is not needed to carry
+a layout across a restart, and it would be a new decision if it comes back.
+
+Why: a dragged splitter that dies with the window is a broken layout editor, and a `cfg_var` is the
+storage that needs no file, no path and no new dependency (D-001, D-008). Writing on every move
+would put a config write on the pointer path; one write per finished change costs nothing at idle
+(D-011). Its own key, not the placement's, so one broken value cannot take the other with it, and
+each falls back on its own. The read at start adds one config string and one bounded parse to the
+launch path: 211 bytes for the shipped tree, 1.00 µs a parse in the release build (printed by the
+shot runner), against a 50 ms budget.
+
+Unlike the placement (D-010), the layout **is** read and written in test mode. It carries no screen
+position, the testbed has its own profile, and the restart check of this slice (drag a splitter,
+close, start again) needs it. Nothing else about test mode changes.
+
+Would overturn it: a layout that has to be shared between machines or edited as a file (then a file
+next to the profile, and this entry is replaced), or foobar2000's configuration proving unreliable
+for it.
+

@@ -70,14 +70,15 @@ cargo test --release --workspace --no-fail-fast
 ```
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
-calls, and `layout.rs` is pure. There are 56 tests in `ui-rs/src/ui/tests.rs`, covering the volume
+calls, and `layout.rs` is pure. There are 67 tests in `ui-rs/src/ui/tests.rs`, covering the volume
 curve and its wheel, seek math and drags, `fmt_time`, the order list and dropdown, popup keys and
 clicks, `cancel_drag`, status override and title, layout at several sizes and at 150%, the timer
 rules, the layout area (divider hover and cursor, drag from the centre and off it, minimums, no
-repaint without a change, a cancelled drag, tab stacks) and painting every state. There are 24 more
-in `ui-rs/src/layout/tests.rs`: fractions, minimums, dividers, tab strips, the default layout, drag
-clamping, the text format's round trip, and its refusal of malformed input, of trees too deep, of
-trees with too many nodes, and of oversized text. One more test is the shot runner below.
+repaint without a change, a cancelled drag, tab stacks, tab hover and click, and what is saved and
+when it is), and painting every state. There are 28 more in `ui-rs/src/layout/tests.rs`: fractions,
+minimums, dividers, tab strips and their hit test, the active tab, the default layout, drag clamping,
+the text format's round trip, and its refusal of malformed input, of trees too deep, of trees with
+too many nodes, and of oversized text. One more test is the shot runner below.
 
 fmt and clippy must be clean before a push; CI fails on either.
 
@@ -92,11 +93,12 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The fifteen states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
+The seventeen states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-drag`,
-`layout-tabs`. A new visible state goes into both `NAMES` and the test. The test prints the warm
-paint time of each state and fails at 100 ms.
+`layout-tabs`, `layout-tab-hover`, `layout-tab-click`. A new visible state goes into both `NAMES`
+and the test. The test prints the warm paint time of each state and fails at 100 ms, and prints the
+time of 100 parses of the shipped layout tree (the one thing the launch path adds, D-014).
 
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the
 same size are identical, and writes nothing.
@@ -141,6 +143,7 @@ Driving and looking at it — posted window messages only, no synthetic input, n
 ```powershell
 .\scripts\post.ps1 -ProcessId $id -X 416 -Y 23          # click, client px
 .\scripts\post.ps1 -ProcessId $id -X 450 -Y 23 -Wheel 1 # one wheel notch
+.\scripts\post.ps1 -ProcessId $id -X 271 -Y 350 -Drag -DragX 511 -DragY 350  # press, move in steps, release
 .\scripts\post.ps1 -ProcessId $id -Close                # WM_CLOSE
 .\scripts\post.ps1 -ProcessId $id -Key -Vk 0x0D         # WM_KEYDOWN
 .\scripts\post.ps1 -ProcessId $id -Raw 0x215 -Wp 0 -Lp 1  # any message verbatim
@@ -149,7 +152,9 @@ Driving and looking at it — posted window messages only, no synthetic input, n
 
 `post.ps1` finds the window by class (`mdplay_main_window`) in that process. `screenshot.ps1` uses
 `PrintWindow` on the largest visible window of the process — or the largest of those whose title
-matches `-TitleLike` — so it works off-screen, and writes a PNG.
+matches `-TitleLike` — so it works off-screen, and writes a PNG. Run `screenshot.ps1` with Windows
+PowerShell (`powershell.exe -File scripts\screenshot.ps1 ...`): its `Add-Type` references
+`System.Drawing`, which does not compile under PowerShell 7 (`List<>` and `Bitmap` are not found).
 
 Playback for a testbed can also be started from the command line, without sending anything to the
 window — **only for a testbed that is already running off-screen**, started with
@@ -163,6 +168,15 @@ window — **only for a testbed that is already running off-screen**, started wi
 still alive and its exe is the testbed's own — exactly the check in `scripts/measure.ps1`. Running
 `.\testbed\foobar2000.exe` by itself, with no such instance, starts a visible, unguarded foobar2000
 on the desktop, which is what rule 7 forbids.
+
+### Checking the saved layout (D-014)
+
+The layout is saved when a drag ends or a tab changes, so it can be checked end to end: start the
+testbed, drag a divider with `-Drag`, take a screenshot, `stop-testbed.ps1`, start it again and take
+another. The divider comes back where it was left. foobar2000 2.26 keeps `cfg_var` values in
+`profile\config.sqlite`, and the tree sits in it as plain ASCII: after a clean exit
+`[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("testbed\profile\config.sqlite"))` holds
+`(mdplay-layout 1 ...)` with the dragged fractions and the active tab index.
 
 Coordinates at 100% in a wide window, from `docs/PHASE1.md` and `layout()`: transport buttons centred
 at x = 27, 63, 99, 135, 171, 207, y = 23; order dropdown x 240..390; volume x 408..528 (its groove is

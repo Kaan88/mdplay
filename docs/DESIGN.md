@@ -31,7 +31,7 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 | `ui-rs/src/layout.rs` | the layout tree: splits, tab stacks, slots, the solver and the text format; no Win32 |
 | `ui-rs/src/layout/tests.rs` | tests of the tree, the solver and the format |
 | `ui-rs/src/ui/tests.rs` | the unit tests, over the fake host |
-| `ui-rs/src/ui/shots.rs` | the shot runner: fifteen states to PNG, no window |
+| `ui-rs/src/ui/shots.rs` | the shot runner: seventeen states to PNG, no window |
 | `ui-rs/src/host.rs` | safe wrappers of the shim's functions; a fake of the host under test |
 | `ui-rs/src/theme.rs` | the colours, as constants and as an mdshared `Palette` |
 
@@ -60,8 +60,9 @@ yet) and `mdp_ui_event(kind, value)`. The shim exports `mdp_host_pb_command`, `p
 `volume_get/set` (dB, -100 to 0), `order_count/name/get/set`, `format_playing(script, buf, cap)`
 (-1 when nothing plays), `cmd` (preferences, exit, switch to Default UI), `key(vk)` (foobar2000's
 keyboard shortcuts through `keyboard_shortcut_manager::on_keydown_auto`), `cfg_get/cfg_set` (the
-saved placement), `log` (the console) and `shutdown`. Strings are UTF-8. Buffer functions return
-the length or -1. Everything is called on the main thread only.
+saved placement), `layout_get/layout_set` (the saved layout tree, its own `cfg_string`, D-014),
+`log` (the console) and `shutdown`. Strings are UTF-8. Buffer functions return the length or -1.
+Everything is called on the main thread only.
 
 When the ABI changes, change the header, the C++ side, `host.rs` and the fake in `host.rs`
 together; the fake is why a missed function fails to compile under test.
@@ -94,7 +95,9 @@ position so the seekbar moves smoothly between foobar2000's once-a-second time e
 
 **Test mode:** `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with
 `SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow`, and neither reads nor writes the saved
-placement (D-010).
+placement (D-010). The layout is the exception: it is read and written in test mode too, because it
+holds no screen position and the restart check needs it (D-014).
+
 
 ## Painting
 
@@ -159,24 +162,28 @@ twice gives the same rectangles, so nothing repaints unless the tree or the area
 **Drawing.** `App::paint` fills the main area with the tree: a slot is a `BAR` panel with a `LINE`
 frame and its title centred in `MUTED`; a tab stack is a 26 px strip (`TAB_H`) over the active slot,
 its tabs at most 120 px wide (`TAB_W`) and shrinking evenly when the strip is narrow, the active one
-filled with `BG` and underlined in `ACCENT`, the others separated by hairlines; a split draws its
-children and a `LINE` hairline in each gap. The tab strip is clipped to itself, so tabs past its
-right edge are cut instead of drawn over the next pane. The strip takes no click yet: the active tab
-comes from the tree. The placeholder panels are what is on screen until Phase 3 supplies the
-elements.
+filled with `BG` and underlined in `ACCENT`, a tab under the pointer filled with `HOVER` and in
+`TEXT`, the others separated by hairlines; a split draws its children and a `LINE` hairline in each
+gap. The tab strip is clipped to itself, so tabs past its right edge are cut instead of drawn over
+the next pane. The placeholder panels are what is on screen until Phase 3 supplies the elements.
 
 **Input.** `WM_SETCURSOR` asks `App::cursor` and gets `SizeWe` over a vertical divider and `SizeNs`
 over a horizontal one, else the arrow; splitter hover and drag are the only cursors the layout
-adds. `WM_SETCURSOR` arrives before the move that changes a hover, so the move syncs the cursor
-after updating it; a lost capture or a missed button-up clears the hover with the drag, so the
-arrow comes back with it. A pointer within 5 logical px of a divider (`GRAB`) is a splitter hover:
-it repaints once, drawing the divider 3 px wide in `ACCENT`. Pressing there starts a drag that
-remembers the pointer's offset from the divider's edge, so the divider neither jumps on the press
-nor lags the pointer; each move computes the child's new extent in px, writes it through
-`Split::set_boundary` (which clamps both neighbours to their minimums) and solves again. A drag
-against a minimum changes nothing and asks for no repaint. `cancel_drag` (lost capture, button-up
-missed) ends the drag, keeps the sizes it reached and forgets the hover; nothing here talks to
-foobar2000. All of it is event-driven, so a still pointer costs nothing (D-011).
+adds, and a tab keeps the arrow. `WM_SETCURSOR` arrives before the move that changes a hover, so
+the move syncs the cursor after updating it; a lost capture or a missed button-up clears the hover
+with the drag, so the arrow comes back with it. A pointer within 5 logical px of a divider (`GRAB`)
+is a splitter hover: it repaints once, drawing the divider 3 px wide in `ACCENT`. Pressing there
+starts a drag that remembers the pointer's offset from the divider's edge, so the divider neither
+jumps on the press nor lags the pointer; each move computes the child's new extent in px, writes it
+through `Split::set_boundary` (which clamps both neighbours to their minimums) and solves again. A
+drag against a minimum changes nothing and asks for no repaint. `cancel_drag` (lost capture,
+button-up missed) ends the drag, keeps the sizes it reached and forgets the hover; nothing there
+talks to foobar2000. A press on a tab in a stack's strip makes it the active one and completes on
+the press, as a tab strip does elsewhere: `Solved::tab_at` says which stack and which tab (a point
+in the content below the strip is no tab), `Layout::set_active` moves the index, the active tab's
+slot is what the panel then shows. `paint_layout` carries the tree path it is drawing so only the
+tab under the pointer is the hovered one. Hovering a tab repaints only when the tab under the
+pointer changes. All of it is event-driven, so a still pointer costs nothing (D-011).
 
 **The text format.** `Layout::to_text` writes one versioned s-expression, `Layout::parse` reads it:
 
@@ -199,9 +206,16 @@ plain token (letters, digits, `.`, `-`, `_`, at most 64), a child count that doe
 fraction count, an active tab out of range, a non-finite or negative fraction or minimum, a zero
 fraction sum, more than 24 levels of nesting, more than 256 nodes, or more than 64 KiB of text.
 Anything refused leaves the caller to `Layout::parse_or_default`, which returns the shipped
-layout. The format is mdplay's own, not Default UI's `.fth`; storing it in a `cfg_var` and an
-export file is the next step. `App::set_layout` installs a tree and forgets hover and drag from
-the old one.
+layout. The format is mdplay's own, not Default UI's `.fth`.
+
+**Saving** (D-014). The text goes to its own `cfg_string` through `mdp_host_layout_set`, read back
+with `mdp_host_layout_get` (up to `layout::MAX_TEXT` bytes, so a tree written here reads back
+whole), and `App::new` installs what was read through `parse_or_default`. Two things write it: the
+button-up that ends a divider drag the drag actually moved, and a tab chosen by a press. Nothing
+else does: not a hover, not a pointer move, not a press that changed nothing, not a cancelled drag,
+and not a start (which only reads). `App::set_layout` installs a tree and forgets hover and drag
+from the old one, and writes nothing. In test mode the layout is read and written like anywhere
+else (D-014), unlike the placement.
 
 ## The status bar
 
