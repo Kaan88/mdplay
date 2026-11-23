@@ -7,8 +7,10 @@ else, so stock behaviour and every installed component come for free.
 Decided 2026-11-23 (replaces the standalone-player plan in commit 6d32531):
 - **Target:** foobar2000 2.26+ **x64**, portable install at `Desktop\foobar2000` (migrated from x86 on
   2026-11-23; x86 backup at `Desktop\foobar2000-x86-backup-2026-11-23`). An x86 build is optional, not planned.
-- **Windows only.** foobar2000 is Windows-only; Linux is dropped for mdplay. markdown-shared-rs stays portable
-  for the other apps.
+- **Linux through Wine is in scope.** foobar2000 itself runs well under Wine; its problems there are UI ones,
+  mainly Direct2D. mdplay must stay Wine-friendly: plain Win32 + GDI blits of a software-painted bitmap (no
+  Direct2D, DirectComposition or other APIs Wine renders badly). Every phase is checked under Wine as well as
+  Windows before it is merged.
 - **Install:** `profile\user-components-x64\foo_ui_mdplay\foo_ui_mdplay.dll`. Chosen in Preferences > Display >
   User interface module; Default UI stays installed as the fallback.
 
@@ -28,6 +30,20 @@ Decided 2026-11-23 (replaces the standalone-player plan in commit 6d32531):
   album-art scaling) stay here; a widget moves to the shared repo only if it is truly generic and another app
   wants it, behind a feature flag if it adds dependencies.
 
+## Wine notes
+- Drawing: the software Painter + `SetDIBitsToDevice` path chosen in Phase 1 uses only GDI blits: safe.
+- Fonts: parley/fontique enumerates system fonts and fallbacks through DirectWrite on Windows builds; glyphs are
+  rasterised by swash, not DirectWrite. Wine's dwrite covers enumeration but needs checking (Inter, Segoe UI
+  substitutes, CJK/emoji fallback). Fallback plan: load font files directly from the profile/Wine fonts folder.
+- Dark title bar (`DwmSetWindowAttribute`) is a no-op under Wine; acceptable, or draw our own caption later.
+- Hosted DUI elements (Phase 4) keep their own rendering: elements that draw with Direct2D (several
+  visualisations) stay broken under Wine. mdplay's own built-in replacements (spectrum, peak meter) drawn with
+  the Painter are the Wine answer, so add them to Phase 4.
+- WebView2 under Wine is unreliable. Phase 5 must check it first; if it fails, the WebView element on Wine uses
+  a fallback (e.g. render the panel in an external Linux-native webview window, or skip panels on Wine).
+- Testing: a Wine prefix with the user's foobar2000 copy (Linux machine or WSL2 + WSLg); scripts like the
+  Windows testbed, off-screen and silent.
+
 ## What foobar2000 provides (no reimplementation)
 Playback, output, DSP, ReplayGain, gapless, library, search, title formatting (`titleformat_compiler`),
 album art (`album_art_manager_v2`), Properties, Converter, File Operations, Preferences, keyboard shortcuts,
@@ -35,10 +51,11 @@ media keys, playlists and autoplaylists, context menus (`contextmenu_manager`) a
 (`mainmenu_commands`) including every installed component's commands, Spotify via foo_librespot.
 
 ## Phases
-### 1. Skeleton
-- [ ] Shim + staticlib build (x64), install script, selectable as UI module, clean switch back to Default UI
-- [ ] Window with the user's chrome (mdshared caption buttons, dark), painter running, DPI aware
-- [ ] Toolbar: transport, playback order, volume, seekbar, wired to `playback_control`; status bar text by title format
+### 1. Skeleton (merged 2026-11-23)
+- [x] Shim + staticlib build (x64), install script, selectable as UI module, clean switch back to Default UI
+- [x] Window: native caption in Windows 11 dark mode (custom mdshared caption later), painter running, DPI aware
+- [ ] Wine check of the Phase 1 build (fonts, painting, input, placement)
+- [x] Toolbar: transport, playback order, volume, seekbar, wired to `playback_control`; status bar text by title format
 
 ### 2. Layout engine and editing
 - [ ] Splitters (h/v), tab stacks, element slots, drag-resize, saved in foobar2000's config (cfg_var) + export file
@@ -54,6 +71,7 @@ media keys, playlists and autoplaylists, context menus (`contextmenu_manager`) a
 - [ ] Host any DUI element (`ui_element` instances) in a slot: stock ones (Album List, Properties, Console,
       Spectrum, Peak meter, Album art, ...) and components' (foo_webview2 panels, waveform minibar, OpenLyrics, ...)
 - [ ] Feed them mdplay's theme through the element callback (colours, fonts, dark mode), so they match
+- [ ] Built-in spectrum and peak meter drawn with the Painter (Wine-safe replacements for Direct2D visualisations)
 - [ ] Your current WebView panels keep working as-is at this point
 
 ### 5. mdplay WebView element (better visualizer feed)
