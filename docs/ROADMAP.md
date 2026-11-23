@@ -1,94 +1,79 @@
-# mdplay roadmap: stock foobar2000 parity
+# mdplay roadmap: a custom user interface for foobar2000
 
-Goal: behave like a stock foobar2000 2.x install (no third-party components), with the user's own
-look and their WebView panels (`profile\foo_uie_webview\*.html`) running unmodified.
+Goal: a foobar2000 **user interface component** (like Default UI, `foo_ui_std`) with the user's own look,
+custom-drawn with markdown-shared-rs, hosting the user's WebView panels. foobar2000 keeps doing everything
+else, so stock behaviour and every installed component come for free.
 
-Architecture (decided 2026-11-23):
-- **Rust core** (audio, playlists, library, tags, title formatting), UI-independent and testable.
-- **Native UI on [markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs)**, the stack mdview and
-  mdedit use: winit window, software painter (`mdshared-ui::gfx`), parley text (`mdshared-text`), and its
-  menus, menu bar, text field, scrollbar, tooltips/toasts, dialog frame, caption buttons/tabs, panes,
-  settings form, command palette, palette/theme, keys, platform layer, placement and shadow.
-  From `mdshared-app`: settings files, single instance (open files into the running player), file
-  watching (library monitoring), fuzzy matching (quick search), crash reports, self-update.
-  Not used: `mdshared-highlight`, the markdown-specific parts of `mdshared-app`.
-  Portable: Windows first, Linux next. No web UI, no Slint, no Skia.
-- **Pinned like the sister apps:** a git dependency on one commit of markdown-shared-rs, following its exact
-  version pins (winit 0.30.13, parley 0.12) and edition 2024 (Rust 1.85+).
+Decided 2026-11-23 (replaces the standalone-player plan in commit 6d32531):
+- **Target:** foobar2000 2.26+ **x64**, portable install at `Desktop\foobar2000` (migrated from x86 on
+  2026-11-23; x86 backup at `Desktop\foobar2000-x86-backup-2026-11-23`). An x86 build is optional, not planned.
+- **Windows only.** foobar2000 is Windows-only; Linux is dropped for mdplay. markdown-shared-rs stays portable
+  for the other apps.
+- **Install:** `profile\user-components-x64\foo_ui_mdplay\foo_ui_mdplay.dll`. Chosen in Preferences > Display >
+  User interface module; Default UI stays installed as the fallback.
+
+## Architecture
+- **C++ shim** (`component/`, MSVC, foobar2000 SDK, like `Desktop\foobar_plugin\component`): registers the
+  `user_interface` service and wraps the SDK services mdplay needs behind a small C ABI. Static CRT (the
+  foo_librespot lesson: foobar2000's bundled msvcp140 must not break loading).
+- **Rust staticlib** (`ui/`): the window, painting, layout engine, elements and theme, linked into the DLL.
+  Talks to foobar2000 only through the shim's C ABI and callbacks (playback, playlist, library, selection).
+- **markdown-shared-rs at a pinned commit** for the painter, text, menus, text field, scrollbar, tooltips,
+  dialog frame, caption buttons/tabs, panes, settings form, palette/theme, keys and platform glue. Exact pins
+  followed (winit 0.30.13, parley 0.12; edition 2024, Rust 1.85+). Check early that the window/event loop can
+  live inside a host process that owns the message loop (foobar2000's main thread); if winit can't, mdplay
+  drives a plain Win32 window and uses only the painter/widgets.
 - **The shared repo stays lean.** Nothing mdplay-only goes into markdown-shared-rs, so it never lands in
-  mdview's or mdedit's exe. mdplay's own widgets (multi-column playlist view with grouping, splitter/tab layout
-  engine and Layout Editing Mode, seek/volume sliders, drag and drop between elements, album-art scaling,
-  webview panel element) live in this repo. A widget moves to the shared repo only if it is truly generic
-  and another app wants it, behind a feature flag if it adds dependencies.
-- **User panels** are embedded webviews (`wry`: WebView2 on Windows, WebKitGTK on Linux) placed in layout
-  slots, with a host API that reproduces foo_uie_webview's, so the same HTML files work in foobar2000 and in
-  mdplay (on Linux through a small `chrome.webview` compatibility shim). Known limit: wry embeds child
-  webviews only under X11, so Wayland sessions need XWayland or another hosting approach.
-- **Platform layer** (mdshared-ui's, plus mdplay's audio output and media keys).
-- **Layout editing** like Default UI: splitters, tab stacks, any element anywhere, saved to `layout.json`.
-- Theme is a data file (colors, fonts, metrics) on top of mdshared palettes, defaulting to the user's dark Inter look.
+  mdview's or mdedit's exe. mdplay's widgets (playlist view, layout engine and editing, sliders, element hosting,
+  album-art scaling) stay here; a widget moves to the shared repo only if it is truly generic and another app
+  wants it, behind a feature flag if it adds dependencies.
 
-Out of scope (third-party in the user's setup): ReFacets, waveform minibar,
-UPnP, ASIO/WASAPI-exclusive outputs, DR meter, OpenLyrics, scrobbling, Discogs/MusicBrainz taggers.
-Spotify is not dropped: it comes back as mdplay's first plugin (Phase 5).
+## What foobar2000 provides (no reimplementation)
+Playback, output, DSP, ReplayGain, gapless, library, search, title formatting (`titleformat_compiler`),
+album art (`album_art_manager_v2`), Properties, Converter, File Operations, Preferences, keyboard shortcuts,
+media keys, playlists and autoplaylists, context menus (`contextmenu_manager`) and main menu
+(`mainmenu_commands`) including every installed component's commands, Spotify via foo_librespot.
 
-## Phase 1: UI shell on markdown-shared-rs
-- [ ] Window loop on mdshared-ui (window, chrome, painter, DPI, redraw on demand with damage rectangles)
-- [ ] Element base in mdplay: hit-testing, focus, keyboard, mouse capture, reusing mdshared menus/text field/scrollbar/tooltips
-- [ ] Layout engine: splitter (h/v), tab stack, element slots; drag-resize; persisted `layout.json`
-- [ ] Layout Editing Mode: replace/split/add-tab/remove/move elements via right-click
-- [ ] Elements: menu bar, toolbar (transport, order, volume, seekbar), playlist view, playlist tabs,
-      playlist manager, status bar, album art, item properties, console
-- [ ] Playlist view: virtualised rows, user columns (title format), album grouping with art column
-- [ ] Theme file (colors, fonts, sizes); default matches the user's foobar2000 look
-- [ ] WebView panel element: one embedded webview per panel, resized/hidden with its slot
+## Phases
+### 1. Skeleton
+- [ ] Shim + staticlib build (x64), install script, selectable as UI module, clean switch back to Default UI
+- [ ] Window with the user's chrome (mdshared caption buttons, dark), painter running, DPI aware
+- [ ] Toolbar: transport, playback order, volume, seekbar, wired to `playback_control`; status bar text by title format
 
-## Phase 2: title formatting and metadata
-- [ ] Full metadata model: every tag field (multi-value), technical info (codec, bitrate, rate, channels)
-- [ ] Title formatting engine: `%field%`, `[...]`, `'literal'`, `$functions` (stock set), `%<multi>%`
-- [ ] Columns, grouping, status bar, window title, sorting all driven by title-format strings
+### 2. Layout engine and editing
+- [ ] Splitters (h/v), tab stacks, element slots, drag-resize, saved in foobar2000's config (cfg_var) + export file
+- [ ] Layout Editing Mode: replace/split/add tab/remove/move/copy-paste elements
+- [ ] Menu bar built from `mainmenu_commands` (all components' items appear), command palette over the same
 
-## Phase 3: panel host API parity (foo_uie_webview)
-- [ ] `getFormattedText`, `getArtwork`, `requestSharedBuffer`, file/dir read, `execute`, metadb handles
-- [ ] Page callbacks: `onPlaybackNewTrack`, `onPlaybackStop`, `onPlaybackPause`, `onPlaybackSeek`,
-      `onVolumeChange`, `onTimer`, playlist callbacks
-- [ ] **Visualizer feed improvements** (the WebView-in-foobar2000 shortcomings):
-  - foobar2000 sends a sliding window with no position, so pages guess new frames from wall time and
-    seam-match overlaps. mdplay adds `Position` (absolute frame of the window start), `StreamId`
-    (changes on new track/seek), and `Latency` to `additionalData`; pages take exactly the new frames.
-  - Window is aligned with what is audible (output latency compensated), not what was decoded.
-  - Tick follows the display refresh instead of a fixed 50 Hz.
-  - Pause/stop are explicit events instead of fingerprinting repeated buffers.
-  - Pre-DSP ("source") and post-DSP ("what you hear") taps both available.
-  - `visualizer_pro.html` gets a small patch to prefer `Position` when present (still works in foobar2000).
+### 3. Playlist elements
+- [ ] Playlist view: virtualised, title-format columns, album grouping with art column, the user's current columns
+- [ ] Selection/focus/playing marks, keyboard navigation, inline search, drag and drop (files, reorder, between lists)
+- [ ] Right-click menu from `contextmenu_manager`; playlist tabs and playlist manager
 
-## Phase 4: stock feature parity
-- [ ] Playback: orders (incl. Shuffle albums/directories, Random), stop after current, queue, follow modes
-- [ ] Output device choice, buffer length, fade on pause/stop/seek, gapless
-- [ ] ReplayGain (modes, preamp, clipping prevention), scanner (track/album)
-- [ ] DSP Manager: stock DSPs (EQ, resampler, skip silence, downmix, etc. per foo_dsp_std)
-- [ ] Media Library: folders, monitoring, Album List (view by title format), library search
-- [ ] Search / filter (stock query syntax: `artist IS x`, `HAS`, `AND/OR/NOT`, `DURING LAST`)
-- [ ] Properties dialog (metadata editing incl. multi-select, technical info, ReplayGain fields)
-- [ ] Converter (stock encoders via command line), File Operations (move/copy/rename by pattern)
-- [ ] Playlists: autoplaylists, sorting by pattern, remove duplicates/dead, locks, `.fpl`/m3u8 import
-- [ ] Context menus (stock layout), keyboard shortcuts (editable), global hotkeys, media keys
-- [ ] Preferences pages mirroring stock structure
-- [ ] Stock visualisations (spectrum, oscilloscope, peak meter, spectrogram) as built-in elements
-- [ ] Console, Playback statistics, Album art viewer, Selection properties, Quick search
+### 4. Hosting Default UI elements
+- [ ] Host any DUI element (`ui_element` instances) in a slot: stock ones (Album List, Properties, Console,
+      Spectrum, Peak meter, Album art, ...) and components' (foo_webview2 panels, waveform minibar, OpenLyrics, ...)
+- [ ] Feed them mdplay's theme through the element callback (colours, fonts, dark mode), so they match
+- [ ] Your current WebView panels keep working as-is at this point
 
-## Phase 5: plugins, Spotify first
-- [ ] Plugin API (Rust trait objects, loaded from `plugins\` as DLLs/.so): input sources for custom URI schemes,
-      UI elements (panels), context-menu commands, preference pages, metadata/artwork providers
-- [ ] **Spotify plugin**, ported from `Desktop\foobar_plugin` (foo_librespot):
-  - Reuses `librespot-bridge` (go-librespot) and its protocol (`proto/PROTOCOL.md`) unchanged; only the
-    client side moves from the C++ foobar2000 component to a Rust plugin. Transport: named pipe on Windows,
-    Unix socket on Linux.
-  - Playback through mdplay's own pipeline (DSP, ReplayGain, visualizer feed), sample-accurate seeks,
-    tags, ReplayGain from Spotify loudness, album art, "Add Spotify link", login/bitrate preferences.
-  - Then its planned features: Spotify tab (library, made-for-you, playlists, search), synced
-    "Spotify · <name>" playlists, Spotify context submenu, link drag-and-drop, `%__spotify%`/`SOURCE` field.
+### 5. mdplay WebView element (better visualizer feed)
+- [ ] mdplay's own WebView2 element, API-compatible with foo_uie_webview/foo_webview2 (`getFormattedText`,
+      `getArtwork`, `requestSharedBuffer`, `onTimer`, `onPlaybackNewTrack`, ...), so the same HTML files run
+- [ ] Feed from `visualisation_stream::get_chunk_absolute`: exactly the samples since the last read, by
+      timestamp, with `Position`, `StreamId` (new track/seek) and `Latency` in `additionalData`; tick at display
+      rate; explicit pause/stop events; optional pre-DSP tap. Ends the overlap guessing and seam matching.
+- [ ] Small patch to `visualizer_pro.html` to prefer `Position` when present (still works under foo_webview2)
 
-## Phase 6: polish
-- [ ] Startup speed, large libraries (100k+ tracks), memory
-- [ ] Import foobar2000 config bits where practical (playlists, columns, layout as a starting point)
+### 6. Spotify
+- [ ] foo_librespot stays a separate component (already works on x64)
+- [ ] Its planned Spotify tab (library, made-for-you, playlists, search) built as an element mdplay can host,
+      plus the synced "Spotify · <name>" playlists and context submenu, per `Desktop\foobar_plugin\ROADMAP.md`
+
+### 7. Polish
+- [ ] Theme file (colours, fonts, metrics) and a theme editor; default = the user's current dark Inter look
+- [ ] Startup cost, memory, large playlists
+- [ ] Optional: import the current DUI layout (`profile\theme.fth`) as a starting layout
+
+## The standalone player in this repo
+The Rust/Slint player in `src/` and `ui/` (own audio engine) is superseded. It stays until the component
+reaches Phase 3, then moves to `archive/standalone/`. Its `docs/MECHANICS.md` remains as reference.

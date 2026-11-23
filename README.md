@@ -1,7 +1,8 @@
 # mdplay
 
-A private, from-scratch music player for Windows modelled on **foobar2000**, written in **Rust** with a **Slint** UI for now (no egui).
-The Slint UI below is being replaced by a custom-drawn UI on [markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs), the stack mdview and mdedit use; see [`docs/ROADMAP.md`](docs/ROADMAP.md).
+**mdplay is becoming a custom user interface component for foobar2000** (x64), drawn with [markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) and hosting the user's WebView panels; see [`docs/ROADMAP.md`](docs/ROADMAP.md).
+
+The code currently in `src/` and `ui/` is the earlier standalone player (Rust + Slint, own audio engine), kept until the component replaces it.
 Playback rules were taken from a static analysis of `foobar2000.exe` (see [`docs/MECHANICS.md`](docs/MECHANICS.md)).
 
 ![mdplay](docs/screenshots/current.png)
