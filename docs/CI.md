@@ -7,8 +7,8 @@ What `.github/workflows/ci.yml` runs, step by step, as the file is. Everything i
 no remote, so nothing has been pushed and GitHub has never seen it. The action versions below match the
 sister repositories (`../hub`, `../markdown-editor-ai`, the two most recently updated) and the releases
 they name exist: `actions/checkout` v7.0.1 and `actions/upload-artifact` v7.0.2 are published; `../mv`
-and `../markdown-shared-rs` are still on `@v4` and should be bumped the same way. `docs/STATE.md`
-records this.
+and `../markdown-shared-rs` are still on `@v4` and are the ones behind. `docs/STATE.md` records that
+this workflow has never run.
 
 ## When it runs
 

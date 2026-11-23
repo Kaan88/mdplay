@@ -123,11 +123,11 @@ a placeholder until Phase 2. The status bar is 26 high at the bottom.
 - **Volume:** foobar2000's -100..0 dB mapped with a square-root curve, `dB = -100 (1-t)^2`, so the
   quiet end is not crammed into the first pixels; the left end is -100 (mute, drawn "mute"); the
   wheel moves 2 dB per notch.
-- **Seekbar:** the groove is drawn whenever the window is; the fill and the knob only while a track
-  plays with a length above zero — the same test that shows the length text
-  (`st.play.playing && len > 0.0`). A drag shows the position; the seek is sent on release, and a
-  drag only starts while playing a track that foobar2000 says is seekable, so a non-seekable stream
-  moves nothing.
+- **Seekbar:** the groove is drawn whenever the window is; the fill only while a track plays with a
+  length above zero — the same test that shows the length text (`st.play.playing && len > 0.0`) — and
+  the knob on top of that only while the pointer is over the seekbar or a drag is in progress. A drag
+  shows the position; the seek is sent on release, and a drag only starts while playing a track that
+  foobar2000 says is seekable, so a non-seekable stream moves nothing.
 - **Menu (≡):** Preferences, Switch to Default UI (opens Preferences > Display, because the core has
   no API to set the module), Exit.
 

@@ -12,7 +12,7 @@ are the ones in `scripts/` and `tests/`; the names and arguments below are their
 |---|---|
 | `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v2`, `src/host.cpp` the SDK wrappers and callbacks, `src/mdplay_abi.h` the C ABI, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
 | `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, layout, painting and input, `ui/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
-| `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `measure.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
+| `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `measure.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
 | `tests/` | `shots.ps1`, the shot runner's wrapper. |
 | `docs/` | `STATE.md`, `PLAN.md`, `DECISIONS.md`, `DESIGN.md`, `CODE.md`, `CI.md`, `PHASE1.md`, `screenshots/`; `MECHANICS.md`, `mechanics.json` and `reverse-engineering/` are reference for the old standalone player. |
 | `archive/standalone/` | The first mdplay, a player with its own audio engine and Slint UI. History; it does not build the component. |
@@ -34,7 +34,7 @@ The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
 | Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
 | Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |
 | C++ | MSVC, Release x64 only. `build.ps1` picks the toolset: `v145` for MSVC 14.5x, else `v143`; `-PlatformToolset` overrides it. |
-| foobar2000 SDK | `component/third_party/foobar2000_sdk` (ignored), put there by `fetch_sdk.ps1`: it keeps an existing copy; else copies from `-From` or the sibling `foobar_plugin` checkout; else downloads `SDK-2026-10-01.7z` (`-Version`) into a fresh temporary folder, checks the archive against a pinned SHA-256 and unpacks it with Windows' own `tar.exe`. `-From none` skips the local copy, so only the download runs (what CI does). `-Dest` is refused if it exists, is not empty and holds no `foobar2000\SDK` marker. |
+| foobar2000 SDK | `component/third_party/foobar2000_sdk` (ignored), put there by `fetch_sdk.ps1`: it keeps an existing copy; else copies from `-From` or the sibling `foobar_plugin` checkout; else downloads `SDK-2026-10-01.7z` (`-Version`) into a fresh temporary folder, checks the archive against a pinned SHA-256 and unpacks it with Windows' own `tar.exe`. `-From none` skips the local copy, so only the download runs; CI does not pass it — `build.ps1` calls the script with no arguments and the default local path does not exist on a runner, so the download is what CI gets. `-Dest` is refused if it exists, is not empty and holds no `foobar2000\SDK\foobar2000_SDK.vcxproj` (a half-made copy must be deleted, or a new `-Dest` given). |
 
 Moving the shared pin is a deliberate step: change both `rev` lines in `ui-rs/Cargo.toml`, build
 mdplay, build the other apps that pin it, and only then commit.
@@ -159,9 +159,10 @@ still alive and its exe is the testbed's own — exactly the check in `scripts/m
 `.\testbed\foobar2000.exe` by itself, with no such instance, starts a visible, unguarded foobar2000
 on the desktop, which is what rule 7 forbids.
 
-Coordinates at 100% in a wide window, from `docs/PHASE1.md`: transport buttons centred at x = 27, 63,
-99, 135, 171, 207, y = 23; order dropdown x 240..390; volume x 416..520; seekbar y 46..76; menu
-button x = client width - 27. Prefer deriving positions from `layout()` the way `shots.rs` does.
+Coordinates at 100% in a wide window, from `docs/PHASE1.md` and `layout()`: transport buttons centred
+at x = 27, 63, 99, 135, 171, 207, y = 23; order dropdown x 240..390; volume x 408..528 (its groove is
+inset 8, so the drawn track is 416..520); seekbar y 46..76; menu button x = client width - 27. Prefer
+deriving positions from `layout()` the way `shots.rs` does.
 
 ## Measure
 
