@@ -4,19 +4,23 @@ Where mdplay stands: what `main` has, what this branch adds, what is built, what
 known to be wrong. Rewritten in place, never appended to; under 150 lines. The plan is
 `docs/PLAN.md`, the choices are `docs/DECISIONS.md`, the code map is `docs/CODE.md`.
 
-Written 2026-11-23, on branch `release-workflow`.
+Written 2026-11-23, on `main`.
 
 ## Branches
 
-| Branch | Head | What it is |
-|---|---|---|
-| `main` | `9044886` | Phase 1, the docs and CI: the component, its scripts, `docs/PHASE1.md`, `CLAUDE.md`, `docs/{PLAN,DECISIONS,DESIGN,CODE,CI}.md`, 43 unit tests, the shot runner, and the CI workflow. The superseded standalone player is in `archive/standalone/`. |
-| `release-workflow` | this branch | `main` plus automatic releases: `CHANGELOG.md`, `.github/workflows/release.yml`, `tools/changelog-notes.ps1` with `tools/test-changelog-notes.ps1`, and the documents. |
-| `conventions` | `9044886` | Merged into `main`; history. |
-| `phase1` | `0a25771` | The Phase 1 line, merged into `main`; history. |
+The repository is private on GitHub (`Kaan88/mdplay`); `main` and `integ-phase2-3` are pushed. The
+pushed history was scrubbed of personal data (all commits are by the `Kaan88` noreply identity); any
+older local clone has different hashes and must not be pushed.
 
-No remote and no tag: nothing has been pushed, so neither workflow has ever run and nothing is known
-to pass.
+| Branch | What it is |
+|---|---|
+| `main` | Phase 1, the docs, CI and automatic releases: the component, its scripts, `CLAUDE.md`, `docs/`, 43 unit tests, the shot runner, `ci.yml`, `release.yml`, `CHANGELOG.md`, `tools/`. The superseded standalone player is in `archive/standalone/`. |
+| `integ-phase2-3` | Not merged, not finally reviewed. `main` as of before the release work plus Phase 2 slices (layout tree, splitters, tab stacks, saved layout, tab clicks) and a basic virtualised playlist view over the active playlist. It has its own `docs/STATE.md`, with 142 tests and 21 shots, and a build of it was installed by the owner. |
+
+Merging `integ-phase2-3` into `main` will conflict in `docs/DECISIONS.md` (both sides use D-013: the
+release decision on `main`, the layout tree on the branch; renumber the release entry to D-016 and
+update its references), `docs/STATE.md` (rewrite, do not merge text), `docs/CI.md` and
+`docs/CODE.md`. The owner decided to review that branch properly before it is merged.
 
 ## What is built
 
@@ -52,7 +56,7 @@ Phase 1, the skeleton. `docs/PHASE1.md` is the account of how it was built:
 
 ## Releases
 
-Added on `release-workflow`, never run (D-013):
+On `main`, never run (D-013):
 
 - **`CHANGELOG.md`** in Keep a Changelog form, newest first, with `## Unreleased` and no version
   heading: nothing is released while the first version heading is absent. It describes what Phase 1
@@ -87,7 +91,7 @@ Not verified:
 
 - **Wine.** The Phase 1 check under Wine has not been done, although D-004 asks for it before a
   phase is merged.
-- **Neither workflow has run on GitHub**: no remote, so the job graph, the action versions, the
+- **Neither workflow has run on GitHub**: the repository was only just pushed, so the job graph, the action versions, the
   runners and `gh release create` are unproven.
 - **No release has been made**: `CHANGELOG.md` still says `## Unreleased`, which is the intended
   state until the owner renames it.
@@ -116,9 +120,9 @@ Not verified:
   `hide` minimizes.
 - **Core dialogs** (Preferences, error popups) are real windows the component cannot move off-screen,
   so automated runs avoid opening them.
-- **CI has never run.** `.github/workflows/ci.yml`, `scripts/check_dll.ps1`, `docs/DESIGN.md` and the
-  pinned-SHA-256 `scripts/fetch_sdk.ps1` are on `main`, but the repository has no remote: nothing is
-  pushed, so no workflow has run and nothing is known to pass.
+- **CI has never been looked at.** `.github/workflows/ci.yml`, `scripts/check_dll.ps1` and the
+  pinned-SHA-256 `scripts/fetch_sdk.ps1` are on `main` and pushed; a run may have started on the
+  push, and its result has not been read.
 - **The release has never run**, and its second half cannot be undone in one step: the tag is pushed
   before `gh release create`, so a failure between them leaves a tag without a release and the next
   push reports `nothing to release` (the tag exists). `docs/CI.md` has the recovery.
@@ -130,7 +134,7 @@ Not verified:
 
 ## Next
 
-Phase 2, layout engine and editing (`docs/PLAN.md`):
+Phase 2, layout engine and editing (`docs/PLAN.md`; slices 1 and 2 exist on `integ-phase2-3`):
 
 1. Splitters (h/v), tab stacks, element slots, drag-resize; the layout saved in foobar2000's config
    (`cfg_var`) and to an export file.
@@ -138,5 +142,7 @@ Phase 2, layout engine and editing (`docs/PLAN.md`):
 3. A menu bar built from `mainmenu_commands`, so every installed component's items appear, and a
    command palette over the same.
 
-Before Phase 2 is called done: the Phase 1 Wine check, and a first CI run once the repository has a
-remote. The first release is the owner renaming `## Unreleased` in `CHANGELOG.md`.
+First, whoever picks this up: read the first CI run on GitHub (`gh run list`), then review
+`integ-phase2-3` (`git diff main...integ-phase2-3`; its last max-effort review was cut off) and merge it
+as described under Branches. The Phase 1 Wine check is still owed. The first release is the owner
+renaming `## Unreleased` in `CHANGELOG.md`, and only after the code has been checked.
