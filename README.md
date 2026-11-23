@@ -2,6 +2,8 @@
 
 **mdplay is becoming a custom user interface component for foobar2000** (x64), drawn with [markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs) and hosting the user's WebView panels; see [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
+**Phase 1 (skeleton) is built**: `component/` (C++ shim) + `ui-rs/` (Rust UI staticlib) produce `foo_ui_mdplay.dll`. Build with `scripts/build.ps1`, try it with `scripts/testbed.ps1` + `scripts\install.ps1`; see [`docs/PHASE1.md`](docs/PHASE1.md).
+
 The code currently in `src/` and `ui/` is the earlier standalone player (Rust + Slint, own audio engine), kept until the component replaces it.
 Playback rules were taken from a static analysis of `foobar2000.exe` (see [`docs/MECHANICS.md`](docs/MECHANICS.md)).
 
