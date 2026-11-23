@@ -1,14 +1,15 @@
 # CI
 
-What `.github/workflows/ci.yml` runs, step by step, as the file is. Everything is on
-`windows-latest`; there is no Linux job and no Wine job.
+What `.github/workflows/ci.yml` and `.github/workflows/release.yml` run, step by step, as the files
+are. Everything is on `windows-latest` except the release's changelog job, which needs only
+PowerShell: there is no Wine job.
 
-**State of the file:** it is committed on branch `conventions` and has never run — the repository has
-no remote, so nothing has been pushed and GitHub has never seen it. The action versions below match the
-sister repositories (`../hub`, `../markdown-editor-ai`, the two most recently updated) and the releases
-they name exist: `actions/checkout` v7.0.1 and `actions/upload-artifact` v7.0.2 are published; `../mv`
-and `../markdown-shared-rs` are still on `@v4` and are the ones behind. `docs/STATE.md` records that
-this workflow has never run.
+**State of the files:** both are committed and neither has ever run — the repository has no remote, so
+nothing has been pushed and GitHub has never seen them. The action versions below match the sister
+repositories (`../hub`, `../markdown-editor-ai`, the two most recently updated) and the releases they
+name exist: `actions/checkout` v7.0.1 and `actions/upload-artifact` v7.0.2 are published; `../mv` and
+`../markdown-shared-rs` are still on `@v4` and are the ones behind. `docs/STATE.md` records that
+neither workflow has run.
 
 ## When it runs
 
@@ -68,7 +69,7 @@ otherwise.
 6. `actions/upload-artifact@v7`, artifact `foo_ui_mdplay`, path
    `dist/foo_ui_mdplay.fb2k-component`, `if-no-files-found: error`, `retention-days: 14`.
 
-## What it does not do
+## What `ci.yml` does not do
 
 - **No Wine check.** D-004 requires every phase to be checked under Wine before it is merged; that
   is done by hand on a Linux machine or WSL2 with a Wine prefix, not here.
@@ -79,7 +80,56 @@ otherwise.
   job; the budgets are checked by hand.
 - **No pixel comparison.** The shot job checks presence, format and paint time only, so a visual
   change that still renders passes.
-- **No install, no publish, no release.** The artifact is the only output.
+- **No install, no publish, no release.** This workflow's artifact is its only output. A release is
+  `release.yml` below.
+
+## Release (`.github/workflows/release.yml`)
+
+A release is a version heading in `CHANGELOG.md`, not a tag typed by hand (D-013). This workflow has
+never run.
+
+**Making a release.**
+
+1. In `CHANGELOG.md`, rename `## Unreleased` to `## 0.1.0 - 2026-11-23` — `X.Y.Z`, optionally with a
+   suffix such as `-beta.1`, and a date. Start a new empty `## Unreleased` above it.
+2. Commit and push to `main`. A push to `main` that touches `CHANGELOG.md` is what releases; nothing
+   else in the repository triggers one.
+3. **Job `changelog`** (`ubuntu-latest`, `pwsh`) runs `tools/test-changelog-notes.ps1`, reads the
+   remote's tags with `git ls-remote`, and runs `tools/changelog-notes.ps1`. The first `## <x.y.z>`
+   heading in the file is the version and the text under it is the notes. No such heading, or the tag
+   `v<version>` already on the remote: it prints `nothing to release` and the run ends successfully,
+   having built nothing.
+4. **Job `release`** (`windows-latest`, `needs: changelog`, and only when a release is due) does what
+   `ci.yml` does: `actions/checkout@v7`, `dtolnay/rust-toolchain@master` (1.99.1, MSVC target),
+   `Swatinem/rust-cache@v2` with key `release`, `cargo test --release --workspace --no-fail-fast` in
+   `ui-rs`, `./scripts/build.ps1`, `./scripts/check_dll.ps1`. Then it renames
+   `dist/foo_ui_mdplay.fb2k-component` to `dist/foo_ui_mdplay-<version>.fb2k-component`, writes
+   `dist/SHA256SUMS` (`<sha256>  foo_ui_mdplay-<version>.fb2k-component`, the format `sha256sum -c`
+   reads), and writes the entry to `dist/release-notes.md`.
+5. It tags the commit it built — `v<version>`, annotated, pushed to `origin` — and then runs
+   `gh release create <tag>` with `--verify-tag`, title `mdplay <version>`, `--notes-file
+   dist/release-notes.md`, and the component and `SHA256SUMS` attached. A version with a suffix is
+   marked a pre-release; a plain one is a normal release, which is what `releases/latest` finds. It
+   is never a draft.
+
+**Its rules and limits.**
+
+- **Triggers:** `push` to `main` with `paths: CHANGELOG.md`, and `workflow_dispatch`. Nothing else.
+- **Concurrency:** group `release`, `cancel-in-progress: false` — a second release waits for the first
+  and no run is cancelled half way through pushing a tag.
+- **Permissions:** `contents: read` for the workflow; `contents: write` only on the `release` job,
+  which needs it for the tag push and the release.
+- **The tag is made after the build**, so a failed build or a failed check leaves no tag. If the tag
+  push succeeds and `gh release create` fails, the tag exists with no release and the next push says
+  `nothing to release`: delete the tag (`git push origin :refs/tags/v<version>`) and run
+  `workflow_dispatch` on `main`, or publish that tag's release by hand.
+- **`workflow_dispatch` runs on the branch it is started on** and tags that commit: run it on `main`.
+- **Nothing is signed, and there is no updater.** The assets are the component and `SHA256SUMS`; no
+  installer, no manifest, no signature.
+- **It does not check the DLL's version** (it has none: `component/` has no version resource) and it
+  does not touch `ui-rs/Cargo.toml`. The version exists in `CHANGELOG.md` and in the tag.
+- **It must run on Windows for the build**: the changelog job takes seconds and fails before the
+  build, which is the point of splitting them.
 
 ## Running the same things locally
 
@@ -92,6 +142,14 @@ cd ..
 .\tests\shots.ps1
 .\scripts\build.ps1
 .\scripts\check_dll.ps1
+```
+
+The release has no local equivalent beyond those, except the changelog half, which runs on its own:
+
+```powershell
+pwsh tools\test-changelog-notes.ps1      # the parser's self-test, no git, no network
+pwsh tools\changelog-notes.ps1           # the newest entry, or "nothing to release"
+pwsh tools\changelog-notes.ps1 -ExistingTags v0.1.0
 ```
 
 `docs/CODE.md` has the full set, including the testbed and the measurements. CI is the confirmation

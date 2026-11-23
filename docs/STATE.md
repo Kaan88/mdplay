@@ -4,29 +4,19 @@ Where mdplay stands: what `main` has, what this branch adds, what is built, what
 known to be wrong. Rewritten in place, never appended to; under 150 lines. The plan is
 `docs/PLAN.md`, the choices are `docs/DECISIONS.md`, the code map is `docs/CODE.md`.
 
-Written 2026-11-23, on branch `conventions`.
+Written 2026-11-23, on branch `release-workflow`.
 
 ## Branches
 
 | Branch | Head | What it is |
 |---|---|---|
-| `main` | `ca42cb8` | Phase 1 merged (`2988969`): the component, its scripts, `docs/PHASE1.md`, `docs/ROADMAP.md`. The first mdplay, a standalone player, is still at the repository root (`Cargo.toml`, `src/`, `ui/`). No `CLAUDE.md`, no `docs/DECISIONS.md`, no `docs/PLAN.md`, no unit tests, no shot runner, and the 200 ms poll still runs always. |
-| `conventions` | this branch | `main` plus what `git log main..conventions` lists: the first four by subject are below, the rest are the documentation corrections and the CI, SDK-download and DLL-check groundwork. |
+| `main` | `9044886` | Phase 1, the docs and CI: the component, its scripts, `docs/PHASE1.md`, `CLAUDE.md`, `docs/{PLAN,DECISIONS,DESIGN,CODE,CI}.md`, 43 unit tests, the shot runner, and the CI workflow. The superseded standalone player is in `archive/standalone/`. |
+| `release-workflow` | this branch | `main` plus automatic releases: `CHANGELOG.md`, `.github/workflows/release.yml`, `tools/changelog-notes.ps1` with `tools/test-changelog-notes.ps1`, and the documents. |
+| `conventions` | `9044886` | Merged into `main`; history. |
 | `phase1` | `0a25771` | The Phase 1 line, merged into `main`; history. |
 
-No remote and no tag: nothing has been pushed, and the CI workflow has never run (see open items).
-
-### The first four commits `conventions` adds over `main`
-
-1. `0a7ffa2` *mdplay: move the superseded standalone player to archive/standalone* — the repository
-   root no longer builds a program.
-2. `f60b6f0` *docs: CLAUDE.md, DECISIONS.md and PLAN.md in the owner's conventions* — `ROADMAP.md` is
-   folded into `PLAN.md` and removed; the README describes the component.
-3. `86f087e` *mdplay: unit tests, fmt and clippy clean, no CPU at idle* — 43 unit tests against a
-   fake of the shim; the always-on 200 ms poll replaced by a timer that runs only while a track
-   plays, is not paused and the window is visible (D-011); `scripts/measure.ps1`.
-4. `d603969` *mdplay: a headless shot runner for the interface states* — eleven states rendered to
-   PNG with no window and no foobar2000, with the warm paint time of each.
+No remote and no tag: nothing has been pushed, so neither workflow has ever run and nothing is known
+to pass.
 
 ## What is built
 
@@ -60,6 +50,24 @@ Phase 1, the skeleton. `docs/PHASE1.md` is the account of how it was built:
   and `scale-150` have sizes of their own, so they are compared with nothing) and that each paints
   in under 100 ms.
 
+## Releases
+
+Added on `release-workflow`, never run (D-013):
+
+- **`CHANGELOG.md`** in Keep a Changelog form, newest first, with `## Unreleased` and no version
+  heading: nothing is released while the first version heading is absent. It describes what Phase 1
+  does in plain words.
+- **`.github/workflows/release.yml`**: a push to `main` that touches `CHANGELOG.md`, or
+  `workflow_dispatch`. Job `changelog` (ubuntu, `pwsh`) tests and runs `tools/changelog-notes.ps1`
+  against the remote's tags and reports `nothing to release` when there is no version heading or the
+  tag already exists. Job `release` (windows, only when a release is due) runs the same toolchain,
+  cache, tests, `scripts/build.ps1` and `scripts/check_dll.ps1` as `ci.yml`, names the package
+  `foo_ui_mdplay-<version>.fb2k-component`, writes `SHA256SUMS`, tags the built commit
+  `v<version>` and publishes a GitHub release with the changelog entry as its notes. `docs/CI.md`
+  has the steps and how to recover a half-finished release.
+- **The version lives in `CHANGELOG.md` only**: the DLL has no version resource and neither file
+  has a version that the other must match.
+
 ## What was verified, and what was not
 
 Verified in the testbed (foobar2000 2.26.3 x64, off-screen, silent) when Phase 1 was made; the
@@ -67,10 +75,22 @@ detail is in `docs/PHASE1.md`, "Verification". In short: a clean build; the DLL 
 selected; play, pause, stop, seek, next/prev/random, the order dropdown, volume and the menu work;
 closing exits cleanly; the DLL is 2.6 MB and imports only system DLLs plus `shared.dll`.
 
+Verified for the releases on 2026-11-23, without running a workflow: both workflow files parse as
+YAML; the two `tools/` scripts parse and `tools/test-changelog-notes.ps1` passes locally (39 checks,
+including no heading, a version, a suffix, an existing tag and CRLF line endings); and every
+PowerShell step of both jobs was taken out of the file and run the way a runner runs it, against a
+scratch git repository with a bare remote, with a dummy package and `gh` stubbed (29 checks): the
+version and notes it reads, the rename, `SHA256SUMS`, the tag on the built commit, and the argument
+list given to `gh release create`.
+
 Not verified:
 
 - **Wine.** The Phase 1 check under Wine has not been done, although D-004 asks for it before a
   phase is merged.
+- **Neither workflow has run on GitHub**: no remote, so the job graph, the action versions, the
+  runners and `gh release create` are unproven.
+- **No release has been made**: `CHANGELOG.md` still says `## Unreleased`, which is the intended
+  state until the owner renames it.
 - **DPI and monitors.** Only 100% on one monitor has been seen; `WM_DPICHANGED` is unexercised.
 - **`override_statusbar_text`**: implemented, never provoked by the core in the testbed.
 - **Placement restore**: checked in an on-screen run before test mode existed, not since.
@@ -97,9 +117,12 @@ Not verified:
 - **Core dialogs** (Preferences, error popups) are real windows the component cannot move off-screen,
   so automated runs avoid opening them.
 - **CI has never run.** `.github/workflows/ci.yml`, `scripts/check_dll.ps1`, `docs/DESIGN.md` and the
-  pinned-SHA-256 `scripts/fetch_sdk.ps1` are all committed on this branch, but the repository has no
-  remote: nothing is pushed, so no workflow has run and nothing is known to pass.
-- **`docs/PLAN.md` ticks "CI" as done in Phase 1**; the workflow is in a commit now, but it has never
+  pinned-SHA-256 `scripts/fetch_sdk.ps1` are on `main`, but the repository has no remote: nothing is
+  pushed, so no workflow has run and nothing is known to pass.
+- **The release has never run**, and its second half cannot be undone in one step: the tag is pushed
+  before `gh release create`, so a failure between them leaves a tag without a release and the next
+  push reports `nothing to release` (the tag exists). `docs/CI.md` has the recovery.
+- **`docs/PLAN.md` ticks "CI" as done in Phase 1**; the workflow is on `main` now, but it has never
   run (see above).
 - **`docs/PHASE1.md` describes the always-on 200 ms poll**; D-011 and `86f087e` replaced it with a
   timer that runs only while playing and visible. That document is the record of Phase 1, not of
@@ -116,4 +139,4 @@ Phase 2, layout engine and editing (`docs/PLAN.md`):
    command palette over the same.
 
 Before Phase 2 is called done: the Phase 1 Wine check, and a first CI run once the repository has a
-remote.
+remote. The first release is the owner renaming `## Unreleased` in `CHANGELOG.md`.

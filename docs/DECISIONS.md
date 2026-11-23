@@ -23,6 +23,7 @@ could otherwise make again, differently, without knowing.
 | How it is built (window, ABI, panics) | D-006, D-007 |
 | How it is tested | D-009, D-010 |
 | Idle cost | D-011 |
+| Releases | D-013 |
 
 ---
 
@@ -191,3 +192,23 @@ the shared repo, and mdplay will swap its own copies for it in a later step.
 Why: no duplicate work, and the shared repo stays lean.
 
 Would overturn it: nothing foreseen.
+
+## D-013. A release is a version heading in CHANGELOG.md on main, never a tag by hand
+
+**2026-11-23.** `CHANGELOG.md` at the repository root is the one place a version is written. A push
+to `main` that touches it, or `workflow_dispatch` on `main`, runs `.github/workflows/release.yml`: the
+first `## <x.y.z>` heading that is not `## Unreleased` is the version, the text under it is the release
+notes, and the tag is `v<version>`. The workflow builds and checks the component exactly as `ci.yml`
+does, packages `foo_ui_mdplay-<version>.fb2k-component`, writes `SHA256SUMS`, tags the commit it built
+and publishes a GitHub release (a pre-release when the version has a suffix; never a draft). While the
+first heading is `## Unreleased`, or the tag already exists, it says `nothing to release` and builds
+nothing. Only the owner renames `## Unreleased`; nothing releases by itself.
+
+Why: the component had no version anywhere — the DLL carries no version resource (`component/` has no
+`.rc`), and `ui-rs/Cargo.toml`'s crate version is the staticlib's, not the component's — so a release
+needs one authoritative number, and the one file a release must edit by hand should be the file it
+takes its notes from. Tagging by hand would allow a tag with no notes and no build that produced it.
+
+Would overturn it: a version that must be read from the binary (a version resource that Preferences >
+Components shows) — then the resource holds the number and the workflow checks `CHANGELOG.md` against
+it; or releases made somewhere other than GitHub releases of this repository.

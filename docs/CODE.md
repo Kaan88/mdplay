@@ -14,7 +14,9 @@ are the ones in `scripts/` and `tests/`; the names and arguments below are their
 | `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, layout, painting and input, `ui/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
 | `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `measure.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
 | `tests/` | `shots.ps1`, the shot runner's wrapper. |
+| `tools/` | The release's scripts: `changelog-notes.ps1` reads `CHANGELOG.md` for the version, the notes and whether anything is due; `test-changelog-notes.ps1` is its self-test. |
 | `docs/` | `STATE.md`, `PLAN.md`, `DECISIONS.md`, `DESIGN.md`, `CODE.md`, `CI.md`, `PHASE1.md`, `screenshots/`; `MECHANICS.md`, `mechanics.json` and `reverse-engineering/` are reference for the old standalone player. |
+| `CHANGELOG.md` | The versions, newest first, and the release notes: the first `## <x.y.z>` heading is the release. See `docs/CI.md`. |
 | `archive/standalone/` | The first mdplay, a player with its own audio engine and Slint UI. History; it does not build the component. |
 | `research/` | Notes from before the component. History. |
 | `dist/` | Build output: `foo_ui_mdplay.fb2k-component`. Ignored. |
@@ -219,3 +221,16 @@ Default UI stays installed: without `foo_ui_std.dll` foobar2000 2.26.3 refuses t
 
 `.github/workflows/ci.yml` runs fmt, clippy, the tests, the shot runner and the DLL build on
 `windows-latest`; `docs/CI.md` lists the steps. Run all of it locally first and let CI confirm.
+
+## Release
+
+`.github/workflows/release.yml` releases without being tagged by hand: a push to `main` that touches
+`CHANGELOG.md` reads its first `## <x.y.z>` heading, builds and checks the component, tags the commit
+`v<version>` and publishes a GitHub release with the entry as its notes (D-013). Renaming
+`## Unreleased` is the owner's act, and nothing releases while it is still called that.
+`docs/CI.md` has the steps and the recovery; the two scripts run on their own:
+
+```powershell
+pwsh tools\test-changelog-notes.ps1     # the parser's self-test, no git and no network
+pwsh tools\changelog-notes.ps1          # version, notes, or "nothing to release"
+```
