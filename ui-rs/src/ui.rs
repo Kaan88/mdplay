@@ -1,0 +1,592 @@
+//! The window's content: state, layout, painting and input. No Win32 calls here (win.rs owns the
+//! window); everything is in logical px and drawn with mdshared's `Painter` into a `Bitmap`.
+
+use crate::host::{self, PlayState};
+use crate::theme::{self, ACCENT, BAR, BG, HOVER, LINE, MUTED, PRESS, TEXT};
+use mdshared_text::Bitmap;
+use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
+use mdshared_ui::glyph;
+use mdshared_ui::menu::{Item, Menu};
+use mdshared_ui::theme::Palette;
+
+pub const STATUS_PLAYING: &str =
+    "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
+pub const STATUS_STOPPED: &str = "Playback stopped.";
+const TITLE_SCRIPT: &str = "[%artist% - ]%title%";
+
+const TOOL_H: f32 = 46.0;
+const SEEK_H: f32 = 30.0;
+const STATUS_H: f32 = 26.0;
+const BTN: f32 = 34.0;
+pub const MIN_W: f32 = 520.0;
+pub const MIN_H: f32 = 260.0;
+
+/// What the UI asks of foobar2000. Collected during input handling and run by win.rs after the
+/// app state is released, because the host may call back into the UI synchronously.
+#[derive(Clone, Debug)]
+pub enum Action {
+    Pb(i32),
+    Seek(f64),
+    Volume(f32),
+    Order(i32),
+    Cmd(i32),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hit {
+    None,
+    Button(usize),
+    Order,
+    Volume,
+    Seek,
+    Menu,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Choice {
+    Order(i32),
+    Preferences,
+    SwitchDefault,
+    Exit,
+}
+
+const BUTTONS: [(i32, &str); 6] = [
+    (host::PB_STOP, "Stop"),
+    (host::PB_PLAY, "Play"),
+    (host::PB_PAUSE, "Pause"),
+    (host::PB_PREV, "Previous"),
+    (host::PB_NEXT, "Next"),
+    (host::PB_RANDOM, "Random"),
+];
+
+#[derive(Default, Clone, PartialEq)]
+struct State {
+    play: PlayState,
+    position: f64,
+    length: f64,
+    volume: f32,
+    order_names: Vec<String>,
+    order_active: i32,
+}
+
+struct Lay {
+    buttons: [Rect; 6],
+    order: Rect,
+    volume: Rect,
+    volume_text: Rect,
+    menu: Rect,
+    seek: Rect,
+    time_l: Rect,
+    time_r: Rect,
+    main: Rect,
+    status: Rect,
+}
+
+fn layout(w: f32, h: f32) -> Lay {
+    let mut buttons = [Rect::default(); 6];
+    let by = (TOOL_H - BTN) / 2.0;
+    for (i, b) in buttons.iter_mut().enumerate() {
+        *b = Rect::new(10.0 + i as f32 * (BTN + 2.0), by, BTN, BTN);
+    }
+    let order = Rect::new(buttons[5].right() + 16.0, (TOOL_H - 28.0) / 2.0, 150.0, 28.0);
+    let volume = Rect::new(order.right() + 18.0, (TOOL_H - 28.0) / 2.0, 120.0, 28.0);
+    let volume_text = Rect::new(volume.right() + 8.0, volume.y, 62.0, 28.0);
+    let menu = Rect::new(w - 10.0 - BTN, by, BTN, BTN);
+    let seek_y = TOOL_H;
+    let time_l = Rect::new(14.0, seek_y, 58.0, SEEK_H);
+    let time_r = Rect::new(w - 14.0 - 58.0, seek_y, 58.0, SEEK_H);
+    let seek = Rect::new(time_l.right() + 4.0, seek_y, (time_r.x - time_l.right() - 8.0).max(10.0), SEEK_H);
+    let status = Rect::new(0.0, h - STATUS_H, w, STATUS_H);
+    let main = Rect::new(0.0, TOOL_H + SEEK_H, w, (status.y - TOOL_H - SEEK_H).max(0.0));
+    Lay { buttons, order, volume, volume_text, menu, seek, time_l, time_r, main, status }
+}
+
+/// Slider position (0..1) of a dB value: a square-root curve, so the quiet end is not crammed
+/// into the first pixels of the track. -100 dB (foobar2000's mute) is the left end, 0 dB the right.
+fn vol_to_t(db: f32) -> f32 {
+    1.0 - (-db.clamp(-100.0, 0.0) / 100.0).sqrt()
+}
+fn t_to_vol(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 { -100.0 } else { -100.0 * (1.0 - t) * (1.0 - t) }
+}
+
+pub fn fmt_time(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+pub struct App {
+    gfx: Gfx,
+    bmp: Bitmap,
+    pub scale: f32,
+    w: f32,
+    h: f32,
+    pal: Palette,
+    st: State,
+    hover: Hit,
+    pressed: Hit,
+    seek_drag: Option<f64>,
+    vol_drag: bool,
+    menu: Option<Menu<Choice>>,
+    status_override: Option<String>,
+    status: String,
+    pub title: String,
+    pub pending: Vec<Action>,
+    pub dirty: bool,
+}
+
+impl App {
+    pub fn new(scale: f32, w_px: u32, h_px: u32) -> App {
+        let mut app = App {
+            gfx: Gfx::new(),
+            bmp: Bitmap::new(1, 1),
+            scale,
+            w: 0.0,
+            h: 0.0,
+            pal: theme::palette(),
+            st: State::default(),
+            hover: Hit::None,
+            pressed: Hit::None,
+            seek_drag: None,
+            vol_drag: false,
+            menu: None,
+            status_override: None,
+            status: STATUS_STOPPED.into(),
+            title: "mdplay".into(),
+            pending: Vec::new(),
+            dirty: true,
+        };
+        app.resize(w_px, h_px, scale);
+        app.refresh();
+        app
+    }
+
+    pub fn resize(&mut self, w_px: u32, h_px: u32, scale: f32) {
+        let (w_px, h_px) = (w_px.max(1), h_px.max(1));
+        self.scale = scale;
+        self.w = w_px as f32 / scale;
+        self.h = h_px as f32 / scale;
+        if self.bmp.width != w_px || self.bmp.height != h_px {
+            self.bmp = Bitmap::new(w_px, h_px);
+        }
+        self.dirty = true;
+    }
+
+    pub fn bitmap(&self) -> &Bitmap {
+        &self.bmp
+    }
+
+    pub fn set_status_override(&mut self, text: Option<String>) {
+        self.status_override = text;
+        self.dirty = true;
+    }
+
+    /// Re-reads everything from foobar2000 (called on events and on the timer). Sets `dirty` when
+    /// something visible changed.
+    pub fn refresh(&mut self) {
+        let play = host::pb_state();
+        let mut st = State {
+            play,
+            position: if play.playing { host::pb_position() } else { 0.0 },
+            length: if play.playing { host::pb_length() } else { 0.0 },
+            volume: host::volume_get(),
+            order_names: std::mem::take(&mut self.st.order_names),
+            order_active: host::order_get(),
+        };
+        // The order list rarely changes; re-read it only when its size could have.
+        if st.order_names.is_empty() || self.menu.is_none() && self.st.order_active != st.order_active {
+            st.order_names = host::order_names();
+        }
+        if self.seek_drag.is_some() {
+            st.position = self.st.position;
+        }
+        if st != self.st {
+            self.st = st;
+            self.dirty = true;
+        }
+        let status = if play.playing {
+            host::format_playing(STATUS_PLAYING).unwrap_or_default()
+        } else {
+            STATUS_STOPPED.to_string()
+        };
+        if status != self.status {
+            self.status = status;
+            self.dirty = true;
+        }
+        let title = match play.playing.then(|| host::format_playing(TITLE_SCRIPT)).flatten() {
+            Some(t) if !t.is_empty() => format!("{t} [mdplay]"),
+            _ => "mdplay".to_string(),
+        };
+        self.title = title;
+    }
+
+    // ---- painting ----
+
+    pub fn paint(&mut self) {
+        let lay = layout(self.w, self.h);
+        let pal = self.pal;
+        let st = self.st.clone();
+        let (hover, pressed) = (self.hover, self.pressed);
+        let seek_pos = self.seek_drag.unwrap_or(st.position);
+        let status = self.status_override.clone().unwrap_or_else(|| self.status.clone());
+        let (w, h) = (self.w, self.h);
+        let kind = self.menu_kind();
+        let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+
+        p.fill(Rect::new(0.0, 0.0, w, h), BG);
+        p.fill(Rect::new(0.0, 0.0, w, TOOL_H + SEEK_H), BAR);
+        p.fill(Rect::new(0.0, TOOL_H + SEEK_H - 1.0 / self.scale, w, 1.0 / self.scale), LINE);
+
+        // Transport buttons.
+        for (i, r) in lay.buttons.iter().enumerate() {
+            let state = hit_state(hover, pressed, Hit::Button(i));
+            if state > 0 {
+                p.rbox(*r, 6.0, if state == 2 { PRESS } else { HOVER });
+            }
+            let on = (i == 1 && st.play.playing && !st.play.paused) || (i == 2 && st.play.paused);
+            let enabled = match i {
+                0 | 2 => st.play.playing,
+                _ => true,
+            };
+            let col = if on { ACCENT } else if enabled { TEXT } else { mix(TEXT, BAR, 0.65) };
+            transport_icon(&mut p, i, r.cx(), r.cy(), col);
+        }
+
+        // Playback order dropdown.
+        let state = hit_state(hover, pressed, Hit::Order);
+        let open = kind == Some(MenuKind::Order);
+        let fill = if open || state == 2 { PRESS } else if state == 1 { HOVER } else { pal.field };
+        p.frame(lay.order, 6.0, fill, if open { ACCENT } else { LINE });
+        let label = st
+            .order_names
+            .get(st.order_active.max(0) as usize)
+            .map(String::as_str)
+            .unwrap_or("Playback order");
+        p.text(Face::Ui, 13.0, lay.order.x + 10.0, lay.order.cy(), label, TEXT, lay.order.w - 36.0);
+        p.icon(glyph::DOWN, 14.0, lay.order.right() - 15.0, lay.order.cy(), MUTED);
+
+        // Volume.
+        let t = vol_to_t(st.volume);
+        slider(&mut p, lay.volume, t, hover == Hit::Volume || self.vol_drag);
+        let vtxt = if st.volume <= -99.9 {
+            "mute".to_string()
+        } else if st.volume > -0.05 {
+            "0 dB".to_string()
+        } else {
+            format!("{:.1} dB", st.volume)
+        };
+        p.text(Face::Ui, 12.0, lay.volume_text.x, lay.volume_text.cy(), &vtxt, MUTED, lay.volume_text.w);
+
+        // Menu button.
+        let state = hit_state(hover, pressed, Hit::Menu);
+        let open = kind == Some(MenuKind::Main);
+        if state > 0 || open {
+            p.rbox(lay.menu, 6.0, if state == 2 || open { PRESS } else { HOVER });
+        }
+        p.icon(HAMBURGER, 18.0, lay.menu.cx(), lay.menu.cy(), TEXT);
+
+        // Seekbar with times.
+        let len = st.length.max(0.0);
+        let frac = if len > 0.0 { (seek_pos / len).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        p.text(Face::Ui, 12.0, lay.time_l.x, lay.time_l.cy(), &fmt_time(if st.play.playing { seek_pos } else { 0.0 }), MUTED, lay.time_l.w);
+        if st.play.playing && len > 0.0 {
+            p.text_right(Face::Ui, 12.0, lay.time_r.right(), lay.time_r.cy(), &fmt_time(len), MUTED);
+        }
+        let active = hover == Hit::Seek || self.seek_drag.is_some();
+        let seekable = st.play.playing && len > 0.0;
+        seek_bar(&mut p, lay.seek, frac, active && seekable, seekable);
+
+        // Main area placeholder.
+        p.text_center(Face::Ui, 15.0, lay.main, "Layout comes in Phase 2", mix(MUTED, BG, 0.35));
+
+        // Status bar.
+        p.fill(lay.status, BAR);
+        p.fill(Rect::new(0.0, lay.status.y, w, 1.0 / self.scale), LINE);
+        p.text(Face::Ui, 12.0, 10.0, lay.status.cy() + 0.5, &status, MUTED, w - 20.0);
+
+        // Popup menu last, over everything.
+        if let Some(menu) = &mut self.menu {
+            menu.draw(&mut p, &pal, w, h);
+        }
+        self.dirty = false;
+    }
+
+    fn menu_kind(&self) -> Option<MenuKind> {
+        let m = self.menu.as_ref()?;
+        Some(if m.items.iter().any(|i| matches!(i.id, Choice::Order(_))) { MenuKind::Order } else { MenuKind::Main })
+    }
+
+    // ---- input ----
+
+    fn hit(&self, x: f32, y: f32) -> Hit {
+        let lay = layout(self.w, self.h);
+        if let Some(i) = lay.buttons.iter().position(|r| r.contains(x, y)) {
+            return Hit::Button(i);
+        }
+        if lay.order.contains(x, y) {
+            Hit::Order
+        } else if lay.volume.contains(x, y) {
+            Hit::Volume
+        } else if lay.menu.contains(x, y) {
+            Hit::Menu
+        } else if lay.seek.contains(x, y) {
+            Hit::Seek
+        } else {
+            Hit::None
+        }
+    }
+
+    pub fn mouse_move(&mut self, px: i32, py: i32) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if let Some(menu) = &mut self.menu {
+            if menu.pointer(x, y) {
+                self.dirty = true;
+            }
+            return;
+        }
+        let lay = layout(self.w, self.h);
+        if self.vol_drag {
+            self.set_volume_from(&lay, x);
+            return;
+        }
+        if self.seek_drag.is_some() {
+            self.seek_drag = Some(self.seek_pos_at(&lay, x));
+            self.dirty = true;
+            return;
+        }
+        let h = self.hit(x, y);
+        if h != self.hover {
+            self.hover = h;
+            self.dirty = true;
+        }
+    }
+
+    pub fn mouse_leave(&mut self) {
+        if self.hover != Hit::None {
+            self.hover = Hit::None;
+            self.dirty = true;
+        }
+    }
+
+    pub fn mouse_down(&mut self, px: i32, py: i32) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if let Some(menu) = &mut self.menu {
+            menu.pointer(x, y);
+            if !menu.contains(x, y) {
+                self.close_menu();
+            }
+            self.dirty = true;
+            return;
+        }
+        let lay = layout(self.w, self.h);
+        let h = self.hit(x, y);
+        self.pressed = h;
+        match h {
+            Hit::Volume => {
+                self.vol_drag = true;
+                self.set_volume_from(&lay, x);
+            }
+            Hit::Seek if self.st.play.playing && self.st.length > 0.0 && self.st.play.seekable => {
+                self.seek_drag = Some(self.seek_pos_at(&lay, x));
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    pub fn mouse_up(&mut self, px: i32, py: i32) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.menu.is_some() {
+            if let Some(menu) = &mut self.menu {
+                menu.pointer(x, y);
+            }
+            if let Some(c) = self.menu.as_ref().filter(|m| m.contains(x, y)).and_then(|m| m.chosen()) {
+                self.close_menu();
+                self.choose(c);
+            }
+            return;
+        }
+        let pressed = std::mem::replace(&mut self.pressed, Hit::None);
+        self.vol_drag = false;
+        if let Some(pos) = self.seek_drag.take() {
+            self.pending.push(Action::Seek(pos));
+            self.st.position = pos;
+        } else if pressed != Hit::None && pressed == self.hit(x, y) {
+            let lay = layout(self.w, self.h);
+            match pressed {
+                Hit::Button(i) => self.pending.push(Action::Pb(BUTTONS[i].0)),
+                Hit::Order => self.open_order_menu(&lay),
+                Hit::Menu => self.open_main_menu(&lay),
+                _ => {}
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.menu.is_some() {
+            if let Some(m) = &mut self.menu {
+                if m.scrolls() && m.scroll_by(-notches * 32.0) {
+                    self.dirty = true;
+                }
+            }
+            return;
+        }
+        if self.hit(x, y) == Hit::Volume {
+            let db = (self.st.volume + notches * 2.0).clamp(-100.0, 0.0);
+            self.st.volume = db;
+            self.pending.push(Action::Volume(db));
+            self.dirty = true;
+        }
+    }
+
+    /// A key press the window did not get from the menu: returns true if consumed here.
+    pub fn key_down(&mut self, vk: u32) -> bool {
+        const VK_ESCAPE: u32 = 0x1B;
+        const VK_RETURN: u32 = 0x0D;
+        const VK_UP: u32 = 0x26;
+        const VK_DOWN: u32 = 0x28;
+        if let Some(menu) = &mut self.menu {
+            match vk {
+                VK_ESCAPE => self.close_menu(),
+                VK_UP => menu.step(false),
+                VK_DOWN => menu.step(true),
+                VK_RETURN => {
+                    if let Some(c) = menu.chosen() {
+                        self.close_menu();
+                        self.choose(c);
+                    }
+                }
+                _ => {}
+            }
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    fn close_menu(&mut self) {
+        self.menu = None;
+        self.pressed = Hit::None;
+        self.dirty = true;
+    }
+
+    fn choose(&mut self, c: Choice) {
+        self.pending.push(match c {
+            Choice::Order(i) => Action::Order(i),
+            Choice::Preferences => Action::Cmd(host::CMD_PREFERENCES),
+            Choice::SwitchDefault => Action::Cmd(host::CMD_SWITCH_DEFAULT_UI),
+            Choice::Exit => Action::Cmd(host::CMD_EXIT),
+        });
+    }
+
+    fn open_order_menu(&mut self, lay: &Lay) {
+        self.st.order_names = host::order_names();
+        self.st.order_active = host::order_get();
+        let items = self
+            .st
+            .order_names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Item::new(Choice::Order(i as i32), n.clone()).checked(i as i32 == self.st.order_active))
+            .collect();
+        self.menu = Some(Menu::new(items, lay.order.x, lay.order.bottom() + 4.0, false));
+    }
+
+    fn open_main_menu(&mut self, lay: &Lay) {
+        let items = vec![
+            Item::new(Choice::Preferences, "Preferences..."),
+            Item::new(Choice::SwitchDefault, "Switch to Default UI..."),
+            Item::new(Choice::Exit, "Exit").sep().icon(glyph::POWER),
+        ];
+        self.menu = Some(Menu::new(items, lay.menu.right(), lay.menu.bottom() + 4.0, true));
+    }
+
+    fn set_volume_from(&mut self, lay: &Lay, x: f32) {
+        let track = lay.volume.inset(8.0);
+        let t = ((x - track.x) / track.w.max(1.0)).clamp(0.0, 1.0);
+        let db = t_to_vol(t);
+        if (db - self.st.volume).abs() > 0.05 {
+            self.st.volume = db;
+            self.pending.push(Action::Volume(db));
+            self.dirty = true;
+        }
+    }
+
+    fn seek_pos_at(&self, lay: &Lay, x: f32) -> f64 {
+        let track = lay.seek.inset(6.0);
+        let t = ((x - track.x) / track.w.max(1.0)).clamp(0.0, 1.0) as f64;
+        t * self.st.length
+    }
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum MenuKind {
+    Order,
+    Main,
+}
+
+/// 0 idle, 1 hover, 2 pressed.
+fn hit_state(hover: Hit, pressed: Hit, which: Hit) -> u8 {
+    if pressed == which && hover == which {
+        2
+    } else if hover == which && pressed == Hit::None {
+        1
+    } else {
+        0
+    }
+}
+
+const HAMBURGER: &str = "M2.5 4h11M2.5 8h11M2.5 12h11";
+const SHUFFLE: &str = "M1.5 4.5h2.2c3.2 0 4 7 7.2 7H14M1.5 11.5h2.2c1.1 0 1.9-.9 2.6-2M9.2 6.4c.5-1 1.5-1.9 2.6-1.9H14M12 2.5l2 2-2 2M12 9.5l2 2-2 2";
+
+fn transport_icon(p: &mut Painter, i: usize, cx: f32, cy: f32, c: Rgb) {
+    match i {
+        0 => p.rbox(Rect::new(cx - 5.0, cy - 5.0, 10.0, 10.0), 1.5, c),
+        1 => p.polygon(&[(cx - 4.0, cy - 7.0), (cx - 4.0, cy + 7.0), (cx + 7.0, cy)], c),
+        2 => {
+            p.rbox(Rect::new(cx - 6.0, cy - 6.5, 4.0, 13.0), 1.2, c);
+            p.rbox(Rect::new(cx + 2.0, cy - 6.5, 4.0, 13.0), 1.2, c);
+        }
+        3 => {
+            p.rbox(Rect::new(cx - 7.0, cy - 6.0, 2.5, 12.0), 1.0, c);
+            p.polygon(&[(cx + 7.0, cy - 6.5), (cx + 7.0, cy + 6.5), (cx - 3.5, cy)], c);
+        }
+        4 => {
+            p.rbox(Rect::new(cx + 4.5, cy - 6.0, 2.5, 12.0), 1.0, c);
+            p.polygon(&[(cx - 7.0, cy - 6.5), (cx - 7.0, cy + 6.5), (cx + 3.5, cy)], c);
+        }
+        _ => p.icon(SHUFFLE, 20.0, cx, cy, c),
+    }
+}
+
+fn slider(p: &mut Painter, r: Rect, t: f32, active: bool) {
+    let track = r.inset(8.0);
+    let g = Rect::new(track.x, r.cy() - 2.0, track.w, 4.0);
+    p.rbox(g, 2.0, LINE);
+    let f = Rect::new(g.x, g.y, g.w * t, g.h);
+    p.rbox(f, 2.0, ACCENT);
+    let kx = track.x + track.w * t;
+    let kr = if active { 7.0 } else { 6.0 };
+    p.rbox(Rect::new(kx - kr, r.cy() - kr, kr * 2.0, kr * 2.0), kr, if active { TEXT } else { mix(TEXT, BG, 0.15) });
+}
+
+fn seek_bar(p: &mut Painter, r: Rect, t: f32, active: bool, enabled: bool) {
+    let track = r.inset(6.0);
+    let g = Rect::new(track.x, r.cy() - 2.0, track.w, 4.0);
+    p.rbox(g, 2.0, LINE);
+    if !enabled {
+        return;
+    }
+    p.rbox(Rect::new(g.x, g.y, (g.w * t).max(0.0), g.h), 2.0, ACCENT);
+    if active {
+        let kx = track.x + track.w * t;
+        p.rbox(Rect::new(kx - 6.0, r.cy() - 6.0, 12.0, 12.0), 6.0, TEXT);
+    }
+}

@@ -1,0 +1,8 @@
+[build]
+target = "x86_64-pc-windows-msvc"
+
+[target.x86_64-pc-windows-msvc]
+# Static CRT, to match /MT on the C++ side (foobar2000's bundled msvcp140 must not be needed).
+# windows_raw_dylib: windows-targets embeds the import entries in the staticlib itself, so the
+# final MSVC link does not need the windows_x86_64_msvc crate's lib directory.
+rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]
