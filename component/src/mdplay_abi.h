@@ -55,6 +55,10 @@ int32_t mdp_host_key(uint32_t vk);                          // 1 if a foobar2000
 int32_t mdp_host_cfg_get(char* buf, int32_t cap);           // persisted window placement string
 void    mdp_host_cfg_set(const char* value);
 
+// ---- the layout text (Phase 2 slice 2, D-014): its own cfg_var, not the placement above --------
+int32_t mdp_host_layout_get(char* buf, int32_t cap);        // the stored tree, "" when none
+void    mdp_host_layout_set(const char* value);             // called when a drag ends or a tab changes
+
 void    mdp_host_log(const char* text);                     // foobar2000 console
 void    mdp_host_shutdown(void);                            // releases cached service refs (call after mdp_ui_shutdown)
 

@@ -206,6 +206,77 @@ fn an_active_index_outside_the_stack_is_kept_inside_when_solved() {
     assert!(matches!(s.kind, SolvedKind::Tabs { active: 1, .. }));
 }
 
+/// A tab stack filling 300x200, with the first tab showing.
+const TABS: &str = "(mdplay-layout 1 (tabs 0 (slot a) (slot b) (slot c)))";
+
+#[test]
+fn a_tab_is_hit_in_its_own_rect_and_the_strip_below_is_no_tab() {
+    let s = solved(TABS, 300.0, 200.0);
+    let SolvedKind::Tabs { tabs, content, .. } = &s.kind else {
+        panic!("a tab stack");
+    };
+    assert_eq!(
+        s.tab_at(tabs[0].cx(), tabs[0].cy()),
+        Some(TabHit {
+            path: vec![],
+            index: 0
+        })
+    );
+    assert_eq!(
+        s.tab_at(tabs[2].right() - 1.0, tabs[2].cy())
+            .map(|h| h.index),
+        Some(2)
+    );
+    assert_eq!(
+        s.tab_at(tabs[2].right(), tabs[2].cy()),
+        None,
+        "the strip ends with its last tab"
+    );
+    assert_eq!(
+        s.tab_at(content.cx(), content.cy()),
+        None,
+        "the content below the strip is no tab"
+    );
+}
+
+#[test]
+fn a_tab_inside_a_split_is_found_by_its_path() {
+    let s = solved(
+        "(mdplay-layout 1 (split v 0.3 0 0.7 0 (slot a) (tabs 1 (slot b) (slot c))))",
+        400.0,
+        300.0,
+    );
+    let Some(Solved { kind, .. }) = s.find(&[1]) else {
+        panic!("the second child");
+    };
+    let SolvedKind::Tabs { tabs, .. } = kind else {
+        panic!("a tab stack");
+    };
+    let hit = s.tab_at(tabs[1].cx(), tabs[1].cy()).expect("a tab");
+    assert_eq!(hit.path, vec![1]);
+    assert_eq!(hit.index, 1);
+}
+
+#[test]
+fn set_active_switches_the_shown_slot_and_refuses_a_missing_or_same_one() {
+    let mut l = layout(TABS);
+    assert!(l.set_active(&[], 2), "another tab can be chosen");
+    assert!(matches!(l.root(), Node::Tabs(t) if t.active == 2));
+    assert!(!l.set_active(&[], 2), "the tab already shows");
+    assert!(!l.set_active(&[], 5), "no such tab");
+    assert!(!l.set_active(&[3], 0), "no node there");
+    assert!(matches!(l.root(), Node::Tabs(t) if t.active == 2));
+}
+
+#[test]
+fn the_chosen_tab_survives_the_text_format() {
+    let mut l = layout(TABS);
+    assert!(l.set_active(&[], 2));
+    let text = l.to_text();
+    assert!(text.contains("(tabs 2"), "{text}");
+    assert_eq!(Layout::parse(&text), Some(l));
+}
+
 #[test]
 fn an_empty_area_solves_to_zero_sized_children_instead_of_panicking() {
     for (w, h) in [(0.0, 0.0), (1.0, 1.0), (-20.0, -20.0)] {

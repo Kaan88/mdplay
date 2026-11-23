@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 15] = [
+const NAMES: [&str; 17] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -25,6 +25,8 @@ const NAMES: [&str; 15] = [
     "layout-splitter-hover",
     "layout-splitter-drag",
     "layout-tabs",
+    "layout-tab-hover",
+    "layout-tab-click",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -76,6 +78,16 @@ fn click_at(a: &mut App, x: f32, y: f32) {
     a.mouse_move(px, py, false);
     a.mouse_down(px, py);
     a.mouse_up(px, py);
+}
+
+/// The tabs of the whole-area tab stack a shot installed.
+fn tab_rects(a: &App) -> Vec<Rect> {
+    let area = layout(a.w, a.h).main;
+    let solved = a.lay.solve(area);
+    let SolvedKind::Tabs { tabs, .. } = &solved.kind else {
+        panic!("the shot's layout is one tab stack");
+    };
+    tabs.clone()
 }
 
 fn hover_at(a: &mut App, x: f32, y: f32) {
@@ -212,6 +224,28 @@ fn the_shots_render_and_each_state_looks_different() {
     );
     shot("layout-tabs", &mut a);
 
+    // The same stack with the pointer over a tab that is not showing.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse("(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art) (slot console)))")
+            .expect("the format"),
+    );
+    let tabs = tab_rects(&a);
+    hover_at(&mut a, tabs[1].cx(), tabs[1].cy());
+    shot("layout-tab-hover", &mut a);
+
+    // A tab clicked: the third one now shows, its content replaced.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse("(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art) (slot console)))")
+            .expect("the format"),
+    );
+    let tabs = tab_rects(&a);
+    click_at(&mut a, tabs[2].cx(), tabs[2].cy());
+    shot("layout-tab-click", &mut a);
+
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();
     assert_eq!(names, NAMES);
@@ -227,4 +261,17 @@ fn the_shots_render_and_each_state_looks_different() {
         println!("shot {name}: warm paint {ms:.2} ms");
         assert!(*ms < 100.0, "{name} took {ms} ms to paint");
     }
+    // The launch path reads the saved tree and parses it once (D-014): what a parse of the shipped
+    // tree costs, printed so the budget in docs/STATE.md can cite a figure. Not an assertion.
+    let text = Layout::default_layout().to_text();
+    let t = Instant::now();
+    let mut parsed = 0;
+    for _ in 0..100 {
+        parsed += usize::from(Layout::parse(&text).is_some());
+    }
+    println!(
+        "layout parse: {:.2} us per tree ({parsed} of 100 of a {} byte tree)",
+        t.elapsed().as_secs_f64() * 1e4,
+        text.len()
+    );
 }

@@ -2,7 +2,7 @@
 //! window); everything is in logical px and drawn with mdshared's `Painter` into a `Bitmap`.
 
 use crate::host::{self, PlayState};
-use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter};
+use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::theme::{self, ACCENT, BAR, BG, HOVER, LINE, MUTED, PRESS, TEXT};
 use mdshared_text::Bitmap;
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
@@ -64,12 +64,14 @@ pub enum Cursor {
 }
 
 /// A splitter being dragged: where in the tree the split is, and how far from the divider the
-/// pointer grabbed it, so the divider does not jump under the pointer.
+/// pointer grabbed it, so the divider does not jump under the pointer. `moved` says the drag found
+/// a new place for it, which is what makes it worth saving.
 struct SplitDrag {
     path: Vec<usize>,
     index: usize,
     dir: Dir,
     grab: f32,
+    moved: bool,
 }
 
 const BUTTONS: [(i32, &str); 6] = [
@@ -252,6 +254,8 @@ pub struct App {
     lay: Layout,
     split_drag: Option<SplitDrag>,
     hover_split: Option<Splitter>,
+    /// The tab under the pointer, drawn brighter than the others (D-014).
+    hover_tab: Option<TabHit>,
     menu: Option<Menu<Choice>>,
     status_override: Option<String>,
     status: String,
@@ -274,9 +278,10 @@ impl App {
             pressed: Hit::None,
             seek_drag: None,
             vol_drag: false,
-            lay: Layout::default_layout(),
+            lay: Layout::parse_or_default(&host::layout_get()),
             split_drag: None,
             hover_split: None,
+            hover_tab: None,
             menu: None,
             status_override: None,
             status: STATUS_STOPPED.into(),
@@ -315,18 +320,40 @@ impl App {
     }
 
     /// Replaces the tree, as a saved or edited layout will. Hover and drag belonged to the old
-    /// tree and are forgotten. The shots swap trees today; the saved-layout step calls this from
-    /// the window.
+    /// tree and are forgotten. Nothing is saved: this is what reads a stored tree and what the
+    /// shots swap trees with.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_layout(&mut self, tree: Layout) {
         self.lay = tree;
         self.split_drag = None;
         self.hover_split = None;
+        self.hover_tab = None;
         self.dirty = true;
+    }
+
+    /// Writes the tree to foobar2000's configuration. Only a finished change calls this: a divider
+    /// drag that ended somewhere new, or a tab that was chosen; never a pointer move (D-014).
+    fn save_layout(&self) {
+        host::layout_set(&self.lay.to_text());
     }
 
     fn splitter_at(&self, x: f32, y: f32) -> Option<Splitter> {
         self.lay.solve(self.main_rect()).splitter_at(x, y)
+    }
+
+    /// The tab under a point, if any.
+    fn tab_at(&self, x: f32, y: f32) -> Option<TabHit> {
+        self.lay.solve(self.main_rect()).tab_at(x, y)
+    }
+
+    /// Chooses a tab: the tree's active index moves, the window repaints and the new tree is saved.
+    /// A click on the tab that already shows changes nothing and writes nothing.
+    fn activate_tab(&mut self, hit: &TabHit) {
+        if self.lay.set_active(&hit.path, hit.index) {
+            self.dirty = true;
+            self.hover_tab = Some(hit.clone());
+            self.save_layout();
+        }
     }
 
     /// What the cursor should be where the pointer is: a splitter says how it moves (win.rs
@@ -531,7 +558,13 @@ impl App {
         // The layout area: splits, tab stacks and element slots, then the divider a pointer is
         // over (or dragging) drawn brighter on top (D-013).
         let solved = self.lay.solve(lay.main);
-        paint_layout(&mut p, self.lay.root(), &solved);
+        paint_layout(
+            &mut p,
+            self.lay.root(),
+            &solved,
+            &mut Vec::new(),
+            self.hover_tab.as_ref(),
+        );
         if let Some(mark) = &self.hover_split
             && let Some(r) = solved.splitter(&mark.path, mark.index)
         {
@@ -638,19 +671,26 @@ impl App {
         } else {
             None
         };
+        let tab = if h == Hit::None && split.is_none() {
+            self.tab_at(x, y)
+        } else {
+            None
+        };
         // Repaint only when what is under the pointer actually changed (D-011): moving inside a
-        // panel or along the same divider asks for nothing.
-        if h != self.hover || split != self.hover_split {
+        // panel, along the same divider or across the same tab asks for nothing.
+        if h != self.hover || split != self.hover_split || tab != self.hover_tab {
             self.hover = h;
             self.hover_split = split;
+            self.hover_tab = tab;
             self.dirty = true;
         }
     }
 
     pub fn mouse_leave(&mut self) {
-        if self.hover != Hit::None || self.hover_split.is_some() {
+        if self.hover != Hit::None || self.hover_split.is_some() || self.hover_tab.is_some() {
             self.hover = Hit::None;
             self.hover_split = None;
+            self.hover_tab = None;
             self.dirty = true;
         }
     }
@@ -686,10 +726,19 @@ impl App {
                     index: sp.index,
                     dir: sp.dir,
                     grab: pointer - boundary,
+                    moved: false,
                 });
                 self.hover_split = Some(sp);
+                self.hover_tab = None;
                 self.pressed = Hit::None;
                 self.dirty = true;
+                return;
+            }
+            // A tab takes the press: it shows its own slot from then on (nothing to drag, and
+            // the click is complete on the press, as a tab strip behaves elsewhere).
+            if let Some(tab) = solved.tab_at(x, y) {
+                self.activate_tab(&tab);
+                self.pressed = Hit::None;
                 return;
             }
         }
@@ -724,9 +773,14 @@ impl App {
             }
             return;
         }
-        if self.split_drag.take().is_some() {
+        if let Some(drag) = self.split_drag.take() {
             self.hover_split = self.splitter_at(x, y);
+            self.hover_tab = None;
             self.dirty = true;
+            // The tree is written when the drag ends, and only when it ended somewhere new.
+            if drag.moved {
+                self.save_layout();
+            }
             return;
         }
         let pressed = std::mem::replace(&mut self.pressed, Hit::None);
@@ -785,7 +839,10 @@ impl App {
             return;
         };
         // a's new extent in px; `b` is whatever the pair leaves.
-        if split.set_boundary(index, pointer - grab - start, avail) {
+        if split.set_boundary(index, pointer - grab - start, avail)
+            && let Some(drag) = self.split_drag.as_mut()
+        {
+            drag.moved = true;
             self.dirty = true;
         }
     }
@@ -986,8 +1043,15 @@ fn seek_bar(p: &mut Painter, r: Rect, t: f32, active: bool, enabled: bool) {
 }
 
 /// The layout area, node by node: a slot is a placeholder panel, a tab stack is its strip over
-/// the active slot, and a split draws its children and a hairline divider in each gap.
-fn paint_layout(p: &mut Painter, node: &Node, s: &Solved) {
+/// the active slot, and a split draws its children and a hairline divider in each gap. `path` is
+/// where in the tree the node being drawn sits, so a hovered tab can be the one under the pointer.
+fn paint_layout(
+    p: &mut Painter,
+    node: &Node,
+    s: &Solved,
+    path: &mut Vec<usize>,
+    hover_tab: Option<&TabHit>,
+) {
     match (node, &s.kind) {
         (Node::Slot(slot), SolvedKind::Slot) => panel(p, s.rect, slot.title()),
         (
@@ -1002,11 +1066,16 @@ fn paint_layout(p: &mut Painter, node: &Node, s: &Solved) {
             p.fill(*strip, BAR);
             // Tabs run past a narrow strip; everything drawn for it stays inside.
             let clip = p.clip(*strip);
+            let hovered = hover_tab
+                .filter(|h| h.path.as_slice() == path.as_slice())
+                .map(|h| h.index);
             for (i, (slot, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
                 let on = i == *active;
                 if on {
                     p.fill(*r, BG);
                     p.fill(Rect::new(r.x, r.bottom() - 2.0, r.w, 2.0), ACCENT);
+                } else if hovered == Some(i) {
+                    p.fill(*r, HOVER);
                 } else if i > 0 {
                     let hair = p.px();
                     p.fill(Rect::new(r.x, r.y + 7.0, hair, (r.h - 14.0).max(0.0)), LINE);
@@ -1017,7 +1086,11 @@ fn paint_layout(p: &mut Painter, node: &Node, s: &Solved) {
                     r.x + 10.0,
                     r.cy(),
                     slot.title(),
-                    if on { TEXT } else { MUTED },
+                    if on || hovered == Some(i) {
+                        TEXT
+                    } else {
+                        MUTED
+                    },
                     (r.w - 14.0).max(0.0),
                 );
             }
@@ -1038,8 +1111,10 @@ fn paint_layout(p: &mut Painter, node: &Node, s: &Solved) {
                 ..
             },
         ) => {
-            for (child, solved) in sp.children.iter().zip(children.iter()) {
-                paint_layout(p, child, solved);
+            for (i, (child, solved)) in sp.children.iter().zip(children.iter()).enumerate() {
+                path.push(i);
+                paint_layout(p, child, solved, path, hover_tab);
+                path.pop();
             }
             for r in splitters {
                 p.fill(*r, LINE);

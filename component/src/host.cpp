@@ -8,6 +8,12 @@
 static const GUID guid_cfg_placement = { 0x2b8e5c14, 0x93d7, 0x4f60, { 0xa1, 0xc8, 0x7e, 0x0b, 0x3d, 0x6f, 0x9a, 0x42 } };
 static cfg_string g_cfg_placement(guid_cfg_placement, "");
 
+// The layout tree as text (D-014). Its own key, so the placement and the tree never overwrite each
+// other and a broken one falls back on its own.
+// {7C41D2A6-5E83-4B97-9A10-6D2F8C4E51B3}
+static const GUID guid_cfg_layout = { 0x7c41d2a6, 0x5e83, 0x4b97, { 0x9a, 0x10, 0x6d, 0x2f, 0x8c, 0x4e, 0x51, 0xb3 } };
+static cfg_string g_cfg_layout(guid_cfg_layout, "");
+
 // No C++ exception may cross the extern "C" boundary into Rust: each entry point catches, reports to
 // the foobar2000 console and returns a safe default.
 #define MDP_TRY try {
@@ -111,6 +117,13 @@ int32_t mdp_host_cfg_get(char* buf, int32_t cap) { MDP_TRY
 MDP_CATCH(-1)
 }
 void mdp_host_cfg_set(const char* v) { MDP_TRY g_cfg_placement.set(v ? v : ""); MDP_CATCH_VOID
+}
+int32_t mdp_host_layout_get(char* buf, int32_t cap) { MDP_TRY
+	pfc::string8 v = g_cfg_layout.get();
+	return copy_out(v.c_str(), v.length(), buf, cap);
+MDP_CATCH(-1)
+}
+void mdp_host_layout_set(const char* v) { MDP_TRY g_cfg_layout.set(v ? v : ""); MDP_CATCH_VOID
 }
 void mdp_host_log(const char* text) { MDP_TRY console::info(text); MDP_CATCH_VOID
 }void mdp_host_shutdown(void) { g_tf_cache.clear(); }

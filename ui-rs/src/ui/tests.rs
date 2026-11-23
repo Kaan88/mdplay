@@ -947,3 +947,201 @@ fn at_150_percent_a_divider_is_hit_where_it_is_drawn() {
     assert_eq!(a.cursor(), Cursor::SizeWe);
     assert!(a.hover_split.is_some());
 }
+
+// ---- tabs and the saved tree (D-014) ----
+
+/// The layout tree each write to the fake host's configuration carried since the last call.
+fn layout_writes() -> Vec<String> {
+    let calls = fake::with(|h| std::mem::take(&mut h.calls));
+    calls
+        .iter()
+        .filter_map(|c| c.strip_prefix("layout set ").map(str::to_string))
+        .collect()
+}
+
+/// The whole layout area as one tab stack, the first tab showing.
+const TABS: &str = "(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art) (slot console)))";
+
+fn tab_app() -> App {
+    let mut a = app();
+    a.set_layout(Layout::parse(TABS).expect("the format"));
+    a
+}
+
+/// The tab stack's drawn tabs and the one showing.
+fn tabs_of(a: &App) -> (Vec<Rect>, usize) {
+    let SolvedKind::Tabs { tabs, active, .. } = &solved_main(a).kind else {
+        panic!("a tab stack");
+    };
+    (tabs.clone(), *active)
+}
+
+#[test]
+fn clicking_a_tab_makes_it_the_one_showing_and_saves_the_tree_once() {
+    let mut a = tab_app();
+    let (tabs, active) = tabs_of(&a);
+    assert_eq!(active, 0);
+    a.paint();
+    click(&mut a, tabs[2].cx(), tabs[2].cy());
+    assert_eq!(tabs_of(&a).1, 2, "the third tab shows");
+    assert!(a.dirty, "the new tab is painted");
+    let w = layout_writes();
+    assert_eq!(w.len(), 1, "one tab change, one write");
+    assert_eq!(
+        Layout::parse(&w[0]).expect("the saved text is a layout"),
+        a.lay
+    );
+    assert!(
+        actions(&mut a).is_empty(),
+        "a tab click asks foobar2000 for nothing but the tree"
+    );
+}
+
+#[test]
+fn clicking_the_tab_that_already_shows_writes_nothing() {
+    let mut a = tab_app();
+    let (tabs, _) = tabs_of(&a);
+    a.paint();
+    click(&mut a, tabs[0].cx(), tabs[0].cy());
+    assert_eq!(tabs_of(&a).1, 0);
+    assert!(layout_writes().is_empty(), "nothing changed");
+}
+
+#[test]
+fn hovering_a_tab_repaints_only_when_the_tab_under_the_pointer_changes() {
+    let mut a = tab_app();
+    let (tabs, _) = tabs_of(&a);
+    a.paint();
+    a.mouse_move(tabs[1].cx() as i32, tabs[1].cy() as i32, false);
+    assert_eq!(a.hover_tab.as_ref().map(|t| t.index), Some(1));
+    assert_eq!(a.cursor(), Cursor::Arrow, "a tab keeps the arrow");
+    assert!(a.dirty);
+    a.paint();
+    // Along the same tab nothing changed, so nothing is asked for (D-011).
+    a.mouse_move((tabs[1].right() - 2.0) as i32, tabs[1].cy() as i32, false);
+    assert!(!a.dirty, "the same tab is not a change");
+    // Down into the content: the hover goes and one repaint follows.
+    a.mouse_move(600, 400, false);
+    assert!(a.hover_tab.is_none() && a.dirty);
+    assert!(layout_writes().is_empty(), "a hover saves nothing");
+}
+
+#[test]
+fn a_click_on_a_panel_hovers_nothing_and_saves_nothing() {
+    let mut a = tab_app();
+    click(&mut a, 600.0, 400.0);
+    assert!(a.hover_tab.is_none());
+    assert!(layout_writes().is_empty());
+}
+
+#[test]
+fn at_150_percent_a_tab_is_hit_where_it_is_drawn() {
+    fake::reset();
+    let mut a = App::new(1.5, 1650, 1050);
+    a.set_layout(Layout::parse(TABS).expect("the format"));
+    let (tabs, _) = tabs_of(&a);
+    let (px, py) = ((tabs[1].cx() * 1.5) as i32, (tabs[1].cy() * 1.5) as i32);
+    a.mouse_move(px, py, false);
+    assert_eq!(a.hover_tab.as_ref().map(|t| t.index), Some(1));
+    a.mouse_down(px, py);
+    a.mouse_up(px, py);
+    assert_eq!(tabs_of(&a).1, 1);
+}
+
+#[test]
+fn a_divider_drag_is_saved_once_when_it_ends() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 60, y, true);
+    a.mouse_move(x + 140, y, true);
+    assert!(
+        layout_writes().is_empty(),
+        "no write while the pointer moves"
+    );
+    a.mouse_up(x + 140, y);
+    let w = layout_writes();
+    assert_eq!(w.len(), 1, "the drag ended once");
+    let saved = Layout::parse(&w[0]).expect("the saved text is a layout");
+    assert_eq!(saved, a.lay);
+    // What was saved is what is on screen: the left column grew by the drag.
+    let SolvedKind::Split { children, .. } = &solved_main(&a).kind else {
+        panic!("a split");
+    };
+    assert!(
+        (children[0].rect.w - 415.0).abs() < 2.0,
+        "the dragged column: {}",
+        children[0].rect.w
+    );
+}
+
+#[test]
+fn a_press_on_a_divider_that_moves_nowhere_saves_nothing() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x, y, true);
+    a.mouse_up(x, y);
+    assert!(layout_writes().is_empty(), "the tree did not change");
+}
+
+#[test]
+fn a_cancelled_drag_saves_nothing() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 90, y, true);
+    a.cancel_drag();
+    assert!(layout_writes().is_empty(), "only an ended drag is saved");
+}
+
+#[test]
+fn the_tree_a_drag_left_is_the_tree_the_next_start_shows() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let (x, y) = (sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 140, y, true);
+    a.mouse_up(x + 140, y);
+    let saved = layout_writes();
+    assert_eq!(saved.len(), 1);
+    // A restart: the same stored text, a fresh app, the same tree.
+    let before = a.lay.clone();
+    fake::reset();
+    fake::with(|h| h.layout = saved[0].clone());
+    let b = App::new(1.0, 1100, 700);
+    assert_eq!(b.lay, before);
+    assert_eq!(
+        layout_writes(),
+        Vec::<String>::new(),
+        "a start writes nothing"
+    );
+}
+
+#[test]
+fn a_stored_layout_is_read_when_the_window_is_made() {
+    fake::reset();
+    let text = "(mdplay-layout 1 (split h 0.6 200 0.4 200 (slot playlist) (slot album-art)))";
+    fake::with(|h| h.layout = text.into());
+    let a = App::new(1.0, 1100, 700);
+    assert_eq!(a.lay, Layout::parse(text).expect("the format"));
+}
+
+#[test]
+fn a_stored_layout_that_cannot_be_read_falls_back_to_the_default() {
+    for bad in [
+        "",
+        "garbage",
+        "(mdplay-layout 2 (slot a))",
+        "(mdplay-layout 1 (split h 0.5 0",
+        "(mdplay-layout 1 (slot a b))",
+    ] {
+        fake::reset();
+        fake::with(|h| h.layout = bad.into());
+        let a = App::new(1.0, 1100, 700);
+        assert_eq!(a.lay, Layout::default_layout(), "{bad:?}");
+    }
+}

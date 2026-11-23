@@ -28,7 +28,8 @@ pub const TAB_W: f32 = 120.0;
 /// Limits that keep a malformed or hostile layout from recursing or allocating without end.
 const MAX_DEPTH: usize = 24;
 const MAX_NODES: usize = 256;
-const MAX_TEXT: usize = 64 * 1024;
+/// The longest text `parse` accepts; the window reads no more than this from the configuration.
+pub const MAX_TEXT: usize = 64 * 1024;
 const MAX_ID: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -221,6 +222,19 @@ impl Layout {
         split_mut(&mut self.root, path)
     }
 
+    /// Makes tab `index` of the stack at `path` the one showing. False when there is no such tab
+    /// or it was already showing, so a click on the active tab asks for nothing.
+    pub fn set_active(&mut self, path: &[usize], index: usize) -> bool {
+        let Some(Node::Tabs(t)) = node_mut(&mut self.root, path) else {
+            return false;
+        };
+        if index >= t.children.len() || t.active == index {
+            return false;
+        }
+        t.active = index;
+        true
+    }
+
     /// The text format, versioned (`FORMAT` and `VERSION` first).
     pub fn to_text(&self) -> String {
         let mut out = String::new();
@@ -263,12 +277,19 @@ impl Layout {
     }
 }
 
-fn split_mut<'a>(node: &'a mut Node, path: &[usize]) -> Option<&'a mut Split> {
+fn node_mut<'a>(node: &'a mut Node, path: &[usize]) -> Option<&'a mut Node> {
+    let Some((&i, rest)) = path.split_first() else {
+        return Some(node);
+    };
     match node {
-        Node::Split(s) => match path.split_first() {
-            None => Some(s),
-            Some((&i, rest)) => split_mut(s.children.get_mut(i)?, rest),
-        },
+        Node::Split(s) => node_mut(s.children.get_mut(i)?, rest),
+        _ => None,
+    }
+}
+
+fn split_mut<'a>(node: &'a mut Node, path: &[usize]) -> Option<&'a mut Split> {
+    match node_mut(node, path)? {
+        Node::Split(s) => Some(s),
         _ => None,
     }
 }
@@ -309,6 +330,15 @@ pub struct Splitter {
     pub index: usize,
     pub dir: Dir,
     pub rect: Rect,
+}
+
+/// A tab under the pointer, and the stack it belongs to.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct TabHit {
+    /// Child indices from the root to the tab stack.
+    pub path: Vec<usize>,
+    /// Which of that stack's tabs.
+    pub index: usize,
 }
 
 impl Solved {
@@ -365,6 +395,37 @@ impl Solved {
         match &self.find(path)?.kind {
             SolvedKind::Split { splitters, .. } => splitters.get(index).copied(),
             _ => None,
+        }
+    }
+
+    /// The tab under a point, if any. A tab's rect is its own part of the stack's strip, so a
+    /// point in the content below the strip is no tab.
+    pub fn tab_at(&self, x: f32, y: f32) -> Option<TabHit> {
+        self.tab_at_in(&mut Vec::new(), x, y)
+    }
+
+    fn tab_at_in(&self, path: &mut Vec<usize>, x: f32, y: f32) -> Option<TabHit> {
+        match &self.kind {
+            SolvedKind::Tabs { tabs, .. } => {
+                tabs.iter()
+                    .position(|r| r.contains(x, y))
+                    .map(|index| TabHit {
+                        path: path.clone(),
+                        index,
+                    })
+            }
+            SolvedKind::Split { children, .. } => {
+                for (i, child) in children.iter().enumerate() {
+                    path.push(i);
+                    let hit = child.tab_at_in(path, x, y);
+                    path.pop();
+                    if hit.is_some() {
+                        return hit;
+                    }
+                }
+                None
+            }
+            SolvedKind::Slot => None,
         }
     }
 }

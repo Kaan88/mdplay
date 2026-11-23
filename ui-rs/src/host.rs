@@ -23,6 +23,9 @@ unsafe extern "C" {
     fn mdp_host_key(vk: u32) -> i32;
     fn mdp_host_cfg_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_cfg_set(value: *const c_char);
+    // The layout text (D-014), its own cfg_var, separate from the placement above.
+    fn mdp_host_layout_get(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_layout_set(value: *const c_char);
     fn mdp_host_log(text: *const c_char);
 }
 
@@ -45,12 +48,17 @@ pub struct PlayState {
 }
 
 fn read(f: impl FnOnce(*mut c_char, i32) -> i32) -> Option<String> {
-    let mut buf = vec![0u8; 2048];
+    read_cap(2048, f)
+}
+
+/// A buffer of `cap` bytes, filled by `f`; -1 is no answer at all (nothing playing, no value).
+fn read_cap(cap: usize, f: impl FnOnce(*mut c_char, i32) -> i32) -> Option<String> {
+    let mut buf = vec![0u8; cap.max(1)];
     let n = f(buf.as_mut_ptr().cast(), buf.len() as i32);
     if n < 0 {
         return None;
     }
-    buf.truncate(n as usize);
+    buf.truncate((n as usize).min(buf.len()));
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -116,6 +124,18 @@ pub fn cfg_set(value: &str) {
     let s = c(value);
     unsafe { mdp_host_cfg_set(s.as_ptr()) }
 }
+/// The layout text foobar2000 has stored, empty when there is none. Read up to the parser's own
+/// limit, so a tree that was written here reads back whole.
+pub fn layout_get() -> String {
+    read_cap(crate::layout::MAX_TEXT + 1, |b, cap| unsafe {
+        mdp_host_layout_get(b, cap)
+    })
+    .unwrap_or_default()
+}
+pub fn layout_set(value: &str) {
+    let s = c(value);
+    unsafe { mdp_host_layout_set(s.as_ptr()) }
+}
 pub fn log(text: &str) {
     let s = c(text);
     unsafe { mdp_host_log(s.as_ptr()) }
@@ -144,6 +164,8 @@ pub mod fake {
         /// Keys the shortcut manager "handles".
         pub handled_keys: Vec<u32>,
         pub placement: String,
+        /// The layout text foobar2000 has stored.
+        pub layout: String,
         /// Everything the UI asked of the host, as readable strings.
         pub calls: Vec<String>,
     }
@@ -271,6 +293,20 @@ pub mod fake {
             .to_string_lossy()
             .into_owned();
         with(|h| h.placement = v);
+    }
+    pub unsafe fn mdp_host_layout_get(buf: *mut c_char, cap: i32) -> i32 {
+        let s = with(|h| h.layout.clone());
+        put(&s, buf, cap)
+    }
+    pub unsafe fn mdp_host_layout_set(value: *const c_char) {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let v = unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.layout = v.clone();
+            h.calls.push(format!("layout set {v}"));
+        });
     }
     pub unsafe fn mdp_host_log(text: *const c_char) {
         // SAFETY: the wrapper passes a NUL-terminated string.
