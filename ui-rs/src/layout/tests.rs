@@ -211,6 +211,66 @@ fn an_empty_area_solves_to_zero_sized_children_instead_of_panicking() {
     for (w, h) in [(0.0, 0.0), (1.0, 1.0), (-20.0, -20.0)] {
         let s = Layout::default_layout().solve(Rect::new(0.0, 0.0, w, h));
         assert!(s.rect.w.is_finite() && s.rect.h.is_finite());
+        assert!(
+            s.rect.w >= 0.0 && s.rect.h >= 0.0,
+            "a negative area is clamped"
+        );
+        check_sane(&s);
+        // No room along the split axis: both columns have no width, the divider is the hairline
+        // and the second column starts after it; the height is still the area's.
+        let SolvedKind::Split {
+            children,
+            splitters,
+            ..
+        } = &s.kind
+        else {
+            panic!("a split");
+        };
+        assert_eq!(children[0].rect.w, 0.0);
+        assert_eq!(children[1].rect.w, 0.0);
+        assert_eq!(splitters[0].w, SPLIT_W);
+        assert_eq!(children[1].rect.x, SPLIT_W);
+        assert_eq!(children[0].rect.h, s.rect.h);
+        assert_eq!(children[1].rect.h, s.rect.h);
+    }
+}
+
+/// Every rect of a solve exists, has no negative or non-finite size, and sits at a finite origin.
+fn check_sane(s: &Solved) {
+    let ok = |r: Rect| {
+        r.x.is_finite()
+            && r.y.is_finite()
+            && r.w.is_finite()
+            && r.h.is_finite()
+            && r.w >= 0.0
+            && r.h >= 0.0
+    };
+    assert!(ok(s.rect), "{:?}", s.rect);
+    match &s.kind {
+        SolvedKind::Slot => {}
+        SolvedKind::Tabs {
+            strip,
+            tabs,
+            content,
+            ..
+        } => {
+            assert!(ok(*strip) && ok(*content));
+            for t in tabs {
+                assert!(ok(*t));
+            }
+        }
+        SolvedKind::Split {
+            splitters,
+            children,
+            ..
+        } => {
+            for r in splitters {
+                assert!(ok(*r));
+            }
+            for c in children {
+                check_sane(c);
+            }
+        }
     }
 }
 
@@ -412,6 +472,51 @@ fn a_deep_or_large_tree_is_refused_rather_than_recursed_into() {
     let text = format!("(mdplay-layout 1 {deep})");
     assert!(Layout::parse(&text).is_none());
     assert_eq!(Layout::parse_or_default(&text), Layout::default_layout());
+}
+
+/// `levels` splits nested in each other's last child: 2*levels+1 nodes in the tree.
+fn chain(levels: usize) -> String {
+    let mut s = String::new();
+    for _ in 0..levels {
+        s.push_str("(split h 1 0 1 0 (slot a) ");
+    }
+    s.push_str("(slot b)");
+    for _ in 0..levels {
+        s.push(')');
+    }
+    format!("(mdplay-layout 1 {s})")
+}
+
+#[test]
+fn a_tree_deeper_than_the_limit_is_refused_even_though_it_has_few_nodes() {
+    // 23 levels put the deepest node exactly at MAX_DEPTH and need 47 nodes; one more level is
+    // over the depth limit while still far from MAX_NODES, so only depth can refuse it.
+    assert!(Layout::parse(&chain(23)).is_some());
+    assert!(Layout::parse(&chain(24)).is_none());
+    assert_eq!(
+        Layout::parse_or_default(&chain(24)),
+        Layout::default_layout()
+    );
+}
+
+#[test]
+fn a_shallow_tree_with_too_many_nodes_is_refused() {
+    let tabs = |n: usize| {
+        let mut s = String::from("(mdplay-layout 1 (tabs 0");
+        for _ in 0..n {
+            s.push_str(" (slot a)");
+        }
+        s.push_str("))");
+        s
+    };
+    // MAX_NODES counts the tab stack: 255 slots (256 nodes) fit, 256 slots do not. The depth is
+    // two either way, so only the node limit can refuse the larger one.
+    assert!(Layout::parse(&tabs(255)).is_some());
+    assert!(Layout::parse(&tabs(256)).is_none());
+    assert_eq!(
+        Layout::parse_or_default(&tabs(256)),
+        Layout::default_layout()
+    );
 }
 
 #[test]

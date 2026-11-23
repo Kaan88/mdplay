@@ -209,8 +209,10 @@ impl Layout {
         }))
     }
 
-    /// Solves the tree into rectangles inside `area` (logical px).
+    /// Solves the tree into rectangles inside `area` (logical px). A negative width or height is
+    /// taken as zero, so no solved rect is ever negative.
     pub fn solve(&self, area: Rect) -> Solved {
+        let area = Rect::new(area.x, area.y, area.w.max(0.0), area.h.max(0.0));
         solve_node(&self.root, area)
     }
 
