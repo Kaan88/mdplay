@@ -36,6 +36,8 @@ thread_local! {
     static TIMER_ON: Cell<bool> = const { Cell::new(false) };
     static PENDING_STATUS: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The cursor last put on the window, so a mouse move only calls SetCursor when it changed.
+    static LAST_CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
 }
 
 /// Test mode (MDPLAY_TEST_OFFSCREEN=1): the window is created far off-screen, shown without
@@ -56,6 +58,28 @@ fn colorref(c: [u8; 3]) -> u32 {
 /// Runs `f` on the app unless it is already borrowed (a re-entrant call from the host).
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+/// Puts `c` on the window now and remembers it.
+fn set_cursor(c: Cursor) {
+    let id = match c {
+        Cursor::Arrow => IDC_ARROW,
+        Cursor::SizeWe => IDC_SIZEWE,
+        Cursor::SizeNs => IDC_SIZENS,
+    };
+    LAST_CURSOR.set(c);
+    unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), id)) };
+}
+
+/// Keeps the cursor in step with the app. `WM_SETCURSOR` arrives before the `WM_MOUSEMOVE` that
+/// changes a hover, so the move that changes it sets the cursor too instead of showing the
+/// previous one until the next message.
+fn sync_cursor() {
+    if let Some(c) = with_app(|a| a.cursor())
+        && LAST_CURSOR.get() != c
+    {
+        set_cursor(c);
+    }
 }
 
 /// Runs the host calls the UI queued, outside any borrow of the app, then refreshes.
@@ -489,15 +513,12 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_SETCURSOR => {
-            // Only the client area: the caption and frame keep Windows' own cursors.
+            // Only the client area: the caption and frame keep Windows' own cursors. Windows
+            // resets the cursor with every WM_SETCURSOR, so this always sets it, not only on a
+            // change.
             if (lp as usize & 0xffff) as u32 == HTCLIENT {
                 let cursor = with_app(|a| a.cursor()).unwrap_or(Cursor::Arrow);
-                let id = match cursor {
-                    Cursor::Arrow => IDC_ARROW,
-                    Cursor::SizeWe => IDC_SIZEWE,
-                    Cursor::SizeNs => IDC_SIZENS,
-                };
-                unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), id)) };
+                set_cursor(cursor);
                 return Some(1);
             }
             None
@@ -515,11 +536,13 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             with_app(|a| a.mouse_move(lo_i16(lp), hi_i16(lp), wp & 1 != 0 || TEST_DOWN.get()));
             run_actions();
+            sync_cursor();
             Some(0)
         }
         WM_MOUSELEAVE => {
             TRACKING.set(false);
             with_app(|a| a.mouse_leave());
+            sync_cursor();
             sync_window();
             Some(0)
         }
@@ -537,6 +560,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             with_app(|a| a.mouse_up(lo_i16(lp), hi_i16(lp)));
             run_actions();
             unsafe { ReleaseCapture() };
+            sync_cursor();
             Some(0)
         }
         WM_CAPTURECHANGED => {
@@ -544,6 +568,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             if lp != hwnd as isize {
                 TEST_DOWN.set(false);
                 with_app(|a| a.cancel_drag());
+                sync_cursor();
                 sync_window();
             }
             None

@@ -822,7 +822,29 @@ fn a_dragged_divider_stops_at_both_minimums_and_then_asks_for_no_repaint() {
 }
 
 #[test]
-fn a_cancelled_divider_drag_keeps_what_it_reached_and_sends_nothing() {
+fn a_press_off_the_divider_centre_moves_it_by_exactly_the_pointer_distance() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let before = solved_main(&a).find(&[0]).unwrap().rect.w;
+    // Inside the grab band but about 3 px to the right of the divider: the press alone must not
+    // move it, and the drag must follow the pointer one-for-one.
+    let x = sp.rect.x as i32 + 4;
+    let y = sp.rect.cy() as i32;
+    a.mouse_down(x, y);
+    assert!(
+        (solved_main(&a).find(&[0]).unwrap().rect.w - before).abs() < 0.01,
+        "a press does not move the divider"
+    );
+    a.mouse_move(x + 100, y, true);
+    let after = solved_main(&a).find(&[0]).unwrap().rect.w;
+    assert!(
+        (after - before - 100.0).abs() < 0.01,
+        "the divider followed the pointer exactly: {before} -> {after}"
+    );
+}
+
+#[test]
+fn a_cancelled_divider_drag_keeps_what_it_reached_and_forgets_the_hover() {
     let mut a = app();
     let sp = splitter_at(&a, &[], 0);
     a.mouse_down(sp.rect.cx() as i32, sp.rect.cy() as i32);
@@ -831,7 +853,17 @@ fn a_cancelled_divider_drag_keeps_what_it_reached_and_sends_nothing() {
     a.cancel_drag();
     assert!(a.split_drag.is_none());
     assert_eq!(solved_main(&a).find(&[0]).unwrap().rect.w, w);
+    assert!(
+        a.hover_split.is_none(),
+        "the interrupted divider is not left hovered"
+    );
+    assert_eq!(a.cursor(), Cursor::Arrow);
     assert!(actions(&mut a).is_empty());
+    // The next move finds the divider where it now is.
+    let moved = splitter_at(&a, &[], 0);
+    assert_ne!(moved.rect, sp.rect, "the drag moved it");
+    a.mouse_move(moved.rect.cx() as i32, moved.rect.cy() as i32, false);
+    assert_eq!(a.hover_split.as_ref().map(|s| s.index), Some(0));
 }
 
 #[test]

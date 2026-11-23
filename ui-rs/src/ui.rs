@@ -597,8 +597,10 @@ impl App {
             self.pressed = Hit::None;
             self.dirty = true;
         }
-        // A cancelled splitter drag keeps the sizes it reached; only the drag ends.
+        // A cancelled splitter drag keeps the sizes it reached; only the drag ends, and the
+        // divider it was holding is no longer hovered until a move finds it again.
         if self.split_drag.take().is_some() {
+            self.hover_split = None;
             self.dirty = true;
         }
     }
@@ -672,9 +674,12 @@ impl App {
                     Dir::H => x,
                     Dir::V => y,
                 };
+                // The divider's left/top edge is where the child before it ends, which is the
+                // origin `set_boundary` sizes from; measuring the grab from the centre would
+                // shift the divider by half a pixel as the drag starts.
                 let boundary = match sp.dir {
-                    Dir::H => sp.rect.cx(),
-                    Dir::V => sp.rect.cy(),
+                    Dir::H => sp.rect.x,
+                    Dir::V => sp.rect.y,
                 };
                 self.split_drag = Some(SplitDrag {
                     path: sp.path.clone(),
