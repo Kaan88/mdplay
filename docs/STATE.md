@@ -92,6 +92,8 @@ Verified on the testbed (off-screen, silent, posted messages only, never the own
 - A wheel scroll moved six rows; a click selected and focused row 46; a posted double click played
   row 49 (title, status bar and playing mark followed); two Downs moved the focus to row 51 and Enter
   played it; Stop showed "Playback stopped." and "mdplay", Play started again.
+- A hand-seeded tree put the playlist in a tab stack's second tab; a posted click on that tab drew
+  its 24 rows at once, with no foobar2000 event in between.
 - `stop-testbed.ps1` closed it cleanly; `config.sqlite` then held, in `configStrings` under
   `cfg_var.7C41D2A6-…`, `(split h 0.47160664 150 0.5283934 240 …` and `(tabs 2 …)`; a restart drew
   the divider at 511 with the Console tab active. `Get-Process foobar2000` afterwards showed none.
@@ -100,8 +102,6 @@ Not verified:
 
 - **Wine and a DPI display.** The Phase 1 Wine check (D-004) is still not done and nothing in Phases
   2–3 was run there; 150% exists only as rendered shots and unit tests, not on a monitor.
-- **A playlist inside a tab, on the testbed.** The shipped tree has no tab holding the playlist and
-  layout editing does not exist yet: the `playlist-tab` shot and its unit test are the evidence.
 - **Startup time, private memory and CPU at idle.** Still not measured. The launch path gained one
   `cfg_string` read (211 bytes for the shipped tree) and one 1.05 µs parse in the release build,
   against a 50 ms budget; that is not `mdp_ui_init` to first frame. Idle cannot have moved: no timer
