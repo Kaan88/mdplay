@@ -1,0 +1,212 @@
+# Code
+
+Where the code is, what it is pinned to, and how to build, test, look at, measure and install it.
+What is on the branch is `docs/STATE.md`; how each part is built is `docs/DESIGN.md`.
+
+Commands are run from the repository root in PowerShell unless a step changes directory. The scripts
+are the ones in `scripts/` and `tests/`; the names and arguments below are theirs.
+
+## The tree
+
+| Path | What it holds |
+|---|---|
+| `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v2`, `src/host.cpp` the SDK wrappers and callbacks, `src/mdplay_abi.h` the C ABI, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
+| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, layout, painting and input, `ui/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
+| `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `measure.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
+| `tests/` | `shots.ps1`, the shot runner's wrapper. |
+| `docs/` | `STATE.md`, `PLAN.md`, `DECISIONS.md`, `DESIGN.md`, `CODE.md`, `CI.md`, `PHASE1.md`, `screenshots/`; `MECHANICS.md`, `mechanics.json` and `reverse-engineering/` are reference for the old standalone player. |
+| `archive/standalone/` | The first mdplay, a player with its own audio engine and Slint UI. History; it does not build the component. |
+| `research/` | Notes from before the component. History. |
+| `dist/` | Build output: `foo_ui_mdplay.fb2k-component`. Ignored. |
+| `testbed/` | The throw-away foobar2000 the scripts make. Ignored. |
+| `component/third_party/`, `component/build/`, `ui-rs/target/` | The SDK, MSVC output, Cargo output. Ignored. |
+
+The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
+
+## Pins and toolchain
+
+| What | Pinned to |
+|---|---|
+| Rust | 1.99.1, `x86_64-pc-windows-msvc` (`README.md`, and `RUST_TOOLCHAIN` in `.github/workflows/ci.yml`). There is no `rust-toolchain` file: the installed toolchain is used, and this checkout has 1.99.1. |
+| Rust edition | 2024 (`ui-rs/Cargo.toml`). |
+| markdown-shared-rs | `mdshared-text` and `mdshared-ui`, `rev = 09c67cd4da747adb5d8f9198f8ca20b82df0e786` on `Kaan88/markdown-shared-rs`, both at the same commit (D-005). |
+| windows-sys | 0.59, features: Foundation, Dwm, Gdi, LibraryLoader, HiDpi, KeyboardAndMouse, WindowsAndMessaging. |
+| Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
+| Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |
+| C++ | MSVC, Release x64 only. `build.ps1` picks the toolset: `v145` for MSVC 14.5x, else `v143`; `-PlatformToolset` overrides it. |
+| foobar2000 SDK | `component/third_party/foobar2000_sdk` (ignored), put there by `fetch_sdk.ps1`: an existing copy is kept; else it copies from `-From` or the sibling `foobar_plugin` checkout; else it downloads `SDK-2026-10-01.7z` (`-Version`). The copy in this worktree also checks the archive against a pinned SHA-256. |
+
+Moving the shared pin is a deliberate step: change both `rev` lines in `ui-rs/Cargo.toml`, build
+mdplay, build the other apps that pin it, and only then commit.
+
+## Build
+
+```powershell
+.\scripts\build.ps1              # incremental
+.\scripts\build.ps1 -Clean       # rebuild everything from scratch
+```
+
+Prerequisites: Rust 1.99.1 with the MSVC target, Visual Studio with the C++ x64 tools (`vswhere`
+looks for `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`), and PowerShell. The SDK is fetched
+on the first run.
+
+`build.ps1` runs `fetch_sdk.ps1`, then `cargo build --release` in `ui-rs/`, then MSBuild on
+`component/foo_ui_mdplay.vcxproj` (`/p:Configuration=Release /p:Platform=x64`), then packages
+`dist\foo_ui_mdplay.fb2k-component` with the DLL under `x64\` so an x86 foobar2000 ignores it.
+Debug is not offered: a Debug MSBuild configuration would mix `/MTd` with the release Rust lib.
+
+`scripts/check_dll.ps1` (in this worktree, not yet committed) runs `dumpbin /dependents` on the DLL,
+fails if anything imports the C++ runtime (`msvcp*`, `vcruntime*`, `concrt*`, `vccorlib*`,
+`ucrtbase`, `api-ms-win-crt*`), and fails if `shared.dll` is not imported (D-007).
+
+## Unit tests, fmt and clippy
+
+```powershell
+cd ui-rs
+cargo fmt --all --check
+cargo clippy --release --workspace --all-targets -- -D warnings
+cargo test --release --workspace --no-fail-fast
+```
+
+The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, and `ui.rs` has no
+Win32 calls. There are 43 tests in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel,
+seek math and drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag`,
+status override and title, layout at several sizes and at 150%, the timer rules, and painting every
+state. One more test is the shot runner below.
+
+fmt and clippy must be clean before a push; CI fails on either.
+
+## Shots
+
+```powershell
+.\tests\shots.ps1                        # into ui-rs\target\shots
+.\tests\shots.ps1 -Out <dir>
+```
+
+The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLAY_SHOTS_DIR`, runs
+`cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
+a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
+
+The eleven states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
+`volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
+`long-title-hour`. A new visible state goes into both `NAMES` and the test. The test prints the warm
+paint time of each state and fails at 100 ms.
+
+Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the
+same size are identical, and writes nothing.
+
+## The testbed
+
+mdplay is never tried on a foobar2000 that is in use (D-009). Every run in foobar2000 happens in
+`testbed\`: a copy of the **program** files of an install (the profile is not copied), with a fresh
+profile in which mdplay is already selected.
+
+```powershell
+.\scripts\testbed.ps1                      # from Desktop\foobar2000 into testbed\
+.\scripts\testbed.ps1 -Source <install>    # another foobar2000 install to copy (x64, 2.26+)
+.\scripts\testbed.ps1 -Dest testbed-std -NoSeed   # a default-UI testbed for comparison
+```
+
+`-Dest` must be strictly inside the repository, must not overlap the source, and is only deleted if
+it carries the `.mdplay-testbed` marker. The script writes `portable_mode_enabled`, copies
+`scripts/seed/config.sqlite` into `profile\` (unless `-NoSeed`) so mdplay is the selected module,
+and writes `test_silent.wav`: 60 s, stereo, 44100 Hz, amplitude 0, so automated runs are inaudible.
+`foo_ui_std.dll` is kept on purpose (see `docs/STATE.md`); `-RemoveDefaultUI` exists only to show
+why.
+
+### Running it without disturbing anyone
+
+```powershell
+$id = [int](.\scripts\start-testbed.ps1)     # prints the pid; sets MDPLAY_TEST_OFFSCREEN for it
+.\scripts\stop-testbed.ps1                   # always, before reporting
+```
+
+`start-testbed.ps1` refuses a directory without the marker, clears a stale `profile\running`, starts
+`foobar2000.exe` hidden with `MDPLAY_TEST_OFFSCREEN=1`, waits 5 s and prints the process id. With
+that variable set the window is created at -32000,-32000 with `SW_SHOWNOACTIVATE`, is never brought
+to the foreground, and neither reads nor writes the saved placement (D-010).
+
+`stop-testbed.ps1` posts `WM_CLOSE` (which runs foobar2000's Exit) to every foobar2000 whose exe is
+the testbed's, waits 8 s, and force-kills as a last resort. It only ever touches a process whose exe
+is strictly inside the repository.
+
+Driving and looking at it — posted window messages only, no synthetic input, no cursor, no focus:
+
+```powershell
+.\scripts\post.ps1 -ProcessId $id -X 416 -Y 23          # click, client px
+.\scripts\post.ps1 -ProcessId $id -X 450 -Y 23 -Wheel 1 # one wheel notch
+.\scripts\post.ps1 -ProcessId $id -Close                # WM_CLOSE
+.\scripts\post.ps1 -ProcessId $id -Key -Vk 0x0D         # WM_KEYDOWN
+.\scripts\post.ps1 -ProcessId $id -Raw 0x215 -Wp 0 -Lp 1  # any message verbatim
+.\scripts\screenshot.ps1 -ProcessId $id -Out docs\screenshots\shot.png
+```
+
+`post.ps1` finds the window by class (`mdplay_main_window`) in that process. `screenshot.ps1` uses
+`PrintWindow` on the largest visible window of the process — or the largest of those whose title
+matches `-TitleLike` — so it works off-screen, and writes a PNG.
+
+Playback for a testbed can also be started from the command line, without sending anything to the
+window:
+
+```powershell
+.\testbed\foobar2000.exe /play .\testbed\test_silent.wav    # /pause and /stop too
+```
+
+Coordinates at 100% in a wide window, from `docs/PHASE1.md`: transport buttons centred at x = 27, 63,
+99, 135, 171, 207, y = 23; order dropdown x 240..390; volume x 416..520; seekbar y 46..76; menu
+button x = client width - 27. Prefer deriving positions from `layout()` the way `shots.rs` does.
+
+## Measure
+
+The budgets are in `docs/PLAN.md`; the figures reached so far are in `docs/STATE.md`. Measure before
+and after a change that could move one.
+
+```powershell
+.\scripts\measure.ps1                 # 45 s per state
+.\scripts\measure.ps1 -Seconds 60 -Dir testbed
+```
+
+It starts a testbed instance itself, waits 5 s, and samples the process's total processor time and
+private bytes in five states: stopped, playing, paused, playing minimized, stopped minimized. It then
+stops the instance. It refuses to continue if the process it started has exited or is not the
+testbed's own exe. The budget is that stopped, paused and minimized cost nothing; compare against an
+idle foobar2000 of the same build, where a few ms over the window is noise.
+
+Frame time comes from the shot runner's per-state warm paint time. That is the paint into the
+bitmap, not the `SetDIBitsToDevice` blit, and it runs off-screen, so it is a lower bound for what a
+window costs.
+
+Startup time and the memory added over Default UI have **not** been measured. The intended way is
+written in `docs/PLAN.md`: the time `win::create` takes between `mdp_ui_init` and the first frame,
+and start-to-window of the testbed with mdplay against the same testbed configured for Default UI.
+
+## Install
+
+Into the testbed, which is the default target:
+
+```powershell
+.\scripts\build.ps1
+.\scripts\install.ps1            # -> testbed\profile\user-components-x64\foo_ui_mdplay\
+```
+
+`install.ps1` refuses if a foobar2000 is running from that target, or if any foobar2000 process has
+an unreadable path (an elevated one) and it therefore cannot tell.
+
+**Never install into a foobar2000 that is in use, and never test against one** (CLAUDE.md rule 6).
+Moving a real install to mdplay is the owner's own act:
+
+1. Close foobar2000. `.\scripts\build.ps1`, then `.\scripts\install.ps1 -Target <install>`, or
+   install `dist\foo_ui_mdplay.fb2k-component` through Preferences > Components.
+2. Start foobar2000. "New user interface module(s) found" offers mdplay; pick it. Otherwise
+   Preferences > Display > User interface module > mdplay > OK, which restarts foobar2000.
+3. Back: mdplay's menu > "Switch to Default UI...", which opens Preferences > Display (the core has
+   no API to set the module); choose Default User Interface, OK, confirm the restart. If mdplay's
+   window is unusable, start foobar2000 in safe mode, or delete
+   `profile\user-components-x64\foo_ui_mdplay\` and choose Default UI in the dialog.
+
+Default UI stays installed: without `foo_ui_std.dll` foobar2000 2.26.3 refuses to start at all.
+
+## CI
+
+`.github/workflows/ci.yml` runs fmt, clippy, the tests, the shot runner and the DLL build on
+`windows-latest`; `docs/CI.md` lists the steps. Run all of it locally first and let CI confirm.
