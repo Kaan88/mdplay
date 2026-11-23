@@ -4,9 +4,8 @@ The first mdplay: a player in Rust + Slint with its own audio engine (rodio/symp
 decoder, a library scan, an equalizer, ReplayGain). It was replaced on 2026-11-23 by the foobar2000
 user interface component at the root of this repository (`docs/DECISIONS.md`, D-001).
 
-It is kept for reference and is not built or tested any more. To build it: in this folder,
-the repository or run in place: `cargo run --release` (needs CMake for the `opus` crate; `.cargo/config.toml` sets
-`CMAKE_POLICY_VERSION_MINIMUM`).
+It is kept for reference and is not built or tested any more. To build it, run `cargo run --release` in this folder (needs CMake for the `opus` crate;
+`.cargo/config.toml` sets `CMAKE_POLICY_VERSION_MINIMUM`).
 
 | Path | What |
 |---|---|

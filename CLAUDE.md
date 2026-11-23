@@ -1,0 +1,97 @@
+# mdplay
+
+A user interface component for foobar2000 (x64): `foo_ui_mdplay.dll`, chosen in Preferences >
+Display > User interface module, with the owner's own look drawn by hand. A small C++ shim holds
+the foobar2000 SDK; a Rust staticlib holds the window and everything drawn in it, built on the
+shared crates the owner's other apps use. Windows first; Linux through Wine is in scope.
+
+Its sisters are `Kaan88/markdown-shared-rs` (the shared crates, pinned here by commit; on this PC
+`C:\Users\user\Desktop\markdown-shared-rs`), mdedit (`..\markdown-editor-ai`), mdview (`..\mv`)
+and Hub (`..\hub`), whose conventions this repository follows. `..\foobar_plugin` is
+foo_librespot, another foobar2000 component of the owner's; its SDK copy and its scripts are
+where mdplay's came from.
+
+## Read in this order
+
+1. This file. It is short on purpose and it is kept true.
+2. `docs/STATE.md`: what is on `main`, what is being built, what is next, what is known to be
+   wrong. Trust it over anything older.
+3. `docs/DECISIONS.md`: what has been decided, when, why, what would change it. Look there before
+   you decide anything. A decision is never re-made silently: add an entry that names the one it
+   replaces.
+4. Then what the task needs:
+   - `docs/PLAN.md`: what mdplay is, what it is not, the budgets, the phases.
+   - `docs/CODE.md`: where the code is, the pins, how to build, test, install, use the testbed,
+     take shots and measure.
+   - `docs/DESIGN.md`: how each part is built, one section per part.
+   - `docs/CI.md`: what the workflow runs.
+
+`archive/`, `research/` and `docs/reverse-engineering/` are history. Nothing in them is current.
+Do not start there, and do not act on them. `archive/standalone/` is the first mdplay, a player
+with its own audio engine, replaced by the component.
+
+## What it is, and what it refuses to be
+
+- A user interface and nothing else. foobar2000 does playback, output, DSP, the library,
+  playlists, title formatting, Preferences, keyboard shortcuts and every other component.
+  mdplay asks it through the shim's C ABI and draws the answer.
+- **No audio engine of its own**, no decoder, no library database, no playlist storage.
+- **No network use of its own.** Nothing leaves the machine from mdplay. (Components it will host
+  later, such as a WebView panel, bring their own; that is theirs.)
+- Light, before anything else. It lives inside foobar2000's process and its main thread, so what
+  it costs at rest is paid by every foobar2000 start and every minute it is open: no CPU at idle.
+- Wine-friendly: plain Win32 and GDI blits of a software-painted bitmap. No Direct2D,
+  DirectComposition or anything Wine renders badly.
+
+## The rules
+
+1. **The budgets are measured, before and after.** Added foobar2000 startup time, private memory
+   added, frame time, and no CPU at idle (the figures and how to measure are in `docs/PLAN.md` and
+   `docs/CODE.md`). If you did not measure, say so, and say why the change cannot move them.
+2. **A test per behaviour, and it fails with its fix reverted.** Never weaken, skip or ignore an
+   existing test.
+3. **fmt and clippy are clean before a push**, in `ui-rs`: `cargo fmt --all --check` and
+   `cargo clippy --release --workspace --all-targets -- -D warnings`.
+4. **There is CI** (`.github/workflows/ci.yml`, `docs/CI.md`): fmt, clippy, tests and shots for
+   `ui-rs`, and the C++ component built with MSBuild. Run everything yourself first, then let it
+   confirm. Start a run once and do not poll it.
+5. **Shared first.** Code another app could use is written in `markdown-shared-rs`; what only
+   mdplay needs (the toolbar, the foobar2000 bridge, its layout) stays here. A change there must
+   not change what an existing caller draws or does unless that caller opts in. Move the `rev` in
+   `ui-rs/Cargo.toml` on purpose, after both sides pass.
+6. **Never test on the owner's real foobar2000** (`C:\Users\user\Desktop\foobar2000`; it is
+   usually running, with the owner's library and playlists). Only the testbed
+   (`scripts/testbed.ps1`, the folder `testbed/`, a copy of the program files with a fresh
+   profile). Never install into the owner's copy, never start it, never read or write its
+   profile. Moving the owner to mdplay is done by the owner, with `docs/CODE.md`.
+7. **Tests run off-screen, silent, and never take focus.** `MDPLAY_TEST_OFFSCREEN=1` puts the
+   window at -32000,-32000 without activation; the test file is digital silence; input is
+   *posted* window messages (`scripts/post.ps1`), never synthetic input, never the real cursor.
+   **Every testbed instance is closed** (`scripts/stop-testbed.ps1`) before you report. Unit
+   tests and shots open no window at all.
+8. **Other agents may be working in this checkout.** `git status` before you edit; stage your own
+   files by path (never `git add -A` or `commit -a`); changes you did not make are someone's work.
+9. **No new dependency without asking**, saying so plainly, and pricing it: what it adds to
+   `Cargo.lock`, to the DLL, to the load path.
+10. **The component never unwinds into foobar2000.** The staticlib keeps `panic = "unwind"` and
+    every `extern "C"` entry and the window procedure run under `catch_unwind` (D-007). Anything
+    read from outside is parsed with no path that can panic anyway.
+11. **The owner approves the interface by looking at it.** A shot shows it, it does not prove it
+    right. Every new visible state goes into the shot runner (`ui-rs/tests`, `tests/shots.ps1`);
+    look at each and say which shot shows what.
+12. **Commit as phases complete.** Subjects read `mdplay: …` or `docs: …` and say what changed in
+    plain words. The message ends with a `Co-Authored-By` line naming the model. Never push, tag
+    or publish without the owner.
+13. **Report plainly**: what was run, what was not, what was not verified. Nothing counts as
+    working until it has run on Windows, and nothing is merged before the Wine check
+    (`docs/PLAN.md`, phases).
+
+## Keeping these documents true
+
+- `docs/STATE.md` is **rewritten**, never appended to; under 150 lines.
+- `docs/DECISIONS.md` is **appended to**, never edited: a decision that changes gets a new entry
+  that names the old one.
+- When a piece of work is done: update STATE.md, add its decisions, correct its `docs/DESIGN.md`
+  section.
+- Do not write a dated story of a session anywhere. `git log` is the story.
+- This file changes only when a rule or a pointer changes.

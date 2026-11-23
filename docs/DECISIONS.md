@@ -1,0 +1,193 @@
+# Decisions
+
+What has been decided about mdplay: what it is, what it will and will not do, and how the work is
+done. How a part is *built* is in `docs/DESIGN.md`; this file is for the choices that someone
+could otherwise make again, differently, without knowing.
+
+**The rules of this file.**
+
+- It is appended to, never edited. An entry's text does not change after it is written.
+- A decision that changes gets a **new entry** that says which one it replaces. The only thing
+  ever added to an old entry is one line: "Replaced by D-0xx".
+- Numbers are never reused.
+- Every entry has the date, the decision, why, and what would overturn it.
+- Before deciding anything, search this file. If it is here, follow it or bring it to the owner.
+
+## By subject
+
+| Subject | Entries |
+|---|---|
+| What mdplay is and is not | D-001, D-002, D-003, D-008 |
+| Platforms | D-002, D-004 |
+| The shared crates | D-005, D-012 |
+| How it is built (window, ABI, panics) | D-006, D-007 |
+| How it is tested | D-009, D-010 |
+| Idle cost | D-011 |
+
+---
+
+## D-001. mdplay is a foobar2000 user interface component, not a player
+
+**2026-11-23.** mdplay stops being a standalone player (Rust + Slint, own audio engine, commit
+`6d32531` and before) and becomes a foobar2000 **user interface module**, like Default UI.
+foobar2000 keeps doing everything else, so its stock behaviour and every installed component come
+for free.
+
+Why: a player with its own engine repeats work foobar2000 does better (output, DSP, ReplayGain,
+gapless, library, formats), and the owner's real need is a different *look* over their own
+foobar2000, not a different engine. The standalone player's playback rules were taken from a
+static analysis of `foobar2000.exe` (`docs/MECHANICS.md`), which only shows how much was being
+copied.
+
+Would overturn it: foobar2000 stopping to allow third-party user interface modules.
+
+## D-002. x64 only, and the owner's install was moved to x64
+
+**2026-11-23.** The target is foobar2000 2.26+ **x64**. The owner's portable install
+(`Desktop\foobar2000`) was migrated from x86 to x64 the same day (x86 backup kept beside it).
+There is no x86 build, and none is planned.
+
+Why: foobar2000 x64 is the current line, a component's DLL goes in `user-components-x64`, and the
+other component the owner writes (foo_librespot) already works on x64. One architecture halves
+the build and test surface.
+
+Would overturn it: the owner needing to run an x86 foobar2000 again.
+
+## D-003. The shim is C++, the interface is Rust, and the border is a C ABI
+
+**2026-11-23.** `component/` is a small C++ shim (MSVC, the foobar2000 SDK) that registers the
+`user_interface` service and wraps the SDK services mdplay needs. `ui-rs/` is a Rust staticlib
+that owns the window and all drawing. They talk through the plain C ABI in
+`component/src/mdplay_abi.h`: strings are UTF-8, calls are main thread only, buffer functions
+return a length or -1.
+
+Why: the SDK is C++ with its own conventions (service pointers, `pfc` strings) and is not worth
+binding to Rust; the interface is where the owner's shared Rust crates are. A flat C ABI keeps
+each side free of the other's types and exceptions, and the shim stays too small to hide bugs.
+
+Would overturn it: a stable Rust binding of the SDK that the owner's other components also use.
+
+## D-004. Linux through Wine is in scope
+
+**2026-11-23.** foobar2000 itself runs well under Wine, and its trouble there is the interface,
+mainly Direct2D. mdplay must work under Wine: plain Win32, GDI blits of a software-painted bitmap,
+no Direct2D, DirectComposition or other APIs Wine renders badly. Every phase is checked under Wine
+as well as on Windows before it is merged.
+
+Why: a component that only works on Windows would leave foobar2000 under Wine with Default UI.
+The constraint costs little if kept from the start (D-006 already satisfies it).
+
+Would overturn it: Wine's `dwrite` or fonts proving unusable for the painter. The Wine check is
+still to be done for Phase 1 (`docs/STATE.md`).
+
+## D-005. markdown-shared-rs, pinned by commit
+
+**2026-11-23.** mdplay uses `mdshared-text` and `mdshared-ui` (painter, text, menus, palette,
+glyph icons, bitmap) from `Kaan88/markdown-shared-rs`, pinned by `rev` in `ui-rs/Cargo.toml`, as
+mdedit, mdview and Hub pin it. The pin moves on purpose, never by `branch =`.
+
+Why: the same look and the same drawing code as the owner's other apps; a pinned commit keeps a
+change there from changing mdplay unseen.
+
+Would overturn it: nothing foreseen.
+
+## D-006. No winit inside the host: a plain Win32 window and `SetDIBitsToDevice`
+
+**2026-11-23.** foobar2000 owns the main thread's message loop and calls `user_interface::init`
+on it. winit's `EventLoop::run` wants to own that loop, so mdplay does not use it: Rust creates a
+`WNDCLASSEXW` window itself (windows-sys), with its own window procedure that calls foobar2000's
+`HookProc` first for every message, then its own handler. The painter draws into a software
+`Bitmap`, and `WM_PAINT` blits it with one `SetDIBitsToDevice` (the whole frame is composed
+off-screen, `WM_ERASEBKGND` is swallowed, so no flicker). `mdshared-ui` has no winit-free feature,
+so winit is *compiled in* as a dependency of the crate, but its event loop is never touched.
+
+Why: it is the only arrangement that works inside the host, and it is also the Wine-safe one
+(D-004).
+
+Would overturn it: a `mdshared-ui` feature without winit (then drop the dependency, and the
+compile time with it).
+
+## D-007. Static CRT, and `panic = "unwind"` with `catch_unwind` at every boundary
+
+**2026-11-23.** The DLL is built with the static CRT (`/MT` on the C++ side,
+`+crt-static` on the Rust side), so it needs no `msvcp140`/`vcruntime` of its own and
+foobar2000's bundled copies cannot break loading (the foo_librespot lesson). The staticlib keeps
+`panic = "unwind"` and every `extern "C"` entry (`guard` in `lib.rs`) and the window procedure
+(`catch_wndproc` in `win.rs`) runs under `catch_unwind`; a panic is logged to foobar2000's console
+and the call returns a default. The C++ side catches every exception at the border and returns a
+safe default.
+
+Why this differs from the owner's apps, whose release builds are `panic = "abort"`: an app that
+panics may end itself; a component that aborts takes the owner's whole foobar2000 down (their
+library, queue and playback) because of a repaint. Unwinding across `extern "C"` into C++ is
+undefined behaviour, which is why nothing crosses without a catch.
+
+Would overturn it: a way to isolate the UI in its own process (not worth its cost).
+
+## D-008. foobar2000 does the work, mdplay does not copy it
+
+**2026-11-23.** Playback, output, DSP, ReplayGain, gapless, library, search, title formatting,
+album art, Properties, Converter, Preferences, keyboard shortcuts, playlists, context menus and
+the main menu are used through the SDK, never reimplemented. mdplay has no network use of its own.
+Default UI stays installed as the fallback, and `foo_ui_std.dll` must stay in the install:
+foobar2000 2.26.3 stops with "one or more of the installed components have been damaged" without it,
+even with another module selected (tried).
+
+Why: it is the point of D-001, and the stock behaviour is what the owner wants to keep.
+
+Would overturn it: a feature foobar2000 genuinely cannot offer through the SDK.
+
+## D-009. The owner's foobar2000 is never a test target; the testbed is
+
+**2026-11-23.** Every run of mdplay inside foobar2000 happens in `testbed/`: a copy of the
+program files (the profile is not copied) with a fresh profile where mdplay is the selected module
+(`scripts/seed/config.sqlite`). The scripts refuse to delete a folder that does not carry the
+testbed marker or lies outside the repository, refuse to install over a running foobar2000, and
+only ever stop processes whose exe is in the testbed.
+
+Why: the owner's foobar2000 is usually open on their library and queue; a development build once
+loaded there could write into a real profile or end their session.
+
+Would overturn it: nothing. Moving the owner to mdplay is their own act (`docs/CODE.md`).
+
+## D-010. Tests are off-screen, silent, posted, and unit tests open no window
+
+**2026-11-23.** `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with
+`SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow`, and neither reads nor writes the saved
+placement. The test file is digital silence (amplitude 0). Input is posted messages
+(`scripts/post.ps1`), never synthetic input; screenshots use `PrintWindow`. Behaviour is tested
+in unit tests against a fake of the host (no window, no foobar2000), and states are rendered to
+PNG without a window by the shot runner.
+
+Why: tests must never disturb the person using the machine, and most behaviour does not need a
+window to be tested.
+
+Would overturn it: a bug that only shows with real input; then the check is added to the testbed
+run, still posted.
+
+## D-011. No CPU at idle: events drive repaints, a timer runs only while playing and visible
+
+**2026-11-23.** The 200 ms timer of Phase 1 (polling position, order and state) is gone. State is
+re-read on foobar2000's callbacks (new track, stop, pause, seek, time, volume, playback order).
+A timer runs only while a track is playing, not paused, and the window is visible, and only to
+move the seekbar and the time smoothly between the once-a-second time callbacks.
+
+Why: stopped, paused or minimized, mdplay must cost nothing; it sits in foobar2000's process for
+hours.
+
+Would overturn it: a visible thing that must change without any callback (then give it its own
+timer that runs only when it is visible and changing).
+
+## D-012. Shared first, with one boundary: the toolbar stays here
+
+**2026-11-23.** Code another app could use goes to markdown-shared-rs (the owner's rule of
+2026-11-13 in mdedit's `docs/DECISIONS.md`). What stays in mdplay: the toolbar, the volume and
+seek sliders for now, the bridge to foobar2000, the layout engine and playlist view to come, and
+anything that would otherwise add weight to mdview's or mdedit's exe. A widget moves when it is
+truly generic and another app wants it, behind a feature flag if it adds dependencies; a hosted
+Win32 window helper (surface, guard, drag, placement, slider, caption colours) is being added to
+the shared repo, and mdplay will swap its own copies for it in a later step.
+
+Why: no duplicate work, and the shared repo stays lean.
+
+Would overturn it: nothing foreseen.
