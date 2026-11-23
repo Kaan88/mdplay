@@ -104,19 +104,21 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The twenty-one states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
+The twenty-three states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
-`long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-drag`,
-`layout-tabs`, `layout-tab-hover`, `layout-tab-click`, `playlist-empty`, `playlist-many`,
-`playlist-selection`, `playlist-tab`. A new visible state goes into both `NAMES` and the test. The
+`long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,
+`layout-splitter-drag`, `layout-tabs`, `layout-tab-hover`, `layout-tab-click`, `playlist-empty`,
+`playlist-many`, `playlist-scrollbar-drag`, `playlist-selection`, `playlist-tab`. A new visible state goes into both `NAMES` and the test. The
 test prints the warm paint time of each state and fails at 100 ms, and prints the time of 100 parses
 of the shipped layout tree (the one thing the launch path adds, D-014).
 
 `layout-default` is the shipped tree with the playlist drawing its rows (or its empty message) where
 the placeholder used to be; `layout-tab-hover` and `layout-tab-click` show a whole-area tab stack with
-the pointer on a tab and with another tab chosen. The playlist states: `playlist-empty` the playlist
+the pointer on a tab and with another tab chosen; `layout-splitter-hover-h` the horizontal divider
+between the playlist and the tab stack hovered. The playlist states: `playlist-empty` the playlist
 in a tab stack with the empty message, `playlist-many` five hundred rows scrolled down with the
-scrollbar thumb, `playlist-selection` a playing mark on one row, three selected rows and the focus
+scrollbar thumb, `playlist-scrollbar-drag` the same rows with the thumb held mid-drag,
+`playlist-selection` a playing mark on one row, three selected rows and the focus
 frame, and `playlist-tab` the playlist's tab clicked in a stack of three, its rows drawn at once.
 
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the

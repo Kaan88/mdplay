@@ -64,21 +64,21 @@ plays, unpaused, in a visible window (D-011). Every call crosses the C ABI in `m
 bar and command palette, real elements in every other slot, playlist tabs, columns beyond the one
 format string, album grouping, inline search and drag and drop.
 
-**Tests: 142** — 85 in `ui-rs/src/ui/tests.rs`, 32 in `layout/tests.rs`, 24 in `playlist/tests.rs`,
-and the shot runner's twenty-one states. Every fix below has a test that fails with it reverted.
+**Tests: 146** — 88 in `ui-rs/src/ui/tests.rs`, 33 in `layout/tests.rs`, 24 in `playlist/tests.rs`,
+and the shot runner's twenty-three states. Every fix below has a test that fails with it reverted.
+
+After the branch review: no negative fraction saved by a divider dragged to the end; a divider drag
+re-reads the playlist; modified list keys go to foobar2000; a scroll-only list key re-reads the
+selection; four weak tests tightened; two shots added. Not run on the testbed since.
 
 ## What was verified, and what was not
 
 Verified on Windows on this machine: `cargo fmt --all --check` clean; `cargo clippy --release
---workspace --all-targets -- -D warnings` clean; `cargo test --release --workspace` 142 passed;
-`tests/shots.ps1` wrote all twenty-one PNGs and every state differs from every other of its size.
-The shots were looked at: `layout-default` (album art placeholder left, the playlist right showing
-"The active playlist is empty." where its placeholder used to be, the Now playing / Spectrum /
-Console strip below), `layout-tab-hover` (Playlist active and its empty message, Album art filled
-`HOVER`), `layout-tab-click` (Console active, its panel "Console"), `playlist-tab` (a tab stack's
-second tab clicked: 26 rows at once, playing mark on row 2, focus frame on row 4),
-`playlist-selection` (playing mark, three selected rows, focus frame), `playlist-many` (rows 181-199
-after a wheel scroll, scrollbar thumb). `scripts/build.ps1` built the DLL (2700 KB) and
+--workspace --all-targets -- -D warnings` clean; `cargo test --release --workspace` 146 passed;
+`tests/shots.ps1` wrote all twenty-three PNGs and every state differs from every other of its size.
+The shots were looked at: `layout-default`, `layout-tab-hover`, `layout-tab-click`, `playlist-tab`
+(26 rows at once), `playlist-selection`, `playlist-many`, `layout-splitter-hover-h` (the band
+across the playlist/tabs divider), `playlist-scrollbar-drag` (thumb held mid-track). `scripts/build.ps1` built the DLL (2700 KB) and
 `check_dll.ps1` found no C++ runtime import.
 
 Verified on the testbed (off-screen, silent, posted messages only, never the owner's install):
@@ -131,7 +131,7 @@ Not verified:
 - **`foo_ui_std.dll` cannot be removed** from a 2.26.3 install: without it foobar2000 stops with
   "one or more of the installed components have been damaged", even with mdplay selected.
 - **Core dialogs** (Preferences, error popups) are real windows; automated runs avoid opening them.
-- **CI has never run.** The workflow is committed, but the repository has no remote.
+- **CI has never run.** GitHub refuses to start its jobs: the account's Actions budget is used up.
 - **`docs/PHASE1.md`** describes the always-on 200 ms poll; D-011 replaced it, so that document is a
   record of Phase 1, not of what the code does now.
 
@@ -145,5 +145,5 @@ Not verified:
 4. Export/import of the layout text, if the owner wants it: a file next to the profile, then a new
    decision.
 
-Before Phase 2 and 3 are called done: the Phase 1 Wine check, a first CI run once the repository has
-a remote, and the startup and memory measurements this branch could not make.
+Before Phase 2 and 3 are called done: the Phase 1 Wine check, a first CI run once the Actions budget
+allows one, and the startup and memory measurements this branch could not make.

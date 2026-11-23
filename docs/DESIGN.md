@@ -33,7 +33,7 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 | `ui-rs/src/playlist.rs` | the playlist element: virtualised rows, selection and marks, scroll; no Win32 |
 | `ui-rs/src/playlist/tests.rs` | tests of the element's rows, geometry, selection and drawing |
 | `ui-rs/src/ui/tests.rs` | the unit tests, over the fake host |
-| `ui-rs/src/ui/shots.rs` | the shot runner: twenty-one states to PNG, no window |
+| `ui-rs/src/ui/shots.rs` | the shot runner: twenty-three states to PNG, no window |
 | `ui-rs/src/host.rs` | safe wrappers of the shim's functions; a fake of the host under test |
 | `ui-rs/src/theme.rs` | the colours, as constants and as an mdshared `Palette` |
 
@@ -282,7 +282,10 @@ for no repaint at them.
 Arrow keys, Page Up/Down, Home and End move the focus by one row, a page or to the ends, select it
 and scroll it whole into view; Enter plays the focused item. The list keys go to the playlist only
 after it has been clicked or scrolled (or after any press inside it); a press anywhere else gives
-them back to foobar2000's shortcut manager. A press on a divider still wins over the element
+them back to foobar2000's shortcut manager. Only a bare key is a list key: with Shift, Ctrl or Alt
+held (read with `GetKeyState`; `WM_SYSKEYDOWN` counts as Alt) it is left to the shortcut manager.
+A key that only scrolls back to the focus reads the selection of the rows it brings in, as a divider
+drag that resizes the playlist does. A press on a divider still wins over the element
 inside its 5 px grab band, so a splitter next to the playlist can be taken hold of.
 
 Not part of this slice: playlist tabs, drag and drop, the context menu, album grouping and the
