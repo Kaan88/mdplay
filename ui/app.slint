@@ -282,7 +282,7 @@ export component AppWindow inherits Window {
     background: Theme.chrome;
     default-font-family: "Segoe UI";
 
-    in property <string> window-title: "Tunebox";
+    in property <string> window-title: "mdplay";
     in property <bool> dark;
     changed dark => { Theme.dark = root.dark; Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     init => { Theme.dark = root.dark; Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
@@ -481,7 +481,7 @@ export component AppWindow inherits Window {
         }
         Menu {
             title: "Help";
-            MenuItem { title: "About Tunebox"; activated => { root.action("about"); } }
+            MenuItem { title: "About mdplay"; activated => { root.action("about"); } }
         }
         Menu {
             title: "Tools";

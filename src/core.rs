@@ -61,7 +61,7 @@ pub fn fmt_time(s: u64) -> String {
 
 pub fn data_dir() -> PathBuf {
     let base = std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
-    let d = base.join("Tunebox");
+    let d = base.join("mdplay");
     let _ = std::fs::create_dir_all(&d);
     d
 }

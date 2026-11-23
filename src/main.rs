@@ -60,8 +60,8 @@ fn sync(ui: &AppWindow, p: &Player) {
     ui.set_rename_pattern(p.rename_pattern.clone().into());
     ui.set_folders(ModelRc::new(VecModel::from(p.folders.iter().map(|f| SharedString::from(f.display().to_string())).collect::<Vec<_>>())));
     ui.set_window_title(match p.playing() {
-        Some(t) => format!("{} - {}  [Tunebox]", t.artist, t.title).into(),
-        None => "Tunebox".into(),
+        Some(t) => format!("{} - {}  [mdplay]", t.artist, t.title).into(),
+        None => "mdplay".into(),
     });
     sync_panel(ui, p);
     sync_status(ui, p);
@@ -489,7 +489,7 @@ fn on_action(ui: &AppWindow, sp: &Shared, id: &str) {
             "dark" => p.dark = !p.dark,
             "group" => { p.group = !p.group; ui.set_list_scroll(0.0); }
             "vis" => ui.set_show_vis(!ui.get_show_vis()),
-            "about" => p.message = Some(format!("Tunebox {}: a lightweight music player.", env!("CARGO_PKG_VERSION"))),
+            "about" => p.message = Some(format!("mdplay {}: a lightweight music player.", env!("CARGO_PKG_VERSION"))),
             "col-genre" => p.show_genre = !p.show_genre,
             "col-date" => p.show_date = !p.show_date,
             "col-plays" => p.show_plays = !p.show_plays,

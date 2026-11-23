@@ -1,9 +1,10 @@
-# Tunebox
+# mdplay
 
-A private, from-scratch music player for Windows modelled on **foobar2000**, written in **Rust** with a **Slint** UI (no egui).
+A private, from-scratch music player for Windows modelled on **foobar2000**, written in **Rust** with a **Slint** UI for now (no egui).
+The Slint UI below is being replaced by a custom-drawn UI on [markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs), the stack mdview and mdedit use; see [`docs/ROADMAP.md`](docs/ROADMAP.md).
 Playback rules were taken from a static analysis of `foobar2000.exe` (see [`docs/MECHANICS.md`](docs/MECHANICS.md)).
 
-![Tunebox](docs/screenshots/current.png)
+![mdplay](docs/screenshots/current.png)
 
 ## Features
 - Playlists with undo/redo, playback queue, resume of last track/position
@@ -22,7 +23,7 @@ Requirements: Rust (stable, MSVC toolchain) and CMake (needed by the `opus` crat
 cargo run --release
 ```
 
-`tunebox.exe --screenshot out.png` renders the window for ~2 s, saves a PNG and exits.
+`mdplay.exe --screenshot out.png` renders the window for ~2 s, saves a PNG and exits.
 
 ## Layout
 | Path | Contents |
