@@ -708,3 +708,210 @@ fn painting_draws_every_state_without_panicking() {
     a.paint();
     assert!(a.bitmap().pixels.windows(2).any(|w| w[0] != w[1]));
 }
+
+// ---- the layout area between the toolbar and the status bar ----
+
+fn main_area(a: &App) -> Rect {
+    layout(a.w, a.h).main
+}
+
+fn solved_main(a: &App) -> Solved {
+    a.lay.solve(main_area(a))
+}
+
+fn splitter_at(a: &App, path: &[usize], index: usize) -> Splitter {
+    solved_main(a)
+        .splitters()
+        .into_iter()
+        .find(|s| s.path == path && s.index == index)
+        .unwrap_or_else(|| panic!("no splitter {path:?} [{index}]"))
+}
+
+#[test]
+fn the_layout_tree_fills_the_rows_between_the_toolbar_and_the_status_bar() {
+    let a = app();
+    let l = layout(a.w, a.h);
+    let s = solved_main(&a);
+    assert_eq!(s.rect, l.main);
+    let SolvedKind::Split {
+        dir,
+        children,
+        splitters,
+    } = &s.kind
+    else {
+        panic!("the default layout is a split");
+    };
+    assert_eq!(*dir, Dir::H);
+    assert_eq!(children.len(), 2);
+    assert_eq!(splitters.len(), 1);
+    assert_eq!(l.main.y, TOOL_H + SEEK_H);
+    assert!((l.main.bottom() - l.status.y).abs() < 0.01);
+}
+
+#[test]
+fn hovering_a_divider_shows_the_resize_cursor_and_repaints_only_on_a_change() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.paint();
+    a.mouse_move(sp.rect.cx() as i32, sp.rect.cy() as i32, false);
+    assert_eq!(a.hover_split.as_ref().map(|s| s.index), Some(0));
+    assert_eq!(a.cursor(), Cursor::SizeWe);
+    assert!(a.dirty);
+    a.paint();
+    // Along the same divider nothing changed, so nothing is asked for (D-011).
+    a.mouse_move(sp.rect.cx() as i32, (sp.rect.cy() + 50.0) as i32, false);
+    assert!(!a.dirty, "the same divider is not a change");
+    // Over a panel: the arrow again, and one repaint.
+    a.mouse_move(600, 400, false);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+    assert!(a.dirty);
+    assert!(a.hover_split.is_none());
+}
+
+#[test]
+fn the_divider_between_stacked_panes_uses_the_up_down_cursor() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[1], 0);
+    a.mouse_move(sp.rect.cx() as i32, sp.rect.cy() as i32, false);
+    assert_eq!(a.cursor(), Cursor::SizeNs);
+    assert_eq!(
+        a.hover_split.as_ref().map(|s| (s.path.clone(), s.index)),
+        Some((vec![1], 0))
+    );
+}
+
+#[test]
+fn dragging_a_divider_moves_it_by_the_pointer_and_sends_nothing() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    let before = solved_main(&a).find(&[0]).unwrap().rect.w;
+    a.mouse_down(sp.rect.cx() as i32, sp.rect.cy() as i32);
+    assert!(a.split_drag.is_some());
+    assert_eq!(a.cursor(), Cursor::SizeWe);
+    a.mouse_move((sp.rect.cx() + 100.0) as i32, sp.rect.cy() as i32, true);
+    let after = solved_main(&a).find(&[0]).unwrap().rect.w;
+    assert!((after - before - 100.0).abs() < 1.0, "{before} -> {after}");
+    a.mouse_up((sp.rect.cx() + 100.0) as i32, sp.rect.cy() as i32);
+    assert!(a.split_drag.is_none());
+    assert!(
+        actions(&mut a).is_empty(),
+        "a divider tells foobar2000 nothing"
+    );
+}
+
+#[test]
+fn a_dragged_divider_stops_at_both_minimums_and_then_asks_for_no_repaint() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.mouse_down(sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_move(-1000, sp.rect.cy() as i32, true);
+    let left = solved_main(&a).find(&[0]).unwrap().rect.w;
+    assert!(
+        (left - 150.0).abs() < 0.01,
+        "the left column stops at 150: {left}"
+    );
+    a.paint();
+    a.mouse_move(-2000, sp.rect.cy() as i32, true);
+    assert!(!a.dirty, "still against the minimum: no repaint");
+    a.mouse_move(5000, sp.rect.cy() as i32, true);
+    let right = solved_main(&a).find(&[1]).unwrap().rect.w;
+    assert!(
+        (right - 240.0).abs() < 0.01,
+        "the right column stops at 240: {right}"
+    );
+}
+
+#[test]
+fn a_cancelled_divider_drag_keeps_what_it_reached_and_sends_nothing() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.mouse_down(sp.rect.cx() as i32, sp.rect.cy() as i32);
+    a.mouse_move((sp.rect.cx() + 80.0) as i32, sp.rect.cy() as i32, true);
+    let w = solved_main(&a).find(&[0]).unwrap().rect.w;
+    a.cancel_drag();
+    assert!(a.split_drag.is_none());
+    assert_eq!(solved_main(&a).find(&[0]).unwrap().rect.w, w);
+    assert!(actions(&mut a).is_empty());
+}
+
+#[test]
+fn leaving_the_window_forgets_the_divider_and_its_cursor() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.mouse_move(sp.rect.cx() as i32, sp.rect.cy() as i32, false);
+    assert!(a.hover_split.is_some());
+    a.mouse_leave();
+    assert!(a.hover_split.is_none());
+    assert_eq!(a.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn a_click_on_a_panel_is_neither_a_drag_nor_a_command() {
+    let mut a = app();
+    click(&mut a, 600.0, 300.0);
+    assert!(a.split_drag.is_none());
+    assert!(actions(&mut a).is_empty());
+}
+
+#[test]
+fn a_tab_stack_can_be_the_whole_layout_area() {
+    let mut a = app();
+    let tree =
+        Layout::parse("(mdplay-layout 1 (tabs 1 (slot playlist) (slot album-art) (slot console)))")
+            .expect("the format");
+    a.set_layout(tree);
+    assert!(a.dirty);
+    let area = main_area(&a);
+    let s = solved_main(&a);
+    let SolvedKind::Tabs {
+        strip,
+        tabs,
+        content,
+        active,
+    } = &s.kind
+    else {
+        panic!("a tab stack");
+    };
+    assert_eq!(*active, 1);
+    assert_eq!(tabs.len(), 3);
+    assert_eq!(strip.y, area.y);
+    assert!((content.bottom() - area.bottom()).abs() < 0.01);
+    assert!(s.splitters().is_empty());
+    a.paint();
+    a.mouse_move(600, 400, false);
+    assert!(a.hover_split.is_none(), "a tab stack has no dividers");
+    assert_eq!(a.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn a_new_layout_forgets_the_divider_of_the_old_one() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.mouse_move(sp.rect.cx() as i32, sp.rect.cy() as i32, false);
+    assert!(a.hover_split.is_some());
+    a.set_layout(Layout::default_layout());
+    assert!(a.hover_split.is_none() && a.split_drag.is_none());
+    assert_eq!(a.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn the_divider_under_the_pointer_is_drawn_brighter() {
+    let mut a = app();
+    let sp = splitter_at(&a, &[], 0);
+    a.paint();
+    let plain = a.bitmap().pixels.clone();
+    a.mouse_move(sp.rect.cx() as i32, sp.rect.cy() as i32, false);
+    a.paint();
+    assert!(plain != a.bitmap().pixels, "the hovered divider is drawn");
+}
+
+#[test]
+fn at_150_percent_a_divider_is_hit_where_it_is_drawn() {
+    fake::reset();
+    let mut a = App::new(1.5, 1650, 1050);
+    let sp = splitter_at(&a, &[], 0);
+    let (px, py) = ((sp.rect.cx() * 1.5) as i32, (sp.rect.cy() * 1.5) as i32);
+    a.mouse_move(px, py, false);
+    assert_eq!(a.cursor(), Cursor::SizeWe);
+    assert!(a.hover_split.is_some());
+}

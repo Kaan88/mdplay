@@ -4,7 +4,7 @@
 
 use crate::host;
 use crate::theme;
-use crate::ui::{Action, App, MIN_H, MIN_W, wants_tick};
+use crate::ui::{Action, App, Cursor, MIN_H, MIN_W, wants_tick};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -487,6 +487,20 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             with_app(|a| a.refresh());
             sync_window();
             Some(0)
+        }
+        WM_SETCURSOR => {
+            // Only the client area: the caption and frame keep Windows' own cursors.
+            if (lp as usize & 0xffff) as u32 == HTCLIENT {
+                let cursor = with_app(|a| a.cursor()).unwrap_or(Cursor::Arrow);
+                let id = match cursor {
+                    Cursor::Arrow => IDC_ARROW,
+                    Cursor::SizeWe => IDC_SIZEWE,
+                    Cursor::SizeNs => IDC_SIZENS,
+                };
+                unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), id)) };
+                return Some(1);
+            }
+            None
         }
         WM_MOUSEMOVE => {
             if !TRACKING.get() {

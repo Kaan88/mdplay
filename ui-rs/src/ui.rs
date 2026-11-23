@@ -2,6 +2,7 @@
 //! window); everything is in logical px and drawn with mdshared's `Painter` into a `Bitmap`.
 
 use crate::host::{self, PlayState};
+use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter};
 use crate::theme::{self, ACCENT, BAR, BG, HOVER, LINE, MUTED, PRESS, TEXT};
 use mdshared_text::Bitmap;
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
@@ -49,6 +50,26 @@ enum Choice {
     Preferences,
     SwitchDefault,
     Exit,
+}
+
+/// What the pointer over the window asks the system cursor to be (win.rs sets it on
+/// `WM_SETCURSOR`); the splitter resize cursors are the only ones the layout adds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cursor {
+    Arrow,
+    /// Over a vertical divider: it moves left and right.
+    SizeWe,
+    /// Over a horizontal divider: it moves up and down.
+    SizeNs,
+}
+
+/// A splitter being dragged: where in the tree the split is, and how far from the divider the
+/// pointer grabbed it, so the divider does not jump under the pointer.
+struct SplitDrag {
+    path: Vec<usize>,
+    index: usize,
+    dir: Dir,
+    grab: f32,
 }
 
 const BUTTONS: [(i32, &str); 6] = [
@@ -227,6 +248,10 @@ pub struct App {
     pressed: Hit,
     seek_drag: Option<f64>,
     vol_drag: bool,
+    /// The layout put between the toolbar and the status bar (D-013).
+    lay: Layout,
+    split_drag: Option<SplitDrag>,
+    hover_split: Option<Splitter>,
     menu: Option<Menu<Choice>>,
     status_override: Option<String>,
     status: String,
@@ -249,6 +274,9 @@ impl App {
             pressed: Hit::None,
             seek_drag: None,
             vol_drag: false,
+            lay: Layout::default_layout(),
+            split_drag: None,
+            hover_split: None,
             menu: None,
             status_override: None,
             status: STATUS_STOPPED.into(),
@@ -279,6 +307,41 @@ impl App {
     /// The playback state as last read; win.rs uses it to decide whether the timer runs.
     pub fn play_state(&self) -> PlayState {
         self.st.play
+    }
+
+    /// The area the layout tree fills: between the seekbar row and the status bar.
+    fn main_rect(&self) -> Rect {
+        layout(self.w, self.h).main
+    }
+
+    /// Replaces the tree, as a saved or edited layout will. Hover and drag belonged to the old
+    /// tree and are forgotten. The shots swap trees today; the saved-layout step calls this from
+    /// the window.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_layout(&mut self, tree: Layout) {
+        self.lay = tree;
+        self.split_drag = None;
+        self.hover_split = None;
+        self.dirty = true;
+    }
+
+    fn splitter_at(&self, x: f32, y: f32) -> Option<Splitter> {
+        self.lay.solve(self.main_rect()).splitter_at(x, y)
+    }
+
+    /// What the cursor should be where the pointer is: a splitter says how it moves (win.rs
+    /// sets it on `WM_SETCURSOR`, so a still pointer costs nothing).
+    pub fn cursor(&self) -> Cursor {
+        let dir = self
+            .split_drag
+            .as_ref()
+            .map(|d| d.dir)
+            .or_else(|| self.hover_split.as_ref().map(|s| s.dir));
+        match dir {
+            Some(Dir::H) => Cursor::SizeWe,
+            Some(Dir::V) => Cursor::SizeNs,
+            None => Cursor::Arrow,
+        }
     }
 
     /// The status bar text: foobar2000's override while it has one, else ours.
@@ -465,14 +528,15 @@ impl App {
         let seekable = st.play.playing && len > 0.0;
         seek_bar(&mut p, lay.seek, frac, active && seekable, seekable);
 
-        // Main area placeholder.
-        p.text_center(
-            Face::Ui,
-            15.0,
-            lay.main,
-            "Layout comes in Phase 2",
-            mix(MUTED, BG, 0.35),
-        );
+        // The layout area: splits, tab stacks and element slots, then the divider a pointer is
+        // over (or dragging) drawn brighter on top (D-013).
+        let solved = self.lay.solve(lay.main);
+        paint_layout(&mut p, self.lay.root(), &solved);
+        if let Some(mark) = &self.hover_split
+            && let Some(r) = solved.splitter(&mark.path, mark.index)
+        {
+            p.fill(divider_highlight(mark.dir, r), ACCENT);
+        }
 
         // Status bar.
         p.fill(lay.status, BAR);
@@ -533,6 +597,10 @@ impl App {
             self.pressed = Hit::None;
             self.dirty = true;
         }
+        // A cancelled splitter drag keeps the sizes it reached; only the drag ends.
+        if self.split_drag.take().is_some() {
+            self.dirty = true;
+        }
     }
 
     /// `left_down`: the message said the left button is held (MK_LBUTTON). A move without it
@@ -548,6 +616,10 @@ impl App {
             }
             return;
         }
+        if self.split_drag.is_some() {
+            self.drag_splitter(x, y);
+            return;
+        }
         let lay = layout(self.w, self.h);
         if self.vol_drag {
             self.set_volume_from(&lay, x);
@@ -559,15 +631,24 @@ impl App {
             return;
         }
         let h = self.hit(x, y);
-        if h != self.hover {
+        let split = if h == Hit::None {
+            self.splitter_at(x, y)
+        } else {
+            None
+        };
+        // Repaint only when what is under the pointer actually changed (D-011): moving inside a
+        // panel or along the same divider asks for nothing.
+        if h != self.hover || split != self.hover_split {
             self.hover = h;
+            self.hover_split = split;
             self.dirty = true;
         }
     }
 
     pub fn mouse_leave(&mut self) {
-        if self.hover != Hit::None {
+        if self.hover != Hit::None || self.hover_split.is_some() {
             self.hover = Hit::None;
+            self.hover_split = None;
             self.dirty = true;
         }
     }
@@ -584,6 +665,29 @@ impl App {
         }
         let lay = layout(self.w, self.h);
         let h = self.hit(x, y);
+        if h == Hit::None {
+            let solved = self.lay.solve(lay.main);
+            if let Some(sp) = solved.splitter_at(x, y) {
+                let pointer = match sp.dir {
+                    Dir::H => x,
+                    Dir::V => y,
+                };
+                let boundary = match sp.dir {
+                    Dir::H => sp.rect.cx(),
+                    Dir::V => sp.rect.cy(),
+                };
+                self.split_drag = Some(SplitDrag {
+                    path: sp.path.clone(),
+                    index: sp.index,
+                    dir: sp.dir,
+                    grab: pointer - boundary,
+                });
+                self.hover_split = Some(sp);
+                self.pressed = Hit::None;
+                self.dirty = true;
+                return;
+            }
+        }
         self.pressed = h;
         match h {
             Hit::Volume => {
@@ -615,6 +719,11 @@ impl App {
             }
             return;
         }
+        if self.split_drag.take().is_some() {
+            self.hover_split = self.splitter_at(x, y);
+            self.dirty = true;
+            return;
+        }
         let pressed = std::mem::replace(&mut self.pressed, Hit::None);
         self.vol_drag = false;
         if let Some(pos) = self.seek_drag.take() {
@@ -630,6 +739,50 @@ impl App {
             }
         }
         self.dirty = true;
+    }
+
+    /// Moves the dragged divider to the pointer, keeping both neighbours at their minimums.
+    /// Nothing is asked for a repaint while the pointer stays clamped against one.
+    fn drag_splitter(&mut self, x: f32, y: f32) {
+        let Some(drag) = self.split_drag.as_ref() else {
+            return;
+        };
+        let (path, index, dir, grab) = (drag.path.clone(), drag.index, drag.dir, drag.grab);
+        let solved = self.lay.solve(self.main_rect());
+        let Some(node) = solved.find(&path) else {
+            return;
+        };
+        let SolvedKind::Split { children, .. } = &node.kind else {
+            return;
+        };
+        let Some(a) = children.get(index) else {
+            return;
+        };
+        if children.get(index + 1).is_none() {
+            return;
+        }
+        let pointer = match dir {
+            Dir::H => x,
+            Dir::V => y,
+        };
+        let start = match dir {
+            Dir::H => a.rect.x,
+            Dir::V => a.rect.y,
+        };
+        let avail: f32 = children
+            .iter()
+            .map(|c| match dir {
+                Dir::H => c.rect.w,
+                Dir::V => c.rect.h,
+            })
+            .sum();
+        let Some(split) = self.lay.split_mut(&path) else {
+            return;
+        };
+        // a's new extent in px; `b` is whatever the pair leaves.
+        if split.set_boundary(index, pointer - grab - start, avail) {
+            self.dirty = true;
+        }
     }
 
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
@@ -824,6 +977,88 @@ fn seek_bar(p: &mut Painter, r: Rect, t: f32, active: bool, enabled: bool) {
     if active {
         let kx = track.x + track.w * t;
         p.rbox(Rect::new(kx - 6.0, r.cy() - 6.0, 12.0, 12.0), 6.0, TEXT);
+    }
+}
+
+/// The layout area, node by node: a slot is a placeholder panel, a tab stack is its strip over
+/// the active slot, and a split draws its children and a hairline divider in each gap.
+fn paint_layout(p: &mut Painter, node: &Node, s: &Solved) {
+    match (node, &s.kind) {
+        (Node::Slot(slot), SolvedKind::Slot) => panel(p, s.rect, slot.title()),
+        (
+            Node::Tabs(t),
+            SolvedKind::Tabs {
+                strip,
+                tabs,
+                content,
+                active,
+            },
+        ) => {
+            p.fill(*strip, BAR);
+            // Tabs run past a narrow strip; everything drawn for it stays inside.
+            let clip = p.clip(*strip);
+            for (i, (slot, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
+                let on = i == *active;
+                if on {
+                    p.fill(*r, BG);
+                    p.fill(Rect::new(r.x, r.bottom() - 2.0, r.w, 2.0), ACCENT);
+                } else if i > 0 {
+                    let hair = p.px();
+                    p.fill(Rect::new(r.x, r.y + 7.0, hair, (r.h - 14.0).max(0.0)), LINE);
+                }
+                p.text(
+                    Face::Ui,
+                    12.0,
+                    r.x + 10.0,
+                    r.cy(),
+                    slot.title(),
+                    if on { TEXT } else { MUTED },
+                    (r.w - 14.0).max(0.0),
+                );
+            }
+            p.restore(clip);
+            let hair = p.px();
+            p.fill(
+                Rect::new(strip.x, strip.bottom() - hair, strip.w, hair),
+                LINE,
+            );
+            let title = t.children.get(*active).map_or("", Slot::title);
+            panel(p, *content, title);
+        }
+        (
+            Node::Split(sp),
+            SolvedKind::Split {
+                splitters,
+                children,
+                ..
+            },
+        ) => {
+            for (child, solved) in sp.children.iter().zip(children.iter()) {
+                paint_layout(p, child, solved);
+            }
+            for r in splitters {
+                p.fill(*r, LINE);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One element's placeholder until the element itself exists: its name centred in a panel.
+fn panel(p: &mut Painter, r: Rect, title: &str) {
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    p.frame(r, 0.0, BAR, LINE);
+    p.text_center(Face::Ui, 13.0, r, title, MUTED);
+}
+
+/// A divider grown to the 3 logical px it is drawn at while hovered or dragged.
+fn divider_highlight(dir: Dir, r: Rect) -> Rect {
+    const HL: f32 = 3.0;
+    match dir {
+        Dir::H => Rect::new(r.cx() - HL / 2.0, r.y, HL, r.h),
+        Dir::V => Rect::new(r.x, r.cy() - HL / 2.0, r.w, HL),
     }
 }
 
