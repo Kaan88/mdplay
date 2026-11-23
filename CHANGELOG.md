@@ -35,27 +35,37 @@ No version has been released yet: rename this section when the first one is, and
 - The layout and the tab showing are saved in foobar2000's configuration and come back on the next
   start; a saved layout that is missing or unreadable falls back to the shipped one. It is written
   only when a drag ends somewhere new or another tab is clicked, never while the mouse moves.
-- The playlist: the `playlist` slot in the main area draws foobar2000's active playlist, one
-  `%list_index%. %artist% - %title%` per row, with the playing row, the selection and the
-  focused row marked.
+- The playlist: the `playlist` slot in the main area draws foobar2000's active playlist in Default
+  UI's five stock columns — Playing, Artist/album, Track no, Title / track artist and Duration —
+  numbers right-aligned and a cell too wide for its column cut with an ellipsis, with the playing
+  row, the selection and the focused row marked.
+- Album grouping: an album's tracks sit under a header row reading `album artist - [date] album`,
+  and a header is never selected, focused or played: clicks and the keys step over it. A playlist
+  of more than 2000 items is grouped in the background, so the window and playback stay
+  responsive while the rows are drawn without their headers.
 - Playlist input: click to select, double click for foobar2000's default action on the item, wheel
   and scrollbar drag to scroll, and Up, Down, Page Up, Page Down, Home, End and Enter once the
   playlist has been clicked or scrolled. With Shift, Ctrl or Alt held, keys stay foobar2000's
   shortcuts.
 - The playlist follows foobar2000 with no polling: items added, removed or reordered, a playlist
-  switched or a selection changed redraw at once, and a resize, DPI change, new layout or tab
-  switch re-reads on the spot. It costs what a ten-item playlist costs at 100 000 items, because
-  only the rows on screen are read and formatted.
-- 146 unit tests over a fake foobar2000 host, a shot runner that draws twenty-three interface
-  states to PNG without a window, and CI on Windows that runs fmt, clippy, the tests, the shots and
-  the whole component build, and fails if the DLL imports the C++ runtime.
+  switched, a selection changed or the album headers arriving from the background redraw at once,
+  and a resize, DPI change, new layout or tab switch re-reads on the spot. It costs what a ten-item
+  playlist costs at 100 000 items, because only the rows on screen are read and formatted.
+- 173 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws twenty-eight interface states to PNG without a window, and CI on Windows
+  that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
+  fails if the DLL imports the C++ runtime.
 
 ### Notes
 
 - mdplay is the interface only. Playback, output, DSP, the library, playlists, Preferences and the
   keyboard shortcuts are foobar2000's; mdplay has no audio engine, decoder or network use of its own.
-- Windows x64 so far. Linux is in scope through Wine and is not checked yet.
+- Windows x64 is what it is built and tested on. One run under Wine 10 drew the whole frame, played
+  and took mouse and keyboard input, Shift and Ctrl with the list keys included; a resize or move
+  from the X side with no window manager did not lay out again. Wine is checked once, over
+  everything, before the first release.
 - The layout lives in foobar2000's configuration and is not exported to or imported from a file;
   tabs are switched with the mouse only, and there is no layout editing mode yet.
-- The playlist draws one column, `%list_index%. %artist% - %title%`, with no grouping,
-  right-click menu, drag and drop or inline search, and the playing row is not scrolled into view.
+- The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
+  yet. There is no right-click menu, drag and drop or inline search; a header cannot be clicked to
+  select its album and albums cannot be collapsed; the playing row is not scrolled into view.
