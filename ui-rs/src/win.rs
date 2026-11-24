@@ -205,7 +205,12 @@ fn sync_timer() {
 
 /// The event kinds that are latched, in the order they are delivered: the playlist first, since
 /// it re-reads everything the others do.
-const LATCHED: [i32; 3] = [host::EV_PLAYLIST, host::EV_GROUPS, host::EV_SELECTION];
+const LATCHED: [i32; 4] = [
+    host::EV_PLAYLIST,
+    host::EV_GROUPS,
+    host::EV_SELECTION,
+    host::EV_ART,
+];
 
 /// Remembers an event the app could not take now. Kinds outside `LATCHED` are dropped: every
 /// other event only asks for a re-read, which the next refresh does anyway.
@@ -419,6 +424,9 @@ pub fn create(hook: Option<HookProc>) -> isize {
 }
 
 pub fn destroy() {
+    // The art jobs and their results belong to the window: they go before it does (D-021).
+    with_app(|a| a.art_cancel());
+    host::art_cancel_all();
     let hwnd = HWND_MAIN.get();
     if hwnd != 0 {
         unsafe {

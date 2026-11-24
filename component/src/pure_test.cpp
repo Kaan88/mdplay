@@ -5,7 +5,8 @@
 // Each check fails if the fix it covers in pure.h is reverted: the cut without the boundary walk
 // returns 1023, the one without the k > 0 guard underflows, the packing without the NUL room
 // overruns the buffer, and the state machine's generation, dirty and failure rules each have a
-// check of their own.
+// check of their own. The art queue's newest-first order, its 16-job cap, the results table's
+// take-once rule and the id wrap each have one too.
 #include "pure.h"
 #include <cstdio>
 #include <string>
@@ -352,6 +353,70 @@ static void check_ctx_flatten() {
     CHECK(rows.empty());
 }
 
+// The art queue, its results table and the id rule (D-021 §3.1): LIFO order, the drop at 17, a
+// dropped id answering -1, a taken id forgotten, -2 while running, clear, and the int32 wrap.
+static void check_art() {
+    CHECK(art_size_ok(1) && art_size_ok(88) && art_size_ok(512));
+    CHECK(!art_size_ok(0) && !art_size_ok(-1) && !art_size_ok(513) && !art_size_ok(INT32_MAX));
+
+    CHECK(art_id_next(0) == 1);
+    CHECK(art_id_next(1) == 2);
+    CHECK(art_id_next(INT32_MAX - 1) == INT32_MAX);
+    CHECK(art_id_next(INT32_MAX) == 1);  // wrap skips 0 and the negatives
+
+    art_queue q;
+    CHECK(q.empty() && q.pop() == 0);
+    CHECK(q.push(1) == 0);
+    CHECK(q.push(2) == 0);
+    CHECK(q.pop() == 2);  // the newest first: LIFO
+    CHECK(q.pop() == 1);
+    CHECK(q.pop() == 0);
+    q.clear();
+    CHECK(q.empty());
+
+    // 17 waiting: the oldest is pushed out and returned to be dropped.
+    for (int32_t i = 1; i <= 16; ++i) CHECK(q.push(i) == 0);
+    CHECK(q.size() == 16);
+    CHECK(q.push(17) == 1);
+    CHECK(q.size() == 16);
+    CHECK(!q.waiting(1) && q.waiting(2) && q.waiting(17));
+    CHECK(q.pop() == 17);
+    CHECK(q.pop() == 16);
+    // and the one after that is the oldest still waiting
+    q.clear();
+    CHECK(q.empty());
+
+    art_results r;
+    CHECK(r.take(9, nullptr, 0, nullptr, nullptr) == -1);  // never queued
+    int32_t w = -1, h = -1;
+    uint8_t buf[16];
+    CHECK(r.take(1, buf, sizeof buf, &w, &h) == -1);
+    r.running(1);
+    CHECK(r.has(1));
+    CHECK(r.take(1, buf, sizeof buf, &w, &h) == -2);  // not finished yet, and kept
+    CHECK(r.has(1));
+    r.art(1, std::vector<uint8_t>{1, 2, 3, 4, 5, 6, 7, 8}, 2, 1);
+    CHECK(r.take(1, buf, 4, &w, &h) == -3);  // too small a buffer: the result is kept
+    CHECK(r.has(1));
+    CHECK(r.take(1, buf, sizeof buf, &w, &h) == 1);
+    CHECK(w == 2 && h == 1);
+    CHECK(buf[0] == 1 && buf[7] == 8);
+    CHECK(!r.has(1));  // a taken id is forgotten
+    CHECK(r.take(1, buf, sizeof buf, &w, &h) == -1);
+
+    r.running(2);
+    r.none(2);
+    CHECK(r.take(2, buf, sizeof buf, &w, &h) == 0);
+    CHECK(!r.has(2));
+    // a null buffer answers -1 and keeps whatever is there
+    r.art(3, std::vector<uint8_t>{9}, 1, 1);
+    CHECK(r.take(3, nullptr, 4, &w, &h) == -1);
+    CHECK(r.has(3));
+    CHECK(r.size() == 1);
+    r.clear();
+    CHECK(!r.has(3) && r.size() == 0);
+}
+
 int main() {
     check_utf8_cut();
     check_pack_row();
@@ -361,6 +426,7 @@ int main() {
     check_ctx_select_plan();
     check_ctx_gen();
     check_ctx_flatten();
+    check_art();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

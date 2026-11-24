@@ -48,6 +48,9 @@ unsafe extern "C" {
     ) -> i32;
     fn mdp_host_ctx_run(generation: u32, id: i32) -> i32;
     fn mdp_host_ctx_close(generation: u32);
+    fn mdp_host_art_request(item: i32, size: i32) -> i32;
+    fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
+    fn mdp_host_art_cancel_all();
     fn mdp_host_cmd(cmd: i32);
     fn mdp_host_key(vk: u32) -> i32;
     fn mdp_host_cfg_get(buf: *mut c_char, cap: i32) -> i32;
@@ -82,6 +85,17 @@ pub const EV_GROUPS: i32 = 10;
 pub const ROW_SCRIPTS_MAX: usize = 16;
 /// Bytes one formatted text may take in a row, its NUL included (`MDP_CELL_MAX`).
 pub const CELL_MAX: usize = 1024;
+
+/// The album art event: a job finished (or was dropped); take what is ready.
+pub const EV_ART: i32 = 11;
+/// A thumbnail's side at most, `MDP_ART_SIZE_MAX`.
+pub const ART_SIZE_MAX: u32 = 512;
+/// A picture's bytes at most, `MDP_ART_BYTES_MAX`.
+#[cfg_attr(not(test), allow(dead_code))] // mirrored for the ABI-constants test
+pub const ART_BYTES_MAX: usize = 16 << 20;
+/// Jobs waiting at most, `MDP_ART_QUEUE_MAX`.
+#[cfg_attr(not(test), allow(dead_code))] // mirrored for the ABI-constants test
+pub const ART_QUEUE_MAX: usize = 16;
 
 /// Rows one playlist menu has at most (`MDP_CTX_ROWS_MAX`).
 pub const CTX_ROWS_MAX: usize = 4096;
@@ -403,6 +417,52 @@ pub fn ctx_run(generation: u32, id: u32) -> bool {
 pub fn ctx_close(generation: u32) {
     unsafe { mdp_host_ctx_close(generation) }
 }
+
+/// Queues a fetch of item `item`'s front cover, fitted inside `size` x `size` device px; the job's
+/// id, or 0 when the shim refused it. The newest job runs first (D-021).
+pub fn art_request(item: usize, size: u32) -> Option<u32> {
+    let item = i32::try_from(item).ok()?;
+    let size = i32::try_from(size).ok()?;
+    let id = unsafe { mdp_host_art_request(item, size) };
+    u32::try_from(id).ok().filter(|id| *id != 0)
+}
+
+/// What `art_take` answers: a thumbnail, none at all, or that the id is not known any more.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Taken {
+    /// A finished job's answer (1 or 0); 0 is "no art".
+    Done(i32),
+    /// The shim does not know the id (-1): dropped, cancelled or already taken.
+    Unknown,
+    /// Not finished (-2).
+    Running,
+    /// The buffer was too small (-3); the result is kept.
+    Small,
+}
+
+/// Reads job `id`'s result into `buf`, with its width and height. A job that is still running is
+/// left alone; a buffer too small leaves the result with the shim.
+pub fn art_take(id: u32, buf: &mut [u8]) -> (Taken, u32, u32) {
+    let (mut w, mut h) = (0i32, 0i32);
+    let code = i32::try_from(id)
+        .ok()
+        .map(|id| unsafe {
+            mdp_host_art_take(id, buf.as_mut_ptr(), buf.len() as i32, &mut w, &mut h)
+        })
+        .unwrap_or(-1);
+    let taken = match code {
+        1 | 0 => Taken::Done(code),
+        -2 => Taken::Running,
+        -3 => Taken::Small,
+        _ => Taken::Unknown,
+    };
+    (taken, w.max(0) as u32, h.max(0) as u32)
+}
+
+/// Drops every waiting job and every untaken result. Called when the window goes.
+pub fn art_cancel_all() {
+    unsafe { mdp_host_art_cancel_all() }
+}
 pub fn cmd(cmd: i32) {
     unsafe { mdp_host_cmd(cmd) }
 }
@@ -482,6 +542,19 @@ pub mod fake {
         pub ctx_gen: u32,
         /// The kept menu's generation, if one is kept.
         pub ctx_kept: Option<u32>,
+        /// The picture bytes each playlist item answers with (an album's first item carries its
+        /// cover); an item not in it has no art. Decoded through `art::decode`, the worker's code.
+        pub art: std::collections::HashMap<usize, Vec<u8>>,
+        /// Makes `art_request` keep its jobs pending, so `art_take` answers -2.
+        pub art_pending: bool,
+        /// Makes `art_request` answer a job that `art_take` reports unknown (-1).
+        pub art_drop: bool,
+        /// Every `art_request` made: (item, size, id).
+        pub art_calls: Vec<(i32, i32, i32)>,
+        /// The next art job's id.
+        pub art_next: u32,
+        /// The jobs the fake holds: what each will answer when it is asked for.
+        pub art_results: std::collections::HashMap<u32, FakeArt>,
         /// Keys the shortcut manager "handles".
         pub handled_keys: Vec<u32>,
         pub placement: String,
@@ -498,6 +571,8 @@ pub mod fake {
             orders: vec!["Default".into(), "Repeat".into(), "Random".into()],
             pl_focus: -1,
             pl_playing: -1,
+            // Art job ids start at 1, as the shim's do: 0 is never a job.
+            art_next: 1,
             ..Host::default()
         }
     }
@@ -792,6 +867,127 @@ pub mod fake {
             {
                 h.pl_playing = index;
             }
+        });
+    }
+    /// What a fake art job will answer.
+    pub enum FakeArt {
+        /// Still running: (item, size), decoded when the run is over.
+        Pending(i32, i32),
+        /// No art at all.
+        None,
+        /// A decoded picture: (rgba, w, h).
+        Art(Vec<u8>, u32, u32),
+    }
+
+    pub unsafe fn mdp_host_art_request(item: i32, size: i32) -> i32 {
+        with(|h| {
+            let id = h.art_next;
+            h.art_next += 1;
+            h.art_calls.push((item, size, id as i32));
+            if size < 1 || size as u32 > ART_SIZE_MAX || item < 0 {
+                return 0;
+            }
+            let item = item as usize;
+            if item >= h.pl.len() {
+                return 0;
+            }
+            if h.art_drop {
+                h.art_results.insert(id, FakeArt::None);
+                return id as i32;
+            }
+            if h.art_pending {
+                // The job runs, but its answer is not in yet: -2 until the flag goes off.
+                h.art_results
+                    .insert(id, FakeArt::Pending(item as i32, size));
+                return id as i32;
+            }
+            let decoded = h
+                .art
+                .get(&item)
+                .and_then(|bytes| crate::art::decode(bytes, size as u32));
+            h.art_results.insert(
+                id,
+                match decoded {
+                    Some((px, w, h)) => FakeArt::Art(px, w, h),
+                    None => FakeArt::None,
+                },
+            );
+            id as i32
+        })
+    }
+    pub unsafe fn mdp_host_art_take(
+        id: i32,
+        rgba: *mut u8,
+        cap: i32,
+        out_w: *mut i32,
+        out_h: *mut i32,
+    ) -> i32 {
+        if rgba.is_null() || out_w.is_null() || out_h.is_null() || cap <= 0 {
+            return -1;
+        }
+        with(|h| {
+            let Ok(id) = u32::try_from(id) else {
+                return -1;
+            };
+            // A dropped job is unknown, and a pending one has no answer yet.
+            if h.art_drop {
+                h.art_results.remove(&id);
+                return -1;
+            }
+            // The job's state, copied out first: the table is written below.
+            let found = match h.art_results.get(&id) {
+                None => return -1,
+                Some(FakeArt::Pending(item, size)) => FakeArt::Pending(*item, *size),
+                Some(FakeArt::None) => FakeArt::None,
+                Some(FakeArt::Art(px, w, hh)) => FakeArt::Art(px.clone(), *w, *hh),
+            };
+            let (px, dw, dh) = match found {
+                FakeArt::Pending(item, size) => {
+                    if h.art_pending {
+                        return -2;
+                    }
+                    // The job finished while it was pending: decode what it was asked for, as the
+                    // shim's own worker would have.
+                    let decoded = h
+                        .art
+                        .get(&(item as usize))
+                        .and_then(|bytes| crate::art::decode(bytes, size as u32));
+                    match decoded {
+                        Some((px, w, hh)) => {
+                            h.art_results.insert(id, FakeArt::Art(px.clone(), w, hh));
+                            (px, w, hh)
+                        }
+                        None => {
+                            h.art_results.remove(&id);
+                            return 0;
+                        }
+                    }
+                }
+                FakeArt::None => {
+                    h.art_results.remove(&id);
+                    return 0;
+                }
+                FakeArt::Art(px, w, hh) => (px, w, hh),
+            };
+            if px.len() > cap as usize {
+                return -3;
+            }
+            // SAFETY: the caller passes `cap` writable bytes and two writable ints.
+            unsafe {
+                std::ptr::copy_nonoverlapping(px.as_ptr(), rgba, px.len());
+                out_w.write(dw as i32);
+                out_h.write(dh as i32);
+            }
+            h.art_results.remove(&id);
+            1
+        })
+    }
+    pub unsafe fn mdp_host_art_cancel_all() {
+        with(|h| {
+            h.calls.push("art_cancel_all".to_string());
+            h.art_results.clear();
+            h.art_pending = false;
+            h.art_drop = false;
         });
     }
     pub unsafe fn mdp_host_key(vk: u32) -> i32 {

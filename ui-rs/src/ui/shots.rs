@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 34] = [
+const NAMES: [&str; 38] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -38,6 +38,10 @@ const NAMES: [&str; 34] = [
     "playlist-grouped-scrolled",
     "playlist-grouped-narrow",
     "playlist-grouped-150",
+    "playlist-art",
+    "playlist-art-scrolled",
+    "playlist-art-pending",
+    "playlist-art-150",
     "playlist-menu",
     "playlist-menu-submenu",
     "playlist-menu-keyboard",
@@ -161,6 +165,65 @@ fn grouped_playlist(selected: &[usize], focus: i32, playing: i32) {
                         format!("{t}"),
                         format!("Song number {t} of {album}{guest}"),
                         length(i),
+                    ],
+                );
+            }
+        }
+        let n = h.pl.len();
+        h.pl_keys = Some(keys);
+        h.pl_selected = vec![false; n];
+        for i in selected {
+            h.pl_selected[*i] = true;
+        }
+        h.pl_focus = focus;
+        h.pl_playing = playing;
+    });
+}
+
+/// A grouped playlist whose albums carry covers (D-021): one full album, two short ones that are
+/// padded (one and three tracks), one with no art at all, one with a wide cover to letterbox and
+/// one with a transparent PNG. `selected`, `focus` and `playing` index items as `grouped_playlist`
+/// does.
+fn art_playlist(selected: &[usize], focus: i32, playing: i32) {
+    use crate::art::fixtures;
+    // (artist, album, tracks, cover): None is an album with no art.
+    const ALBUMS: [(&str, &str, usize, Option<&[u8]>); 6] = [
+        ("Nadia Reid", "Preservation", 10, Some(fixtures::RGB)),
+        ("Low", "Double Negative", 1, Some(fixtures::WIDE)),
+        ("Grouper", "Ruins", 3, Some(fixtures::GREY)),
+        ("Bill Callahan", "Dream River", 10, None),
+        (
+            "Julia Holter",
+            "Have You in My Wilderness",
+            8,
+            Some(fixtures::ALPHA),
+        ),
+        ("Sufjan Stevens", "Illinois", 4, Some(fixtures::RGB)),
+    ];
+    fake::with(|h| {
+        h.pl.clear();
+        h.pl_cols.clear();
+        h.art.clear();
+        h.art_calls.clear();
+        h.art_pending = false;
+        h.art_drop = false;
+        let mut keys = Vec::new();
+        for (artist, album, tracks, cover) in ALBUMS {
+            let key = format!("{artist} - {album}");
+            let first = h.pl.len();
+            if let Some(bytes) = cover {
+                h.art.insert(first, bytes.to_vec());
+            }
+            for t in 1..=tracks {
+                h.pl.push(format!("{artist} - Song {t}"));
+                keys.push(key.clone());
+                put_cells(
+                    h,
+                    [
+                        format!("{artist} - {album}"),
+                        format!("{t}"),
+                        format!("Song number {t} of {album}"),
+                        length(t),
                     ],
                 );
             }
@@ -514,6 +577,56 @@ fn the_shots_render_and_each_state_looks_different() {
     grouped_playlist(&[14, 15, 16], 15, 12);
     let mut a = new_app(1650, 1050, 1.5);
     shot("playlist-grouped-150", &mut a);
+
+    // The covers (D-021): a full album, a one-track one and a three-track one padded, an album with
+    // no art (a blank column), a wide cover letterboxed in its square, a transparent PNG, a playing
+    // row and a selection. The second load installs what the first asked for.
+    host(Some((61.0, 245.0, false)));
+    art_playlist(&[11, 12], 12, 1);
+    let mut a = new_app(1100, 700, 1.0);
+    assert!(!fake::with(|h| h.art_calls.is_empty()), "the load asked");
+    shot("playlist-art", &mut a);
+    // The first album's cover is in the pixels: the red quadrant of its picture, beside its first
+    // track row (row 1), in the framebuffer's BGRA order.
+    {
+        let r = a
+            .playlist_rect()
+            .expect("the default layout has a playlist");
+        let bmp = a.bitmap();
+        let (x, y) = (
+            r.x + crate::playlist::ART_PAD + 14.0,
+            r.y + crate::playlist::ROW_H + crate::playlist::ART_PAD + 14.0,
+        );
+        let o = (y as usize * bmp.width as usize + x as usize) * 4;
+        assert!(
+            bmp.pixels[o + 2] > 150 && bmp.pixels[o + 1] < 120,
+            "the cover is drawn: {:?}",
+            &bmp.pixels[o..o + 4]
+        );
+    }
+
+    // Scrolled 3.5 rows: the first album's header is gone above the top and its cover, which starts
+    // a row below the header, is cut by the list's top edge while its tracks show.
+    let r = a
+        .playlist_rect()
+        .expect("the default layout has a playlist");
+    assert!(a.playlist.scroll_by(3.5, r));
+    a.reload_playlist();
+    shot("playlist-art-scrolled", &mut a);
+
+    // The same view with every job still running: no covers at all, no placeholder either.
+    host(Some((61.0, 245.0, false)));
+    art_playlist(&[11, 12], 12, 1);
+    fake::with(|h| h.art_pending = true);
+    let mut a = new_app(1100, 700, 1.0);
+    shot("playlist-art-pending", &mut a);
+
+    // And at 150%, where the covers are asked for at 132 device px.
+    host(Some((61.0, 245.0, false)));
+    art_playlist(&[11, 12], 12, 1);
+    let mut a = new_app(1650, 1050, 1.5);
+    a.reload_playlist();
+    shot("playlist-art-150", &mut a);
 
     // The playlist's own menu, as a right click opens it: the row selected under it, the pointer
     // resting on Sort (lit, no submenu yet), the check mark, the disabled row, the two rules, the

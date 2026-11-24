@@ -6,11 +6,24 @@
 #   .\scripts\test-wavs.ps1 -Count 3 -Dir testbed\more
 #   .\scripts\test-wavs.ps1 -Count 12 -Albums 3   # three albums of four tracks, one artist each,
 #                                                 # so album grouping has real groups to draw
+#   .\scripts\test-wavs.ps1 -Count 24 -Albums 6 -Covers
+#                                                 # one folder per album with a cover.jpg in some of
+#                                                 # them (D-021): album 1 a 300x300 colour cover,
+#                                                 # album 2 a 400x200 wide one, album 4 a 3000x3000
+#                                                 # one (over MAX_PIXELS on purpose, so it must not
+#                                                 # appear), albums 5 a greyscale one, and albums 3
+#                                                 # and 6 none at all
 #
 # Then, with a testbed already running off-screen (scripts\start-testbed.ps1):
 #   .\testbed\foobar2000.exe /add .\testbed\tracks\*.wav
+#   .\testbed\foobar2000.exe /add .\testbed\tracks\*\*.wav   # with -Covers
 # The same file added twice is added twice, so /add again makes the playlist longer.
-param([string]$Dir = "testbed\tracks", [int]$Count = 12, [int]$Albums = 0)
+param(
+    [string]$Dir = "testbed\tracks",
+    [int]$Count = 12,
+    [int]$Albums = 0,
+    [switch]$Covers
+)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if (-not [System.IO.Path]::IsPathRooted($Dir)) { $Dir = Join-Path $root $Dir }
@@ -81,14 +94,55 @@ public static class SilentWav {
 }
 "@
 
+# The cover pictures -Covers writes: a coloured square, a wide one, a 3000 x 3000 one (under the
+# 4096 x 4096 limit, so it is shown: the slow decode on the worker), and a greyscale one. Written with
+# System.Drawing, which is part of Windows PowerShell, so nothing is installed.
+function Write-Covers([string]$albumDir, [int]$album) {
+    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+public static class Cover {
+    public static void Write(string path, int w, int h, Color a, Color b, bool grey) {
+        using (var bmp = new Bitmap(w, h))
+        using (var g = Graphics.FromImage(bmp)) {
+            if (grey) {
+                using (var brush = new SolidBrush(Color.FromArgb(a.R, a.R, a.R)))
+                    g.FillRectangle(brush, 0, 0, w, h);
+                using (var brush = new SolidBrush(Color.FromArgb(b.R, b.R, b.R)))
+                    g.FillRectangle(brush, w / 8, h / 8, w * 3 / 4, h * 3 / 4);
+            } else {
+                using (var brush = new SolidBrush(a)) g.FillRectangle(brush, 0, 0, w, h);
+                using (var brush = new SolidBrush(b)) g.FillRectangle(brush, 0, 0, w / 2, h / 2);
+                using (var pen = new Pen(Color.White, Math.Max(2f, w / 100f)))
+                    g.DrawLine(pen, w / 6, h / 10, w * 5 / 6, h * 9 / 10);
+            }
+            bmp.Save(path, ImageFormat.Jpeg);
+        }
+    }
+}
+"@
+    $cover = Join-Path $albumDir "cover.jpg"
+    switch ($album % 6) {
+        0 { [Cover]::Write($cover, 300, 300, [System.Drawing.Color]::FromArgb(214, 64, 64), [System.Drawing.Color]::FromArgb(64, 160, 96), $false) }
+        1 { [Cover]::Write($cover, 400, 200, [System.Drawing.Color]::FromArgb(40, 44, 52), [System.Drawing.Color]::FromArgb(90, 200, 200), $false) }
+        3 { [Cover]::Write($cover, 3000, 3000, [System.Drawing.Color]::FromArgb(200, 150, 40), [System.Drawing.Color]::FromArgb(40, 60, 200), $false) }
+        4 { [Cover]::Write($cover, 240, 240, [System.Drawing.Color]::FromArgb(128, 128, 128), [System.Drawing.Color]::FromArgb(200, 200, 200), $true) }
+        # 2 and 5: no cover at all, so an album with a blank art column is on screen too.
+        default { return }
+    }
+    Write-Host "cover.jpg in $(Split-Path -Leaf $albumDir)"
+}
+
 $artists = @("Boards of Canada", "Aphex Twin", "Autechre", "Plaid", "Bibio")
 $titles = @(
     "Roygbiv", "Olson", "Turquoise Hexagon Sun", "Wildlife Analysis", "Aquarius",
     "Xtal", "Tha", "Heliosphan", "Ageispolis", "Pulsewidth", "Amber", "Foile"
 )
+if ($Covers -and $Albums -lt 2) { throw "-Covers needs -Albums 2 or more (one folder per album)" }
 for ($i = 0; $i -lt $Count; $i++) {
     $title = $titles[$i % $titles.Length]
-    $name = "{0:00} - {1}.wav" -f ($i + 1), ($title -replace '[\\/:*?"<>|]', '')
+    $name = "{0:00} - {1}.wav" -f ($i + 1), ($title -replace '[\/:*?"<>|]', '')
     if ($Albums -gt 0) {
         # Consecutive runs of tracks share an album and its artist.
         $per = [math]::Ceiling($Count / $Albums)
@@ -99,6 +153,13 @@ for ($i = 0; $i -lt $Count; $i++) {
         $artist = $artists[$i % $artists.Length]
         $album = "Test Album"
     }
-    [SilentWav]::Write((Join-Path $Dir $name), $artist, $title, $album)
+    $to = $Dir
+    if ($Covers) {
+        # One folder per album, so a cover.jpg belongs to that album alone.
+        $to = Join-Path $Dir ("Album {0}" -f ($a + 1))
+        New-Item -ItemType Directory -Force $to | Out-Null
+        if ($i -eq $a * $per) { Write-Covers $to $a }
+    }
+    [SilentWav]::Write((Join-Path $to $name), $artist, $title, $album)
 }
 Write-Host "$Count silent WAVs in $Dir"

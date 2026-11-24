@@ -63,6 +63,22 @@ fn paint(pl: &Playlist, w: u32, h: u32) -> Vec<u8> {
     bmp.pixels.clone()
 }
 
+/// Every art request made since the last clear, as (item, size).
+fn art_calls() -> Vec<(i32, i32)> {
+    fake::with(|h| h.art_calls.iter().map(|(i, s, _)| (*i, *s)).collect())
+}
+
+/// Gives items `0..n` the 300 x 300 colour cover, one album each, and clears the call log.
+fn covers(n: usize) {
+    fake::with(|h| {
+        h.art.clear();
+        for i in 0..n.min(h.pl.len()) {
+            h.art.insert(i, crate::art::fixtures::RGB.to_vec());
+        }
+        h.art_calls.clear();
+    });
+}
+
 // ---- geometry ----
 
 #[test]
@@ -597,7 +613,7 @@ fn one_host_call_formats_a_row_with_every_text_column() {
 
 #[test]
 fn the_row_map_puts_a_header_above_each_group() {
-    let m = RowMap::grouped(10, vec![0, 3, 7]).expect("a valid map");
+    let m = RowMap::grouped(10, vec![0, 3, 7], 0).expect("a valid map");
     assert_eq!(m.rows(), 13);
     assert_eq!(m.row(0), Some(Row::Header(0)));
     assert_eq!(m.row(1), Some(Row::Item(0)));
@@ -642,8 +658,8 @@ fn calls_of(prefix: &str) -> Vec<String> {
 
 #[test]
 fn a_group_map_that_is_not_valid_is_drawn_flat() {
-    assert!(RowMap::grouped(0, vec![]).is_some());
-    assert!(RowMap::grouped(0, vec![0]).is_none());
+    assert!(RowMap::grouped(0, vec![], 0).is_some());
+    assert!(RowMap::grouped(0, vec![0], 0).is_none());
     let bad: [&[i32]; 7] = [
         &[1, 3],
         &[0, 5, 3],
@@ -753,33 +769,46 @@ fn pending_groups_keep_the_old_headers_while_the_count_is_unchanged() {
 }
 
 #[test]
-fn row_at_is_no_item_on_a_header_and_items_shift_by_the_headers_above() {
+fn row_at_is_no_item_on_a_header_or_a_pad_and_items_shift_by_the_rows_above() {
     items(6);
     fake::with(|h| h.pl_keys = Some(["a", "a", "a", "b", "b", "b"].map(String::from).to_vec()));
     let mut pl = Playlist::default();
     pl.load(Some(rect()));
     let at = |row: f32| pl.row_at(rect(), 10.0, (row + 0.5) * ROW_H);
+    // Each three-track album is padded to ART_ROWS rows under its header (D-021): a header, three
+    // items and two pad rows, twice.
     assert_eq!(at(0.0), None, "the first header");
     assert_eq!(at(1.0), Some(0));
-    assert_eq!(at(4.0), None, "the second header");
-    assert_eq!(at(5.0), Some(3));
-    assert_eq!(at(7.0), Some(5));
-    assert_eq!(at(8.0), None, "past the end");
+    assert_eq!(at(3.0), Some(2));
+    assert_eq!(at(4.0), None, "a pad row is no item");
+    assert_eq!(at(5.0), None, "the last pad row");
+    assert_eq!(at(6.0), None, "the second header");
+    assert_eq!(at(7.0), Some(3));
+    assert_eq!(at(9.0), Some(5));
+    assert_eq!(at(10.0), None, "its pads");
+    assert_eq!(at(12.0), None, "past the end");
     assert_eq!(
-        pl.row_kind_at(rect(), 10.0, 4.5 * ROW_H),
+        pl.row_kind_at(rect(), 10.0, 6.5 * ROW_H),
         Some(Row::Header(1))
     );
+    assert_eq!(pl.row_kind_at(rect(), 10.0, 4.5 * ROW_H), Some(Row::Pad(0)));
 }
 
 #[test]
-fn the_scroll_limit_counts_the_header_rows() {
+fn the_scroll_limit_counts_the_header_rows_and_the_pads() {
     items(20);
     group_keys(4);
     let mut pl = Playlist::default();
     pl.load(Some(rect()));
-    assert_eq!(pl.rows(), 25);
+    // Five albums of four tracks: a header, four items and one pad row each (D-021).
+    assert_eq!(pl.rows(), 30);
     pl.scroll_by(1_000.0, rect());
-    assert_eq!(pl.scroll(), 150.0, "25 rows of 22 px in 400 px");
+    assert_eq!(pl.scroll(), 260.0, "30 rows of 22 px in 400 px");
+    // Without covers the pads go and the limit is the pre-2c one.
+    let mut flat = Playlist::default();
+    fake::with(|h| h.pl_keys = None);
+    flat.load(Some(rect()));
+    assert_eq!(flat.rows(), 20);
 }
 
 #[test]
@@ -878,14 +907,16 @@ fn a_header_row_is_drawn_unlike_an_item_and_never_selected() {
         band(&fpx) != band(&gpx),
         "the header band is drawn unlike item 0"
     );
-    // Background: a pixel left of the text in an unselected item row (item 5, row 6).
-    let bg = at(&gpx, 1, (6.5 * ROW_H) as usize);
-    assert_eq!(at(&gpx, 1, 11), bg, "the header carries no selection tint");
+    // Background: a pixel inside the first text column of an unselected item row (item 5, row 6).
+    // The art column is left of every column, so the marks are read right of it (D-021).
+    let sx = ART_COL as usize + 20;
+    let bg = at(&gpx, sx, (6.5 * ROW_H) as usize);
+    assert_eq!(at(&gpx, sx, 3), bg, "the header carries no selection tint");
     assert!(
-        at(&gpx, 1, (1.5 * ROW_H) as usize) != bg,
+        at(&gpx, sx, (1.5 * ROW_H) as usize) != bg,
         "the selected item below it does"
     );
-    assert!(at(&fpx, 1, 11) != bg, "flat, row 0 is the selected item");
+    assert!(at(&fpx, 1, 3) != bg, "flat, row 0 is the selected item");
     // The header's text is drawn: the band is not plain background.
     let text = (0..ROW_H as usize).any(|y| (0..200).any(|x| at(&gpx, x, y) != bg));
     assert!(text, "the header text is drawn");
@@ -955,12 +986,21 @@ fn abi_constants_match_the_header() {
         format!("MDP_CTX_RADIO={}", host::CTX_RADIO),
         format!("MDP_CTX_REDUCED={},", host::CTX_REDUCED),
         format!("MDP_CTX_FULL={}", host::CTX_FULL),
+        // The album art's limits and its event (D-021).
+        format!("MDP_EV_ART={},", host::EV_ART),
+        format!("#defineMDP_ART_SIZE_MAX{}", host::ART_SIZE_MAX),
+        // The byte limit's own expression is what the header spells: 16 MiB, compared as text.
+        "#defineMDP_ART_BYTES_MAX(16u<<20)".to_string(),
+        format!("#defineMDP_ART_QUEUE_MAX{}", host::ART_QUEUE_MAX),
         // The playlist event's value 1 is the info-only change the menu stays open for.
         "value:0theitemsthemselveschanged".to_string(),
         "1onlytheirinfochanged".to_string(),
     ] {
         assert!(h.contains(&want), "mdplay_abi.h has no {want}");
     }
+    // The two limits the header spells as expressions, as numbers.
+    assert_eq!(host::ART_BYTES_MAX, 16 << 20, "MDP_ART_BYTES_MAX");
+    assert_eq!(host::ART_QUEUE_MAX, 16, "MDP_ART_QUEUE_MAX");
 }
 
 #[test]
@@ -991,4 +1031,280 @@ fn the_first_header_shows_when_the_groups_arrive_under_the_view() {
     pl.load(Some(rect()));
     assert_eq!(pl.row_kind_at(rect(), 10.0, 1.0), Some(Row::Header(50)));
     assert_eq!(pl.row_at(rect(), 10.0, ROW_H + 1.0), Some(500));
+}
+
+// ---- the album art column (D-021) ----
+
+#[test]
+fn pads_follow_a_short_album_and_not_a_long_one() {
+    // Two albums: three tracks (padded to ART_ROWS) and ten (longer than the column).
+    let m = RowMap::grouped(13, vec![0, 3], ART_ROWS).expect("a valid map");
+    assert_eq!(m.group_rows(0), 0..(1 + ART_ROWS));
+    assert_eq!(m.group_rows(1), (1 + ART_ROWS)..(1 + ART_ROWS + 11));
+    assert_eq!(m.rows(), 2 + ART_ROWS + 10);
+    assert_eq!(m.group_len(0), 1 + ART_ROWS);
+    assert_eq!(m.group_len(1), 11);
+    // The three tracks, then pads, then the next header.
+    assert_eq!(m.row(0), Some(Row::Header(0)));
+    assert_eq!(m.row(1), Some(Row::Item(0)));
+    assert_eq!(m.row(3), Some(Row::Item(2)));
+    for r in 4..(1 + ART_ROWS) {
+        assert_eq!(m.row(r), Some(Row::Pad(0)), "row {r} is a pad");
+    }
+    assert_eq!(m.row(1 + ART_ROWS), Some(Row::Header(1)));
+    // min_rows 0 is the pre-2c map exactly: no pads at all.
+    let old = RowMap::grouped(13, vec![0, 3], 0).expect("a valid map");
+    assert_eq!(old.rows(), 15);
+    assert_eq!(old.group_rows(0), 0..4);
+    assert_eq!(old.row(4), Some(Row::Header(1)));
+    assert_eq!(old.row_of(5), 7, "one header above item 5");
+}
+
+#[test]
+fn row_of_and_group_of_row_cross_the_pads() {
+    let m = RowMap::grouped(4, vec![0, 2], ART_ROWS).expect("a valid map");
+    // Group 0: header, 2 items, 3 pads. Group 1 starts at row 1 + ART_ROWS.
+    for item in 0..4 {
+        let r = m.row_of(item);
+        assert_eq!(m.row(r), Some(Row::Item(item)), "round trip for {item}");
+    }
+    assert_eq!(m.group_of_row(0), Some(0));
+    assert_eq!(m.group_of_row(ART_ROWS), Some(0), "its last pad row");
+    assert_eq!(m.group_of_row(ART_ROWS + 1), Some(1), "the next header");
+    assert_eq!(m.group_of_row(m.rows()), None);
+    assert_eq!(m.group_rows(9), 0..0, "no such group");
+    // A flat map has no groups, so no pads and no art column.
+    let flat = RowMap::flat(9);
+    assert!(!flat.has_groups());
+    assert_eq!(flat.group_of_row(3), None);
+    assert_eq!(flat.row_of(3), 3);
+    assert_eq!(flat.row(3), Some(Row::Item(3)));
+}
+
+#[test]
+fn a_press_on_a_pad_row_selects_nothing() {
+    items(4);
+    fake::with(|h| h.pl_keys = Some(vec!["a".into(), "a".into(), "b".into(), "b".into()]));
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    // Group 0 is rows 0..(1 + ART_ROWS): its pads are rows 3..6.
+    let pad_y = (3.5) * ROW_H;
+    assert_eq!(pl.row_kind_at(rect(), 10.0, pad_y), Some(Row::Pad(0)));
+    assert_eq!(pl.press(rect(), 10.0, pad_y), None);
+    assert_eq!(pl.row_at(rect(), 10.0, pad_y), None);
+    // A track row still answers its item.
+    assert_eq!(pl.press(rect(), 10.0, 1.5 * ROW_H), Some(0));
+}
+
+#[test]
+fn the_art_column_exists_only_in_a_grouped_view() {
+    items(30);
+    let mut flat = Playlist::default();
+    flat.load(Some(rect()));
+    group_keys(10);
+    let mut grouped = Playlist::default();
+    grouped.load(Some(rect()));
+    let bg = [20u8, 20u8, 20u8, 255];
+    let px = |p: &[u8], x: usize, y: usize| p[(y * W as usize + x) * 4..][..4].to_vec();
+    // A row's text starts at the left edge when flat...
+    // Both are read on item rows (row 1 is the first track of album 0; a header's own text always
+    // starts at the left edge, by design).
+    let rows = (1.0 * ROW_H) as usize + 1..(2.0 * ROW_H) as usize;
+    let fpx = paint(&flat, W as u32, H as u32);
+    let text_in_art_column = rows
+        .clone()
+        .any(|y| (0..ART_COL as usize).any(|x| px(&fpx, x, y) != bg));
+    assert!(text_in_art_column, "flat: the text starts at the left edge");
+    // ...and right of the art column when grouped, where the column stays background.
+    let gpx = paint(&grouped, W as u32, H as u32);
+    let clean = rows
+        .clone()
+        .all(|y| (0..ART_COL as usize).all(|x| px(&gpx, x, y) == bg));
+    assert!(clean, "grouped: the art column is left of every column");
+    // The five columns did move: something is drawn right of the column on the same row.
+    let moved = rows
+        .clone()
+        .any(|y| (ART_COL as usize..W as usize).any(|x| px(&gpx, x, y) != bg));
+    assert!(moved);
+}
+
+#[test]
+fn a_cover_is_drawn_in_the_art_column_below_its_header() {
+    items(3);
+    group_keys(3);
+    covers(1);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    // The job is answered at once by the fake: the next load installs it.
+    assert!(pl.load(Some(rect())), "the installed cover is a change");
+    let gpx = paint(&pl, W as u32, H as u32);
+    let px = |x: usize, y: usize| gpx[(y * W as usize + x) * 4..][..4].to_vec();
+    // Inside the square beside the first track row (row 1), in the cover's own top-left quadrant.
+    let (cx, cy) = (
+        ART_PAD as usize + 20,
+        (1.0 * ROW_H) as usize + ART_PAD as usize + 20,
+    );
+    let c = px(cx, cy);
+    // The framebuffer is BGRA: a red pixel is high in channel 2 and low in channel 1.
+    assert!(c[2] > 150 && c[1] < 120, "the red quadrant is here: {c:?}");
+    // The header row above holds no cover pixel.
+    assert_ne!(px(cx, 11), c);
+    // Below the square the column is background again: no frame, no placeholder (D-021 §4.3).
+    assert_eq!(
+        px(cx, 125),
+        [20, 20, 20, 255],
+        "past the cover the column is empty"
+    );
+}
+
+#[test]
+fn art_is_requested_only_for_albums_on_screen_and_at_most_eight_a_load() {
+    items(60);
+    group_keys(1); // sixty albums of one track each
+    fake::with(|h| {
+        h.art_pending = true; // nothing finishes: every ask stays pending
+        h.art_calls.clear();
+    });
+    let mut pl = Playlist::default();
+    // A tall view holds well over eight albums of six rows each.
+    let tall = Rect::new(0.0, 0.0, W, 40.0 * ROW_H * 6.0);
+    pl.load(Some(tall));
+    let first = art_calls();
+    assert_eq!(first.len(), REQUESTS_PER_LOAD, "eight a load, no more");
+    assert!(
+        first.iter().all(|(item, _)| *item < 40),
+        "only the albums the view shows: {first:?}"
+    );
+    assert!(first.iter().all(|(_, size)| *size == ART_SIZE as i32));
+    // The next load asks for the albums after those, not again for the pending ones.
+    pl.load(Some(tall));
+    let all = art_calls();
+    assert!(all.len() > first.len());
+    let repeat = all[first.len()..]
+        .iter()
+        .filter(|c| first.contains(c))
+        .count();
+    assert_eq!(repeat, 0, "a pending album is not asked for twice");
+    // A view with no groups asks for nothing.
+    fake::with(|h| {
+        h.pl_keys = None;
+        h.art_calls.clear();
+    });
+    pl.load(Some(rect()));
+    assert!(art_calls().is_empty());
+}
+
+#[test]
+fn an_album_without_art_is_asked_for_once_and_then_forgotten() {
+    items(3);
+    group_keys(3);
+    fake::with(|h| {
+        h.art.clear(); // no picture for anyone
+        h.art_calls.clear();
+    });
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    assert_eq!(art_calls().len(), 1, "one album, one request");
+    pl.load(Some(rect())); // installs the "no art" answer
+    pl.load(Some(rect()));
+    pl.load(Some(rect()));
+    assert_eq!(
+        art_calls().len(),
+        1,
+        "known to have none: never asked again"
+    );
+}
+
+#[test]
+fn a_scale_change_asks_for_the_new_size() {
+    items(3);
+    group_keys(3);
+    covers(1);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    assert_eq!(art_calls()[0].1, ART_SIZE as i32);
+    pl.set_scale(1.5);
+    pl.load(Some(rect()));
+    assert_eq!(
+        art_calls().last().map(|c| c.1),
+        Some((ART_SIZE * 1.5) as i32),
+        "150%: the cover is asked for at 132 px"
+    );
+}
+
+#[test]
+fn a_cover_scrolled_above_the_list_is_cut_at_the_list_top() {
+    // The list is not at the top of the bitmap, so a cover that spills upwards would land on
+    // paint that is not the list's: nothing may be drawn there (D-021 §4.3).
+    items(6);
+    group_keys(3);
+    covers(2);
+    let mut pl = Playlist::default();
+    let list = Rect::new(0.0, 100.0, W, 300.0);
+    pl.load(Some(list));
+    assert!(pl.load(Some(list)), "covers installed");
+    // Scroll so album 1's header is above the list's top and its first track row is one pixel
+    // inside it: the cover's square starts above the list.
+    let m = pl.map().clone();
+    let r = m.group_rows(1).start as f32 * ROW_H;
+    pl.scroll_by((r) / ROW_H, list);
+    pl.scroll_by(1.0, list);
+    pl.load(Some(list));
+    let mut bmp = Bitmap::new(W as u32, (H + 200.0) as u32);
+    let mut gfx = Gfx::new();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        pl.paint(&mut p, list, &crate::theme::palette());
+    }
+    // Above the list: untouched pixels (the bitmap starts zeroed).
+    for y in 0..100 {
+        for x in 0..W as usize {
+            let o = (y * W as usize + x) * 4;
+            assert_eq!(
+                &bmp.pixels[o..o + 4],
+                &[0, 0, 0, 0],
+                "nothing is drawn above the list (row {y}, col {x})"
+            );
+        }
+    }
+    // And inside the list, the cover's column does hold cover pixels: it is cut, not hidden.
+    let cover_px = (0..60).any(|y| {
+        (0..ART_COL as usize).any(|x| {
+            let o = ((100 + y) * W as usize + x) * 4;
+            bmp.pixels[o + 2] > 150 && bmp.pixels[o + 1] < 120
+        })
+    });
+    assert!(cover_px, "the visible part of the cover is drawn");
+}
+
+#[test]
+fn a_view_too_narrow_for_both_drops_the_art_column_and_asks_for_nothing() {
+    // The art column never takes room the five columns need: a narrow view keeps them and shows
+    // no covers (D-021 §4.3).
+    items(4);
+    group_keys(4);
+    covers(1);
+    let mut pl = Playlist::default();
+    let narrow = Rect::new(0.0, 0.0, ART_COL + columns_min() - 1.0, 300.0);
+    pl.load(Some(narrow));
+    pl.load(Some(narrow));
+    assert!(
+        art_calls().is_empty(),
+        "no cover is asked for a column that is not drawn"
+    );
+    // And no pad rows either: they exist for the covers alone.
+    assert_eq!(pl.rows(), 4 + 1, "four items and one header, no pads");
+    let bg = [20u8, 20u8, 20u8, 255];
+    let px = paint(&pl, narrow.w as u32, 300);
+    let at = |x: usize, y: usize| px[(y * narrow.w as usize + x) * 4..][..4].to_vec();
+    let rows = (1.0 * ROW_H) as usize + 1..(2.0 * ROW_H) as usize;
+    assert!(
+        rows.clone()
+            .any(|y| (24..ART_COL as usize).any(|x| at(x, y) != bg)),
+        "the title column starts where the art column would have been"
+    );
+    // A view with room for both draws the column and asks.
+    let mut wide = Playlist::default();
+    wide.load(Some(rect()));
+    assert_eq!(art_calls().len(), 1);
 }

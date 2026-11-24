@@ -15,6 +15,7 @@
 pub mod columns;
 pub mod rows;
 
+use crate::art::{ArtCache, REQUESTS_PER_LOAD};
 use crate::host::{self, Groups};
 use crate::theme::{self, ACCENT, BG, LINE, MUTED, TEXT};
 use columns::{COLUMNS, GROUP, PAD, SCRIPTS};
@@ -40,6 +41,35 @@ pub const EMPTY: &str = "The active playlist is empty.";
 const MAX_TEXT: usize = 256;
 /// The right-hand band the scrollbar is drawn in, which the text keeps clear of.
 const GUTTER: f32 = 16.0;
+/// The blank margin around an album's cover, inside its column (logical px, D-021).
+pub const ART_PAD: f32 = 6.0;
+/// The square a cover is fitted inside (logical px).
+pub const ART_SIZE: f32 = 88.0;
+/// What the cover column takes from the left of every track and pad row.
+pub const ART_COL: f32 = ART_SIZE + 2.0 * ART_PAD;
+/// The width the five columns need before they are cut: their fixed widths, the two flexible ones
+/// at their minimum and the scrollbar's band. A view narrower than this plus [`ART_COL`] keeps the
+/// columns and shows no covers: the art column never takes room the columns need (D-021 §4.3).
+fn columns_min() -> f32 {
+    let fixed: f32 = columns::COLUMNS
+        .iter()
+        .map(|c| match c.width {
+            columns::Width::Fixed(f) => f.max(0.0),
+            columns::Width::Flex(_) => 0.0,
+        })
+        .sum();
+    fixed + 2.0 * columns::FLEX_MIN + GUTTER
+}
+
+/// Whether a view `w` wide (less the scrollbar's band) has room for the covers beside the five
+/// columns. The one test both the map (pad rows) and the paint use.
+fn art_room(w: f32, gutter: f32) -> bool {
+    w - gutter >= ART_COL + columns_min()
+}
+
+/// Rows a group has under its header at least, so a cover is never cut by the next album's
+/// header: the column's height over a row, rounded up.
+pub const ART_ROWS: usize = (ART_COL as usize).div_ceil(ROW_H as usize);
 
 /// One formatted cell, with its width once a paint has measured it (NaN until then). `paint` is
 /// `&self`, hence the `Cell`; a steady repaint measures nothing.
@@ -84,6 +114,10 @@ pub struct Playlist {
     overlay: Option<usize>,
     /// A scrollbar drag in progress: the pointer's distance from the thumb's top.
     drag: Option<f32>,
+    /// The album covers, by album key, and the jobs still waiting for one (D-021).
+    art: ArtCache,
+    /// The Painter scale the art size is asked in (a DPI change asks for the new size).
+    scale: f32,
 }
 
 impl Default for Playlist {
@@ -102,6 +136,8 @@ impl Default for Playlist {
             wscale: Cell::new(f32::NAN),
             overlay: None,
             drag: None,
+            art: ArtCache::default(),
+            scale: 1.0,
         }
     }
 }
@@ -139,10 +175,20 @@ impl Playlist {
             // Asked once per change, never per load: a pending build is announced by EV_GROUPS,
             // which sets this again, so nothing polls while it runs (D-011).
             self.groups_stale = false;
+            // Pads exist for the covers alone: a view with no room for the column has none either.
+            let gutter = if self.bar(rect).is_some() {
+                GUTTER
+            } else {
+                0.0
+            };
+            let min_rows = if art_room(rect.w, gutter) {
+                ART_ROWS
+            } else {
+                0
+            };
             let new = match host::pl_groups(GROUP) {
-                Groups::Ready(starts) => {
-                    RowMap::grouped(self.count, starts).unwrap_or_else(|| RowMap::flat(self.count))
-                }
+                Groups::Ready(starts) => RowMap::grouped(self.count, starts, min_rows)
+                    .unwrap_or_else(|| RowMap::flat(self.count)),
                 // The headers already drawn stay while the item count is the same (re-formatted
                 // for the new items): an info burst on a large playlist moves no row.
                 Groups::Pending if self.map.count() == self.count => self.map.clone(),
@@ -194,7 +240,140 @@ impl Playlist {
         if self.format(first, shown) {
             changed = true;
         }
+        if self.art_step(rect, first, shown, true) {
+            changed = true;
+        }
         changed
+    }
+
+    /// The art column's turn in a load (D-021): install the thumbnails that finished, then, when
+    /// `ask`, ask for the covers of the albums with a row on screen that still want one, top to
+    /// bottom, at most [`REQUESTS_PER_LOAD`] of them. Returns whether a finished thumbnail went into
+    /// a key of an album on screen, which is what a repaint is for.
+    fn art_step(&mut self, rect: Rect, first: usize, shown: usize, ask: bool) -> bool {
+        if shown == 0 || self.art_col(rect) == 0.0 {
+            return false;
+        }
+        let size = match self.art_size_checked() {
+            Some(s) => s,
+            None => return false,
+        };
+        let vis = self.visible_groups(first, shown);
+        let installed = {
+            let art = &mut self.art;
+            let heads = &self.heads;
+            let map = &self.map;
+            art.take_finished(&|key: &str| {
+                vis.clone().any(|g| {
+                    map.group_start(g)
+                        .and_then(|s| heads.get(&s))
+                        .is_some_and(|h| h == key)
+                })
+            })
+        };
+        if !ask {
+            return installed;
+        }
+        let mut asked = 0usize;
+        for g in vis {
+            if asked >= REQUESTS_PER_LOAD {
+                break;
+            }
+            let Some(start) = self.map.group_start(g) else {
+                break;
+            };
+            let wants = {
+                let key = self.heads.get(&start).map_or("", String::as_str);
+                !key.is_empty() && self.art.wants(key, size)
+            };
+            if !wants {
+                continue;
+            }
+            let key = self.heads.get(&start).cloned().unwrap_or_default();
+            if let Some(id) = host::art_request(start, size) {
+                self.art.asked(id, key, size);
+                asked += 1;
+            }
+        }
+        installed
+    }
+
+    /// The width the art column takes in a view of `rect`: its own when the view is grouped and the
+    /// columns still fit beside it, else none.
+    fn art_col(&self, rect: Rect) -> f32 {
+        if !self.map().has_groups() {
+            return 0.0;
+        }
+        let gutter = if self.bar(rect).is_some() {
+            GUTTER
+        } else {
+            0.0
+        };
+        if rect.w - gutter >= ART_COL + columns_min() {
+            ART_COL
+        } else {
+            0.0
+        }
+    }
+
+    /// The groups with a row in the window: the one whose header is above the top but whose rows
+    /// are not, through the one whose last visible row is on screen.
+    fn visible_groups(&self, first: usize, shown: usize) -> Range<usize> {
+        let map = self.map();
+        let rows = map.rows();
+        if shown == 0 || rows == 0 {
+            return 0..0;
+        }
+        let last = (first + shown).saturating_sub(1).min(rows - 1);
+        match (
+            map.group_of_row(first.min(rows - 1)),
+            map.group_of_row(last),
+        ) {
+            (Some(a), Some(b)) => a..b + 1,
+            _ => 0..0,
+        }
+    }
+
+    /// The side, in device px, a cover is asked for: the logical square times the Painter scale,
+    /// clamped to what the shim accepts.
+    fn art_size_checked(&self) -> Option<u32> {
+        let s = if self.scale.is_finite() && self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        };
+        let px = (ART_SIZE * s).round();
+        (px >= 1.0).then(|| (px as u32).min(host::ART_SIZE_MAX))
+    }
+
+    /// The size a cover is asked for now, in device px (a test reads it).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn art_size_for_test(&self) -> u32 {
+        self.art_size_checked().unwrap_or(0)
+    }
+
+    /// Tells the view the Painter scale, so the next load asks for covers at the new size (a DPI
+    /// change; thumbnails already held draw scaled meanwhile).
+    pub fn set_scale(&mut self, scale: f32) {
+        if scale.is_finite() && scale > 0.0 {
+            self.scale = scale;
+        }
+    }
+
+    /// Installs finished thumbnails (EV_ART), asking for nothing: a repaint follows only if one
+    /// belongs to an album with a row on screen.
+    pub fn art_finished(&mut self, rect: Option<Rect>) -> bool {
+        let Some(rect) = rect else {
+            return false;
+        };
+        let (first, shown) = self.window(rect);
+        self.art_step(rect, first, shown, false)
+    }
+
+    /// Forgets every job asked for and every untaken result (the window is going, before the
+    /// shim's own cancel).
+    pub fn art_cancel(&mut self) {
+        self.art.clear_pending();
     }
 
     /// Installs a new row map, keeping the item at the top of the window where it was: the anchor
@@ -212,7 +391,7 @@ impl Playlist {
             let top = (self.scroll.max(0.0) / ROW_H).floor() as usize;
             let anchor = match old.row(top) {
                 Some(Row::Item(i)) => i,
-                Some(Row::Header(g)) => old.group_start(g).unwrap_or(0),
+                Some(Row::Header(g)) | Some(Row::Pad(g)) => old.group_start(g).unwrap_or(0),
                 None => old.count() - 1,
             };
             let i = anchor.min(new.count() - 1);
@@ -268,6 +447,13 @@ impl Playlist {
     fn contents(&self, first: usize, shown: usize) -> (Range<usize>, Range<usize>) {
         let map = self.map();
         let (mut items, mut groups): (Option<Range<usize>>, Option<Range<usize>>) = (None, None);
+        // A group whose header row scrolled above the window still needs its text: that text is the
+        // album's key, which its cover is drawn and cached by (D-021 §4.3).
+        if let Some(g) = map.group_of_row(first)
+            && !map.is_header(first)
+        {
+            groups = Some(g..g + 1);
+        }
         for r in first..first + shown {
             match map.row(r) {
                 Some(Row::Item(i)) => {
@@ -276,6 +462,8 @@ impl Playlist {
                 Some(Row::Header(g)) => {
                     groups = Some(groups.map_or(g..g + 1, |a| a.start..g + 1));
                 }
+                // A pad row shows nothing and holds no group text.
+                Some(Row::Pad(_)) => {}
                 None => break,
             }
         }
@@ -391,7 +579,7 @@ impl Playlist {
     pub fn row_at(&self, rect: Rect, x: f32, y: f32) -> Option<usize> {
         match self.row_kind_at(rect, x, y)? {
             Row::Item(i) => Some(i),
-            Row::Header(_) => None,
+            Row::Header(_) | Row::Pad(_) => None,
         }
     }
 
@@ -539,9 +727,12 @@ impl Playlist {
         }
         let bar = self.bar(r);
         let gutter = if bar.is_some() { GUTTER } else { 0.0 };
-        // Pure geometry, so a resize re-formats nothing.
-        let spans = columns::spans(&COLUMNS, r.x, (r.w - gutter).max(0.0));
         let map = self.map();
+        // A grouped view keeps a column at the left for the album covers; every track and pad row
+        // starts its five columns right of it, and nothing selected or played crosses into it.
+        let art_col = self.art_col(r);
+        // Pure geometry, so a resize re-formats nothing.
+        let spans = columns::spans(&COLUMNS, r.x + art_col, (r.w - art_col - gutter).max(0.0));
         let (first, shown) = visible_rows(r, self.scroll);
         let last = (first + shown).min(map.rows());
         let clip = p.clip(r);
@@ -553,14 +744,98 @@ impl Playlist {
                     let start = map.group_start(g).unwrap_or(0);
                     self.paint_header(p, row, gutter, self.head(start));
                 }
-                Some(Row::Item(i)) => self.paint_item(p, row, i, &spans, gutter),
+                Some(Row::Item(i)) => self.paint_item(p, row, i, &spans, gutter, art_col),
+                // A pad row is a blank row: nothing is drawn in it, and its place keeps the next
+                // album's header from cutting the cover beside this one.
+                Some(Row::Pad(_)) => {}
                 None => break,
+            }
+        }
+        // The covers last, over the art column alone: each is cut at the list's edges and at its
+        // own album's rows, so it scrolls with the album and never covers a header.
+        if art_col > 0.0 {
+            for g in self.visible_groups(first, shown) {
+                self.paint_cover(p, r, &map, g);
             }
         }
         p.restore(clip);
         if let Some((track, thumb)) = bar {
             scroll::draw_scrollbar(p, pal, track, thumb, self.is_dragging());
         }
+    }
+
+    /// Group `g`'s cover, fitted inside [`ART_SIZE`] and centred in its square, clipped to the list
+    /// and to the group's own rows below its header. Nothing is drawn without art: no frame, no
+    /// placeholder. `Bitmap::image` writes straight into the frame and knows nothing of the
+    /// Painter's clip, so the visible band is cut out of the thumbnail's own rows here.
+    fn paint_cover(&self, p: &mut Painter, list: Rect, map: &RowMap, g: usize) {
+        let Some(start) = map.group_start(g) else {
+            return;
+        };
+        let art = match self.art.get(self.head(start)) {
+            Some(a) => a,
+            None => return,
+        };
+        let (fw, fh) = crate::art::fit(art.w, art.h, ART_SIZE as u32);
+        if fw == 0 || fh == 0 {
+            return;
+        }
+        let rows = map.group_rows(g);
+        if rows.is_empty() {
+            return;
+        }
+        // The square: beside the first track row, never under the header.
+        let top = list.y + (rows.start + 1) as f32 * ROW_H - self.scroll + ART_PAD;
+        let boxr = Rect::new(
+            list.x + ART_PAD,
+            top,
+            ART_COL - 2.0 * ART_PAD,
+            ART_COL - 2.0 * ART_PAD,
+        );
+        // Fitted and centred inside the square.
+        let dst = Rect::new(
+            boxr.x + (boxr.w - fw as f32) / 2.0,
+            boxr.y + (boxr.h - fh as f32) / 2.0,
+            fw as f32,
+            fh as f32,
+        );
+        // The band that survives: the list, the album's rows below its header, and the square.
+        let y0 = dst.y.max(top).max(list.y);
+        let y1 = dst
+            .bottom()
+            .min(list.y + rows.end as f32 * ROW_H - self.scroll)
+            .min(list.bottom());
+        if y1 <= y0 || dst.x < list.x || dst.right() > list.right() {
+            return;
+        }
+        let scale = if p.scale > 0.0 && p.scale.is_finite() {
+            p.scale
+        } else {
+            1.0
+        };
+        let (dx, dw) = ((dst.x * scale).round(), (dst.w * scale).round().max(1.0));
+        let (dy, dh) = ((dst.y * scale).round(), (dst.h * scale).round().max(1.0));
+        let (by, bh) = (
+            (y0 * scale).round(),
+            ((y1 * scale).round() - (y0 * scale).round()).max(0.0),
+        );
+        if bh <= 0.0 {
+            return;
+        }
+        // The thumbnail rows that fill the band, as the same fraction of its height.
+        let tw = art.w as usize;
+        let th = art.h as usize;
+        let sy0 = (((by - dy) / dh) * th as f32).round().clamp(0.0, th as f32) as usize;
+        let sy1 = (((by + bh - dy) / dh) * th as f32)
+            .round()
+            .clamp(sy0 as f32, th as f32) as usize;
+        if sy1 <= sy0 {
+            return;
+        }
+        let stride = tw * 4;
+        let band = &art.rgba[sy0 * stride..sy1 * stride];
+        p.bmp
+            .image(band, tw as u32, (sy1 - sy0) as u32, dx, by, dw, bh);
     }
 
     /// A group's header row: its text in semibold, then a hairline to the right edge. Never
@@ -586,17 +861,28 @@ impl Playlist {
 
     /// An item row: the playing fill and mark, the selection tint, each text cell inside its own
     /// span (so nothing spills into a neighbour), and the focus frame.
-    fn paint_item(&self, p: &mut Painter, row: Rect, i: usize, spans: &[(f32, f32)], gutter: f32) {
+    fn paint_item(
+        &self,
+        p: &mut Painter,
+        row: Rect,
+        i: usize,
+        spans: &[(f32, f32)],
+        gutter: f32,
+        art_col: f32,
+    ) {
+        // The five columns only: the cover column keeps the background, whatever the row's state.
+        let cells = Rect::new(row.x + art_col, row.y, (row.w - art_col).max(0.0), row.h);
         if self.playing == Some(i) {
-            p.fill(row, theme::PLAYING);
-            let (cx, cy) = (row.x + 11.0, row.cy());
+            p.fill(cells, theme::PLAYING);
+            // Inside the columns, never over the cover column.
+            let (cx, cy) = (cells.x + 11.0, row.cy());
             p.polygon(
                 &[(cx - 3.5, cy - 4.5), (cx - 3.5, cy + 4.5), (cx + 4.5, cy)],
                 ACCENT,
             );
         }
         if self.is_selected(i) {
-            p.fill_a(row, ACCENT, 0.16);
+            p.fill_a(cells, ACCENT, 0.16);
         }
         if let Some(cells) = self.text.get(&i) {
             let texts = COLUMNS
@@ -621,7 +907,7 @@ impl Playlist {
             }
         }
         if self.focus() == Some(i) {
-            focus_frame(p, row, gutter);
+            focus_frame(p, cells, gutter);
         }
     }
 }

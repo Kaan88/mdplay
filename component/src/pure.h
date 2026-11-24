@@ -9,6 +9,7 @@
 // (component code when `N` is `contextmenu_node`); it is only called inside `MDP_TRY`.
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -128,8 +129,7 @@ struct group_fsm {
     }
 };
 
-// ---- the playlist's right-click menu (Phase 3 slice 2b, D-020) --------------------------------
-// The row limits and the SDK's node types and flags as plain integers, so the walk can be tested
+// ---- the playlist's right-click menu (Phase 3 slice 2b, D-020) --------------------------------// The row limits and the SDK's node types and flags as plain integers, so the walk can be tested
 // without the SDK; host.cpp static_asserts every one of them against mdplay_abi.h and contextmenu.h.
 inline constexpr int32_t k_ctx_rows_max = 4096;
 inline constexpr int32_t k_ctx_depth_max = 16;
@@ -229,3 +229,101 @@ template <class N> bool ctx_flatten(N* parent, int32_t depth, std::vector<ctx_ro
     }
     return cut;
 }
+
+// ---- album art (Phase 3 slice 2c, D-021) ------------------------------------------------------
+// Copies of MDP_ART_* so this header builds without mdplay_abi.h; host.cpp static_asserts them.
+inline constexpr int32_t k_art_size_max = 512;
+inline constexpr uint32_t k_art_bytes_max = 16u << 20;
+inline constexpr size_t k_art_queue_max = 16;
+
+inline bool art_size_ok(int32_t size) { return size >= 1 && size <= k_art_size_max; }
+
+// Job ids: from 1, never 0, and an int32 wrap goes back to 1 (never 0 or negative).
+inline int32_t art_id_next(int32_t id) { return id >= INT32_MAX ? 1 : id + 1; }
+
+// The waiting ids, oldest first, newest last: mdp_host_art_request pushes, the worker's start takes
+// the newest, and one id over the cap pushes the oldest out to be dropped.
+struct art_queue {
+    std::vector<int32_t> ids;  // front = oldest, back = newest
+
+    // Adds `id`; returns the id pushed out to keep the queue at k_art_queue_max (0 when none was).
+    int32_t push(int32_t id) {
+        int32_t dropped = 0;
+        while (ids.size() >= k_art_queue_max) {
+            dropped = ids.front();
+            ids.erase(ids.begin());
+        }
+        ids.push_back(id);
+        return dropped;
+    }
+    // The newest waiting id, or 0 when nothing waits.
+    int32_t pop() {
+        if (ids.empty()) return 0;
+        const int32_t id = ids.back();
+        ids.pop_back();
+        return id;
+    }
+    void clear() { ids.clear(); }
+    size_t size() const { return ids.size(); }
+    bool empty() const { return ids.empty(); }
+    bool waiting(int32_t id) const {
+        for (int32_t v : ids)
+            if (v == id) return true;
+        return false;
+    }
+};
+
+enum art_state { art_running = 0, art_done_art = 1, art_done_none = 2 };
+
+// Every id the UI may ask about: queued or running ones (art_running), finished ones with their
+// pixels or without, until mdp_host_art_take takes them. Main thread only.
+struct art_results {
+    struct entry {
+        art_state st = art_running;
+        std::vector<uint8_t> rgba;  // the thumbnail: rows packed, RGBA, w * h * 4 bytes
+        int32_t w = 0, h = 0;
+    };
+    std::map<int32_t, entry> m;
+
+    void running(int32_t id) { m[id] = entry{}; }
+    void art(int32_t id, std::vector<uint8_t> rgba, int32_t w, int32_t h) {
+        entry e;
+        e.st = art_done_art;
+        e.rgba = std::move(rgba);
+        e.w = w;
+        e.h = h;
+        m[id] = std::move(e);
+    }
+    void none(int32_t id) {
+        entry e;
+        e.st = art_done_none;
+        m[id] = std::move(e);
+    }
+    void forget(int32_t id) { m.erase(id); }
+    void clear() { m.clear(); }
+    bool has(int32_t id) const { return m.find(id) != m.end(); }
+    size_t size() const { return m.size(); }
+    // What mdp_host_art_take answers: 1 art copied, 0 no art, -1 unknown id or a null buffer, -2
+    // not finished, -3 cap too small (the result is kept for a bigger one). A taken id is
+    // forgotten; a running or refused one is not.
+    int32_t take(int32_t id, uint8_t* out, size_t cap, int32_t* w, int32_t* h) {
+        if (!out || !w || !h) return -1;
+        auto it = m.find(id);
+        if (it == m.end()) return -1;
+        switch (it->second.st) {
+        case art_running:
+            return -2;
+        case art_done_none:
+            m.erase(it);
+            return 0;
+        case art_done_art:
+            if (it->second.rgba.size() > cap) return -3;
+            if (!it->second.rgba.empty()) memcpy(out, it->second.rgba.data(), it->second.rgba.size());
+            *w = it->second.w;
+            *h = it->second.h;
+            m.erase(it);
+            return 1;
+        }
+        return -1;
+    }
+};

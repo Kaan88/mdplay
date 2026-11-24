@@ -4,6 +4,7 @@
 //! The exported `mdp_ui_*` functions are the Rust half of component/src/mdplay_abi.h. None of them
 //! may unwind into C++, so each runs inside `guard`.
 
+mod art;
 mod ctxmenu;
 mod host;
 pub mod layout;
@@ -79,4 +80,130 @@ pub extern "C" fn mdp_ui_show_now_playing() {
 #[unsafe(no_mangle)]
 pub extern "C" fn mdp_ui_event(kind: i32, value: f64) {
     guard("event", || win::event(kind, value))
+}
+
+/// # Safety
+/// `bytes` is `len` readable bytes (or NULL with `len` 0), `out` `cap` writable bytes, and `w` and
+/// `h` each one writable `int32_t`; all are valid for the call. Called on the shim's art worker,
+/// not on the main thread: nothing here touches the host, the window or a static.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_ui_art_decode(
+    bytes: *const u8,
+    len: usize,
+    size: i32,
+    out: *mut u8,
+    cap: usize,
+    w: *mut i32,
+    h: *mut i32,
+) -> i32 {
+    guard("art_decode", || {
+        if bytes.is_null() || out.is_null() || w.is_null() || h.is_null() || len == 0 {
+            return 0;
+        }
+        let Ok(size) = u32::try_from(size) else {
+            return 0;
+        };
+        // SAFETY: the caller passes `len` readable bytes and `cap` writable ones.
+        let src = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let Some((rgba, dw, dh)) = art::decode(src, size) else {
+            return 0;
+        };
+        if rgba.len() > cap {
+            return 0;
+        }
+        // SAFETY: `cap` writable bytes, and the result is no longer than that.
+        unsafe {
+            std::ptr::copy_nonoverlapping(rgba.as_ptr(), out, rgba.len());
+            w.write(dw as i32);
+            h.write(dh as i32);
+        }
+        1
+    })
+}
+
+#[cfg(test)]
+mod art_decode_tests {
+    //! The export the shim's art worker calls (D-021 §2). It is called off the main thread, so it
+    //! must be pure: a bad buffer or a bad size is answered with 0 and nothing is written.
+
+    use super::*;
+
+    /// A call with a buffer of `cap` bytes that starts filled with a marker, and what came back.
+    fn call(bytes: &[u8], size: i32, cap: usize) -> (i32, Vec<u8>, i32, i32) {
+        let mut out = vec![0xAAu8; cap];
+        let (mut w, mut h) = (-7i32, -7i32);
+        let r = unsafe {
+            mdp_ui_art_decode(
+                bytes.as_ptr(),
+                bytes.len(),
+                size,
+                out.as_mut_ptr(),
+                cap,
+                &mut w,
+                &mut h,
+            )
+        };
+        (r, out, w, h)
+    }
+
+    #[test]
+    fn a_thumbnail_is_written_for_a_real_picture() {
+        let (r, out, w, h) = call(crate::art::fixtures::RGB, 88, 88 * 88 * 4);
+        assert_eq!(r, 1);
+        assert_eq!((w, h), (88, 88));
+        // JPEG is lossy: the red quadrant comes back within a step of the colour it was drawn in.
+        assert!(
+            out[0] > 200 && out[1] < 90 && out[2] < 90 && out[3] == 255,
+            "the red corner: {:?}",
+            &out[0..4]
+        );
+    }
+
+    #[test]
+    fn a_cap_too_small_or_a_bad_size_is_refused_and_writes_nothing() {
+        // One byte short of what an 88 x 88 thumbnail needs.
+        let (r, out, w, h) = call(crate::art::fixtures::RGB, 88, 88 * 88 * 4 - 1);
+        assert_eq!(r, 0, "the shim asked for a buffer it cannot fill");
+        assert!(out.iter().all(|b| *b == 0xAA), "nothing was written");
+        assert_eq!((w, h), (-7, -7), "and no size either");
+        // A size the shim never sends.
+        for size in [0, -1, 513] {
+            let (r, out, _, _) = call(crate::art::fixtures::RGB, size, 512 * 512 * 4);
+            assert_eq!(r, 0, "size {size} is refused");
+            assert!(out.iter().all(|b| *b == 0xAA));
+        }
+        // Bytes that are no picture, and an empty buffer.
+        let (r, out, _, _) = call(&[0u8; 32], 88, 88 * 88 * 4);
+        assert_eq!(r, 0);
+        assert!(out.iter().all(|b| *b == 0xAA));
+        let (r, _, _, _) = call(&[], 88, 88 * 88 * 4);
+        assert_eq!(r, 0);
+        // Null pointers are answered without touching anything.
+        let (mut w, mut h) = (0i32, 0i32);
+        let mut out = [0u8; 16];
+        let r = unsafe {
+            mdp_ui_art_decode(
+                crate::art::fixtures::RGB.as_ptr(),
+                100,
+                88,
+                out.as_mut_ptr(),
+                16,
+                &mut w,
+                &mut h,
+            )
+        };
+        assert_eq!(r, 0);
+        let r = unsafe {
+            mdp_ui_art_decode(
+                std::ptr::null(),
+                0,
+                88,
+                out.as_mut_ptr(),
+                16,
+                &mut w,
+                &mut h,
+            )
+        };
+        assert_eq!(r, 0);
+    }
 }

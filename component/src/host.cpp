@@ -40,6 +40,9 @@ static_assert(k_ctx_depth_max == MDP_CTX_DEPTH_MAX, "pure.h and mdplay_abi.h dis
 static_assert(k_ctx_label_max == MDP_CTX_LABEL_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_ctx_command == MDP_CTX_COMMAND && k_ctx_popup == MDP_CTX_POPUP && k_ctx_separator == MDP_CTX_SEPARATOR,
 	"pure.h and mdplay_abi.h disagree");
+static_assert(k_art_size_max == MDP_ART_SIZE_MAX, "pure.h and mdplay_abi.h disagree");
+static_assert(k_art_bytes_max == MDP_ART_BYTES_MAX, "pure.h and mdplay_abi.h disagree");
+static_assert(k_art_queue_max == MDP_ART_QUEUE_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_ctx_checked == MDP_CTX_CHECKED && k_ctx_disabled == MDP_CTX_DISABLED && k_ctx_radio == MDP_CTX_RADIO,
 	"pure.h and mdplay_abi.h disagree");
 // The SDK's node types and display flags, as pure.h holds them without the SDK.
@@ -730,6 +733,220 @@ void mdp_host_ctx_close(uint32_t gen) { MDP_TRY
 	if (ctx_gen_ok(g_ctx.is_valid(), g_ctx_gen, gen)) ctx_release();
 MDP_CATCH_VOID
 }
+// ---- album art (Phase 3 slice 2c, D-021) ------------------------------------------------------
+// The front cover of one album, fetched on a single below-normal worker at a time and decoded there
+// by the Rust side (mdp_ui_art_decode). The main thread queues a job per album the view is about to
+// show and only installs finished thumbnails: no disk work, no decoding and no title formatting
+// runs for art on the main thread. Nothing polls (D-011): a finished job posts MDP_EV_ART, and a
+// lost event costs one load, not a thumbnail.
+
+struct art_reply {
+	int32_t id = 0;
+	bool ok = false;
+	std::vector<uint8_t> rgba;  // w * h * 4 bytes, rows packed
+	int32_t w = 0, h = 0;
+	size_t bytes = 0;           // the picture's own size, for the timing line
+	double fetch_ms = 0;        // open + query
+	double total_ms = 0;        // everything the job did
+};
+
+struct art_t {
+	art_queue queue;                             // waiting ids, oldest first
+	art_results results;                         // every id the UI may still ask about
+	std::map<int32_t, metadb_handle_ptr> items;  // the handle per waiting id
+	std::map<int32_t, int32_t> sizes;            // the size per waiting id
+	int32_t last_id = 0;                         // the last id handed out (0: none yet)
+	bool running = false;                        // one job at a time
+	std::shared_ptr<abort_callback_impl> abort;  // the running job's, to cancel it
+	uint32_t job = 0;                            // bumped per started job and by cancel_all
+};
+static art_t g_art;
+
+static void art_start();
+static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
+	std::shared_ptr<abort_callback_impl> abort, uint32_t job);
+
+static double ms_since(std::chrono::steady_clock::time_point t0) {
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// Forgets everything known about `id`: what a dropped, taken or cancelled job leaves.
+static void art_forget(int32_t id) {
+	g_art.results.forget(id);
+	g_art.items.erase(id);
+	g_art.sizes.erase(id);
+}
+
+// A finished job, on the main thread. A job started before cancel_all, or replaced by a newer one,
+// is dropped without a word; otherwise the result is stored for mdp_host_art_take, announced by
+// MDP_EV_ART, and the next waiting job starts. Called through fb2k::inMainThread only.
+static void art_complete(uint32_t job, std::shared_ptr<art_reply> reply) {
+	if (!reply || job != g_art.job) return;
+	g_art.running = false;
+	g_art.abort.reset();
+	if (g_art.results.has(reply->id)) {
+		if (reply->ok && !reply->rgba.empty()) {
+			mdplay_timing("mdplay timing: art %zu bytes %dx%d %.2f ms (fetch %.2f ms)", reply->bytes,
+				reply->w, reply->h, reply->total_ms, reply->fetch_ms);
+			g_art.results.art(reply->id, std::move(reply->rgba), reply->w, reply->h);
+		} else {
+			mdplay_timing("mdplay timing: art none %.2f ms", reply->total_ms);
+			g_art.results.none(reply->id);
+		}
+		mdp_ui_event(MDP_EV_ART, 0);
+	}
+	art_start();
+}
+
+// Starts the newest waiting job unless one runs. A job whose handle or size went missing, or whose
+// thread could not be started, answers "no art" for its id at once, so the UI never waits on it.
+static void art_start() {
+	while (!g_art.running) {
+		const int32_t id = g_art.queue.pop();
+		if (id == 0) return;
+		metadb_handle_ptr item;
+		if (auto it = g_art.items.find(id); it != g_art.items.end()) {
+			item = it->second;
+			g_art.items.erase(it);
+		}
+		int32_t size = 0;
+		if (auto it = g_art.sizes.find(id); it != g_art.sizes.end()) {
+			size = it->second;
+			g_art.sizes.erase(it);
+		}
+		if (!item.is_valid() || size <= 0) {
+			if (g_art.results.has(id)) {
+				g_art.results.none(id);
+				mdp_ui_event(MDP_EV_ART, 0);
+			}
+			continue;
+		}
+		auto abort = std::make_shared<abort_callback_impl>();
+		g_art.abort = abort;
+		g_art.running = true;
+		const uint32_t job = ++g_art.job;
+		try {
+			fb2k::splitTask(pfc::thread::argWinPriority(THREAD_PRIORITY_BELOW_NORMAL),
+				[item, size, id, abort, job] { art_worker(item, size, id, abort, job); });
+			return;
+		} catch (...) {
+			// No thread: the job answers no art rather than never.
+			g_art.running = false;
+			g_art.abort.reset();
+			if (g_art.results.has(id)) {
+				g_art.results.none(id);
+				mdp_ui_event(MDP_EV_ART, 0);
+			}
+		}
+	}
+}
+
+// The worker. fb2k::splitTask runs this body bare on a pfc::splitThread, so nothing may escape it.
+// It touches no globals: the handle, the size, the id and the abort pointer are its own, and the
+// result goes back through fb2k::inMainThread.
+static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
+	std::shared_ptr<abort_callback_impl> abort, uint32_t job) {
+	auto reply = std::make_shared<art_reply>();
+	reply->id = id;
+	const auto t0 = std::chrono::steady_clock::now();
+	try {
+		std::vector<uint8_t> bytes;
+		const auto t1 = std::chrono::steady_clock::now();
+		try {
+			// The album's first item, as the group's own key is read: foobar2000's rules for an
+			// embedded picture, a folder picture and other components' fallbacks all apply here.
+			metadb_handle_list items;
+			items.add_item(item);
+			pfc::list_t<GUID> ids;
+			ids.add_item(album_art_ids::cover_front);
+			auto inst = album_art_manager_v2::get()->open(items, ids, *abort);
+			if (inst.is_valid()) {
+				album_art_data_ptr data = inst->query(album_art_ids::cover_front, *abort);
+				if (data.is_valid()) {
+					const size_t n = data->get_size();
+					const void* p = data->get_ptr();
+					if (p && n > 0 && n <= k_art_bytes_max) {
+						const uint8_t* b = static_cast<const uint8_t*>(p);
+						bytes.assign(b, b + n);
+					}
+				}
+			}
+		} catch (exception_album_art_not_found const&) {
+			bytes.clear();
+		} catch (exception_aborted const&) {
+			throw;
+		} catch (...) {
+			bytes.clear();
+		}
+		reply->fetch_ms = ms_since(t1);
+		reply->bytes = bytes.size();
+		if (!bytes.empty() && !abort->is_aborting()) {
+			std::vector<uint8_t> out(static_cast<size_t>(size) * static_cast<size_t>(size) * 4);
+			int32_t w = 0, h = 0;
+			if (mdp_ui_art_decode(bytes.data(), bytes.size(), size, out.data(), out.size(), &w, &h) &&
+				w > 0 && h > 0 && static_cast<size_t>(w) * static_cast<size_t>(h) * 4 <= out.size()) {
+				out.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+				reply->rgba = std::move(out);
+				reply->w = w;
+				reply->h = h;
+				reply->ok = true;
+			}
+		}
+		reply->total_ms = ms_since(t0);
+		fb2k::inMainThread([job, reply] {
+			try { art_complete(job, reply); } catch (...) {}
+		});
+	} catch (exception_aborted const&) {
+		// Cancelled: cancel_all has already forgotten the id and moved the job on.
+	} catch (...) {
+		// Nothing may leave a splitTask body, not even a reporting path.
+		try {
+			reply->ok = false;
+			reply->bytes = 0;
+			reply->total_ms = ms_since(t0);
+			fb2k::inMainThread([job, reply] {
+				try { art_complete(job, reply); } catch (...) {}
+			});
+		} catch (...) {}
+	}
+}
+
+int32_t mdp_host_art_request(int32_t item, int32_t size) { MDP_TRY
+	if (!art_size_ok(size) || item < 0 || !has_active_playlist()) return 0;
+	auto pm = playlist_manager::get();
+	if ((t_size)item >= pm->activeplaylist_get_item_count()) return 0;
+	metadb_handle_ptr h;
+	if (!pm->activeplaylist_get_item_handle(h, (t_size)item) || !h.is_valid()) return 0;
+	const int32_t id = art_id_next(g_art.last_id);
+	g_art.last_id = id;
+	g_art.results.running(id);
+	g_art.items[id] = h;
+	g_art.sizes[id] = size;
+	const int32_t dropped = g_art.queue.push(id);
+	if (dropped) art_forget(dropped);
+	art_start();
+	return id;
+MDP_CATCH(0)
+}
+int32_t mdp_host_art_take(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h) { MDP_TRY
+	if (!rgba || !w || !h || cap <= 0) return -1;
+	return g_art.results.take(id, rgba, static_cast<size_t>(cap), w, h);
+MDP_CATCH(-1)
+}
+void mdp_host_art_cancel_all(void) { MDP_TRY
+	// The running job is told to stop and its completion is made stale; everything waiting and every
+	// untaken result goes now.
+	if (g_art.abort) g_art.abort->abort();
+	g_art.abort.reset();
+	g_art.running = false;
+	++g_art.job;
+	g_art.queue.clear();
+	g_art.results.clear();
+	g_art.items.clear();
+	g_art.sizes.clear();
+MDP_CATCH_VOID
+}
+
 void mdp_host_cmd(int32_t cmd) { MDP_TRY
 	switch (cmd) {
 	case MDP_CMD_PREFERENCES: standard_commands::main_preferences(); break;
@@ -766,6 +983,8 @@ void mdp_host_shutdown(void) { MDP_TRY
 	// A posted completion then finds a newer generation and does nothing, and a running build is
 	// aborted so foobar2000's shutdown does not wait on it.
 	groups_invalidate(false);
+	// No art job outlives the window: a running one is aborted and its result dropped.
+	mdp_host_art_cancel_all();
 	// The menu's manager is released here too (a release is main-thread only), so no path leaves a
 	// service reference to static destruction.
 	ctx_release();
@@ -866,6 +1085,7 @@ namespace {
 			// The menu's manager is released on this thread too, when the UI shut down first or not
 			// at all; the earlier release leaves nothing here. Nothing may unwind out of a callback.
 			try { ctx_release(); } catch (...) {}
+			try { mdp_host_art_cancel_all(); } catch (...) {}
 			m_order.reset();
 			m_playlist.reset();
 		}

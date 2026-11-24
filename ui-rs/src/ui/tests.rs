@@ -1184,6 +1184,19 @@ fn fake_playlist(n: usize) {
     });
 }
 
+/// The playlist as `n` albums of `size` tracks, an id3-like text per row, nothing selected.
+fn fake_albums(size: usize, n: usize) {
+    fake_playlist(size * n);
+    fake::with(|h| {
+        h.pl_keys = Some(
+            (0..size * n)
+                .map(|i| format!("Album {}", i / size))
+                .collect(),
+        );
+        h.pl_focus = 0;
+    });
+}
+
 fn playlist_area(a: &App) -> Rect {
     a.playlist_rect()
         .expect("the default layout has a playlist")
@@ -2249,5 +2262,136 @@ fn a_right_press_elsewhere_in_the_playlist_closes_the_menu_and_opens_a_new_one_t
         queued(&a),
         [format!("CtxClose({first})")],
         "closed, not reopened"
+    );
+}
+
+// ---- album art (D-021) ----
+
+#[test]
+fn the_list_keys_step_over_the_pad_rows_of_a_short_album() {
+    fake::reset();
+    // Two albums of one track: each is a header, its item and its pads, so the next album's first
+    // track is rows below the last one (D-021 §4.3).
+    fake_albums(1, 2);
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    // The keyboard is pointed at the list, as a click there leaves it.
+    a.playlist_keys = true;
+    assert_eq!(a.playlist.focus(), Some(0));
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+    assert_eq!(
+        a.playlist.focus(),
+        Some(1),
+        "down from an album's last track is the next album's first"
+    );
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+    assert_eq!(a.playlist.focus(), Some(1), "the last item stays");
+    assert!(a.key_down(VK_UP, Mods::NONE));
+    assert_eq!(a.playlist.focus(), Some(0));
+    // The selection the keys made is the host's own: one item, the new focus, and never a pad.
+    assert_eq!(
+        actions(&mut a),
+        vec!["PlSelect(1)".to_string(), "PlSelect(0)".to_string()]
+    );
+}
+
+#[test]
+fn a_click_on_a_pad_row_selects_nothing() {
+    fake::reset();
+    fake_albums(1, 4);
+    fake::with(|h| h.pl_selected[2] = true);
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    a.refresh();
+    let r = playlist_area(&a);
+    // Header, item, then pads: a click in the second row below the item is on a pad.
+    assert_eq!(
+        a.playlist
+            .row_kind_at(r, r.x + 200.0, r.y + 2.5 * playlist::ROW_H),
+        Some(playlist::rows::Row::Pad(0))
+    );
+    // A click in the middle of that pad row: nothing is selected and nothing plays.
+    click(&mut a, r.x + 200.0, r.y + 2.5 * playlist::ROW_H);
+    assert_eq!(actions(&mut a), Vec::<String>::new());
+    assert_eq!(a.playlist.focus(), Some(0), "the focus did not move");
+    // The same click on the item row above it does select.
+    click(&mut a, r.x + 200.0, r.y + 1.5 * playlist::ROW_H);
+    assert_eq!(actions(&mut a), vec!["PlSelect(0)".to_string()]);
+}
+
+#[test]
+fn a_right_press_on_a_pad_row_clears_the_selection_and_opens_the_menu() {
+    fake::reset();
+    fake_albums(1, 4);
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    a.refresh();
+    let r = playlist_area(&a);
+    let (px, py) = ((r.x + 200.0) as i32, (r.y + 2.5 * playlist::ROW_H) as i32);
+    a.right_down(px, py);
+    assert_eq!(
+        actions(&mut a),
+        vec!["PlCtxSelect(0, 0)".to_string()],
+        "a pad row behaves as one below the last row does"
+    );
+    a.right_up(px, py, false);
+    let after = actions(&mut a);
+    assert!(
+        after.iter().any(|x| x.starts_with("CtxOpen")),
+        "the menu opens there as it does below the last row: {after:?}"
+    );
+}
+
+#[test]
+fn an_art_event_repaints_only_when_a_visible_album_got_its_cover() {
+    fake::reset();
+    fake_albums(1, 3);
+    fake::with(|h| {
+        h.art_pending = true;
+        h.art.clear();
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    assert!(!fake::with(|h| h.art_calls.is_empty()), "the load asked");
+    // Still running: the event changes nothing and asks for no repaint.
+    a.dirty = false;
+    a.event(host::EV_ART, 0.0);
+    assert!(!a.dirty, "nothing to draw while the jobs run");
+    // Now a cover is ready: the event installs it and asks for the repaint.
+    fake::with(|h| {
+        h.art_pending = false;
+        h.art.insert(0, crate::art::fixtures::RGB.to_vec());
+    });
+    a.dirty = false;
+    a.event(host::EV_ART, 0.0);
+    assert!(a.dirty, "a visible album got its cover");
+    // A second event with nothing new asks for no repaint.
+    a.dirty = false;
+    a.event(host::EV_ART, 0.0);
+    assert!(!a.dirty);
+    assert_eq!(a.playlist.art_size_for_test(), 88);
+}
+
+#[test]
+fn a_dpi_change_asks_for_the_covers_at_the_new_size() {
+    fake::reset();
+    fake_albums(2, 3);
+    fake::with(|h| {
+        h.art.clear();
+        for i in 0..6 {
+            h.art.insert(i, crate::art::fixtures::RGB.to_vec());
+        }
+        h.art_calls.clear();
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    let first = fake::with(|h| h.art_calls.clone());
+    assert!(first.iter().all(|(_, size, _)| *size == 88));
+    a.resize(1650, 1050, 1.5);
+    a.refresh();
+    let after = fake::with(|h| h.art_calls.clone());
+    assert!(
+        after[first.len()..].iter().any(|(_, size, _)| *size == 132),
+        "150%: the new size is asked for"
     );
 }

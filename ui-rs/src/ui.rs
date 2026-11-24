@@ -358,6 +358,9 @@ impl App {
         // logical coordinates no longer mean the same pixels (D-020).
         self.close_context();
         self.scale = scale;
+        // A DPI change makes the next load ask for covers at the new pixel size; the thumbnails
+        // already held draw scaled meanwhile (D-021 §4.4).
+        self.playlist.set_scale(scale);
         self.w = w_px as f32 / scale;
         self.h = h_px as f32 / scale;
         if self.bmp.width != w_px || self.bmp.height != h_px {
@@ -523,6 +526,7 @@ impl App {
     /// for a playlist change, 1 says only the items' info changed (a tag or statistics write), and
     /// the open right-click menu stays then, as a native one would (D-020).
     pub fn event(&mut self, kind: i32, value: f64) {
+        let mut art_dirty = false;
         if self.ctx.is_some() {
             match kind {
                 // The menu describes a selection that is gone: its commands would act on another.
@@ -537,9 +541,15 @@ impl App {
             host::EV_SELECTION => {}
             // A build off the main thread finished: the groups are read, the cells are kept.
             host::EV_GROUPS => self.playlist.groups_changed(),
+            // Art jobs finished: install what is ready. Nothing is asked for here; a lost event
+            // costs one load, not a thumbnail (D-021 §4.4).
+            host::EV_ART => art_dirty = self.playlist.art_finished(self.playlist_rect()),
             _ => {}
         }
         self.refresh();
+        if art_dirty {
+            self.dirty = true;
+        }
     }
 
     // ---- painting ----
@@ -1232,6 +1242,12 @@ impl App {
         self.dirty = true;
     }
 
+    /// The window is going: the art jobs the view was waiting for are forgotten here, and the
+    /// shim's own cancel_all goes with it in win::destroy (D-021).
+    pub fn art_cancel(&mut self) {
+        self.playlist.art_cancel();
+    }
+
     // ---- the playlist's right-click menu (D-020) ----
 
     /// Whether one of mdplay's popups is open (win.rs's repeat rule asks).
@@ -1302,8 +1318,11 @@ impl App {
                     self.pending.push(Action::PlCtxSelect(start, len));
                 }
             }
-            // Below the rows: nothing is selected, and foobar2000's menu for that is shown.
-            None => self.pending.push(Action::PlCtxSelect(0, 0)),
+            // Below the rows, and on a blank pad row, nothing is selected and foobar2000's menu
+            // for that is shown.
+            None | Some(playlist::rows::Row::Pad(_)) => {
+                self.pending.push(Action::PlCtxSelect(0, 0))
+            }
         }
     }
 

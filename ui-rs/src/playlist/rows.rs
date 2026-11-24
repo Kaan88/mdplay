@@ -1,6 +1,7 @@
-//! The row map (D-018): which row of the view is which item, and where the group headers are.
-//! Pure: built from the group start items the shim answered, and nothing is kept per item, so a
-//! 100 000-item playlist in 8 000 albums is the 8 000 starts. Every lookup is a binary search.
+//! The row map (D-018, D-021): which row of the view is which item, where the group headers are,
+//! and how many blank rows follow a short album. Pure: built from the group start items the shim
+//! answered, and nothing is kept per item, so a 100 000-item playlist in 8 000 albums is the 8 000
+//! starts plus one row number per group. Every lookup is a binary search.
 
 /// What a row of the view shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,14 +10,22 @@ pub enum Row {
     Header(usize),
     /// Item `i` of the playlist.
     Item(usize),
+    /// A blank pad row after group `g`'s last item: what keeps the next album's header from
+    /// cutting the cover drawn beside this one (D-021).
+    Pad(usize),
 }
 
-/// The rows of a playlist of `count` items with a header row above each group. `starts` empty is
-/// the flat view: row r is item r.
+/// The rows of a playlist of `count` items: a header row above each group, its items, and enough
+/// blank pad rows for every group to be `min_rows` rows tall under its header. `starts` empty is
+/// the flat view: row r is item r, no headers, no pads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowMap {
     count: usize,
     starts: Vec<usize>,
+    /// The first row of each group, so a group's rows are one range lookup. One entry per group.
+    first: Vec<usize>,
+    /// Rows every group has under its header at least: 0 is the map of a view without covers.
+    min_rows: usize,
 }
 
 impl RowMap {
@@ -25,12 +34,16 @@ impl RowMap {
         RowMap {
             count,
             starts: Vec::new(),
+            first: Vec::new(),
+            min_rows: 0,
         }
     }
 
-    /// Headers above the groups starting at `starts`. None unless the first starts at item 0,
-    /// they strictly ascend and all are items of the playlist; an empty playlist has no groups.
-    pub fn grouped(count: usize, starts: Vec<usize>) -> Option<RowMap> {
+    /// Headers above the groups starting at `starts`, each group `1 + max(items, min_rows)` rows
+    /// tall. None unless the first starts at item 0, they strictly ascend and all are items of the
+    /// playlist; an empty playlist has no groups. `min_rows == 0` is the map of a view without an
+    /// art column, exactly as before D-021.
+    pub fn grouped(count: usize, starts: Vec<usize>, min_rows: usize) -> Option<RowMap> {
         if count == 0 {
             return starts.is_empty().then(|| RowMap::flat(0));
         }
@@ -40,12 +53,69 @@ impl RowMap {
         {
             return None;
         }
-        Some(RowMap { count, starts })
+        let mut first = Vec::with_capacity(starts.len());
+        let mut row = 0usize;
+        for (g, _) in starts.iter().enumerate() {
+            first.push(row);
+            row += 1 + Self::items_in(&starts, count, g).max(min_rows);
+        }
+        Some(RowMap {
+            count,
+            starts,
+            first,
+            min_rows,
+        })
     }
 
-    /// Rows in the view: every item and every header.
+    /// How many items group `g` holds.
+    fn items_in(starts: &[usize], count: usize, g: usize) -> usize {
+        let start = starts[g];
+        let end = starts.get(g + 1).copied().unwrap_or(count);
+        end.saturating_sub(start)
+    }
+
+    /// Rows in the view: every header, every item and every pad.
     pub fn rows(&self) -> usize {
-        self.count.saturating_add(self.starts.len())
+        match self.first.last() {
+            Some(&first_last) => {
+                let g = self.starts.len() - 1;
+                first_last + 1 + Self::items_in(&self.starts, self.count, g).max(self.min_rows)
+            }
+            None => self.count,
+        }
+    }
+
+    /// Whether this map has album groups at all (and so an art column, D-021).
+    pub fn has_groups(&self) -> bool {
+        !self.starts.is_empty()
+    }
+
+    /// The group whose rows include row `r`, None on a flat map or past the last row.
+    pub fn group_of_row(&self, r: usize) -> Option<usize> {
+        if !self.has_groups() || r >= self.rows() {
+            return None;
+        }
+        Some(self.first.partition_point(|&f| f <= r).saturating_sub(1))
+    }
+
+    /// Group `g`'s rows: its header row through its last pad row (empty for no such group).
+    pub fn group_rows(&self, g: usize) -> std::ops::Range<usize> {
+        let Some(&start) = self.first.get(g) else {
+            return 0..0;
+        };
+        let end = self
+            .first
+            .get(g + 1)
+            .copied()
+            .unwrap_or_else(|| self.rows());
+        start..end
+    }
+
+    /// Rows group `g` takes, header and pads included.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn group_len(&self, g: usize) -> usize {
+        let r = self.group_rows(g);
+        r.end - r.start
     }
 
     /// What row `r` shows, None past the last row.
@@ -53,31 +123,36 @@ impl RowMap {
         if r >= self.rows() {
             return None;
         }
-        // g: the groups whose header row is at or above r. The header of group k is row
-        // starts[k] + k, which strictly ascends with k, so the predicate is monotone.
-        let (mut lo, mut hi) = (0usize, self.starts.len());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if self.starts[mid] + mid <= r {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        let g = lo;
-        if g == 0 {
+        let Some(g) = self.group_of_row(r) else {
             return Some(Row::Item(r));
+        };
+        let at = r - self.first[g];
+        if at == 0 {
+            return Some(Row::Header(g));
         }
-        if r == self.starts[g - 1] + (g - 1) {
-            Some(Row::Header(g - 1))
+        let n = Self::items_in(&self.starts, self.count, g);
+        if at <= n {
+            Some(Row::Item(self.starts[g] + at - 1))
         } else {
-            Some(Row::Item(r - g))
+            Some(Row::Pad(g))
         }
     }
 
-    /// The row item `item` is drawn in: itself plus the headers above it.
+    /// Whether row `r` is a header row.
+    pub fn is_header(&self, r: usize) -> bool {
+        matches!(self.row(r), Some(Row::Header(_)))
+    }
+
+    /// The row item `item` is drawn in: its group's header, then the rows above its own group.
     pub fn row_of(&self, item: usize) -> usize {
-        item + self.starts.partition_point(|&s| s <= item)
+        if !self.has_groups() {
+            return item;
+        }
+        let g = self
+            .starts
+            .partition_point(|&s| s <= item)
+            .saturating_sub(1);
+        self.first[g] + 1 + (item - self.starts[g])
     }
 
     /// Whether `item` is the first of its group (so a header row is right above it).
