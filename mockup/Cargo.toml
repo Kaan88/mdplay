@@ -1,0 +1,37 @@
+[package]
+name = "mdplay-mockup"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "A runnable mockup of mdplay with markdown-shared-rs feat/anim's new pieces in it. Not the component."
+
+# Its own workspace: nothing here is part of ui-rs or of foo_ui_mdplay.dll. It compiles mdplay's
+# real modules from ../ui-rs/src (see src/main.rs) against the shared crates on feat/anim, and a
+# fake shim stands in for foobar2000.
+[workspace]
+
+[dependencies]
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "e08f3dcef938f44afd0a4480f4169aa22305759e" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "e08f3dcef938f44afd0a4480f4169aa22305759e" }
+# The same pin as ui-rs: art.rs is compiled here as it is.
+zune-jpeg = "=0.5.15"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The menus' look (`menu::Look`) is on markdown-shared-rs branch wk/menulook, made off feat/anim
+# (e08f3dc) and not pushed: the worktree beside this repository stands in for the pinned commit.
+[patch."https://github.com/Kaan88/markdown-shared-rs"]
+mdshared-text = { path = "../../mds-wt/menulook/crates/mdshared-text" }
+mdshared-ui = { path = "../../mds-wt/menulook/crates/mdshared-ui" }
+mdshared-app = { path = "../../mds-wt/menulook/crates/mdshared-app" }
+
+[profile.release]
+opt-level = 3
+panic = "unwind"
