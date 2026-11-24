@@ -76,7 +76,9 @@ pub struct EditView {
     pub hover: Option<BannerBtn>,
     pub pressed: Option<BannerBtn>,
     pub frames: Vec<Rect>,
-    pub chips: Vec<(Rect, String)>,
+    /// Each chip's rect and title, and whether it is drawn full (hovered, pressed or dragged)
+    /// rather than faint.
+    pub chips: Vec<(Rect, String, bool)>,
     pub preview: Option<Rect>,
 }
 
@@ -103,6 +105,7 @@ impl App {
         self.playlist_keys = false;
         self.hover_split = None;
         self.hover_tab = None;
+        self.edit_chip_hover = None;
         self.relayout();
     }
 
@@ -118,6 +121,7 @@ impl App {
         self.edit_drag = None;
         self.edit_press = None;
         self.edit_hover = None;
+        self.edit_chip_hover = None;
         self.confirm_reset = false;
         self.right_armed = false;
         self.clipboard = None;
@@ -533,6 +537,24 @@ impl App {
             self.edit_hover = over;
             self.dirty = true;
         }
+        self.edit_chip_update(x, y);
+    }
+
+    /// The chip under the pointer, if any; a repaint only when it changes (D-011).
+    fn edit_chip_update(&mut self, x: f32, y: f32) {
+        let main = self.main_rect();
+        let over = if self.banner_rect().contains(x, y) {
+            None
+        } else {
+            dock::handles(&self.lay, main)
+                .into_iter()
+                .find(|h| !h.tab && h.rect.contains(x, y))
+                .map(|h| h.element)
+        };
+        if over != self.edit_chip_hover {
+            self.edit_chip_hover = over;
+            self.dirty = true;
+        }
     }
 
     /// A left press while editing. True when the mode took it; false lets the toolbar, the seekbar
@@ -605,6 +627,9 @@ impl App {
             } else if let Some(tab) = drag.tab {
                 self.activate_tab(&tab);
             }
+            // The hover was not followed during the drag, and Windows sends no move after a
+            // release in place: find the chip under the pointer here.
+            self.edit_chip_update(x, y);
             return true;
         }
         if let Some(pressed) = self.edit_press.take() {
@@ -667,7 +692,11 @@ impl App {
             .filter(|h: &Handle| !h.tab)
             .map(|h| {
                 let title = Slot::new(h.element.clone()).title().to_string();
-                (h.rect, title)
+                let full = match &self.edit_drag {
+                    Some(d) => d.element == h.element,
+                    None => self.edit_chip_hover.as_deref() == Some(h.element.as_str()),
+                };
+                (h.rect, title, full)
             })
             .collect();
         let preview = self
@@ -758,13 +787,37 @@ fn stroke(p: &mut Painter, r: Rect, w: f32, c: Rgb) {
     p.fill(Rect::new(r.right() - w, r.y + w, w, r.h - 2.0 * w), c);
 }
 
+/// A faint chip's background alpha, and its outline's.
+const CHIP_FAINT_BG: f32 = 0.35;
+const CHIP_FAINT_LINE: f32 = 0.45;
+
 /// The frames, chips and preview over the panes, then the banner.
 pub(super) fn paint_edit(p: &mut Painter, v: &EditView) {
     for f in &v.frames {
         stroke(p, f.inset(1.0), 2.0, ACCENT);
     }
-    for (r, title) in &v.chips {
-        p.frame(*r, 4.0, BAR, ACCENT);
+    for (r, title, full) in &v.chips {
+        if *full {
+            p.frame(*r, 4.0, BAR, ACCENT);
+        } else {
+            // Faint: the pane reads through it. The fill is rounded like the full chip's; the
+            // outline is straight strips between the corners (no alpha ring in the painter).
+            p.rbox_a(*r, 4.0, BAR, CHIP_FAINT_BG);
+            let (w, k) = (p.px(), 4.0);
+            let a = CHIP_FAINT_LINE;
+            p.fill_a(Rect::new(r.x + k, r.y, r.w - 2.0 * k, w), ACCENT, a);
+            p.fill_a(
+                Rect::new(r.x + k, r.bottom() - w, r.w - 2.0 * k, w),
+                ACCENT,
+                a,
+            );
+            p.fill_a(Rect::new(r.x, r.y + k, w, r.h - 2.0 * k), ACCENT, a);
+            p.fill_a(
+                Rect::new(r.right() - w, r.y + k, w, r.h - 2.0 * k),
+                ACCENT,
+                a,
+            );
+        }
         // The grip: two columns of three dots.
         for col in 0..2 {
             for row in 0..3 {
@@ -781,7 +834,7 @@ pub(super) fn paint_edit(p: &mut Painter, v: &EditView) {
             r.x + 20.0,
             r.cy(),
             title,
-            TEXT,
+            if *full { TEXT } else { MUTED },
             (r.w - 26.0).max(0.0),
         );
     }

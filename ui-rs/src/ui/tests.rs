@@ -3188,3 +3188,154 @@ fn the_edit_view_has_a_frame_per_pane_and_a_chip_per_plain_slot_and_none_outside
     assert_eq!(v.chips.len(), 2, "the stack's tabs are its own handles");
     assert_eq!(v.chips[0].1, "Album art");
 }
+
+fn full_chips(a: &App) -> Vec<String> {
+    a.edit_view()
+        .expect("editing")
+        .chips
+        .into_iter()
+        .filter(|c| c.2)
+        .map(|c| c.1)
+        .collect()
+}
+
+#[test]
+fn every_chip_starts_faint_and_the_one_under_the_pointer_is_full() {
+    let mut a = edit_app();
+    assert!(full_chips(&a).is_empty());
+    let r = chip_of(&a, "playlist");
+    a.dirty = false;
+    move_to(&mut a, r.cx(), r.cy(), false);
+    assert_eq!(full_chips(&a), ["Playlist"]);
+    assert!(a.dirty);
+}
+
+#[test]
+fn moving_within_a_chip_or_over_pane_content_repaints_nothing() {
+    let mut a = edit_app();
+    let r = chip_of(&a, "playlist");
+    move_to(&mut a, r.cx(), r.cy(), false);
+    a.dirty = false;
+    move_to(&mut a, r.cx() + 1.0, r.cy(), false);
+    assert!(!a.dirty, "inside the same chip");
+    // Over a pane's content, away from every chip: faint stays faint.
+    let mut b = edit_app();
+    let pl = b.playlist_rect().expect("a playlist");
+    move_to(&mut b, pl.cx(), pl.bottom() - 20.0, false);
+    b.dirty = false;
+    move_to(&mut b, pl.cx() + 3.0, pl.bottom() - 20.0, false);
+    assert!(!b.dirty);
+    assert!(full_chips(&b).is_empty());
+}
+
+#[test]
+fn moving_off_a_chip_makes_it_faint_again_with_one_repaint() {
+    let mut a = edit_app();
+    let r = chip_of(&a, "playlist");
+    move_to(&mut a, r.cx(), r.cy(), false);
+    a.dirty = false;
+    let pl = a.playlist_rect().expect("a playlist");
+    move_to(&mut a, pl.cx(), pl.bottom() - 20.0, false);
+    assert!(a.dirty);
+    assert!(full_chips(&a).is_empty());
+    a.dirty = false;
+    move_to(&mut a, pl.cx() + 2.0, pl.bottom() - 20.0, false);
+    assert!(!a.dirty);
+}
+
+#[test]
+fn the_pointer_leaving_the_window_makes_the_chip_faint() {
+    let mut a = edit_app();
+    let r = chip_of(&a, "playlist");
+    move_to(&mut a, r.cx(), r.cy(), false);
+    a.dirty = false;
+    a.mouse_leave();
+    assert!(a.dirty);
+    assert!(full_chips(&a).is_empty());
+}
+
+#[test]
+fn the_chip_held_is_full_even_when_the_pointer_has_left_it() {
+    let mut a = edit_app();
+    let r = chip_of(&a, "album-art");
+    press_at(&mut a, r.cx(), r.cy());
+    assert_eq!(full_chips(&a), ["Album art"], "pressed, before any drag");
+    let pl = a.playlist_rect().expect("a playlist");
+    move_to(&mut a, pl.cx(), pl.cy(), true);
+    assert!(a.edit_drag.as_ref().is_some_and(|d| d.active));
+    assert_eq!(full_chips(&a), ["Album art"], "dragged, pointer elsewhere");
+    // Even with the hover on another chip, only the one held is full.
+    a.edit_chip_hover = Some("playlist".into());
+    assert_eq!(
+        full_chips(&a),
+        ["Album art"],
+        "the hover does not count in a drag"
+    );
+    a.cancel_drag();
+}
+
+#[test]
+fn leaving_the_mode_forgets_the_hovered_chip() {
+    let mut a = edit_app();
+    let r = chip_of(&a, "playlist");
+    move_to(&mut a, r.cx(), r.cy(), false);
+    assert!(a.edit_chip_hover.is_some());
+    a.leave_edit();
+    assert!(a.edit_chip_hover.is_none());
+}
+
+#[test]
+fn a_chip_pressed_and_released_in_place_stays_full() {
+    let mut a = edit_app();
+    let r = chip_of(&a, "playlist");
+    press_at(&mut a, r.cx(), r.cy());
+    release_at(&mut a, r.cx(), r.cy());
+    assert_eq!(full_chips(&a), ["Playlist"], "no move follows the release");
+}
+
+#[test]
+fn after_a_drop_the_chip_under_the_release_point_is_full() {
+    let mut a = edit_app();
+    let r = chip_of(&a, "album-art");
+    press_at(&mut a, r.cx(), r.cy());
+    let solved = a.lay.solve(a.main_rect());
+    let stack = solved.find(&[1, 1]).expect("the stack");
+    let (x, y) = (stack.rect.right() - 20.0, stack.rect.cy());
+    move_to(&mut a, r.cx() + 12.0, r.cy() + 12.0, true);
+    move_to(&mut a, x, y, true);
+    release_at(&mut a, x, y);
+    let under = dock::handles(&a.lay, a.main_rect())
+        .into_iter()
+        .find(|h| !h.tab && h.rect.contains(x, y))
+        .map(|h| Slot::new(h.element).title().to_string());
+    let full = full_chips(&a);
+    match under {
+        Some(t) => assert_eq!(full, [t]),
+        None => assert!(full.is_empty()),
+    }
+    // And a drop that lands exactly on a chip: release over the Playlist chip's own place.
+    let mut b = edit_app();
+    let art = chip_of(&b, "album-art");
+    let pl = chip_of(&b, "playlist");
+    press_at(&mut b, art.cx(), art.cy());
+    move_to(&mut b, art.cx() + 12.0, art.cy() + 12.0, true);
+    move_to(&mut b, pl.cx(), pl.cy(), true);
+    release_at(&mut b, pl.cx(), pl.cy());
+    let now = dock::handles(&b.lay, b.main_rect())
+        .into_iter()
+        .find(|h| !h.tab && h.rect.contains(pl.cx(), pl.cy()))
+        .map(|h| Slot::new(h.element).title().to_string());
+    assert_eq!(full_chips(&b).first().cloned(), now);
+}
+
+#[test]
+fn a_volume_drag_across_a_chip_lights_no_chip() {
+    let mut a = edit_app();
+    let lay = layout(a.w, a.h);
+    let (vx, vy) = center(lay.volume);
+    press_at(&mut a, vx, vy);
+    let r = chip_of(&a, "playlist");
+    move_to(&mut a, r.cx(), r.cy(), true);
+    assert!(full_chips(&a).is_empty());
+    release_at(&mut a, r.cx(), r.cy());
+}

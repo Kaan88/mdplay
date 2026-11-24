@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 43] = [
+const NAMES: [&str; 44] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -53,6 +53,7 @@ const NAMES: [&str; 43] = [
     "layout-edit-drag",
     "layout-edit-confirm",
     "layout-edit-150",
+    "layout-edit-chip-hover",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -801,6 +802,19 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1650, 1050, 1.5);
     a.enter_edit();
     shot("layout-edit-150", &mut a);
+
+    // The pointer over the Playlist's chip: that one drawn full, the others faint.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    let chip = crate::layout::dock::handles(&a.lay, a.main_rect())
+        .into_iter()
+        .find(|h| h.element == "playlist")
+        .expect("a chip for the playlist")
+        .rect;
+    a.mouse_move(chip.cx() as i32, chip.cy() as i32, false);
+    shot("layout-edit-chip-hover", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

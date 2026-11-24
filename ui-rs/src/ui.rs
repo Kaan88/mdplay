@@ -327,6 +327,8 @@ pub struct App {
     edit_drag: Option<EditDrag>,
     confirm_reset: bool,
     edit_hover: Option<BannerBtn>,
+    /// The element whose name chip the pointer is over while editing; that chip is drawn full.
+    edit_chip_hover: Option<String>,
     edit_press: Option<BannerBtn>,
     status_override: Option<String>,
     status: String,
@@ -366,6 +368,7 @@ impl App {
             edit_drag: None,
             confirm_reset: false,
             edit_hover: None,
+            edit_chip_hover: None,
             edit_press: None,
             status_override: None,
             status: STATUS_STOPPED.into(),
@@ -885,9 +888,6 @@ impl App {
             self.drag_splitter(x, y);
             return;
         }
-        if self.editing {
-            self.edit_hover_update(x, y);
-        }
         let lay = layout(self.w, self.h);
         if self.vol_drag {
             self.set_volume_from(&lay, x);
@@ -906,6 +906,9 @@ impl App {
                 self.dirty = true;
             }
             return;
+        }
+        if self.editing {
+            self.edit_hover_update(x, y);
         }
         let h = self.hit(x, y);
         // An element is drawn under the divider's grab band too, so a divider can still be taken
@@ -933,6 +936,9 @@ impl App {
     pub fn mouse_leave(&mut self) {
         self.right_armed = false;
         if self.edit_hover.take().is_some() {
+            self.dirty = true;
+        }
+        if self.edit_chip_hover.take().is_some() {
             self.dirty = true;
         }
         if let Some((menu, _)) = &mut self.edit_menu {
