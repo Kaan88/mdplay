@@ -1207,7 +1207,7 @@ dependencies = [
 [[package]]
 name = "mdshared-app"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=09c67cd4da747adb5d8f9198f8ca20b82df0e786#09c67cd4da747adb5d8f9198f8ca20b82df0e786"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=a9b9890f8e873352c48a7381a80bb6b6cdbedba3#a9b9890f8e873352c48a7381a80bb6b6cdbedba3"
 dependencies = [
  "notify",
  "windows-sys 0.59.0",
@@ -1216,17 +1216,18 @@ dependencies = [
 [[package]]
 name = "mdshared-text"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=09c67cd4da747adb5d8f9198f8ca20b82df0e786#09c67cd4da747adb5d8f9198f8ca20b82df0e786"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=a9b9890f8e873352c48a7381a80bb6b6cdbedba3#a9b9890f8e873352c48a7381a80bb6b6cdbedba3"
 dependencies = [
  "parley",
  "png",
  "swash",
+ "zune-jpeg",
 ]
 
 [[package]]
 name = "mdshared-ui"
 version = "0.1.0"
-source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=09c67cd4da747adb5d8f9198f8ca20b82df0e786#09c67cd4da747adb5d8f9198f8ca20b82df0e786"
+source = "git+https://github.com/Kaan88/markdown-shared-rs?rev=a9b9890f8e873352c48a7381a80bb6b6cdbedba3#a9b9890f8e873352c48a7381a80bb6b6cdbedba3"
 dependencies = [
  "arboard",
  "mdshared-app",

@@ -12,8 +12,8 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "09c67cd4da747adb5d8f9198f8ca20b82df0e786" }
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "09c67cd4da747adb5d8f9198f8ca20b82df0e786" }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "a9b9890f8e873352c48a7381a80bb6b6cdbedba3" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "a9b9890f8e873352c48a7381a80bb6b6cdbedba3" }
 # Album art: JPEG only (D-021). PNG is the pinned mdshared_text's own decoder. The same pin as
 # mdview uses; see docs/DECISIONS.md.
 zune-jpeg = "=0.5.15"
