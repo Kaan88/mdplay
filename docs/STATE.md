@@ -3,18 +3,16 @@
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
 `docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-25 on `main`, with the look's
-first step (L1, D-024, D-025) built over an unpushed shared branch.
+first step (L1, D-024, D-025) on shared `wk/menulook`.
 
 ## Branches
 
 The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phase 1, the releases
 machinery, Phase 2's layout tree and saved layout, Phase 3's playlist view (columns, album groups,
 right-click menu, album art), Layout Editing Mode and the look as a setting (L1); none of it since
-slice 2a is pushed (pushing is the owner's). **L1 builds only here**: it needs shared
-`wk/menulook` (`appearance`, joined menus, a menu's shadow strength, a cheaper dialog shadow; roadmap
-L11, L12), unpushed and not merged into `feat/anim`, reached through an untracked `[patch]` in a
-repository-root `.cargo/config.toml`. `ui-rs/Cargo.toml` still pins 09c67cd and `Cargo.lock` is
-left as it was: a fresh clone does not build until the owner pushes the branch and the pin moves.
+slice 2a is pushed (pushing is the owner's). `ui-rs` and `mockup/` pin shared
+a9b9890, the tip of `wk/menulook` (`appearance`, joined menus, a menu's shadow strength, a cheaper
+dialog shadow; roadmap L11, L12), pushed and not merged into `feat/anim`.
 The pushed history was scrubbed of personal data; an older local clone must not be pushed.
 
 ## What is built
@@ -68,7 +66,8 @@ Verified on Windows (2026-11-25, L1): fmt and clippy (`-D warnings`) clean; `car
 398 passed; `tests/shots.ps1` wrote 55 PNGs, the eleven `look-*` and `order-open`,
 `playlist-art` looked at; `build.ps1` built the DLL (3647 KB, 3256 before). Two cc-reviewer
 passes (medium, then high) found twelve faults, all fixed, each fix's test failing with it
-reverted (eighteen reverted-fix runs). Shared `wk/menulook`: the nine CI commands pass (1256 tests).
+reverted (eighteen reverted-fix runs). Shared `wk/menulook`: the nine CI commands pass (1256 tests). On the pin a9b9890, with no
+`[patch]`: the same checks, 55 shots, the DLL (3648 KB) and the mockup's 197 tests.
 Earlier slices: `test-shim.ps1`; 2a to 2c and Layout Editing Mode seen on the testbed (headers and
 columns over real items, the worker path at 20 000 items, foobar2000's real menu, covers beside
 their albums, a dragged pane surviving a restart). L1 on the testbed: the dialog opened from ☰,
@@ -131,8 +130,8 @@ Not verified:
 
 ## Next
 
-1. **The owner looks at L1** (`tests/shots.ps1`, the `look-*` shots) and pushes shared
-   `wk/menulook`; then the pin moves to it (`docs/CODE.md`) and the local `[patch]` goes.
+1. **The owner looks at L1** (`tests/shots.ps1`, the `look-*` shots). Shared `wk/menulook` waits
+   for the owner to merge it into `feat/anim`.
 2. **The look, L2 to L7** (`docs/PLAN.md`): the menu bar next.
 3. The rest of Phase 3: inline search, drag and drop, playlist tabs.
 4. Last: the Wine check of everything (D-019), with a window manager.
