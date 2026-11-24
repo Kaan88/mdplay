@@ -58,9 +58,9 @@ leaving. The playlist takes only the wheel while editing. No timer, no host call
 selecting its album, collapsing, a setting for the art column, the menu bar and palette, elements
 in the other slots, playlist tabs, inline search and drag and drop.
 
-**Tests: 356**: 153 in `ui/tests.rs`, 55 in `playlist/tests.rs`, 33 in `layout/tests.rs`, 33 in
+**Tests: 365**: 162 in `ui/tests.rs`, 55 in `playlist/tests.rs`, 33 in `layout/tests.rs`, 33 in
 `layout/edit/tests.rs`, 23 in `ctxmenu/tests.rs`, 18 in `layout/dock/tests.rs`, 17 in `art/tests.rs`,
-11 in `layout/history/tests.rs`, 9 in `win.rs`, 2 in `lib.rs`, 1 in `host.rs`, the shot runner (43
+11 in `layout/history/tests.rs`, 9 in `win.rs`, 2 in `lib.rs`, 1 in `host.rs`, the shot runner (44
 states), and the shim's `pure_test`. Every fix has a test that fails with it reverted.
 
 ## Releases
@@ -72,7 +72,7 @@ released; it describes everything up to Layout Editing Mode. `release.yml` and i
 ## What was verified, and what was not
 
 Verified on Windows (2026-11-24, Layout Editing Mode): fmt and clippy (`-D warnings`) clean;
-`cargo test --release --workspace` 356 passed; `tests/shots.ps1` wrote forty-three PNGs, the five
+`cargo test --release --workspace` 365 passed; `tests/shots.ps1` wrote forty-four PNGs, the six
 `layout-edit*` looked at; `build.ps1` built the DLL (3256 KB, 3178 before); `check_dll.ps1` found no
 C++ runtime import. Each review finding's test failed with its fix reverted. For 2c,
 `test-shim.ps1` passed and twelve reverted-fix mutants each failed a test.
@@ -111,15 +111,15 @@ Not verified:
 |---|---|---|
 | Startup time | under 50 ms | shim's `ui_init` (first paint not included). 2a, cold: empty 5.6–6.3 ms; 2000 items 10.5–16.2 ms; 20 000 items 10.1–17.1 ms (groups on the worker). 2b, empty: 4.28 ms. 2c, 24 items with covers: 6.06–10.78 ms warm, 44.24 ms on the first start after installing the DLL (cold page cache); requests are only queued in `init`, nothing decodes on the main thread |
 | Private memory added | under 15 MiB | not measured against Default UI. mdplay's testbed at 20 000 items (2a): 12.9 MiB stopped, 21.5 MiB playing. 2c, 24 items: 12.5 MiB without covers, 12.7–13.2 MiB with them cached; a 3000x3000 decode peaks 26 MiB above that for its 60 ms (10 ms samples) |
-| Frame time | under 8 ms at 1100x700, at 100% and 150% | warm paint into the bitmap: `layout-edit` 1.09 ms, `-menu` 1.98, `-drag` 1.15, `-confirm` 1.10, `-150` 2.45; `playlist-art` 1.18 ms, `-scrolled` 1.11, `-pending` 0.96, `-150` 2.62; `playlist-menu-150` 3.37; a 500-row menu level 2.07; older states under 2.4 ms |
+| Frame time | under 8 ms at 1100x700, at 100% and 150% | warm paint into the bitmap: `layout-edit` 1.09 ms, `-chip-hover` 1.09, `-menu` 1.98, `-drag` 1.15, `-confirm` 1.10, `-150` 2.45; `playlist-art` 1.18 ms, `-scrolled` 1.11, `-pending` 0.96, `-150` 2.62; `playlist-menu-150` 3.37; a 500-row menu level 2.07; older states under 2.4 ms |
 | Art jobs | off the main thread | fetch 0.9–1.2 ms; decode and fit of a cover 1.6–2.5 ms, of a 3000x3000 one 60 ms; no art 0.5 ms |
 | CPU at idle | nothing while stopped, paused or minimized | 2a, `measure.ps1`, 45 s per state, 20 000 items: stopped 0.03%, paused 0.07%, minimized 0.00%, playing 0.90%. 2c: stopped with covers cached, 0 ms over 45 s |
 | Launch path | `init` creates a window and paints once | plus one `cfg_string` read, one bounded parse, one group pass (up to 2000 items) or a handle snapshot, and at most 8 queued art requests. Layout Editing Mode adds nothing here and was not measured for startup, memory or idle CPU: it starts off with an empty history, has no timer, and its history (at most 1 MiB a side) is freed on leaving |
 
 ## Known problems and open items
 
-- **While editing, a pane's chip covers its top left** (the first album header's start in the
-  playlist); the owner has not looked at it yet. **Elements other than the playlist are
+- **While editing, a faint chip's name overlaps the pane's text** under it (D-023), and its hover
+  is stale after an undo or resize until the pointer moves. **Elements other than the playlist are
   placeholders.** **The testbed playlist holds a stray `C:/Program Files/Git/add` item** from an
   old run.
 - **The art column has no setting** (hide, size), and **a cover changed on disk shows after a

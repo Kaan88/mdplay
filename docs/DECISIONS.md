@@ -29,6 +29,7 @@ could otherwise make again, differently, without knowing.
 | The playlist view | D-016 |
 | Album art in the playlist | D-021 |
 | Layout Editing Mode | D-022 |
+| Faint name chips while editing | D-023 |
 
 ---
 
@@ -521,3 +522,21 @@ the format and its limits, so a step can never restore a tree the parser would r
 Would overturn it: elements that may appear twice (then Copy), a layout file to export and import
 (D-015), or the owner wanting edits outside the mode (for example dragging tabs between stacks at
 any time).
+
+## D-023. A pane's name chip is faint until the pointer is over it
+
+**2026-11-24.** Amends D-022's look. While editing, a chip is drawn faint (its background at 35%,
+its outline at 45%, its name in the muted colour) so the pane's content reads through it; it is
+drawn full, as D-022 had it, while the pointer is over it or while it is the chip pressed or
+dragged. The hovered chip is followed on pointer moves and found again at a release (Windows sends
+no move after a release in place); a repaint is asked only when it changes (D-011). A seek, volume
+or scrollbar drag passing over a chip lights nothing.
+
+Why: the owner looked at the opaque chip covering the start of the playlist's first album header
+and chose this over moving the content down or leaving it.
+
+Accepted: after an undo, a reset, a resize or a divider drag with the pointer still, the hover is
+stale until the next move; while the layout menu is open the hover does not follow the pointer.
+
+Would overturn it: the faint name over the content being hard to read (then the content moves down
+while editing).

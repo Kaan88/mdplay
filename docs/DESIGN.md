@@ -331,7 +331,11 @@ its press and records and saves only if the text at the release differs. Esc can
 puts a divider back, then answers the reset question, then leaves; Ctrl+Z and Ctrl+Y do nothing
 while a drag is held. A resize, a new scale or deactivation closes the layout menu; leaving clears
 the menu, drags, the question, the cut element and the history. `paint_edit` draws the banner, the
-accent frames, the chips and the drop preview over the normal frame.
+accent frames, the chips and the drop preview over the normal frame. A chip is faint (D-023: a
+rounded `BAR` fill at 35%, `ACCENT` strips at 45%, the name in `MUTED`) unless it is
+`edit_chip_hover`, the element whose chip is under the pointer, or the one an `EditDrag` holds.
+`edit_chip_update` sets the hover on a move (after the volume, seek and scrollbar drags have
+returned) and at a release, and marks dirty only on a change.
 
 ## The playlist view
 

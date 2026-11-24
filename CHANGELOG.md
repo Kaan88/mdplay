@@ -74,8 +74,8 @@ No version has been released yet: rename this section when the first one is, and
   tab. Every change, divider drags included, can be undone and redone (Ctrl+Z, Ctrl+Y), the
   default layout is one click and a question away, and Esc leaves. The playlist ignores clicks
   and keys while the layout is being edited.
-- 356 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws forty-three interface states to PNG without a window, and CI on Windows
+- 365 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws forty-four interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
@@ -88,8 +88,8 @@ No version has been released yet: rename this section when the first one is, and
   from the X side with no window manager did not lay out again. Wine is checked once, over
   everything, before the first release.
 - The layout lives in foobar2000's configuration and is not exported to or imported from a file;
-  tabs are switched with the mouse only. While editing, a pane's name covers the top left of
-  what it shows. Elements other than the playlist are placeholders that show their name.
+  tabs are switched with the mouse only. While editing, a pane's name sits faintly over the top
+  left of what it shows, and is drawn solid when the pointer is over it. Elements other than the playlist are placeholders that show their name.
 - The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
   yet. There is no drag and drop or inline search; a left click on a header does not select its
   album and albums cannot be collapsed; the playing row is not scrolled into view. A cover changed

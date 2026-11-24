@@ -74,9 +74,9 @@ cargo test --release --workspace --no-fail-fast
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
 calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs`, `ctxmenu.rs`, `art.rs` and `layout/edit.rs`, `dock.rs` and `history.rs`
-are pure. There are 356.
+are pure. There are 365.
 
-There are 153 in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel, seek math and
+There are 162 in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel, seek math and
 drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag` (a cancelled
 drag keeps and saves what it moved to), status override and title, layout at several sizes and at
 150%, the timer rules, the layout area (divider hover and cursor, drag from the centre and off it,
@@ -99,8 +99,9 @@ a refused edit saving nothing, cut and paste, dragging a chip or a tab onto a si
 nothing or on itself, a tab press that never moves choosing the tab, Esc and a lost capture
 cancelling, Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z, the banner's buttons, the reset question, a
 divider drag recorded only when it changed something and put back by Esc, undo and redo inert
-while a drag is held, what closes the layout menu, and leaving forgetting everything) and
-painting every state.
+while a drag is held, what closes the layout menu, leaving forgetting everything, and the name
+chips faint but the one under the pointer or held, repainting only when that changes, found
+again at a release, and not lit by a volume drag) and painting every state.
 
 There are 33 in `ui-rs/src/layout/edit/tests.rs`: replace, insert on every side and as a tab
 (halving inside a split of the same direction, wrapping otherwise, a pane in a stack meaning the
@@ -222,7 +223,9 @@ albums padded so the next header sits below the cover, and the playing mark in t
 `playlist-art` at 150%. Layout Editing Mode: `layout-edit` the banner, the accent frames, the
 chips and the tabs; `layout-edit-menu` the layout menu on the playlist with Split right open;
 `layout-edit-drag` Album art held over the right half of the tab stack, the preview shown;
-`layout-edit-confirm` the reset question in the banner; `layout-edit-150` `layout-edit` at 150%.
+`layout-edit-confirm` the reset question in the banner; `layout-edit-150` `layout-edit` at 150%;
+`layout-edit-chip-hover` `layout-edit` with the pointer over the Playlist chip, drawn full while
+the others are faint.
 `playlist-grouped` shows the column empty (its albums have no art), and
 `playlist-grouped-narrow` has none (too narrow for it and the columns).
 
