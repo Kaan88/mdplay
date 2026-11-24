@@ -633,10 +633,13 @@ impl App {
 
         p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
         p.fill(Rect::new(0.0, 0.0, w, TOOL_H + SEEK_H), pal.bar);
-        p.fill(
-            Rect::new(0.0, TOOL_H + SEEK_H - 1.0 / self.scale, w, 1.0 / self.scale),
-            pal.line,
-        );
+        // Flat tones end the bars with a hairline; with shadows the cast shadow is the edge.
+        if skin.depth != Depth::TonesShadows {
+            p.fill(
+                Rect::new(0.0, TOOL_H + SEEK_H - 1.0 / self.scale, w, 1.0 / self.scale),
+                pal.line,
+            );
+        }
 
         // Transport buttons.
         for (i, r) in lay.buttons.iter().enumerate() {
@@ -679,7 +682,7 @@ impl App {
             fill,
             if open { pal.accent } else { pal.line },
         );
-        order_text(&mut p, &pal, lay.order, &st);
+        order_text(&mut p, &pal, lay.order, &st, open);
 
         // Volume.
         let t = vol_to_t(st.volume);
@@ -796,7 +799,7 @@ impl App {
             if joined && menu::join_over(&mut p, &pal, &skin.menu, tab, menu.rect()) {
                 match kind {
                     Some(MenuKind::Order) => {
-                        order_text(&mut p, &pal, lay.order, &st);
+                        order_text(&mut p, &pal, lay.order, &st, true);
                     }
                     _ => p.icon(HAMBURGER, 18.0, lay.menu.cx(), lay.menu.cy(), pal.text),
                 }
@@ -2083,8 +2086,8 @@ fn cast_shadows(p: &mut Painter, skin: &Skin, main: Rect) {
     }
 }
 
-/// The order field's text and its arrow.
-fn order_text(p: &mut Painter, pal: &Palette, r: Rect, st: &State) {
+/// The order field's text and its arrow, which points up while its menu is open.
+fn order_text(p: &mut Painter, pal: &Palette, r: Rect, st: &State, open: bool) {
     let label = order_label(&st.order_names, st.order_active);
     p.text(
         Face::Ui,
@@ -2095,5 +2098,6 @@ fn order_text(p: &mut Painter, pal: &Palette, r: Rect, st: &State) {
         pal.text,
         r.w - 36.0,
     );
-    p.icon(glyph::DOWN, 14.0, r.right() - 15.0, r.cy(), pal.muted);
+    let arrow = if open { glyph::UP } else { glyph::DOWN };
+    p.icon(arrow, 14.0, r.right() - 15.0, r.cy(), pal.muted);
 }

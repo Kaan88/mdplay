@@ -9,13 +9,15 @@ use crate::host;
 use crate::theme::{self, Depth, Rows, Scrollbars, Skin};
 use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
 use mdshared_ui::gfx::Rgb;
-use mdshared_ui::settings::{Form, Row, Value};
+use mdshared_ui::settings::{Form, Row, Style, Value};
 use mdshared_ui::theme::Palette;
 
 /// The stored text's size at most; a longer one is read as far as this.
 pub const MAX_TEXT: usize = 4096;
 const NAME: &str = "mdplay-look";
 const VERSION: u32 = 1;
+/// The room a menu separator takes: the prototype's 1 px line with 5 px either side.
+pub const MENU_SEPARATOR: f32 = 11.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -147,8 +149,30 @@ impl Look {
             scroll: self.scroll,
             depth: self.depth,
             joined: self.base.joined,
-            menu: self.base.menu_look(),
+            menu: self.menu_look(),
+            soft_covers: true,
         }
+    }
+
+    /// The menus' look: the shared appearance's, with the prototype's soft shadow (D-024) and
+    /// its separators (a 1 px line with 5 px either side).
+    fn menu_look(&self) -> mdshared_ui::menu::Look {
+        let mut m = self.base.menu_look();
+        m.soft_shadow = true;
+        m.separator = MENU_SEPARATOR;
+        m
+    }
+
+    /// How the Look dialog is drawn: the prototype's raised card (corners two px rounder than
+    /// the look's, the popup's soft shadow at the look's strength), its neutral segmented
+    /// choices and small-capital headings.
+    pub fn form_style(&self) -> Style {
+        let mut s = Style::CLASSIC;
+        s.radius = self.base.radius + 2.0;
+        s.soft_shadow = Some(self.base.shadow);
+        s.neutral_segments = true;
+        s.caps_headings = true;
+        s
     }
 
     /// A change from the Look dialog; true when the look changed.
@@ -332,7 +356,9 @@ pub fn form(look: &Look) -> Form {
             SCROLLS.iter().position(|s| *s == look.scroll).unwrap_or(0),
         ),
     ];
-    Form::new("Look", rows).single_page()
+    Form::new("Look", rows)
+        .single_page()
+        .style(look.form_style())
 }
 
 #[cfg(test)]

@@ -1387,3 +1387,135 @@ fn full_scrollbars_show_the_track_at_rest_and_thin_ones_do_not() {
     let full = paint_skin(&pl, &skin);
     assert_ne!(rgb_at(&full, x, y), skin.pal.page);
 }
+
+/// The view painted over a zeroed `w` x `h` bitmap in `skin`, at 100%, as RGB rows.
+fn paint_in(pl: &Playlist, list: Rect, w: u32, h: u32, skin: &crate::theme::Skin) -> Bitmap {
+    let mut bmp = Bitmap::new(w, h);
+    let mut gfx = Gfx::new();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        pl.paint(&mut p, list, skin);
+    }
+    bmp
+}
+
+fn bmp_rgb(b: &Bitmap, x: usize, y: usize) -> [u8; 3] {
+    let o = (y * b.width as usize + x) * 4;
+    [b.pixels[o + 2], b.pixels[o + 1], b.pixels[o]]
+}
+
+/// The classic skin with soft covers, `shadow` strong, on `pal`.
+fn soft_skin(pal: Palette, shadow: f32) -> crate::theme::Skin {
+    let mut s = crate::theme::Skin::classic();
+    s.pal = pal;
+    s.soft_covers = true;
+    s.radius = 6.0;
+    s.shadow = shadow;
+    s
+}
+
+#[test]
+fn a_soft_cover_has_round_corners_and_casts_a_shadow_below_it() {
+    items(3);
+    group_keys(3);
+    covers(1);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    assert!(pl.load(Some(rect())), "the cover is installed");
+    let classic = crate::theme::Skin::classic();
+    let soft = soft_skin(classic.pal, 1.0);
+    let flat = paint_in(&pl, rect(), W as u32, H as u32, &classic);
+    let round = paint_in(&pl, rect(), W as u32, H as u32, &soft);
+    let page = classic.pal.page;
+    // The square: beside the first track row, 88 px from (6, 28).
+    let (x0, y0) = (ART_PAD as usize, (ROW_H + ART_PAD) as usize);
+    let (x1, y1) = (x0 + ART_SIZE as usize, y0 + ART_SIZE as usize);
+    // Its corner pixel is the cover's when square, and page (under a shadow) when round.
+    let red = |c: [u8; 3]| c[0] > 150 && c[1] < 120;
+    assert!(red(bmp_rgb(&flat, x0, y0)), "{:?}", bmp_rgb(&flat, x0, y0));
+    let corner = bmp_rgb(&round, x0, y0);
+    assert!(
+        corner[0] <= page[0] + 8,
+        "outside the round corner: {corner:?}"
+    );
+    // Inside, away from the corners, the picture is the same.
+    for (x, y) in [(x0 + 20, y0 + 20), (x0 + 44, y0 + 44), (x1 - 20, y1 - 20)] {
+        assert_eq!(bmp_rgb(&round, x, y), bmp_rgb(&flat, x, y), "({x}, {y})");
+    }
+    // Below the square the page is darkened, most at the foot, fading away; the square flat
+    // cover leaves it as it is.
+    let cx = (x0 + x1) / 2;
+    let at = |b: &Bitmap, d: usize| bmp_rgb(b, cx, y1 + d)[1];
+    assert_eq!(at(&flat, 2), page[1]);
+    assert!(at(&round, 1) < page[1], "{}", at(&round, 1));
+    assert!(at(&round, 1) <= at(&round, 6) && at(&round, 6) <= at(&round, 14));
+    assert_eq!(at(&round, 15), page[1], "past its reach");
+}
+
+#[test]
+fn a_soft_covers_shadow_stays_in_the_art_column_and_its_albums_rows() {
+    // Two albums in a list that does not start at the top of the bitmap: the shadow may not
+    // reach the header rows, the tracks' columns or anything outside the list.
+    items(12);
+    group_keys(6);
+    covers(12);
+    let list = Rect::new(0.0, 100.0, W, 300.0);
+    let mut pl = Playlist::default();
+    pl.load(Some(list));
+    assert!(pl.load(Some(list)), "covers installed");
+    // Scrolled so the first album's cover is cut at the list's top.
+    pl.scroll_by(2.0, list);
+    pl.load(Some(list));
+    let classic = crate::theme::Skin::classic();
+    let flat = paint_in(&pl, list, W as u32, (H + 200.0) as u32, &classic);
+    let round = paint_in(
+        &pl,
+        list,
+        W as u32,
+        (H + 200.0) as u32,
+        &soft_skin(classic.pal, 1.0),
+    );
+    let m = pl.map().clone();
+    let headers: Vec<usize> = (0..m.rows())
+        .filter(|&r| matches!(m.row(r), Some(rows::Row::Header(_))))
+        .collect();
+    assert!(headers.len() >= 2, "{headers:?}");
+    let mut differs = false;
+    for y in 0..(H + 200.0) as usize {
+        let in_list = (100..400).contains(&y);
+        let row = ((y as f32 - list.y + pl.scroll) / ROW_H).floor();
+        let on_header = in_list && row >= 0.0 && headers.contains(&(row as usize));
+        for x in 0..W as usize {
+            let (a, b) = (bmp_rgb(&flat, x, y), bmp_rgb(&round, x, y));
+            if !in_list || on_header || x >= ART_COL as usize {
+                assert_eq!(a, b, "({x}, {y}) in list {in_list} header {on_header}");
+            } else if a != b {
+                differs = true;
+            }
+        }
+    }
+    assert!(differs, "the covers are drawn soft");
+}
+
+#[test]
+fn a_soft_covers_shadow_is_lighter_on_a_light_page() {
+    items(3);
+    group_keys(3);
+    covers(1);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    pl.load(Some(rect()));
+    let foot = |pal: Palette| {
+        let b = paint_in(&pl, rect(), W as u32, H as u32, &soft_skin(pal, 1.0));
+        let y = (ROW_H + ART_PAD + ART_SIZE) as usize + 1;
+        let v = bmp_rgb(&b, ART_COL as usize / 2, y)[1] as f32;
+        1.0 - v / pal.page[1] as f32
+    };
+    let dark = foot(crate::theme::palette());
+    let light = foot(crate::theme::LIGHT_PALETTE);
+    assert!(dark > 0.15, "{dark}");
+    assert!(
+        light > 0.3 * dark && light < 0.6 * dark,
+        "{light} light, {dark} dark"
+    );
+}

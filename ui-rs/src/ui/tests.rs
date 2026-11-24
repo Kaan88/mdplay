@@ -3686,3 +3686,79 @@ fn a_drag_in_the_look_dialog_ends_when_its_button_up_is_lost() {
     a.mouse_move(tx, ty + 120, false);
     assert_eq!(a.look_form.as_ref().expect("open").scroll(), held);
 }
+
+#[test]
+fn with_shadows_the_bars_end_in_their_shadow_and_with_tones_in_a_hairline() {
+    let mut a = app();
+    // The bars' last row, left of every control.
+    let (x, y) = (3.0, TOOL_H + SEEK_H - 0.5);
+    a.look.depth = theme::Depth::Tones;
+    a.apply_look();
+    a.paint();
+    assert_eq!(frame_rgb(&a, x, y), a.skin.pal.line);
+    a.look.depth = theme::Depth::TonesShadows;
+    a.apply_look();
+    a.paint();
+    assert_eq!(frame_rgb(&a, x, y), a.skin.pal.bar);
+}
+
+/// Where the order field's arrow has its point, from its middle: the ink of its middle two
+/// columns, below the middle for an arrow that points down and above for one that points up.
+/// `bg` is the field's fill, taken at the top of the arrow's square.
+fn arrow_lean(a: &App) -> f32 {
+    let lay = layout(a.w, a.h);
+    let (cx, cy) = (lay.order.right() - 15.0, lay.order.cy());
+    let bg = luma(frame_rgb(a, cx, cy - 7.0)) as f32;
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for dy in -7..7 {
+        for dx in -1..1 {
+            let (x, y) = (cx + dx as f32, cy + dy as f32);
+            let ink = (luma(frame_rgb(a, x, y)) as f32 - bg).abs();
+            sum += ink * (dy as f32 + 0.5);
+            weight += ink;
+        }
+    }
+    assert!(weight > 0.0, "the arrow is drawn");
+    sum / weight
+}
+
+#[test]
+fn the_order_fields_arrow_points_up_while_its_menu_is_open() {
+    for joined in [true, false] {
+        let mut a = app();
+        a.look.base.joined = joined;
+        a.apply_look();
+        a.paint();
+        assert!(
+            arrow_lean(&a) > 1.0,
+            "closed, it points down: {}",
+            arrow_lean(&a)
+        );
+        let lay = layout(a.w, a.h);
+        click(&mut a, lay.order.cx(), lay.order.cy());
+        assert!(a.menu.is_some(), "the order menu is open");
+        a.paint();
+        let lean = arrow_lean(&a);
+        assert!(lean < -1.0, "open, it points up (joined {joined}): {lean}");
+    }
+}
+
+#[test]
+fn the_look_dialog_takes_new_corners_while_it_is_open() {
+    use mdshared_ui::settings::{Outcome, Value};
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let card = a.look_form.as_ref().expect("the dialog").rect();
+    // Two px in from the card's corner: outside its corner at 8 px (the look's 6 + 2), inside
+    // it at 2 px (corners 0).
+    let (x, y) = (card.x + 2.0, card.y + 2.0);
+    assert_ne!(frame_rgb(&a, x, y), a.skin.pal.popup);
+    a.look_outcome(Outcome::Changed {
+        id: crate::look::ID_RADIUS,
+        value: Value::Number(0),
+    });
+    assert_eq!(a.look.base.radius, 0.0);
+    a.paint();
+    assert_eq!(frame_rgb(&a, x, y), a.skin.pal.popup);
+}

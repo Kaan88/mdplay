@@ -151,6 +151,12 @@ impl App {
         if self.skin != old {
             self.dirty = true;
         }
+        // The open dialog takes the new corners and shadow strength in its next frame.
+        if let Some(f) = &mut self.look_form
+            && f.set_style(self.look.form_style())
+        {
+            self.dirty = true;
+        }
     }
 
     /// The accent the playing album's cover gives, once its thumbnail is here; the last one stays

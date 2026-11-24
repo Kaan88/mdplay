@@ -19,7 +19,7 @@ use crate::art::{ArtCache, REQUESTS_PER_LOAD};
 use crate::host::{self, Groups};
 use crate::theme::{Rows, Scrollbars, Skin};
 use columns::{COLUMNS, GROUP, PAD, SCRIPTS};
-use mdshared_ui::gfx::{Face, Painter, Path, Rect};
+use mdshared_ui::gfx::{Face, LIGHT_SHADOW, Painter, Path, Rect, Shade};
 use mdshared_ui::scroll;
 use mdshared_ui::theme::Palette;
 use rows::{Row, RowMap};
@@ -69,6 +69,11 @@ fn art_room(w: f32, gutter: f32) -> bool {
 
 /// Rows a group has under its header at least, so a cover is never cut by the next album's
 /// header: the column's height over a row, rounded up.
+/// A soft cover's shadow ([`Skin::soft_covers`]): the prototype's `0 2px 8px` at half, times
+/// the look's strength.
+pub const COVER_SHADOW: [Shade; 1] = [Shade::new(0.0, 2.0, 8.0, 0.5)];
+/// A soft cover's corners at most: the prototype's `min(var(--r), 6px)`.
+pub const COVER_RADIUS: f32 = 6.0;
 pub const ART_ROWS: usize = (ART_COL as usize).div_ceil(ROW_H as usize);
 
 /// One formatted cell, with its width once a paint has measured it (NaN until then). `paint` is
@@ -802,7 +807,7 @@ impl Playlist {
         // own album's rows, so it scrolls with the album and never covers a header.
         if art_col > 0.0 {
             for g in self.visible_groups(first, shown) {
-                self.paint_cover(p, r, &map, g);
+                self.paint_cover(p, r, &map, g, skin);
             }
         }
         p.restore(clip);
@@ -817,7 +822,10 @@ impl Playlist {
     /// and to the group's own rows below its header. Nothing is drawn without art: no frame, no
     /// placeholder. `Bitmap::image` writes straight into the frame and knows nothing of the
     /// Painter's clip, so the visible band is cut out of the thumbnail's own rows here.
-    fn paint_cover(&self, p: &mut Painter, list: Rect, map: &RowMap, g: usize) {
+    ///
+    /// A skin with [`Skin::soft_covers`] draws it with rounded corners over a soft shadow
+    /// instead, both cut to the art column and the album's rows below its header.
+    fn paint_cover(&self, p: &mut Painter, list: Rect, map: &RowMap, g: usize, skin: &Skin) {
         let Some(start) = map.group_start(g) else {
             return;
         };
@@ -848,6 +856,10 @@ impl Playlist {
             fw as f32,
             fh as f32,
         );
+        if skin.soft_covers {
+            self.paint_soft_cover(p, list, &rows, dst, art, skin);
+            return;
+        }
         // The band that survives: the list, the album's rows below its header, and the square.
         let y0 = dst.y.max(top).max(list.y);
         let y1 = dst
@@ -885,6 +897,34 @@ impl Playlist {
         let band = &art.rgba[sy0 * stride..sy1 * stride];
         p.bmp
             .image(band, tw as u32, (sy1 - sy0) as u32, dx, by, dw, bh);
+    }
+
+    /// A soft cover ([`Skin::soft_covers`]) at `dst`, for the album on map rows `rows`: its
+    /// shadow and then the picture with rounded corners, both clipped to the art column and to
+    /// the album's rows below its header (the Painter's clip, which `Painter::image` honours),
+    /// so neither reaches a header, a track's columns or past the list.
+    fn paint_soft_cover(
+        &self,
+        p: &mut Painter,
+        list: Rect,
+        rows: &Range<usize>,
+        dst: Rect,
+        art: &crate::art::Art,
+        skin: &Skin,
+    ) {
+        let top = list.y + (rows.start + 1) as f32 * ROW_H - self.scroll;
+        let bottom = list.y + rows.end as f32 * ROW_H - self.scroll;
+        let area = Rect::new(list.x, top, ART_COL, bottom - top);
+        let clip = p.clip(area);
+        let radius = if skin.radius.is_finite() {
+            skin.radius.clamp(0.0, COVER_RADIUS)
+        } else {
+            0.0
+        };
+        let k = skin.shadow * if skin.pal.dark { 1.0 } else { LIGHT_SHADOW };
+        p.soft_shadow(dst, radius, &COVER_SHADOW, k);
+        p.image(&art.rgba, art.w, art.h, dst, radius, 1.0);
+        p.restore(clip);
     }
 
     /// A group's header row: its text in semibold, then a hairline to the right edge. Never

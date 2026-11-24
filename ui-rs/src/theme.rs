@@ -157,6 +157,9 @@ pub struct Skin {
     pub joined: bool,
     /// Every menu's corners, shadow and rows.
     pub menu: menu::Look,
+    /// The group covers as the look draws them: corners of `radius` (at most 6) and a soft
+    /// shadow below at `shadow`. Off in the classic skin, whose covers are square and flat.
+    pub soft_covers: bool,
 }
 
 impl Skin {
@@ -172,6 +175,7 @@ impl Skin {
             depth: Depth::Tones,
             joined: false,
             menu: menu::Look::ROUNDED,
+            soft_covers: false,
         }
     }
 }

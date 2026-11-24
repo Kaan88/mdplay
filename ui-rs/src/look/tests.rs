@@ -171,3 +171,77 @@ fn others_keys_are_kept_only_so_far_that_a_save_still_fits() {
     assert!(l.to_text().len() <= MAX_TEXT, "{}", l.to_text().len());
     assert!(l.to_text().contains("key-0 "), "the first ones are kept");
 }
+
+#[test]
+fn the_looks_menus_cast_the_soft_shadow_with_the_prototypes_separators() {
+    for joined in [true, false] {
+        let mut l = Look::default();
+        l.base.joined = joined;
+        let m = l.skin(None, None).menu;
+        assert!(m.soft_shadow, "the prototype's popup shadow");
+        assert_eq!(m.separator, MENU_SEPARATOR);
+        assert_eq!(MENU_SEPARATOR, 11.0, "a 1 px line with 5 px either side");
+        // Everything else is the shared appearance's.
+        let shared = l.base.menu_look();
+        assert_eq!(
+            (
+                m.radius,
+                m.row,
+                m.pad,
+                m.inset,
+                m.hover_radius,
+                m.shadow_strength
+            ),
+            (
+                shared.radius,
+                shared.row,
+                shared.pad,
+                shared.inset,
+                shared.hover_radius,
+                shared.shadow_strength
+            )
+        );
+    }
+    // The classic skin keeps the toolkit's shadow.
+    assert!(!theme::Skin::classic().menu.soft_shadow);
+}
+
+#[test]
+fn the_looks_covers_are_soft_and_the_classic_ones_are_not() {
+    assert!(Look::default().skin(None, None).soft_covers);
+    assert!(!theme::Skin::classic().soft_covers);
+}
+
+/// `f` drawn over a 1100 x 700 window of one grey, at 100%.
+fn drawn_form(mut f: Form, pal: &Palette) -> Vec<u8> {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::{Gfx, Painter, Rect};
+    let mut bmp = Bitmap::new(1100, 700);
+    bmp.clear([120; 3]);
+    let mut gfx = Gfx::new();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        f.draw(&mut p, pal, Rect::new(0.0, 0.0, 1100.0, 700.0), false);
+    }
+    bmp.pixels
+}
+
+#[test]
+fn the_look_dialog_is_drawn_as_the_prototypes_raised_card() {
+    let mut l = Look::default();
+    l.base.radius = 4.0;
+    l.base.shadow = 0.35;
+    let s = l.form_style();
+    assert_eq!(s.radius, 6.0, "two px rounder than the look's corners");
+    assert_eq!(
+        s.soft_shadow,
+        Some(0.35),
+        "the popup shadow at the look's strength"
+    );
+    assert!(s.neutral_segments && s.caps_headings);
+    // The dialog is built in that style, not the classic one.
+    let pal = l.skin(None, None).pal;
+    let built = drawn_form(form(&l), &pal);
+    assert!(built == drawn_form(form(&l).style(s), &pal));
+    assert!(built != drawn_form(form(&l).style(Style::CLASSIC), &pal));
+}

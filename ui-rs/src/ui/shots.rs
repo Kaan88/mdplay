@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 55] = [
+const NAMES: [&str; 56] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -65,6 +65,7 @@ const NAMES: [&str; 55] = [
     "look-order-light",
     "look-dialog",
     "look-dialog-150",
+    "look-dialog-light",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -920,6 +921,15 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1650, 1050, 1.5);
     a.choose(Choice::Look);
     shot("look-dialog-150", &mut a);
+
+    // On the light scheme: its shadow under half as dark, its chosen segments white pills.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| l.base.scheme = Scheme::Light);
+    a.choose(Choice::Look);
+    assert!(a.look_open());
+    shot("look-dialog-light", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();
