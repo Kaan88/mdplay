@@ -367,6 +367,7 @@ fn enter_chooses_the_highlighted_item_and_closes_the_popup() {
     a.key_down(VK_RETURN, Mods::NONE); // nothing highlighted yet: eaten, chooses nothing
     assert!(a.menu.is_some());
     assert!(actions(&mut a).is_empty());
+    a.key_down(VK_DOWN, Mods::NONE); // Edit layout
     a.key_down(VK_DOWN, Mods::NONE); // Preferences
     a.key_down(VK_DOWN, Mods::NONE); // Switch to Default UI
     a.key_down(VK_RETURN, Mods::NONE);
@@ -717,7 +718,7 @@ fn painting_draws_every_state_without_panicking() {
 // ---- the layout area between the toolbar and the status bar ----
 
 fn main_area(a: &App) -> Rect {
-    layout(a.w, a.h).main
+    a.main_rect()
 }
 
 fn solved_main(a: &App) -> Solved {
@@ -2394,4 +2395,796 @@ fn a_dpi_change_asks_for_the_covers_at_the_new_size() {
         after[first.len()..].iter().any(|(_, size, _)| *size == 132),
         "150%: the new size is asked for"
     );
+}
+
+// ---- Layout Editing Mode (D-022) ----
+
+use crate::layout::dock;
+use crate::layout::edit::{CATALOG, Place, Side};
+use edit::{
+    BANNER_H, CMD_CUT, CMD_DONE, CMD_PASTE_RIGHT, CMD_REMOVE, CMD_RESET, KIND_ABOVE, KIND_BELOW,
+    KIND_LEFT, KIND_REPLACE, KIND_RIGHT, KIND_TAB, element_cmd,
+};
+
+const CTRL: Mods = Mods {
+    shift: false,
+    ctrl: true,
+    alt: false,
+};
+const CTRL_SHIFT: Mods = Mods {
+    shift: true,
+    ctrl: true,
+    alt: false,
+};
+const VK_Y: u32 = 0x59;
+const VK_Z: u32 = 0x5A;
+
+/// An app over a playlist of rows, so a pane has something under the pointer.
+fn rows_app() -> App {
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    a
+}
+
+fn edit_app() -> App {
+    let mut a = rows_app();
+    a.enter_edit();
+    a.paint();
+    layout_writes(); // what the start wrote, if anything
+    a
+}
+
+fn cat(id: &str) -> usize {
+    CATALOG
+        .iter()
+        .position(|c| *c == id)
+        .expect("in the catalog")
+}
+
+fn chip_of(a: &App, element: &str) -> Rect {
+    dock::handles(&a.lay, a.main_rect())
+        .into_iter()
+        .find(|h| h.element == element)
+        .unwrap_or_else(|| panic!("no handle for {element}"))
+        .rect
+}
+
+fn move_to(a: &mut App, x: f32, y: f32, left: bool) {
+    a.mouse_move((x * a.scale) as i32, (y * a.scale) as i32, left);
+}
+
+fn press_at(a: &mut App, x: f32, y: f32) {
+    move_to(a, x, y, false);
+    a.mouse_down((x * a.scale) as i32, (y * a.scale) as i32);
+}
+
+fn release_at(a: &mut App, x: f32, y: f32) {
+    a.mouse_up((x * a.scale) as i32, (y * a.scale) as i32);
+}
+
+/// A right press and release, with no host action run (as the window would, before win.rs runs
+/// what was queued).
+fn edit_right_click(a: &mut App, x: f32, y: f32) {
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_move(px, py, false);
+    a.right_down(px, py);
+    a.right_up(px, py, false);
+}
+
+fn tab_rects_of_stack(a: &App) -> Vec<Rect> {
+    match &a
+        .lay
+        .solve(a.main_rect())
+        .find(&[1, 1])
+        .expect("stack")
+        .kind
+    {
+        SolvedKind::Tabs { tabs, .. } => tabs.clone(),
+        _ => panic!("a stack"),
+    }
+}
+
+/// The default layout's tab stack.
+fn stack_rect(a: &App) -> Rect {
+    a.lay
+        .solve(a.main_rect())
+        .find(&[1, 1])
+        .expect("the default layout's tab stack")
+        .rect
+}
+
+/// Drags `element`'s chip onto a point and releases there.
+fn drag_chip_to(a: &mut App, element: &str, x: f32, y: f32) {
+    let c = chip_of(a, element);
+    press_at(a, c.cx(), c.cy());
+    move_to(a, c.cx() + 10.0, c.cy() + 10.0, true);
+    move_to(a, x, y, true);
+    release_at(a, x, y);
+}
+
+fn banner_button(a: &App, kind: edit::BannerBtn) -> Rect {
+    a.banner_buttons()
+        .into_iter()
+        .find(|(k, ..)| *k == kind)
+        .expect("the banner has the button")
+        .1
+}
+
+#[test]
+fn the_main_menu_has_edit_layout_above_preferences_checked_while_on_and_choosing_it_toggles() {
+    let mut a = app();
+    open_main_menu(&mut a);
+    let items = &a.menu.as_ref().expect("open").items;
+    assert_eq!(items[0].id, Choice::EditLayout);
+    assert_eq!(items[1].id, Choice::Preferences);
+    assert!(!items[0].checked);
+    a.key_down(VK_DOWN, Mods::NONE);
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert!(a.editing, "the item turns the mode on");
+    assert!(actions(&mut a).is_empty(), "it asks nothing of foobar2000");
+    open_main_menu(&mut a);
+    assert!(a.menu.as_ref().expect("open").items[0].checked);
+    a.key_down(VK_DOWN, Mods::NONE);
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert!(!a.editing, "the same item turns it off");
+}
+
+#[test]
+fn entering_closes_the_playlists_menu_and_adds_no_timer_of_its_own() {
+    fake::reset();
+    fake::fake_menu();
+    fake_playlist(30);
+    let mut a = App::new(1.0, 1100, 700);
+    let r = a.playlist_rect().expect("a playlist");
+    let row = a.playlist.item_rect(r, 0).expect("a row");
+    edit_right_click(&mut a, row.cx(), row.cy());
+    a.apply_actions();
+    assert!(a.ctx.is_some(), "foobar2000's menu is open");
+    a.enter_edit();
+    assert!(a.ctx.is_none(), "entering closes it");
+    assert!(
+        actions(&mut a).iter().any(|s| s.starts_with("CtxClose")),
+        "and releases the shim's menu"
+    );
+    // The mode asks for no tick: only a playing track does.
+    assert!(!wants_tick(a.play_state(), true));
+}
+
+#[test]
+fn escape_leaves_only_when_no_menu_drag_or_confirmation_is_open() {
+    let mut a = edit_app();
+    let r = a.playlist_rect().expect("a playlist");
+    edit_right_click(&mut a, r.cx(), r.cy());
+    assert!(a.edit_menu.is_some());
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(
+        a.edit_menu.is_none() && a.editing,
+        "Esc closes the menu first"
+    );
+    a.confirm_reset = true;
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(!a.confirm_reset && a.editing, "then the confirmation");
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(!a.editing, "Esc with nothing open leaves");
+    assert!(
+        !a.key_down(VK_ESCAPE, Mods::NONE),
+        "outside the mode it is not consumed"
+    );
+}
+
+#[test]
+fn done_leaves_and_the_banner_moves_the_layout_down_by_its_height() {
+    let mut a = app();
+    let before = a.playlist_rect().expect("a playlist");
+    let main = a.main_rect();
+    a.enter_edit();
+    let during = a.playlist_rect().expect("a playlist");
+    assert_eq!(
+        during.y,
+        before.y + BANNER_H,
+        "the playlist's top moves down"
+    );
+    assert_eq!(a.main_rect().y, main.y + BANNER_H);
+    assert_eq!(a.main_rect().bottom(), main.bottom(), "the bottom stays");
+    let done = banner_button(&a, edit::BannerBtn::Done);
+    click(&mut a, done.cx(), done.cy());
+    assert!(!a.editing, "Done leaves");
+    assert_eq!(a.playlist_rect(), Some(before), "the layout moves back up");
+}
+
+#[test]
+fn a_left_press_in_the_playlist_selects_nothing_while_editing_and_a_double_click_plays_nothing() {
+    let mut a = edit_app();
+    let r = a.playlist_rect().expect("a playlist");
+    let row = a.playlist.item_rect(r, 2).expect("a row");
+    click(&mut a, row.cx(), row.cy());
+    assert!(actions(&mut a).is_empty(), "no PlSelect");
+    let (px, py) = (row.cx() as i32, row.cy() as i32);
+    a.double_click(px, py);
+    a.mouse_up(px, py);
+    assert!(actions(&mut a).is_empty(), "no PlPlay either");
+    assert!(!a.playlist_keys);
+    a.playlist_keys = true;
+    assert!(
+        !a.key_down(VK_DOWN, Mods::NONE),
+        "the list keys are off while editing"
+    );
+    assert!(actions(&mut a).is_empty());
+}
+
+#[test]
+fn a_right_release_opens_the_layout_menu_and_never_foobar2000s() {
+    let mut a = edit_app();
+    let r = a.playlist_rect().expect("a playlist");
+    let row = a.playlist.item_rect(r, 1).expect("a row");
+    edit_right_click(&mut a, row.cx(), row.cy());
+    let sent = actions(&mut a);
+    assert!(
+        !sent
+            .iter()
+            .any(|s| s.starts_with("PlCtx") || s.starts_with("CtxOpen")),
+        "{sent:?}"
+    );
+    assert!(a.edit_menu.is_some() && a.ctx.is_none());
+    assert_eq!(a.edit_menu.as_ref().map(|m| m.1.as_str()), Some("playlist"));
+}
+
+#[test]
+fn outside_the_mode_a_right_press_in_the_playlist_still_asks_for_foobar2000s_menu() {
+    let mut a = rows_app();
+    let r = a.playlist_rect().expect("a playlist");
+    let row = a.playlist.item_rect(r, 1).expect("a row");
+    edit_right_click(&mut a, row.cx(), row.cy());
+    let sent = actions(&mut a);
+    assert!(
+        sent.iter().any(|s| s.starts_with("PlCtxSelect")),
+        "{sent:?}"
+    );
+    assert!(sent.iter().any(|s| s.starts_with("CtxOpen")), "{sent:?}");
+    assert!(a.edit_menu.is_none());
+}
+
+#[test]
+fn the_menu_names_the_tab_pressed_on_or_a_stacks_active_element() {
+    let mut a = edit_app();
+    let tabs = tab_rects_of_stack(&a);
+    edit_right_click(&mut a, tabs[1].cx(), tabs[1].cy());
+    assert_eq!(a.edit_menu.as_ref().map(|m| m.1.as_str()), Some("spectrum"));
+    a.close_edit_menu();
+    let s = stack_rect(&a);
+    edit_right_click(&mut a, s.cx(), s.bottom() - 4.0);
+    assert_eq!(
+        a.edit_menu.as_ref().map(|m| m.1.as_str()),
+        Some("now-playing"),
+        "the active slot"
+    );
+}
+
+#[test]
+fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
+    let a = edit_app();
+    let level = a.build_edit_menu("playlist");
+    let labels: Vec<&str> = level.nodes.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Replace with",
+            "Split left",
+            "Split right",
+            "Split above",
+            "Split below",
+            "Add as tab",
+            "Cut",
+            "Paste",
+            "Remove",
+            "Undo",
+            "Redo",
+            "Reset to default layout...",
+            "Done editing"
+        ]
+    );
+    let node = |l: &str| level.nodes.iter().find(|n| n.label == l).expect(l);
+    let free = |l: &str| match &node(l).kind {
+        crate::ctxmenu::Entry::Sub(s) => {
+            s.nodes.iter().map(|n| n.label.clone()).collect::<Vec<_>>()
+        }
+        _ => panic!("a submenu"),
+    };
+    assert_eq!(free("Split right"), ["Properties"]);
+    assert!(node("Split right").enabled && node("Cut").enabled && node("Remove").enabled);
+    assert!(!node("Paste").enabled, "an empty clipboard");
+    assert!(
+        !node("Undo").enabled && !node("Redo").enabled,
+        "no history yet"
+    );
+    assert_eq!(node("Cut").hint, "", "no key cuts, so no hint names one");
+    assert_eq!(node("Undo").hint, "Ctrl+Z");
+    assert_eq!(node("Redo").hint, "Ctrl+Y");
+
+    // Every element in use: nothing is free, so the placing items are disabled.
+    let mut b = edit_app();
+    let mut all = Layout::default_layout();
+    assert!(all.insert("playlist", "properties", Place::Tab));
+    assert!(all.free_elements().is_empty());
+    b.set_layout(all);
+    let level = b.build_edit_menu("playlist");
+    for l in [
+        "Replace with",
+        "Split left",
+        "Split right",
+        "Split above",
+        "Split below",
+        "Add as tab",
+    ] {
+        let n = level.nodes.iter().find(|n| n.label == l).expect(l);
+        assert!(!n.enabled, "{l} has nothing to place");
+    }
+    // A single element cannot be cut or removed.
+    b.set_layout(Layout::parse("(mdplay-layout 1 (slot playlist))").expect("one slot"));
+    let level = b.build_edit_menu("playlist");
+    for l in ["Cut", "Remove"] {
+        let n = level.nodes.iter().find(|n| n.label == l).expect(l);
+        assert!(!n.enabled, "{l} would empty the layout");
+    }
+}
+
+#[test]
+fn each_menu_command_applies_its_edit_saves_once_and_records_history() {
+    let free = cat("properties");
+    let cases: Vec<(u32, Place)> = vec![
+        (element_cmd(KIND_LEFT, free), Place::Side(Side::Left)),
+        (element_cmd(KIND_RIGHT, free), Place::Side(Side::Right)),
+        (element_cmd(KIND_ABOVE, free), Place::Side(Side::Top)),
+        (element_cmd(KIND_BELOW, free), Place::Side(Side::Bottom)),
+        (element_cmd(KIND_TAB, free), Place::Tab),
+    ];
+    for (id, place) in cases {
+        let mut a = edit_app();
+        let mut want = a.lay.clone();
+        assert!(want.insert("playlist", "properties", place));
+        a.edit_command("playlist", id);
+        assert_eq!(a.lay, want, "{id:#x}");
+        assert_eq!(layout_writes(), [want.to_text()], "{id:#x} saves once");
+        assert!(a.history.can_undo(), "{id:#x} is recorded");
+    }
+    let mut a = edit_app();
+    a.edit_command("album-art", element_cmd(KIND_REPLACE, free));
+    assert!(a.lay.contains("properties") && !a.lay.contains("album-art"));
+    assert_eq!(layout_writes().len(), 1);
+    assert!(a.history.can_undo());
+    let mut a = edit_app();
+    a.edit_command("album-art", CMD_REMOVE);
+    assert!(!a.lay.contains("album-art"));
+    assert_eq!(layout_writes().len(), 1);
+    assert!(a.history.can_undo());
+}
+
+#[test]
+fn an_edit_that_refuses_saves_nothing_and_records_nothing() {
+    let mut a = edit_app();
+    // "console" is already in the tree, so putting it beside a pane is refused.
+    a.edit_command("playlist", element_cmd(KIND_RIGHT, cat("console")));
+    a.edit_command("nowhere", CMD_REMOVE);
+    assert!(layout_writes().is_empty());
+    assert!(!a.history.can_undo());
+    assert_eq!(a.lay, Layout::default_layout());
+}
+
+#[test]
+fn a_menu_chosen_with_the_pointer_runs_its_command_and_a_disabled_row_does_nothing() {
+    let mut a = edit_app();
+    let r = a.playlist_rect().expect("a playlist");
+    edit_right_click(&mut a, r.cx(), r.cy());
+    a.paint();
+    // Undo is disabled: clicking it changes nothing and leaves the menu open.
+    let undo = a.edit_cascade().menu(0).expect("top").row_rect(9);
+    click(&mut a, undo.cx(), undo.cy());
+    assert!(a.edit_menu.is_some(), "a disabled row does not close it");
+    assert!(layout_writes().is_empty());
+    // Split right opens its submenu, whose one row is Properties.
+    let split = a.edit_cascade().menu(0).expect("top").row_rect(2);
+    click(&mut a, split.cx(), split.cy());
+    a.paint();
+    assert_eq!(a.edit_cascade().levels(), 2);
+    let props = a.edit_cascade().menu(1).expect("sub").row_rect(0);
+    click(&mut a, props.cx(), props.cy());
+    assert!(a.edit_menu.is_none(), "the choice closes the menu");
+    let mut want = Layout::default_layout();
+    assert!(want.insert("playlist", "properties", Place::Side(Side::Right)));
+    assert_eq!(a.lay, want);
+    assert_eq!(layout_writes(), [want.to_text()]);
+}
+
+#[test]
+fn the_menu_answers_the_keyboard() {
+    let mut a = edit_app();
+    let r = a.playlist_rect().expect("a playlist");
+    edit_right_click(&mut a, r.cx(), r.cy());
+    assert!(a.popup_open());
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+    assert!(a.edit_menu.is_some());
+    // Ctrl+Z with the menu open closes it and is not left to foobar2000.
+    assert!(a.key_down(VK_Z, CTRL));
+    assert!(a.edit_menu.is_none());
+}
+
+#[test]
+fn ctrl_z_with_the_menu_open_closes_it_and_really_undoes() {
+    let mut a = edit_app();
+    a.edit_command("album-art", CMD_REMOVE);
+    assert!(a.history.can_undo());
+    let r = a.playlist_rect().expect("a playlist");
+    edit_right_click(&mut a, r.cx(), r.cy());
+    assert!(a.edit_menu.is_some());
+    assert!(a.key_down(VK_Z, CTRL));
+    assert!(a.edit_menu.is_none());
+    assert_eq!(a.lay, Layout::default_layout(), "the removal is undone");
+}
+
+/// Holds the first divider and drags it `dx` px right, the button still down.
+fn hold_divider(a: &mut App, dx: f32) -> (f32, f32) {
+    let sp = splitter_at(a, &[], 0);
+    let (x, y) = (sp.rect.cx(), sp.rect.cy());
+    press_at(a, x, y);
+    move_to(a, x + dx, y, true);
+    (x, y)
+}
+
+#[test]
+fn escape_during_a_divider_drag_puts_the_divider_back_and_stays_in_the_mode() {
+    let mut a = edit_app();
+    hold_divider(&mut a, 80.0);
+    assert_ne!(a.lay, Layout::default_layout());
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(
+        a.editing && a.split_drag.is_none(),
+        "the drag ends, the mode stays"
+    );
+    assert_eq!(a.lay, Layout::default_layout(), "the divider is back");
+    a.mouse_up(500, 300);
+    assert!(layout_writes().is_empty());
+    assert!(!a.history.can_undo());
+}
+
+#[test]
+fn leaving_during_a_divider_drag_records_nothing_into_the_next_session() {
+    let mut a = edit_app();
+    let (x, y) = hold_divider(&mut a, 80.0);
+    a.leave_edit();
+    assert!(a.split_drag.is_none());
+    release_at(&mut a, x + 80.0, y);
+    a.enter_edit();
+    assert!(!a.history.can_undo(), "no step from the last session");
+    assert!(layout_writes().is_empty());
+}
+
+#[test]
+fn a_divider_dragged_back_to_where_it_began_records_and_saves_nothing() {
+    let mut a = edit_app();
+    let (x, y) = hold_divider(&mut a, 80.0);
+    move_to(&mut a, x, y, true);
+    release_at(&mut a, x, y);
+    assert_eq!(a.lay, Layout::default_layout());
+    assert!(!a.history.can_undo());
+    assert!(layout_writes().is_empty());
+}
+
+#[test]
+fn undo_and_redo_keys_do_nothing_while_a_divider_is_held() {
+    let mut a = edit_app();
+    a.edit_command("album-art", CMD_REMOVE);
+    a.edit_undo();
+    assert!(a.history.can_redo());
+    hold_divider(&mut a, 80.0);
+    let held = a.lay.clone();
+    assert!(a.key_down(VK_Z, CTRL), "consumed");
+    assert!(a.key_down(VK_Y, CTRL), "consumed");
+    assert!(a.split_drag.is_some(), "the drag is still held");
+    assert_eq!(a.lay, held);
+    assert!(a.history.can_redo(), "redo still holds the undone tree");
+}
+
+#[test]
+fn the_wheel_still_scrolls_the_playlist_while_editing() {
+    let mut a = rows_app();
+    fake_playlist(500);
+    a.refresh();
+    a.enter_edit();
+    let r = a.playlist_rect().expect("a playlist");
+    a.wheel(r.cx() as i32, r.cy() as i32, -1.0);
+    assert_eq!(a.playlist.scroll(), 3.0 * playlist::ROW_H);
+}
+
+#[test]
+fn losing_activation_closes_the_layout_menu_and_stays_in_the_mode() {
+    let mut a = edit_app();
+    let r = a.playlist_rect().expect("a playlist");
+    edit_right_click(&mut a, r.cx(), r.cy());
+    assert!(a.edit_menu.is_some());
+    a.close_popups_on_deactivate();
+    assert!(a.edit_menu.is_none());
+    assert!(a.editing);
+}
+
+#[test]
+fn a_resize_or_dpi_change_closes_the_layout_menu() {
+    let mut a = edit_app();
+    let r = a.playlist_rect().expect("a playlist");
+    edit_right_click(&mut a, r.cx(), r.cy());
+    assert!(a.edit_menu.is_some());
+    a.resize(1650, 1050, 1.5);
+    assert!(a.edit_menu.is_none());
+    assert!(a.editing);
+}
+
+#[test]
+fn cut_then_paste_moves_an_element_and_a_cut_that_is_not_pasted_is_gone_on_leaving() {
+    let mut a = edit_app();
+    a.edit_command("album-art", CMD_CUT);
+    assert!(!a.lay.contains("album-art"));
+    assert_eq!(a.clipboard.as_deref(), Some("album-art"));
+    assert_eq!(layout_writes().len(), 1);
+    let level = a.build_edit_menu("playlist");
+    assert!(
+        level
+            .nodes
+            .iter()
+            .find(|n| n.label == "Paste")
+            .expect("Paste")
+            .enabled
+    );
+    a.edit_command("playlist", CMD_PASTE_RIGHT);
+    let mut want = Layout::default_layout();
+    assert!(want.remove("album-art"));
+    assert!(want.insert("playlist", "album-art", Place::Side(Side::Right)));
+    assert_eq!(a.lay, want);
+    assert!(a.clipboard.is_none(), "pasted once");
+    assert_eq!(layout_writes().len(), 1);
+
+    let mut a = edit_app();
+    a.edit_command("album-art", CMD_CUT);
+    a.leave_edit();
+    assert!(a.clipboard.is_none(), "leaving drops the cut element");
+    assert!(!a.lay.contains("album-art"), "and it stays out of the tree");
+}
+
+#[test]
+fn dragging_a_chip_past_the_threshold_onto_a_side_zone_moves_the_pane_and_saves_once() {
+    let mut a = edit_app();
+    let s = stack_rect(&a);
+    let c = chip_of(&a, "album-art");
+    press_at(&mut a, c.cx(), c.cy());
+    // Within the threshold: not yet a drag.
+    move_to(&mut a, c.cx() + 3.0, c.cy() + 3.0, true);
+    assert!(!a.edit_drag.as_ref().expect("held").active);
+    move_to(&mut a, s.right() - 5.0, s.cy(), true);
+    let d = a.edit_drag.as_ref().expect("held");
+    assert!(d.active);
+    let t = d.target.as_ref().expect("a target");
+    assert_eq!(
+        (t.target.as_str(), t.place),
+        ("now-playing", Place::Side(Side::Right))
+    );
+    assert_eq!(a.cursor(), Cursor::Arrow, "the cursor stays the arrow");
+    a.paint();
+    release_at(&mut a, s.right() - 5.0, s.cy());
+    assert!(a.edit_drag.is_none());
+    let mut want = Layout::default_layout();
+    assert!(want.move_element("album-art", "now-playing", Place::Side(Side::Right)));
+    assert_eq!(a.lay, want);
+    assert_eq!(layout_writes(), [want.to_text()]);
+    assert!(a.history.can_undo());
+}
+
+#[test]
+fn dropping_over_nothing_or_on_its_own_pane_changes_nothing_and_saves_nothing() {
+    let mut a = edit_app();
+    let own = chip_of(&a, "album-art");
+    drag_chip_to(&mut a, "album-art", own.x + 60.0, own.y + 100.0);
+    // Over the toolbar, outside the layout area.
+    drag_chip_to(&mut a, "album-art", 300.0, 20.0);
+    assert_eq!(a.lay, Layout::default_layout());
+    assert!(layout_writes().is_empty());
+    assert!(!a.history.can_undo());
+    assert!(a.edit_drag.is_none());
+}
+
+#[test]
+fn a_chip_press_that_never_moves_changes_nothing() {
+    let mut a = edit_app();
+    let c = chip_of(&a, "playlist");
+    click(&mut a, c.cx(), c.cy());
+    assert_eq!(a.lay, Layout::default_layout());
+    assert!(layout_writes().is_empty());
+}
+
+#[test]
+fn a_press_and_release_on_a_tab_without_moving_activates_it() {
+    let mut a = edit_app();
+    let tabs = tab_rects_of_stack(&a);
+    press_at(&mut a, tabs[2].cx(), tabs[2].cy());
+    assert!(
+        layout_writes().is_empty(),
+        "nothing happens before the release"
+    );
+    release_at(&mut a, tabs[2].cx(), tabs[2].cy());
+    let w = layout_writes();
+    assert_eq!(w.len(), 1, "the tab is saved once");
+    assert!(w[0].contains("(tabs 2"), "{}", w[0]);
+}
+
+#[test]
+fn a_tab_dragged_out_moves_its_element_and_does_not_activate_the_tab() {
+    let mut a = edit_app();
+    let tabs = tab_rects_of_stack(&a);
+    let art = a.lay.element_rect(a.main_rect(), "album-art").expect("art");
+    press_at(&mut a, tabs[1].cx(), tabs[1].cy());
+    move_to(&mut a, tabs[1].cx() - 40.0, tabs[1].cy() + 60.0, true);
+    move_to(&mut a, art.cx(), art.cy(), true);
+    release_at(&mut a, art.cx(), art.cy());
+    assert_eq!(layout_writes().len(), 1, "one save for the move alone");
+    assert_eq!(a.lay.elements().len(), 5, "nothing lost");
+    assert!(a.lay.contains("spectrum"));
+    assert_ne!(a.lay, Layout::default_layout());
+}
+
+#[test]
+fn escape_during_a_drag_cancels_it_and_a_lost_capture_does_too() {
+    let mut a = edit_app();
+    let s = stack_rect(&a);
+    let c = chip_of(&a, "album-art");
+    press_at(&mut a, c.cx(), c.cy());
+    move_to(&mut a, s.cx(), s.cy(), true);
+    assert!(a.edit_drag.as_ref().is_some_and(|d| d.active));
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(
+        a.edit_drag.is_none() && a.editing,
+        "the drag ends, the mode stays"
+    );
+    release_at(&mut a, s.cx(), s.cy());
+    assert_eq!(a.lay, Layout::default_layout());
+    assert!(layout_writes().is_empty());
+
+    press_at(&mut a, c.cx(), c.cy());
+    move_to(&mut a, s.cx(), s.cy(), true);
+    a.cancel_drag();
+    assert!(a.edit_drag.is_none());
+    release_at(&mut a, s.cx(), s.cy());
+    assert_eq!(a.lay, Layout::default_layout());
+    assert!(layout_writes().is_empty());
+}
+
+#[test]
+fn ctrl_z_ctrl_y_and_ctrl_shift_z_undo_and_redo_and_are_consumed() {
+    let mut a = edit_app();
+    a.edit_command("album-art", CMD_REMOVE);
+    layout_writes();
+    assert!(a.key_down(VK_Z, CTRL), "Ctrl+Z is consumed");
+    assert_eq!(a.lay, Layout::default_layout());
+    assert_eq!(
+        layout_writes(),
+        [Layout::default_layout().to_text()],
+        "undo saves"
+    );
+    assert!(a.key_down(VK_Y, CTRL), "Ctrl+Y is consumed");
+    assert!(!a.lay.contains("album-art"));
+    assert!(a.key_down(VK_Z, CTRL));
+    assert!(a.lay.contains("album-art"));
+    assert!(a.key_down(VK_Z, CTRL_SHIFT), "Ctrl+Shift+Z is consumed");
+    assert!(!a.lay.contains("album-art"));
+    // With nothing left to redo they are still consumed and change nothing.
+    assert!(a.key_down(VK_Y, CTRL));
+    assert!(!a.lay.contains("album-art"));
+    // Outside the mode they are foobar2000's.
+    a.leave_edit();
+    assert!(!a.key_down(VK_Z, CTRL));
+}
+
+#[test]
+fn the_banners_undo_and_redo_buttons_work_and_are_inert_when_they_cannot() {
+    let mut a = edit_app();
+    let undo = banner_button(&a, edit::BannerBtn::Undo);
+    click(&mut a, undo.cx(), undo.cy());
+    assert!(layout_writes().is_empty(), "nothing to undo: inert");
+    a.edit_command("album-art", CMD_REMOVE);
+    layout_writes();
+    click(&mut a, undo.cx(), undo.cy());
+    assert_eq!(a.lay, Layout::default_layout());
+    let redo = banner_button(&a, edit::BannerBtn::Redo);
+    click(&mut a, redo.cx(), redo.cy());
+    assert!(!a.lay.contains("album-art"));
+}
+
+#[test]
+fn reset_needs_the_confirmation_and_can_be_undone() {
+    let mut a = edit_app();
+    a.edit_command("album-art", CMD_REMOVE);
+    let edited = a.lay.clone();
+    layout_writes();
+    let reset = banner_button(&a, edit::BannerBtn::Reset);
+    click(&mut a, reset.cx(), reset.cy());
+    assert!(a.confirm_reset);
+    assert_eq!(a.lay, edited, "asking changes nothing");
+    assert!(layout_writes().is_empty());
+    // Cancel backs out.
+    let cancel = banner_button(&a, edit::BannerBtn::Cancel);
+    click(&mut a, cancel.cx(), cancel.cy());
+    assert!(!a.confirm_reset);
+    assert_eq!(a.lay, edited);
+    // Confirm resets, saves and records.
+    click(&mut a, reset.cx(), reset.cy());
+    let yes = banner_button(&a, edit::BannerBtn::ConfirmReset);
+    click(&mut a, yes.cx(), yes.cy());
+    assert!(!a.confirm_reset);
+    assert_eq!(a.lay, Layout::default_layout());
+    assert_eq!(layout_writes(), [Layout::default_layout().to_text()]);
+    assert!(a.key_down(VK_Z, CTRL));
+    assert_eq!(a.lay, edited, "the reset is undoable");
+    // The menu's item asks for the same confirmation.
+    a.edit_command("playlist", CMD_RESET);
+    assert!(a.confirm_reset);
+}
+
+#[test]
+fn leaving_clears_the_history_the_clipboard_the_menu_and_the_confirmation() {
+    let mut a = edit_app();
+    a.edit_command("album-art", CMD_CUT);
+    assert!(a.history.can_undo() && a.clipboard.is_some());
+    a.confirm_reset = true;
+    let r = a.playlist_rect().expect("a playlist");
+    edit_right_click(&mut a, r.cx(), r.cy());
+    a.edit_command("playlist", CMD_DONE);
+    assert!(!a.editing);
+    assert!(!a.history.can_undo() && !a.history.can_redo());
+    assert!(a.clipboard.is_none() && a.edit_menu.is_none() && !a.confirm_reset);
+    a.enter_edit();
+    assert!(!a.history.can_undo(), "a new session starts with none");
+}
+
+#[test]
+fn a_divider_drag_while_editing_is_undoable_and_saved() {
+    let mut a = edit_app();
+    let sp = splitter_at(&a, &[], 0);
+    let (x, y) = (sp.rect.cx(), sp.rect.cy());
+    press_at(&mut a, x, y);
+    move_to(&mut a, x + 80.0, y, true);
+    release_at(&mut a, x + 80.0, y);
+    assert_eq!(layout_writes().len(), 1, "saved as it always was");
+    assert!(a.history.can_undo(), "and recorded");
+    assert_ne!(a.lay, Layout::default_layout());
+    assert!(a.key_down(VK_Z, CTRL));
+    assert_eq!(a.lay, Layout::default_layout());
+}
+
+#[test]
+fn a_divider_press_that_never_moves_records_nothing() {
+    let mut a = edit_app();
+    let sp = splitter_at(&a, &[], 0);
+    click(&mut a, sp.rect.cx(), sp.rect.cy());
+    assert!(!a.history.can_undo());
+    assert!(layout_writes().is_empty());
+}
+
+#[test]
+fn the_toolbar_keeps_working_and_the_volume_wheel_too_while_editing() {
+    let mut a = edit_app();
+    let lay = layout(a.w, a.h);
+    let (x, y) = center(lay.buttons[1]);
+    click(&mut a, x, y);
+    assert_eq!(actions(&mut a), ["Pb(1)"]);
+    let (x, y) = center(lay.volume);
+    a.wheel(x as i32, y as i32, 1.0);
+    assert_eq!(actions(&mut a), ["Volume(-18.0)"]);
+}
+
+#[test]
+fn the_edit_view_has_a_frame_per_pane_and_a_chip_per_plain_slot_and_none_outside_the_mode() {
+    let a = app();
+    assert!(a.edit_view().is_none());
+    let a = edit_app();
+    let v = a.edit_view().expect("editing");
+    assert_eq!(v.frames.len(), 3, "album art, playlist, the stack");
+    assert_eq!(v.chips.len(), 2, "the stack's tabs are its own handles");
+    assert_eq!(v.chips[0].1, "Album art");
 }

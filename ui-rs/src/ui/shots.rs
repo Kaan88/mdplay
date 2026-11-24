@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 38] = [
+const NAMES: [&str; 43] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -48,6 +48,11 @@ const NAMES: [&str; 38] = [
     "playlist-menu-edge",
     "playlist-menu-full",
     "playlist-menu-150",
+    "layout-edit",
+    "layout-edit-menu",
+    "layout-edit-drag",
+    "layout-edit-confirm",
+    "layout-edit-150",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -725,6 +730,77 @@ fn the_shots_render_and_each_state_looks_different() {
     let sort = cascade(&a).menu(0).expect("the top level").row_rect(3);
     hover_at(&mut a, sort.cx(), sort.cy());
     shot("playlist-menu-150", &mut a);
+
+    // Layout Editing Mode: the default layout with the banner, a frame round every pane, a name
+    // chip on each plain slot and the stack's own tabs.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    shot("layout-edit", &mut a);
+
+    // The layout menu on the playlist, "Split right" open beside its row: Properties is the one
+    // element not in the tree.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    right_click_at(&mut a, r.x + 140.0, r.y + 90.0, false);
+    a.paint();
+    let split = a.edit_cascade().menu(0).expect("the top level").row_rect(2);
+    click_actions(&mut a, split.cx(), split.cy());
+    a.paint();
+    assert_eq!(a.edit_cascade().levels(), 2, "Split right opened");
+    let props = a.edit_cascade().menu(1).expect("Split right").row_rect(0);
+    hover_at(&mut a, props.cx(), props.cy());
+    shot("layout-edit-menu", &mut a);
+
+    // "Album art" held by its chip over the right half of the tab stack: the preview shows where
+    // it would land.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    let area = a.main_rect();
+    let chip = crate::layout::dock::handles(&a.lay, area)
+        .into_iter()
+        .find(|h| h.element == "album-art")
+        .expect("a chip for the album art")
+        .rect;
+    let stack = a.lay.solve(area).find(&[1, 1]).expect("the tab stack").rect;
+    let (px, py) = (chip.cx() as i32, chip.cy() as i32);
+    a.mouse_move(px, py, false);
+    a.mouse_down(px, py);
+    a.mouse_move(px + 12, py + 12, true);
+    a.mouse_move((stack.right() - 20.0) as i32, stack.cy() as i32, true);
+    let target = a
+        .edit_drag
+        .as_ref()
+        .and_then(|d| d.target.clone())
+        .expect("a drop target");
+    assert_eq!(target.target, "now-playing");
+    assert_eq!(
+        target.place,
+        crate::layout::edit::Place::Side(crate::layout::edit::Side::Right)
+    );
+    shot("layout-edit-drag", &mut a);
+    a.cancel_drag();
+
+    // The reset's confirmation in the banner.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    a.confirm_reset = true;
+    shot("layout-edit-confirm", &mut a);
+
+    // The mode at 150%.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1650, 1050, 1.5);
+    a.enter_edit();
+    shot("layout-edit-150", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

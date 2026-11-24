@@ -2,6 +2,7 @@
 //! window); everything is in logical px and drawn with mdshared's `Painter` into a `Bitmap`.
 
 use crate::host::{self, PlayState};
+use crate::layout::history::History;
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::playlist::{self, Playlist};
 use crate::theme::{self, ACCENT, BAR, BG, HOVER, LINE, MUTED, PRESS, TEXT};
@@ -11,6 +12,9 @@ use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
 use mdshared_ui::glyph;
 use mdshared_ui::menu::{Item, Menu};
 use mdshared_ui::theme::Palette;
+
+mod edit;
+use edit::{BannerBtn, EditDrag};
 
 pub const STATUS_PLAYING: &str =
     "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
@@ -72,6 +76,7 @@ enum Hit {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Choice {
     Order(i32),
+    EditLayout,
     Preferences,
     SwitchDefault,
     Exit,
@@ -113,6 +118,8 @@ struct SplitDrag {
     dir: Dir,
     grab: f32,
     moved: bool,
+    /// The tree's text when the drag began, kept while editing so the drag can be undone.
+    before: Option<String>,
 }
 
 const BUTTONS: [(i32, &str); 6] = [
@@ -310,6 +317,17 @@ pub struct App {
     ctx_gen: u32,
     /// A right press in the playlist whose release asks for the menu.
     right_armed: bool,
+    /// Layout Editing Mode (D-022) and what it holds; all of it is dropped when it is left.
+    editing: bool,
+    history: History,
+    /// An element cut from the tree, waiting for a Paste.
+    clipboard: Option<String>,
+    /// The layout menu and the element it was opened on, apart from the playlist's `ctx`.
+    edit_menu: Option<(ctxmenu::Cascade, String)>,
+    edit_drag: Option<EditDrag>,
+    confirm_reset: bool,
+    edit_hover: Option<BannerBtn>,
+    edit_press: Option<BannerBtn>,
     status_override: Option<String>,
     status: String,
     pub title: String,
@@ -341,6 +359,14 @@ impl App {
             ctx: None,
             ctx_gen: 0,
             right_armed: false,
+            editing: false,
+            history: History::new(),
+            clipboard: None,
+            edit_menu: None,
+            edit_drag: None,
+            confirm_reset: false,
+            edit_hover: None,
+            edit_press: None,
             status_override: None,
             status: STATUS_STOPPED.into(),
             title: "mdplay".into(),
@@ -357,6 +383,7 @@ impl App {
         // A menu's levels were placed for the old size and scale; under a scale change their
         // logical coordinates no longer mean the same pixels (D-020).
         self.close_context();
+        self.edit_menu = None;
         self.scale = scale;
         // A DPI change makes the next load ask for covers at the new pixel size; the thumbnails
         // already held draw scaled meanwhile (D-021 §4.4).
@@ -383,13 +410,19 @@ impl App {
 
     /// The area the layout tree fills: between the seekbar row and the status bar.
     fn main_rect(&self) -> Rect {
-        layout(self.w, self.h).main
+        let m = layout(self.w, self.h).main;
+        if self.editing {
+            // The banner takes the top of it while the layout is being edited.
+            let b = edit::BANNER_H.min(m.h);
+            Rect::new(m.x, m.y + b, m.w, m.h - b)
+        } else {
+            m
+        }
     }
 
     /// Replaces the tree, as a saved or edited layout will. Hover and drag belonged to the old
     /// tree and are forgotten. Nothing is saved: this is what reads a stored tree and what the
     /// shots swap trees with.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_layout(&mut self, tree: Layout) {
         self.lay = tree;
         self.split_drag = None;
@@ -563,6 +596,8 @@ impl App {
         let status = self.status_text().to_string();
         let (w, h) = (self.w, self.h);
         let kind = self.menu_kind();
+        let edit_view = self.edit_view();
+        let main = self.main_rect();
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
 
         p.fill(Rect::new(0.0, 0.0, w, h), BG);
@@ -676,7 +711,7 @@ impl App {
 
         // The layout area: splits, tab stacks and element slots, then the divider a pointer is
         // over (or dragging) drawn brighter on top (D-014).
-        let solved = self.lay.solve(lay.main);
+        let solved = self.lay.solve(main);
         paint_layout(
             &mut p,
             self.lay.root(),
@@ -690,6 +725,9 @@ impl App {
             && let Some(r) = solved.splitter(&mark.path, mark.index)
         {
             p.fill(divider_highlight(mark.dir, r), ACCENT);
+        }
+        if let Some(v) = &edit_view {
+            edit::paint_edit(&mut p, v);
         }
 
         // Status bar.
@@ -712,6 +750,9 @@ impl App {
         // The playlist's menu over that: its levels are stacked beside each other.
         if let Some(ctx) = &mut self.ctx {
             ctx.draw(&mut p, &pal, Rect::new(0.0, 0.0, w, h));
+        }
+        if let Some((menu, _)) = &mut self.edit_menu {
+            menu.draw(&mut p, &pal, Rect::new(0.0, 0.0, w, h));
         }
         self.dirty = false;
     }
@@ -754,6 +795,9 @@ impl App {
         // A right button released where no capture brings its up (outside the window) opens
         // nothing later.
         self.right_armed = false;
+        if self.edit_drag.take().is_some() || self.edit_press.take().is_some() {
+            self.dirty = true;
+        }
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -770,10 +814,41 @@ impl App {
         if let Some(drag) = self.split_drag.take() {
             self.hover_split = None;
             self.dirty = true;
-            if drag.moved {
-                self.save_layout();
-            }
+            self.finish_split_drag(drag);
         }
+    }
+
+    /// A divider drag is over: a drag that found a new place for the divider is saved, and while
+    /// editing the tree from before it is what Undo brings back.
+    fn finish_split_drag(&mut self, drag: SplitDrag) {
+        if !drag.moved {
+            return;
+        }
+        match drag.before {
+            // A divider dragged back to where it began changed nothing: no undo step, no write.
+            Some(before) => {
+                if before != self.lay.to_text() {
+                    self.history.record(before);
+                    self.save_layout();
+                }
+            }
+            None => self.save_layout(),
+        }
+    }
+
+    /// Drops a divider drag in progress and puts the tree back as it was when the drag began,
+    /// recording and saving nothing (Esc, and leaving the mode).
+    fn abort_split_drag(&mut self) -> bool {
+        let Some(drag) = self.split_drag.take() else {
+            return false;
+        };
+        if let Some(tree) = drag.before.as_deref().and_then(Layout::parse) {
+            self.lay = tree;
+            self.reload_playlist();
+        }
+        self.hover_split = None;
+        self.dirty = true;
+        true
     }
 
     /// `left_down`: the message said the left button is held (MK_LBUTTON). A move without it
@@ -785,6 +860,10 @@ impl App {
         // messages must not cancel the menu the release asks for (D-020).
         if !left_down && !self.right_armed {
             self.cancel_drag();
+        }
+        if self.edit_menu.is_some() {
+            self.edit_menu_pointer(x, y);
+            return;
         }
         if let Some(ctx) = &mut self.ctx {
             if ctx.pointer(x, y) {
@@ -798,9 +877,16 @@ impl App {
             }
             return;
         }
+        if self.edit_drag.is_some() {
+            self.edit_drag_move(x, y);
+            return;
+        }
         if self.split_drag.is_some() {
             self.drag_splitter(x, y);
             return;
+        }
+        if self.editing {
+            self.edit_hover_update(x, y);
         }
         let lay = layout(self.w, self.h);
         if self.vol_drag {
@@ -824,7 +910,7 @@ impl App {
         let h = self.hit(x, y);
         // An element is drawn under the divider's grab band too, so a divider can still be taken
         // hold of where the playlist reaches it.
-        let split = if (h == Hit::None || h == Hit::Playlist) && lay.main.contains(x, y) {
+        let split = if (h == Hit::None || h == Hit::Playlist) && self.main_rect().contains(x, y) {
             self.splitter_at(x, y)
         } else {
             None
@@ -846,6 +932,15 @@ impl App {
 
     pub fn mouse_leave(&mut self) {
         self.right_armed = false;
+        if self.edit_hover.take().is_some() {
+            self.dirty = true;
+        }
+        if let Some((menu, _)) = &mut self.edit_menu {
+            if menu.leave() {
+                self.dirty = true;
+            }
+            return;
+        }
         if let Some(ctx) = &mut self.ctx {
             if ctx.leave() {
                 self.dirty = true;
@@ -863,6 +958,10 @@ impl App {
     pub fn mouse_down(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.right_armed = false;
+        if self.edit_menu.is_some() {
+            self.edit_menu_press(x, y);
+            return;
+        }
         if let Some(ctx) = &mut self.ctx {
             // A press inside the menu is the menu's; anywhere else it closes the menu and nothing
             // else (as a press outside mdplay's other popups behaves).
@@ -880,9 +979,13 @@ impl App {
             self.dirty = true;
             return;
         }
+        if self.editing && self.edit_mouse_down(x, y) {
+            return;
+        }
         let lay = layout(self.w, self.h);
-        let solved = self.lay.solve(lay.main);
-        let splitter = if lay.main.contains(x, y) {
+        let main = self.main_rect();
+        let solved = self.lay.solve(main);
+        let splitter = if main.contains(x, y) {
             solved.splitter_at(x, y)
         } else {
             None
@@ -905,6 +1008,7 @@ impl App {
                 dir: sp.dir,
                 grab: pointer - boundary,
                 moved: false,
+                before: self.editing.then(|| self.lay.to_text()),
             });
             self.hover_split = Some(sp);
             self.hover_tab = None;
@@ -956,6 +1060,9 @@ impl App {
     /// A double click: the second press (which selects as any click does), then play the row.
     pub fn double_click(&mut self, px: i32, py: i32) {
         self.mouse_down(px, py);
+        if self.editing {
+            return;
+        }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         if self.pressed != Hit::Playlist {
             return;
@@ -983,6 +1090,10 @@ impl App {
 
     pub fn mouse_up(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.edit_menu.is_some() {
+            self.edit_menu_release(x, y);
+            return;
+        }
         if self.ctx.is_some() {
             // A click chooses, as a right-button release does in a native menu.
             let pick = self.ctx.as_mut().map(|c| c.release(x, y));
@@ -1013,9 +1124,10 @@ impl App {
             self.hover_tab = None;
             self.dirty = true;
             // The tree is written when the drag ends, and only when it ended somewhere new.
-            if drag.moved {
-                self.save_layout();
-            }
+            self.finish_split_drag(drag);
+            return;
+        }
+        if self.editing && self.edit_mouse_up(x, y) {
             return;
         }
         if self.playlist.end_drag() {
@@ -1092,6 +1204,12 @@ impl App {
 
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if let Some((menu, _)) = &mut self.edit_menu {
+            if menu.wheel(x, y, notches) {
+                self.dirty = true;
+            }
+            return;
+        }
         if let Some(ctx) = &mut self.ctx {
             if ctx.wheel(x, y, notches) {
                 self.dirty = true;
@@ -1132,6 +1250,9 @@ impl App {
         const VK_RETURN: u32 = 0x0D;
         const VK_UP: u32 = 0x26;
         const VK_DOWN: u32 = 0x28;
+        if self.edit_menu.is_some() {
+            return self.edit_menu_key(vk, mods);
+        }
         if self.ctx.is_some() {
             let pick = self
                 .ctx
@@ -1180,6 +1301,10 @@ impl App {
             }
             self.dirty = true;
             return true;
+        }
+        if self.editing {
+            // The list keys are off while editing; the mode's own keys are consumed here.
+            return self.edit_key(vk, mods);
         }
         if mods != Mods::NONE {
             return false;
@@ -1252,17 +1377,25 @@ impl App {
 
     /// Whether one of mdplay's popups is open (win.rs's repeat rule asks).
     pub fn popup_open(&self) -> bool {
-        self.menu.is_some() || self.ctx.is_some()
+        self.menu.is_some() || self.ctx.is_some() || self.edit_menu.is_some()
     }
 
     /// The level and row win.rs arms the hover timer for, if any.
     pub fn dwell_key(&self) -> Option<(usize, usize)> {
-        self.ctx.as_ref().and_then(|c| c.dwell_key())
+        self.edit_menu
+            .as_ref()
+            .map(|(c, _)| c)
+            .or(self.ctx.as_ref())
+            .and_then(|c| c.dwell_key())
     }
 
     /// The hover timer fired: the submenu of the row rested on opens.
     pub fn dwell_elapsed(&mut self) {
-        if self.ctx.as_mut().is_some_and(|c| c.dwell_elapsed()) {
+        let opened = match &mut self.edit_menu {
+            Some((c, _)) => c.dwell_elapsed(),
+            None => self.ctx.as_mut().is_some_and(|c| c.dwell_elapsed()),
+        };
+        if opened {
             self.dirty = true;
         }
     }
@@ -1274,6 +1407,10 @@ impl App {
         // popups.
         if self.menu.is_some() {
             self.close_menu();
+            return;
+        }
+        if self.editing {
+            self.edit_right_down(x, y);
             return;
         }
         if self.ctx.is_some() {
@@ -1329,6 +1466,10 @@ impl App {
     /// A right release: the menu choice, or the request for a menu at the playlist.
     pub fn right_up(&mut self, px: i32, py: i32, shift: bool) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.editing {
+            self.edit_right_up(x, y);
+            return;
+        }
         let armed = std::mem::replace(&mut self.right_armed, false);
         if self.ctx.is_some() {
             let pick = self.ctx.as_mut().map(|c| c.release(x, y));
@@ -1359,6 +1500,7 @@ impl App {
     /// `WM_CONTEXTMENU` from the keyboard: the menu at the focused row, scrolled into view.
     pub fn context_key(&mut self, full: bool) {
         if self.popup_open()
+            || self.editing
             || !self.playlist_keys
             || self.playlist.count() == 0
             || self.playlist.focus().is_none()
@@ -1444,6 +1586,7 @@ impl App {
     /// playlist's menu closes. The order dropdown and the main menu are left as they are for now.
     pub fn close_popups_on_deactivate(&mut self) {
         self.close_context();
+        self.close_edit_menu();
     }
 
     /// Runs the queued actions against the host the way win.rs's `run_actions` does, for the tests
@@ -1486,6 +1629,9 @@ impl App {
 
     /// The typed character (`WM_CHAR`), which is what the layout typed. True when the menu used it.
     pub fn char_in(&mut self, ch: char) -> bool {
+        if self.edit_menu.is_some() {
+            return self.edit_menu_char(ch);
+        }
         if self.ctx.is_none() {
             return false;
         }
@@ -1513,6 +1659,10 @@ impl App {
 
     fn choose(&mut self, c: Choice) {
         self.pending.push(match c {
+            Choice::EditLayout => {
+                self.toggle_edit();
+                return;
+            }
             Choice::Order(i) => Action::Order(i),
             Choice::Preferences => Action::Cmd(host::CMD_PREFERENCES),
             Choice::SwitchDefault => Action::Cmd(host::CMD_SWITCH_DEFAULT_UI),
@@ -1543,6 +1693,7 @@ impl App {
 
     fn open_main_menu(&mut self, lay: &Lay) {
         let items = vec![
+            Item::new(Choice::EditLayout, "Edit layout").checked(self.editing),
             Item::new(Choice::Preferences, "Preferences..."),
             Item::new(Choice::SwitchDefault, "Switch to Default UI..."),
             Item::new(Choice::Exit, "Exit").sep().icon(glyph::POWER),

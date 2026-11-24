@@ -14,6 +14,10 @@
 use mdshared_ui::gfx::Rect;
 use std::fmt::Write;
 
+pub mod dock;
+pub mod edit;
+pub mod history;
+
 /// The first two atoms of the text format: the name and the version.
 pub const FORMAT: &str = "mdplay-layout";
 pub const VERSION: u32 = 1;
