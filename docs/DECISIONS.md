@@ -27,6 +27,7 @@ could otherwise make again, differently, without knowing.
 | The layout tree | D-014 |
 | The saved layout and tab clicks | D-015 |
 | The playlist view | D-016 |
+| Album art in the playlist | D-021 |
 
 ---
 
@@ -446,3 +447,33 @@ Would overturn it: a shared cascade in markdown-shared-rs that mdedit also takes
 moves to it); the menu proving wrong under Wine or with a component whose items must refresh while
 open (`contextmenu_manager_v2`'s `menu_tree_item::refreshState`); the owner wanting the menu to
 reach past the window's edges, which a drawn menu inside one window cannot.
+
+## D-021. Album art is a padded left column, fetched by the shim on a worker, decoded by zune-jpeg in Rust
+
+**2026-11-24.** The grouped playlist gets Default UI's album art column: the album's front cover
+(`album_art_manager_v2`, `cover_front`, of the album's first item, so foobar2000's own rules for
+embedded and external art and other components' fallbacks apply), 88 logical px square in a
+100 px column left of the five columns, under the album's header. An album with fewer tracks than
+the cover needs rows (five) gets blank pad rows after its tracks (`Row::Pad`), so a cover is never
+cut by the next album; pads are never selected, focused or played, a click or right press on one
+selects nothing, and the keys step over them. Only a grouped view has the column, and only when it
+is wide enough for the column and the five columns' minimums; a narrower view keeps the columns and
+has no covers and no pads. The shim fetches one cover at a time on a below-normal `fb2k::splitTask`
+(newest request first, at most 16 waiting, the oldest dropped), calls the Rust export
+`mdp_ui_art_decode` on that worker to decode and fit it, and installs the thumbnail on the main
+thread, announced by `MDP_EV_ART` (latched like the other playlist events). JPEG is decoded by
+`zune-jpeg` (=0.5.15, the owner's choice over WIC in the shim; adds zune-jpeg and zune-core, and
+328 KB to the DLL), PNG by the shared `decode_png_rgba`; anything else, over 4096x4096 pixels or
+over 16 MiB, is no art. The UI keeps the thumbnails in a 4 MiB cache keyed by the album's header
+text, for the session, and requests only for albums on screen, at most 8 per load. A cover is drawn
+with the shared `Bitmap::image`, which ignores the painter's clip, so a cover cut by the list's edge
+is cut by cropping its own rows.
+
+Why: the owner chose the padded column (Default UI's look) and zune-jpeg (the decoder mdview
+already pins; pure Rust, so Wine runs the same code). Decoding off the main thread keeps a
+3000x3000 cover's 60 ms out of the window's frame and out of startup; one job at a time bounds the
+transient memory to one decoded picture (26 MiB for 3000x3000, measured).
+
+Would overturn it: a setting to hide the column or change its size (then it is stored), art the
+user changes during a session needing to show before a restart, or the decoder moving into
+`mdshared-text` with mdview's (rule 5).

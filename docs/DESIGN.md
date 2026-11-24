@@ -391,14 +391,63 @@ inside its 5 px grab band, so a splitter next to the playlist can be taken hold 
 
 **Events while the app is borrowed.** `win::event` reaches the app through `with_app`, which does
 nothing while the app is already borrowed (a call back from the host inside one of the app's own
-calls). `MDP_EV_PLAYLIST`, `MDP_EV_GROUPS` and `MDP_EV_SELECTION` that arrive then are latched, one
+calls). `MDP_EV_PLAYLIST`, `MDP_EV_GROUPS`, `MDP_EV_SELECTION` and `MDP_EV_ART` that arrive then are latched, one
 bit per kind, and `sync_window`, which every event and every run of actions ends in, delivers them
 through `deliver_latched`, playlist first, each once; still borrowed, they stay latched for the next
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
 Not part of this slice: a column title bar, resizing, sorting and an editor (and so a stored column
-model), clicking a header to select its album, collapsing groups, album art, playlist tabs, drag
+model), clicking a header to select its album, collapsing groups, playlist tabs, drag
 and drop and inline search; the playing row is not scrolled into view on its own.
+
+## The album art column
+
+D-021. Code: `ui-rs/src/art.rs` (decode, fit, the cache), `playlist.rs` (`art_step`, `paint_cover`),
+`playlist/rows.rs` (`Row::Pad`), `component/src/host.cpp` (the fetch) and `pure.h` (its queue).
+
+**Where it is.** A grouped view whose width holds both the 100 px column and the five columns'
+minimums (`columns_min`) puts the column at the left; header rows still span the whole width, item
+and pad rows start their cells at 100 px. The cover is 88 px square (`ART_SIZE`), 6 px in
+(`ART_PAD`), drawn from the album's first item row down, letterboxed when it is not square. Every
+group is at least `1 + ART_ROWS` rows (5 rows of 22 px hold 6 + 88 + 6): an album shorter than that
+gets `Row::Pad` rows after its tracks. `RowMap::grouped(count, starts, min_rows)` keeps one first
+row per group, so a row lookup stays a binary search; `min_rows` 0 is the map without art, exactly
+as before. A pad row is no item: a click or right press there selects nothing (the right press
+opens the empty selection's menu), and the keys and scroll limit count it as a row. The playing
+triangle sits at the cells' left edge, so it never lands on the cover. A cover is skipped if its
+square is not wholly inside the list horizontally; vertically it is cut at the list's top and bottom
+by cropping the thumbnail's own rows, since the shared `Bitmap::image` writes into the frame and
+ignores the painter's clip.
+
+**Asking.** After each load, `art_step` looks at the groups on screen and, for each whose key (the
+header text) the cache does not hold at the current device size, calls `mdp_host_art_request(first
+item, ART_SIZE x scale)`: at most 8 per load, each key asked once. A new scale (`set_scale`, on a
+DPI change) makes the next load ask again at the new size; what is held draws scaled meanwhile.
+
+**The shim's job.** `mdp_host_art_request` pushes onto a LIFO queue of at most 16 (the oldest is
+dropped and its id answers unknown) and starts the worker if none runs: one `fb2k::splitTask` at
+below-normal priority, one job at a time. The worker opens `album_art_manager_v2` for the item,
+queries `cover_front` under an abort, and hands the bytes to the Rust export `mdp_ui_art_decode`,
+which runs on that thread, touches nothing of the app, and is under `catch_unwind`. The result is
+moved to the main thread with `fb2k::inMainThread`, stored by id, and `MDP_EV_ART` (value 0) is
+raised. `mdp_host_art_take(id, buf, cap, &w, &h)` answers 1 (a thumbnail, removed), 0 (no art,
+removed), -1 (unknown), -2 (running) or -3 (buffer too small, kept). `mdp_host_art_cancel_all`
+aborts the running job and drops everything; `win::destroy`, `mdp_host_shutdown` and `on_quit`
+call it. The queue and the results table are in `pure.h`, tested by `pure_test.cpp`.
+
+**Decoding.** `art::decode(bytes, size)`: JPEG by `zune-jpeg` (one or three channels widened to
+RGBA), PNG by the shared `decode_png_rgba`, anything else no art. Over 16 MiB of bytes or 4096x4096
+pixels is no art; a JPEG's size is checked from its header before any pixel is decoded, a PNG's
+by the shared decoder. `fit` keeps the aspect and
+never enlarges (a cover smaller than the square is drawn at its own size, centred); `scale_area` is a box filter over premultiplied alpha, so transparent pixels add no
+colour.
+
+**The cache.** `ArtCache` is keyed by the header text and holds an entry per key: asked (with the id
+and size), a thumbnail, or missing (no art; not asked again while the entry is held). On `MDP_EV_ART` the UI
+polls every asked id; `take_finished` installs what is done and repaints only when one of them is on
+screen. Entries are evicted least recently drawn first past 4 MiB of thumbnails (about 130 covers at 100%)
+or past `CACHE_ENTRIES` entries, since a missing one costs no bytes.
+Nothing is stored across restarts, so a cover changed on disk shows after a restart.
 
 ## The right-click menu
 

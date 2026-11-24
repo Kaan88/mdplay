@@ -11,9 +11,10 @@ are the ones in `scripts/` and `tests/`; the names and arguments below are their
 | Path | What it holds |
 |---|---|
 | `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v2`, `src/host.cpp` the SDK wrappers, callbacks and album groups, `src/mdplay_abi.h` the C ABI, `src/pure.h` the shim's SDK-free arithmetic and `src/pure_test.cpp` its test program (not in the DLL), `src/timing.h` the timing sink, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
-| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format, `playlist.rs` the playlist element with `playlist/columns.rs` (the column model and its geometry) and `playlist/rows.rs` (the row map), `ctxmenu.rs` the right-click menu's cascade of levels with `ctxmenu/tests.rs`, `ui/tests.rs`, `layout/tests.rs` and `playlist/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
+| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format, `playlist.rs` the playlist element with `playlist/columns.rs` (the column model and its geometry) and `playlist/rows.rs` (the row map), `ctxmenu.rs` the right-click menu's cascade of levels with `ctxmenu/tests.rs`, `art.rs` album art decoding, fitting and the thumbnail cache with `art/tests.rs`, `ui/tests.rs`, `layout/tests.rs` and `playlist/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*` (`mdp_ui_art_decode` the one called off the main thread), `theme.rs` the colours. |
 | `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `testbed-resize.ps1`, `measure.ps1`, `test-wavs.ps1`, `test-shim.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
 | `tests/` | `shots.ps1`, the shot runner's wrapper. |
+| `ui-rs/tests/fixtures/art/` | Six small cover pictures (JPEG colour, wide and greyscale, an RGBA PNG, a truncated JPEG, a WebP) embedded by the art tests, the fake host and the shots; its `README.md` says how they were made. |
 | `tools/` | The release's scripts: `changelog-notes.ps1` reads `CHANGELOG.md` for the version, the notes and whether anything is due; `test-changelog-notes.ps1` is its self-test. |
 | `docs/` | `STATE.md`, `PLAN.md`, `DECISIONS.md`, `DESIGN.md`, `CODE.md`, `CI.md`, `PHASE1.md`, `screenshots/`; `MECHANICS.md`, `mechanics.json` and `reverse-engineering/` are reference for the old standalone player. |
 | `CHANGELOG.md` | The versions, newest first, and the release notes: the first `## <x.y.z>` heading is the release. See `docs/CI.md`. |
@@ -72,9 +73,9 @@ cargo test --release --workspace --no-fail-fast
 ```
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
-calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs` and `ctxmenu.rs` are pure. There are 224.
+calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs`, `ctxmenu.rs` and `art.rs` are pure. There are 258.
 
-There are 112 in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel, seek math and
+There are 117 in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel, seek math and
 drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag` (a cancelled
 drag keeps and saves what it moved to), status override and title, layout at several sizes and at
 150%, the timer rules, the layout area (divider hover and cursor, drag from the centre and off it,
@@ -88,8 +89,9 @@ cells, a click or a double click on a header selects and plays nothing, Down ste
 onto the next album), the right-click menu in the app (what a right press selects, what the release
 asks for, Shift for the full menu, the menu key at the focused row, a right press elsewhere closing
 and reopening, what closes and releases it: a choice, Esc, a press outside, a playlist or selection
-change, deactivation, a resize or new scale, an older menu's run or close doing nothing) and
-painting every state.
+change, deactivation, a resize or new scale, an older menu's run or close doing nothing), album art in the window (`MDP_EV_ART` installs and
+repaints, a lost event costs a load, a DPI change asks at the new size, a click or right press on a
+pad row selects nothing) and painting every state.
 
 There are 33 in `ui-rs/src/layout/tests.rs`: fractions, minimums, dividers, tab strips and their
 hit test, the active tab, an element finding its own area, the default layout, drag clamping, the
@@ -101,7 +103,7 @@ separators folded, disabled, checked and empty popups, the tab shortcut hint, ac
 `&&`, the dwell and the lit parent, clicks, the keys, placement at the window edges and of
 submenus, a steady repaint, and leaving the window.
 
-There are 45 in `ui-rs/src/playlist/tests.rs`: the visible-row window, row hit testing through the
+There are 55 in `ui-rs/src/playlist/tests.rs`: the visible-row window, row hit testing through the
 scroll, clamping, that only on-screen rows are formatted and kept (and that a long scroll past the
 cache limit leaves the visible rows titled), the selection window, a failed selection read that is
 not an empty playlist, the click's own selection, the scrollbar and its drag, an item index outside
@@ -113,7 +115,18 @@ groups (flat with no map, the old headers kept at the same count, nothing asked 
 the scroll limit counting headers, revealing an album's first item with its header, the top item
 kept and the first header shown when the groups arrive, the selection read for items rather than
 rows, a header never drawn selected, a map built for another count, a cell cut on a character, and
-that `host.rs`'s event numbers and limits match `mdplay_abi.h`.
+that `host.rs`'s event numbers and limits match `mdplay_abi.h`; and, for album art, pad rows after
+a short album and not a long one, rows and groups across the pads, a press on a pad selecting
+nothing, the column only in a grouped view wide enough for it, a cover drawn below its header and
+cut at the list's top, requests only for albums on screen and at most eight a load, an album
+without art asked once, and a scale change asking at the new size.
+
+There are 17 in `ui-rs/src/art/tests.rs`: a colour, a wide and a one-channel JPEG and an RGBA PNG
+decoded and fitted, a truncated JPEG and a WebP refused, a JPEG over the pixel bound refused from
+its header, a panicking decoder being no art, `fit` keeping the aspect and never enlarging, the box
+filter's averages and its refusals, transparent pixels adding no colour, and the cache: eviction by
+bytes and recency, missing entries, asking once per size, installing what is finished, and
+forgetting every job.
 
 There are 9 in `ui-rs/src/win.rs`: an event the borrowed app could not take is latched and
 delivered once it is free, the dwell timer, `WM_CONTEXTMENU` read in client pixels, Shift with the
@@ -176,7 +189,13 @@ underlines); `playlist-menu-submenu` Utilities and its ReplayGain open, both par
 `playlist-menu-keyboard` opened by the Menu key at the focused row, the first item lit and the
 access keys underlined; `playlist-menu-edge` near the bottom-right corner, hanging left of and
 above the pointer, Sort's submenu opening on the left; `playlist-menu-full` the Shift menu in a
-small window, scrolling; `playlist-menu-150` `playlist-menu` at 150%.
+small window, scrolling; `playlist-menu-150` `playlist-menu` at 150%. Album art: `playlist-art`
+three albums at 1100x700, a square cover, a wide one letterboxed and a greyscale one, the short
+albums padded so the next header sits below the cover, and the playing mark in the cells;
+`playlist-art-scrolled` the same scrolled so the first cover is cut at the list's top;
+`playlist-art-pending` the covers still loading, the column blank; `playlist-art-150`
+`playlist-art` at 150%. `playlist-grouped` shows the column empty (its albums have no art), and
+`playlist-grouped-narrow` has none (too narrow for it and the columns).
 
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the
 same size are identical, and writes nothing.
@@ -278,6 +297,14 @@ track is on `Test Album` with cycling artists, which makes nearly one group per 
 .\scripts\test-wavs.ps1 -Count 12 -Albums 3    # three albums of four tracks
 ```
 
+`-Covers` (with `-Albums 2` or more) puts each album in its own folder and writes a `cover.jpg`
+beside some of them: a coloured square, a wide one, a 3000x3000 one (the slow decode) and a
+greyscale one; the rest have none. Add them with `/add .\testbed\tracks\*\*.wav`.
+
+```powershell
+.\scripts\test-wavs.ps1 -Count 24 -Albums 6 -Covers
+```
+
 They are digital silence, so a run is inaudible. Each is two seconds long, so playback moves on by
 itself; take a shot within a second of starting one. `/add` of the same path adds it again, which
 is how a playlist gets long enough to scroll.
@@ -299,7 +326,7 @@ foobar2000 inherits them.
 | Variable | Effect |
 |---|---|
 | `MDPLAY_GROUP_SYNC_MAX=<n>` | the largest playlist whose groups are built on the main thread (default 2000); `0` sends every build to the worker, so the 60-item testbed can drive that path |
-| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first `WM_PAINT` comes after and is not in it), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, and one per menu built, `mdplay timing: ctx_build N rows X ms` |
+| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first `WM_PAINT` comes after and is not in it), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, one per menu built, `mdplay timing: ctx_build N rows X ms`, and one per album art job, `mdplay timing: art B bytes WxH X ms (fetch Y ms)` or `mdplay timing: art none X ms` (written on the main thread when the result is installed; the times are the worker's) |
 | `MDPLAY_LOG_FILE=<path>` | with `MDPLAY_LOG_TIMING`, the same lines appended to that file, one open-append-close each, so an off-screen run whose console cannot be read gets them too |
 
 ## Measure

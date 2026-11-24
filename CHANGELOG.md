@@ -59,15 +59,23 @@ No version has been released yet: rename this section when the first one is, and
   submenu opens on a click or when the pointer rests on its item, the keys move through it, and
   Esc, a click outside, switching away or a change to the playlist close it. A right click
   elsewhere in the playlist while it is open opens it again there.
-- 224 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws thirty-four interface states to PNG without a window, and CI on Windows
+- Album art in the playlist: each album's front cover, as foobar2000 finds it (embedded or a file
+  beside the tracks, and other components' sources), sits in a column left of the tracks under the
+  album's header. An album too short for its cover gets blank rows after its tracks, so the next
+  album never cuts it; they are never selected or played. Covers are fetched and decoded in the
+  background one at a time, only for the albums on screen, and kept for the session in at most
+  4 MiB; JPEG and PNG are shown, a picture over 4096x4096 or 16 MiB is not. A view too narrow for
+  the covers and the columns keeps the columns. JPEG is decoded by the `zune-jpeg` crate, a new
+  dependency, which adds about 330 KB to the DLL.
+- 258 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws thirty-eight interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
 ### Notes
 
 - mdplay is the interface only. Playback, output, DSP, the library, playlists, Preferences and the
-  keyboard shortcuts are foobar2000's; mdplay has no audio engine, decoder or network use of its own.
+  keyboard shortcuts are foobar2000's; mdplay has no audio engine, audio decoder or network use of its own.
 - Windows x64 is what it is built and tested on. One run under Wine 10 drew the whole frame, played
   and took mouse and keyboard input, Shift and Ctrl with the list keys included; a resize or move
   from the X side with no window manager did not lay out again. Wine is checked once, over
@@ -76,4 +84,6 @@ No version has been released yet: rename this section when the first one is, and
   tabs are switched with the mouse only, and there is no layout editing mode yet.
 - The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
   yet. There is no drag and drop or inline search; a left click on a header does not select its
-  album and albums cannot be collapsed; the playing row is not scrolled into view.
+  album and albums cannot be collapsed; the playing row is not scrolled into view. A cover changed
+  on disk while foobar2000 runs shows after a restart, and the art column has no setting to hide or
+  resize it.
