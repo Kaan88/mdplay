@@ -5,6 +5,7 @@ use crate::host::{self, PlayState};
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::playlist::{self, Playlist};
 use crate::theme::{self, ACCENT, BAR, BG, HOVER, LINE, MUTED, PRESS, TEXT};
+use crate::{ctxmenu, host::CtxRow};
 use mdshared_text::Bitmap;
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
 use mdshared_ui::glyph;
@@ -37,6 +38,23 @@ pub enum Action {
     PlSelect(usize),
     /// Play an item of the active playlist.
     PlPlay(usize),
+    /// Make `count` items from `first` the selection, as a right press does (D-020).
+    PlCtxSelect(usize, usize),
+    /// Build the playlist's menu and show it at a logical point: the full one when `full`, opened
+    /// by the keyboard when `keyboard`.
+    CtxOpen {
+        x: f32,
+        y: f32,
+        full: bool,
+        keyboard: bool,
+    },
+    /// Run command `id` of the menu of generation `generation`.
+    CtxRun {
+        generation: u32,
+        id: u32,
+    },
+    /// Release the menu of generation `generation` (closed without a choice).
+    CtxClose(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -285,6 +303,13 @@ pub struct App {
     /// elsewhere keeps going to foobar2000's own shortcuts.
     playlist_keys: bool,
     menu: Option<Menu<Choice>>,
+    /// The playlist's right-click menu, when one is open (D-020); at most one of `menu` and
+    /// `ctx` is open.
+    ctx: Option<ctxmenu::Cascade>,
+    /// The generation of the menu `ctx` shows, and of the one the shim still keeps.
+    ctx_gen: u32,
+    /// A right press in the playlist whose release asks for the menu.
+    right_armed: bool,
     status_override: Option<String>,
     status: String,
     pub title: String,
@@ -313,6 +338,9 @@ impl App {
             playlist: Playlist::default(),
             playlist_keys: false,
             menu: None,
+            ctx: None,
+            ctx_gen: 0,
+            right_armed: false,
             status_override: None,
             status: STATUS_STOPPED.into(),
             title: "mdplay".into(),
@@ -326,6 +354,9 @@ impl App {
 
     pub fn resize(&mut self, w_px: u32, h_px: u32, scale: f32) {
         let (w_px, h_px) = (w_px.max(1), h_px.max(1));
+        // A menu's levels were placed for the old size and scale; under a scale change their
+        // logical coordinates no longer mean the same pixels (D-020).
+        self.close_context();
         self.scale = scale;
         self.w = w_px as f32 / scale;
         self.h = h_px as f32 / scale;
@@ -488,8 +519,18 @@ impl App {
 
     /// foobar2000's events: re-read everything. A change to the active playlist's items also drops
     /// the formatted cells and the groups, so edited metadata shows; a selection or focus change
-    /// keeps them; the groups being ready re-reads the groups alone.
-    pub fn event(&mut self, kind: i32) {
+    /// keeps them; the groups being ready re-reads the groups alone. `value` is the event's own:
+    /// for a playlist change, 1 says only the items' info changed (a tag or statistics write), and
+    /// the open right-click menu stays then, as a native one would (D-020).
+    pub fn event(&mut self, kind: i32, value: f64) {
+        if self.ctx.is_some() {
+            match kind {
+                // The menu describes a selection that is gone: its commands would act on another.
+                host::EV_SELECTION => self.close_context(),
+                host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => self.close_context(),
+                _ => {}
+            }
+        }
         match kind {
             host::EV_PLAYLIST => self.playlist.invalidate(),
             // Selection and focus moved; the rows on screen are re-read, not re-formatted.
@@ -658,6 +699,10 @@ impl App {
         if let Some(menu) = &mut self.menu {
             menu.draw(&mut p, &pal, w, h);
         }
+        // The playlist's menu over that: its levels are stacked beside each other.
+        if let Some(ctx) = &mut self.ctx {
+            ctx.draw(&mut p, &pal, Rect::new(0.0, 0.0, w, h));
+        }
         self.dirty = false;
     }
 
@@ -696,6 +741,9 @@ impl App {
 
     /// Abandons any drag or press in progress (capture lost, button no longer down).
     pub fn cancel_drag(&mut self) {
+        // A right button released where no capture brings its up (outside the window) opens
+        // nothing later.
+        self.right_armed = false;
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -722,8 +770,17 @@ impl App {
     /// means the button-up was missed (capture lost), so no drag may continue.
     pub fn mouse_move(&mut self, px: i32, py: i32, left_down: bool) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
-        if !left_down {
+        // A move without the left button means a left button-up was missed. While a right press is
+        // waiting for its release there is no left press to abandon, and the jitter between the two
+        // messages must not cancel the menu the release asks for (D-020).
+        if !left_down && !self.right_armed {
             self.cancel_drag();
+        }
+        if let Some(ctx) = &mut self.ctx {
+            if ctx.pointer(x, y) {
+                self.dirty = true;
+            }
+            return;
         }
         if let Some(menu) = &mut self.menu {
             if menu.pointer(x, y) {
@@ -778,6 +835,13 @@ impl App {
     }
 
     pub fn mouse_leave(&mut self) {
+        self.right_armed = false;
+        if let Some(ctx) = &mut self.ctx {
+            if ctx.leave() {
+                self.dirty = true;
+            }
+            return;
+        }
         if self.hover != Hit::None || self.hover_split.is_some() || self.hover_tab.is_some() {
             self.hover = Hit::None;
             self.hover_split = None;
@@ -788,6 +852,16 @@ impl App {
 
     pub fn mouse_down(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.right_armed = false;
+        if let Some(ctx) = &mut self.ctx {
+            // A press inside the menu is the menu's; anywhere else it closes the menu and nothing
+            // else (as a press outside mdplay's other popups behaves).
+            if !ctx.press(x, y) {
+                self.close_context();
+            }
+            self.dirty = true;
+            return;
+        }
         if let Some(menu) = &mut self.menu {
             menu.pointer(x, y);
             if !menu.contains(x, y) {
@@ -899,6 +973,16 @@ impl App {
 
     pub fn mouse_up(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.ctx.is_some() {
+            // A click chooses, as a right-button release does in a native menu.
+            let pick = self.ctx.as_mut().map(|c| c.release(x, y));
+            match pick {
+                Some(ctxmenu::Pick::Run(id)) => self.choose_context(id),
+                Some(ctxmenu::Pick::Changed) => self.dirty = true,
+                _ => {}
+            }
+            return;
+        }
         if self.menu.is_some() {
             if let Some(menu) = &mut self.menu {
                 menu.pointer(x, y);
@@ -998,6 +1082,12 @@ impl App {
 
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if let Some(ctx) = &mut self.ctx {
+            if ctx.wheel(x, y, notches) {
+                self.dirty = true;
+            }
+            return;
+        }
         if self.menu.is_some() {
             if let Some(m) = &mut self.menu
                 && m.scrolls()
@@ -1032,6 +1122,33 @@ impl App {
         const VK_RETURN: u32 = 0x0D;
         const VK_UP: u32 = 0x26;
         const VK_DOWN: u32 = 0x28;
+        if self.ctx.is_some() {
+            let pick = self
+                .ctx
+                .as_mut()
+                .map(|c| c.key(vk, mods))
+                .unwrap_or(ctxmenu::Pick::Pass);
+            return match pick {
+                ctxmenu::Pick::Run(id) => {
+                    self.choose_context(id);
+                    true
+                }
+                ctxmenu::Pick::Close => {
+                    self.close_context();
+                    true
+                }
+                ctxmenu::Pick::Pass => {
+                    self.close_context();
+                    false
+                }
+                // A key it did not use moves nothing else, but asks for the repaint the menu may
+                // need (a highlight moved, the underlines appeared).
+                ctxmenu::Pick::None | ctxmenu::Pick::Changed => {
+                    self.dirty = true;
+                    true
+                }
+            };
+        }
         if let Some(menu) = &mut self.menu {
             match vk {
                 VK_ESCAPE => self.close_menu(),
@@ -1113,6 +1230,266 @@ impl App {
         self.menu = None;
         self.pressed = Hit::None;
         self.dirty = true;
+    }
+
+    // ---- the playlist's right-click menu (D-020) ----
+
+    /// Whether one of mdplay's popups is open (win.rs's repeat rule asks).
+    pub fn popup_open(&self) -> bool {
+        self.menu.is_some() || self.ctx.is_some()
+    }
+
+    /// The level and row win.rs arms the hover timer for, if any.
+    pub fn dwell_key(&self) -> Option<(usize, usize)> {
+        self.ctx.as_ref().and_then(|c| c.dwell_key())
+    }
+
+    /// The hover timer fired: the submenu of the row rested on opens.
+    pub fn dwell_elapsed(&mut self) {
+        if self.ctx.as_mut().is_some_and(|c| c.dwell_elapsed()) {
+            self.dirty = true;
+        }
+    }
+
+    /// A right press: the selection it makes, and the arming whose release asks for the menu.
+    pub fn right_down(&mut self, px: i32, py: i32) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        // A press on the order dropdown or the main menu closes it, as it does for mdplay's other
+        // popups.
+        if self.menu.is_some() {
+            self.close_menu();
+            return;
+        }
+        if self.ctx.is_some() {
+            let inside = self.ctx.as_mut().is_some_and(|c| c.press(x, y));
+            if inside {
+                self.dirty = true;
+                return;
+            }
+            // The press missed every level. It closes the menu here; the playlist press below is
+            // what opens the new one at this row when the button comes up (D-020).
+            self.close_context();
+        }
+        // A drag in progress owns the pointer.
+        if self.pressed != Hit::None
+            || self.vol_drag
+            || self.seek_drag.is_some()
+            || self.split_drag.is_some()
+            || self.playlist.is_dragging()
+        {
+            return;
+        }
+        let Some(r) = self.playlist_rect() else {
+            return;
+        };
+        if !r.contains(x, y) || self.playlist.on_scrollbar(r, x, y) {
+            return;
+        }
+        self.playlist_keys = true;
+        self.right_armed = true;
+        self.dirty = true;
+        match self.playlist.row_kind_at(r, x, y) {
+            Some(playlist::rows::Row::Item(i)) => {
+                // foobar2000's selection is about to become this row: show it at once.
+                if !self.playlist.is_selected(i) {
+                    self.playlist.mark_selected(i);
+                }
+                self.pending.push(Action::PlCtxSelect(i, 1));
+            }
+            Some(playlist::rows::Row::Header(g)) => {
+                // A header means its album, as Default UI's list treats it.
+                if let Some((start, len)) = self.playlist.group_range(g) {
+                    self.pending.push(Action::PlCtxSelect(start, len));
+                }
+            }
+            // Below the rows: nothing is selected, and foobar2000's menu for that is shown.
+            None => self.pending.push(Action::PlCtxSelect(0, 0)),
+        }
+    }
+
+    /// A right release: the menu choice, or the request for a menu at the playlist.
+    pub fn right_up(&mut self, px: i32, py: i32, shift: bool) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        let armed = std::mem::replace(&mut self.right_armed, false);
+        if self.ctx.is_some() {
+            let pick = self.ctx.as_mut().map(|c| c.release(x, y));
+            match pick {
+                Some(ctxmenu::Pick::Run(id)) => self.choose_context(id),
+                Some(ctxmenu::Pick::Changed) => self.dirty = true,
+                _ => {}
+            }
+            return;
+        }
+        if !armed {
+            return;
+        }
+        if let Some(r) = self.playlist_rect()
+            && r.contains(x, y)
+            && !self.playlist.on_scrollbar(r, x, y)
+        {
+            self.pending.push(Action::CtxOpen {
+                x,
+                y,
+                full: shift,
+                keyboard: false,
+            });
+            self.dirty = true;
+        }
+    }
+
+    /// `WM_CONTEXTMENU` from the keyboard: the menu at the focused row, scrolled into view.
+    pub fn context_key(&mut self, full: bool) {
+        if self.popup_open()
+            || !self.playlist_keys
+            || self.playlist.count() == 0
+            || self.playlist.focus().is_none()
+        {
+            return;
+        }
+        let Some(r) = self.playlist_rect() else {
+            return;
+        };
+        // What `list_keys` does for a key: the rows it brings into view are read here.
+        if self.playlist.reveal(r) {
+            self.dirty = true;
+        }
+        let Some(row) = self
+            .playlist
+            .focus()
+            .and_then(|i| self.playlist.item_rect(r, i))
+        else {
+            return;
+        };
+        self.pending.push(Action::CtxOpen {
+            x: row.cx(),
+            y: row.cy(),
+            full,
+            keyboard: true,
+        });
+        self.dirty = true;
+    }
+
+    /// `WM_CONTEXTMENU` with a point in the client area, in client pixels.
+    pub fn context_at(&mut self, px: i32, py: i32, shift: bool) {
+        if self.popup_open() {
+            return;
+        }
+        self.right_down(px, py);
+        self.right_up(px, py, shift);
+    }
+
+    /// Shows the menu the shim built for generation `generation`, at a logical point. False when the rows
+    /// are not a menu, or it is empty: the caller releases `generation`.
+    pub fn show_context_menu(
+        &mut self,
+        generation: u32,
+        rows: Vec<CtxRow>,
+        x: f32,
+        y: f32,
+        keyboard: bool,
+    ) -> bool {
+        let Some(root) = ctxmenu::tree(&rows) else {
+            return false;
+        };
+        let Some(cascade) = ctxmenu::Cascade::new(root, x, y, keyboard) else {
+            return false;
+        };
+        self.ctx = Some(cascade);
+        self.ctx_gen = generation;
+        self.menu = None;
+        self.dirty = true;
+        true
+    }
+
+    /// Closes the menu and releases the one the shim keeps.
+    pub fn close_context(&mut self) {
+        if self.ctx.take().is_some() {
+            self.pending.push(Action::CtxClose(self.ctx_gen));
+            self.dirty = true;
+        }
+        self.right_armed = false;
+    }
+
+    /// Runs a command of the open menu: only the run is queued, since a close before it would
+    /// release the menu the run needs.
+    fn choose_context(&mut self, id: u32) {
+        self.ctx = None;
+        self.pending.push(Action::CtxRun {
+            generation: self.ctx_gen,
+            id,
+        });
+        self.dirty = true;
+    }
+
+    /// The window lost the pointer's reason to show a popup (focus, a modal state, the frame): the
+    /// playlist's menu closes. The order dropdown and the main menu are left as they are for now.
+    pub fn close_popups_on_deactivate(&mut self) {
+        self.close_context();
+    }
+
+    /// Runs the queued actions against the host the way win.rs's `run_actions` does, for the tests
+    /// and the shot runner, which have no window. The real one keeps the app unborrowed and holds
+    /// no capture; here there is neither. Toolbar actions are left to the caller.
+    #[cfg(test)]
+    pub fn apply_actions(&mut self) {
+        loop {
+            let acts = std::mem::take(&mut self.pending);
+            if acts.is_empty() {
+                break;
+            }
+            for act in &acts {
+                match act {
+                    Action::PlSelect(i) => host::pl_select(*i),
+                    Action::PlPlay(i) => host::pl_play(*i),
+                    Action::PlCtxSelect(f, n) => host::pl_context_select(*f, *n),
+                    Action::CtxOpen {
+                        x,
+                        y,
+                        full,
+                        keyboard,
+                    } => {
+                        if let Some((generation, rows)) = host::ctx_build(*full)
+                            && !self.show_context_menu(generation, rows, *x, *y, *keyboard)
+                        {
+                            host::ctx_close(generation);
+                        }
+                    }
+                    Action::CtxRun { generation, id } => {
+                        host::ctx_run(*generation, *id);
+                    }
+                    Action::CtxClose(generation) => host::ctx_close(*generation),
+                    _ => {}
+                }
+            }
+            self.refresh();
+        }
+    }
+
+    /// The typed character (`WM_CHAR`), which is what the layout typed. True when the menu used it.
+    pub fn char_in(&mut self, ch: char) -> bool {
+        if self.ctx.is_none() {
+            return false;
+        }
+        let pick = self
+            .ctx
+            .as_mut()
+            .map(|c| c.char_in(ch))
+            .unwrap_or(ctxmenu::Pick::None);
+        match pick {
+            ctxmenu::Pick::Run(id) => {
+                self.choose_context(id);
+                true
+            }
+            ctxmenu::Pick::Close => {
+                self.close_context();
+                true
+            }
+            ctxmenu::Pick::Pass => false,
+            ctxmenu::Pick::None | ctxmenu::Pick::Changed => {
+                self.dirty = true;
+                true
+            }
+        }
     }
 
     fn choose(&mut self, c: Choice) {

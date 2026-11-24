@@ -35,6 +35,19 @@ unsafe extern "C" {
     fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32) -> i32;
     fn mdp_host_pl_select(index: i32);
     fn mdp_host_pl_play(index: i32);
+    fn mdp_host_pl_context_select(first: i32, count: i32);
+    fn mdp_host_ctx_build(view: i32, generation: *mut u32) -> i32;
+    fn mdp_host_ctx_row(
+        i: i32,
+        kind: *mut i32,
+        depth: *mut i32,
+        flags: *mut u32,
+        id: *mut i32,
+        label: *mut c_char,
+        cap: i32,
+    ) -> i32;
+    fn mdp_host_ctx_run(generation: u32, id: i32) -> i32;
+    fn mdp_host_ctx_close(generation: u32);
     fn mdp_host_cmd(cmd: i32);
     fn mdp_host_key(vk: u32) -> i32;
     fn mdp_host_cfg_get(buf: *mut c_char, cap: i32) -> i32;
@@ -58,6 +71,9 @@ pub const CMD_SWITCH_DEFAULT_UI: i32 = 2;
 
 /// The active playlist's items changed: re-read and re-format the rows.
 pub const EV_PLAYLIST: i32 = 8;
+/// The `EV_PLAYLIST` value that says only the items' info changed (a tag or statistics write, the
+/// info read after an add), not the items: the right-click menu stays open for it (D-020).
+pub const EV_PLAYLIST_INFO: f64 = 1.0;
 /// The active playlist's selection or focus changed: re-read, keep the formatted rows.
 pub const EV_SELECTION: i32 = 9;
 /// The album groups `pl_groups` answered "pending" for are ready: ask again (D-018).
@@ -66,6 +82,46 @@ pub const EV_GROUPS: i32 = 10;
 pub const ROW_SCRIPTS_MAX: usize = 16;
 /// Bytes one formatted text may take in a row, its NUL included (`MDP_CELL_MAX`).
 pub const CELL_MAX: usize = 1024;
+
+/// Rows one playlist menu has at most (`MDP_CTX_ROWS_MAX`).
+pub const CTX_ROWS_MAX: usize = 4096;
+/// The deepest a popup is listed at before its children are cut (`MDP_CTX_DEPTH_MAX`).
+pub const CTX_DEPTH_MAX: usize = 16;
+/// Bytes one menu label may take, its NUL included (`MDP_CTX_LABEL_MAX`).
+pub const CTX_LABEL_MAX: usize = 512;
+
+pub const CTX_COMMAND: i32 = 0;
+pub const CTX_POPUP: i32 = 1;
+pub const CTX_SEPARATOR: i32 = 2;
+pub const CTX_CHECKED: u32 = 1;
+pub const CTX_DISABLED: u32 = 2;
+pub const CTX_RADIO: u32 = 4;
+pub const CTX_REDUCED: i32 = 0;
+pub const CTX_FULL: i32 = 1;
+
+/// What one row of foobar2000's playlist menu is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtxKind {
+    /// A command, with the id `ctx_run` names it by.
+    Command(u32),
+    /// A submenu: its children are the rows after it at depth + 1.
+    Popup,
+    /// A rule between items.
+    Separator,
+}
+
+/// One row of the playlist menu as the shim copied it (D-020).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtxRow {
+    pub kind: CtxKind,
+    pub depth: usize,
+    pub enabled: bool,
+    pub checked: bool,
+    pub radio: bool,
+    /// The name foobar2000 gives it: `&` is a literal `&` and a tab, when present, is followed by
+    /// the shortcut.
+    pub label: String,
+}
 
 /// The active playlist's album groups, as `pl_groups` found them.
 #[derive(Clone, Debug, PartialEq)]
@@ -261,6 +317,92 @@ pub fn pl_play(index: usize) {
         unsafe { mdp_host_pl_play(i) }
     }
 }
+
+/// The selection a right-click makes in the active playlist: `count` items from `first`, or
+/// nothing for `count` 0 (D-020, as Default UI's list does). Values over `i32::MAX` are not called.
+pub fn pl_context_select(first: usize, count: usize) {
+    if let (Ok(f), Ok(n)) = (i32::try_from(first), i32::try_from(count)) {
+        unsafe { mdp_host_pl_context_select(f, n) }
+    }
+}
+
+/// Builds foobar2000's menu for the active playlist's selection and reads its rows: the kept
+/// menu's generation (never 0 while a menu is kept) and its rows, depth first. `None` when the
+/// build or a row read failed, a kind is unknown, a command id or a depth is negative; the shim has
+/// already released the kept menu then (the wrapper asks it to). `Some((0, vec![]))` is an empty
+/// menu: nothing is kept.
+pub fn ctx_build(full: bool) -> Option<(u32, Vec<CtxRow>)> {
+    let view = if full { CTX_FULL } else { CTX_REDUCED };
+    let mut generation: u32 = 0;
+    let n = unsafe { mdp_host_ctx_build(view, &mut generation) };
+    let count = usize::try_from(n).ok()?;
+    if count == 0 {
+        return Some((0, Vec::new()));
+    }
+    // The shim never says more than the cap; a wild one is cut there rather than trusted.
+    let count = count.min(CTX_ROWS_MAX);
+    let mut rows: Vec<CtxRow> = Vec::new();
+    if rows.try_reserve_exact(count).is_err() {
+        ctx_close(generation);
+        return None;
+    }
+    for i in 0..count {
+        match read_ctx_row(i) {
+            Some(row) => rows.push(row),
+            None => {
+                // The menu these rows came from is of no use without them.
+                ctx_close(generation);
+                return None;
+            }
+        }
+    }
+    Some((generation, rows))
+}
+
+/// Row `i` of the kept menu, or None when the shim refused it or its numbers make no sense.
+fn read_ctx_row(i: usize) -> Option<CtxRow> {
+    let index = i32::try_from(i).ok()?;
+    let (mut kind, mut depth, mut flags, mut id) = (0i32, 0i32, 0u32, 0i32);
+    let mut buf = vec![0u8; CTX_LABEL_MAX];
+    let n = unsafe {
+        mdp_host_ctx_row(
+            index,
+            &mut kind,
+            &mut depth,
+            &mut flags,
+            &mut id,
+            buf.as_mut_ptr().cast(),
+            CTX_LABEL_MAX as i32,
+        )
+    };
+    let n = usize::try_from(n).ok()?;
+    let label = String::from_utf8_lossy(buf.get(..n)?).into_owned();
+    let kind = match kind {
+        CTX_COMMAND => CtxKind::Command(u32::try_from(id).ok()?),
+        CTX_POPUP => CtxKind::Popup,
+        CTX_SEPARATOR => CtxKind::Separator,
+        _ => return None,
+    };
+    Some(CtxRow {
+        kind,
+        depth: usize::try_from(depth).ok()?,
+        enabled: flags & CTX_DISABLED == 0,
+        checked: flags & CTX_CHECKED != 0,
+        radio: flags & CTX_RADIO != 0,
+        label,
+    })
+}
+
+/// Runs command `id` of the menu of generation `generation`; the shim releases that menu. False when
+/// nothing ran (a generation that is not the kept one, or an id that is no command of it).
+pub fn ctx_run(generation: u32, id: u32) -> bool {
+    i32::try_from(id).is_ok_and(|id| unsafe { mdp_host_ctx_run(generation, id) != 0 })
+}
+
+/// Releases the menu of generation `generation` when it is the one kept.
+pub fn ctx_close(generation: u32) {
+    unsafe { mdp_host_ctx_close(generation) }
+}
 pub fn cmd(cmd: i32) {
     unsafe { mdp_host_cmd(cmd) }
 }
@@ -330,6 +472,16 @@ pub mod fake {
         pub pl_groups_raw: Option<Vec<i32>>,
         /// The script `pl_groups` was last asked with.
         pub pl_group_script: String,
+        /// The playlist menu the shim last built: kind, depth, flags, command id, label.
+        pub ctx_rows: Vec<(i32, i32, u32, i32, String)>,
+        /// Makes `ctx_build` answer -1 and keep nothing.
+        pub ctx_build_fails: bool,
+        /// Makes `ctx_row` answer -1 for that row.
+        pub ctx_row_fails: Option<usize>,
+        /// The generation counter: every build takes the next one, skipping 0.
+        pub ctx_gen: u32,
+        /// The kept menu's generation, if one is kept.
+        pub ctx_kept: Option<u32>,
         /// Keys the shortcut manager "handles".
         pub handled_keys: Vec<u32>,
         pub placement: String,
@@ -648,6 +800,156 @@ pub mod fake {
             i32::from(h.handled_keys.contains(&vk))
         })
     }
+    /// `mdp_host_pl_context_select`'s rule, as the shim's `ctx_select_plan` has it: `count` 0
+    /// clears whatever `first` says, an invalid range changes nothing, an all-selected range keeps
+    /// its selection, any other becomes exactly the range; a range that acts takes the focus.
+    pub unsafe fn mdp_host_pl_context_select(first: i32, count: i32) {
+        with(|h| {
+            h.calls.push(format!("pl_ctx_select {first} {count}"));
+            let n = h.pl.len();
+            if h.pl_selected.len() < n {
+                h.pl_selected.resize(n, false);
+            }
+            if count == 0 {
+                h.pl_selected.iter_mut().for_each(|s| *s = false);
+                return;
+            }
+            let (Ok(f), Ok(c)) = (usize::try_from(first), usize::try_from(count)) else {
+                return;
+            };
+            if f >= n || c > n - f {
+                return;
+            }
+            if !h.pl_selected[f..f + c].iter().all(|s| *s) {
+                h.pl_selected.iter_mut().for_each(|s| *s = false);
+                h.pl_selected[f..f + c].iter_mut().for_each(|s| *s = true);
+            }
+            h.pl_focus = first;
+        });
+    }
+    pub unsafe fn mdp_host_ctx_build(view: i32, generation: *mut u32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("ctx_build {view}"));
+            h.ctx_gen = h.ctx_gen.wrapping_add(1);
+            if h.ctx_gen == 0 {
+                h.ctx_gen = 1;
+            }
+            // A build releases the one kept before, whatever it turns out to keep.
+            h.ctx_kept = None;
+            if !generation.is_null() {
+                // SAFETY: the wrapper passes room for one generation.
+                unsafe { generation.write(0) };
+            }
+            if h.ctx_build_fails || h.ctx_rows.is_empty() {
+                return if h.ctx_build_fails { -1 } else { 0 };
+            }
+            if !generation.is_null() {
+                // SAFETY: as above.
+                unsafe { generation.write(h.ctx_gen) };
+            }
+            h.ctx_kept = Some(h.ctx_gen);
+            h.ctx_rows.len() as i32
+        })
+    }
+    pub unsafe fn mdp_host_ctx_row(
+        i: i32,
+        kind: *mut i32,
+        depth: *mut i32,
+        flags: *mut u32,
+        id: *mut i32,
+        label: *mut c_char,
+        cap: i32,
+    ) -> i32 {
+        if kind.is_null() || depth.is_null() || flags.is_null() || id.is_null() || cap <= 0 {
+            return -1;
+        }
+        let row = with(|h| {
+            let i = usize::try_from(i).ok()?;
+            if h.ctx_row_fails == Some(i) {
+                return None;
+            }
+            h.ctx_rows.get(i).cloned()
+        });
+        let Some((k, d, f, idv, text)) = row else {
+            return -1;
+        };
+        // SAFETY: the wrapper passes writable scalars and a buffer of `cap` bytes; `utf8_cut`
+        // keeps `n` at or under `cap - 1`.
+        unsafe {
+            kind.write(k);
+            depth.write(d);
+            flags.write(f);
+            id.write(idv);
+        }
+        let n = utf8_cut(text.as_bytes(), cap as usize - 1);
+        // SAFETY: as above, and the NUL lands inside the buffer.
+        unsafe {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), label.cast::<u8>(), n);
+            label.cast::<u8>().add(n).write(0);
+        }
+        n as i32
+    }
+    pub unsafe fn mdp_host_ctx_run(generation: u32, id: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("ctx_run {generation} {id}"));
+            if h.ctx_kept != Some(generation) {
+                return 0;
+            }
+            h.ctx_kept = None;
+            let command = h
+                .ctx_rows
+                .iter()
+                .any(|(k, _, _, i, _)| *k == CTX_COMMAND && *i == id);
+            i32::from(command)
+        })
+    }
+    pub unsafe fn mdp_host_ctx_close(generation: u32) {
+        with(|h| {
+            h.calls.push(format!("ctx_close {generation}"));
+            if h.ctx_kept == Some(generation) {
+                h.ctx_kept = None;
+            }
+        });
+    }
+
+    /// A Default UI-like playlist menu: commands, submenus two levels deep, separators, a checked
+    /// item, a disabled one, a name with a `&` and one with a shortcut after a tab.
+    pub fn fake_menu() {
+        use CTX_CHECKED as C;
+        use CTX_DISABLED as D;
+        with(|h| {
+            h.ctx_rows = vec![
+                (CTX_COMMAND, 0, 0, 0, "Play".into()),
+                (CTX_COMMAND, 0, 0, 1, "Remove".into()),
+                (CTX_COMMAND, 0, 0, 2, "Crop".into()),
+                (CTX_POPUP, 0, 0, -1, "Sort".into()),
+                (CTX_COMMAND, 1, 0, 3, "Sort by artist".into()),
+                (CTX_COMMAND, 1, 0, 4, "Sort by album".into()),
+                (CTX_COMMAND, 1, 0, 5, "Randomize".into()),
+                (CTX_SEPARATOR, 0, 0, -1, String::new()),
+                (CTX_POPUP, 0, 0, -1, "Utilities".into()),
+                (CTX_POPUP, 1, 0, -1, "ReplayGain".into()),
+                (CTX_COMMAND, 2, 0, 6, "Scan per-file track gain".into()),
+                (CTX_COMMAND, 2, 0, 7, "Apply album gain".into()),
+                (CTX_POPUP, 1, 0, -1, "Convert".into()),
+                (CTX_POPUP, 1, 0, -1, "Tagging".into()),
+                (CTX_SEPARATOR, 0, 0, -1, String::new()),
+                (CTX_COMMAND, 0, C, 8, "Repeat one".into()),
+                (CTX_COMMAND, 0, D, 9, "Remove duplicates".into()),
+                (CTX_COMMAND, 0, 0, 10, "Rock & Roll test".into()),
+                (CTX_COMMAND, 0, 0, 11, "Properties\tAlt+Enter".into()),
+            ];
+        });
+    }
+
+    /// `n` commands in one level, for the full menu's shot and the frame-time case.
+    pub fn fake_menu_long(n: usize) {
+        with(|h| {
+            h.ctx_rows = (0..n)
+                .map(|i| (CTX_COMMAND, 0, 0, i as i32, format!("Command {}", i + 1)))
+                .collect();
+        });
+    }
     pub unsafe fn mdp_host_cfg_get(buf: *mut c_char, cap: i32) -> i32 {
         let s = with(|h| h.placement.clone());
         put(&s, buf, cap)
@@ -679,5 +981,72 @@ pub mod fake {
             .to_string_lossy()
             .into_owned();
         with(|h| h.calls.push(format!("log {t}")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake;
+    use super::*;
+
+    fn calls() -> Vec<String> {
+        fake::with(|h| h.calls.clone())
+    }
+
+    #[test]
+    fn ctx_build_refuses_a_failed_row_read_or_an_unknown_kind() {
+        fake::reset();
+        fake::fake_menu();
+        let (generation, rows) = ctx_build(false).expect("a menu");
+        assert_eq!(generation, 1);
+        assert_eq!(rows.len(), 19);
+        assert_eq!(rows[0].kind, CtxKind::Command(0));
+        assert_eq!(rows[3].kind, CtxKind::Popup);
+        assert_eq!(rows[7].kind, CtxKind::Separator);
+        assert!(rows[15].checked, "the checked fixture item");
+        assert!(!rows[16].enabled, "the disabled one");
+        assert_eq!(fake::with(|h| h.ctx_kept), Some(generation));
+
+        // A row the shim refuses: no menu at all, and the one just built is released with its own
+        // generation rather than left to be acted on by a stale request.
+        fake::with(|h| h.ctx_row_fails = Some(4));
+        assert_eq!(ctx_build(false), None);
+        assert_eq!(
+            fake::with(|h| h.ctx_kept),
+            None,
+            "the kept menu was released"
+        );
+        assert!(
+            calls().iter().any(|c| c == "ctx_close 2"),
+            "released by generation: {:?}",
+            calls()
+        );
+
+        // An unknown kind, a negative command id and a negative depth are each refused.
+        fake::with(|h| {
+            h.ctx_row_fails = None;
+            h.ctx_rows[0].0 = 7;
+        });
+        assert_eq!(ctx_build(false), None);
+        fake::fake_menu();
+        fake::with(|h| h.ctx_rows[0].3 = -1);
+        assert_eq!(ctx_build(false), None, "a command with no id");
+        fake::fake_menu();
+        fake::with(|h| h.ctx_rows[1].1 = -1);
+        assert_eq!(ctx_build(false), None, "a negative depth");
+
+        // A failed build keeps nothing and is no menu; an empty one is an empty menu.
+        fake::with(|h| h.ctx_build_fails = true);
+        assert_eq!(ctx_build(false), None);
+        fake::with(|h| {
+            h.ctx_build_fails = false;
+            h.ctx_rows.clear();
+        });
+        assert_eq!(ctx_build(true), Some((0, Vec::new())));
+        assert!(
+            calls().iter().any(|c| c == "ctx_build 1"),
+            "the full menu was asked for: {:?}",
+            calls()
+        );
     }
 }

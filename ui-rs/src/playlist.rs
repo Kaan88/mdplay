@@ -452,6 +452,29 @@ impl Playlist {
         })
     }
 
+    /// The items group `g` holds: its first item and how many. None when there is no such group
+    /// (a flat view has none). A right press on a header selects exactly this, as Default UI does
+    /// (D-020).
+    pub fn group_range(&self, g: usize) -> Option<(usize, usize)> {
+        let map = self.map();
+        let start = map.group_start(g)?;
+        let end = map.group_start(g + 1).unwrap_or(self.count);
+        Some((start, end.saturating_sub(start)))
+    }
+
+    /// The rectangle item `item` is drawn in, in logical px, when it is whole inside a view of
+    /// `rect`: where the keyboard's menu opens (`context_key`), and nothing is asked of a row the
+    /// view does not show.
+    pub fn item_rect(&self, rect: Rect, item: usize) -> Option<Rect> {
+        if item >= self.count {
+            return None;
+        }
+        let y = rect.y + self.map().row_of(item) as f32 * ROW_H - self.scroll;
+        let r = Rect::new(rect.x, y, rect.w, ROW_H);
+        let whole = y >= rect.y - 0.01 && r.bottom() <= rect.bottom() + 0.01;
+        whole.then_some(r)
+    }
+
     /// A press inside the view. On the scrollbar it starts a drag and returns None; on an item
     /// row it returns the item the caller should select; on a header, None.
     pub fn press(&mut self, rect: Rect, x: f32, y: f32) -> Option<usize> {

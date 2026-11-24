@@ -5,9 +5,11 @@
 //
 // Nothing here may throw, underflow or read outside the data it is given (rule 10): every bound is
 // checked before it is used, and the only byte arithmetic is index arithmetic over the caller's
-// sizes.
+// sizes. The one exception is `ctx_flatten`, which allocates and calls the node type's methods
+// (component code when `N` is `contextmenu_node`); it is only called inside `MDP_TRY`.
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -125,3 +127,105 @@ struct group_fsm {
         return install;
     }
 };
+
+// ---- the playlist's right-click menu (Phase 3 slice 2b, D-020) --------------------------------
+// The row limits and the SDK's node types and flags as plain integers, so the walk can be tested
+// without the SDK; host.cpp static_asserts every one of them against mdplay_abi.h and contextmenu.h.
+inline constexpr int32_t k_ctx_rows_max = 4096;
+inline constexpr int32_t k_ctx_depth_max = 16;
+inline constexpr int32_t k_ctx_label_max = 512;
+inline constexpr int k_sdk_group = 0, k_sdk_command = 1, k_sdk_separator = 2;
+inline constexpr unsigned k_sdk_checked = 1, k_sdk_disabled = 2, k_sdk_grayed = 4, k_sdk_radio = 8;
+
+// The ABI's own kind and flag bits, named so the walk carries no bare numbers; host.cpp
+// static_asserts them against MDP_CTX_*.
+inline constexpr int32_t k_ctx_command = 0, k_ctx_popup = 1, k_ctx_separator = 2;
+inline constexpr uint32_t k_ctx_checked = 1, k_ctx_disabled = 2, k_ctx_radio = 4;
+
+struct ctx_row {
+    int32_t kind = k_ctx_separator, depth = 0;
+    uint32_t flags = 0;
+    int32_t id = -1;
+    std::string label;
+};
+
+// mdp_ctx_flag bits from the SDK's display flags: checked (a radio bit implies checked, as the SDK
+// documents it is set together with the checked bit), and disabled for either disabled or grayed.
+inline uint32_t ctx_flags(unsigned sdk) {
+    uint32_t f = 0;
+    if (sdk & (k_sdk_checked | k_sdk_radio)) f |= k_ctx_checked;
+    if (sdk & k_sdk_radio) f |= k_ctx_radio;
+    if (sdk & (k_sdk_disabled | k_sdk_grayed)) f |= k_ctx_disabled;
+    return f;
+}
+
+enum ctx_sel { ctx_sel_ignore, ctx_sel_keep, ctx_sel_replace, ctx_sel_clear };
+
+// What mdp_host_pl_context_select does, in this order: count == 0 -> clear (any first, any n);
+// first < 0, count < 0, first >= n or count > n - first (no overflow: compared as size_t after the
+// sign checks) -> ignore; all_selected -> keep; else replace. `all_selected` is only read for a
+// valid range.
+inline ctx_sel ctx_select_plan(int32_t first, int32_t count, size_t n, bool all_selected) {
+    if (count == 0) return ctx_sel_clear;
+    if (first < 0 || count < 0) return ctx_sel_ignore;
+    const size_t f = static_cast<size_t>(first), c = static_cast<size_t>(count);
+    if (f >= n || c > n - f) return ctx_sel_ignore;
+    return all_selected ? ctx_sel_keep : ctx_sel_replace;
+}
+
+// Generations: the next one after g, skipping 0; whether a request for `gen` may act on the kept
+// menu (held: a menu is kept; cur: its generation).
+inline uint32_t ctx_gen_next(uint32_t g) {
+    const uint32_t next = g + 1u;
+    return next ? next : 1u;
+}
+inline bool ctx_gen_ok(bool held, uint32_t cur, uint32_t gen) {
+    return held && gen != 0 && gen == cur;
+}
+
+// The depth-first walk: the children of `parent` are appended at `depth`, a popup followed by its
+// own children at depth + 1. Every guard below is one the SDK's own win32_build_menu has (a null
+// child, a negative command id), plus the unknown-type skip and the two caps. A row's label is cut
+// with utf8_cut, so a long name never splits a character. Returns true when a cap cut something
+// off, which the caller reports once.
+template <class N> bool ctx_flatten(N* parent, int32_t depth, std::vector<ctx_row>& out) {
+    bool cut = false;
+    // Only a group has children; get_num_children() is never asked of a command or a separator.
+    if (!parent || static_cast<int>(parent->get_type()) != k_sdk_group) return cut;
+    const size_t count = static_cast<size_t>(parent->get_num_children());
+    for (size_t i = 0; i < count; ++i) {
+        if (out.size() >= static_cast<size_t>(k_ctx_rows_max)) return true;
+        N* child = parent->get_child(i);
+        if (!child) continue;
+        const int type = static_cast<int>(child->get_type());
+        if (type != k_sdk_group && type != k_sdk_command && type != k_sdk_separator) continue;
+        const char* name = child->get_name();
+        ctx_row row;
+        row.depth = depth;
+        if (type == k_sdk_separator) {
+            // A separator carries a name ("---") that is never shown; its row is its position only.
+            row.kind = k_ctx_separator;
+        } else {
+            row.flags = ctx_flags(child->get_display_flags());
+            if (type == k_sdk_command) {
+                const int id = static_cast<int>(child->get_id());
+                if (id < 0) continue;
+                row.kind = k_ctx_command;
+                row.id = static_cast<int32_t>(id);
+            } else {
+                row.kind = k_ctx_popup;
+            }
+        }
+        if (name && type != k_sdk_separator) {
+            const size_t n = strlen(name);
+            row.label.assign(name, utf8_cut(name, n, static_cast<size_t>(k_ctx_label_max - 1)));
+        }
+        out.push_back(std::move(row));
+        if (type == k_sdk_group) {
+            // A popup that would sit at the depth cap is listed with no children.
+            if (depth + 1 >= k_ctx_depth_max) cut = true;
+            else if (ctx_flatten(child, depth + 1, out)) cut = true;
+        }
+    }
+    return cut;
+}

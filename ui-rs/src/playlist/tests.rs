@@ -943,6 +943,21 @@ fn abi_constants_match_the_header() {
         format!("MDP_EV_GROUPS={},", host::EV_GROUPS),
         format!("#defineMDP_ROW_SCRIPTS_MAX{}", host::ROW_SCRIPTS_MAX),
         format!("#defineMDP_CELL_MAX{}", host::CELL_MAX),
+        // The playlist menu's limits, kinds, flags and views (D-020).
+        format!("#defineMDP_CTX_ROWS_MAX{}", host::CTX_ROWS_MAX),
+        format!("#defineMDP_CTX_DEPTH_MAX{}", host::CTX_DEPTH_MAX),
+        format!("#defineMDP_CTX_LABEL_MAX{}", host::CTX_LABEL_MAX),
+        format!("MDP_CTX_COMMAND={},", host::CTX_COMMAND),
+        format!("MDP_CTX_POPUP={},", host::CTX_POPUP),
+        format!("MDP_CTX_SEPARATOR={}", host::CTX_SEPARATOR),
+        format!("MDP_CTX_CHECKED={},", host::CTX_CHECKED),
+        format!("MDP_CTX_DISABLED={},", host::CTX_DISABLED),
+        format!("MDP_CTX_RADIO={}", host::CTX_RADIO),
+        format!("MDP_CTX_REDUCED={},", host::CTX_REDUCED),
+        format!("MDP_CTX_FULL={}", host::CTX_FULL),
+        // The playlist event's value 1 is the info-only change the menu stays open for.
+        "value:0theitemsthemselveschanged".to_string(),
+        "1onlytheirinfochanged".to_string(),
     ] {
         assert!(h.contains(&want), "mdplay_abi.h has no {want}");
     }

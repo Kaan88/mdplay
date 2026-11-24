@@ -4,6 +4,7 @@
 //! The exported `mdp_ui_*` functions are the Rust half of component/src/mdplay_abi.h. None of them
 //! may unwind into C++, so each runs inside `guard`.
 
+mod ctxmenu;
 mod host;
 pub mod layout;
 mod playlist;

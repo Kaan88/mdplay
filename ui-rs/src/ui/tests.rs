@@ -1203,18 +1203,10 @@ fn queued(a: &App) -> Vec<String> {
     a.pending.iter().map(|x| format!("{x:?}")).collect()
 }
 
-/// Runs the queued actions against the fake host, as win.rs would, then re-reads. Only the
-/// playlist actions are applied; anything else (a toolbar click) is just dropped.
+/// Runs the queued actions against the fake host, as win.rs would, then re-reads. The app does the
+/// running (`apply_actions`), so the tests see what the real path does.
 fn apply(a: &mut App) {
-    let acts = std::mem::take(&mut a.pending);
-    for act in &acts {
-        match act {
-            Action::PlSelect(i) => unsafe { fake::mdp_host_pl_select(*i as i32) },
-            Action::PlPlay(i) => unsafe { fake::mdp_host_pl_play(*i as i32) },
-            _ => {}
-        }
-    }
-    a.refresh();
+    a.apply_actions();
 }
 
 #[test]
@@ -1512,13 +1504,13 @@ fn a_playlist_event_drops_the_titles_and_a_selection_event_keeps_them() {
     a.refresh();
     assert_eq!(a.playlist.title(0), "1. Artist - Track 1");
     fake::with(|h| h.pl[0] = "Edited".into());
-    a.event(host::EV_SELECTION);
+    a.event(host::EV_SELECTION, 0.0);
     assert_eq!(
         a.playlist.title(0),
         "1. Artist - Track 1",
         "a selection change keeps the formatted rows"
     );
-    a.event(host::EV_PLAYLIST);
+    a.event(host::EV_PLAYLIST, 0.0);
     assert_eq!(a.playlist.title(0), "Edited");
 }
 
@@ -1669,7 +1661,7 @@ fn the_groups_event_regroups_and_keeps_the_formatted_cells() {
     a.refresh();
     assert_eq!(a.playlist.rows(), 33);
     fake::with(|h| h.calls.clear());
-    a.event(host::EV_GROUPS);
+    a.event(host::EV_GROUPS, 0.0);
     assert_eq!(calls_of("pl_groups"), ["pl_groups 0", "pl_groups 3"]);
     assert!(calls_of("pl_row").is_empty(), "the cells are kept");
     assert!(calls_of("pl_gtext").is_empty(), "and the headers");
@@ -1731,4 +1723,531 @@ fn a_double_click_on_a_header_plays_nothing() {
     a.mouse_move(x, y, false);
     a.double_click(x, y);
     assert!(queued(&a).is_empty(), "nothing selected, nothing played");
+}
+
+// ---- the playlist's right-click menu (D-020) ----
+
+/// An app over an active playlist whose menu the fake answers with the Default UI-like fixture.
+fn menu_app(n: usize) -> App {
+    let mut a = app();
+    fake_playlist(n);
+    fake::fake_menu();
+    a.refresh();
+    a
+}
+
+/// A right press and release at a logical point, in pixels as a posted message carries them.
+fn right_click(a: &mut App, x: f32, y: f32, shift: bool) {
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.right_down(px, py);
+    a.right_up(px, py, shift);
+}
+
+/// Opens the menu at row `row` and runs the actions, as a right click does.
+fn open_menu_at(a: &mut App, row: usize) {
+    let (x, y) = row_point(a, row);
+    right_click(a, x as f32, y as f32, false);
+    apply(a);
+}
+
+/// Whether a queued action asks for a menu with these options, whatever its point.
+fn asks_for_menu(a: &App, full: bool, keyboard: bool) -> bool {
+    a.pending.iter().any(|act| {
+        matches!(
+            act,
+            Action::CtxOpen {
+                full: f,
+                keyboard: k,
+                ..
+            } if *f == full && *k == keyboard
+        )
+    })
+}
+
+#[test]
+fn a_right_press_on_an_unselected_row_selects_it_and_the_release_asks_for_the_menu() {
+    let mut a = menu_app(50);
+    let (x, y) = row_point(&a, 3);
+    a.right_down(x, y);
+    assert_eq!(queued(&a), ["PlCtxSelect(3, 1)"]);
+    // The overlay shows the selection at once, before foobar2000 has answered.
+    assert!(a.playlist.is_selected(3));
+    assert_eq!(a.playlist.focus(), Some(3));
+    assert!(!asks_for_menu(&a, false, false), "nothing asked yet");
+    a.right_up(x, y, false);
+    assert!(
+        asks_for_menu(&a, false, false),
+        "the release asks for the menu"
+    );
+    assert_eq!(queued(&a).len(), 2, "the selection, then the menu");
+    apply(&mut a);
+    // foobar2000 agrees, and the menu is open.
+    assert_eq!(fake::with(|h| h.pl_focus), 3);
+    assert_eq!(
+        fake::with(|h| h.pl_selected.iter().filter(|s| **s).count()),
+        1
+    );
+    assert!(a.ctx.is_some(), "the menu opened");
+}
+
+#[test]
+fn a_right_press_on_a_selected_row_keeps_the_selection_and_moves_the_focus() {
+    let mut a = menu_app(50);
+    fake::with(|h| {
+        h.pl_selected[2] = true;
+        h.pl_selected[3] = true;
+        h.pl_selected[4] = true;
+        h.pl_focus = 2;
+    });
+    a.refresh();
+    let (x, y) = row_point(&a, 3);
+    right_click(&mut a, x as f32, y as f32, false);
+    assert_eq!(queued(&a)[0], "PlCtxSelect(3, 1)");
+    apply(&mut a);
+    let sel = fake::with(|h| h.pl_selected.clone());
+    assert!(sel[2] && sel[3] && sel[4], "the selection stayed");
+    assert_eq!(sel.iter().filter(|s| **s).count(), 3);
+    assert_eq!(fake::with(|h| h.pl_focus), 3, "and the focus moved");
+}
+
+#[test]
+fn a_right_press_on_a_header_selects_its_album_unless_it_is_all_selected() {
+    let mut a = app();
+    grouped_playlist(30, 10);
+    fake::fake_menu();
+    a.refresh();
+    // Album 1's header is row 11; its items are 10..20.
+    let (x, y) = row_point(&a, 11);
+    a.right_down(x, y);
+    assert_eq!(queued(&a), ["PlCtxSelect(10, 10)"]);
+    a.right_up(x, y, false);
+    apply(&mut a);
+    let sel = fake::with(|h| h.pl_selected.clone());
+    assert!(sel[10..20].iter().all(|s| *s), "the album is the selection");
+    assert_eq!(sel.iter().filter(|s| **s).count(), 10);
+    assert_eq!(
+        fake::with(|h| h.pl_focus),
+        10,
+        "the focus is its first item"
+    );
+    // The same header, with the whole album already selected: the selection stays.
+    a.event(host::EV_SELECTION, 0.0);
+    a.paint();
+    let (x, y) = row_point(&a, 11);
+    right_click(&mut a, x as f32, y as f32, false);
+    apply(&mut a);
+    assert_eq!(
+        fake::with(|h| h.pl_selected.iter().filter(|s| **s).count()),
+        10,
+        "nothing else was selected"
+    );
+}
+
+#[test]
+fn a_right_press_below_the_rows_selects_nothing() {
+    let mut a = menu_app(3);
+    let r = playlist_area(&a);
+    let (x, y) = ((r.x + 40.0) as i32, (r.bottom() - 4.0) as i32);
+    a.right_down(x, y);
+    assert_eq!(queued(&a), ["PlCtxSelect(0, 0)"]);
+    a.right_up(x, y, false);
+    apply(&mut a);
+    assert_eq!(
+        fake::with(|h| h.pl_selected.iter().filter(|s| **s).count()),
+        0,
+        "the selection is empty"
+    );
+    assert!(
+        a.ctx.is_some(),
+        "foobar2000's menu for an empty selection is shown"
+    );
+}
+
+#[test]
+fn no_menu_from_the_scrollbar_or_outside_the_playlist() {
+    let mut a = menu_app(5_000);
+    let r = playlist_area(&a);
+    // The scrollbar.
+    let (x, y) = ((r.right() - 4.0) as i32, (r.y + 5.0) as i32);
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    assert!(queued(&a).is_empty(), "{:?}", queued(&a));
+    // The album art beside the playlist.
+    a.right_down(60, 300);
+    a.right_up(60, 300, false);
+    assert!(queued(&a).is_empty(), "{:?}", queued(&a));
+    assert!(a.ctx.is_none());
+}
+
+#[test]
+fn shift_at_the_release_asks_for_the_full_menu() {
+    let mut a = menu_app(50);
+    let (x, y) = row_point(&a, 2);
+    right_click(&mut a, x as f32, y as f32, true);
+    assert!(asks_for_menu(&a, true, false), "{:?}", queued(&a));
+    // Shift from the release only: the press alone does not know yet.
+    let mut a = menu_app(50);
+    let (x, y) = row_point(&a, 2);
+    a.right_down(x, y);
+    assert!(!asks_for_menu(&a, true, false));
+    a.right_up(x, y, true);
+    assert!(asks_for_menu(&a, true, false));
+}
+
+#[test]
+fn the_menu_key_opens_at_the_focused_row_after_scrolling_it_into_view() {
+    let mut a = menu_app(100);
+    assert!(!a.playlist_keys, "nothing holds the list keys yet");
+    a.context_key(false);
+    assert!(a.pending.is_empty(), "no keys, no menu");
+    // Click a row, then walk far away from it with End and back to the top so it is off screen.
+    let (x, y) = row_point(&a, 2);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    a.wheel(x, y, -30.0);
+    assert!(a.playlist.scroll() > 0.0);
+    a.context_key(false);
+    let r = playlist_area(&a);
+    let focus = a.playlist.focus().expect("a focused row");
+    assert!(
+        a.playlist.item_rect(r, focus).is_some(),
+        "the focused row is whole in the view again"
+    );
+    let row = a
+        .playlist
+        .item_rect(r, focus)
+        .expect("the row is on screen");
+    match a.pending.first() {
+        Some(Action::CtxOpen {
+            x,
+            y,
+            full,
+            keyboard,
+        }) => {
+            assert!(keyboard, "the keyboard's own menu");
+            assert!(!full);
+            assert_eq!(
+                (*x, *y),
+                (row.cx(), row.cy()),
+                "at the focused row's centre"
+            );
+        }
+        other => panic!("no menu asked for: {other:?}"),
+    }
+}
+
+#[test]
+fn the_menu_is_built_by_the_action_not_inside_the_app() {
+    let mut a = menu_app(50);
+    fake::with(|h| h.calls.clear());
+    let (x, y) = row_point(&a, 3);
+    right_click(&mut a, x as f32, y as f32, false);
+    assert!(calls_of("ctx_build").is_empty(), "the app built nothing");
+    assert!(a.ctx.is_none());
+    apply(&mut a);
+    assert_eq!(
+        calls_of("ctx_build"),
+        ["ctx_build 0"],
+        "the action built it"
+    );
+    assert!(a.ctx.is_some());
+}
+
+#[test]
+fn choosing_an_item_closes_the_menu_and_queues_only_the_run() {
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 3);
+    a.paint();
+    let generation = a.ctx_gen;
+    // Play is the first row of the fixture.
+    // Remove is the second row of the fixture.
+    let r = a
+        .ctx
+        .as_ref()
+        .and_then(|c| c.menu(0))
+        .expect("the top level")
+        .row_rect(1);
+    a.mouse_move(r.cx() as i32, r.cy() as i32, false);
+    a.mouse_down(r.cx() as i32, r.cy() as i32);
+    a.mouse_up(r.cx() as i32, r.cy() as i32);
+    assert!(a.ctx.is_none(), "the menu closed");
+    assert_eq!(
+        queued(&a),
+        [format!("CtxRun {{ generation: {generation}, id: 1 }}")],
+        "only the run, no close before it"
+    );
+    apply(&mut a);
+    assert_eq!(
+        calls_of("ctx_run"),
+        [format!("ctx_run {generation} 1")],
+        "Remove ran"
+    );
+}
+
+#[test]
+fn escape_and_a_press_outside_close_and_release_the_menu() {
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 3);
+    a.paint();
+    let generation = a.ctx_gen;
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE), "the menu took the key");
+    assert!(a.ctx.is_none());
+    assert_eq!(queued(&a), [format!("CtxClose({generation})")]);
+    apply(&mut a);
+    assert_eq!(calls_of("ctx_close"), [format!("ctx_close {generation}")]);
+    // A press outside every level closes it and selects nothing.
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 3);
+    a.paint();
+    let generation = a.ctx_gen;
+    let before = fake::with(|h| h.pl_selected.clone());
+    a.mouse_down(5, 5);
+    a.mouse_up(5, 5);
+    assert!(a.ctx.is_none());
+    assert_eq!(
+        queued(&a),
+        [format!("CtxClose({generation})")],
+        "nothing else"
+    );
+    apply(&mut a);
+    assert_eq!(
+        fake::with(|h| h.pl_selected.clone()),
+        before,
+        "the press selected nothing"
+    );
+}
+
+#[test]
+fn a_playlist_or_selection_change_while_open_closes_the_menu() {
+    for (kind, value) in [(host::EV_PLAYLIST, 0.0), (host::EV_SELECTION, 0.0)] {
+        let mut a = menu_app(50);
+        open_menu_at(&mut a, 3);
+        let generation = a.ctx_gen;
+        a.event(kind, value);
+        assert!(a.ctx.is_none(), "event {kind} closed the menu");
+        assert_eq!(queued(&a), [format!("CtxClose({generation})")]);
+        apply(&mut a);
+        assert_eq!(calls_of("ctx_close"), [format!("ctx_close {generation}")]);
+    }
+    // A playback event leaves it alone.
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 3);
+    a.event(5, 0.0); // MDP_EV_TIME: a playback event
+    assert!(a.ctx.is_some(), "playback goes on under the menu");
+    assert_eq!(calls_of("ctx_close").len(), 0);
+}
+
+#[test]
+fn an_info_only_playlist_change_leaves_the_menu_open() {
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 3);
+    assert!(a.ctx.is_some());
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    assert!(a.ctx.is_some(), "a tag write does not close it");
+    assert!(queued(&a).is_empty(), "nothing was released");
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert!(a.ctx.is_none(), "a structural change does");
+}
+
+#[test]
+fn losing_activation_closes_the_menu() {
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 3);
+    let generation = a.ctx_gen;
+    a.close_popups_on_deactivate();
+    assert!(a.ctx.is_none());
+    assert_eq!(queued(&a), [format!("CtxClose({generation})")]);
+}
+
+#[test]
+fn a_resize_or_a_new_scale_closes_the_menu() {
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 3);
+    let generation = a.ctx_gen;
+    a.resize(1100, 740, 1.0);
+    assert!(a.ctx.is_none());
+    assert_eq!(queued(&a), [format!("CtxClose({generation})")]);
+    // A new scale too, even at the same size.
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 3);
+    a.resize(1100, 700, 1.5);
+    assert!(a.ctx.is_none());
+}
+
+#[test]
+fn a_context_request_while_another_popup_is_open_is_ignored() {
+    let mut a = menu_app(50);
+    // The order dropdown open.
+    let lay = layout(a.w, a.h);
+    click(&mut a, lay.order.cx(), lay.order.cy());
+    assert!(a.menu.is_some());
+    a.context_key(false);
+    a.context_at(300, 300, false);
+    assert!(
+        !asks_for_menu(&a, false, false),
+        "the dropdown keeps the request out"
+    );
+    assert!(a.ctx.is_none());
+    // A right press closes the dropdown and opens no menu of its own.
+    let (x, y) = row_point(&a, 3);
+    a.right_down(x, y);
+    assert!(a.menu.is_none(), "the dropdown closed");
+    assert!(
+        queued(&a).is_empty(),
+        "and nothing was selected: {:?}",
+        queued(&a)
+    );
+    a.right_up(x, y, false);
+    assert!(!asks_for_menu(&a, false, false));
+}
+
+#[test]
+fn an_empty_or_failed_build_shows_nothing_and_is_released() {
+    // An empty menu: nothing is kept, and the release asks the shim for generation 0, which it
+    // does not know.
+    let mut a = menu_app(50);
+    fake::with(|h| h.ctx_rows.clear());
+    open_menu_at(&mut a, 3);
+    assert!(a.ctx.is_none());
+    assert_eq!(calls_of("ctx_close"), ["ctx_close 0"]);
+    assert_eq!(fake::with(|h| h.ctx_kept), None);
+    // A build whose rows are not a menu: the kept generation is released.
+    let mut a = menu_app(50);
+    fake::with(|h| h.ctx_rows[1].1 = 5); // a depth jump
+    open_menu_at(&mut a, 3);
+    assert!(a.ctx.is_none());
+    let generation = fake::with(|h| h.ctx_gen);
+    assert_eq!(calls_of("ctx_close"), [format!("ctx_close {generation}")]);
+    assert_eq!(
+        fake::with(|h| h.ctx_kept),
+        None,
+        "the kept menu was released"
+    );
+    // A failed build keeps nothing and needs no release.
+    let mut a = menu_app(50);
+    fake::with(|h| h.ctx_build_fails = true);
+    open_menu_at(&mut a, 3);
+    assert!(a.ctx.is_none());
+    assert!(calls_of("ctx_close").is_empty());
+}
+
+#[test]
+fn nothing_is_pending_while_a_menu_rests_open() {
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 3);
+    a.paint();
+    assert!(a.pending.is_empty(), "opening left nothing for the host");
+    // A rest on a popup row arms the one-shot timer and opens nothing by itself.
+    let r = a
+        .ctx
+        .as_ref()
+        .and_then(|c| c.menu(0))
+        .expect("the top level")
+        .row_rect(3);
+    a.mouse_move(r.cx() as i32, r.cy() as i32, false);
+    assert!(a.dwell_key().is_some());
+    assert!(a.pending.is_empty(), "a rest costs the host nothing");
+    a.dwell_elapsed();
+    assert!(
+        a.pending.is_empty(),
+        "and the submenu opening costs nothing either"
+    );
+    assert_eq!(a.ctx.as_ref().map(|c| c.levels()), Some(2));
+}
+
+#[test]
+fn a_right_press_released_outside_the_window_opens_nothing_later() {
+    let mut a = menu_app(50);
+    let (x, y) = row_point(&a, 3);
+    a.right_down(x, y);
+    a.mouse_leave();
+    a.right_up(x, y, false);
+    assert!(
+        !asks_for_menu(&a, false, false),
+        "the pointer left: no menu"
+    );
+    // Through a cancelled press (a lost capture).
+    let mut a = menu_app(50);
+    let (x, y) = row_point(&a, 3);
+    a.right_down(x, y);
+    a.cancel_drag();
+    a.right_up(x, y, false);
+    assert!(!asks_for_menu(&a, false, false));
+    // And through a left press, which takes the pointer for its own.
+    let mut a = menu_app(50);
+    let (x, y) = row_point(&a, 3);
+    a.right_down(x, y);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.right_up(x, y, false);
+    assert!(!asks_for_menu(&a, false, false));
+}
+
+#[test]
+fn a_run_or_close_for_an_older_menu_does_nothing() {
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 3);
+    let first = a.ctx_gen;
+    open_menu_at(&mut a, 5);
+    let second = a.ctx_gen;
+    assert!(first != second, "{first} and {second}");
+    fake::with(|h| h.calls.clear());
+    a.pending.push(Action::CtxRun {
+        generation: first,
+        id: 0,
+    });
+    a.pending.push(Action::CtxClose(first));
+    apply(&mut a);
+    assert_eq!(calls_of("ctx_run"), [format!("ctx_run {first} 0")]);
+    assert_eq!(
+        fake::with(|h| h.ctx_kept),
+        Some(second),
+        "the second menu is kept"
+    );
+    // The second menu's own close releases it.
+    a.pending.push(Action::CtxClose(second));
+    apply(&mut a);
+    assert_eq!(fake::with(|h| h.ctx_kept), None);
+}
+
+/// The owner's rule on top of the spec: a right press elsewhere in the playlist closes the open
+/// menu and opens a new one at that row, as Default UI and Explorer do.
+#[test]
+fn a_right_press_elsewhere_in_the_playlist_closes_the_menu_and_opens_a_new_one_there() {
+    let mut a = menu_app(50);
+    open_menu_at(&mut a, 1);
+    assert!(a.ctx.is_some(), "the first menu is open");
+    let first = a.ctx_gen;
+    let (x, y) = row_point(&a, 6);
+    a.right_down(x, y);
+    assert!(a.ctx.is_none(), "the press closed it");
+    assert_eq!(
+        queued(&a),
+        [
+            format!("CtxClose({first})"),
+            "PlCtxSelect(6, 1)".to_string()
+        ],
+        "released, then the new selection"
+    );
+    assert!(a.playlist.is_selected(6), "the row shows selected at once");
+    a.right_up(x, y, false);
+    assert!(
+        asks_for_menu(&a, false, false),
+        "the release asks for a new menu"
+    );
+    apply(&mut a);
+    assert!(a.ctx.is_some(), "the new menu opened at the row");
+    assert!(a.ctx_gen != first);
+    assert_eq!(fake::with(|h| h.pl_focus), 6, "on the row that was pressed");
+    assert_eq!(fake::with(|h| h.ctx_kept), Some(a.ctx_gen));
+    // A right press outside the playlist only closes it: nothing is armed.
+    let first = a.ctx_gen;
+    a.right_down(60, 300);
+    a.right_up(60, 300, false);
+    assert!(a.ctx.is_none());
+    assert_eq!(
+        queued(&a),
+        [format!("CtxClose({first})")],
+        "closed, not reopened"
+    );
 }

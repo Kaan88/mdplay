@@ -27,7 +27,10 @@ enum mdp_event {
     MDP_EV_TIME      = 5,   // value: seconds
     MDP_EV_VOLUME    = 6,   // value: dB
     MDP_EV_ORDER     = 7,   // value: new index
-    MDP_EV_PLAYLIST  = 8,   // the active playlist's items changed: re-read and re-format the rows
+    MDP_EV_PLAYLIST  = 8,   // the active playlist's items changed: re-read and re-format the rows.
+                            // value: 0 the items themselves changed (added, removed, reordered,
+                            // replaced, another playlist); 1 only their info changed (a tag or
+                            // statistics write, the info read after an add)
     MDP_EV_SELECTION = 9,   // the active playlist's selection or focus changed
     MDP_EV_GROUPS    = 10,  // the groups mdp_host_pl_groups answered -2 for are ready: ask again
 };
@@ -96,6 +99,56 @@ int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap);
 // Selects item `index` alone, focuses it and makes foobar2000 show it; plays it.
 void    mdp_host_pl_select(int32_t index);
 void    mdp_host_pl_play(int32_t index);
+
+// ---- the playlist's right-click menu (Phase 3 slice 2b, D-020) ------------------------------
+// Built from contextmenu_manager for the active playlist's selection and drawn by mdplay. The shim
+// keeps the one menu last built (its manager and a copied table of rows) until mdp_host_ctx_run or
+// mdp_host_ctx_close with its generation, the next mdp_host_ctx_build or mdp_host_shutdown,
+// whichever comes first. Each build has a new generation (never 0); a run or close carrying any
+// other generation does nothing, so a request meant for an older menu never acts on a newer one.
+#define MDP_CTX_ROWS_MAX  4096  // rows one menu has at most; the walk stops adding rows there
+#define MDP_CTX_DEPTH_MAX 16    // a popup this deep is listed with no children
+#define MDP_CTX_LABEL_MAX 512   // bytes one label may take, its NUL included
+
+enum mdp_ctx_kind { MDP_CTX_COMMAND = 0, MDP_CTX_POPUP = 1, MDP_CTX_SEPARATOR = 2 };
+enum mdp_ctx_flag { MDP_CTX_CHECKED = 1, MDP_CTX_DISABLED = 2, MDP_CTX_RADIO = 4 };
+enum mdp_ctx_view { MDP_CTX_REDUCED = 0, MDP_CTX_FULL = 1 };
+
+// The selection a right-click makes, as Default UI's list does, checked in this order:
+// `count` == 0: nothing is selected and the focus stays, whatever `first` is and also on an empty
+// playlist. Otherwise, `first` < 0, `count` < 0, `first` >= the item count or `count` > the item
+// count - `first` (no active playlist included) changes nothing. Otherwise: if every item of
+// [first, first + count) is selected the selection stays, else it becomes exactly that range;
+// either way `first` gets the focus. Raises MDP_EV_SELECTION inside the call when the selection
+// or focus changes.
+void    mdp_host_pl_context_select(int32_t first, int32_t count);
+
+// Builds the menu for the active playlist's selection as it is now (MDP_CTX_FULL: Shift's full
+// menu; anything else the reduced one; shortcuts shown), releasing the one built before. Runs
+// other components' code. Returns the number of rows; 0 for none (no active playlist, no root, a
+// root with no rows): nothing is kept; -1 on failure or a NULL `gen`: nothing is kept. `*gen` is
+// the kept menu's generation, 0 when nothing is kept. Rows are the tree depth first: a popup row
+// is followed by its children at depth + 1. Separators are rows; their label is "".
+int32_t mdp_host_ctx_build(int32_t view, uint32_t* gen);
+
+// Row `i` of the menu last built: its kind (mdp_ctx_kind), depth (0 is the top level), flags
+// (mdp_ctx_flag; CHECKED is set with RADIO; DISABLED means disabled or grayed), the command id
+// (>= 0 for a command, -1 otherwise) and its name, as foobar2000 gives it ('&' is a literal '&';
+// a tab, when present, is followed by the shortcut), cut at a UTF-8 boundary to cap - 1 bytes and
+// NUL-terminated. Returns the label's bytes without the NUL, or -1: no menu, `i` out of range, a
+// NULL pointer, cap <= 0. Reads the copied table only: no component code runs.
+int32_t mdp_host_ctx_row(int32_t i, int32_t* kind, int32_t* depth, uint32_t* flags, int32_t* id,
+                         char* label, int32_t cap);
+
+// Runs command `id` of the menu of generation `gen` and releases that menu. A `gen` that is not
+// the kept menu's runs nothing and keeps whatever menu is kept. The shim lets go of the menu
+// before the command runs, so the command may call back into mdplay, build a new menu, change the
+// playlist or show a modal dialog. Returns 1 if a command ran, 0 otherwise. Never called with
+// mdplay's own state borrowed.
+int32_t mdp_host_ctx_run(uint32_t gen, int32_t id);
+
+// Releases the menu of generation `gen` if it is the one kept (closed without a choice).
+void    mdp_host_ctx_close(uint32_t gen);
 
 enum mdp_cmd { MDP_CMD_PREFERENCES = 0, MDP_CMD_EXIT = 1, MDP_CMD_SWITCH_DEFAULT_UI = 2 };
 void    mdp_host_cmd(int32_t cmd);

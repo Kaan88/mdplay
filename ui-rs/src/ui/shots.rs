@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 28] = [
+const NAMES: [&str; 34] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -38,6 +38,12 @@ const NAMES: [&str; 28] = [
     "playlist-grouped-scrolled",
     "playlist-grouped-narrow",
     "playlist-grouped-150",
+    "playlist-menu",
+    "playlist-menu-submenu",
+    "playlist-menu-keyboard",
+    "playlist-menu-edge",
+    "playlist-menu-full",
+    "playlist-menu-150",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -200,6 +206,48 @@ fn tab_rects(a: &App) -> Vec<Rect> {
 
 fn hover_at(a: &mut App, x: f32, y: f32) {
     a.mouse_move((x * a.scale) as i32, (y * a.scale) as i32, false);
+}
+
+/// A right press and release at a logical point, then the host actions run as win.rs runs them.
+fn right_click_at(a: &mut App, x: f32, y: f32, shift: bool) {
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.right_down(px, py);
+    a.right_up(px, py, shift);
+    a.apply_actions();
+}
+
+/// A left click at a logical point, then the host actions.
+fn click_actions(a: &mut App, x: f32, y: f32) {
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_move(px, py, false);
+    a.mouse_down(px, py);
+    a.mouse_up(px, py);
+    a.apply_actions();
+}
+
+/// The menu that is open, for the shots that reach into its rows.
+fn cascade(a: &App) -> &crate::ctxmenu::Cascade {
+    a.ctx.as_ref().expect("a playlist menu is open")
+}
+
+/// Opens the playlist's menu at item `item`'s row, as a right click in the playlist does, and
+/// paints once so its levels are placed and their rows known.
+fn open_menu_at(a: &mut App, item: usize) {
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    let row = a.playlist.item_rect(r, item).expect("the item's row");
+    right_click_at(a, row.cx(), row.cy(), false);
+    assert!(a.ctx.is_some(), "the menu opened");
+    a.paint();
+}
+
+/// The same, pressed near the left edge of the view: three cascaded levels then fit in the window
+/// without one covering another.
+fn open_menu_left(a: &mut App, item: usize) {
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    let row = a.playlist.item_rect(r, item).expect("the item's row");
+    right_click_at(a, r.x + 90.0, row.cy(), false);
+    assert!(a.ctx.is_some(), "the menu opened");
+    a.paint();
 }
 
 /// Paints a state and returns the time of a second, warm paint in milliseconds (the first one
@@ -467,6 +515,104 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1650, 1050, 1.5);
     shot("playlist-grouped-150", &mut a);
 
+    // The playlist's own menu, as a right click opens it: the row selected under it, the pointer
+    // resting on Sort (lit, no submenu yet), the check mark, the disabled row, the two rules, the
+    // shortcut hint and the arrows. Opened by the mouse, so no underlines.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    fake::fake_menu();
+    let mut a = new_app(1100, 700, 1.0);
+    open_menu_at(&mut a, 15);
+    let sort = cascade(&a).menu(0).expect("the top level").row_rect(3);
+    hover_at(&mut a, sort.cx(), sort.cy());
+    shot("playlist-menu", &mut a);
+
+    // Utilities open beside its row and its own ReplayGain open beside that: both parents lit, and
+    // a row lit in the deepest menu.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    fake::fake_menu();
+    let mut a = new_app(1100, 700, 1.0);
+    open_menu_left(&mut a, 15);
+    // The tree folds the two rules away, so the menu's row 4 is Utilities, and its own row 0 is
+    // ReplayGain.
+    let utilities = cascade(&a).menu(0).expect("the top level").row_rect(4);
+    click_actions(&mut a, utilities.cx(), utilities.cy());
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "Utilities opened");
+    let gain = cascade(&a).menu(1).expect("Utilities").row_rect(0);
+    click_actions(&mut a, gain.cx(), gain.cy());
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 3, "ReplayGain opened");
+    let deep = cascade(&a).menu(2).expect("ReplayGain").row_rect(1);
+    hover_at(&mut a, deep.cx(), deep.cy());
+    shot("playlist-menu-submenu", &mut a);
+
+    // Opened by the Menu key at the focused row: the first item lit and the access-key underlines
+    // showing, which a mouse-opened menu hides.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    fake::fake_menu();
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    let row = a.playlist.item_rect(r, 15).expect("the focused row");
+    click_actions(&mut a, row.cx(), row.cy());
+    a.context_key(false);
+    a.apply_actions();
+    assert!(a.ctx.is_some(), "the keyboard's menu opened");
+    shot("playlist-menu-keyboard", &mut a);
+
+    // Opened near the bottom-right corner: the menu hangs to the left of and above the pointer,
+    // and the submenu of Sort opens on the parent's left.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    fake::fake_menu();
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    right_click_at(&mut a, r.right() - 24.0, r.bottom() - 6.0, false);
+    a.paint();
+    let top = cascade(&a).menu(0).expect("the top level").rect();
+    assert!(
+        top.bottom() <= r.bottom() - 5.0,
+        "it stands above the pointer"
+    );
+    let sort = cascade(&a).menu(0).expect("the top level").row_rect(3);
+    click_actions(&mut a, sort.cx(), sort.cy());
+    a.paint();
+    let sub = cascade(&a).menu(1).expect("Sort").rect();
+    assert!(sub.right() < top.right(), "the submenu opened on its left");
+    let first = cascade(&a).menu(1).expect("Sort").row_rect(0);
+    assert_eq!(
+        first.y,
+        cascade(&a).menu(0).expect("the top level").row_rect(3).y,
+        "its first row lines up with Sort"
+    );
+    hover_at(&mut a, first.cx(), first.cy());
+    shot("playlist-menu-edge", &mut a);
+
+    // The full (Shift) menu, longer than the reduced one, in a small window: it scrolls.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(40, &[3], 3, 1);
+    fake::fake_menu_long(40);
+    let mut a = new_app(660, 360, 1.0);
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    let row = a.playlist.item_rect(r, 3).expect("the row");
+    right_click_at(&mut a, row.cx(), row.cy(), true);
+    a.paint();
+    assert!(cascade(&a).menu(0).expect("the top level").scrolls());
+    shot("playlist-menu-full", &mut a);
+
+    // The same menu at 150%, opened with client pixels: a point that was not divided by the scale
+    // would put it in the wrong place.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    fake::fake_menu();
+    let mut a = new_app(1650, 1050, 1.5);
+    open_menu_at(&mut a, 15);
+    let sort = cascade(&a).menu(0).expect("the top level").row_rect(3);
+    hover_at(&mut a, sort.cx(), sort.cy());
+    shot("playlist-menu-150", &mut a);
+
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();
     assert_eq!(names, NAMES);
@@ -482,6 +628,32 @@ fn the_shots_render_and_each_state_looks_different() {
         println!("shot {name}: warm paint {ms:.2} ms");
         assert!(*ms < 100.0, "{name} took {ms} ms to paint");
     }
+    // Not a shot: one menu level of 500 rows, which is the frame-time case the budget watches.
+    // `place_in` measures every label of every open level on each paint, so a long level is what
+    // could break it. A hover change and a repaint, timed as the shots are.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(40, &[3], 3, 1);
+    fake::fake_menu_long(500);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    let row = a.playlist.item_rect(r, 3).expect("the row");
+    right_click_at(&mut a, row.cx(), row.cy(), false);
+    a.paint();
+    assert!(cascade(&a).menu(0).expect("the top level").scrolls());
+    let target = cascade(&a).menu(0).expect("the top level").row_rect(40);
+    {
+        let (px, py) = (
+            (target.cx() * a.scale) as i32,
+            (target.cy() * a.scale) as i32,
+        );
+        a.mouse_move(px, py, false);
+    }
+    a.dirty = true;
+    let t = Instant::now();
+    a.paint();
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!("menu level of 500 rows: warm paint {ms:.2} ms");
+    assert!(ms < 8.0, "a 500-row menu took {ms} ms to paint");
     // The launch path reads the saved tree and parses it once (D-015): what a parse of the shipped
     // tree costs, printed so the budget in docs/STATE.md can cite a figure. Not an assertion.
     let text = Layout::default_layout().to_text();

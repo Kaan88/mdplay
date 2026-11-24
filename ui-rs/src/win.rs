@@ -20,8 +20,41 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::HookProc;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_CHAR: u32 = 0x0102;
+const WM_CONTEXTMENU: u32 = 0x007B;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 200;
+/// The submenu-hover timer: one shot, armed only while the pointer rests on a row (D-020).
+const DWELL_ID: usize = 2;
+/// `SPI_GETMENUSHOWDELAY`'s answer when it cannot be read, and the bounds it is kept in.
+const MENU_DELAY_DEFAULT: u32 = 400;
+const MENU_DELAY_MIN: u32 = 10;
+const MENU_DELAY_MAX: u32 = 2000;
+/// `MK_SHIFT` in a message's `wParam`.
+const MK_SHIFT_BIT: usize = 0x0004;
+
+/// Every timer id this window may ever start. A test asserts no other appears (D-011: nothing
+/// polls; there is exactly one shot for the submenu hover).
+#[cfg_attr(not(test), allow(dead_code))]
+const TIMER_IDS: [usize; 2] = [TIMER_ID, DWELL_ID];
+
+/// `SetTimer`, and in tests a note of which ids were used, so a timer added elsewhere fails the
+/// watchdog in the tests below.
+fn set_timer(hwnd: HWND, id: usize, ms: u32) {
+    #[cfg(test)]
+    TIMERS_SEEN.with(|t| {
+        let mut t = t.borrow_mut();
+        if !t.contains(&id) {
+            t.push(id);
+        }
+    });
+    unsafe { SetTimer(hwnd, id, ms, None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static TIMERS_SEEN: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -42,6 +75,16 @@ thread_local! {
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The cursor last put on the window, so a mouse move only calls SetCursor when it changed.
     static LAST_CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
+    /// The last key pressed and not swallowed, which decides whether `WM_CONTEXTMENU` came from
+    /// the Menu key with Shift (the full menu) or from Shift+F10 (the reduced one).
+    static LAST_KEY: Cell<u32> = const { Cell::new(0) };
+    /// A key whose press closed a popup: its auto-repeat is swallowed so it does not then act on
+    /// the list the popup was over.
+    static SWALLOW: Cell<Option<u32>> = const { Cell::new(None) };
+    /// The level and row the dwell timer is running for (see `sync_dwell`).
+    static DWELL_ARMED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    /// `SPI_GETMENUSHOWDELAY`, read once when the window is made.
+    static MENU_DELAY: Cell<u32> = const { Cell::new(MENU_DELAY_DEFAULT) };
 }
 
 /// Test mode (MDPLAY_TEST_OFFSCREEN=1): the window is created far off-screen, shown without
@@ -102,6 +145,32 @@ fn run_actions() {
                 Action::Cmd(c) => host::cmd(c),
                 Action::PlSelect(i) => host::pl_select(i),
                 Action::PlPlay(i) => host::pl_play(i),
+                Action::PlCtxSelect(f, n) => host::pl_context_select(f, n),
+                Action::CtxOpen {
+                    x,
+                    y,
+                    full,
+                    keyboard,
+                } => {
+                    // A selection change latched while the app was borrowed is delivered first:
+                    // sync_window would otherwise deliver it after the menu opened and close it.
+                    deliver_latched();
+                    if let Some((generation, rows)) = host::ctx_build(full)
+                        && !with_app(|a| a.show_context_menu(generation, rows, x, y, keyboard))
+                            .unwrap_or(false)
+                    {
+                        host::ctx_close(generation);
+                    }
+                }
+                Action::CtxRun { generation, id } => {
+                    // No third-party code runs while mdplay holds the mouse.
+                    let hwnd = HWND_MAIN.get() as HWND;
+                    if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
+                        unsafe { ReleaseCapture() };
+                    }
+                    host::ctx_run(generation, id);
+                }
+                Action::CtxClose(generation) => host::ctx_close(generation),
             }
         }
         with_app(|a| a.refresh());
@@ -127,7 +196,7 @@ fn sync_timer() {
     }
     TIMER_ON.set(want);
     if want {
-        unsafe { SetTimer(hwnd as HWND, TIMER_ID, TIMER_MS, None) };
+        set_timer(hwnd as HWND, TIMER_ID, TIMER_MS);
         with_app(|a| a.refresh());
     } else {
         unsafe { KillTimer(hwnd as HWND, TIMER_ID) };
@@ -158,18 +227,41 @@ fn take_latched() -> Vec<i32> {
 }
 
 /// Delivers the events that arrived while the app was borrowed; still borrowed (or no app),
-/// they stay latched for the next turn.
+/// they stay latched for the next turn. A latched event has lost its value, so a latched playlist
+/// change counts as a structural one.
 fn deliver_latched() {
     let kinds = take_latched();
     if !kinds.is_empty()
         && with_app(|a| {
             for k in &kinds {
-                a.event(*k);
+                a.event(*k, 0.0);
             }
         })
         .is_none()
     {
         kinds.iter().for_each(|k| latch(*k));
+    }
+}
+
+/// Keeps the submenu-hover timer in step with the app: armed for a row the pointer rests on, and
+/// killed when that row is no longer the one. `SetTimer` with the same id restarts it, so a new row
+/// always gets the full delay.
+fn sync_dwell() {
+    let hwnd = HWND_MAIN.get();
+    if hwnd == 0 {
+        return;
+    }
+    let want = with_app(|a| a.dwell_key()).flatten();
+    match dwell_change(DWELL_ARMED.get(), want) {
+        DwellOp::Keep => {}
+        DwellOp::Arm => {
+            DWELL_ARMED.set(want);
+            set_timer(hwnd as HWND, DWELL_ID, MENU_DELAY.get());
+        }
+        DwellOp::Kill => {
+            DWELL_ARMED.set(None);
+            unsafe { KillTimer(hwnd as HWND, DWELL_ID) };
+        }
     }
 }
 
@@ -180,6 +272,13 @@ fn sync_window() {
         return;
     }
     deliver_latched();
+    // Something queued outside any handler (a latched event, a resize, a mouse leave) may need the
+    // host now, and a close must not wait for the next input message: no queued action waits
+    // (D-020). `run_actions` ends here again, and finds nothing pending.
+    if with_app(|a| !a.pending.is_empty()).unwrap_or(false) {
+        run_actions();
+        return;
+    }
     sync_timer();
     // A status override that arrived while the app was borrowed is applied now.
     if let Some(p) = PENDING_STATUS.with(|p| p.borrow_mut().take())
@@ -207,6 +306,7 @@ fn sync_window() {
     if dirty {
         unsafe { InvalidateRect(hwnd as HWND, std::ptr::null(), 0) };
     }
+    sync_dwell();
 }
 
 fn scale_of(hwnd: HWND) -> f32 {
@@ -266,6 +366,22 @@ pub fn create(hook: Option<HookProc>) -> isize {
         }
         HWND_MAIN.set(hwnd as isize);
 
+        // How long a pointer must rest on a popup row before its submenu opens: the system's own
+        // menu delay, read once (a failure keeps 400 ms).
+        let mut delay: u32 = 0;
+        let ok = SystemParametersInfoW(
+            SPI_GETMENUSHOWDELAY,
+            0,
+            (&mut delay as *mut u32).cast::<c_void>(),
+            0,
+        );
+        let delay = if ok == 0 {
+            MENU_DELAY_DEFAULT
+        } else {
+            delay.clamp(MENU_DELAY_MIN, MENU_DELAY_MAX)
+        };
+        MENU_DELAY.set(delay);
+
         // Dark title bar, tinted to the toolbar (Windows 11 honours the caption colour).
         let one: u32 = 1;
         DwmSetWindowAttribute(
@@ -310,7 +426,9 @@ pub fn destroy() {
                 save_placement(hwnd as HWND);
             }
             KillTimer(hwnd as HWND, TIMER_ID);
+            KillTimer(hwnd as HWND, DWELL_ID);
             TIMER_ON.set(false);
+            DWELL_ARMED.set(None);
             HWND_MAIN.set(0);
             DestroyWindow(hwnd as HWND);
         }
@@ -354,10 +472,11 @@ pub fn set_status_override(text: Option<String>) {
     sync_window();
 }
 
-pub fn event(kind: i32, _value: f64) {
+pub fn event(kind: i32, value: f64) {
     // Every event means "re-read the state"; the app diffs it and repaints if needed. A playlist
-    // content change is the one that also throws away the formatted rows.
-    if with_app(|a| a.event(kind)).is_none() {
+    // content change is the one that also throws away the formatted rows; the value tells an
+    // item-info change from a structural one, which decides whether the menu stays open (D-020).
+    if with_app(|a| a.event(kind, value)).is_none() {
         latch(kind);
     }
     sync_window();
@@ -463,6 +582,67 @@ fn hi_i16(v: isize) -> i32 {
     ((v >> 16) & 0xffff) as i16 as i32
 }
 
+/// Where a `WM_CONTEXTMENU` goes (D-020): the keyboard's menu when `lp` says there is no point,
+/// the point's menu when the point is in the client area, and `DefWindowProc` otherwise, so the
+/// title bar keeps its system menu and another window's request is not ours to answer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CtxRoute {
+    Key,
+    At,
+    Default,
+}
+
+/// Where a `WM_CONTEXTMENU` goes that is this window's, and the point in **client** pixels when it
+/// came with one: the message carries screen pixels, so `client_origin` — the client area's
+/// top-left in screen coordinates — is subtracted. A point on the caption or the frame is not the
+/// client's, and `lp` -1 is the keyboard's request, which has no point.
+fn context_point(
+    lp: isize,
+    client_origin: (i32, i32),
+    client_size: (i32, i32),
+) -> (CtxRoute, Option<(i32, i32)>) {
+    if lp as i32 == -1 {
+        return (CtxRoute::Key, None);
+    }
+    let x = lo_i16(lp) - client_origin.0;
+    let y = hi_i16(lp) - client_origin.1;
+    let inside = x >= 0 && y >= 0 && x < client_size.0 && y < client_size.1;
+    if inside {
+        (CtxRoute::At, Some((x, y)))
+    } else {
+        (CtxRoute::Default, None)
+    }
+}
+
+/// Shift with the Menu key asks for the full menu; Shift+F10's Shift is part of the chord, and the
+/// bare Menu key nothing is held with, so both ask for the reduced one.
+fn keyboard_full(last_vk: u32, shift: bool) -> bool {
+    last_vk == VK_APPS as u32 && shift
+}
+
+/// Whether a key press is the auto-repeat of one whose press closed a popup: running it again
+/// would act on the list underneath.
+fn swallow_repeat(swallow: Option<u32>, vk: u32, repeat: bool) -> bool {
+    swallow == Some(vk) && repeat
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DwellOp {
+    Keep,
+    Arm,
+    Kill,
+}
+
+fn dwell_change(armed: Option<(usize, usize)>, want: Option<(usize, usize)>) -> DwellOp {
+    if armed == want {
+        DwellOp::Keep
+    } else if want.is_some() {
+        DwellOp::Arm
+    } else {
+        DwellOp::Kill
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // foobar2000 gets every message first (global shortcuts, taskbar buttons, session end...).
     if let Some(hook) = HOOK.get() {
@@ -561,6 +741,14 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             sync_window();
             Some(0)
         }
+        // The pointer rested on a row long enough: its submenu opens (one shot, nothing repeats).
+        WM_TIMER if wp == DWELL_ID => {
+            unsafe { KillTimer(hwnd, DWELL_ID) };
+            DWELL_ARMED.set(None);
+            with_app(|a| a.dwell_elapsed());
+            sync_window();
+            Some(0)
+        }
         WM_SETCURSOR => {
             // Only the client area: the caption and frame keep Windows' own cursors. Windows
             // resets the cursor with every WM_SETCURSOR, so this always sets it, not only on a
@@ -612,13 +800,88 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_LBUTTONUP => {
             // Release the capture only AFTER mouse_up: ReleaseCapture sends WM_CAPTURECHANGED
-            // synchronously, which cancels the press that mouse_up is about to complete.
+            // synchronously, which cancels the press that mouse_up is about to complete. The
+            // actions then run with no capture held, so a menu command that opens a modal dialog
+            // or a modeless window gets its own mouse input (D-020).
             TEST_DOWN.set(false);
             with_app(|a| a.mouse_up(lo_i16(lp), hi_i16(lp)));
-            run_actions();
             unsafe { ReleaseCapture() };
+            run_actions();
             sync_cursor();
             Some(0)
+        }
+        // A right press: the selection it makes, and the release asks for the menu. No capture: a
+        // native menu takes none either.
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
+            with_app(|a| a.right_down(lo_i16(lp), hi_i16(lp)));
+            run_actions();
+            Some(0)
+        }
+        WM_RBUTTONUP => {
+            let shift = wp & MK_SHIFT_BIT != 0;
+            with_app(|a| a.right_up(lo_i16(lp), hi_i16(lp), shift));
+            run_actions();
+            // So DefWindowProc makes no WM_CONTEXTMENU of it: the menu was already asked for.
+            Some(0)
+        }
+        WM_CONTEXTMENU => {
+            // Another window's request is not ours to answer.
+            if wp != hwnd as usize {
+                return None;
+            }
+            // The client area's corner on screen, so the message's screen point can be read as the
+            // client pixel the menu is drawn at.
+            let mut origin = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            unsafe { ClientToScreen(hwnd, &mut origin) };
+            let (w, h) = client_size(hwnd);
+            let (route, point) = context_point(lp, (origin.x, origin.y), (w as i32, h as i32));
+            let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+            match (route, point) {
+                (CtxRoute::Key, _) => {
+                    let full = keyboard_full(LAST_KEY.get(), shift);
+                    with_app(|a| a.context_key(full));
+                    run_actions();
+                    Some(0)
+                }
+                (CtxRoute::At, Some((x, y))) => {
+                    with_app(|a| a.context_at(x, y, shift));
+                    run_actions();
+                    Some(0)
+                }
+                // The caption's and the frame's: DefWindowProc's system menu.
+                _ => None,
+            }
+        }
+        // The typed character, as the layout produced it (a Turkish Q layout's `i` key types `i`
+        // and is not VK_I), which is what an access key is matched against.
+        WM_CHAR => {
+            let consumed = char::from_u32(wp as u32)
+                .map(|ch| with_app(|a| a.char_in(ch)).unwrap_or(false))
+                .unwrap_or(false);
+            if consumed {
+                run_actions();
+                Some(0)
+            } else {
+                None
+            }
+        }
+        WM_KEYUP | WM_SYSKEYUP => {
+            if SWALLOW.get() == Some(wp as u32) {
+                SWALLOW.set(None);
+            }
+            None
+        }
+        // A popup closes when the window stops being the place the pointer acts on, and the frame
+        // taking the press does the same; the default handling still runs.
+        WM_ACTIVATE if (wp as u32 & 0xffff) == WA_INACTIVE => {
+            with_app(|a| a.close_popups_on_deactivate());
+            run_actions();
+            None
+        }
+        WM_CANCELMODE | WM_ENTERSIZEMOVE | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN => {
+            with_app(|a| a.close_popups_on_deactivate());
+            run_actions();
+            None
         }
         WM_CAPTURECHANGED => {
             // Capture went to another window (Alt+Tab, a dialog): the drag cannot continue.
@@ -631,8 +894,12 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             None
         }
         WM_NCDESTROY => {
-            unsafe { KillTimer(hwnd, TIMER_ID) };
+            unsafe {
+                KillTimer(hwnd, TIMER_ID);
+                KillTimer(hwnd, DWELL_ID);
+            }
             TIMER_ON.set(false);
+            DWELL_ARMED.set(None);
             HWND_MAIN.set(0);
             None
         }
@@ -651,13 +918,24 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wp as u32;
             // A key held down has its high bit set. WM_SYSKEYDOWN is Alt (or F10) by definition.
+            let repeat = (lp as usize) & (1 << 30) != 0;
+            // The key that closed a popup does not auto-repeat into the list underneath it.
+            if swallow_repeat(SWALLOW.get(), vk, repeat) {
+                return Some(0);
+            }
+            SWALLOW.set(None);
+            LAST_KEY.set(vk);
             let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k as i32) } < 0;
             let mods = crate::ui::Mods {
                 shift: held(VK_SHIFT),
                 ctrl: held(VK_CONTROL),
                 alt: msg == WM_SYSKEYDOWN || held(VK_MENU),
             };
+            let open = with_app(|a| a.popup_open()).unwrap_or(false);
             let consumed = with_app(|a| a.key_down(vk, mods)).unwrap_or(false);
+            if open && !with_app(|a| a.popup_open()).unwrap_or(true) {
+                SWALLOW.set(Some(vk));
+            }
             if consumed {
                 run_actions();
                 return Some(0);
@@ -725,6 +1003,95 @@ mod tests {
         assert_eq!(take_latched(), [host::EV_SELECTION]);
     }
 
+    #[test]
+    fn the_dwell_timer_arms_rearms_and_kills() {
+        assert_eq!(dwell_change(None, None), DwellOp::Keep);
+        assert_eq!(dwell_change(Some((0, 2)), Some((0, 2))), DwellOp::Keep);
+        assert_eq!(dwell_change(None, Some((0, 2))), DwellOp::Arm);
+        assert_eq!(dwell_change(Some((0, 2)), Some((0, 3))), DwellOp::Arm);
+        assert_eq!(dwell_change(Some((1, 0)), Some((0, 3))), DwellOp::Arm);
+        assert_eq!(dwell_change(Some((0, 2)), None), DwellOp::Kill);
+        assert_eq!(dwell_change(None, None), DwellOp::Keep);
+    }
+
+    /// A `WM_CONTEXTMENU` `lParam` for a point, as Windows packs it.
+    fn point_param(x: i32, y: i32) -> isize {
+        (x as isize & 0xffff) | ((y as isize & 0xffff) << 16)
+    }
+
+    #[test]
+    fn a_context_point_is_read_in_client_pixels_not_the_screen_ones_it_arrives_in() {
+        // The client area starts at (100, 50) on screen and is 800 x 600. A press 50 px in and
+        // 30 px down is (150, 80) in the message; the menu must be drawn at (50, 30), and passing
+        // the screen point through would put it 100 px right and 50 px low of the pointer.
+        let (origin, size) = ((100, 50), (800, 600));
+        assert_eq!(
+            context_point(point_param(150, 80), origin, size),
+            (CtxRoute::At, Some((50, 30)))
+        );
+        // The client's own corner is (0, 0), not (100, 50).
+        assert_eq!(
+            context_point(point_param(100, 50), origin, size),
+            (CtxRoute::At, Some((0, 0)))
+        );
+        // The keyboard's request has no point at all.
+        assert_eq!(context_point(-1, origin, size), (CtxRoute::Key, None));
+        // On the caption (above the client), left of it, and past its right or bottom edge: the
+        // frame's, so DefWindowProc's system menu.
+        for (sx, sy) in [(150, 20), (99, 80), (1200, 80), (150, 700)] {
+            assert_eq!(
+                context_point(point_param(sx, sy), origin, size),
+                (CtxRoute::Default, None),
+                "screen ({sx}, {sy})"
+            );
+        }
+        // A window at the screen's origin reads the same points unchanged.
+        assert_eq!(
+            context_point(point_param(150, 80), (0, 0), size),
+            (CtxRoute::At, Some((150, 80)))
+        );
+    }
+
+    #[test]
+    fn only_shift_with_the_menu_key_asks_for_the_full_menu() {
+        assert!(keyboard_full(VK_APPS as u32, true));
+        assert!(!keyboard_full(VK_APPS as u32, false), "the bare Menu key");
+        assert!(
+            !keyboard_full(VK_F10 as u32, true),
+            "Shift+F10's Shift is the chord's"
+        );
+        assert!(!keyboard_full(0x70, true), "some other key");
+    }
+
+    #[test]
+    fn only_the_two_timers_the_window_needs_are_ever_started() {
+        // TIMER_IDS is the whole list: the seekbar's and the submenu hover's. Reading it here keeps
+        // the constant honest if one is added, and every start goes through `set_timer`.
+        // Two different one-shot timers, and no others.
+        assert_eq!(TIMER_IDS, [TIMER_ID, DWELL_ID]);
+        assert_ne!(TIMER_ID, DWELL_ID, "one id for each timer");
+        // `SetTimer` may only be reached through the counting shim: exactly one call in the file,
+        // the shim's own.
+        let needle = ["Set", "Timer("].concat();
+        let calls = include_str!("win.rs").matches(&needle).count();
+        assert_eq!(calls, 1, "a timer started outside the shim");
+        assert_eq!(
+            TIMERS_SEEN.with(|t| t.borrow().len()),
+            0,
+            "nothing armed yet"
+        );
+    }
+
+    #[test]
+    fn a_key_held_after_it_closed_a_menu_does_not_repeat_into_the_list() {
+        // The press that closed a popup, held down: its repeats are swallowed.
+        assert!(swallow_repeat(Some(0x0D), 0x0D, true));
+        // The press itself is not a repeat.
+        assert!(!swallow_repeat(Some(0x0D), 0x0D, false));
+        assert!(!swallow_repeat(Some(0x0D), 0x1B, true), "another key");
+        assert!(!swallow_repeat(None, 0x0D, true), "nothing to swallow");
+    }
+
     /// An app over the fake host with a grouped playlist, installed where `with_app` finds it.
     fn install_app() {
         crate::host::fake::reset();
@@ -744,6 +1111,24 @@ mod tests {
                 .filter(|c| c.starts_with("pl_groups"))
                 .count()
         })
+    }
+
+    fn ctx_closes() -> Vec<String> {
+        crate::host::fake::with(|h| {
+            h.calls
+                .iter()
+                .filter(|c| c.starts_with("ctx_close"))
+                .cloned()
+                .collect()
+        })
+    }
+
+    /// Opens the playlist menu on the installed app, as `run_actions`' CtxOpen arm does.
+    fn open_menu(a: &mut App) {
+        crate::host::fake::fake_menu();
+        let (generation, rows) = host::ctx_build(false).expect("a menu");
+        assert!(a.show_context_menu(generation, rows, 40.0, 40.0, false));
+        assert!(a.popup_open(), "the menu is open");
     }
 
     #[test]
@@ -766,6 +1151,87 @@ mod tests {
         deliver_latched();
         assert!(groups_asked() > 0, "the latched EV_GROUPS was delivered");
         assert!(take_latched().is_empty(), "and the latch is empty");
+        APP.with(|a| *a.borrow_mut() = None);
+    }
+
+    #[test]
+    fn an_event_outside_any_handler_releases_the_menu_at_once() {
+        take_latched();
+        install_app();
+        let mut a = APP.with(|a| a.borrow_mut().take()).expect("the app");
+        open_menu(&mut a);
+        APP.with(|s| *s.borrow_mut() = Some(a));
+        assert!(
+            with_app(|a| a.popup_open()).unwrap_or(false),
+            "the menu is open before the event"
+        );
+        with_app(|a| a.event(host::EV_SELECTION, 0.0));
+        assert_eq!(
+            with_app(|a| format!("{:?}", a.pending)),
+            Some("[CtxClose(1)]".to_string()),
+            "the app queued the close"
+        );
+        assert!(
+            !with_app(|a| a.popup_open()).unwrap_or(true),
+            "and closed it"
+        );
+        run_actions();
+        assert_eq!(
+            ctx_closes().len(),
+            1,
+            "the menu was released: {:?}",
+            crate::host::fake::with(|h| h.calls.clone())
+        );
+
+        // The same for a latched playlist change, delivered by sync_window.
+        let mut a = APP.with(|a| a.borrow_mut().take()).expect("the app");
+        open_menu(&mut a);
+        APP.with(|s| *s.borrow_mut() = Some(a));
+        APP.with(|a| {
+            let _held = a.borrow_mut();
+            event(host::EV_PLAYLIST, 0.0);
+        });
+        assert_eq!(ctx_closes().len(), 1, "still latched, nothing ran yet");
+        // With no window there is no sync_window to do both in one turn; it delivers and then
+        // drains, which is what these two calls are (checked on the testbed with a real window).
+        deliver_latched();
+        run_actions();
+        assert_eq!(ctx_closes().len(), 2, "the latched change released it too");
+        assert!(!with_app(|a| a.popup_open()).unwrap_or(true));
+        APP.with(|a| *a.borrow_mut() = None);
+    }
+
+    #[test]
+    fn a_selection_event_latched_before_the_build_does_not_close_the_new_menu() {
+        take_latched();
+        install_app();
+        crate::host::fake::fake_menu();
+        // A selection change arrives while the app is borrowed, before the menu is built: latched.
+        APP.with(|a| {
+            let _held = a.borrow_mut();
+            event(host::EV_SELECTION, 0.0);
+        });
+        // The release asks for the menu: the latched event is delivered first, and the build then
+        // runs with no menu to close.
+        with_app(|a| {
+            a.pending.push(Action::CtxOpen {
+                x: 40.0,
+                y: 40.0,
+                full: false,
+                keyboard: false,
+            })
+        });
+        run_actions();
+        assert!(
+            with_app(|a| a.popup_open()).unwrap_or(false),
+            "the menu is open"
+        );
+        assert!(
+            ctx_closes().is_empty(),
+            "nothing closed it: {:?}",
+            ctx_closes()
+        );
+        assert!(take_latched().is_empty(), "the latched event was delivered");
         APP.with(|a| *a.borrow_mut() = None);
     }
 }

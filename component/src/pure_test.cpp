@@ -167,11 +167,200 @@ static void check_group_fsm() {
     }
 }
 
+// A menu node for the walk test: the shape contextmenu_node has, with the calls it receives
+// counted, so the test can assert which methods the walk must not touch.
+struct test_node {
+    int type = k_sdk_command;
+    const char* name = "command";
+    unsigned display_flags = 0;
+    unsigned command_id = 0;
+    std::vector<test_node*> children;
+    int id_calls = 0;
+    int kid_calls = 0;
+    int flag_calls = 0;
+
+    int get_type() { return type; }
+    const char* get_name() { return name; }
+    size_t get_num_children() {
+        ++kid_calls;
+        return children.size();
+    }
+    test_node* get_child(size_t i) { return children[i]; }
+    unsigned get_display_flags() {
+        ++flag_calls;
+        return display_flags;
+    }
+    unsigned get_id() {
+        ++id_calls;
+        return command_id;
+    }
+};
+
+static void check_ctx_flags() {
+    CHECK(ctx_flags(0) == 0);
+    CHECK(ctx_flags(k_sdk_checked) == k_ctx_checked);
+    CHECK(ctx_flags(k_sdk_checked | k_sdk_radio) == (k_ctx_checked | k_ctx_radio));
+    CHECK(ctx_flags(k_sdk_radio) == (k_ctx_checked | k_ctx_radio));
+    CHECK(ctx_flags(k_sdk_disabled) == k_ctx_disabled);
+    CHECK(ctx_flags(k_sdk_grayed) == k_ctx_disabled);
+    CHECK(ctx_flags(k_sdk_disabled | k_sdk_grayed) == k_ctx_disabled);
+}
+
+static void check_ctx_select_plan() {
+    // the clear plans win outright
+    CHECK(ctx_select_plan(0, 0, 10, true) == ctx_sel_clear);
+    CHECK(ctx_select_plan(-1, 0, 10, true) == ctx_sel_clear);
+    CHECK(ctx_select_plan(3, 0, 0, false) == ctx_sel_clear);
+    // a valid range keeps an all-selected one and replaces any other
+    CHECK(ctx_select_plan(3, 1, 10, false) == ctx_sel_replace);
+    CHECK(ctx_select_plan(3, 1, 10, true) == ctx_sel_keep);
+    CHECK(ctx_select_plan(0, 10, 10, false) == ctx_sel_replace);
+    CHECK(ctx_select_plan(9, 1, 10, true) == ctx_sel_keep);
+    // invalid ranges: signs first, then the range, compared without overflowing
+    CHECK(ctx_select_plan(-1, 1, 10, false) == ctx_sel_ignore);
+    CHECK(ctx_select_plan(3, -1, 10, false) == ctx_sel_ignore);
+    CHECK(ctx_select_plan(10, 1, 10, false) == ctx_sel_ignore);
+    CHECK(ctx_select_plan(8, 3, 10, false) == ctx_sel_ignore);
+    CHECK(ctx_select_plan(5, INT32_MAX, 10, false) == ctx_sel_ignore);
+    CHECK(ctx_select_plan(9, INT32_MAX, 10, false) == ctx_sel_ignore);
+    CHECK(ctx_select_plan(INT32_MAX, INT32_MAX, 10, false) == ctx_sel_ignore);
+}
+
+static void check_ctx_gen() {
+    CHECK(ctx_gen_next(0) == 1);
+    CHECK(ctx_gen_next(5) == 6);
+    CHECK(ctx_gen_next(UINT32_MAX) == 1);
+    CHECK(ctx_gen_ok(true, 4, 4));
+    CHECK(!ctx_gen_ok(true, 4, 3));
+    CHECK(!ctx_gen_ok(false, 4, 4));
+    CHECK(!ctx_gen_ok(true, 0, 0));
+    CHECK(!ctx_gen_ok(false, 0, 5));
+}
+
+static void check_ctx_flatten() {
+    // depth first, a popup followed by its own children at depth + 1
+    test_node leaf;
+    leaf.name = "Play";
+    test_node popup;
+    popup.type = k_sdk_group;
+    popup.name = "Sort";
+    test_node inner;
+    inner.name = "Sort by artist";
+    test_node sep;
+    sep.type = k_sdk_separator;
+    sep.name = "---";
+    test_node second;
+    second.name = "Properties";
+    second.command_id = 7;
+    popup.children = {&inner};
+    test_node root;
+    root.type = k_sdk_group;
+    root.children = {&leaf, &popup, &sep, &second};
+    std::vector<ctx_row> rows;
+    CHECK(!ctx_flatten(&root, 0, rows));
+    CHECK(rows.size() == 5);
+    CHECK(rows[0].kind == k_ctx_command && rows[0].depth == 0 && rows[0].label == "Play");
+    CHECK(rows[1].kind == k_ctx_popup && rows[1].depth == 0 && rows[1].label == "Sort");
+    CHECK(rows[2].kind == k_ctx_command && rows[2].depth == 1 && rows[2].label == "Sort by artist");
+    CHECK(rows[3].kind == k_ctx_separator && rows[3].depth == 0 && rows[3].label.empty());
+    CHECK(rows[3].id == -1);
+    CHECK(rows[4].kind == k_ctx_command && rows[4].depth == 0 && rows[4].id == 7);
+    // what the walk must not touch
+    CHECK(popup.id_calls == 0);    // get_id is a command's only
+    CHECK(sep.id_calls == 0);      // nor a separator's
+    CHECK(sep.flag_calls == 0);    // and a separator has no display flags
+    CHECK(leaf.kid_calls == 0);    // get_num_children is a popup's only
+    CHECK(sep.kid_calls == 0);
+    CHECK(leaf.id_calls == 1 && leaf.flag_calls == 1);
+    CHECK(popup.flag_calls == 1 && popup.kid_calls == 1);
+
+    // a null child, a negative id and an unknown type are all skipped
+    test_node negative;
+    negative.name = "negative";
+    negative.command_id = 0xFFFFFFFFu;  // (int)get_id() is -1
+    test_node unknown;
+    unknown.type = 9;
+    unknown.name = "unknown";
+    test_node kept;
+    kept.name = "kept";
+    test_node root2;
+    root2.type = k_sdk_group;
+    root2.children = {nullptr, &negative, &kept, &unknown};
+    rows.clear();
+    CHECK(!ctx_flatten(&root2, 0, rows));
+    CHECK(rows.size() == 1 && rows[0].label == "kept");
+    CHECK(negative.id_calls == 1);  // asked, then refused
+    CHECK(unknown.id_calls == 0 && unknown.flag_calls == 0 && unknown.kid_calls == 0);
+
+    // a null name is ""
+    test_node anonymous;
+    anonymous.name = nullptr;
+    test_node root3;
+    root3.type = k_sdk_group;
+    root3.children = {&anonymous};
+    rows.clear();
+    CHECK(!ctx_flatten(&root3, 0, rows));
+    CHECK(rows.size() == 1 && rows[0].label.empty());
+
+    // a long multibyte name is cut on a character boundary, never mid-character
+    std::string long_name;
+    for (int i = 0; i < 300; ++i) long_name += "\xC3\xA9";  // 600 bytes
+    test_node long_node;
+    long_node.name = long_name.c_str();
+    test_node root4;
+    root4.type = k_sdk_group;
+    root4.children = {&long_node};
+    rows.clear();
+    CHECK(!ctx_flatten(&root4, 0, rows));
+    CHECK(rows.size() == 1);
+    CHECK(rows[0].label.size() == 510);  // <= 511, and a whole two-byte character
+    CHECK(rows[0].label == long_name.substr(0, 510));
+
+    // a popup at the depth cap is listed with no children and the walk says it cut
+    test_node top;
+    top.type = k_sdk_group;
+    std::vector<test_node> chain(17);
+    for (auto& n : chain) {
+        n.type = k_sdk_group;
+        n.name = "popup";
+    }
+    top.children = {&chain[0]};
+    for (size_t i = 0; i + 1 < chain.size(); ++i) chain[i].children = {&chain[i + 1]};
+    rows.clear();
+    CHECK(ctx_flatten(&top, 0, rows));
+    CHECK(rows.size() == 16);
+    CHECK(rows.back().depth == 15 && rows.back().kind == k_ctx_popup);
+    CHECK(chain[15].kid_calls == 0);  // the deepest one was not walked
+
+    // the row cap stops at 4096 and says so
+    std::vector<test_node> many(5000);
+    test_node wide;
+    wide.type = k_sdk_group;
+    for (auto& n : many) {
+        n.name = "command";
+        wide.children.push_back(&n);
+    }
+    rows.clear();
+    CHECK(ctx_flatten(&wide, 0, rows));
+    CHECK(rows.size() == 4096);
+
+    // and a tree that is not a group has no children at all
+    rows.clear();
+    CHECK(!ctx_flatten(&leaf, 0, rows));
+    CHECK(rows.empty() && leaf.kid_calls == 0);
+    CHECK(!ctx_flatten<test_node>(nullptr, 0, rows));
+    CHECK(rows.empty());
+}
+
 int main() {
     check_utf8_cut();
     check_pack_row();
     check_group_starts();
     check_group_fsm();
+    check_ctx_flags();
+    check_ctx_select_plan();
+    check_ctx_gen();
+    check_ctx_flatten();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

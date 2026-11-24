@@ -35,6 +35,21 @@ static cfg_string g_cfg_layout(guid_cfg_layout, "");
 // where the two are held together.
 static_assert(k_row_scripts_max == MDP_ROW_SCRIPTS_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_cell_max == MDP_CELL_MAX, "pure.h and mdplay_abi.h disagree");
+static_assert(k_ctx_rows_max == MDP_CTX_ROWS_MAX, "pure.h and mdplay_abi.h disagree");
+static_assert(k_ctx_depth_max == MDP_CTX_DEPTH_MAX, "pure.h and mdplay_abi.h disagree");
+static_assert(k_ctx_label_max == MDP_CTX_LABEL_MAX, "pure.h and mdplay_abi.h disagree");
+static_assert(k_ctx_command == MDP_CTX_COMMAND && k_ctx_popup == MDP_CTX_POPUP && k_ctx_separator == MDP_CTX_SEPARATOR,
+	"pure.h and mdplay_abi.h disagree");
+static_assert(k_ctx_checked == MDP_CTX_CHECKED && k_ctx_disabled == MDP_CTX_DISABLED && k_ctx_radio == MDP_CTX_RADIO,
+	"pure.h and mdplay_abi.h disagree");
+// The SDK's node types and display flags, as pure.h holds them without the SDK.
+static_assert(k_sdk_group == contextmenu_item_node::type_group, "the SDK's node types moved");
+static_assert(k_sdk_command == contextmenu_item_node::type_command, "the SDK's node types moved");
+static_assert(k_sdk_separator == contextmenu_item_node::type_separator, "the SDK's node types moved");
+static_assert(k_sdk_checked == contextmenu_item_node::FLAG_CHECKED, "the SDK's display flags moved");
+static_assert(k_sdk_disabled == contextmenu_item_node::FLAG_DISABLED, "the SDK's display flags moved");
+static_assert(k_sdk_grayed == contextmenu_item_node::FLAG_GRAYED, "the SDK's display flags moved");
+static_assert(k_sdk_radio == contextmenu_item_node::FLAG_RADIOCHECKED, "the SDK's display flags moved");
 
 // A compiled script by its text. One cache serves the status bar, the window title, every playlist
 // column and the group key, so it is looked up by string_view (no allocation for a hit), it
@@ -326,6 +341,24 @@ static void groups_worker(std::shared_ptr<metadb_handle_list> items, titleformat
 	}
 }
 
+// ---- the playlist's right-click menu (Phase 3 slice 2b, D-020) --------------------------------
+// foobar2000's own menu for the active playlist's selection, walked once per opening into a flat,
+// depth-first table of rows (kind, depth, flags, command id, name) and kept with its manager until
+// the command runs, the menu closes, another is built or foobar2000 shuts down. Each build has a
+// generation, so a request meant for an older menu never acts on a newer one. Nothing here runs
+// until a right-click.
+
+static service_ptr_t<contextmenu_manager> g_ctx;
+static std::vector<ctx_row> g_ctx_rows;
+static uint32_t g_ctx_gen = 0;  // grows only; 0 means no menu has been built yet
+
+// Drops the kept menu and its table, on the main thread (every caller is). The generation is left
+// alone: it only grows, so the released menu can never be named again by a later request.
+static void ctx_release() {
+	g_ctx_rows.clear();
+	g_ctx.release();
+}
+
 extern "C" {
 
 void mdp_host_pb_command(int32_t cmd) { MDP_TRY
@@ -602,6 +635,101 @@ void mdp_host_pl_play(int32_t index) { MDP_TRY
 	pm->activeplaylist_execute_default_action((t_size)index);
 MDP_CATCH_VOID
 }
+void mdp_host_pl_context_select(int32_t first, int32_t count) { MDP_TRY
+	// With no active playlist the count is 0, which only the clear plan acts on, and the clear does
+	// nothing without a playlist: exactly "nothing changes".
+	auto pm = playlist_manager::get();
+	const bool active = has_active_playlist();
+	const t_size n = active ? pm->activeplaylist_get_item_count() : 0;
+	// Whether the whole range is already selected: read only for a range that can be acted on, and
+	// only until the first unselected item (one cheap read per item, once per right-click).
+	const bool valid = count > 0 && first >= 0 && (t_size)first < n && (t_size)count <= n - (t_size)first;
+	bool all = true;
+	for (t_size i = 0; valid && all && i < (t_size)count; ++i) {
+		all = pm->activeplaylist_is_item_selected((t_size)first + i);
+	}
+	switch (ctx_select_plan(first, count, (size_t)n, valid && all)) {
+	case ctx_sel_keep:
+		pm->activeplaylist_set_focus_item((t_size)first);
+		break;
+	case ctx_sel_replace:
+		// The selection becomes exactly the range, as Default UI's list does; no ensure_visible, the
+		// row was on screen when it was clicked.
+		pm->activeplaylist_set_selection(bit_array_true(), bit_array_range((t_size)first, (t_size)count));
+		pm->activeplaylist_set_focus_item((t_size)first);
+		break;
+	case ctx_sel_clear:
+		if (active) pm->activeplaylist_clear_selection();
+		break;
+	case ctx_sel_ignore:
+	default:
+		break;
+	}
+MDP_CATCH_VOID
+}
+int32_t mdp_host_ctx_build(int32_t view, uint32_t* gen) { MDP_TRY
+	if (!gen) return -1;
+	*gen = 0;
+	ctx_release();
+	// Every build takes a new generation, a failed or empty one included, so a request for the menu
+	// just released can never match what is kept now.
+	g_ctx_gen = ctx_gen_next(g_ctx_gen);
+	if (!has_active_playlist()) return 0;
+	const auto t0 = std::chrono::steady_clock::now();
+	auto m = contextmenu_manager::g_create();
+	m->init_context_playlist(contextmenu_manager::flag_show_shortcuts |
+		(view == MDP_CTX_FULL ? contextmenu_manager::flag_view_full : contextmenu_manager::flag_view_reduced));
+	contextmenu_node* root = m->get_root();
+	if (!root || static_cast<int>(root->get_type()) != k_sdk_group) return 0;
+	std::vector<ctx_row> rows;
+	const bool cut = ctx_flatten(root, 0, rows);
+	if (rows.empty()) return 0;
+	if (cut) console::info("mdplay: the menu was cut at its row or depth limit");
+	{
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		mdplay_timing("mdplay timing: ctx_build %zu rows %.2f ms", rows.size(), ms);
+	}
+	// Only here, so anything thrown on the way leaves nothing kept.
+	g_ctx = m;
+	g_ctx_rows = std::move(rows);
+	*gen = g_ctx_gen;
+	return (int32_t)g_ctx_rows.size();
+MDP_CATCH(-1)
+}
+int32_t mdp_host_ctx_row(int32_t i, int32_t* kind, int32_t* depth, uint32_t* flags, int32_t* id,
+	char* label, int32_t cap) { MDP_TRY
+	if (!kind || !depth || !flags || !id || !label || cap <= 0) return -1;
+	if (i < 0 || (size_t)i >= g_ctx_rows.size()) return -1;
+	const ctx_row& row = g_ctx_rows[(size_t)i];
+	*kind = row.kind;
+	*depth = row.depth;
+	*flags = row.flags;
+	*id = row.id;
+	// The stored label never splits a character; a caller's smaller cap still can, so cut first and
+	// let copy_out do the copy.
+	const size_t n = utf8_cut(row.label.c_str(), row.label.size(), (size_t)(cap - 1));
+	return copy_out(row.label.c_str(), n, label, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_ctx_run(uint32_t gen, int32_t id) { MDP_TRY
+	if (!ctx_gen_ok(g_ctx.is_valid(), g_ctx_gen, gen)) return 0;
+	// Let go of the menu before any component code runs: a command may call back into mdplay, build
+	// another menu, change the playlist or show a modal dialog, and must find none of this one.
+	auto m = g_ctx;
+	ctx_release();
+	if (id < 0) return 0;
+	contextmenu_node* node = m->find_by_id((unsigned)id);
+	if (!node || static_cast<int>(node->get_type()) != k_sdk_command) return 0;
+	// Never contextmenu_manager::execute_by_id: it is noexcept over a component's execute(), so a
+	// throw there would end foobar2000. Here it reaches the catch above (D-020, rule 10).
+	node->execute();
+	return 1;
+MDP_CATCH(0)
+}
+void mdp_host_ctx_close(uint32_t gen) { MDP_TRY
+	if (ctx_gen_ok(g_ctx.is_valid(), g_ctx_gen, gen)) ctx_release();
+MDP_CATCH_VOID
+}
 void mdp_host_cmd(int32_t cmd) { MDP_TRY
 	switch (cmd) {
 	case MDP_CMD_PREFERENCES: standard_commands::main_preferences(); break;
@@ -638,6 +766,9 @@ void mdp_host_shutdown(void) { MDP_TRY
 	// A posted completion then finds a newer generation and does nothing, and a running build is
 	// aborted so foobar2000's shutdown does not wait on it.
 	groups_invalidate(false);
+	// The menu's manager is released here too (a release is main-thread only), so no path leaves a
+	// service reference to static destruction.
+	ctx_release();
 	g_tf_cache.clear();
 MDP_CATCH_VOID
 }
@@ -695,7 +826,7 @@ namespace {
 		void on_items_added(t_size, metadb_handle_list_cref, const bit_array&) override { groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
 		void on_items_reordered(const t_size*, t_size) override { groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
 		void on_items_removed(const bit_array&, t_size, t_size) override { groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
-		void on_items_modified(const bit_array&) override { groups_invalidate(true); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
+		void on_items_modified(const bit_array&) override { groups_invalidate(true); mdp_ui_event(MDP_EV_PLAYLIST, 1); }
 		void on_items_replaced(const bit_array&, const pfc::list_base_const_t<playlist_callback::t_on_items_replaced_entry>&) override {
 			groups_invalidate(false);
 			mdp_ui_event(MDP_EV_PLAYLIST, 0);
@@ -732,6 +863,9 @@ namespace {
 			} catch (...) {}
 		}
 		void on_quit() override {
+			// The menu's manager is released on this thread too, when the UI shut down first or not
+			// at all; the earlier release leaves nothing here. Nothing may unwind out of a callback.
+			try { ctx_release(); } catch (...) {}
 			m_order.reset();
 			m_playlist.reset();
 		}
