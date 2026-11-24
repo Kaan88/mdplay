@@ -5,12 +5,12 @@ use crate::host::{self, PlayState};
 use crate::layout::history::History;
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::playlist::{self, Playlist};
-use crate::theme::{self, ACCENT, BAR, BG, HOVER, LINE, MUTED, PRESS, TEXT};
+use crate::theme::{Depth, Skin};
 use crate::{ctxmenu, host::CtxRow};
 use mdshared_text::Bitmap;
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
 use mdshared_ui::glyph;
-use mdshared_ui::menu::{Item, Menu};
+use mdshared_ui::menu::{self, Item, Menu};
 use mdshared_ui::theme::Palette;
 
 mod edit;
@@ -59,6 +59,12 @@ pub enum Action {
     },
     /// Release the menu of generation `generation` (closed without a choice).
     CtxClose(u32),
+    /// Colour the title bar: the look's scheme changed (D-024).
+    Caption {
+        dark: bool,
+        bar: Rgb,
+        text: Rgb,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -77,6 +83,7 @@ enum Hit {
 enum Choice {
     Order(i32),
     EditLayout,
+    Look,
     Preferences,
     SwitchDefault,
     Exit,
@@ -292,7 +299,18 @@ pub struct App {
     pub scale: f32,
     w: f32,
     h: f32,
-    pal: Palette,
+    skin: Skin,
+    /// The look as saved (D-024), the source of `skin`.
+    look: crate::look::Look,
+    /// The Look dialog, while it is open.
+    look_form: Option<mdshared_ui::settings::Form>,
+    /// The press that closed the Look dialog: the rest of that click (its release, a double
+    /// click) is eaten, so it does not act on what was under the dialog.
+    look_closing_click: bool,
+    /// The desktop's accent, read when the window is made.
+    system_accent: Option<Rgb>,
+    /// The playing album's key and the accent its cover gives (none when it has no colourful area).
+    cover: Option<(String, Option<Rgb>)>,
     st: State,
     hover: Hit,
     pressed: Hit,
@@ -345,7 +363,12 @@ impl App {
             scale,
             w: 0.0,
             h: 0.0,
-            pal: theme::palette(),
+            skin: Skin::classic(),
+            look: crate::look::Look::load(),
+            look_form: None,
+            look_closing_click: false,
+            system_accent: system_accent(),
+            cover: None,
             st: State::default(),
             hover: Hit::None,
             pressed: Hit::None,
@@ -376,6 +399,7 @@ impl App {
             pending: Vec::new(),
             dirty: true,
         };
+        app.skin = app.look.skin(app.system_accent, None);
         app.resize(w_px, h_px, scale);
         app.refresh();
         app
@@ -554,6 +578,9 @@ impl App {
         if self.reload_playlist() {
             self.dirty = true;
         }
+        if self.update_cover() && self.look.uses_cover() {
+            self.apply_look();
+        }
     }
 
     /// foobar2000's events: re-read everything. A change to the active playlist's items also drops
@@ -592,7 +619,8 @@ impl App {
 
     pub fn paint(&mut self) {
         let lay = layout(self.w, self.h);
-        let pal = self.pal;
+        let skin = self.skin;
+        let pal = skin.pal;
         let st = self.st.clone();
         let (hover, pressed) = (self.hover, self.pressed);
         let seek_pos = self.seek_drag.unwrap_or(st.position);
@@ -603,18 +631,22 @@ impl App {
         let main = self.main_rect();
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
 
-        p.fill(Rect::new(0.0, 0.0, w, h), BG);
-        p.fill(Rect::new(0.0, 0.0, w, TOOL_H + SEEK_H), BAR);
+        p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
+        p.fill(Rect::new(0.0, 0.0, w, TOOL_H + SEEK_H), pal.bar);
         p.fill(
             Rect::new(0.0, TOOL_H + SEEK_H - 1.0 / self.scale, w, 1.0 / self.scale),
-            LINE,
+            pal.line,
         );
 
         // Transport buttons.
         for (i, r) in lay.buttons.iter().enumerate() {
             let state = hit_state(hover, pressed, Hit::Button(i));
             if state > 0 {
-                p.rbox(*r, 6.0, if state == 2 { PRESS } else { HOVER });
+                p.rbox(
+                    *r,
+                    skin.radius,
+                    if state == 2 { pal.press } else { pal.hover },
+                );
             }
             let on = (i == 1 && st.play.playing && !st.play.paused) || (i == 2 && st.play.paused);
             let enabled = match i {
@@ -622,11 +654,11 @@ impl App {
                 _ => true,
             };
             let col = if on {
-                ACCENT
+                pal.accent
             } else if enabled {
-                TEXT
+                pal.text
             } else {
-                mix(TEXT, BAR, 0.65)
+                mix(pal.text, pal.bar, 0.65)
             };
             transport_icon(&mut p, i, r.cx(), r.cy(), col);
         }
@@ -635,34 +667,29 @@ impl App {
         let state = hit_state(hover, pressed, Hit::Order);
         let open = kind == Some(MenuKind::Order);
         let fill = if open || state == 2 {
-            PRESS
+            pal.press
         } else if state == 1 {
-            HOVER
+            pal.hover
         } else {
             pal.field
         };
-        p.frame(lay.order, 6.0, fill, if open { ACCENT } else { LINE });
-        let label = order_label(&st.order_names, st.order_active);
-        p.text(
-            Face::Ui,
-            13.0,
-            lay.order.x + 10.0,
-            lay.order.cy(),
-            label,
-            TEXT,
-            lay.order.w - 36.0,
+        p.frame(
+            lay.order,
+            skin.radius,
+            fill,
+            if open { pal.accent } else { pal.line },
         );
-        p.icon(
-            glyph::DOWN,
-            14.0,
-            lay.order.right() - 15.0,
-            lay.order.cy(),
-            MUTED,
-        );
+        order_text(&mut p, &pal, lay.order, &st);
 
         // Volume.
         let t = vol_to_t(st.volume);
-        slider(&mut p, lay.volume, t, hover == Hit::Volume || self.vol_drag);
+        slider(
+            &mut p,
+            &pal,
+            lay.volume,
+            t,
+            hover == Hit::Volume || self.vol_drag,
+        );
         let vtxt = volume_text(st.volume);
         p.text(
             Face::Ui,
@@ -670,7 +697,7 @@ impl App {
             lay.volume_text.x,
             lay.volume_text.cy(),
             &vtxt,
-            MUTED,
+            pal.muted,
             lay.volume_text.w,
         );
 
@@ -680,11 +707,15 @@ impl App {
         if state > 0 || open {
             p.rbox(
                 lay.menu,
-                6.0,
-                if state == 2 || open { PRESS } else { HOVER },
+                skin.radius,
+                if state == 2 || open {
+                    pal.press
+                } else {
+                    pal.hover
+                },
             );
         }
-        p.icon(HAMBURGER, 18.0, lay.menu.cx(), lay.menu.cy(), TEXT);
+        p.icon(HAMBURGER, 18.0, lay.menu.cx(), lay.menu.cy(), pal.text);
 
         // Seekbar with times.
         let len = st.length.max(0.0);
@@ -695,7 +726,7 @@ impl App {
             lay.time_l.x,
             lay.time_l.cy(),
             &fmt_time(if st.play.playing { seek_pos } else { 0.0 }),
-            MUTED,
+            pal.muted,
             lay.time_l.w,
         );
         if st.play.playing && len > 0.0 {
@@ -705,12 +736,12 @@ impl App {
                 lay.time_r.right(),
                 lay.time_r.cy(),
                 &fmt_time(len),
-                MUTED,
+                pal.muted,
             );
         }
         let active = hover == Hit::Seek || self.seek_drag.is_some();
         let seekable = st.play.playing && len > 0.0;
-        seek_bar(&mut p, lay.seek, frac, active && seekable, seekable);
+        seek_bar(&mut p, &pal, lay.seek, frac, active && seekable, seekable);
 
         // The layout area: splits, tab stacks and element slots, then the divider a pointer is
         // over (or dragging) drawn brighter on top (D-014).
@@ -722,33 +753,54 @@ impl App {
             &mut Vec::new(),
             self.hover_tab.as_ref(),
             &self.playlist,
-            &pal,
+            &skin,
         );
         if let Some(mark) = &self.hover_split
             && let Some(r) = solved.splitter(&mark.path, mark.index)
         {
-            p.fill(divider_highlight(mark.dir, r), ACCENT);
+            p.fill(divider_highlight(mark.dir, r), pal.accent);
         }
         if let Some(v) = &edit_view {
-            edit::paint_edit(&mut p, v);
+            edit::paint_edit(&mut p, v, &pal);
+        }
+        if skin.depth == Depth::TonesShadows {
+            cast_shadows(&mut p, &skin, main);
         }
 
         // Status bar.
-        p.fill(lay.status, BAR);
-        p.fill(Rect::new(0.0, lay.status.y, w, 1.0 / self.scale), LINE);
+        p.fill(lay.status, pal.bar);
+        p.fill(Rect::new(0.0, lay.status.y, w, 1.0 / self.scale), pal.line);
         p.text(
             Face::Ui,
             12.0,
             10.0,
             lay.status.cy() + 0.5,
             &status,
-            MUTED,
+            pal.muted,
             w - 20.0,
         );
 
-        // Popup menu last, over everything.
+        // Popup menu last, over everything; a joined one with its control drawn as its tab.
         if let Some(menu) = &mut self.menu {
-            menu.draw(&mut p, &pal, w, h);
+            let area = Rect::new(0.0, 0.0, w, h);
+            let tab = match kind {
+                Some(MenuKind::Order) => lay.order,
+                _ => lay.menu,
+            };
+            menu.place_in(&mut p, area);
+            let joined = skin.joined && menu::joins(tab, menu.rect());
+            if joined {
+                menu::join_under(&mut p, &pal, &skin.menu, tab);
+            }
+            menu.draw_in(&mut p, &pal, area);
+            if joined && menu::join_over(&mut p, &pal, &skin.menu, tab, menu.rect()) {
+                match kind {
+                    Some(MenuKind::Order) => {
+                        order_text(&mut p, &pal, lay.order, &st);
+                    }
+                    _ => p.icon(HAMBURGER, 18.0, lay.menu.cx(), lay.menu.cy(), pal.text),
+                }
+            }
         }
         // The playlist's menu over that: its levels are stacked beside each other.
         if let Some(ctx) = &mut self.ctx {
@@ -757,6 +809,7 @@ impl App {
         if let Some((menu, _)) = &mut self.edit_menu {
             menu.draw(&mut p, &pal, Rect::new(0.0, 0.0, w, h));
         }
+        lookform::paint_look(&mut p, self.look_form.as_mut(), &pal, w, h);
         self.dirty = false;
     }
 
@@ -798,6 +851,7 @@ impl App {
         // A right button released where no capture brings its up (outside the window) opens
         // nothing later.
         self.right_armed = false;
+        self.look_cancel();
         if self.edit_drag.take().is_some() || self.edit_press.take().is_some() {
             self.dirty = true;
         }
@@ -863,6 +917,10 @@ impl App {
         // messages must not cancel the menu the release asks for (D-020).
         if !left_down && !self.right_armed {
             self.cancel_drag();
+        }
+        if self.look_form.is_some() {
+            self.look_pointer(x, y);
+            return;
         }
         if self.edit_menu.is_some() {
             self.edit_menu_pointer(x, y);
@@ -935,6 +993,7 @@ impl App {
 
     pub fn mouse_leave(&mut self) {
         self.right_armed = false;
+        self.look_pointer(-1.0e6, -1.0e6);
         if self.edit_hover.take().is_some() {
             self.dirty = true;
         }
@@ -964,6 +1023,11 @@ impl App {
     pub fn mouse_down(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.right_armed = false;
+        self.look_closing_click = false;
+        if self.look_form.is_some() {
+            self.look_press(x, y, 1);
+            return;
+        }
         if self.edit_menu.is_some() {
             self.edit_menu_press(x, y);
             return;
@@ -1065,6 +1129,13 @@ impl App {
 
     /// A double click: the second press (which selects as any click does), then play the row.
     pub fn double_click(&mut self, px: i32, py: i32) {
+        if self.look_closing_click {
+            return;
+        }
+        if self.look_form.is_some() {
+            self.look_press(px as f32 / self.scale, py as f32 / self.scale, 2);
+            return;
+        }
         self.mouse_down(px, py);
         if self.editing {
             return;
@@ -1096,6 +1167,13 @@ impl App {
 
     pub fn mouse_up(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.look_closing_click {
+            return;
+        }
+        if self.look_form.is_some() {
+            self.look_release(x, y);
+            return;
+        }
         if self.edit_menu.is_some() {
             self.edit_menu_release(x, y);
             return;
@@ -1210,6 +1288,10 @@ impl App {
 
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.look_form.is_some() {
+            self.look_wheel(x, y, notches);
+            return;
+        }
         if let Some((menu, _)) = &mut self.edit_menu {
             if menu.wheel(x, y, notches) {
                 self.dirty = true;
@@ -1256,6 +1338,9 @@ impl App {
         const VK_RETURN: u32 = 0x0D;
         const VK_UP: u32 = 0x26;
         const VK_DOWN: u32 = 0x28;
+        if self.look_form.is_some() {
+            return self.look_key(vk, mods);
+        }
         if self.edit_menu.is_some() {
             return self.edit_menu_key(vk, mods);
         }
@@ -1383,7 +1468,10 @@ impl App {
 
     /// Whether one of mdplay's popups is open (win.rs's repeat rule asks).
     pub fn popup_open(&self) -> bool {
-        self.menu.is_some() || self.ctx.is_some() || self.edit_menu.is_some()
+        self.menu.is_some()
+            || self.ctx.is_some()
+            || self.edit_menu.is_some()
+            || self.look_form.is_some()
     }
 
     /// The level and row win.rs arms the hover timer for, if any.
@@ -1408,6 +1496,10 @@ impl App {
 
     /// A right press: the selection it makes, and the arming whose release asks for the menu.
     pub fn right_down(&mut self, px: i32, py: i32) {
+        // The Look dialog has the pointer: nothing under it is selected or opened.
+        if self.look_form.is_some() {
+            return;
+        }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         // A press on the order dropdown or the main menu closes it, as it does for mdplay's other
         // popups.
@@ -1471,6 +1563,9 @@ impl App {
 
     /// A right release: the menu choice, or the request for a menu at the playlist.
     pub fn right_up(&mut self, px: i32, py: i32, shift: bool) {
+        if self.look_form.is_some() {
+            return;
+        }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         if self.editing {
             self.edit_right_up(x, y);
@@ -1558,7 +1653,9 @@ impl App {
         let Some(root) = ctxmenu::tree(&rows) else {
             return false;
         };
-        let Some(cascade) = ctxmenu::Cascade::new(root, x, y, keyboard) else {
+        let Some(cascade) =
+            ctxmenu::Cascade::new(root, x, y, keyboard).map(|c| c.with_look(self.skin.menu))
+        else {
             return false;
         };
         self.ctx = Some(cascade);
@@ -1635,6 +1732,9 @@ impl App {
 
     /// The typed character (`WM_CHAR`), which is what the layout typed. True when the menu used it.
     pub fn char_in(&mut self, ch: char) -> bool {
+        if self.look_form.is_some() {
+            return self.look_char(ch);
+        }
         if self.edit_menu.is_some() {
             return self.edit_menu_char(ch);
         }
@@ -1669,6 +1769,10 @@ impl App {
                 self.toggle_edit();
                 return;
             }
+            Choice::Look => {
+                self.open_look();
+                return;
+            }
             Choice::Order(i) => Action::Order(i),
             Choice::Preferences => Action::Cmd(host::CMD_PREFERENCES),
             Choice::SwitchDefault => Action::Cmd(host::CMD_SWITCH_DEFAULT_UI),
@@ -1689,27 +1793,30 @@ impl App {
                     .checked(i as i32 == self.st.order_active)
             })
             .collect();
-        self.menu = Some(Menu::new(
-            items,
-            lay.order.x,
-            lay.order.bottom() + 4.0,
-            false,
-        ));
+        self.menu = Some(self.toolbar_menu(items, lay.order, false));
     }
 
     fn open_main_menu(&mut self, lay: &Lay) {
         let items = vec![
             Item::new(Choice::EditLayout, "Edit layout").checked(self.editing),
+            Item::new(Choice::Look, "Look..."),
             Item::new(Choice::Preferences, "Preferences..."),
             Item::new(Choice::SwitchDefault, "Switch to Default UI..."),
             Item::new(Choice::Exit, "Exit").sep().icon(glyph::POWER),
         ];
-        self.menu = Some(Menu::new(
-            items,
-            lay.menu.right(),
-            lay.menu.bottom() + 4.0,
-            true,
-        ));
+        self.menu = Some(self.toolbar_menu(items, lay.menu, true));
+    }
+
+    /// A menu a toolbar control opens: flush under it when menus are joined (it is then drawn as
+    /// the menu's tab), else 4 px below it, at its left or (`right`) its right edge.
+    fn toolbar_menu(&self, items: Vec<Item<Choice>>, control: Rect, right: bool) -> Menu<Choice> {
+        let x = if right { control.right() } else { control.x };
+        let menu = if self.skin.joined {
+            Menu::new(items, x, control.bottom(), right).around(control)
+        } else {
+            Menu::new(items, x, control.bottom() + 4.0, right)
+        };
+        menu.with_look(self.skin.menu)
     }
 
     fn set_volume_from(&mut self, lay: &Lay, x: f32) {
@@ -1778,32 +1885,40 @@ fn transport_icon(p: &mut Painter, i: usize, cx: f32, cy: f32, c: Rgb) {
     }
 }
 
-fn slider(p: &mut Painter, r: Rect, t: f32, active: bool) {
+fn slider(p: &mut Painter, pal: &Palette, r: Rect, t: f32, active: bool) {
     let track = r.inset(8.0);
     let g = Rect::new(track.x, r.cy() - 2.0, track.w, 4.0);
-    p.rbox(g, 2.0, LINE);
+    p.rbox(g, 2.0, pal.line);
     let f = Rect::new(g.x, g.y, g.w * t, g.h);
-    p.rbox(f, 2.0, ACCENT);
+    p.rbox(f, 2.0, pal.accent);
     let kx = track.x + track.w * t;
     let kr = if active { 7.0 } else { 6.0 };
     p.rbox(
         Rect::new(kx - kr, r.cy() - kr, kr * 2.0, kr * 2.0),
         kr,
-        if active { TEXT } else { mix(TEXT, BG, 0.15) },
+        if active {
+            pal.text
+        } else {
+            mix(pal.text, pal.page, 0.15)
+        },
     );
 }
 
-fn seek_bar(p: &mut Painter, r: Rect, t: f32, active: bool, enabled: bool) {
+fn seek_bar(p: &mut Painter, pal: &Palette, r: Rect, t: f32, active: bool, enabled: bool) {
     let track = r.inset(6.0);
     let g = Rect::new(track.x, r.cy() - 2.0, track.w, 4.0);
-    p.rbox(g, 2.0, LINE);
+    p.rbox(g, 2.0, pal.line);
     if !enabled {
         return;
     }
-    p.rbox(Rect::new(g.x, g.y, (g.w * t).max(0.0), g.h), 2.0, ACCENT);
+    p.rbox(
+        Rect::new(g.x, g.y, (g.w * t).max(0.0), g.h),
+        2.0,
+        pal.accent,
+    );
     if active {
         let kx = track.x + track.w * t;
-        p.rbox(Rect::new(kx - 6.0, r.cy() - 6.0, 12.0, 12.0), 6.0, TEXT);
+        p.rbox(Rect::new(kx - 6.0, r.cy() - 6.0, 12.0, 12.0), 6.0, pal.text);
     }
 }
 
@@ -1819,10 +1934,11 @@ fn paint_layout(
     path: &mut Vec<usize>,
     hover_tab: Option<&TabHit>,
     pl: &Playlist,
-    pal: &Palette,
+    skin: &Skin,
 ) {
+    let pal = &skin.pal;
     match (node, &s.kind) {
-        (Node::Slot(slot), SolvedKind::Slot) => element(p, Some(slot), s.rect, pl, pal),
+        (Node::Slot(slot), SolvedKind::Slot) => element(p, Some(slot), s.rect, pl, skin),
         (
             Node::Tabs(t),
             SolvedKind::Tabs {
@@ -1832,7 +1948,7 @@ fn paint_layout(
                 active,
             },
         ) => {
-            p.fill(*strip, BAR);
+            p.fill(*strip, pal.bar);
             // Tabs run past a narrow strip; everything drawn for it stays inside.
             let clip = p.clip(*strip);
             let hovered = hover_tab
@@ -1841,13 +1957,16 @@ fn paint_layout(
             for (i, (slot, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
                 let on = i == *active;
                 if on {
-                    p.fill(*r, BG);
-                    p.fill(Rect::new(r.x, r.bottom() - 2.0, r.w, 2.0), ACCENT);
+                    p.fill(*r, pal.page);
+                    p.fill(Rect::new(r.x, r.bottom() - 2.0, r.w, 2.0), pal.accent);
                 } else if hovered == Some(i) {
-                    p.fill(*r, HOVER);
+                    p.fill(*r, pal.hover);
                 } else if i > 0 {
                     let hair = p.px();
-                    p.fill(Rect::new(r.x, r.y + 7.0, hair, (r.h - 14.0).max(0.0)), LINE);
+                    p.fill(
+                        Rect::new(r.x, r.y + 7.0, hair, (r.h - 14.0).max(0.0)),
+                        pal.line,
+                    );
                 }
                 p.text(
                     Face::Ui,
@@ -1856,9 +1975,9 @@ fn paint_layout(
                     r.cy(),
                     slot.title(),
                     if on || hovered == Some(i) {
-                        TEXT
+                        pal.text
                     } else {
-                        MUTED
+                        pal.muted
                     },
                     (r.w - 14.0).max(0.0),
                 );
@@ -1867,9 +1986,9 @@ fn paint_layout(
             let hair = p.px();
             p.fill(
                 Rect::new(strip.x, strip.bottom() - hair, strip.w, hair),
-                LINE,
+                pal.line,
             );
-            element(p, t.children.get(*active), *content, pl, pal);
+            element(p, t.children.get(*active), *content, pl, skin);
         }
         (
             Node::Split(sp),
@@ -1881,11 +2000,11 @@ fn paint_layout(
         ) => {
             for (i, (child, solved)) in sp.children.iter().zip(children.iter()).enumerate() {
                 path.push(i);
-                paint_layout(p, child, solved, path, hover_tab, pl, pal);
+                paint_layout(p, child, solved, path, hover_tab, pl, skin);
                 path.pop();
             }
             for r in splitters {
-                p.fill(*r, LINE);
+                p.fill(*r, pal.line);
             }
         }
         _ => {}
@@ -1894,21 +2013,22 @@ fn paint_layout(
 
 /// One element's area: the playlist draws its rows, everything else is the placeholder panel with
 /// the element's name until the real element exists.
-fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, pl: &Playlist, pal: &Palette) {
+fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, pl: &Playlist, skin: &Skin) {
+    let pal = &skin.pal;
     match slot {
-        Some(s) if s.element == playlist::ELEMENT => pl.paint(p, r, pal),
-        Some(s) => panel(p, r, s.title()),
-        None => panel(p, r, ""),
+        Some(s) if s.element == playlist::ELEMENT => pl.paint(p, r, skin),
+        Some(s) => panel(p, pal, r, s.title()),
+        None => panel(p, pal, r, ""),
     }
 }
 
 /// One element's placeholder until the element itself exists: its name centred in a panel.
-fn panel(p: &mut Painter, r: Rect, title: &str) {
+fn panel(p: &mut Painter, pal: &Palette, r: Rect, title: &str) {
     if r.w <= 0.0 || r.h <= 0.0 {
         return;
     }
-    p.frame(r, 0.0, BAR, LINE);
-    p.text_center(Face::Ui, 13.0, r, title, MUTED);
+    p.frame(r, 0.0, pal.bar, pal.line);
+    p.text_center(Face::Ui, 13.0, r, title, pal.muted);
 }
 
 /// A divider grown to the 3 logical px it is drawn at while hovered or dragged.
@@ -1920,7 +2040,60 @@ fn divider_highlight(dir: Dir, r: Rect) -> Rect {
     }
 }
 
+mod lookform;
+
+/// The desktop's accent (D-024's System accent); none in tests, which must not read the machine.
+fn system_accent() -> Option<Rgb> {
+    if cfg!(test) {
+        None
+    } else {
+        mdshared_ui::platform::system_accent()
+    }
+}
+
 #[cfg(test)]
 mod shots;
 #[cfg(test)]
 mod tests;
+
+/// The shadows the bars cast on the panes between them (D-024's tones and shadows): one smooth
+/// falloff under the top bars, 12 px, and a shorter one above the status bar, 8 px. Each device
+/// row gets its own alpha, so there are no bands; on a light page they are under half as dark.
+fn cast_shadows(p: &mut Painter, skin: &Skin, main: Rect) {
+    let k = skin.shadow * if skin.pal.dark { 1.0 } else { 0.45 };
+    if k.is_nan() || k <= 0.0 || main.h < 24.0 {
+        return;
+    }
+    let (x0, y0, x1, y1) = p.dev_rect(main);
+    let top = ((12.0 * p.scale).round() as i32).max(1);
+    for y in y0..(y0 + top).min(y1) {
+        let t = ((y - y0) as f32 + 0.5) / top as f32;
+        // 36% at the bar, 12% a third of the way, nothing at the end: the prototype's falloff.
+        let a = if t < 0.35 {
+            0.36 + (0.12 - 0.36) * t / 0.35
+        } else {
+            0.12 * (1.0 - (t - 0.35) / 0.65)
+        };
+        p.fill_dev(x0, y, x1, y + 1, [0, 0, 0], a * k);
+    }
+    let foot = ((8.0 * p.scale).round() as i32).max(1);
+    for y in (y1 - foot).max(y0 + top)..y1 {
+        let t = ((y1 - y) as f32 - 0.5) / foot as f32;
+        p.fill_dev(x0, y, x1, y + 1, [0, 0, 0], 0.18 * (1.0 - t) * k);
+    }
+}
+
+/// The order field's text and its arrow.
+fn order_text(p: &mut Painter, pal: &Palette, r: Rect, st: &State) {
+    let label = order_label(&st.order_names, st.order_active);
+    p.text(
+        Face::Ui,
+        13.0,
+        r.x + 10.0,
+        r.cy(),
+        label,
+        pal.text,
+        r.w - 36.0,
+    );
+    p.icon(glyph::DOWN, 14.0, r.right() - 15.0, r.cy(), pal.muted);
+}

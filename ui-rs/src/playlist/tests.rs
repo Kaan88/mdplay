@@ -57,7 +57,7 @@ fn paint(pl: &Playlist, w: u32, h: u32) -> Vec<u8> {
         pl.paint(
             &mut p,
             Rect::new(0.0, 0.0, w as f32, h as f32),
-            &crate::theme::palette(),
+            &crate::theme::Skin::classic(),
         );
     }
     bmp.pixels.clone()
@@ -487,7 +487,7 @@ fn a_view_with_no_area_draws_nothing_and_does_not_panic() {
     pl.paint(
         &mut Painter::new(&mut Bitmap::new(4, 4), &mut Gfx::new(), 1.0),
         Rect::new(0.0, 0.0, 0.0, 0.0),
-        &crate::theme::palette(),
+        &crate::theme::Skin::classic(),
     );
 }
 
@@ -1254,7 +1254,7 @@ fn a_cover_scrolled_above_the_list_is_cut_at_the_list_top() {
     let mut gfx = Gfx::new();
     {
         let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-        pl.paint(&mut p, list, &crate::theme::palette());
+        pl.paint(&mut p, list, &crate::theme::Skin::classic());
     }
     // Above the list: untouched pixels (the bitmap starts zeroed).
     for y in 0..100 {
@@ -1307,4 +1307,83 @@ fn a_view_too_narrow_for_both_drops_the_art_column_and_asks_for_nothing() {
     let mut wide = Playlist::default();
     wide.load(Some(rect()));
     assert_eq!(art_calls().len(), 1);
+}
+
+// ---- the look's row and scrollbar styles (D-024) ----
+
+fn paint_skin(pl: &Playlist, skin: &crate::theme::Skin) -> Vec<u8> {
+    let mut bmp = Bitmap::new(W as u32, H as u32);
+    let mut gfx = Gfx::new();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        pl.paint(&mut p, rect(), skin);
+    }
+    bmp.pixels.clone()
+}
+
+/// The colour at a pixel of a frame (stored BGRA).
+fn rgb_at(px: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let i = (y * W as usize + x) * 4;
+    [px[i + 2], px[i + 1], px[i]]
+}
+
+/// Five items, the third playing, loaded in the flat view (no art column, no scrollbar).
+fn playing_third() -> Playlist {
+    items(5);
+    fake::with(|h| h.pl_playing = 2);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    pl
+}
+
+#[test]
+fn the_bar_style_marks_the_playing_row_at_its_left_end_only() {
+    use crate::theme::{Rows, Skin};
+    let pl = playing_third();
+    let mut skin = Skin::classic();
+    let (y, other) = ((2.5 * ROW_H) as usize, (0.5 * ROW_H) as usize);
+    let tint = paint_skin(&pl, &skin);
+    assert_eq!(rgb_at(&tint, 1, y), skin.playing);
+    skin.rows = Rows::Bar;
+    let bar = paint_skin(&pl, &skin);
+    assert_eq!(rgb_at(&bar, 1, y), skin.pal.accent, "the bar");
+    assert_eq!(rgb_at(&bar, 6, y), skin.playing, "the tint beside it");
+    assert_eq!(rgb_at(&bar, 1, other), rgb_at(&tint, 1, other));
+}
+
+#[test]
+fn rounded_rows_draw_the_playing_row_as_a_box_inside_the_columns() {
+    use crate::theme::{Rows, Skin};
+    let pl = playing_third();
+    let mut skin = Skin::classic();
+    skin.rows = Rows::Rounded;
+    let px = paint_skin(&pl, &skin);
+    let y = (2.5 * ROW_H) as usize;
+    assert_eq!(rgb_at(&px, 0, y), skin.pal.page, "its left end is clear");
+    assert_eq!(
+        rgb_at(&px, W as usize - 2, y),
+        skin.pal.page,
+        "and its right"
+    );
+    // Inside the box, left of the playing mark and the text.
+    assert_eq!(rgb_at(&px, 4, y), skin.playing);
+    // The corner is cut: the box's top-left pixel is not the full fill.
+    let top = (2.0 * ROW_H) as usize + 1;
+    assert_ne!(rgb_at(&px, 2, top), skin.playing);
+}
+
+#[test]
+fn full_scrollbars_show_the_track_at_rest_and_thin_ones_do_not() {
+    use crate::theme::{Scrollbars, Skin};
+    items(500);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    let mut skin = Skin::classic();
+    // Beside the thin thumb, inside the wide one's track, below the thumb.
+    let (x, y) = (W as usize - 9, H as usize - 10);
+    let thin = paint_skin(&pl, &skin);
+    assert_eq!(rgb_at(&thin, x, y), skin.pal.page);
+    skin.scroll = Scrollbars::Full;
+    let full = paint_skin(&pl, &skin);
+    assert_ne!(rgb_at(&full, x, y), skin.pal.page);
 }

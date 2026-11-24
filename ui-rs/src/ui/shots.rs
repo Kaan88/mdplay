@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 44] = [
+const NAMES: [&str; 55] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -54,6 +54,17 @@ const NAMES: [&str; 44] = [
     "layout-edit-confirm",
     "layout-edit-150",
     "layout-edit-chip-hover",
+    "look-light",
+    "look-warm",
+    "look-cool",
+    "look-accent-custom",
+    "look-rows-tint",
+    "look-rows-rounded",
+    "look-scroll-full",
+    "look-menus-apart",
+    "look-order-light",
+    "look-dialog",
+    "look-dialog-150",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -243,6 +254,13 @@ fn art_playlist(selected: &[usize], focus: i32, playing: i32) {
         h.pl_focus = focus;
         h.pl_playing = playing;
     });
+}
+
+/// Changes the app's look as the dialog would, and applies it.
+fn set_look(a: &mut App, f: impl FnOnce(&mut crate::look::Look)) {
+    f(&mut a.look);
+    a.apply_look();
+    a.pending.clear();
 }
 
 /// The first divider of the app's layout, for the hover and drag states.
@@ -815,6 +833,93 @@ fn the_shots_render_and_each_state_looks_different() {
         .rect;
     a.mouse_move(chip.cx() as i32, chip.cy() as i32, false);
     shot("layout-edit-chip-hover", &mut a);
+
+    // The look (D-024, D-025). The covers' playlist, its first album playing, in each light scheme:
+    // the accent is the playing cover's, made readable on the page.
+    use crate::theme::{Depth, Rows, Scrollbars};
+    use mdshared_ui::appearance::{AccentFrom, Scheme};
+    for (name, scheme) in [
+        ("look-light", Scheme::Light),
+        ("look-warm", Scheme::Warm),
+        ("look-cool", Scheme::Cool),
+    ] {
+        host(Some((61.0, 245.0, false)));
+        art_playlist(&[11, 12], 12, 1);
+        let mut a = new_app(1100, 700, 1.0);
+        a.reload_playlist();
+        set_look(&mut a, |l| l.base.scheme = scheme);
+        shot(name, &mut a);
+    }
+
+    // A custom accent on the dark scheme.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.base.accent = AccentFrom::Custom([0xc8, 0x5a, 0x9a])
+    });
+    shot("look-accent-custom", &mut a);
+
+    // The look before D-024: the playing row a tint alone, flat tones, no cast shadows.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.rows = Rows::Tint;
+        l.depth = Depth::Tones;
+    });
+    shot("look-rows-tint", &mut a);
+
+    // Rounded rows: the playing row, the selection and the focus frame as rounded boxes.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| l.rows = Rows::Rounded);
+    shot("look-rows-rounded", &mut a);
+
+    // Full scrollbars: the track and the wide thumb at rest.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(500, &[], -1, 260);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| l.scroll = Scrollbars::Full);
+    shot("look-scroll-full", &mut a);
+
+    // Menus apart from their control, 4 px below it, as before D-024.
+    host(Some((61.0, 245.0, false)));
+    fake::with(|h| h.order = 3);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| l.base.joined = false);
+    click_at(&mut a, lay.order.cx(), lay.order.cy());
+    a.paint();
+    let m = a.menu.as_ref().expect("the order menu opened").rect();
+    assert!(!menu::joins(lay.order, m), "4 px below its field");
+    shot("look-menus-apart", &mut a);
+
+    // The order menu joined to its field on the light scheme.
+    host(Some((61.0, 245.0, false)));
+    fake::with(|h| h.order = 3);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| l.base.scheme = Scheme::Light);
+    click_at(&mut a, lay.order.cx(), lay.order.cy());
+    a.paint();
+    let m = a.menu.as_ref().expect("the order menu opened").rect();
+    assert!(menu::joins(lay.order, m), "flush under its field");
+    shot("look-order-light", &mut a);
+
+    // The Look dialog over the window.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.choose(Choice::Look);
+    assert!(a.look_open());
+    shot("look-dialog", &mut a);
+
+    // And at 150%, the frame-time case of the dialog.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1650, 1050, 1.5);
+    a.choose(Choice::Look);
+    shot("look-dialog-150", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

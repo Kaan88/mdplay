@@ -387,7 +387,8 @@ impl App {
             return false;
         };
         let level = self.build_edit_menu(&element);
-        let Some(cascade) = Cascade::new(level, x, y, false) else {
+        let Some(cascade) = Cascade::new(level, x, y, false).map(|c| c.with_look(self.skin.menu))
+        else {
             return false;
         };
         self.edit_menu = Some((cascade, element));
@@ -792,29 +793,29 @@ const CHIP_FAINT_BG: f32 = 0.35;
 const CHIP_FAINT_LINE: f32 = 0.45;
 
 /// The frames, chips and preview over the panes, then the banner.
-pub(super) fn paint_edit(p: &mut Painter, v: &EditView) {
+pub(super) fn paint_edit(p: &mut Painter, v: &EditView, pal: &Palette) {
     for f in &v.frames {
-        stroke(p, f.inset(1.0), 2.0, ACCENT);
+        stroke(p, f.inset(1.0), 2.0, pal.accent);
     }
     for (r, title, full) in &v.chips {
         if *full {
-            p.frame(*r, 4.0, BAR, ACCENT);
+            p.frame(*r, 4.0, pal.bar, pal.accent);
         } else {
             // Faint: the pane reads through it. The fill is rounded like the full chip's; the
             // outline is straight strips between the corners (no alpha ring in the painter).
-            p.rbox_a(*r, 4.0, BAR, CHIP_FAINT_BG);
+            p.rbox_a(*r, 4.0, pal.bar, CHIP_FAINT_BG);
             let (w, k) = (p.px(), 4.0);
             let a = CHIP_FAINT_LINE;
-            p.fill_a(Rect::new(r.x + k, r.y, r.w - 2.0 * k, w), ACCENT, a);
+            p.fill_a(Rect::new(r.x + k, r.y, r.w - 2.0 * k, w), pal.accent, a);
             p.fill_a(
                 Rect::new(r.x + k, r.bottom() - w, r.w - 2.0 * k, w),
-                ACCENT,
+                pal.accent,
                 a,
             );
-            p.fill_a(Rect::new(r.x, r.y + k, w, r.h - 2.0 * k), ACCENT, a);
+            p.fill_a(Rect::new(r.x, r.y + k, w, r.h - 2.0 * k), pal.accent, a);
             p.fill_a(
                 Rect::new(r.right() - w, r.y + k, w, r.h - 2.0 * k),
-                ACCENT,
+                pal.accent,
                 a,
             );
         }
@@ -825,7 +826,7 @@ pub(super) fn paint_edit(p: &mut Painter, v: &EditView) {
                     r.x + 7.0 + col as f32 * 4.0,
                     r.cy() - 5.0 + row as f32 * 4.0,
                 );
-                p.rbox(Rect::new(x, y, 2.0, 2.0), 1.0, MUTED);
+                p.rbox(Rect::new(x, y, 2.0, 2.0), 1.0, pal.muted);
             }
         }
         p.text(
@@ -834,19 +835,19 @@ pub(super) fn paint_edit(p: &mut Painter, v: &EditView) {
             r.x + 20.0,
             r.cy(),
             title,
-            if *full { TEXT } else { MUTED },
+            if *full { pal.text } else { pal.muted },
             (r.w - 26.0).max(0.0),
         );
     }
     if let Some(r) = v.preview {
-        p.fill_a(r, ACCENT, 0.28);
-        stroke(p, r, 2.0, ACCENT);
+        p.fill_a(r, pal.accent, 0.28);
+        stroke(p, r, 2.0, pal.accent);
     }
 
     let b = v.banner;
-    p.fill(b, BAR);
-    p.fill_a(b, ACCENT, 0.16);
-    p.fill(Rect::new(b.x, b.bottom() - p.px(), b.w, p.px()), LINE);
+    p.fill(b, pal.bar);
+    p.fill_a(b, pal.accent, 0.16);
+    p.fill(Rect::new(b.x, b.bottom() - p.px(), b.w, p.px()), pal.line);
     let left = v.buttons.first().map_or(b.right(), |(_, r, ..)| r.x);
     p.text(
         Face::Ui,
@@ -854,18 +855,22 @@ pub(super) fn paint_edit(p: &mut Painter, v: &EditView) {
         b.x + 12.0,
         b.cy(),
         v.text,
-        TEXT,
+        pal.text,
         (left - b.x - 24.0).max(0.0),
     );
     for (kind, r, label, on) in &v.buttons {
         if *on {
             if v.pressed == Some(*kind) && v.hover == Some(*kind) {
-                p.rbox(*r, 6.0, PRESS);
+                p.rbox(*r, 6.0, pal.press);
             } else if v.hover == Some(*kind) {
-                p.rbox(*r, 6.0, HOVER);
+                p.rbox(*r, 6.0, pal.hover);
             }
         }
-        let col = if *on { TEXT } else { mix(TEXT, BAR, 0.65) };
+        let col = if *on {
+            pal.text
+        } else {
+            mix(pal.text, pal.bar, 0.65)
+        };
         p.text_center(Face::Ui, 12.0, *r, label, col);
     }
 }

@@ -25,6 +25,11 @@ static cfg_string g_cfg_placement(guid_cfg_placement, "");
 static const GUID guid_cfg_layout = { 0x7c41d2a6, 0x5e83, 0x4b97, { 0x9a, 0x10, 0x6d, 0x2f, 0x8c, 0x4e, 0x51, 0xb3 } };
 static cfg_string g_cfg_layout(guid_cfg_layout, "");
 
+// The look as text (D-024): scheme, accent, shapes. Its own key, beside the layout's.
+// {FA187AF8-0C9C-422D-9D6A-A0F7006B0ACC}
+static const GUID guid_cfg_look = { 0xfa187af8, 0x0c9c, 0x422d, { 0x9d, 0x6a, 0xa0, 0xf7, 0x00, 0x6b, 0x0a, 0xcc } };
+static cfg_string g_cfg_look(guid_cfg_look, "");
+
 // No C++ exception may cross the extern "C" boundary into Rust: each entry point catches, reports to
 // the foobar2000 console and returns a safe default.
 #define MDP_TRY try {
@@ -976,6 +981,13 @@ int32_t mdp_host_layout_get(char* buf, int32_t cap) { MDP_TRY
 MDP_CATCH(-1)
 }
 void mdp_host_layout_set(const char* v) { MDP_TRY g_cfg_layout.set(v ? v : ""); MDP_CATCH_VOID
+}
+int32_t mdp_host_look_get(char* buf, int32_t cap) { MDP_TRY
+	pfc::string8 v = g_cfg_look.get();
+	return copy_out(v.c_str(), v.length(), buf, cap);
+MDP_CATCH(-1)
+}
+void mdp_host_look_set(const char* v) { MDP_TRY g_cfg_look.set(v ? v : ""); MDP_CATCH_VOID
 }
 void mdp_host_log(const char* text) { MDP_TRY console::info(text); MDP_CATCH_VOID
 }

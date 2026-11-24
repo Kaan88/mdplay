@@ -8,6 +8,7 @@ mod art;
 mod ctxmenu;
 mod host;
 pub mod layout;
+mod look;
 mod playlist;
 mod theme;
 mod ui;

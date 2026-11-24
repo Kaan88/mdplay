@@ -3,8 +3,8 @@
 //! `Bitmap` with SetDIBitsToDevice (the whole frame is composed off-screen first, so no flicker).
 
 use crate::host;
-use crate::theme;
 use crate::ui::{Action, App, Cursor, MIN_H, MIN_W, wants_tick};
+use mdshared_ui::gfx::Rgb;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -171,6 +171,12 @@ fn run_actions() {
                     host::ctx_run(generation, id);
                 }
                 Action::CtxClose(generation) => host::ctx_close(generation),
+                Action::Caption { dark, bar, text } => {
+                    let hwnd = HWND_MAIN.get() as HWND;
+                    if !hwnd.is_null() {
+                        set_caption(hwnd, dark, bar, text);
+                    }
+                }
             }
         }
         with_app(|a| a.refresh());
@@ -387,28 +393,9 @@ pub fn create(hook: Option<HookProc>) -> isize {
         };
         MENU_DELAY.set(delay);
 
-        // Dark title bar, tinted to the toolbar (Windows 11 honours the caption colour).
-        let one: u32 = 1;
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            (&one as *const u32).cast::<c_void>(),
-            4,
-        );
-        let cap = colorref(theme::BAR);
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_CAPTION_COLOR as u32,
-            (&cap as *const u32).cast::<c_void>(),
-            4,
-        );
-        let txt = colorref(theme::TEXT);
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_TEXT_COLOR as u32,
-            (&txt as *const u32).cast::<c_void>(),
-            4,
-        );
+        // The title bar in the saved look's colours before the window shows (D-024).
+        let (dark, bar, text) = crate::look::Look::load().caption();
+        set_caption(hwnd, dark, bar, text);
 
         if offscreen() {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -420,6 +407,35 @@ pub fn create(hook: Option<HookProc>) -> isize {
         APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
         sync_window();
         hwnd as isize
+    }
+}
+
+/// The title bar tinted to the toolbar, dark or light (Windows 11 honours the caption colours;
+/// older Windows and Wine ignore them).
+fn set_caption(hwnd: HWND, dark: bool, bar: Rgb, text: Rgb) {
+    let mode: u32 = dark.into();
+    let cap = colorref(bar);
+    let txt = colorref(text);
+    // SAFETY: a window of this thread and 4-byte values that outlive the calls.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&mode as *const u32).cast::<c_void>(),
+            4,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR as u32,
+            (&cap as *const u32).cast::<c_void>(),
+            4,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR as u32,
+            (&txt as *const u32).cast::<c_void>(),
+            4,
+        );
     }
 }
 
@@ -721,6 +737,13 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             sync_window();
             Some(0)
         }
+        // The desktop's colours may have changed: the accent is read again (D-025). Windows
+        // handles the message as well.
+        WM_SETTINGCHANGE => {
+            with_app(|a| a.system_changed());
+            sync_window();
+            None
+        }
         WM_GETMINMAXINFO => {
             unsafe {
                 let s = scale_of(hwnd);
@@ -940,6 +963,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 alt: msg == WM_SYSKEYDOWN || held(VK_MENU),
             };
             let open = with_app(|a| a.popup_open()).unwrap_or(false);
+            let dialog = with_app(|a| a.look_open()).unwrap_or(false);
             let consumed = with_app(|a| a.key_down(vk, mods)).unwrap_or(false);
             if open && !with_app(|a| a.popup_open()).unwrap_or(true) {
                 SWALLOW.set(Some(vk));
@@ -949,6 +973,11 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 return Some(0);
             }
             sync_window(); // the popup may just have been closed by a key we pass through
+            // What the Look dialog passes on is the system's (Alt+F4, F10), never foobar2000's
+            // shortcuts: they wait until it closes.
+            if dialog {
+                return None;
+            }
             if host::key(vk) {
                 return Some(0);
             }

@@ -1,0 +1,218 @@
+//! The Look dialog (D-024): the shared settings form over the window. Every choice applies and is
+//! saved as it changes; there is no OK or Cancel. While it is open it takes the pointer, the wheel
+//! and the keys, and nothing reaches the window under it.
+
+use super::*;
+use mdshared_ui::keys::{KeyName, Mods as KeyMods};
+use mdshared_ui::settings::{Form, Outcome};
+
+impl App {
+    /// Opens the dialog, built from the look as it is now.
+    pub(super) fn open_look(&mut self) {
+        self.menu = None;
+        self.close_context();
+        self.close_edit_menu();
+        self.look_form = Some(crate::look::form(&self.look));
+        self.dirty = true;
+    }
+
+    /// Whether the dialog is open (it then has the input).
+    pub fn look_open(&self) -> bool {
+        self.look_form.is_some()
+    }
+
+    pub(super) fn look_pointer(&mut self, x: f32, y: f32) {
+        if let Some(f) = &mut self.look_form
+            && f.pointer_move(x, y)
+        {
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn look_press(&mut self, x: f32, y: f32, clicks: u8) {
+        let Some(f) = &mut self.look_form else {
+            return;
+        };
+        let out = f.press(x, y, KeyMods::default(), clicks);
+        self.look_closing_click = matches!(out, Outcome::Closed);
+        self.look_outcome(out);
+    }
+
+    /// A press in the dialog that lost its release (capture lost, a button-up missed): ended off
+    /// every control, so a scrollbar or text drag does not carry on with the button up.
+    pub(super) fn look_cancel(&mut self) {
+        if let Some(f) = &mut self.look_form {
+            let out = f.release(-1.0e6, -1.0e6);
+            self.look_outcome(out);
+        }
+    }
+
+    pub(super) fn look_release(&mut self, x: f32, y: f32) {
+        let Some(f) = &mut self.look_form else {
+            return;
+        };
+        let out = f.release(x, y);
+        self.look_outcome(out);
+    }
+
+    pub(super) fn look_wheel(&mut self, x: f32, y: f32, notches: f32) {
+        // The form scrolls by logical px, positive towards its end; a notch up is +1.
+        if let Some(f) = &mut self.look_form
+            && f.wheel(x, y, -notches * 32.0)
+        {
+            self.dirty = true;
+        }
+    }
+
+    /// A key while the dialog is open. Printable keys come as characters (`look_char`), and
+    /// Ctrl with a letter as that letter, for the text field's select-all and clipboard keys.
+    /// The dialog keeps every key, so foobar2000's shortcuts wait until it closes, except the
+    /// system's own: F10 and every Alt chord go to Windows alone (Alt+F4, Alt+Space), which is
+    /// what false says; win.rs then gives them to `DefWindowProc`, not to foobar2000.
+    pub(super) fn look_key(&mut self, vk: u32, mods: Mods) -> bool {
+        const VK_F10: u32 = 0x79;
+        // F10 and Alt chords (not AltGr, which is Ctrl+Alt and types) are the system's: the
+        // form never sees them.
+        if vk == VK_F10 || (mods.alt && !mods.ctrl) {
+            return false;
+        }
+        let name = if mods.ctrl && (0x41..=0x5A).contains(&vk) {
+            Some(KeyName::Char(char::from(vk as u8).to_ascii_lowercase()))
+        } else {
+            key_name(vk)
+        };
+        let Some(name) = name else {
+            return true;
+        };
+        let Some(f) = &mut self.look_form else {
+            return false;
+        };
+        let out = f.key(&name, key_mods(mods), None);
+        self.look_outcome(out);
+        true
+    }
+
+    /// The system's colours changed (`WM_SETTINGCHANGE`): the desktop's accent is read again,
+    /// and the look applied if it uses it.
+    pub fn system_changed(&mut self) {
+        self.set_system_accent(system_accent());
+    }
+
+    /// The desktop's accent as now read; the look is applied again when it changed.
+    pub(super) fn set_system_accent(&mut self, accent: Option<Rgb>) {
+        if accent != self.system_accent {
+            self.system_accent = accent;
+            self.apply_look();
+        }
+    }
+
+    /// A typed character while the dialog is open: text for its text field.
+    pub(super) fn look_char(&mut self, ch: char) -> bool {
+        let Some(f) = &mut self.look_form else {
+            return false;
+        };
+        if ch.is_control() {
+            return true;
+        }
+        let typed = ch.to_string();
+        let name = KeyName::Char(ch.to_lowercase().next().unwrap_or(ch));
+        let out = f.key(&name, KeyMods::default(), Some(&typed));
+        self.look_outcome(out);
+        true
+    }
+
+    pub(super) fn look_outcome(&mut self, out: Outcome) {
+        match out {
+            Outcome::None | Outcome::Unused => {}
+            Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
+            Outcome::Changed { id, value } => {
+                if self.look.set(id, &value) {
+                    host::look_set(&self.look.to_text());
+                    self.apply_look();
+                }
+                self.dirty = true;
+            }
+            Outcome::Closed => {
+                self.look_form = None;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Builds the skin from the look, the system's accent and the playing cover's, and tells the
+    /// window to colour its title bar when that changed.
+    pub(super) fn apply_look(&mut self) {
+        let old = self.skin;
+        self.skin = self.look.skin(self.system_accent, self.cover_accent());
+        let (dark, bar, text) = (self.skin.pal.dark, self.skin.pal.bar, self.skin.pal.text);
+        if (dark, bar, text) != (old.pal.dark, old.pal.bar, old.pal.text) {
+            self.pending.push(Action::Caption { dark, bar, text });
+        }
+        if self.skin != old {
+            self.dirty = true;
+        }
+    }
+
+    /// The accent the playing album's cover gives, once its thumbnail is here; the last one stays
+    /// while nothing plays, so stopping does not change the colours.
+    fn cover_accent(&self) -> Option<Rgb> {
+        self.cover.as_ref().and_then(|(_, c)| *c)
+    }
+
+    /// Reads the playing album's cover colours when a new cover arrived, or forgets the last
+    /// one when the playing album is known to have none; true when the accent changed. While
+    /// its cover is still on its way, the last accent stays.
+    pub(super) fn update_cover(&mut self) -> bool {
+        let Some((key, art)) = self.playlist.playing_cover() else {
+            return false;
+        };
+        if self.cover.as_ref().is_some_and(|(k, _)| k == key) {
+            return false;
+        }
+        let accent =
+            art.and_then(|a| mdshared_ui::cover::colors(&a.rgba, a.w, a.h).map(|c| c.accent));
+        let old = self.cover_accent();
+        self.cover = Some((key.to_string(), accent));
+        accent != old
+    }
+}
+
+fn key_mods(m: Mods) -> KeyMods {
+    KeyMods {
+        ctrl: m.ctrl,
+        shift: m.shift,
+        alt: m.alt,
+        ..KeyMods::default()
+    }
+}
+
+/// A virtual-key code as the toolkit names it; None for a key the dialog has no use for.
+/// Printable keys come as characters through `WM_CHAR`, so they are not named here.
+fn key_name(vk: u32) -> Option<KeyName> {
+    Some(match vk {
+        0x09 => KeyName::Tab,
+        0x1B => KeyName::Escape,
+        0x0D => KeyName::Enter,
+        0x08 => KeyName::Backspace,
+        0x2E => KeyName::Delete,
+        0x24 => KeyName::Home,
+        0x23 => KeyName::End,
+        0x21 => KeyName::PageUp,
+        0x22 => KeyName::PageDown,
+        0x25 => KeyName::Left,
+        0x26 => KeyName::Up,
+        0x27 => KeyName::Right,
+        0x28 => KeyName::Down,
+        0x20 => KeyName::Space,
+        0x70..=0x7B => KeyName::F((vk - 0x6F) as u8),
+        _ => return None,
+    })
+}
+
+/// The dialog drawn over the window, last.
+pub(super) fn paint_look(p: &mut Painter, form: Option<&mut Form>, pal: &Palette, w: f32, h: f32) {
+    if let Some(f) = form {
+        // No caret blink: a blinking caret would need a timer (D-011).
+        f.draw(p, pal, Rect::new(0.0, 0.0, w, h), true);
+    }
+}

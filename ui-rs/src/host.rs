@@ -58,6 +58,9 @@ unsafe extern "C" {
     // The layout text (D-015), its own cfg_var, separate from the placement above.
     fn mdp_host_layout_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_layout_set(value: *const c_char);
+    // The look's text (D-024), its own cfg_var.
+    fn mdp_host_look_get(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_look_set(value: *const c_char);
     fn mdp_host_log(text: *const c_char);
 }
 
@@ -488,6 +491,18 @@ pub fn layout_set(value: &str) {
     let s = c(value);
     unsafe { mdp_host_layout_set(s.as_ptr()) }
 }
+/// The look's text foobar2000 has stored (D-024), empty when there is none; read up to the
+/// parser's own limit.
+pub fn look_get() -> String {
+    read_cap(crate::look::MAX_TEXT + 1, |b, cap| unsafe {
+        mdp_host_look_get(b, cap)
+    })
+    .unwrap_or_default()
+}
+pub fn look_set(value: &str) {
+    let s = c(value);
+    unsafe { mdp_host_look_set(s.as_ptr()) }
+}
 pub fn log(text: &str) {
     let s = c(text);
     unsafe { mdp_host_log(s.as_ptr()) }
@@ -560,6 +575,8 @@ pub mod fake {
         pub placement: String,
         /// The layout text foobar2000 has stored.
         pub layout: String,
+        /// The look's text foobar2000 has stored.
+        pub look: String,
         /// Everything the UI asked of the host, as readable strings.
         pub calls: Vec<String>,
     }
@@ -1169,6 +1186,20 @@ pub mod fake {
         with(|h| {
             h.layout = v.clone();
             h.calls.push(format!("layout set {v}"));
+        });
+    }
+    pub unsafe fn mdp_host_look_get(buf: *mut c_char, cap: i32) -> i32 {
+        let s = with(|h| h.look.clone());
+        put(&s, buf, cap)
+    }
+    pub unsafe fn mdp_host_look_set(value: *const c_char) {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let v = unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.look = v.clone();
+            h.calls.push(format!("look set {v}"));
         });
     }
     pub unsafe fn mdp_host_log(text: *const c_char) {

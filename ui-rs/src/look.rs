@@ -1,0 +1,339 @@
+//! The look as saved (D-024): the toolkit's `Appearance` (scheme, accent, corners, shadows, menu
+//! rows, joined menus, motion, submenu delay) and mdplay's own choices (playlist rows, scrollbars,
+//! depth), as one text in foobar2000's configuration, and the Look dialog that changes it.
+//!
+//! Pure apart from [`Look::load`]: the text is parsed with no path that can panic, and anything
+//! it does not know is kept and written back, so a newer mdplay's choices survive an older one.
+
+use crate::host;
+use crate::theme::{self, Depth, Rows, Scrollbars, Skin};
+use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
+use mdshared_ui::gfx::Rgb;
+use mdshared_ui::settings::{Form, Row, Value};
+use mdshared_ui::theme::Palette;
+
+/// The stored text's size at most; a longer one is read as far as this.
+pub const MAX_TEXT: usize = 4096;
+const NAME: &str = "mdplay-look";
+const VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub base: Appearance,
+    pub rows: Rows,
+    pub scroll: Scrollbars,
+    pub depth: Depth,
+    /// The colour the Custom accent uses, kept while another accent is chosen.
+    pub custom: Rgb,
+    /// Keys this version does not know, written back as they came.
+    extra: Vec<(String, String)>,
+}
+
+impl Default for Look {
+    /// The owner's choice (D-024).
+    fn default() -> Look {
+        let mut base = Appearance::DEFAULT;
+        base.scheme = Scheme::Dark;
+        base.accent = AccentFrom::Cover;
+        base.radius = 6.0;
+        base.shadow = 0.6;
+        base.menu_row = 26.0;
+        base.joined = true;
+        base.motion = Speed::Fluent;
+        base.submenu_delay_ms = 200;
+        Look {
+            base,
+            rows: Rows::Bar,
+            scroll: Scrollbars::Thin,
+            depth: Depth::TonesShadows,
+            custom: theme::ACCENT,
+            extra: Vec::new(),
+        }
+    }
+}
+
+/// The palette mdplay draws a scheme in: its own dark, and the prototype's three light ones.
+pub fn scheme_palette(s: Scheme) -> Palette {
+    match s {
+        Scheme::Dark => theme::palette(),
+        Scheme::Light => theme::LIGHT_PALETTE,
+        Scheme::Warm => theme::WARM_PALETTE,
+        Scheme::Cool => theme::COOL_PALETTE,
+    }
+}
+
+impl Look {
+    /// The look foobar2000 has stored, or the default.
+    pub fn load() -> Look {
+        Look::parse(&host::look_get())
+    }
+
+    /// The look a text describes: the default for an empty, foreign or broken text, and for each
+    /// key that is missing or whose value is out of reason.
+    pub fn parse(text: &str) -> Look {
+        let mut look = Look::default();
+        let text = cut(text, MAX_TEXT);
+        // Any version is read: the keys say what they are, and a later version's own are kept.
+        if let Some((_version, pairs)) = appearance::parse(text, NAME) {
+            // Others' keys are kept as far as a quarter of the text, so a save always fits.
+            let mut kept = 0;
+            for (k, v) in look.base.read_all(pairs) {
+                if !look.read_own(&k, &v) && kept + k.len() + v.len() + 2 <= MAX_TEXT / 4 {
+                    kept += k.len() + v.len() + 2;
+                    look.extra.push((k, v));
+                }
+            }
+        }
+        look.base = look.base.sane();
+        look
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut pairs = self.base.write();
+        pairs.push(("rows".into(), rows_name(self.rows).into()));
+        pairs.push(("scrollbars".into(), scroll_name(self.scroll).into()));
+        pairs.push(("depth".into(), depth_name(self.depth).into()));
+        pairs.push(("custom".into(), hex(self.custom)));
+        pairs.extend(self.extra.iter().cloned());
+        appearance::to_text(NAME, VERSION, &pairs)
+    }
+
+    fn read_own(&mut self, key: &str, value: &str) -> bool {
+        match key {
+            "rows" => match ROWS.iter().find(|r| rows_name(**r) == value) {
+                Some(r) => self.rows = *r,
+                None => return true,
+            },
+            "scrollbars" => match SCROLLS.iter().find(|r| scroll_name(**r) == value) {
+                Some(r) => self.scroll = *r,
+                None => return true,
+            },
+            "depth" => match DEPTHS.iter().find(|r| depth_name(**r) == value) {
+                Some(r) => self.depth = *r,
+                None => return true,
+            },
+            "custom" => {
+                if let Some(c) = parse_hex(value) {
+                    self.custom = c;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether the accent follows the playing album's cover.
+    pub fn uses_cover(&self) -> bool {
+        self.base.accent == AccentFrom::Cover
+    }
+
+    /// The title bar's colours: dark or light, the bar and the text.
+    pub fn caption(&self) -> (bool, Rgb, Rgb) {
+        let p = scheme_palette(self.base.scheme);
+        (p.dark, p.bar, p.text)
+    }
+
+    /// What a paint reads: the scheme's palette with the accent from its source (the desktop's or
+    /// the cover's when there is one, else the scheme's own), and the shapes.
+    pub fn skin(&self, system: Option<Rgb>, cover: Option<Rgb>) -> Skin {
+        let base = scheme_palette(self.base.scheme);
+        let pal = self.base.palette(&base, system, cover);
+        Skin {
+            pal,
+            playing: theme::playing_tint(pal.page, pal.accent),
+            radius: self.base.radius,
+            shadow: self.base.shadow,
+            rows: self.rows,
+            scroll: self.scroll,
+            depth: self.depth,
+            joined: self.base.joined,
+            menu: self.base.menu_look(),
+        }
+    }
+
+    /// A change from the Look dialog; true when the look changed.
+    pub fn set(&mut self, id: u32, value: &Value) -> bool {
+        let old = self.clone();
+        match (id, value) {
+            (ID_SCHEME, Value::Choice(i)) => {
+                if let Some(s) = Scheme::ALL.get(*i) {
+                    self.base.scheme = *s;
+                }
+            }
+            (ID_ACCENT, Value::Choice(i)) => {
+                self.base.accent = match i {
+                    0 => AccentFrom::Theme,
+                    1 => AccentFrom::System,
+                    2 => AccentFrom::Cover,
+                    _ => AccentFrom::Custom(self.custom),
+                }
+            }
+            (ID_CUSTOM, Value::Text(t)) => {
+                if let Some(c) = parse_hex(t) {
+                    self.custom = c;
+                    if matches!(self.base.accent, AccentFrom::Custom(_)) {
+                        self.base.accent = AccentFrom::Custom(c);
+                    }
+                }
+            }
+            (ID_RADIUS, Value::Number(n)) => self.base.radius = *n as f32,
+            (ID_SHADOW, Value::Number(n)) => self.base.shadow = *n as f32 / 100.0,
+            (ID_DEPTH, Value::Choice(i)) => {
+                if let Some(d) = DEPTHS.get(*i) {
+                    self.depth = *d;
+                }
+            }
+            (ID_JOINED, Value::Bool(b)) => self.base.joined = *b,
+            (ID_MENU_ROW, Value::Number(n)) => self.base.menu_row = *n as f32,
+            (ID_ROWS, Value::Choice(i)) => {
+                if let Some(r) = ROWS.get(*i) {
+                    self.rows = *r;
+                }
+            }
+            (ID_SCROLL, Value::Choice(i)) => {
+                if let Some(r) = SCROLLS.get(*i) {
+                    self.scroll = *r;
+                }
+            }
+            _ => return false,
+        }
+        self.base = self.base.sane();
+        *self != old
+    }
+}
+
+/// `text` cut to at most `max` bytes, at a character boundary.
+fn cut(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+const ROWS: [Rows; 3] = [Rows::Tint, Rows::Bar, Rows::Rounded];
+const SCROLLS: [Scrollbars; 2] = [Scrollbars::Thin, Scrollbars::Full];
+const DEPTHS: [Depth; 2] = [Depth::Tones, Depth::TonesShadows];
+
+fn rows_name(r: Rows) -> &'static str {
+    match r {
+        Rows::Tint => "tint",
+        Rows::Bar => "bar",
+        Rows::Rounded => "rounded",
+    }
+}
+
+fn scroll_name(s: Scrollbars) -> &'static str {
+    match s {
+        Scrollbars::Thin => "thin",
+        Scrollbars::Full => "full",
+    }
+}
+
+fn depth_name(d: Depth) -> &'static str {
+    match d {
+        Depth::Tones => "tones",
+        Depth::TonesShadows => "tones-shadows",
+    }
+}
+
+/// `#rrggbb` (the `#` optional, either case); None for anything else.
+pub fn parse_hex(text: &str) -> Option<Rgb> {
+    let t = text.trim();
+    let t = t.strip_prefix('#').unwrap_or(t);
+    if t.len() != 6 || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(t, 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+fn hex(c: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+// The Look dialog's rows. The numbers are the form's own; they are never saved.
+pub(crate) const ID_SCHEME: u32 = 1;
+pub(crate) const ID_ACCENT: u32 = 2;
+pub(crate) const ID_CUSTOM: u32 = 3;
+pub(crate) const ID_RADIUS: u32 = 4;
+pub(crate) const ID_SHADOW: u32 = 5;
+pub(crate) const ID_DEPTH: u32 = 6;
+pub(crate) const ID_JOINED: u32 = 7;
+pub(crate) const ID_MENU_ROW: u32 = 8;
+pub(crate) const ID_ROWS: u32 = 9;
+pub(crate) const ID_SCROLL: u32 = 10;
+
+/// The accent choice's index: Teal (the theme's own), System, Album art, Custom.
+fn accent_index(a: AccentFrom) -> usize {
+    match a {
+        AccentFrom::Theme => 0,
+        AccentFrom::System => 1,
+        AccentFrom::Cover => 2,
+        AccentFrom::Custom(_) => 3,
+    }
+}
+
+/// The Look dialog for a look: what is drawn today, each change applied as it is made. Motion and
+/// the submenu delay are saved but not offered until menus move (L4); the backdrop, the title bar
+/// and the menu bar come with their own steps (L2, L6, L7).
+pub fn form(look: &Look) -> Form {
+    let b = &look.base;
+    let scheme = Scheme::ALL.iter().position(|s| *s == b.scheme).unwrap_or(0);
+    let rows = vec![
+        Row::header("Colour"),
+        Row::choice(
+            ID_SCHEME,
+            "Theme",
+            &["Dark", "Light", "Warm", "Cool"],
+            scheme,
+        ),
+        Row::choice(
+            ID_ACCENT,
+            "Accent",
+            &["Teal", "System", "Album art", "Custom"],
+            accent_index(b.accent),
+        )
+        .help("Album art takes the playing album's colour."),
+        Row::text(ID_CUSTOM, "Custom accent", hex(look.custom)).placeholder("#rrggbb"),
+        Row::header("Shape"),
+        Row::number(ID_RADIUS, "Corners", b.radius.round() as i32, 0, 10).unit("px"),
+        Row::number(
+            ID_SHADOW,
+            "Shadows",
+            (b.shadow * 100.0).round() as i32,
+            0,
+            100,
+        )
+        .step(5)
+        .unit("%"),
+        Row::choice(
+            ID_DEPTH,
+            "Depth",
+            &["Tones", "Tones and shadows"],
+            DEPTHS.iter().position(|d| *d == look.depth).unwrap_or(0),
+        ),
+        Row::toggle(ID_JOINED, "Menus joined to their button", b.joined),
+        Row::number(ID_MENU_ROW, "Menu rows", b.menu_row.round() as i32, 24, 34).unit("px"),
+        Row::header("Playlist"),
+        Row::choice(
+            ID_ROWS,
+            "Playing row",
+            &["Tint", "Tint and bar", "Rounded"],
+            ROWS.iter().position(|r| *r == look.rows).unwrap_or(0),
+        ),
+        Row::choice(
+            ID_SCROLL,
+            "Scrollbars",
+            &["Thin", "Full"],
+            SCROLLS.iter().position(|s| *s == look.scroll).unwrap_or(0),
+        ),
+    ];
+    Form::new("Look", rows).single_page()
+}
+
+#[cfg(test)]
+mod tests;

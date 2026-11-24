@@ -17,3 +17,5 @@ desktop.ini
 *.obj
 *.tlog
 .claude/
+/mockup/target/
+/.cargo/

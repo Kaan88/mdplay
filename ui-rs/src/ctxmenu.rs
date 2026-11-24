@@ -8,7 +8,7 @@
 use crate::host::{CTX_DEPTH_MAX, CtxKind, CtxRow};
 use mdshared_ui::gfx::{Painter, Rect};
 use mdshared_ui::glyph;
-use mdshared_ui::menu::{Item, Menu, escape_access, parse_access, row_span};
+use mdshared_ui::menu::{Item, Look, Menu, escape_access, parse_access, row_span_with};
 use mdshared_ui::theme::Palette;
 
 /// Two spaces of room on the right of a popup row, where the arrow is drawn: the shared menu
@@ -235,6 +235,8 @@ pub struct Cascade {
     /// Whether the access-key underlines are drawn: a menu opened by the keyboard shows them until
     /// a key is used.
     cues: bool,
+    /// The look every level is drawn in (D-024).
+    look: Look,
 }
 
 impl Cascade {
@@ -245,7 +247,7 @@ impl Cascade {
             return None;
         }
         let cues = keyboard;
-        let mut menu = make(items_of(&root), x, y, false, false, cues);
+        let mut menu = make(items_of(&root), x, y, false, false, cues, Look::ROUNDED);
         if keyboard {
             // Underlines shown and the first item the keyboard can act on lit.
             menu.step(true);
@@ -261,7 +263,17 @@ impl Cascade {
             }],
             dwell: None,
             cues,
+            look: Look::ROUNDED,
         })
+    }
+
+    /// The same cascade drawn in `look`, its submenus too: corners, shadow and rows.
+    pub fn with_look(mut self, look: Look) -> Cascade {
+        self.look = look.sane();
+        for o in &mut self.open {
+            o.menu.set_look(self.look);
+        }
+        self
     }
 
     /// How many levels are open: one for the top menu alone.
@@ -345,7 +357,7 @@ impl Cascade {
         };
         let items = std::mem::take(&mut o.menu.items);
         let hover = o.menu.hover;
-        let mut menu = make(items, x, y, right, above, cues);
+        let mut menu = make(items, x, y, right, above, cues, self.look);
         menu.hover = hover;
         o.menu = menu;
         o.anchor = (x, y);
@@ -480,8 +492,8 @@ impl Cascade {
         path.push(row);
         let row_rect = parent.menu.row_rect(row);
         let ax = parent.menu.rect().right() - 2.0;
-        let ay = row_rect.y - row_span(&parent.menu.items, 0).0;
-        let mut menu = make(items_of(sub), ax, ay, false, false, self.cues);
+        let ay = row_rect.y - row_span_with(&parent.menu.items, 0, &self.look).0;
+        let mut menu = make(items_of(sub), ax, ay, false, false, self.cues, self.look);
         if lit {
             menu.step(true);
         }
@@ -757,8 +769,11 @@ fn make(
     right: bool,
     above: bool,
     cues: bool,
+    look: Look,
 ) -> Menu<usize> {
-    let mut menu = Menu::new(items, x, y, right).access_keys(true);
+    let mut menu = Menu::new(items, x, y, right)
+        .access_keys(true)
+        .with_look(look);
     menu.set_access_visible(cues);
     if above { menu.above() } else { menu }
 }

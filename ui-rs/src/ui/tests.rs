@@ -368,6 +368,7 @@ fn enter_chooses_the_highlighted_item_and_closes_the_popup() {
     assert!(a.menu.is_some());
     assert!(actions(&mut a).is_empty());
     a.key_down(VK_DOWN, Mods::NONE); // Edit layout
+    a.key_down(VK_DOWN, Mods::NONE); // Look...
     a.key_down(VK_DOWN, Mods::NONE); // Preferences
     a.key_down(VK_DOWN, Mods::NONE); // Switch to Default UI
     a.key_down(VK_RETURN, Mods::NONE);
@@ -2517,7 +2518,8 @@ fn the_main_menu_has_edit_layout_above_preferences_checked_while_on_and_choosing
     open_main_menu(&mut a);
     let items = &a.menu.as_ref().expect("open").items;
     assert_eq!(items[0].id, Choice::EditLayout);
-    assert_eq!(items[1].id, Choice::Preferences);
+    assert_eq!(items[1].id, Choice::Look);
+    assert_eq!(items[2].id, Choice::Preferences);
     assert!(!items[0].checked);
     a.key_down(VK_DOWN, Mods::NONE);
     a.key_down(VK_RETURN, Mods::NONE);
@@ -3338,4 +3340,349 @@ fn a_volume_drag_across_a_chip_lights_no_chip() {
     move_to(&mut a, r.cx(), r.cy(), true);
     assert!(full_chips(&a).is_empty());
     release_at(&mut a, r.cx(), r.cy());
+}
+
+// ---- the look (D-024) ----
+
+use crate::theme;
+
+/// A fresh app over a stopped fake host that has `text` stored as its look.
+fn look_app(text: &str) -> App {
+    fake::reset();
+    fake::with(|h| h.look = text.to_string());
+    App::new(1.0, 1100, 700)
+}
+
+/// Two albums of three tracks, grouped, the first with a cover, its second track playing.
+fn cover_app(look: &crate::look::Look) -> App {
+    fake::reset();
+    fake::play(10.0, 200.0, false);
+    fake::with(|h| {
+        h.look = look.to_text();
+        h.art.insert(0, crate::art::fixtures::RGB.to_vec());
+        let mut keys = Vec::new();
+        for (album, n) in [("A - One", 3), ("B - Two", 3)] {
+            for t in 1..=n {
+                h.pl.push(format!("{album} {t}"));
+                keys.push(album.to_string());
+                for (script, text) in crate::playlist::columns::SCRIPTS.iter().zip([
+                    album.to_string(),
+                    t.to_string(),
+                    format!("Song {t}"),
+                    "3:00".to_string(),
+                ]) {
+                    h.pl_cols
+                        .entry(script.to_str().expect("ASCII").to_string())
+                        .or_default()
+                        .push(text);
+                }
+            }
+        }
+        h.pl_selected = vec![false; h.pl.len()];
+        h.pl_keys = Some(keys);
+        h.pl_focus = -1;
+        h.pl_playing = 1;
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    a.event(host::EV_ART, 0.0);
+    a
+}
+
+#[test]
+fn with_no_stored_look_the_owners_default_is_drawn() {
+    let a = app();
+    assert_eq!(a.look, crate::look::Look::default());
+    assert_eq!(a.skin.pal, theme::palette());
+    assert_eq!(a.skin.rows, theme::Rows::Bar);
+    assert_eq!(a.skin.depth, theme::Depth::TonesShadows);
+}
+
+#[test]
+fn a_stored_look_is_read_at_start() {
+    let mut l = crate::look::Look::default();
+    l.base.scheme = mdshared_ui::appearance::Scheme::Warm;
+    l.rows = theme::Rows::Rounded;
+    let a = look_app(&l.to_text());
+    assert_eq!(a.skin.pal.page, theme::WARM_PALETTE.page);
+    assert_eq!(a.skin.rows, theme::Rows::Rounded);
+}
+
+#[test]
+fn look_in_the_menu_opens_the_dialog_and_it_takes_every_key() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    assert!(a.look_open());
+    let before = a.playlist.focus();
+    assert!(a.key_down(VK_DOWN, Mods::NONE), "the dialog had the key");
+    assert!(a.char_in('x'));
+    assert!(actions(&mut a).is_empty(), "nothing reached foobar2000");
+    assert_eq!(a.playlist.focus(), before);
+    a.key_down(VK_ESCAPE, Mods::NONE);
+    assert!(!a.look_open(), "Escape closed it");
+    assert!(!a.key_down(VK_DOWN, Mods::NONE), "closed, it takes no key");
+}
+
+#[test]
+fn a_change_in_the_dialog_is_saved_applied_and_colours_the_title_bar() {
+    use mdshared_ui::settings::{Outcome, Value};
+    let mut a = app();
+    a.choose(Choice::Look);
+    fake::with(|h| h.calls.clear());
+    a.look_outcome(Outcome::Changed {
+        id: crate::look::ID_SCHEME,
+        value: Value::Choice(1),
+    });
+    assert_eq!(a.skin.pal.page, theme::LIGHT_PALETTE.page);
+    let saved = fake::with(|h| h.look.clone());
+    assert_eq!(
+        crate::look::Look::parse(&saved),
+        a.look,
+        "the text saved is the look"
+    );
+    let acts = actions(&mut a);
+    assert!(
+        acts.iter().any(|x| x.starts_with("Caption { dark: false")),
+        "{acts:?}"
+    );
+    // The same choice again changes nothing, saves nothing and asks for nothing.
+    fake::with(|h| h.calls.clear());
+    a.look_outcome(Outcome::Changed {
+        id: crate::look::ID_SCHEME,
+        value: Value::Choice(1),
+    });
+    assert!(fake::with(|h| h.calls.is_empty()));
+    assert!(actions(&mut a).is_empty());
+}
+
+#[test]
+fn the_accent_follows_the_playing_albums_cover() {
+    let a = cover_app(&crate::look::Look::default());
+    assert!(a.cover.is_some(), "the playing album's cover was read");
+    assert_ne!(a.skin.pal.accent, theme::ACCENT);
+    // With the theme's own accent the cover changes nothing.
+    let mut l = crate::look::Look::default();
+    l.base.accent = mdshared_ui::appearance::AccentFrom::Theme;
+    let b = cover_app(&l);
+    assert_eq!(b.skin.pal.accent, theme::ACCENT);
+}
+
+#[test]
+fn the_playing_albums_cover_is_asked_for_first() {
+    fake::reset();
+    fake::play(10.0, 200.0, false);
+    fake::with(|h| {
+        let mut keys = Vec::new();
+        // Thirty albums of one track; the last one plays, off screen.
+        for i in 0..30 {
+            h.pl.push(format!("t{i}"));
+            keys.push(format!("Album {i}"));
+            h.art.insert(i, crate::art::fixtures::RGB.to_vec());
+        }
+        h.pl_selected = vec![false; 30];
+        h.pl_keys = Some(keys);
+        h.pl_focus = -1;
+        h.pl_playing = 29;
+    });
+    let _a = App::new(1.0, 1100, 700);
+    let calls = fake::with(|h| h.art_calls.clone());
+    assert_eq!(calls.first().map(|c| c.0), Some(29), "{calls:?}");
+}
+
+/// The colour at a logical point of the last frame (stored BGRA), at 100%.
+fn frame_rgb(a: &App, x: f32, y: f32) -> [u8; 3] {
+    let b = a.bitmap();
+    let i = (y as usize * b.width as usize + x as usize) * 4;
+    [b.pixels[i + 2], b.pixels[i + 1], b.pixels[i]]
+}
+
+fn luma(c: [u8; 3]) -> u32 {
+    c.iter().map(|v| *v as u32).sum()
+}
+
+#[test]
+fn tones_and_shadows_darken_the_panes_under_the_bars_and_tones_do_not() {
+    let mut a = app();
+    let main = a.main_rect();
+    let x = main.x + main.w * 0.7;
+    a.look.depth = theme::Depth::Tones;
+    a.apply_look();
+    a.paint();
+    let (top, below, foot) = (
+        frame_rgb(&a, x, main.y + 1.0),
+        frame_rgb(&a, x, main.y + 14.0),
+        frame_rgb(&a, x, main.bottom() - 1.0),
+    );
+    a.look.depth = theme::Depth::TonesShadows;
+    a.apply_look();
+    a.paint();
+    assert!(
+        luma(frame_rgb(&a, x, main.y + 1.0)) < luma(top),
+        "under the toolbar"
+    );
+    assert_eq!(frame_rgb(&a, x, main.y + 14.0), below, "past its reach");
+    assert!(
+        luma(frame_rgb(&a, x, main.bottom() - 1.0)) < luma(foot),
+        "above the status bar"
+    );
+}
+
+#[test]
+fn a_joined_order_menu_opens_flush_and_draws_its_field_as_the_tab() {
+    for joined in [true, false] {
+        let mut a = app();
+        a.look.base.joined = joined;
+        a.apply_look();
+        let lay = layout(a.w, a.h);
+        click(&mut a, lay.order.cx(), lay.order.cy());
+        a.paint();
+        let m = a.menu.as_ref().expect("the order menu").rect();
+        assert_eq!(menu::joins(lay.order, m), joined);
+        // The seam under the field: open in the popup's colour when joined, the field's frame
+        // when not.
+        let seam = frame_rgb(&a, lay.order.right() - 26.0, lay.order.bottom() - 0.5);
+        assert_eq!(seam == a.skin.pal.popup, joined, "{seam:?}");
+    }
+}
+
+#[test]
+fn a_right_click_under_the_look_dialog_selects_and_opens_nothing() {
+    let mut a = menu_app(10);
+    a.choose(Choice::Look);
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    // A row beside the dialog, clear of its card.
+    let row = a.playlist.item_rect(r, 2).expect("the row");
+    let (px, py) = ((r.right() - 10.0) as i32, row.cy() as i32);
+    a.right_down(px, py);
+    a.right_up(px, py, false);
+    assert!(
+        actions(&mut a).is_empty(),
+        "nothing selected, nothing opened"
+    );
+    assert!(a.ctx.is_none());
+    assert!(a.look_open());
+}
+
+#[test]
+fn the_look_dialog_lets_the_systems_own_keys_through() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    let alt = Mods {
+        alt: true,
+        ..Mods::NONE
+    };
+    assert!(!a.key_down(0x73, alt), "Alt+F4 goes on to Windows");
+    assert!(!a.key_down(0x79, Mods::NONE), "F10");
+    assert!(a.key_down(0x73, Mods::NONE), "F4 alone is the dialog's");
+    // Alt+Space on the focused toggle opens the system menu and changes nothing.
+    let joined = a.look.base.joined;
+    let f = a.look_form.as_mut().expect("open");
+    assert!(f.focus_row(crate::look::ID_JOINED));
+    assert!(!a.key_down(0x20, alt), "Alt+Space goes on to Windows");
+    assert_eq!(a.look.base.joined, joined, "the toggle did not flip");
+    // AltGr (Ctrl+Alt) types: the dialog keeps it.
+    let altgr = Mods {
+        alt: true,
+        ctrl: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(0x33, altgr));
+    assert!(a.look_open());
+}
+
+#[test]
+fn ctrl_a_in_the_custom_colour_selects_its_text_so_typing_replaces_it() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    let f = a.look_form.as_mut().expect("open");
+    assert!(f.focus_row(crate::look::ID_CUSTOM));
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(0x41, ctrl));
+    for ch in "#102030".chars() {
+        a.char_in(ch);
+    }
+    assert_eq!(a.look.custom, [0x10, 0x20, 0x30]);
+}
+
+#[test]
+fn a_new_system_accent_is_applied_when_the_look_uses_it() {
+    let mut l = crate::look::Look::default();
+    l.base.accent = mdshared_ui::appearance::AccentFrom::System;
+    let mut a = look_app(&l.to_text());
+    assert_eq!(
+        a.skin.pal.accent,
+        theme::ACCENT,
+        "no desktop accent in the tests yet"
+    );
+    a.set_system_accent(Some([0x20, 0x60, 0xe0]));
+    assert_ne!(a.skin.pal.accent, theme::ACCENT);
+}
+
+#[test]
+fn an_album_without_a_cover_playing_next_takes_the_accent_back_to_the_themes() {
+    let mut a = cover_app(&crate::look::Look::default());
+    assert_ne!(a.skin.pal.accent, theme::ACCENT);
+    // The second album (items 3 to 5) has no cover.
+    fake::with(|h| h.pl_playing = 4);
+    a.event(host::EV_ART, 0.0);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(a.skin.pal.accent, theme::ACCENT);
+}
+
+/// The Look dialog open in a window too short for it, so its body scrolls.
+fn short_dialog() -> App {
+    fake::reset();
+    let mut a = App::new(1.0, 900, 320);
+    a.choose(Choice::Look);
+    a.paint();
+    a
+}
+
+#[test]
+fn the_wheel_scrolls_the_look_dialog_a_notch_at_a_time_the_right_way() {
+    let mut a = short_dialog();
+    let body = a.look_form.as_ref().expect("open").body_rect();
+    let (px, py) = (body.cx() as i32, body.cy() as i32);
+    a.wheel(px, py, -1.0);
+    let down = a.look_form.as_ref().expect("open").scroll();
+    assert!(down >= 16.0, "a notch down scrolls towards the end: {down}");
+    a.wheel(px, py, 1.0);
+    assert_eq!(a.look_form.as_ref().expect("open").scroll(), 0.0);
+}
+
+#[test]
+fn a_double_click_that_closes_the_look_dialog_does_not_reach_the_row_under_it() {
+    let mut a = menu_app(10);
+    a.choose(Choice::Look);
+    a.paint();
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    let row = a.playlist.item_rect(r, 2).expect("the row");
+    let (px, py) = ((r.right() - 10.0) as i32, row.cy() as i32);
+    a.mouse_down(px, py);
+    assert!(!a.look_open(), "a press on the backdrop closed it");
+    a.mouse_up(px, py);
+    a.double_click(px, py);
+    a.mouse_up(px, py);
+    assert!(actions(&mut a).is_empty(), "nothing played or selected");
+    // The next click is the window's again.
+    a.mouse_down(px, py);
+    a.mouse_up(px, py);
+    assert!(!actions(&mut a).is_empty(), "a later click selects");
+}
+
+#[test]
+fn a_drag_in_the_look_dialog_ends_when_its_button_up_is_lost() {
+    let mut a = short_dialog();
+    let body = a.look_form.as_ref().expect("open").body_rect();
+    let (tx, ty) = ((body.right() - 5.0) as i32, (body.y + 6.0) as i32);
+    // Held, the thumb follows the pointer.
+    a.mouse_down(tx, ty);
+    a.mouse_move(tx, ty + 60, true);
+    let held = a.look_form.as_ref().expect("open").scroll();
+    assert!(held > 0.0, "the thumb was grabbed");
+    // The button-up is lost: a move with the button up drags nothing.
+    a.mouse_move(tx, ty + 120, false);
+    assert_eq!(a.look_form.as_ref().expect("open").scroll(), held);
 }

@@ -228,7 +228,6 @@ impl ArtCache {
     }
 
     /// Whether an album is known to have no art at this size.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn missing(&self, key: &str) -> bool {
         matches!(self.entries.get(key), Some(Entry::Missing(_)))
     }

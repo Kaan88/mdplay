@@ -17,9 +17,9 @@ pub mod rows;
 
 use crate::art::{ArtCache, REQUESTS_PER_LOAD};
 use crate::host::{self, Groups};
-use crate::theme::{self, ACCENT, BG, LINE, MUTED, TEXT};
+use crate::theme::{Rows, Scrollbars, Skin};
 use columns::{COLUMNS, GROUP, PAD, SCRIPTS};
-use mdshared_ui::gfx::{Face, Painter, Rect};
+use mdshared_ui::gfx::{Face, Painter, Path, Rect};
 use mdshared_ui::scroll;
 use mdshared_ui::theme::Palette;
 use rows::{Row, RowMap};
@@ -259,29 +259,42 @@ impl Playlist {
             None => return false,
         };
         let vis = self.visible_groups(first, shown);
+        let playing = self.playing_start();
         let installed = {
             let art = &mut self.art;
             let heads = &self.heads;
             let map = &self.map;
+            let playing_key = playing.and_then(|s| heads.get(&s));
             art.take_finished(&|key: &str| {
-                vis.clone().any(|g| {
-                    map.group_start(g)
-                        .and_then(|s| heads.get(&s))
-                        .is_some_and(|h| h == key)
-                })
+                playing_key.is_some_and(|k| k == key)
+                    || vis.clone().any(|g| {
+                        map.group_start(g)
+                            .and_then(|s| heads.get(&s))
+                            .is_some_and(|h| h == key)
+                    })
             })
         };
         if !ask {
             return installed;
         }
         let mut asked = 0usize;
-        for g in vis {
+        // The playing album first, on screen or not: the accent may be taken from its cover.
+        let starts: Vec<usize> = {
+            let map = &self.map;
+            playing
+                .into_iter()
+                .chain(vis.filter_map(|g| map.group_start(g)))
+                .collect()
+        };
+        let mut seen = Vec::with_capacity(starts.len());
+        for start in starts {
             if asked >= REQUESTS_PER_LOAD {
                 break;
             }
-            let Some(start) = self.map.group_start(g) else {
-                break;
-            };
+            if seen.contains(&start) {
+                continue;
+            }
+            seen.push(start);
             let wants = {
                 let key = self.heads.get(&start).map_or("", String::as_str);
                 !key.is_empty() && self.art.wants(key, size)
@@ -478,7 +491,15 @@ impl Playlist {
         let (items, groups) = self.contents(first, shown);
         let starts: Vec<usize> = {
             let map = self.map();
-            groups.filter_map(|g| map.group_start(g)).collect()
+            // The playing album's text too, on screen or not: it is the key its cover, and so the
+            // accent taken from it (D-024), is fetched by.
+            let mut v: Vec<usize> = groups.filter_map(|g| map.group_start(g)).collect();
+            if let Some(s) = self.playing_start()
+                && !v.contains(&s)
+            {
+                v.push(s);
+            }
+            v
         };
         if self.text.len() + items.len() > MAX_TEXT {
             self.text.retain(|i, _| items.contains(i));
@@ -518,6 +539,31 @@ impl Playlist {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn playing(&self) -> Option<usize> {
         self.playing
+    }
+
+    /// The first item of the playing item's album, in a grouped view.
+    fn playing_start(&self) -> Option<usize> {
+        let i = self.playing?;
+        let map = self.map();
+        if !map.has_groups() {
+            return None;
+        }
+        let g = map.group_of_row(map.row_of(i))?;
+        map.group_start(g)
+    }
+
+    /// The playing album's key and cover (D-024's accent from the album art): the thumbnail once
+    /// it is in the cache, or None inside when the album is known to have no art. None in a flat
+    /// view, with nothing playing, or while its cover is on its way.
+    pub fn playing_cover(&self) -> Option<(&str, Option<&crate::art::Art>)> {
+        let key = self.heads.get(&self.playing_start()?)?;
+        if key.is_empty() {
+            return None;
+        }
+        if self.art.missing(key) {
+            return Some((key.as_str(), None));
+        }
+        Some((key.as_str(), Some(self.art.get(key)?)))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -709,13 +755,14 @@ impl Playlist {
     /// Draws the rows this view has read: the headers, the cells in their columns, the playing
     /// mark, the selection and the focus, and the scrollbar. No host call: everything drawn was
     /// read by [`Playlist::load`].
-    pub fn paint(&self, p: &mut Painter, r: Rect, pal: &Palette) {
+    pub fn paint(&self, p: &mut Painter, r: Rect, skin: &Skin) {
+        let pal = &skin.pal;
         if r.w < 2.0 || r.h < 2.0 {
             return;
         }
-        p.fill(r, BG);
+        p.fill(r, pal.page);
         if self.count == 0 {
-            p.text_center(Face::Ui, 13.0, r, EMPTY, MUTED);
+            p.text_center(Face::Ui, 13.0, r, EMPTY, pal.muted);
             return;
         }
         // Widths are measured in the Painter's units: a new scale measures them again.
@@ -742,9 +789,9 @@ impl Playlist {
             match map.row(ri) {
                 Some(Row::Header(g)) => {
                     let start = map.group_start(g).unwrap_or(0);
-                    self.paint_header(p, row, gutter, self.head(start));
+                    self.paint_header(p, pal, row, gutter, self.head(start));
                 }
-                Some(Row::Item(i)) => self.paint_item(p, row, i, &spans, gutter, art_col),
+                Some(Row::Item(i)) => self.paint_item(p, skin, row, i, &spans, gutter, art_col),
                 // A pad row is a blank row: nothing is drawn in it, and its place keeps the next
                 // album's header from cutting the cover beside this one.
                 Some(Row::Pad(_)) => {}
@@ -760,7 +807,9 @@ impl Playlist {
         }
         p.restore(clip);
         if let Some((track, thumb)) = bar {
-            scroll::draw_scrollbar(p, pal, track, thumb, self.is_dragging());
+            // Full scrollbars show the track and the wide thumb at rest too.
+            let active = self.is_dragging() || skin.scroll == Scrollbars::Full;
+            scroll::draw_scrollbar(p, pal, track, thumb, active);
         }
     }
 
@@ -840,7 +889,7 @@ impl Playlist {
 
     /// A group's header row: its text in semibold, then a hairline to the right edge. Never
     /// selected, focused or marked playing.
-    fn paint_header(&self, p: &mut Painter, row: Rect, gutter: f32, text: &str) {
+    fn paint_header(&self, p: &mut Painter, pal: &Palette, row: Rect, gutter: f32, text: &str) {
         let x = row.x + PAD;
         let drawn = p.text(
             Face::Semibold,
@@ -848,41 +897,57 @@ impl Playlist {
             x,
             row.cy(),
             text,
-            TEXT,
+            pal.text,
             (row.w - gutter - 2.0 * PAD).max(0.0),
         );
         let x0 = if text.is_empty() { x } else { x + drawn + 8.0 };
         let x1 = row.right() - gutter - PAD;
         if x1 - x0 >= 16.0 {
             let hair = p.px();
-            p.fill(Rect::new(x0, row.cy().round(), x1 - x0, hair), LINE);
+            p.fill(Rect::new(x0, row.cy().round(), x1 - x0, hair), pal.line);
         }
     }
 
     /// An item row: the playing fill and mark, the selection tint, each text cell inside its own
     /// span (so nothing spills into a neighbour), and the focus frame.
+    #[allow(clippy::too_many_arguments)]
     fn paint_item(
         &self,
         p: &mut Painter,
+        skin: &Skin,
         row: Rect,
         i: usize,
         spans: &[(f32, f32)],
         gutter: f32,
         art_col: f32,
     ) {
+        let pal = &skin.pal;
         // The five columns only: the cover column keeps the background, whatever the row's state.
         let cells = Rect::new(row.x + art_col, row.y, (row.w - art_col).max(0.0), row.h);
+        // The box the playing fill and the selection take: the columns, or with rounded rows a
+        // box inside them, clear of the scrollbar's gutter.
+        let rounded = skin.rows == Rows::Rounded;
+        let (fill, radius) = if rounded {
+            (rounded_box(cells, gutter), skin.radius)
+        } else {
+            (cells, 0.0)
+        };
         if self.playing == Some(i) {
-            p.fill(cells, theme::PLAYING);
+            p.rbox(fill, radius, skin.playing);
+            if skin.rows == Rows::Bar {
+                // The bar at the row's left end, inside the columns.
+                let bar = Rect::new(cells.x, row.y + 3.0, 3.0, (row.h - 6.0).max(0.0));
+                p.rbox(bar, 1.5, pal.accent);
+            }
             // Inside the columns, never over the cover column.
             let (cx, cy) = (cells.x + 11.0, row.cy());
             p.polygon(
                 &[(cx - 3.5, cy - 4.5), (cx - 3.5, cy + 4.5), (cx + 4.5, cy)],
-                ACCENT,
+                pal.accent,
             );
         }
         if self.is_selected(i) {
-            p.fill_a(cells, ACCENT, 0.16);
+            p.rbox_a(fill, radius, pal.accent, 0.16);
         }
         if let Some(cells) = self.text.get(&i) {
             let texts = COLUMNS
@@ -902,25 +967,64 @@ impl Playlist {
                 // A text that fits is drawn without measuring it again.
                 let max = if w <= max { f32::INFINITY } else { max };
                 let old = p.clip(Rect::new(sx, row.y, sw, row.h));
-                p.text(Face::Ui, 13.0, x, row.cy(), &cell.s, TEXT, max);
+                p.text(Face::Ui, 13.0, x, row.cy(), &cell.s, pal.text, max);
                 p.restore(old);
             }
         }
         if self.focus() == Some(i) {
-            focus_frame(p, cells, gutter);
+            if rounded {
+                round_frame(p, pal, fill, radius);
+            } else {
+                focus_frame(p, pal, cells, gutter);
+            }
         }
     }
 }
 
+/// A rounded row's box inside its columns: clear of the scrollbar's gutter, a pixel off its
+/// neighbours above and below.
+fn rounded_box(cells: Rect, gutter: f32) -> Rect {
+    Rect::new(
+        cells.x + 2.0,
+        cells.y + 1.0,
+        (cells.w - gutter - 6.0).max(0.0),
+        (cells.h - 2.0).max(0.0),
+    )
+}
+
+/// The focus frame of a rounded row: a hairline round its box.
+fn round_frame(p: &mut Painter, pal: &Palette, r: Rect, radius: f32) {
+    let hair = p.px();
+    let f = Rect::new(
+        r.x + hair / 2.0,
+        r.y + hair / 2.0,
+        (r.w - hair).max(0.0),
+        (r.h - hair).max(0.0),
+    );
+    let k = radius.min(f.w / 2.0).min(f.h / 2.0).max(0.0);
+    let path = Path::new()
+        .move_to(f.x + k, f.y)
+        .line_to(f.right() - k, f.y)
+        .quad_to(f.right(), f.y, f.right(), f.y + k)
+        .line_to(f.right(), f.bottom() - k)
+        .quad_to(f.right(), f.bottom(), f.right() - k, f.bottom())
+        .line_to(f.x + k, f.bottom())
+        .quad_to(f.x, f.bottom(), f.x, f.bottom() - k)
+        .line_to(f.x, f.y + k)
+        .quad_to(f.x, f.y, f.x + k, f.y)
+        .close();
+    p.stroke_path(&path, hair, pal.accent, 1.0);
+}
+
 /// A focus frame just inside a row, drawn as four hairlines so the selection under it shows.
-fn focus_frame(p: &mut Painter, row: Rect, gutter: f32) {
+fn focus_frame(p: &mut Painter, pal: &Palette, row: Rect, gutter: f32) {
     let hair = p.px();
     let w = (row.w - gutter).max(2.0 * hair);
     let f = Rect::new(row.x, row.y + hair, w, (row.h - 2.0 * hair).max(hair));
-    p.fill(Rect::new(f.x, f.y, f.w, hair), ACCENT);
-    p.fill(Rect::new(f.x, f.bottom() - hair, f.w, hair), ACCENT);
-    p.fill(Rect::new(f.x, f.y, hair, f.h), ACCENT);
-    p.fill(Rect::new(f.right() - hair, f.y, hair, f.h), ACCENT);
+    p.fill(Rect::new(f.x, f.y, f.w, hair), pal.accent);
+    p.fill(Rect::new(f.x, f.bottom() - hair, f.w, hair), pal.accent);
+    p.fill(Rect::new(f.x, f.y, hair, f.h), pal.accent);
+    p.fill(Rect::new(f.right() - hair, f.y, hair, f.h), pal.accent);
 }
 
 /// The rows a view of `rect` covers from `scroll`: the first row and how many (a partly visible

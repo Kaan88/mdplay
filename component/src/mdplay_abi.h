@@ -192,6 +192,10 @@ void    mdp_host_cfg_set(const char* value);
 int32_t mdp_host_layout_get(char* buf, int32_t cap);        // the stored tree, "" when none
 void    mdp_host_layout_set(const char* value);             // called when a drag ends or a tab changes
 
+// ---- the look (D-024): colours, shapes and their choices as text, its own cfg_var ---------------
+int32_t mdp_host_look_get(char* buf, int32_t cap);          // the stored look, "" when none
+void    mdp_host_look_set(const char* value);               // called when a choice changes
+
 void    mdp_host_log(const char* text);                     // foobar2000 console
 void    mdp_host_shutdown(void);                            // releases cached service refs (call after mdp_ui_shutdown)
 
