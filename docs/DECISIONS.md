@@ -28,6 +28,7 @@ could otherwise make again, differently, without knowing.
 | The saved layout and tab clicks | D-015 |
 | The playlist view | D-016 |
 | Album art in the playlist | D-021 |
+| Layout Editing Mode | D-022 |
 
 ---
 
@@ -477,3 +478,46 @@ transient memory to one decoded picture (26 MiB for 3000x3000, measured).
 Would overturn it: a setting to hide the column or change its size (then it is stored), art the
 user changes during a session needing to show before a restart, or the decoder moving into
 `mdshared-text` with mdview's (rule 5).
+
+## D-022. Layout Editing Mode: a mode with a banner, edited by a right-click menu and by dragging, with undo
+
+**2026-11-24.** The layout is changed in a mode, never by accident. **Edit layout**, the first item
+of the main menu (checked while on), turns it on; a 30 px banner above the main area says so and
+holds Undo, Redo, Reset... and Done. In the mode every pane has an accent frame and a name chip at
+its top left; the playlist takes no clicks, double clicks, right clicks or keys (the wheel still
+scrolls it), and foobar2000's own context menu is not opened. Two ways to change the tree:
+
+- **A right click on a pane** opens mdplay's layout menu (the same cascade as D-020, a menu of
+  mdplay's own commands): Replace with, Split left, right, above and below, and Add as tab, each a
+  submenu of the elements not in the layout; Cut and Paste (left, right, above, below, as a tab);
+  Remove; Undo and Redo; Reset to default layout...; Done editing. An element is in the layout at
+  most once (D-015's unique ids), so Cut takes it out and Paste puts it back elsewhere; there is no
+  Copy. Leaving the mode with something cut leaves it out, as Remove would.
+- **Dragging a pane by its chip, or a tab by its tab,** past 4 px shows where it would land: over
+  another pane, its middle (the pane inset by a quarter on each side) makes it a tab there and otherwise the nearest edge (relative to the
+  pane's size; ties go left, right, top, bottom) puts it on that side, the preview filling that
+  half. A drop that would change nothing shows nothing. A tab pressed and released without moving
+  is chosen, as outside the mode.
+
+The edits are pure functions of the tree (`layout/edit.rs`): a refusal leaves it untouched, and
+every success leaves a tree that round-trips through the text format, with unique ids, within the
+limits, and normalised (no split or stack of one, no split inside a split of the same direction).
+A side beside a pane whose parent splits the same way halves that pane's share; otherwise the pane
+is wrapped in a new 50/50 split; a new pane's minimum is 100 px. A pane in a tab stack means the
+whole stack. The last element cannot be removed. A saved layout written by hand that is valid but
+not normalised is normalised before an edit.
+
+Undo and Redo (`layout/history.rs`) keep layout texts: up to 64 steps or 1 MiB a side, the oldest
+dropped first, the newest always kept. Every change in the mode records one step and saves once,
+divider drags included (only one that ends somewhere new); Reset asks in the banner first and can
+be undone. Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z work in the mode; Esc cancels a drag, then the reset
+question, then leaves. Leaving forgets the history.
+
+Why: the owner chose a menu toggle with a banner (no hidden key chord, nothing changed by a stray
+drag), the right-click menu plus drag (the menu for precise changes, the drag for moving), and Undo
+and Redo with a reset. Pure tree edits are tested without a window, and texts in the history reuse
+the format and its limits, so a step can never restore a tree the parser would refuse.
+
+Would overturn it: elements that may appear twice (then Copy), a layout file to export and import
+(D-015), or the owner wanting edits outside the mode (for example dragging tabs between stacks at
+any time).

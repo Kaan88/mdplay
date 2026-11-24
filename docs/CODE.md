@@ -11,7 +11,7 @@ are the ones in `scripts/` and `tests/`; the names and arguments below are their
 | Path | What it holds |
 |---|---|
 | `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v2`, `src/host.cpp` the SDK wrappers, callbacks and album groups, `src/mdplay_abi.h` the C ABI, `src/pure.h` the shim's SDK-free arithmetic and `src/pure_test.cpp` its test program (not in the DLL), `src/timing.h` the timing sink, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
-| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format, `playlist.rs` the playlist element with `playlist/columns.rs` (the column model and its geometry) and `playlist/rows.rs` (the row map), `ctxmenu.rs` the right-click menu's cascade of levels with `ctxmenu/tests.rs`, `art.rs` album art decoding, fitting and the thumbnail cache with `art/tests.rs`, `ui/tests.rs`, `layout/tests.rs` and `playlist/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*` (`mdp_ui_art_decode` the one called off the main thread), `theme.rs` the colours. |
+| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format with `layout/edit.rs` (the tree edits), `layout/dock.rs` (drop zones and drag handles) and `layout/history.rs` (undo), `playlist.rs` the playlist element with `playlist/columns.rs` (the column model and its geometry) and `playlist/rows.rs` (the row map), `ctxmenu.rs` the right-click menu's cascade of levels with `ctxmenu/tests.rs`, `art.rs` album art decoding, fitting and the thumbnail cache with `art/tests.rs`, `ui/edit.rs` Layout Editing Mode in the window, `ui/tests.rs`, `layout/tests.rs`, `layout/edit/tests.rs`, `layout/dock/tests.rs`, `layout/history/tests.rs` and `playlist/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*` (`mdp_ui_art_decode` the one called off the main thread), `theme.rs` the colours. |
 | `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `testbed-resize.ps1`, `measure.ps1`, `test-wavs.ps1`, `test-shim.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
 | `tests/` | `shots.ps1`, the shot runner's wrapper. |
 | `ui-rs/tests/fixtures/art/` | Six small cover pictures (JPEG colour, wide and greyscale, an RGBA PNG, a truncated JPEG, a WebP) embedded by the art tests, the fake host and the shots; its `README.md` says how they were made. |
@@ -73,9 +73,10 @@ cargo test --release --workspace --no-fail-fast
 ```
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
-calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs`, `ctxmenu.rs` and `art.rs` are pure. There are 258.
+calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs`, `ctxmenu.rs`, `art.rs` and `layout/edit.rs`, `dock.rs` and `history.rs`
+are pure. There are 356.
 
-There are 117 in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel, seek math and
+There are 153 in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel, seek math and
 drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag` (a cancelled
 drag keeps and saves what it moved to), status override and title, layout at several sizes and at
 150%, the timer rules, the layout area (divider hover and cursor, drag from the centre and off it,
@@ -91,7 +92,31 @@ asks for, Shift for the full menu, the menu key at the focused row, a right pres
 and reopening, what closes and releases it: a choice, Esc, a press outside, a playlist or selection
 change, deactivation, a resize or new scale, an older menu's run or close doing nothing), album art in the window (`MDP_EV_ART` installs and
 repaints, a lost event costs a load, a DPI change asks at the new size, a click or right press on a
-pad row selects nothing) and painting every state.
+pad row selects nothing), Layout Editing Mode (entering and leaving, the banner moving the
+layout down, the playlist taking no presses or keys but the wheel, the layout menu instead of
+foobar2000's, its contents and disabled rows, each command saving once and recording one step,
+a refused edit saving nothing, cut and paste, dragging a chip or a tab onto a side, a drop on
+nothing or on itself, a tab press that never moves choosing the tab, Esc and a lost capture
+cancelling, Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z, the banner's buttons, the reset question, a
+divider drag recorded only when it changed something and put back by Esc, undo and redo inert
+while a drag is held, what closes the layout menu, and leaving forgetting everything) and
+painting every state.
+
+There are 33 in `ui-rs/src/layout/edit/tests.rs`: replace, insert on every side and as a tab
+(halving inside a split of the same direction, wrapping otherwise, a pane in a stack meaning the
+stack), remove (collapsing, merging, the active tab following its slot, the last refused, a
+zero sum reset), move (each side, as a tab onto a slot and onto another stack, out of a stack,
+no-ops refused), saved trees that are valid but not normalised, the depth and node limits, and a
+seeded sequence of edits from five starting trees checking every invariant.
+
+There are 18 in `ui-rs/src/layout/dock/tests.rs`: the chips and tab handles of the default
+layout, a chip's width and minimum, the five zones with their previews, the 25% boundary, the
+tie order, distance relative to the pane, a divider and points outside, a pane dropped on
+itself, stacks holding the dragged element (the active one included), and a stack of one.
+
+There are 11 in `ui-rs/src/layout/history/tests.rs`: order, record clearing redo, empty sides,
+clear, the depth cap, and the byte cap on both sides, at exactly 1 MiB and for one oversized
+newest entry.
 
 There are 33 in `ui-rs/src/layout/tests.rs`: fractions, minimums, dividers, tab strips and their
 hit test, the active tab, an element finding its own area, the default layout, drag clamping, the
@@ -194,7 +219,11 @@ three albums at 1100x700, a square cover, a wide one letterboxed and a greyscale
 albums padded so the next header sits below the cover, and the playing mark in the cells;
 `playlist-art-scrolled` the same scrolled so the first cover is cut at the list's top;
 `playlist-art-pending` the covers still loading, the column blank; `playlist-art-150`
-`playlist-art` at 150%. `playlist-grouped` shows the column empty (its albums have no art), and
+`playlist-art` at 150%. Layout Editing Mode: `layout-edit` the banner, the accent frames, the
+chips and the tabs; `layout-edit-menu` the layout menu on the playlist with Split right open;
+`layout-edit-drag` Album art held over the right half of the tab stack, the preview shown;
+`layout-edit-confirm` the reset question in the banner; `layout-edit-150` `layout-edit` at 150%.
+`playlist-grouped` shows the column empty (its albums have no art), and
 `playlist-grouped-narrow` has none (too narrow for it and the columns).
 
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the

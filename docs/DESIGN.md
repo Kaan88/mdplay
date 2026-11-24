@@ -284,6 +284,55 @@ like anywhere else (D-015), unlike the placement.
 drawn, which is how an element finds its own area and where input asks whether it hit one; a tab
 stack answers only for its active slot.
 
+## Layout Editing Mode
+
+(D-022.) Three pure modules under `layout/`, and the window's side in `ui/edit.rs`.
+
+**`layout/edit.rs`, the tree edits.** `CATALOG` lists the elements mdplay knows (`playlist`,
+`album-art`, `now-playing`, `spectrum`, `console`, `properties`); `free_elements` is the catalog
+minus what the tree holds. `replace`, `insert(target, element, Place)`, `remove` and `move_element`
+each work on a copy: the copy is normalised, edited, normalised again, and committed only if its
+text parses back to the same tree (which also enforces the ids, the 24 levels and the 256 nodes),
+so a refusal leaves `self` untouched. `Place` is `Side(Left|Right|Top|Bottom)` or `Tab`. A side
+beside a pane in a split of that direction splits the pane's fraction in two (the new pane's
+minimum `NEW_MIN`, 100 px); otherwise the pane is replaced by a `[0.5, 0.5]` split of it and the new
+one, both minimums `NEW_MIN`. A target inside a stack means the stack; `Tab` appends and makes the
+new tab active. Normalising drops empty splits and stacks, turns a split or stack of one into its
+child, merges a split into a parent of the same direction (its children share its fraction in
+proportion), resets fractions that sum to zero to equal ones, and clamps the active tab. `remove`
+keeps the active tab on the same slot when an earlier one goes, and refuses the last element.
+`move_element` is remove then insert on one copy, refused when the result equals the start.
+
+**`layout/dock.rs`, where a drag lands.** `handles` lists what can be dragged: each slot's chip
+(`CHIP_INSET` 6, `CHIP_H` 22, at most `CHIP_W` 140 wide, none in a pane too small for it) and each
+tab, clipped to its strip. `dock_at(tree, area, dragged, x, y)` finds the pane under the point:
+its inner rect inset by 25% is `Tab`, otherwise the nearest edge by distance relative to the pane's
+width or height, ties in the order left, right, top, bottom. The preview is that half of the pane,
+or all of it for `Tab`. It answers None over a divider, outside the area, on the dragged pane
+itself, for `Tab` on a stack that already holds it, and for a stack of one that holds it. A stack's
+target is its active element, or another member when the active one is being dragged (a pane cannot
+be put beside itself).
+
+**`layout/history.rs`, undo.** Two stacks of layout texts. `record(before)` pushes and clears redo;
+`undo(current)` and `redo(current)` pop one side and push `current` on the other. Each push trims
+that side to `DEPTH` (64) and `MAX_BYTES` (1 MiB), oldest first, keeping the newest even when it
+alone is over.
+
+**`ui/edit.rs`, the mode in the window.** `editing` is a flag on `App`; nothing runs on a timer.
+`main_rect` is the layout area less the banner (`BANNER_H` 30) while editing, and everything (the
+solve, dividers, tabs, the playlist's rect, handles, drop zones, painting) uses it. Input while
+editing goes to the mode first: banner buttons; a press on a chip or tab starts an `EditDrag`,
+active after `DRAG_THRESHOLD` (4 px), its `dock_at` result the preview; the release applies
+`move_element`, or chooses the tab if it never moved; a right release opens the layout menu (a
+`Cascade` of its own, command ids `kind << 8 | catalog index` for the element submenus); keys
+through `edit_key`. Every change goes through `apply_edit`: it snapshots the text, runs the edit,
+and only on success records the snapshot and saves. A divider drag in the mode keeps the text from
+its press and records and saves only if the text at the release differs. Esc cancels a pane drag or
+puts a divider back, then answers the reset question, then leaves; Ctrl+Z and Ctrl+Y do nothing
+while a drag is held. A resize, a new scale or deactivation closes the layout menu; leaving clears
+the menu, drags, the question, the cut element and the history. `paint_edit` draws the banner, the
+accent frames, the chips and the drop preview over the normal frame.
+
 ## The playlist view
 
 The element in the slot named `playlist` is the active playlist, drawn from foobar2000's own data

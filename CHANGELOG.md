@@ -67,8 +67,15 @@ No version has been released yet: rename this section when the first one is, and
   4 MiB; JPEG and PNG are shown, a picture over 4096x4096 or 16 MiB is not. A view too narrow for
   the covers and the columns keeps the columns. JPEG is decoded by the `zune-jpeg` crate, a new
   dependency, which adds about 330 KB to the DLL.
-- 258 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws thirty-eight interface states to PNG without a window, and CI on Windows
+- Layout Editing Mode: Edit layout in the menu shows a banner with Undo, Redo, Reset and Done,
+  frames every pane and gives it a name to drag it by. A right click on a pane replaces it, splits
+  it with another element on any side, adds one as a tab, cuts and pastes it elsewhere or
+  removes it; dragging a pane or a tab onto another shows where it will land, on a side or as a
+  tab. Every change, divider drags included, can be undone and redone (Ctrl+Z, Ctrl+Y), the
+  default layout is one click and a question away, and Esc leaves. The playlist ignores clicks
+  and keys while the layout is being edited.
+- 356 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws forty-three interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
@@ -81,7 +88,8 @@ No version has been released yet: rename this section when the first one is, and
   from the X side with no window manager did not lay out again. Wine is checked once, over
   everything, before the first release.
 - The layout lives in foobar2000's configuration and is not exported to or imported from a file;
-  tabs are switched with the mouse only, and there is no layout editing mode yet.
+  tabs are switched with the mouse only. While editing, a pane's name covers the top left of
+  what it shows. Elements other than the playlist are placeholders that show their name.
 - The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
   yet. There is no drag and drop or inline search; a left click on a header does not select its
   album and albums cannot be collapsed; the playing row is not scrolled into view. A cover changed
