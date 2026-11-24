@@ -109,10 +109,11 @@ component's commands, Spotify via foo_librespot.
         click/double-click, list keys (D-016)
   - [x] S2a: the owner's columns (Default UI's stock five, fixed, one host call per row) and a
         header row above each album group, built off the main thread above 2000 items (D-017, D-018)
-  - [ ] S2b: the right-click menu from `contextmenu_manager`, drawn by mdplay
+  - [x] S2b: the right-click menu from `contextmenu_manager`, drawn by mdplay (D-020)
   - [ ] S2c: an album art column (`album_art_manager_v2`, loaded off the main thread)
 - [ ] Inline search; drag and drop (files, reorder, between lists)
-- [ ] Right-click menu from `contextmenu_manager`; playlist tabs and playlist manager
+- [x] Right-click menu from `contextmenu_manager` (the playlist's, S2b)
+- [ ] Playlist tabs and playlist manager
 
 ### 4. Hosting Default UI elements
 - [ ] Host any DUI element (`ui_element` instances) in a slot: stock ones (Album List, Properties, Console,

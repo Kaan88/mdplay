@@ -11,7 +11,7 @@ are the ones in `scripts/` and `tests/`; the names and arguments below are their
 | Path | What it holds |
 |---|---|
 | `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v2`, `src/host.cpp` the SDK wrappers, callbacks and album groups, `src/mdplay_abi.h` the C ABI, `src/pure.h` the shim's SDK-free arithmetic and `src/pure_test.cpp` its test program (not in the DLL), `src/timing.h` the timing sink, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
-| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format, `playlist.rs` the playlist element with `playlist/columns.rs` (the column model and its geometry) and `playlist/rows.rs` (the row map), `ui/tests.rs`, `layout/tests.rs` and `playlist/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
+| `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format, `playlist.rs` the playlist element with `playlist/columns.rs` (the column model and its geometry) and `playlist/rows.rs` (the row map), `ctxmenu.rs` the right-click menu's cascade of levels with `ctxmenu/tests.rs`, `ui/tests.rs`, `layout/tests.rs` and `playlist/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*`, `theme.rs` the colours. |
 | `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `testbed-resize.ps1`, `measure.ps1`, `test-wavs.ps1`, `test-shim.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
 | `tests/` | `shots.ps1`, the shot runner's wrapper. |
 | `tools/` | The release's scripts: `changelog-notes.ps1` reads `CHANGELOG.md` for the version, the notes and whether anything is due; `test-changelog-notes.ps1` is its self-test. |
@@ -72,9 +72,9 @@ cargo test --release --workspace --no-fail-fast
 ```
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
-calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs` are pure. There are 173.
+calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs` and `ctxmenu.rs` are pure. There are 224.
 
-There are 92 in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel, seek math and
+There are 112 in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel, seek math and
 drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag` (a cancelled
 drag keeps and saves what it moved to), status override and title, layout at several sizes and at
 150%, the timer rules, the layout area (divider hover and cursor, drag from the centre and off it,
@@ -85,12 +85,21 @@ playlist is clicked, a scrollbar press reads the rows it jumped to, a resize and
 the rows that came into view, a tab or a layout that newly shows the playlist reads its rows at
 once, the scrollbar drags, an event drops edited titles, `MDP_EV_GROUPS` regroups and keeps the
 cells, a click or a double click on a header selects and plays nothing, Down steps over a header
-onto the next album) and painting every state.
+onto the next album), the right-click menu in the app (what a right press selects, what the release
+asks for, Shift for the full menu, the menu key at the focused row, a right press elsewhere closing
+and reopening, what closes and releases it: a choice, Esc, a press outside, a playlist or selection
+change, deactivation, a resize or new scale, an older menu's run or close doing nothing) and
+painting every state.
 
 There are 33 in `ui-rs/src/layout/tests.rs`: fractions, minimums, dividers, tab strips and their
 hit test, the active tab, an element finding its own area, the default layout, drag clamping, the
 text format's round trip, and its refusal of malformed input, of a repeated element id, of trees
 too deep, of trees with too many nodes, and of oversized text.
+
+There are 23 in `ui-rs/src/ctxmenu/tests.rs`: rows becoming a tree and malformed lists refused,
+separators folded, disabled, checked and empty popups, the tab shortcut hint, access keys and
+`&&`, the dwell and the lit parent, clicks, the keys, placement at the window edges and of
+submenus, a steady repaint, and leaving the window.
 
 There are 45 in `ui-rs/src/playlist/tests.rs`: the visible-row window, row hit testing through the
 scroll, clamping, that only on-screen rows are formatted and kept (and that a long scroll past the
@@ -106,8 +115,11 @@ kept and the first header shown when the groups arrive, the selection read for i
 rows, a header never drawn selected, a map built for another count, a cell cut on a character, and
 that `host.rs`'s event numbers and limits match `mdplay_abi.h`.
 
-There are 2 in `ui-rs/src/win.rs`: an event the borrowed app could not take is latched and
-delivered once it is free. One more test is the shot runner below.
+There are 9 in `ui-rs/src/win.rs`: an event the borrowed app could not take is latched and
+delivered once it is free, the dwell timer, `WM_CONTEXTMENU` read in client pixels, Shift with the
+menu key, only two timers ever started, a key that closed a menu not repeating into the list, and
+the menu released when an event arrives outside a handler. One is in `host.rs`: a failed row read or
+an unknown kind refuses the menu. One more test is the shot runner below.
 
 The shim's own arithmetic is tested apart, with no foobar2000 and no Cargo:
 
@@ -158,7 +170,13 @@ under their headers (one album with no date, one track with a guest artist), wit
 selection of three and the focus; `playlist-grouped-scrolled` the same scrolled 13.5 rows, a header
 mid-view and the top row cut; `playlist-grouped-narrow` at 660x420, the flexible columns at their
 minimum, cells elided and the right columns cut; `playlist-grouped-150` `playlist-grouped` at
-150%.
+150%. The right-click menu: `playlist-menu` opened by a right click, the row under it selected and Sort
+lit with no submenu yet (a check mark, a disabled row, rules, a shortcut hint, arrows, no
+underlines); `playlist-menu-submenu` Utilities and its ReplayGain open, both parents lit;
+`playlist-menu-keyboard` opened by the Menu key at the focused row, the first item lit and the
+access keys underlined; `playlist-menu-edge` near the bottom-right corner, hanging left of and
+above the pointer, Sort's submenu opening on the left; `playlist-menu-full` the Shift menu in a
+small window, scrolling; `playlist-menu-150` `playlist-menu` at 150%.
 
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the
 same size are identical, and writes nothing.
@@ -281,7 +299,7 @@ foobar2000 inherits them.
 | Variable | Effect |
 |---|---|
 | `MDPLAY_GROUP_SYNC_MAX=<n>` | the largest playlist whose groups are built on the main thread (default 2000); `0` sends every build to the worker, so the 60-item testbed can drive that path |
-| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first `WM_PAINT` comes after and is not in it), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)` |
+| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first `WM_PAINT` comes after and is not in it), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, and one per menu built, `mdplay timing: ctx_build N rows X ms` |
 | `MDPLAY_LOG_FILE=<path>` | with `MDPLAY_LOG_TIMING`, the same lines appended to that file, one open-append-close each, so an off-screen run whose console cannot be read gets them too |
 
 ## Measure

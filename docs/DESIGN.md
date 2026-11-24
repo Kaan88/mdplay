@@ -397,9 +397,54 @@ through `deliver_latched`, playlist first, each once; still borrowed, they stay 
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
 Not part of this slice: a column title bar, resizing, sorting and an editor (and so a stored column
-model), clicking a header to select its album, collapsing groups, album art, the context menu,
-playlist tabs, drag and drop and inline search; the playing row is not scrolled into view on its
-own.
+model), clicking a header to select its album, collapsing groups, album art, playlist tabs, drag
+and drop and inline search; the playing row is not scrolled into view on its own.
+
+## The right-click menu
+
+foobar2000's own menu for the playlist's selection, drawn by mdplay (D-020). Three parts.
+
+**The shim** (`host.cpp`, arithmetic in `pure.h`). `mdp_host_pl_context_select(first, count)` makes
+the selection a right press makes (`ctx_select_plan`: count 0 clears; an invalid or overflowing
+range does nothing; an all-selected range keeps the selection; otherwise it becomes the range;
+`first` takes the focus). `mdp_host_ctx_build(view, &gen)` releases any kept menu, takes a new
+generation (never 0), runs `contextmenu_manager::init_context_playlist` with the reduced or full
+view and shortcuts, and flattens the tree with `ctx_flatten` into depth-first rows (kind, depth,
+flags, id, label cut at 511 bytes on a character boundary), at most 4096 rows and depth 16, with a
+console line when cut. The manager and rows are kept until `mdp_host_ctx_run`, `mdp_host_ctx_close`
+with the same generation, the next build or shutdown. `ctx_run` checks the generation, copies the
+manager, releases the globals, then calls `find_by_id` and the node's `execute` inside the shim's
+`try`. `on_items_modified` now sends `MDP_EV_PLAYLIST` with value 1 (info only); every other
+playlist change sends 0.
+
+**The cascade** (`ui-rs/src/ctxmenu.rs`, pure). `tree` turns the rows into nested `Level`s,
+refusing a malformed list (a first row below the top, a jump of two depths, children under a
+command or separator); separators become a rule on the next item, and edge or doubled ones are
+dropped. A tab in a name splits it into the label and its shortcut hint. Access keys follow
+foobar2000's `win32_auto_mnemonics` over the `&`-escaped labels of each level. `Cascade` holds one
+mdshared `Menu<usize>` per open level: the top level hangs from the pointer and flips left or up
+once if the window's edge pushes it; a submenu lines its first row up with its parent row on the
+parent's right, or on its left when there is no room; the side is decided once, so a repaint
+neither moves nor rebuilds a level and a scrolled level keeps its scroll. A popup row draws a right
+arrow; an empty popup is disabled. The pointer lights rows in the deepest level under it; resting
+on a popup row (or on any row while a child is open) sets a dwell that win.rs times; a click, Right,
+Enter or an access key opens a submenu at once; Left and Esc close one level; Esc at the top closes
+all. Underlines show when the menu was opened by the keyboard, and from the first key on.
+
+**The app and the window.** `App::right_down` selects as above (marking the row at once) and arms;
+`right_up` over the playlist queues `CtxOpen` with Shift from the message's `MK_SHIFT`. A right press
+while a menu is open and outside it closes that menu and goes on as a new press, so the release
+opens a new menu there; outside the playlist it only closes. The keyboard's `WM_CONTEXTMENU`
+(`lp` = -1) opens at the focused row, revealed first, the full menu only with Shift+Menu key; one
+with a point is converted to client pixels and treated as a click there if it is inside the client
+area, else left to `DefWindowProc`. `run_actions` does the build (delivering latched events first),
+the run (with the mouse capture released) and the close, with the app unborrowed; `sync_window`
+drains actions queued outside any handler. The menu closes on a left press outside, Esc, losing
+activation, `WM_CANCELMODE`, a frame press, `WM_ENTERSIZEMOVE`, a resize or scale change, a
+selection change or a structural playlist change; an info-only playlist change (value 1) leaves it.
+The dwell timer (id 2, `SPI_GETMENUSHOWDELAY` clamped to 10–2000 ms, read once) is one-shot and
+armed only while a row is rested on. Access keys arrive as `WM_CHAR`, so the layout's own
+characters count. A key whose press closed a popup has its auto-repeat swallowed.
 
 ## The status bar
 

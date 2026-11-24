@@ -51,8 +51,16 @@ No version has been released yet: rename this section when the first one is, and
   switched, a selection changed or the album headers arriving from the background redraw at once,
   and a resize, DPI change, new layout or tab switch re-reads on the spot. It costs what a ten-item
   playlist costs at 100 000 items, because only the rows on screen are read and formatted.
-- 173 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws twenty-eight interface states to PNG without a window, and CI on Windows
+- The playlist's right-click menu: foobar2000's own context menu for the selected tracks (every
+  component's commands included), drawn by mdplay in its own look, with submenus, check marks,
+  disabled items, shortcut hints and access keys. A right click on a track that is not selected
+  selects it first; on an album header, it selects the album. Shift with the right click, or with
+  the Menu key, gives the full menu; the Menu key or Shift+F10 opens it at the focused track. A
+  submenu opens on a click or when the pointer rests on its item, the keys move through it, and
+  Esc, a click outside, switching away or a change to the playlist close it. A right click
+  elsewhere in the playlist while it is open opens it again there.
+- 224 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws thirty-four interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
@@ -67,5 +75,5 @@ No version has been released yet: rename this section when the first one is, and
 - The layout lives in foobar2000's configuration and is not exported to or imported from a file;
   tabs are switched with the mouse only, and there is no layout editing mode yet.
 - The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
-  yet. There is no right-click menu, drag and drop or inline search; a header cannot be clicked to
-  select its album and albums cannot be collapsed; the playing row is not scrolled into view.
+  yet. There is no drag and drop or inline search; a left click on a header does not select its
+  album and albums cannot be collapsed; the playing row is not scrolled into view.

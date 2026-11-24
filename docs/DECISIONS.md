@@ -396,3 +396,53 @@ the input that a later phase is likely to break.
 Would overturn it: a phase that adds an API outside plain Win32 and GDI (a hosted element, WebView2
 in Phase 5), which is checked under Wine when it is built, or a Wine regression found late that a
 per-phase check would have caught cheaply.
+
+## D-020. The playlist's right-click menu is foobar2000's, drawn by mdplay, never modal
+
+**2026-11-24.** A right-click in the playlist shows the menu foobar2000's `contextmenu_manager`
+builds for the active playlist's selection (`init_context_playlist`, the reduced view, the full
+one with Shift held at the release or with Shift+Menu key, shortcuts shown), every item and
+submenu of every component included, drawn by mdplay with mdshared's `Menu` and `Painter` in the
+toolbar's palette; there is no native `TrackPopupMenu`, on the owner's word. The shim walks the
+tree once per opening into a flat, depth-first table of rows (kind, depth, flags, command id,
+name), capped at 4096 rows and depth 16 with a console line when a cap cuts, and keeps the
+manager until a command runs, the menu closes, another is built or foobar2000 shuts down. Each
+build has a generation; a run or close names it, so nothing meant for one menu acts on another.
+`mdp_host_ctx_run` lets go of the menu before the command runs and calls `find_by_id` and
+`execute` itself, never the `noexcept` `execute_by_id`, so a throwing component cannot end
+foobar2000. Building and running happen in `run_actions`, with no borrow of the app and no mouse
+capture held, because both run other components' code (events, modal dialogs, calls back into
+mdplay); no queued close waits for the next input message. The menu is an ordinary mdplay popup:
+no modal loop, no capture, closed by Esc, a left press outside it, losing activation,
+`WM_CANCELMODE`, a press on the frame or the start of a move or size, a resize or scale change,
+or a structural playlist change or a selection change while open (its commands would act on
+another selection). A right press elsewhere in the playlist closes it and opens a new one there,
+with that press's selection, as Default UI and Explorer do (the owner's choice); a right press
+outside the playlist only closes it. A change of item info only (a tag or statistics write)
+leaves it open, as a native menu stays; the shim tells the two apart with the event's value.
+Nothing is re-read while it is open. Selection follows Default UI's list (libPPUI's
+`CListControlWithSelection`): an unselected row becomes the selection, a selected one keeps it,
+both take the focus; a header selects its album unless all of it is selected, focusing its first
+item; empty space selects nothing. The Menu key and Shift+F10 (`WM_CONTEXTMENU` with no point)
+open it at the focused row, scrolled into view; a `WM_CONTEXTMENU` with a point outside the client
+area is left to `DefWindowProc`, so the title bar keeps its system menu. Submenus are stacked
+`Menu` levels in mdplay's own `ctxmenu.rs`: a submenu opens on a click, Right, Enter or its access
+key at once, and on hover after the system's menu delay (`SPI_GETMENUSHOWDELAY`) through a
+one-shot timer, the pointer crossing other rows on its way in. Names come from foobar2000 without
+access keys, so mdplay escapes `&` and assigns them by foobar2000's own rule
+(`win32_auto_mnemonics`), matched against the typed character (`WM_CHAR`), not the virtual key, so
+the keyboard layout's own letters count; the text after a tab is the shortcut. A key that closed a
+popup does not auto-repeat into the list.
+
+Why: D-008 (foobar2000's menu, not a copy), D-011 (nothing polls; one timer, once, while a submenu
+is pending), D-007 (nothing unwinds or throws across, and a component's throw is caught), D-010
+(Shift comes from the message, so posted input can ask for the full menu). The cascade stays in
+mdplay for now (D-012): mdshared's `Menu` at the pinned rev has no submenus but exposes `row_span`
+for exactly this, mdedit keeps its own two-level cascade in its `ui.rs`, and a shared cascade
+would have to serve both with mdedit opting in; that is a change to plan with mdedit, not a side
+effect of this slice. The shared crate is not changed and its rev does not move.
+
+Would overturn it: a shared cascade in markdown-shared-rs that mdedit also takes (then mdplay
+moves to it); the menu proving wrong under Wine or with a component whose items must refresh while
+open (`contextmenu_manager_v2`'s `menu_tree_item::refreshState`); the owner wanting the menu to
+reach past the window's edges, which a drawn menu inside one window cannot.
