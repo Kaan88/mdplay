@@ -30,6 +30,7 @@ could otherwise make again, differently, without knowing.
 | Album art in the playlist | D-021 |
 | Layout Editing Mode | D-022 |
 | Faint name chips while editing | D-023 |
+| The look and its settings | D-024, D-025 |
 
 ---
 
@@ -540,3 +541,86 @@ stale until the next move; while the layout menu is open the hover does not foll
 
 Would overturn it: the faint name over the content being hard to read (then the content moves down
 while editing).
+
+## D-024. The look is the owner's choice from the prototype, and the user can change it
+
+**2026-11-24.** mdplay's look is data, not constants: the colours, shapes, motion and where the bars
+sit are one saved setting, changed from a Look submenu in mdplay's own menu, with the owner's
+choice as the default. The choice was made in the HTML prototype (`mockup/html`, opened over a
+local server); its CSS tokens are the reference for every colour and size below, and its tweaks
+panel is the list of what can be changed.
+
+The default (the prototype's "Copy choices" output):
+
+- **Colour:** dark theme; accent taken from the playing album's art, made readable on the page
+  (3:1) before use.
+- **Material:** Acrylic behind the bars and the art pane; menus solid.
+- **Shape and depth:** corners 6 px; shadows at 60% of the Rust mockup's raised style; depth by
+  flat tones and one smooth shadow where the bars meet the panes, never a gradient; menus joined
+  to the control that opens them (shared `menu::Look`, roadmap L11, on `wk/menulook`); menu rows
+  26 px.
+- **Motion:** the shared toolkit's Fluent timings (83 ms fades, 167 ms changes, 250 ms pages);
+  menus unfold; submenus open after 200 ms.
+- **Layout:** the title bar drawn by mdplay; the menu bar hidden until Alt or F10; the seek bar on
+  its own row; one Play/Pause button; playlist rows tinted with a bar on the playing row; thin
+  scrollbars that grow under the pointer.
+
+What the user can change: every choice of the prototype's panel except the two below, among them
+the four themes (Dark, Light, Warm, Cool), the four accents (Teal, System, Album art, Custom), Mica
+and Off beside Acrylic, the Cards depth, Windows' own title bar, the menu bar on its own row or in
+the toolbar, separate Play and Pause, and the motion speed down to Off.
+
+Not built: **acrylic menus** (mdplay paints its menus into its own frame, so DWM cannot blur under
+them; mdplay would have to blur its own pixels at every open, and over the dark bars and rows it
+barely shows), and the prototype's desktop pictures, which are only there to judge the backdrop.
+
+Rules that keep it inside the budgets and D-004:
+
+- A changed look is read once and painted; nothing polls. Animations run a timer only while
+  something moves and the window is visible (D-011), and Off removes them.
+- Acrylic and Mica are DWM's, through the shared `frost` module (chrome keyed to transparency as
+  the frame is copied out). Where DWM has no backdrop (Windows 10, Wine) the bars are their solid
+  colours; nothing else changes.
+- The title bar drawn by mdplay keeps Windows' snap layouts and caption behaviour (the shared
+  `snap` module). If it fails the Wine check (D-019), Wine gets Windows' title bar by default.
+
+Why: the owner compared every option in the prototype, light and dark, and could not choose one
+look for everyone; making it a setting costs almost nothing while running (values read while
+painting), and most of the cost is turning the nine colour constants into a palette read at paint
+time, done once.
+
+Would overturn it: the frame time or the startup budget broken by the look being data or by the
+backdrop, the custom title bar proving unworkable on Windows, or the owner wanting a look file to
+share (Phase 7's theme file) instead of a menu.
+
+## D-025. The look is changed in a dialog, saved as one text, and its pieces live in the toolkit
+
+**2026-11-24.** Changes how D-024 is reached; D-024's defaults and its list of choices stand.
+
+- **A Look dialog, not a Look submenu.** ☰ > Look... opens the toolkit's `settings::Form` over the
+  window. A submenu would need a row per value of ten settings, steppers for the sizes and a text
+  field for the custom colour; the form has all of them, keyboard included, and applies each
+  change at once, so the owner sees it as the prototype's panel shows it. It offers only what is
+  drawn today: motion, the submenu delay, the backdrop, the title bar and the menu bar are saved
+  but join the dialog with their steps (L2 to L7), so no row in it does nothing.
+- **One text in its own `cfg_string`**, `mdplay-look 1` and then `key value` lines, the toolkit's
+  `appearance` format. A key it does not know survives a save, so a later mdplay's choices are not
+  lost by an earlier one; a value out of reason keeps the default; at most 4 KiB is read.
+- **The shared toolkit holds what another app can use** (the owner, "most stuff will be useful for
+  other apps"): the schemes, the accent sources and their rules, the motion factors, the text
+  format, a menu's shadow strength and joined menus (`markdown-shared-rs`, roadmap L12, on
+  `wk/menulook`). mdplay keeps its own dark palette, its three light palettes, the row, scrollbar
+  and depth styles, the cast shadows and the dialog's rows.
+- **The album-art accent is the playing album's cover in the playlist's art column**, read once
+  per cover. With no cover yet (stopped since start, a flat view, an album without art) the
+  scheme's own accent is used, so the default draws exactly the old dark and teal; once read, an
+  accent stays while stopped, so stopping does not repaint everything.
+- **The desktop's accent is read at start and again on `WM_SETTINGCHANGE`**, the message Windows
+  sends when its colours change: nothing polls.
+- **While the dialog is open it has every input**, and what it has no use for is the system's, not
+  foobar2000's: F10 and Alt chords go to `DefWindowProc` (Alt+F4, Alt+Space), never to the
+  keyboard shortcuts; a click that closes it is eaten whole, double click included.
+
+Would overturn it: the owner wanting the submenu after all, a setting text that has to be shared
+with other apps (then it becomes Phase 7's look file), or the cover accent wanted in the flat view
+(it would need the playing track's art asked for on its own).

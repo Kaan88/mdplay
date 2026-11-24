@@ -117,6 +117,23 @@ component's commands, Spotify via foo_librespot.
 - [x] Right-click menu from `contextmenu_manager` (the playlist's, S2b)
 - [ ] Playlist tabs and playlist manager
 
+### The look (D-024), before the rest of Phase 3
+The owner's look from `mockup/html`, as a setting with their choice as the default. In order:
+- [x] L1. The look as data: the colour constants become a palette read at paint time; the four
+      themes and four accents (album art made readable, System from Windows); corners, shadows,
+      menu rows, joined menus (shared `menu::Look`), row and scrollbar styles; one saved setting
+      and a Look dialog (D-025)
+- [ ] L2. The menu bar from `mainmenu_commands` (Phase 2's item), hidden until Alt or F10 by
+      default, or on its own row or in the toolbar; its menus joined to their titles
+- [ ] L3. Toolbar choices: one Play/Pause or separate buttons; the seek bar's row
+- [ ] L4. Motion through the shared `anim`: menus, hover fades, tabs and panes, controls; speed
+      and submenu delay; a timer only while something moves (D-011)
+- [ ] L5. The Cards depth
+- [ ] L6. The title bar drawn by mdplay, with snap layouts (shared `snap`); Windows' own kept as
+      a choice
+- [ ] L7. Acrylic and Mica behind the bars and the art pane (shared `frost`), measured; solid
+      where DWM has none
+
 ### 4. Hosting Default UI elements
 - [ ] Host any DUI element (`ui_element` instances) in a slot: stock ones (Album List, Properties, Console,
       Spectrum, Peak meter, Album art, ...) and components' (foo_webview2 panels, waveform minibar, OpenLyrics, ...)
@@ -138,7 +155,7 @@ component's commands, Spotify via foo_librespot.
       plus the synced "Spotify · <name>" playlists and context submenu, per `Desktop\foobar_plugin\ROADMAP.md`
 
 ### 7. Polish
-- [ ] Theme file (colours, fonts, metrics) and a theme editor; default = the owner's current dark look
+- [ ] A look file to share (colours, fonts, metrics) beside the Look submenu of D-024
 - [ ] Startup cost, memory, large playlists
 - [ ] Optional: import the current DUI layout (`profile\theme.fth`) as a starting layout
 

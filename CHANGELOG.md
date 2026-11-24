@@ -74,8 +74,14 @@ No version has been released yet: rename this section when the first one is, and
   tab. Every change, divider drags included, can be undone and redone (Ctrl+Z, Ctrl+Y), the
   default layout is one click and a question away, and Esc leaves. The playlist ignores clicks
   and keys while the layout is being edited.
-- 365 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws forty-four interface states to PNG without a window, and CI on Windows
+- The look is a setting: ☰ > Look... opens a dialog that changes it live and saves it. Four
+  themes (Dark, Light, Warm, Cool, the title bar following), the accent from the theme, from
+  Windows, from the playing album's cover or a colour of your own, corners, shadows, the bars'
+  shadows on the panes, menus joined to the field or button that opens them, the menu rows'
+  height, the playing row as a tint, a tint with a bar or a rounded box, and thin or full
+  scrollbars. The default is dark, with the accent from the album art.
+- 398 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws fifty-five interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

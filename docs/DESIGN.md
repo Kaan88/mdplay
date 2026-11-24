@@ -162,8 +162,55 @@ holds no screen position and the restart check needs it (D-015).
 shared crate ("Segoe UI Variable Text, Segoe UI, Inter, ..."), so Segoe UI wins over Inter;
 changing that is a change in the shared repo.
 
-Colours are the constants in `theme.rs` (the owner's dark foobar2000 look) and the same colours as a
-`Palette`, so mdshared's menu draws in them.
+Colours and shapes are read from a `Skin` (`theme.rs`), copied once per paint: the palette with
+the accent applied, the playing row's fill, the corners, the shadow strength, the playlist's row
+and scrollbar styles, the depth, whether menus are joined, and the menus' own look. The next
+section says where it comes from.
+
+## The look
+
+D-024, D-025. `look.rs` holds the look as saved: the shared toolkit's `appearance::Appearance`
+(scheme, accent source, corners, shadow, menu rows, joined menus, motion, submenu delay) and
+mdplay's own three choices (the playing row's style, the scrollbars, the depth), plus the colour
+a Custom accent uses while another is chosen. Its `Default` is the owner's pick from the HTML
+prototype.
+
+- **Saved** as one text in its own `cfg_string` (`mdp_host_look_get` / `mdp_host_look_set`, like
+  the layout's): a header line `mdplay-look 1`, then `key value` lines (the toolkit's
+  `appearance::to_text` / `parse`). Read once when the window is made, at most 4 KiB; a key it
+  does not know is kept and written back, a value out of reason keeps the default, and no input
+  can panic it. Written on every change in the dialog, nothing else.
+- **Schemes:** Dark is mdplay's own palette (`theme::palette()`); Light, Warm and Cool are the
+  prototype's tokens (`LIGHT_PALETTE`, `WARM_PALETTE`, `COOL_PALETTE`, with a darker teal as their
+  own accent). The title bar follows the scheme through DWM (`Action::Caption`: dark mode, caption
+  and text colour), set when the window is made and when the scheme changes.
+- **Accent:** Teal (the scheme's own), System (the desktop's accent, read from the registry at start
+  and on `WM_SETTINGCHANGE`), Album art, or Custom (`#rrggbb`). A source with no colour now gives
+  the scheme's own, so the default with no cover draws mdplay's dark and teal pixel for pixel, its
+  playing row included; any other accent tints the playing row at 14% over the page. Album art is
+  the playing album's cover in the playlist's art column: its colours are read once per cover
+  (`cover::colors`, made readable on the page), and the playing album's thumbnail is asked for
+  before the rows on screen, within the eight per load. It is kept while stopped. Covers exist only
+  in the grouped view, so a flat playlist keeps the last accent, or the scheme's own.
+- **Shapes:** the corners are the radius of the toolbar's hover fills, the order field and the
+  menu button. The playing row is a tint, a tint with a 3 px accent bar at its left end, or a
+  rounded box (the selection and the focus frame then rounded too). Full scrollbars draw the track
+  and the wide thumb at rest. Tones and shadows adds one shadow under the toolbar onto the panes
+  (12 px, 36% falling to nothing) and a shorter one above the status bar (8 px), an alpha per
+  device row so it does not band, under half as dark on a light page; the shadow setting scales
+  both.
+- **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
+  ☰ menu, the playlist's cascade and the layout menu alike. Joined, the order and ☰ menus open
+  flush under their control (`Menu::around`) and the control is drawn as the menu's tab
+  (`menu::join_under`, `join_over`), its label redrawn over it; a menu that could not open flush
+  (no room below) is drawn apart.
+- **The Look dialog** (☰ > Look...) is the toolkit's `settings::Form` drawn over the window last.
+  Each change applies and saves at once; Escape, its close button or a click outside shuts it (that
+  click, double click included, goes no further). While it is open it has the pointer, the wheel
+  and every key, so foobar2000's shortcuts wait; F10 and Alt chords go to Windows alone
+  (`DefWindowProc`), AltGr types, Ctrl with a letter reaches its text field. Its caret does not
+  blink (no timer, D-011). It offers what is drawn today; motion, the submenu delay, the backdrop,
+  the title bar and the menu bar join it with their steps (PLAN, L2 to L7).
 
 ## The toolbar
 
@@ -187,8 +234,8 @@ layout tree (next section). The status bar is 26 high at the bottom.
   the knob on top of that only while the pointer is over the seekbar or a drag is in progress. A drag
   shows the position; the seek is sent on release, and a drag only starts while playing a track that
   foobar2000 says is seekable, so a non-seekable stream moves nothing.
-- **Menu (≡):** Preferences, Switch to Default UI (opens Preferences > Display, because the core has
-  no API to set the module), Exit.
+- **Menu (≡):** Edit layout, Look... (the look's dialog), Preferences, Switch to Default UI
+  (opens Preferences > Display, because the core has no API to set the module), Exit.
 
 ## The layout tree
 
