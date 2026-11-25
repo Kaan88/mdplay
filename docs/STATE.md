@@ -11,10 +11,11 @@ L4, motion, D-031; L5, the Cards depth, D-032) and shared `wk/menulook` pinned.
 The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phase 1, the releases
 machinery, Phase 2's layout tree and saved layout, Phase 3's playlist view (columns, album groups,
 right-click menu, album art), Layout Editing Mode, the look as a setting (L1), the menu bar
-(L2), the toolbar's choices (L3), motion (L4) and the Cards depth (L5). Each step is pushed after its review passed,
-under the owner's roadmap goal. `ui-rs` and `mockup/` pin shared `wk/menulook`'s pushed tip
-(`appearance`, joined menus, soft shadows, the form's style, a menu's text size and lead column,
-menu entrances, `round_off` and `outline`; roadmap L11, L12; not merged into `feat/anim`). No local `[patch]` is in use.
+(L2), the toolbar's choices (L3), motion (L4) and the Cards depth (L5), each pushed under the
+owner's roadmap goal once an Opus review passed it. `ui-rs` and `mockup/` pin shared
+`wk/menulook`'s pushed tip (`appearance`, joined menus, soft shadows, the form's style, a
+menu's text size and lead column, menu entrances, `round_off` and `outline`; roadmap L11, L12;
+not merged into `feat/anim`). No local `[patch]` is in use.
 The pushed history was scrubbed of personal data; an older local clone must not be pushed.
 
 ## What is built
@@ -57,31 +58,30 @@ one-shot frame timer only while something moves. Hovers fade; menus unfold or dr
 slide, a closed menu fades from its last pixels; tabs slide, panes rise; glides on the volume and
 the seek bar. Look..., Motion: speed (Off to Soft), how menus enter, the submenu delay.
 
-**Cards, L5** (D-032). Look..., Depth: each pane a rounded, bordered, shadowed card on the bars'
-tone, 6 px apart and in from the sides and foot, the gap the layout's own.
+**Cards, L5** (D-032). Look..., Depth: each pane a rounded, bordered, shadowed card 6 px apart.
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a left click on a header
 selecting its album, collapsing, a setting for the art column, the command palette, elements
 in the other slots, playlist tabs, inline search and drag and drop.
 
-**Tests: 509** unit tests (beside each module), the shot runner (81 states) and the shim's
+**Tests: 511** unit tests (beside each module), the shot runner (82 states) and the shim's
 `pure_test`. Every fix has a test that fails with it reverted.
 
 ## Releases
 
-Never run (D-013): `## Unreleased` covers all through L5 until the owner names a version (`docs/CI.md`).
+Never run (D-013): `## Unreleased` covers L1 to L5 until the owner names one (`docs/CI.md`).
 
 ## What was verified, and what was not
 
-Verified on Windows for L5 (2026-11-25): fmt, clippy and shared's CI commands clean; 509 tests;
-81 shots, `depth-cards*` and `layout-edit-cards` looked at; the DLL 3806 KB; Cards chosen in the
+Verified on Windows for L5 (2026-11-25): fmt, clippy and shared's CI commands clean; 511 tests;
+82 shots, `depth-cards*` and `layout-edit-*cards` looked at; the DLL 3806 KB; Cards chosen in the
 testbed's Look dialog; `measure.ps1` with Cards: stopped 16 ms over 45 s, paused 62, stopped
-minimized 0, playing 1.49%. The Opus review's points (a rising tab pane past its card, the
-shadow's corners, square edit frames, five untested lines) fixed, each failing a test reverted.
+minimized 0, playing 1.49%. Three Opus reviews' points (a tab pane rising past its card and over
+the bars' tone, the shadow's corners, square edit frames and drop preview, the mockup's build,
+five untested lines) fixed, each failing a test reverted.
 
-Earlier: L4's seven review bugs fixed, each with a test; L2 and L3's review points (D-030); the
-toggle, the main menus, Alt, F10 and arrows (posted); L1's shots against the prototype in Edge;
-20 000 items, covers, a pane surviving a restart, Light and the DWM title bar.
+Earlier: L2 to L4's review points fixed with tests (D-030); the toggle, menus, Alt, F10 and
+arrows (posted); L1's shots in Edge; 20 000 items, covers, a restart, Light, the DWM title bar.
 
 Not verified:
 

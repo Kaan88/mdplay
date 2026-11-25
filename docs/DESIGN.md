@@ -202,8 +202,9 @@ prototype.
   then `card_over` rounds it off on the bars' tone, casts the soft shadow (`CARD_SHADOW`, after
   the rounding so it follows the corners) and draws the border (shared `Painter::round_off`,
   `outline`; radius `card_radius`, the look's + 2). No divider lines, no bar or status hairlines;
-  a tab strip and a placeholder are on the card's page. Layout Editing Mode's frames follow the
-  card's corners (`edit::round_stroke`); a divider's highlight has round ends at every depth.
+  a tab strip and a placeholder are on the card's page, and a tab pane rising into place fades
+  in over that page. Layout Editing Mode's frames and drop preview follow the card's corners
+  (`edit::round_stroke`); a divider's highlight has round ends at every depth.
 - **Shapes:** the corners are the radius of the toolbar's hover fills, the order field and the
   menu button. The playing row is a tint, a tint with a 3 px accent bar at its left end, or a
   rounded box (the selection and the focus frame then rounded too). Full scrollbars draw the track
