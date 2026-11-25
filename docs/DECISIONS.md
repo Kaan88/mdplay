@@ -1424,3 +1424,93 @@ start but the look's parse of one more line, so startup, memory and idle CPU can
 Would overturn it: the owner wanting items dragged along the toolbar (a later step, as the
 layout's chips are), ≡ movable too, the prototype's white field back on Light, or a look file
 without a toolbar to keep the current one.
+
+## D-046. Phase 7's measure: startup, memory and large playlists against Default UI
+
+**2026-11-25.** Phase 7 asked for the startup cost, the memory and large playlists to be measured
+against foobar2000 on Default UI, and fixed where over budget. Memory and CPU are under budget;
+the start at 100 000 items was over, by the first text's font lookup, which now runs on a worker
+(below).
+
+- **`scripts/vs-dui.ps1`** compares a testbed with mdplay against a copy of it without mdplay
+  (Default UI, the same profile and playlist): the time until the main window shows (polled about
+  every 16 ms), the shim's `ui_init` and `groups` lines, CPU time and private bytes stopped,
+  playing and paused. Every foobar2000 it starts, and its `/add`, `/play`, `/pause`, `/stop` and
+  `/exit`, runs on a desktop of its own that is never shown (`CreateDesktop`,
+  `STARTUPINFO.lpDesktop`), so no window reaches the screen and nothing takes focus (rule 7). It
+  takes only a testbed inside the repository, deletes only its own copy (it carries a `.vs-dui-copy`
+  marker, written when the copy is made), and closes everything it started whatever fails. The playlist is made fresh: the
+  testbed's own `playlists-v2.0` is removed, an m3u of `-Items` entries added, and the instance
+  closed once mdplay's log has grouped all of them. `-Runs` alternates the two sides.
+- **`scripts/test-wavs.ps1 -Seconds`** (1 to 3600): four-minute tracks for the playing figures.
+  With the 2 s tracks of before, the seek bar crosses its width every 2 s (D-043's half-pixel steps
+  come at the display's rate) and a track starts every 2 s, which made playing cost 578–672 ms over
+  20 s against Default UI's 31–141 at 20 000 items: a test artefact, not a playlist cost.
+
+Measured (`testbed-p7`, a fresh testbed, 24 silent tracks of 240 s in six albums, the default
+layout, a hidden desktop, 20 s samples, two alternating runs of two starts at 40 000 items and of
+three at 100 000; the machine was running two VMs, a fuzzer and other builds):
+
+| Items | window up, mdplay / DUI | `ui_init` | groups (worker) | private stopped, mdplay / DUI | playing | CPU playing over 20 s |
+|---|---|---|---|---|---|---|
+| 40 000 | 33–71 / 74–182 ms | 16.5–20.7 ms | 35–43 ms | 16.3 / 11.0–11.3 MiB | 22.8 / 15.0–15.8 | 16–63 / 63–125 ms |
+| 100 000 | 28–132 / 77–147 ms | 23.8–42.7 ms | 41–58 ms | 16.9–17.1 / 11.6 MiB | 23.4–23.7 / 15.6–15.7 | 31–109 / 78–188 ms |
+
+- **Startup.** The budget runs from `mdp_ui_init`'s entry to the first frame. A probe build
+  (timers since removed) at 100 000 items: `ui_init` 25–29 ms; between `init`'s return and the
+  first `WM_PAINT` 32–46 ms not attributed (untimed; it may hold foobar2000's own work and
+  messages mdplay handles before its first paint); the first paint 21–30 ms; entry to first blit 78–104 ms.
+  Inside `ui_init`: the window 4.5–5.5 ms; the first `pl_count` 11.2 ms, every later call
+  0.02 ms, probably foobar2000 loading the playlist on its first access (not confirmed, and not
+  timed on Default UI's side); the handle snapshot for the worker 1.0–1.1 ms, which grows with
+  the items; the rows on screen formatted 1.9–3.1 ms; 3–10 ms of `App::new` not attributed. The
+  first paint is nearly all the first text: in a test process the first `measure` costs 18–21 ms
+  and every later one 0.01–0.02 ms. mdplay's main-thread part (`ui_init` plus the first paint)
+  is so 46–58 ms at 100 000 items, over the 50 ms; with a few items it is about 8 ms plus the
+  same first text. The start is judged on that main-thread part, which is what mdplay adds, and
+  on PLAN's second measure, the time until the window shows against Default UI's; the span to
+  the first blit holds the unattributed gap too.
+- **The fix: the first font lookup on a worker** (`warm.rs`). Nearly all of the first text's
+  cost is DirectWrite building its system font collection, which the process shares (fontique's
+  own context stays per thread), so a short-lived thread started first thing in window creation
+  measures a few samples with a throwaway `Gfx` (the faces mdplay draws, and ☰ for the symbol
+  fallback) and ends, keeping nothing; `win::destroy` joins it. Whether Wine shares the
+  collection the same way is for Phase 8. In a test process the main thread's first measure
+  after it is 2.7–3.6 ms (18–19 without), `Gfx::new` 0.3 ms (about 2); the worker takes about
+  24 ms. In the probe build at 100 000 items the first paint is 5.8–9.1 ms (21–30 before), the
+  gap before it 31–50 ms, entry to first blit 64–94 ms, and the main-thread part `ui_init`
+  26–35 plus the first paint, 32–44 ms: under the 50 ms. At most one warm-up a process; a thread
+  that cannot be made, or one that panics (caught there), leaves the first paint to look the
+  fonts up itself, as before.
+- **A departure from PLAN's launch-path row** ("`init` creates a window and paints once"):
+  nothing new is loaded, scanned or fetched, but the first paint's own lookup is begun on a
+  thread, whose start is inside `ui_init`'s figures.
+- Tests: it starts once and is joined, it measures every sample, and widths after a warm-up equal
+  widths without one. The call in `win::create` and the join in `win::destroy` are checked by the
+  probe build and the vs-dui runs only (unit tests open no window). The released build at 100 000 items (two runs of three starts): `ui_init`
+  26.1–29.1 ms on a warm start, so 32–38 ms with the first paint; 37.1 and 48.2 ms on each run's
+  first start, the 48.2 the first after installing the DLL, which is read from disk then (once
+  121.8 ms at 40 000 before the fix): with the first paint that start passes 50 ms, as it could
+  before. Memory added +5.5 MiB stopped in both runs, +8.0 and +8.3 playing (17.0–17.3 and
+  23.7–23.8 against 11.5–11.8 and 15.4–15.8); CPU playing 63 and 78 ms against 141 and 78; the
+  window up 33–119 ms against 85–209. The DLL 4206 KB, as before. That build dropped the
+  thread's handle; the build that joins it, one run of two starts: `ui_init` 41.28 ms the first
+  after its install, 29.26 warm, the window up 147 and 44 ms against 159 and 97, every instance
+  closed by `/exit`.
+- **Memory added**: +5.0–5.5 MiB stopped, +7.0–8.0 MiB playing (8.3 with the warm-up), under the
+  15 MiB budget. It
+  grows slowly with the playlist: about +0.2–0.5 MiB from 40 000 to 100 000 items (the groups'
+  starts, 25 000 at 100 000, and the snapshot the worker holds while it runs).
+- **CPU**: stopped and paused 0–31 ms over 20 s on both sides; playing, no more than Default UI in
+  each paired run (each sample is a few 15.6 ms clock ticks on a loaded machine, so "less" is
+  noise). Per event and per frame the cost did not grow from 12 items to 20 001 (about 1 ms, a
+  probe of D-045's build); 100 000 was not timed that way. Idle was sampled 20 s, not the
+  budget's 60 s, and minimized was not sampled here (D-043 to D-045 did, at 2 items).
+- **Type-to-find over items with no match** formats every item it passes through foobar2000
+  (D-035), once per needle: 17.7–23.8 ms over 20 000 items, so about 100 ms at 100 000, scaled and
+  not measured, on the first key that matches nothing. Caching every item's two cells would cost
+  several MiB at 100 000 items; it is left as it is.
+
+Would overturn it: the memory added growing towards the budget with the playlist, a first load
+in `ui_init` that costs mdplay itself more than the 50 ms (then moved to the first paint, as the
+titles' measure was), or type-to-find found slow in use on a large playlist.

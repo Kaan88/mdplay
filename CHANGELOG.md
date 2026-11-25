@@ -141,8 +141,10 @@ No version has been released yet: rename this section when the first one is, and
   paced by a clock of mdplay's own rather than Windows' 15.6 ms timer tick. The seek bar and the
   time run on between foobar2000's reads, half a pixel at a time, instead of moving five times a
   second; a step draws only the bar's row.
-- 771 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws a hundred and twenty-nine interface states to PNG without a
+- The first frame 15 to 20 ms sooner: the system fonts are looked up on a short-lived worker
+  thread while foobar2000 finishes starting, instead of by the first paint.
+- 792 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws a hundred and thirty-five interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

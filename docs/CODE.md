@@ -391,11 +391,31 @@ window costs.
 Startup time is read from the shim's `ui_init` line (`MDPLAY_LOG_TIMING=1`, with
 `MDPLAY_LOG_FILE` for an off-screen run): it times `mdp_ui_init` from entry to return. That is
 the budget's span less the first paint, which runs afterwards from foobar2000's message loop and is
-not timed (a warm paint is 1–2.3 ms in the shot runner). For a cold figure, persist a playlist (`/add`, then `stop-testbed.ps1`)
+not in it: 21–30 ms at 100 000 items before D-046's warm-up, 5.8–9.1 with it (probe build). For a cold figure, persist a playlist (`/add`, then `stop-testbed.ps1`)
 and start a fresh testbed process over it; take three starts per size, and read the
-`groups ... first` line beside it. The figures are in `docs/STATE.md`. The memory added over
-Default UI has **not** been measured; the intended way is in `docs/PLAN.md`: private bytes of the
-testbed with mdplay against the same testbed configured for Default UI.
+`groups ... first` line beside it. The figures are in `docs/STATE.md`.
+
+Against Default UI, and for large playlists (D-046), on a testbed of the script's own:
+
+```powershell
+.\scripts\testbed.ps1 -Dest testbed-p7
+.\scripts\install.ps1 -Target testbed-p7
+.\scripts\test-wavs.ps1 -Count 24 -Albums 6 -Seconds 240 -Dir testbed-p7\tracks
+powershell.exe -NoProfile -File .\scripts\vs-dui.ps1 -Dir testbed-p7 -Items 100000 -Runs 2
+```
+
+`vs-dui.ps1` (Windows PowerShell 5) starts every foobar2000, and every `/add`, `/play` and `/exit`,
+on a desktop of its own that is never shown, so nothing reaches the screen or takes focus. It makes
+a fresh playlist of `-Items` entries (removing the testbed's `playlists-v2.0`; `-Items 0` keeps
+what is there), copies the testbed without foo_ui_mdplay as the Default UI side, and for each side
+prints the time until the main window shows over `-Starts` starts, the shim's `ui_init` and
+`groups` lines, and CPU time and private bytes over `-Seconds` stopped, playing and paused. The
+memory added is mdplay's private bytes less Default UI's. Use four-minute tracks (`-Seconds 240`
+on `test-wavs.ps1`): with 2 s ones the seek bar crosses its width every 2 s and a track starts
+every 2 s, which is not what playing costs. The first `pl_count` of a start loads the playlist's
+contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
+mdplay's `ui_init`. mdplay's main-thread part of the budget is `ui_init` plus the first paint; the
+span to the first blit also holds 31–50 ms not attributed (D-046).
 
 ## Install
 

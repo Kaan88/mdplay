@@ -162,7 +162,9 @@ Kept as a record of what was dropped, not to be built:
 ### 7. Polish
 - [x] A look file to share (colours, metrics) beside the Look submenu of D-024 (D-042; fonts
       wait on a shared opt-in, the owner's call)
-- [ ] Startup cost, memory, large playlists
+- [x] Startup cost, memory, large playlists (D-046: measured against Default UI up to 100 000
+      items; the first paint's font lookup moved to a worker to keep a warm start under 50 ms;
+      a first start after an install, with a cold page cache, passes 50 ms)
 - [ ] Optional: import the current DUI layout (`profile\theme.fth`) as a starting layout
 
 ### 8. Wine (the last goal, D-019)
