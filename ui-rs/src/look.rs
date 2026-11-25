@@ -8,7 +8,7 @@
 use crate::host;
 use crate::theme::{self, Depth, Rows, Scrollbars, Skin};
 use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
-use mdshared_ui::gfx::Rgb;
+use mdshared_ui::gfx::{Rgb, mix};
 use mdshared_ui::settings::{Form, Row, Style, Value};
 use mdshared_ui::theme::Palette;
 
@@ -18,6 +18,36 @@ const NAME: &str = "mdplay-look";
 const VERSION: u32 = 1;
 /// The room a menu separator takes: the prototype's 1 px line with 5 px either side.
 pub const MENU_SEPARATOR: f32 = 11.0;
+/// The size of a menu label: the prototype's 13 px, as the rows and the order field have it.
+pub const MENU_TEXT: f32 = 13.0;
+/// How much of the classic backdrop the Look dialog keeps: a light dim, so the window it
+/// changes stays in view behind it.
+pub const DIALOG_BACKDROP: f32 = 0.35;
+
+/// The menus' palette: the page's, with the prototype's menu highlight (`--mhover`, a veil of
+/// the scheme's ink over the popup) as its hover.
+pub fn menu_palette(scheme: Scheme, pal: &Palette) -> Palette {
+    let (ink, alpha): (Rgb, f32) = match scheme {
+        Scheme::Dark => ([255, 255, 255], 0.10),
+        Scheme::Light => ([0, 0, 0], 0.065),
+        Scheme::Warm => ([60, 40, 20], 0.08),
+        Scheme::Cool => ([20, 40, 70], 0.075),
+    };
+    Palette {
+        hover: mix(pal.popup, ink, alpha),
+        ..*pal
+    }
+}
+
+/// A field's outline in `scheme`: the prototype's `--fieldline`.
+pub fn field_line(scheme: Scheme) -> Rgb {
+    match scheme {
+        Scheme::Dark => [0x30, 0x30, 0x30],
+        Scheme::Light => [0xd2, 0xd2, 0xd2],
+        Scheme::Warm => [0xd9, 0xcf, 0xbf],
+        Scheme::Cool => [0xcd, 0xd6, 0xe0],
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -151,6 +181,14 @@ impl Look {
             joined: self.base.joined,
             menu: self.menu_look(),
             soft_covers: true,
+            menu_pal: menu_palette(self.base.scheme, &pal),
+            field_line: field_line(self.base.scheme),
+            field_foot: if pal.dark {
+                field_line(self.base.scheme)
+            } else {
+                mix(field_line(self.base.scheme), pal.text, 0.3)
+            },
+            prototype: true,
         }
     }
 
@@ -160,6 +198,8 @@ impl Look {
         let mut m = self.base.menu_look();
         m.soft_shadow = true;
         m.separator = MENU_SEPARATOR;
+        m.text = MENU_TEXT;
+        m.one_lead = true;
         m
     }
 
@@ -172,6 +212,7 @@ impl Look {
         s.soft_shadow = Some(self.base.shadow);
         s.neutral_segments = true;
         s.caps_headings = true;
+        s.backdrop = DIALOG_BACKDROP;
         s
     }
 

@@ -678,12 +678,31 @@ impl App {
         } else {
             pal.field
         };
-        p.frame(
-            lay.order,
-            skin.radius,
-            fill,
-            if open { pal.accent } else { pal.line },
-        );
+        if skin.prototype {
+            // The prototype's field: its own outline, a shade darker along the bottom on a
+            // light page, and no accent while its menu is open (the arrow says it is).
+            p.frame(lay.order, skin.radius, fill, skin.field_line);
+            if skin.field_foot != skin.field_line {
+                let px = p.px();
+                let k = skin.radius.min(lay.order.w / 2.0);
+                p.fill(
+                    Rect::new(
+                        lay.order.x + k,
+                        lay.order.bottom() - px,
+                        (lay.order.w - 2.0 * k).max(0.0),
+                        px,
+                    ),
+                    skin.field_foot,
+                );
+            }
+        } else {
+            p.frame(
+                lay.order,
+                skin.radius,
+                fill,
+                if open { pal.accent } else { pal.line },
+            );
+        }
         order_text(&mut p, &pal, lay.order, &st, open);
 
         // Volume.
@@ -794,11 +813,12 @@ impl App {
             };
             menu.place_in(&mut p, area);
             let joined = skin.joined && menu::joins(tab, menu.rect());
+            let mpal = skin.menu_pal;
             if joined {
-                menu::join_under(&mut p, &pal, &skin.menu, tab);
+                menu::join_under(&mut p, &mpal, &skin.menu, tab);
             }
-            menu.draw_in(&mut p, &pal, area);
-            if joined && menu::join_over(&mut p, &pal, &skin.menu, tab, menu.rect()) {
+            menu.draw_in(&mut p, &mpal, area);
+            if joined && menu::join_over(&mut p, &mpal, &skin.menu, tab, menu.rect()) {
                 match kind {
                     Some(MenuKind::Order) => {
                         order_text(&mut p, &pal, lay.order, &st, true);
@@ -809,10 +829,10 @@ impl App {
         }
         // The playlist's menu over that: its levels are stacked beside each other.
         if let Some(ctx) = &mut self.ctx {
-            ctx.draw(&mut p, &pal, Rect::new(0.0, 0.0, w, h));
+            ctx.draw(&mut p, &skin.menu_pal, Rect::new(0.0, 0.0, w, h));
         }
         if let Some((menu, _)) = &mut self.edit_menu {
-            menu.draw(&mut p, &pal, Rect::new(0.0, 0.0, w, h));
+            menu.draw(&mut p, &skin.menu_pal, Rect::new(0.0, 0.0, w, h));
         }
         lookform::paint_look(&mut p, self.look_form.as_mut(), &pal, w, h);
         self.dirty = false;

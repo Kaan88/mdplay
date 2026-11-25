@@ -160,6 +160,18 @@ pub struct Skin {
     /// The group covers as the look draws them: corners of `radius` (at most 6) and a soft
     /// shadow below at `shadow`. Off in the classic skin, whose covers are square and flat.
     pub soft_covers: bool,
+    /// The palette menus are drawn with: the page's, with the scheme's menu highlight as its
+    /// `hover` (the prototype's `--mhover` over the popup). The page's own in the classic skin.
+    pub menu_pal: Palette,
+    /// The order field's outline, and its bottom edge (a shade towards the text on a light
+    /// page, the prototype's `--fieldline`). The classic skin's are `pal.line`.
+    pub field_line: Rgb,
+    pub field_foot: Rgb,
+    /// Rows as the prototype draws them: the selection at 30%, the focus frame at 55% and only
+    /// on rows that are not selected, the playing row's title semibold and its number in the
+    /// accent, numbers and durations muted, no playing triangle; and the order field's outline
+    /// unchanged while its menu is open. Off in the classic skin.
+    pub prototype: bool,
 }
 
 impl Skin {
@@ -176,6 +188,10 @@ impl Skin {
             joined: false,
             menu: menu::Look::ROUNDED,
             soft_covers: false,
+            menu_pal: palette(),
+            field_line: palette().line,
+            field_foot: palette().line,
+            prototype: false,
         }
     }
 }

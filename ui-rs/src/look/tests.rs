@@ -245,3 +245,20 @@ fn the_look_dialog_is_drawn_as_the_prototypes_raised_card() {
     assert!(built == drawn_form(form(&l).style(s), &pal));
     assert!(built != drawn_form(form(&l).style(Style::CLASSIC), &pal));
 }
+
+#[test]
+fn the_looks_menus_have_the_prototypes_13_px_text_and_one_lead_column() {
+    let skin = Look::default().skin(None, None);
+    assert_eq!(skin.menu.text, 13.0);
+    assert!(skin.menu.one_lead);
+    assert_eq!(
+        Look::default().form_style().backdrop,
+        crate::look::DIALOG_BACKDROP
+    );
+    const { assert!(crate::look::DIALOG_BACKDROP > 0.0 && crate::look::DIALOG_BACKDROP < 1.0) };
+    // The classic skin keeps the toolkit's menus and the page's highlight.
+    let classic = crate::theme::Skin::classic();
+    assert_eq!(classic.menu.text, 13.5);
+    assert!(!classic.menu.one_lead && !classic.prototype);
+    assert_eq!(classic.menu_pal, classic.pal);
+}

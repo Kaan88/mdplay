@@ -1519,3 +1519,169 @@ fn a_soft_covers_shadow_is_lighter_on_a_light_page() {
         "{light} light, {dark} dark"
     );
 }
+
+/// The look's skin (the prototype's rows), dark and teal.
+fn proto_skin() -> crate::theme::Skin {
+    let s = crate::look::Look::default().skin(None, None);
+    assert!(s.prototype);
+    s
+}
+
+/// Five items with distinct cells (no artist, number "7", title "Morning songs", length "3:00"), the
+/// third playing, the first selected and the fourth focused (not selected), flat.
+fn styled_five() -> Playlist {
+    items(5);
+    fake::with(|h| {
+        let n = 5;
+        for (script, text) in SCRIPTS.iter().zip(["", "7", "Morning songs", "3:00"]) {
+            h.pl_cols.insert(
+                script.to_str().unwrap().to_string(),
+                vec![text.to_string(); n],
+            );
+        }
+        h.pl_playing = 2;
+        h.pl_selected[0] = true;
+        h.pl_focus = 3;
+    });
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    pl
+}
+
+/// The span of text column `n` (0 artist/album, 1 number, 2 title, 3 duration) in the flat view.
+fn text_span(n: usize) -> (usize, usize) {
+    let spans = columns::spans(&COLUMNS, rect().x, rect().w);
+    let texts: Vec<(f32, f32)> = COLUMNS
+        .iter()
+        .zip(&spans)
+        .filter(|(c, _)| matches!(c.cell, columns::Cell::Text(_)))
+        .map(|(_, s)| *s)
+        .collect();
+    let (x, w) = texts[n];
+    (x as usize, (x + w) as usize)
+}
+
+/// Pixels of row `row` within `span` whose colour is near `c` (each channel within 24).
+fn near(px: &[u8], row: usize, span: (usize, usize), c: [u8; 3]) -> usize {
+    let (y0, y1) = (
+        (row as f32 * ROW_H) as usize,
+        ((row + 1) as f32 * ROW_H) as usize,
+    );
+    let mut n = 0;
+    for y in y0..y1 {
+        for x in span.0..span.1 {
+            let p = rgb_at(px, x, y);
+            if (0..3).all(|i| (p[i] as i32 - c[i] as i32).abs() <= 24) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// The rightmost column of row `row` within `span` that is at least half covered by text drawn
+/// in `fg`: each pixel's share of the way from the row's own ground (its colour at x = 8, in the
+/// empty playing column) to `fg`, so rows of different colours compare.
+fn ink_end(px: &[u8], row: usize, span: (usize, usize), fg: [u8; 3]) -> usize {
+    let (y0, y1) = (
+        (row as f32 * ROW_H) as usize,
+        ((row + 1) as f32 * ROW_H) as usize,
+    );
+    let ground = rgb_at(px, 8, (y0 + y1) / 2);
+    let full: i32 = (0..3)
+        .map(|i| (fg[i] as i32 - ground[i] as i32).abs())
+        .sum();
+    assert!(full > 30, "text and ground differ");
+    (span.0..span.1)
+        .filter(|&x| {
+            (y0 + 2..y1 - 2).any(|y| {
+                let p = rgb_at(px, x, y);
+                let d: i32 = (0..3).map(|i| (p[i] as i32 - ground[i] as i32).abs()).sum();
+                2 * d >= full
+            })
+        })
+        .max()
+        .expect("ink in the span")
+}
+
+#[test]
+fn the_prototypes_rows_select_at_30_percent_and_draw_no_playing_triangle() {
+    let pl = styled_five();
+    let skin = proto_skin();
+    let px = paint_skin(&pl, &skin);
+    let sel = rgb_at(&px, 4, (0.5 * ROW_H) as usize);
+    let want = mdshared_ui::gfx::mix(skin.pal.page, skin.pal.accent, 0.30);
+    assert!(
+        (0..3).all(|i| (sel[i] as i32 - want[i] as i32).abs() <= 1),
+        "{sel:?} {want:?}"
+    );
+    // The playing column holds the tint only: no triangle.
+    let y = (2.5 * ROW_H) as usize;
+    for x in 4..22 {
+        assert_eq!(rgb_at(&px, x, y), skin.playing, "at {x}");
+    }
+    // The classic skin keeps its 16% and its triangle.
+    let classic = crate::theme::Skin::classic();
+    let old = paint_skin(&pl, &classic);
+    let want = mdshared_ui::gfx::mix(classic.pal.page, classic.pal.accent, 0.16);
+    let got = rgb_at(&old, 4, (0.5 * ROW_H) as usize);
+    assert!((0..3).all(|i| (got[i] as i32 - want[i] as i32).abs() <= 1));
+    assert!((4..22).any(|x| rgb_at(&old, x, y) != classic.playing));
+}
+
+#[test]
+fn the_prototypes_playing_row_has_its_number_and_title_in_the_accent_the_title_semibold() {
+    let pl = styled_five();
+    let skin = proto_skin();
+    let px = paint_skin(&pl, &skin);
+    let (number, title, length) = (text_span(1), text_span(2), text_span(3));
+    // Row 2 plays, row 4 does not; both say "7", "Morning songs" and "3:00".
+    assert!(
+        near(&px, 2, number, skin.pal.accent) > 3,
+        "the number in the accent"
+    );
+    assert!(
+        near(&px, 2, title, skin.pal.accent) > 3,
+        "the title in the accent"
+    );
+    // Text is smoothed with coloured fringes, so a stray pixel may come near any colour: the
+    // playing row has many times the accent of one that does not play.
+    let (on, off) = (
+        near(&px, 2, title, skin.pal.accent),
+        near(&px, 4, title, skin.pal.accent),
+    );
+    assert!(on > 8 * off.max(1), "not when it does not play: {on} {off}");
+    // Numbers and lengths are muted elsewhere, the title in the text colour.
+    assert!(near(&px, 4, number, skin.pal.muted) > 3);
+    assert!(near(&px, 4, length, skin.pal.muted) > 3);
+    assert_eq!(near(&px, 4, length, skin.pal.text), 0);
+    assert!(near(&px, 4, title, skin.pal.text) > 3);
+    // Semibold: the same word, left-aligned in the same column, ends further right.
+    let (bold, regular) = (
+        ink_end(&px, 2, title, skin.pal.accent),
+        ink_end(&px, 4, title, skin.pal.text),
+    );
+    assert!(bold > regular, "{bold} {regular}");
+}
+
+#[test]
+fn the_prototypes_focus_frame_is_softer_and_left_off_a_selected_row() {
+    let skin = proto_skin();
+    let pl = styled_five();
+    let px = paint_skin(&pl, &skin);
+    // Row 3 is focused, not selected: its top hairline at 55% over the page.
+    let y = (3.0 * ROW_H) as usize + 1;
+    let want = mdshared_ui::gfx::mix(skin.pal.page, skin.pal.accent, 0.55);
+    let got = rgb_at(&px, 40, y);
+    assert!(
+        (0..3).all(|i| (got[i] as i32 - want[i] as i32).abs() <= 1),
+        "{got:?} {want:?}"
+    );
+    // Focus moved onto the selected row 0: no frame there, only the selection.
+    fake::with(|h| h.pl_focus = 0);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    let px = paint_skin(&pl, &skin);
+    let fill = rgb_at(&px, 40, (0.5 * ROW_H) as usize);
+    assert_eq!(rgb_at(&px, 40, 1), fill, "no frame on a selected row");
+}

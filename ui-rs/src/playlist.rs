@@ -19,7 +19,7 @@ use crate::art::{ArtCache, REQUESTS_PER_LOAD};
 use crate::host::{self, Groups};
 use crate::theme::{Rows, Scrollbars, Skin};
 use columns::{COLUMNS, GROUP, PAD, SCRIPTS};
-use mdshared_ui::gfx::{Face, LIGHT_SHADOW, Painter, Path, Rect, Shade};
+use mdshared_ui::gfx::{Face, LIGHT_SHADOW, Painter, Path, Rect, Rgb, Shade};
 use mdshared_ui::scroll;
 use mdshared_ui::theme::Palette;
 use rows::{Row, RowMap};
@@ -979,27 +979,40 @@ impl Playlist {
                 let bar = Rect::new(cells.x, row.y + 3.0, 3.0, (row.h - 6.0).max(0.0));
                 p.rbox(bar, 1.5, pal.accent);
             }
-            // Inside the columns, never over the cover column.
-            let (cx, cy) = (cells.x + 11.0, row.cy());
-            p.polygon(
-                &[(cx - 3.5, cy - 4.5), (cx - 3.5, cy + 4.5), (cx + 4.5, cy)],
-                pal.accent,
-            );
+            if !skin.prototype {
+                // Inside the columns, never over the cover column.
+                let (cx, cy) = (cells.x + 11.0, row.cy());
+                p.polygon(
+                    &[(cx - 3.5, cy - 4.5), (cx - 3.5, cy + 4.5), (cx + 4.5, cy)],
+                    pal.accent,
+                );
+            }
         }
-        if self.is_selected(i) {
-            p.rbox_a(fill, radius, pal.accent, 0.16);
+        let selected = self.is_selected(i);
+        if selected {
+            let a = if skin.prototype { SELECTED } else { 0.16 };
+            p.rbox_a(fill, radius, pal.accent, a);
         }
+        let playing = self.playing == Some(i);
         if let Some(cells) = self.text.get(&i) {
             let texts = COLUMNS
                 .iter()
                 .zip(spans)
                 .filter(|(c, _)| matches!(c.cell, columns::Cell::Text(_)));
-            for ((col, &(sx, sw)), cell) in texts.zip(cells) {
+            for (n, ((col, &(sx, sw)), cell)) in texts.zip(cells).enumerate() {
                 if sw <= 0.0 || cell.s.is_empty() {
                     continue;
                 }
+                let (face, color) = if skin.prototype {
+                    cell_style(n, playing, pal)
+                } else {
+                    (Face::Ui, pal.text)
+                };
                 let mut w = cell.w.get();
-                if w.is_nan() {
+                if face != Face::Ui {
+                    // The playing title alone is semibold: measured as drawn, not cached.
+                    w = p.measure(face, 13.0, &cell.s);
+                } else if w.is_nan() {
                     w = p.measure(Face::Ui, 13.0, &cell.s);
                     cell.w.set(w);
                 }
@@ -1007,17 +1020,35 @@ impl Playlist {
                 // A text that fits is drawn without measuring it again.
                 let max = if w <= max { f32::INFINITY } else { max };
                 let old = p.clip(Rect::new(sx, row.y, sw, row.h));
-                p.text(Face::Ui, 13.0, x, row.cy(), &cell.s, pal.text, max);
+                p.text(face, 13.0, x, row.cy(), &cell.s, color, max);
                 p.restore(old);
             }
         }
-        if self.focus() == Some(i) {
+        if self.focus() == Some(i) && !(skin.prototype && selected) {
+            let a = if skin.prototype { FOCUS } else { 1.0 };
             if rounded {
-                round_frame(p, pal, fill, radius);
+                round_frame(p, pal, fill, radius, a);
             } else {
-                focus_frame(p, pal, cells, gutter);
+                focus_frame(p, pal, cells, gutter, a);
             }
         }
+    }
+}
+
+/// The selection's strength over the page in the prototype's rows.
+const SELECTED: f32 = 0.30;
+/// The focus frame's strength in the prototype's rows.
+const FOCUS: f32 = 0.55;
+
+/// How the prototype draws the `n`th text column (artist/album, number, title, duration): the
+/// number and the duration muted, the playing row's number in the accent and its title in the
+/// accent and semibold.
+fn cell_style(n: usize, playing: bool, pal: &Palette) -> (Face, Rgb) {
+    match (n, playing) {
+        (1, true) => (Face::Ui, pal.accent),
+        (2, true) => (Face::Semibold, pal.accent),
+        (1, false) | (3, _) => (Face::Ui, pal.muted),
+        _ => (Face::Ui, pal.text),
     }
 }
 
@@ -1033,7 +1064,7 @@ fn rounded_box(cells: Rect, gutter: f32) -> Rect {
 }
 
 /// The focus frame of a rounded row: a hairline round its box.
-fn round_frame(p: &mut Painter, pal: &Palette, r: Rect, radius: f32) {
+fn round_frame(p: &mut Painter, pal: &Palette, r: Rect, radius: f32, alpha: f32) {
     let hair = p.px();
     let f = Rect::new(
         r.x + hair / 2.0,
@@ -1053,18 +1084,36 @@ fn round_frame(p: &mut Painter, pal: &Palette, r: Rect, radius: f32) {
         .line_to(f.x, f.y + k)
         .quad_to(f.x, f.y, f.x + k, f.y)
         .close();
-    p.stroke_path(&path, hair, pal.accent, 1.0);
+    p.stroke_path(&path, hair, pal.accent, alpha);
 }
 
 /// A focus frame just inside a row, drawn as four hairlines so the selection under it shows.
-fn focus_frame(p: &mut Painter, pal: &Palette, row: Rect, gutter: f32) {
+fn focus_frame(p: &mut Painter, pal: &Palette, row: Rect, gutter: f32, alpha: f32) {
     let hair = p.px();
     let w = (row.w - gutter).max(2.0 * hair);
     let f = Rect::new(row.x, row.y + hair, w, (row.h - 2.0 * hair).max(hair));
-    p.fill(Rect::new(f.x, f.y, f.w, hair), pal.accent);
-    p.fill(Rect::new(f.x, f.bottom() - hair, f.w, hair), pal.accent);
-    p.fill(Rect::new(f.x, f.y, hair, f.h), pal.accent);
-    p.fill(Rect::new(f.right() - hair, f.y, hair, f.h), pal.accent);
+    let mut line = |r: Rect| {
+        if alpha >= 1.0 {
+            p.fill(r, pal.accent);
+        } else {
+            p.fill_a(r, pal.accent, alpha);
+        }
+    };
+    line(Rect::new(f.x, f.y, f.w, hair));
+    line(Rect::new(f.x, f.bottom() - hair, f.w, hair));
+    // The sides between the top and the bottom, so no corner is blended twice.
+    line(Rect::new(
+        f.x,
+        f.y + hair,
+        hair,
+        (f.h - 2.0 * hair).max(0.0),
+    ));
+    line(Rect::new(
+        f.right() - hair,
+        f.y + hair,
+        hair,
+        (f.h - 2.0 * hair).max(0.0),
+    ));
 }
 
 /// The rows a view of `rect` covers from `scroll`: the first row and how many (a partly visible

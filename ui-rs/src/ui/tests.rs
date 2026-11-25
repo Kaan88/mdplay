@@ -3809,3 +3809,83 @@ fn the_look_dialog_takes_new_corners_while_it_is_open() {
     a.paint();
     assert_eq!(frame_rgb(&a, x, y), a.skin.pal.popup);
 }
+
+#[test]
+fn a_menus_highlight_is_the_prototypes_veil_over_the_popup() {
+    let mut a = app();
+    let lay = layout(a.w, a.h);
+    click(&mut a, lay.menu.cx(), lay.menu.cy());
+    a.paint();
+    let row = a.menu.as_ref().expect("the main menu").row_rect(1);
+    a.mouse_move(row.cx() as i32, row.cy() as i32, false);
+    a.paint();
+    let want = mdshared_ui::gfx::mix(a.skin.pal.popup, [255, 255, 255], 0.10);
+    assert_eq!(a.skin.menu_pal.hover, want);
+    assert_ne!(want, a.skin.pal.hover);
+    assert_eq!(frame_rgb(&a, row.x + 6.0, row.y + 3.0), want);
+    // Each scheme its own veil; the page's hover is left alone.
+    for (scheme, ink, alpha) in [
+        (mdshared_ui::appearance::Scheme::Light, [0, 0, 0], 0.065),
+        (mdshared_ui::appearance::Scheme::Warm, [60, 40, 20], 0.08),
+        (mdshared_ui::appearance::Scheme::Cool, [20, 40, 70], 0.075),
+    ] {
+        a.look.base.scheme = scheme;
+        a.apply_look();
+        let pal = a.skin.pal;
+        assert_eq!(
+            a.skin.menu_pal.hover,
+            mdshared_ui::gfx::mix(pal.popup, ink, alpha)
+        );
+        assert_eq!(a.skin.menu_pal.page, pal.page);
+    }
+}
+
+#[test]
+fn the_order_field_keeps_its_outline_while_its_menu_is_open() {
+    let mut a = app();
+    a.look.base.joined = false;
+    a.apply_look();
+    let lay = layout(a.w, a.h);
+    click(&mut a, lay.order.cx(), lay.order.cy());
+    a.paint();
+    assert!(a.menu.is_some(), "the order menu is open");
+    let side = frame_rgb(&a, lay.order.x + 0.5, lay.order.cy());
+    assert_eq!(side, a.skin.field_line, "{side:?}");
+    assert_ne!(side, a.skin.pal.accent);
+    assert_eq!(a.skin.field_line, [0x30, 0x30, 0x30]);
+}
+
+#[test]
+fn a_light_order_field_has_the_prototypes_outline_darker_along_its_foot() {
+    let mut a = app();
+    a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
+    a.apply_look();
+    a.paint();
+    let lay = layout(a.w, a.h);
+    let side = frame_rgb(&a, lay.order.x + 0.5, lay.order.cy());
+    let foot = frame_rgb(&a, lay.order.cx(), lay.order.bottom() - 0.5);
+    assert_eq!(side, [0xd2, 0xd2, 0xd2]);
+    let want = mdshared_ui::gfx::mix([0xd2, 0xd2, 0xd2], a.skin.pal.text, 0.3);
+    assert_eq!(foot, want);
+    assert_ne!(foot, side);
+}
+
+#[test]
+fn the_look_dialog_dims_the_window_only_lightly() {
+    let mut a = app();
+    a.paint();
+    let (x, y) = (4.0, a.h - 4.0);
+    let before = frame_rgb(&a, x, y);
+    a.choose(Choice::Look);
+    a.paint();
+    let after = frame_rgb(&a, x, y);
+    // A third of the classic 45% on a dark page.
+    let k = 0.45 * crate::look::DIALOG_BACKDROP;
+    for i in 0..3 {
+        let want = before[i] as f32 * (1.0 - k);
+        assert!(
+            (after[i] as f32 - want).abs() <= 1.5,
+            "{before:?} -> {after:?}"
+        );
+    }
+}
