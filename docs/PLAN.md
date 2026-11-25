@@ -102,6 +102,7 @@ component's commands, Spotify via foo_librespot.
 - [x] Layout Editing Mode: replace, split, add as tab, remove, move by drag, cut and paste,
       undo and redo, reset to the default layout (D-022)
 - [ ] Menu bar built from `mainmenu_commands` (all components' items appear), command palette over the same
+      (the menu bar is done, L2 and D-028; the palette is not)
 
 ### 3. Playlist elements
 - [x] Playlist view: virtualised, title-format columns, album grouping with art column, the owner's current columns
@@ -123,7 +124,7 @@ The owner's look from `mockup/html`, as a setting with their choice as the defau
       themes and four accents (album art made readable, System from Windows); corners, shadows,
       menu rows, joined menus (shared `menu::Look`), row and scrollbar styles; one saved setting
       and a Look dialog (D-025)
-- [ ] L2. The menu bar from `mainmenu_commands` (Phase 2's item), hidden until Alt or F10 by
+- [x] L2. The menu bar from `mainmenu_commands` (Phase 2's item), hidden until Alt or F10 by
       default, or on its own row or in the toolbar; its menus joined to their titles
 - [ ] L3. Toolbar choices: one Play/Pause or separate buttons; the seek bar's row
 - [ ] L4. Motion through the shared `anim`: menus, hover fades, tabs and panes, controls; speed

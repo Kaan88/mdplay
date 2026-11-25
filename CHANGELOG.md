@@ -82,8 +82,12 @@ No version has been released yet: rename this section when the first one is, and
   scrollbars. The default is dark, with the accent from the album art. Menus, the dialog and the
   album covers cast soft shadows drawn as the prototype draws them; the playing row has its number
   and title in the accent, and menus, the order field and the dialog follow the prototype closely.
-- 416 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws fifty-eight interface states to PNG without a window, and CI on Windows
+- The menu bar: foobar2000's own main menu (File, Edit, View, Playback, Library, Help and any a
+  component adds), hidden until Alt by default, or on its own row, or in the toolbar (Look...,
+  Menu bar). Its menus hang joined under their titles; Alt, F10, Alt with a title's letter and the
+  arrow keys work as in Windows' menu bars, and Shift shows the items foobar2000 hides by default.
+- 442 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws sixty-five interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

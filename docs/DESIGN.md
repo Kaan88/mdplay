@@ -90,7 +90,9 @@ keyboard shortcuts through `keyboard_shortcut_manager::on_keydown_auto`), `cfg_g
 saved placement), `layout_get/layout_set` (the saved layout tree, its own `cfg_string`, D-015),
 `log` (the console) and `shutdown`, plus the active playlist's `pl_count`, `pl_focus`,
 `pl_playing`, `pl_format_row`, `pl_groups`, `pl_group_text`, `pl_selection(first, buf, cap)` (one
-byte per item, for the window the view shows) and the actions `pl_select(item)` and `pl_play(item)`.
+byte per item, for the window the view shows) and the actions `pl_select(item)` and `pl_play(item)`, the
+right-click menu's `pl_context_select`, `ctx_build`, `ctx_row`, `ctx_run` and `ctx_close`, and the
+main menu's `mm_count`, `mm_title` and `mm_build` (which keep their menu in the same slot).
 Strings are UTF-8. Buffer functions return the number of bytes written without the NUL, or -1;
 three answer otherwise:
 
@@ -610,6 +612,46 @@ selection change or a structural playlist change; an info-only playlist change (
 The dwell timer (id 2, `SPI_GETMENUSHOWDELAY` clamped to 10–2000 ms, read once) is one-shot and
 armed only while a row is rested on. Access keys arrive as `WM_CHAR`, so the layout's own
 characters count. A key whose press closed a popup has its auto-repeat swallowed.
+
+## The menu bar
+
+foobar2000's main menu in the window (D-028). Three parts, sharing the right-click menu's.
+
+**The shim** (`host.cpp`, flattening in `pure.h`). `mdp_host_mm_count` and `mdp_host_mm_title(i)`
+answer the top-level menus: every `mainmenu_group_popup` whose parent is `guid_null`, sorted by
+priority, read once per call (at most `MDP_MM_MAX` = 32). `mdp_host_mm_build(menu, view, &gen)`
+releases any kept menu (a main menu or the playlist's), takes the next generation, instantiates
+that group through `mainmenu_manager_v2`, generates its tree (`mm_flags`: shortcuts always,
+default-hidden items only for the full view) and flattens it with `mm_flatten` into the rows
+`ctx_flatten` writes, a command's id being its index in the kept items. `mdp_host_ctx_run` runs a
+kept main-menu command through `execute(nullptr)` after releasing the menu; `ctx_row` and
+`ctx_close` serve either kind.
+
+**The titles** (`ui-rs/src/menubar.rs`, pure). `Bar` holds the titles, `&`-escaped with
+foobar2000's auto mnemonics, and their widths measured once per scale (rounded up so a joined menu
+meets its title on a whole pixel). `Space` says what the bar takes: a 28 px row (own row, or a
+hidden bar while it is shown) or an inline width in the toolbar (titles from 14 px in, 34 px high
+and side by side, 6 px after the last, then a 1×20 rule with 4 px before and 8 after).
+`AltKeys` is the Alt key as a menu bar reads it, pure so it is tested: a tap (Alt down and up with
+nothing between, Ctrl not held), a chord foobar2000 took (its `WM_SYSCHAR` swallowed), and a
+consumed system key whose release is eaten. `rects`, `title_at`, `access` and `draw`
+(a 3/1 px inset fill on the lit title, underlines when cued) work from that.
+
+**The app** (`ui/bar.rs`). `layout_with` moves everything below the row down and the toolbar's
+buttons right by the bar's space. A press on a title queues `BarOpen`; `run_actions` builds it
+(Shift for the full view) and `show_bar_menu` hangs the cascade under the title with
+`Cascade::around`, `bar_menu` naming the title. While one is open, pointing at another title opens
+that one, a press on the open title closes it, Left at the top level and Right on a row that opens
+nothing go to the neighbouring menu. `win.rs` feeds every key message, mouse press, wheel
+and deactivation to its `AltKeys`; a tap calls `alt_tap` (an open menu closes; otherwise the
+keyboard goes to the titles, `bar.focus`, and a hidden bar shows, or leaves them) and is not
+passed to `DefWindowProc`. `WM_SYSCHAR` calls `alt_char` unless foobar2000 took the chord. F10
+closes an open popup or opens the first title. A failed build leaves the keyboard on that title
+(`bar_open_failed`). A right press outside a main menu only closes it. When the bar's row comes
+or goes, the next paint reads the playlist again for the new slot (`follow_bar_space`); a new
+scale measures the titles at once. A hidden bar hides again when its menu
+closes, a command runs, the keyboard leaves the titles or the window loses activation. Selection
+and playlist changes do not close a main menu.
 
 ## The status bar
 

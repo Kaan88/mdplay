@@ -31,6 +31,7 @@ could otherwise make again, differently, without knowing.
 | Layout Editing Mode | D-022 |
 | Faint name chips while editing | D-023 |
 | The look and its settings | D-024, D-025, D-026, D-027 |
+| The menu bar | D-028 |
 
 ---
 
@@ -681,3 +682,35 @@ A review against the prototype (`mockup/html`) after D-026 found six differences
 
 Would overturn it: the owner wanting the window dimmed as before, or row hover (the prototype has
 36% on a hovered selected row; mdplay has no row hover and none was added).
+
+## D-028. The menu bar: foobar2000's main menu, hidden until Alt by default
+
+**2026-11-25.** L2 of the look (D-024). Adds to D-020 (one shim-kept menu at a time), which stands.
+
+- **What it shows.** foobar2000's own main menu: every top-level `mainmenu_group_popup` (parent
+  `guid_null`), in priority order, built on demand through `mainmenu_manager_v2` with the shim's
+  flattening (`mm_flatten`, the right-click menu's row format and caps). Shift held while it opens
+  shows the items foobar2000 hides by default. mdplay adds and removes nothing.
+- **One kept menu.** A main menu and the playlist's menu share the shim's one slot and its
+  generation; opening either releases the other. A command runs after the menu is released, as
+  the right-click menu's does.
+- **Where it goes** is a setting (`menubar`): *Hidden (Alt)*, the default, as the prototype's;
+  *Own row*; *In toolbar*, titles from 14 px in, before the transport behind a 1×20 rule. The
+  prototype's measures: titles 12.5 px with 10 px padding on a 28 px row, 34 px high in the
+  toolbar. A click on the bar's own row keeps a bar Alt showed, as the prototype's does.
+- **Its menus** are the right-click menu's cascade (`ctxmenu::Cascade::around`), hung under the
+  title and joined to it, flush whether or not the look joins the toolbar's menus (D-024), as the
+  prototype hangs every bar menu.
+- **The keyboard is Windows'**, which the prototype only sketches: Alt alone puts the keyboard on
+  the titles (and shows a hidden bar), Left and Right walk them, Down, Up or Enter open one, Alt
+  with a title's letter opens it, F10 opens the first (or closes an open menu), Left and Right
+  move between open menus. An Alt chord foobar2000's shortcuts took opens no title and does not
+  beep; Alt with Ctrl (AltGr) is never a tap; Alt+Space stays the system menu's; the release of
+  an F10 mdplay used is not passed on (it would start the system menu's invisible mode). A menu
+  that cannot open leaves the keyboard on its title.
+- **No new idle cost**: titles are measured when the scale changes, nothing is built until a menu
+  opens, no timer is added.
+
+Would overturn it: the owner wanting Alt to show the bar without the keyboard focus (as the
+prototype does), or foobar2000's own menu bar (a native `HMENU`) for compatibility with a
+component that expects one.
