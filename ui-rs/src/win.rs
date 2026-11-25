@@ -191,6 +191,34 @@ fn autohide_inset(mut r: RECT, edges: [bool; 4]) -> RECT {
     r
 }
 
+/// The files and folders of a `WM_DROPFILES` and the client point they were dropped at. A name
+/// that is not valid UTF-16 is left out rather than mangled into another path.
+///
+/// # Safety
+/// `hdrop` is the message's own handle, not yet passed to `DragFinish`.
+unsafe fn read_drop(hdrop: windows_sys::Win32::UI::Shell::HDROP) -> (Vec<String>, i32, i32) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::Shell::{DragQueryFileW, DragQueryPoint};
+    let mut paths = Vec::new();
+    unsafe {
+        let n = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+        for i in 0..n {
+            let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
+            if len == 0 {
+                continue;
+            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let got = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1) as usize;
+            if let Ok(s) = String::from_utf16(&buf[..got.min(len as usize)]) {
+                paths.push(s);
+            }
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        DragQueryPoint(hdrop, &mut pt);
+        (paths, pt.x, pt.y)
+    }
+}
+
 /// The edges of `hwnd`'s monitor that have an auto-hide taskbar: left, top, right, bottom.
 fn autohide_edges(hwnd: HWND) -> [bool; 4] {
     use windows_sys::Win32::UI::Shell::{
@@ -361,6 +389,12 @@ fn run_actions() {
                 Action::PlSelect(i) => host::pl_select(i),
                 Action::PlPlay(i) => host::pl_play(i),
                 Action::PlCtxSelect(f, n) => host::pl_context_select(f, n),
+                Action::PlMove(to) => {
+                    host::pl_move_selection(to);
+                }
+                Action::PlAdd(paths, to) => {
+                    host::pl_add_paths(&paths, to);
+                }
                 Action::CtxOpen {
                     x,
                     y,
@@ -697,6 +731,8 @@ pub fn create(hook: Option<HookProc>) -> isize {
         // foreground window, not the thread's active one: behind a foreground lock Windows draws
         // the window inactive, and so must the backdrop.
         FOCUS.set(Some(GetForegroundWindow() == hwnd));
+        // Files and folders dragged from Explorer come as WM_DROPFILES (D-036).
+        windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         sync_window();
         hwnd as isize
     }
@@ -1340,6 +1376,18 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             run_actions();
             None
         }
+        // Files and folders dropped from Explorer: foobar2000 adds them where they fell (D-036).
+        // The handle is released before anything runs, so an add's own dialogs find it gone.
+        WM_DROPFILES => {
+            let hdrop = wp as windows_sys::Win32::UI::Shell::HDROP;
+            // SAFETY: the message's handle, released just after.
+            let (paths, x, y) = unsafe { read_drop(hdrop) };
+            unsafe { windows_sys::Win32::UI::Shell::DragFinish(hdrop) };
+            with_app(|a| a.files_dropped(paths, x, y));
+            run_actions();
+            sync_window();
+            Some(0)
+        }
         WM_CAPTURECHANGED => {
             // Capture went to another window (Alt+Tab, a dialog): the drag cannot continue.
             if lp != hwnd as isize {
@@ -1840,6 +1888,91 @@ mod tests {
         FOCUS.set(Some(false));
         deliver_focus();
         assert_eq!(with_app(|a| a.focused()), Some(false));
+    }
+
+    /// A `WM_DROPFILES` handle as Explorer makes one: a `DROPFILES` header, then the names, each
+    /// NUL-terminated, then one more NUL; the drop point in client coordinates.
+    fn drop_handle(names: &[Vec<u16>], x: i32, y: i32) -> windows_sys::Win32::UI::Shell::HDROP {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::System::Memory::{GMEM_FIXED, GlobalAlloc};
+        use windows_sys::Win32::UI::Shell::DROPFILES;
+        let head = size_of::<DROPFILES>();
+        let mut text: Vec<u16> = Vec::new();
+        for n in names {
+            text.extend_from_slice(n);
+            text.push(0);
+        }
+        text.push(0);
+        let bytes = head + text.len() * 2;
+        unsafe {
+            let h = GlobalAlloc(GMEM_FIXED, bytes);
+            assert!(!h.is_null());
+            let d = h as *mut DROPFILES;
+            d.write(DROPFILES {
+                pFiles: head as u32,
+                pt: POINT { x, y },
+                fNC: 0,
+                fWide: 1,
+            });
+            std::ptr::copy_nonoverlapping(
+                text.as_ptr(),
+                (h as *mut u8).add(head) as *mut u16,
+                text.len(),
+            );
+            h as windows_sys::Win32::UI::Shell::HDROP
+        }
+    }
+
+    #[test]
+    fn dropped_files_are_read_and_added_where_they_fell() {
+        crate::host::fake::reset();
+        crate::host::fake::with(|h| {
+            h.pl = (0..10).map(|i| format!("Item {i}")).collect();
+            h.pl_selected = vec![false; 10];
+        });
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        with_app(|a| a.refresh());
+        let r = with_app(|a| a.playlist_rect())
+            .flatten()
+            .expect("a playlist");
+        let utf16 = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        // A Turkish name, a folder, and a name that is not UTF-16 (a lone surrogate): left out.
+        let names = vec![
+            utf16("C:\\Müzik\\Şarkı.flac"),
+            utf16("D:\\Albums"),
+            vec![0x0041, 0xD800, 0x0042],
+        ];
+        // In the lower half of the third row: after item 2.
+        let (x, y) = (
+            (r.x + 40.0) as i32,
+            (r.y + 2.0 * playlist_row() + 15.0) as i32,
+        );
+        let h = drop_handle(&names, x, y);
+        assert_eq!(
+            handle(std::ptr::null_mut(), WM_DROPFILES, h as WPARAM, 0),
+            Some(0)
+        );
+        let calls = crate::host::fake::with(|h| h.calls.clone());
+        assert!(
+            calls.contains(&"pl_add 2 3: C:\\Müzik\\Şarkı.flac|D:\\Albums".to_string()),
+            "{calls:?}"
+        );
+        assert_eq!(
+            crate::host::fake::with(|h| h.pl[3..5].to_vec()),
+            ["Şarkı.flac", "Albums"]
+        );
+        // Off the playlist (on the toolbar): at the end.
+        let h = drop_handle(&[utf16("E:\\x.mp3")], 5, 5);
+        handle(std::ptr::null_mut(), WM_DROPFILES, h as WPARAM, 0);
+        assert_eq!(
+            crate::host::fake::with(|h| h.pl.last().cloned()),
+            Some("x.mp3".into())
+        );
+        assert_eq!(crate::host::fake::with(|h| h.pl.len()), 13);
+    }
+
+    fn playlist_row() -> f32 {
+        crate::playlist::ROW_H
     }
 
     #[test]

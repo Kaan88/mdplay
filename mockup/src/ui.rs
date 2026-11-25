@@ -363,6 +363,12 @@ pub struct App {
 }
 
 impl App {
+    /// MOCKUP: the component's row drag (D-036) is not in the mockup; the shared `edit.rs` ends
+    /// one on entering Layout Editing Mode, so there is never one to end here.
+    fn row_drag_cancel(&mut self) -> bool {
+        false
+    }
+
     /// The window's places; the shared `edit.rs` asks for them by this name (the component's has a
     /// menu bar in them, the mockup's has none).
     fn geom(&self) -> Lay {

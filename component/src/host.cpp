@@ -682,6 +682,63 @@ void mdp_host_pl_play(int32_t index) { MDP_TRY
 	pm->activeplaylist_execute_default_action((t_size)index);
 MDP_CATCH_VOID
 }
+int32_t mdp_host_pl_move_selection(int32_t to) { MDP_TRY
+	if (to < 0 || !has_active_playlist()) return 0;
+	auto pm = playlist_manager::get();
+	const t_size n = pm->activeplaylist_get_item_count();
+	if ((t_size)to > n) return 0;
+	std::vector<uint8_t> sel(n);
+	for (t_size i = 0; i < n; ++i) sel[i] = pm->activeplaylist_is_item_selected(i) ? 1 : 0;
+	std::vector<size_t> order(n);
+	if (!move_order(sel.data(), n, (size_t)to, order.data())) return 0;
+	// A locked playlist refuses the reorder: no undo step is left behind for it.
+	if (pm->activeplaylist_lock_get_filter_mask() & playlist_lock::filter_reorder) return -1;
+	pm->activeplaylist_undo_backup();
+	return pm->activeplaylist_reorder_items(order.data(), n) ? 1 : -1;
+MDP_CATCH(-1)
+}
+
+
+int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to) { MDP_TRY
+	if (!paths || count <= 0 || !has_active_playlist()) return 0;
+	auto pm = playlist_manager::get();
+	// The playlist the add is for, found again by its GUID when foobar2000 is done reading (the
+	// x64 component loads only in 2.0 and later, where every playlist has one).
+	const GUID target = playlist_manager_v5::get()->playlist_get_guid(pm->get_active_playlist());
+	pfc::list_t<const char*> urls;
+	const char* p = paths;
+	for (int32_t i = 0; i < count; ++i) {
+		urls.add_item(p);
+		p += strlen(p) + 1;
+	}
+	const t_size base = to < 0 ? 0 : (t_size)to;
+	auto notify = process_locations_notify::create([target, base](metadb_handle_list_cref items) {
+		// Runs on the main thread when the read ends, outside any mdplay call: nothing may escape.
+		try {
+			if (items.get_count() == 0) return;
+			const t_size pl = playlist_manager_v5::get()->find_playlist_by_guid(target);
+			if (pl == pfc::infinite_size) return;
+			auto pm = playlist_manager::get();
+			if (pm->playlist_lock_get_filter_mask(pl) & playlist_lock::filter_add) return;
+			const t_size at = std::min(base, pm->playlist_get_item_count(pl));
+			pm->playlist_undo_backup(pl);
+			pm->playlist_clear_selection(pl);
+			const t_size first = pm->playlist_insert_items(pl, at, items, bit_array_true());
+			if (first != pfc::infinite_size) {
+				pm->playlist_set_focus_item(pl, first);
+				pm->playlist_ensure_visible(pl, first);
+			}
+		} catch (std::exception const& e) {
+			console::complain("mdplay", e);
+		} catch (...) {
+		}
+	});
+	playlist_incoming_item_filter_v2::get()->process_locations_async(
+		urls, playlist_incoming_item_filter_v2::op_flag_delay_ui, nullptr, nullptr, core_api::get_main_window(), notify);
+	return 1;
+MDP_CATCH(-1)
+}
+
 void mdp_host_pl_context_select(int32_t first, int32_t count) { MDP_TRY
 	// With no active playlist the count is 0, which only the clear plan acts on, and the clear does
 	// nothing without a playlist: exactly "nothing changes".
@@ -1157,7 +1214,7 @@ namespace {
 		}
 		void on_playlist_switch() override { groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
 		void on_items_selection_change(const bit_array&, const bit_array&) override { mdp_ui_event(MDP_EV_SELECTION, 0); }
-		void on_item_focus_change(t_size, t_size) override { mdp_ui_event(MDP_EV_SELECTION, 0); }
+		void on_item_focus_change(t_size, t_size) override { mdp_ui_event(MDP_EV_SELECTION, MDP_EV_SELECTION_FOCUS); }
 	};
 
 	class mdplay_initquit : public initquit {

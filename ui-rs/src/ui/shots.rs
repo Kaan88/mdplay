@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 97] = [
+const NAMES: [&str; 98] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -50,6 +50,7 @@ const NAMES: [&str; 97] = [
     "playlist-menu-full",
     "playlist-menu-150",
     "playlist-find",
+    "playlist-drag",
     "layout-edit",
     "layout-edit-menu",
     "layout-edit-drag",
@@ -843,6 +844,24 @@ fn the_shots_render_and_each_state_looks_different() {
     }
     assert_eq!(a.playlist.focus(), Some(40));
     shot("playlist-find", &mut a);
+
+    // A drag in the playlist (D-036): the two selected tracks of Low's album taken by the second
+    // and held in the lower half of Nadia Reid's sixth track; the marker shows they would land
+    // after it.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("a playlist");
+    let from = a.playlist.item_rect(r, 14).expect("item 14 on screen");
+    let to = a.playlist.item_rect(r, 5).expect("item 5 on screen");
+    let (x, y) = (from.x + 300.0, from.cy());
+    a.mouse_move(x as i32, y as i32, false);
+    a.mouse_down(x as i32, y as i32);
+    a.mouse_move(x as i32, (y - 10.0) as i32, true);
+    a.mouse_move(x as i32, (to.y + 16.0) as i32, true);
+    assert!(a.pending.is_empty(), "the selection is the drag's");
+    assert_eq!(a.playlist.insert().map(|i| i.to), Some(6));
+    shot("playlist-drag", &mut a);
 
     // Layout Editing Mode: the default layout with the banner, a frame round every pane, a name
     // chip on each plain slot and the stack's own tabs.

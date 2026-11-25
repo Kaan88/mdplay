@@ -93,6 +93,20 @@ impl Cached {
     }
 }
 
+/// Where a drop would land (D-036): before item `to` (the item count: at the end), the marker
+/// drawn at the top edge of row `line`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Insert {
+    pub to: usize,
+    pub line: usize,
+}
+
+/// How far from the view's top or bottom edge a dragged row starts scrolling it, in logical px.
+pub const EDGE: f32 = ROW_H;
+
+/// How far the drop marker stops short of the selection band's ends, in logical px.
+const MARK_INSET: f32 = 2.0;
+
 /// The playlist view's own state: where it is scrolled to, and what foobar2000 last said.
 pub struct Playlist {
     /// Pixels scrolled above the first row.
@@ -120,6 +134,8 @@ pub struct Playlist {
     overlay: Option<usize>,
     /// A scrollbar drag in progress: the pointer's distance from the thumb's top.
     drag: Option<f32>,
+    /// The drop marker a row drag shows, while one is moving.
+    insert: Option<Insert>,
     /// The album covers, by album key, and the jobs still waiting for one (D-021).
     art: ArtCache,
     /// The Painter scale the art size is asked in (a DPI change asks for the new size).
@@ -142,6 +158,7 @@ impl Default for Playlist {
             wscale: Cell::new(f32::NAN),
             overlay: None,
             drag: None,
+            insert: None,
             art: ArtCache::default(),
             scale: 1.0,
         }
@@ -683,6 +700,75 @@ impl Playlist {
         }
     }
 
+    /// Where a drop at height `y` lands, the height held inside the view (a drag above or below
+    /// it drops at its first or last row on screen). On an item, before it in its upper half and
+    /// after it in its lower; on an album's header, before its first item; on the blank rows after
+    /// an album, after its last; below the rows, at the end. An empty playlist takes it at 0.
+    pub fn insert_at(&self, rect: Rect, y: f32) -> Option<Insert> {
+        if self.count == 0 {
+            return Some(Insert { to: 0, line: 0 });
+        }
+        if rect.h <= 0.0 || !y.is_finite() {
+            return None;
+        }
+        let y = y.clamp(rect.y, rect.bottom() - 0.01);
+        let pos = (y - rect.y + self.scroll) / ROW_H;
+        if !pos.is_finite() || pos < 0.0 {
+            return None;
+        }
+        let map = self.map();
+        let r = pos.floor() as usize;
+        Some(match map.row(r) {
+            Some(Row::Item(i)) if pos - (r as f32) < 0.5 => Insert { to: i, line: r },
+            Some(Row::Item(i)) => Insert {
+                to: i + 1,
+                line: r + 1,
+            },
+            Some(Row::Header(g)) => Insert {
+                to: map.group_start(g).unwrap_or(0),
+                line: r,
+            },
+            Some(Row::Pad(g)) => {
+                let end = map.group_start(g + 1).unwrap_or(self.count);
+                Insert {
+                    to: end,
+                    line: end.checked_sub(1).map_or(r, |last| map.row_of(last) + 1),
+                }
+            }
+            None => Insert {
+                to: self.count,
+                line: map.rows(),
+            },
+        })
+    }
+
+    /// Shows or hides the drop marker; returns whether that changed what is drawn.
+    pub fn set_insert(&mut self, insert: Option<Insert>) -> bool {
+        std::mem::replace(&mut self.insert, insert) != insert
+    }
+
+    #[cfg(test)]
+    pub fn insert(&self) -> Option<Insert> {
+        self.insert
+    }
+
+    /// How fast a row dragged at height `y` scrolls the view, in rows a second (negative is up):
+    /// 0 away from the edges, from 6 at the edge band's inner side to 40 well past the edge.
+    pub fn edge_speed(&self, rect: Rect, y: f32) -> f32 {
+        if !y.is_finite() || rect.h < 3.0 * EDGE {
+            return 0.0;
+        }
+        let speed = |depth: f32| (6.0 + depth / EDGE * 12.0).min(40.0);
+        // The same 0.01 px `scroll_by` ignores: an end it cannot move past asks for no steps.
+        if y < rect.y + EDGE && self.scroll > 0.01 {
+            -speed(rect.y + EDGE - y)
+        } else if y > rect.bottom() - EDGE && self.scroll < max_scroll(self.rows(), rect) - 0.01 {
+            speed(y - (rect.bottom() - EDGE))
+        } else {
+            0.0
+        }
+    }
+
     /// Scrolls by `rows` (positive is down), keeping the view inside the playlist; returns whether
     /// it moved, so a wheel at an end asks for no repaint.
     pub fn scroll_by(&mut self, rows: f32, rect: Rect) -> bool {
@@ -865,6 +951,27 @@ impl Playlist {
             for g in self.visible_groups(first, shown) {
                 self.paint_cover(p, r, &map, g, skin);
             }
+        }
+        // A row drag's drop marker: a 2 px accent line with rounded ends, as the prototype's
+        // accent lines, across the selection band (right of the covers), on the row edge the
+        // selection would land at, held inside the view.
+        if let Some(ins) = self.insert {
+            let y = r.y + ins.line as f32 * ROW_H - self.scroll;
+            let y = y.clamp(r.y + 1.0, r.bottom() - 1.0) - 1.0;
+            // Under the selection band exactly: the columns, or the rounded rows' box.
+            let cells = Rect::new(r.x + art_col, y, (r.w - art_col).max(0.0), 2.0);
+            let band = if skin.rows == Rows::Rounded {
+                rounded_box(cells, gutter)
+            } else {
+                cells
+            };
+            let w = (band.w - 2.0 * MARK_INSET).max(2.0);
+            let x = band.x + MARK_INSET;
+            // Solid between half-tone end pixels: a rounded end at this size, kept full strength
+            // (a 2 px rounded box would be antialiased to a dimmer line).
+            p.fill(Rect::new(x + 1.0, y, w - 2.0, 2.0), pal.accent);
+            p.fill_a(Rect::new(x, y, 1.0, 2.0), pal.accent, 0.5);
+            p.fill_a(Rect::new(x + w - 1.0, y, 1.0, 2.0), pal.accent, 0.5);
         }
         p.restore(clip);
         if let Some((track, thumb)) = bar {

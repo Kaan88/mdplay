@@ -31,6 +31,7 @@ impl App {
     pub fn find_char(&mut self, ch: char) -> bool {
         if ch.is_control()
             || self.editing
+            || self.row_dragging()
             || !self.playlist_keys
             || self.popup_open()
             || self.playlist.count() == 0

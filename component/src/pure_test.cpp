@@ -227,6 +227,40 @@ static void check_ctx_select_plan() {
     CHECK(ctx_select_plan(INT32_MAX, INT32_MAX, 10, false) == ctx_sel_ignore);
 }
 
+static bool order_is(const std::vector<uint8_t>& sel, size_t to, std::vector<size_t> want) {
+    std::vector<size_t> got(sel.size(), 99);
+    return move_order(sel.data(), sel.size(), to, got.data()) && got == want;
+}
+
+static void check_move_order() {
+    // One item down and up; the drop index counts in the list as it is before the move.
+    CHECK(order_is({1, 0, 0, 0}, 3, {1, 2, 0, 3}));
+    CHECK(order_is({1, 0, 0, 0}, 4, {1, 2, 3, 0}));
+    CHECK(order_is({0, 0, 0, 1}, 0, {3, 0, 1, 2}));
+    CHECK(order_is({0, 0, 0, 1}, 1, {0, 3, 1, 2}));
+    // A scattered selection lands together, in its own order, the rest keeping theirs.
+    CHECK(order_is({1, 0, 1, 0, 1}, 2, {1, 0, 2, 4, 3}));
+    CHECK(order_is({0, 1, 0, 1, 0}, 5, {0, 2, 4, 1, 3}));
+    CHECK(order_is({0, 1, 0, 1, 0}, 0, {1, 3, 0, 2, 4}));
+    // A drop inside or beside the selection that leaves the order as it is: nothing to do.
+    std::vector<size_t> o(4, 99);
+    const uint8_t mid[] = {0, 1, 1, 0};
+    CHECK(!move_order(mid, 4, 1, o.data()));
+    CHECK(!move_order(mid, 4, 2, o.data()));
+    CHECK(!move_order(mid, 4, 3, o.data()));
+    // Nothing selected, a drop past the end, no buffers, an empty list.
+    const uint8_t none[] = {0, 0, 0, 0};
+    CHECK(!move_order(none, 4, 0, o.data()));
+    CHECK(!move_order(mid, 4, 5, o.data()));
+    CHECK(!move_order(nullptr, 4, 0, o.data()));
+    CHECK(!move_order(mid, 4, 0, nullptr));
+    CHECK(!move_order(none, 0, 0, o.data()));
+    // Everything selected moves nowhere.
+    const uint8_t all[] = {1, 1, 1};
+    CHECK(!move_order(all, 3, 0, o.data()));
+    CHECK(!move_order(all, 3, 3, o.data()));
+}
+
 static void check_ctx_gen() {
     CHECK(ctx_gen_next(0) == 1);
     CHECK(ctx_gen_next(5) == 6);
@@ -532,6 +566,7 @@ int main() {
     check_ctx_flags();
     check_ctx_select_plan();
     check_ctx_gen();
+    check_move_order();
     check_ctx_flatten();
     check_mm();
     check_mm_order();

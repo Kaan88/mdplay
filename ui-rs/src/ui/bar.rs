@@ -274,6 +274,10 @@ impl App {
         if self.look_form.is_some() || self.edit_menu.is_some() {
             return false;
         }
+        // A row drag holds the keyboard: Alt and a letter open nothing (and are not the system's).
+        if self.row_dragging() {
+            return true;
+        }
         let Some(i) = self.bar.access(ch) else {
             return false;
         };
@@ -285,6 +289,9 @@ impl App {
     /// goes to the titles (a hidden bar shows) or leaves them. False when the bar has no titles or
     /// the Look dialog or the layout menu has the keyboard: the key is then the system's.
     pub fn alt_tap(&mut self) -> bool {
+        if self.row_dragging() {
+            return true;
+        }
         if self.look_form.is_some() || self.edit_menu.is_some() || self.bar.is_empty() {
             return false;
         }

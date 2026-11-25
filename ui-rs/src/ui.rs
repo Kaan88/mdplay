@@ -21,6 +21,7 @@ mod edit;
 mod find;
 mod frost;
 mod motion;
+mod rowdrag;
 pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
 use mdshared_ui::chrome::WinButton;
@@ -57,6 +58,10 @@ pub enum Action {
     PlPlay(usize),
     /// Make `count` items from `first` the selection, as a right press does (D-020).
     PlCtxSelect(usize, usize),
+    /// Move the selection to before an item (the item count: the end), as a drop does (D-036).
+    PlMove(usize),
+    /// Add dropped files or folders before an item (D-036).
+    PlAdd(Vec<String>, usize),
     /// Build the playlist's menu and show it at a logical point: the full one when `full`, opened
     /// by the keyboard when `keyboard`.
     CtxOpen {
@@ -539,6 +544,8 @@ pub struct App {
     frost: mdshared_ui::frost::Frost,
     /// Type-to-find's letters so far (Phase 3's inline search).
     find: find::Find,
+    /// A press on a playlist row, and the drag it may become (D-036).
+    row_drag: Option<rowdrag::RowDrag>,
     pub pending: Vec<Action>,
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
@@ -599,6 +606,7 @@ impl App {
             focused: false,
             frost: Default::default(),
             find: Default::default(),
+            row_drag: None,
         };
         app.skin = app.look.skin(app.system_accent, None);
         app.lay.set_gap(app.skin.depth.split_gap());
@@ -721,7 +729,11 @@ impl App {
 
     /// Reads the playlist rows the view shows now; true when something drawn changed.
     fn reload_playlist(&mut self) -> bool {
-        self.playlist.load(self.playlist_rect())
+        let changed = self.playlist.load(self.playlist_rect());
+        // A view that scrolled under a row drag (the wheel, its edge steps) moves its marker to
+        // the rows now under the pointer, where the release will drop.
+        self.row_drag_mark();
+        changed
     }
 
     /// The command transport button `i` sends: one Play/Pause pauses while playing, else plays
@@ -867,6 +879,18 @@ impl App {
                 host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => self.close_context(),
                 _ => {}
             }
+        }
+        // The items or the selection changed under a row drag (an add from Explorer finishing, a
+        // playlist switch): the release would move other items, or to another place. It ends.
+        match kind {
+            host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => {
+                self.row_drag_cancel();
+            }
+            // The focus alone moving (the cursor following playback) leaves the selection.
+            host::EV_SELECTION if value != host::EV_SELECTION_FOCUS && self.row_dragging() => {
+                self.row_drag_cancel();
+            }
+            _ => {}
         }
         match kind {
             host::EV_PLAYLIST => self.playlist.invalidate(),
@@ -1389,7 +1413,11 @@ impl App {
         }
         self.moving.drawn = drawn;
         self.moving.top_only = top_only;
-        self.moving.next = self.moving.anim.end_frame();
+        // A row drag held at an edge scrolls on the same one-shot frame timer (D-036).
+        self.moving.next = match (self.moving.anim.end_frame(), self.row_drag_next()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         self.dirty = false;
     }
 
@@ -1455,6 +1483,7 @@ impl App {
         if self.edit_drag.take().is_some() || self.edit_press.take().is_some() {
             self.dirty = true;
         }
+        self.row_drag_cancel();
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -1568,6 +1597,9 @@ impl App {
                 self.reload_playlist();
                 self.dirty = true;
             }
+            return;
+        }
+        if self.row_drag_move(x, y) {
             return;
         }
         if self.editing {
@@ -1717,7 +1749,7 @@ impl App {
                 self.playlist_keys = true;
                 if let Some(r) = solved.element(self.lay.root(), playlist::ELEMENT) {
                     match self.playlist.press(r, x, y) {
-                        Some(row) => self.select_row(row),
+                        Some(row) => self.row_press(row, x, y),
                         // A press on the scrollbar moved the view even if no drag follows: the
                         // rows that came in are read now, not on the next event. A press on a
                         // group header selects nothing (and still gives the view the keys).
@@ -1846,6 +1878,10 @@ impl App {
             self.dirty = true;
             return;
         }
+        if self.row_release() {
+            self.pressed = Hit::None;
+            return;
+        }
         let pressed = std::mem::replace(&mut self.pressed, Hit::None);
         self.vol_drag = false;
         if let Some(pos) = self.seek_drag.take() {
@@ -1970,6 +2006,14 @@ impl App {
         const VK_RETURN: u32 = 0x0D;
         const VK_UP: u32 = 0x26;
         const VK_DOWN: u32 = 0x28;
+        // A row drag owns the keyboard, as Default UI's drag loop does: Escape drops it, any other
+        // key does nothing (no list key moving the selection it carries, no menu opening).
+        if self.row_dragging() {
+            if vk == VK_ESCAPE {
+                self.row_drag_cancel();
+            }
+            return true;
+        }
         if self.look_form.is_some() {
             return self.look_key(vk, mods);
         }
@@ -2253,6 +2297,7 @@ impl App {
     /// `WM_CONTEXTMENU` from the keyboard: the menu at the focused row, scrolled into view.
     pub fn context_key(&mut self, full: bool) {
         if self.popup_open()
+            || self.row_dragging()
             || self.editing
             || !self.playlist_keys
             || self.playlist.count() == 0
@@ -2368,6 +2413,12 @@ impl App {
                     Action::PlSelect(i) => host::pl_select(*i),
                     Action::PlPlay(i) => host::pl_play(*i),
                     Action::PlCtxSelect(f, n) => host::pl_context_select(*f, *n),
+                    Action::PlMove(to) => {
+                        host::pl_move_selection(*to);
+                    }
+                    Action::PlAdd(paths, to) => {
+                        host::pl_add_paths(paths, *to);
+                    }
                     Action::CtxOpen {
                         x,
                         y,
@@ -2400,6 +2451,11 @@ impl App {
 
     /// The typed character (`WM_CHAR`), which is what the layout typed. True when the menu used it.
     pub fn char_in(&mut self, ch: char) -> bool {
+        // A row drag holds the keyboard: a character (a title's letter while the bar has the
+        // keys) does nothing, as its key did nothing.
+        if self.row_dragging() {
+            return true;
+        }
         if self.look_form.is_some() {
             return self.look_char(ch);
         }

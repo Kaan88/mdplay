@@ -1,0 +1,212 @@
+//! Dragging in the playlist view (Phase 3's drag and drop, D-036): a press on an item and a move
+//! past a few pixels drags the selection; a marker shows where it would land and the release asks
+//! foobar2000 to move it there, as one undo step. Near the view's top or bottom edge the view
+//! scrolls, on the window's one-shot frame timer and only while a drag is held there. Files
+//! dropped from Explorer go into the playlist where they are dropped.
+
+use super::*;
+use std::time::Instant;
+
+/// How far the pointer moves, in logical px, before a press on a row becomes a drag (the system's
+/// own drag rectangle is 4 px a side at 96 dpi).
+pub(super) const START: f32 = 4.0;
+
+/// The time between two scroll steps while a drag is held at an edge, in ms.
+pub(super) const STEP_MS: u64 = 16;
+
+/// A press on an item, and the drag it may become.
+pub(super) struct RowDrag {
+    /// The item pressed.
+    item: usize,
+    /// Where the press was, in logical px.
+    from: (f32, f32),
+    /// The pointer has moved past [`START`]: the selection is being dragged.
+    started: bool,
+    /// The item was selected already: the click's single selection waits for the release, so a
+    /// drag can take the whole selection.
+    defer: bool,
+    /// The pointer at the last move, in logical px.
+    x: f32,
+    y: f32,
+    /// When the view last scrolled at an edge; none while the pointer is away from them.
+    stepped: Option<Instant>,
+}
+
+impl App {
+    /// A press on item `item` at a logical point: it is selected now, unless it already is; then
+    /// the release selects it alone, if no drag came between.
+    pub(super) fn row_press(&mut self, item: usize, x: f32, y: f32) {
+        let defer = self.playlist.is_selected(item);
+        if !defer {
+            self.select_row(item);
+        }
+        self.row_drag = Some(RowDrag {
+            item,
+            from: (x, y),
+            started: false,
+            defer,
+            x,
+            y,
+            stepped: None,
+        });
+    }
+
+    /// Whether a row drag is moving (past [`START`]).
+    pub fn row_dragging(&self) -> bool {
+        self.row_drag.as_ref().is_some_and(|d| d.started)
+    }
+
+    /// The pointer moved with a row pressed. False when no row is pressed.
+    pub(super) fn row_drag_move(&mut self, x: f32, y: f32) -> bool {
+        let Some(d) = self.row_drag.as_mut() else {
+            return false;
+        };
+        if !d.started {
+            let (dx, dy) = (x - d.from.0, y - d.from.1);
+            if dx.abs() < START && dy.abs() < START {
+                return true;
+            }
+            d.started = true;
+        }
+        (d.x, d.y) = (x, y);
+        self.row_drag_mark();
+        true
+    }
+
+    /// Where a drop at a logical point lands: only with the pointer inside the view. Elsewhere,
+    /// as in Default UI's list, there is no marker and a release drops nothing.
+    fn row_drop_at(&self, rect: Rect, x: f32, y: f32) -> Option<playlist::Insert> {
+        if rect.contains(x, y) {
+            self.playlist.insert_at(rect, y)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the pointer may scroll the view at its edges: over its columns, inside the window
+    /// (above or below the view too, faster the further out).
+    fn row_scroll_zone(&self, rect: Rect, x: f32, y: f32) -> bool {
+        x >= rect.x && x < rect.right() && y >= 0.0 && y < self.h
+    }
+
+    /// Puts the drop marker where a moving drag now is, and starts or stops the edge steps: a
+    /// step newly due asks for a paint, which arms the frame timer.
+    pub(super) fn row_drag_mark(&mut self) {
+        if !self.row_dragging() {
+            return;
+        }
+        let rect = self.playlist_rect();
+        let Some(d) = self.row_drag.as_ref() else {
+            return;
+        };
+        let (x, y) = (d.x, d.y);
+        let at = rect.and_then(|r| self.row_drop_at(r, x, y));
+        let at_edge = !self.popup_open()
+            && rect.is_some_and(|r| {
+                self.row_scroll_zone(r, x, y) && self.playlist.edge_speed(r, y) != 0.0
+            });
+        let now = anim::Clock::now(&self.moving.clock);
+        let Some(d) = self.row_drag.as_mut() else {
+            return;
+        };
+        if !at_edge {
+            d.stepped = None;
+        } else if d.stepped.is_none() {
+            d.stepped = Some(now);
+            self.dirty = true;
+        }
+        if self.playlist.set_insert(at) {
+            self.dirty = true;
+        }
+    }
+
+    /// The release of a row press: a drag asks for the move, a click on a selected item selects
+    /// it alone. False when no row was pressed.
+    pub(super) fn row_release(&mut self) -> bool {
+        let Some(d) = self.row_drag.take() else {
+            return false;
+        };
+        if d.started {
+            let rect = self.playlist_rect();
+            let to = rect.and_then(|r| self.row_drop_at(r, d.x, d.y));
+            self.playlist.set_insert(None);
+            if let Some(ins) = to {
+                self.pending.push(Action::PlMove(ins.to));
+            }
+        } else if d.defer {
+            self.select_row(d.item);
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// A row press or drag ends with nothing done (Escape, a lost capture). True when one did.
+    pub(super) fn row_drag_cancel(&mut self) -> bool {
+        if self.row_drag.take().is_none() {
+            return false;
+        }
+        self.playlist.set_insert(None);
+        self.dirty = true;
+        true
+    }
+
+    /// When the next edge step is due: while a drag is held at an edge.
+    pub(super) fn row_drag_next(&self) -> Option<Instant> {
+        let d = self.row_drag.as_ref().filter(|d| d.started)?;
+        d.stepped
+            .map(|t| t + std::time::Duration::from_millis(STEP_MS))
+    }
+
+    /// A frame came: a drag held at an edge scrolls the view by the time since the last step.
+    pub(super) fn row_drag_frame(&mut self) {
+        let rect = self.playlist_rect();
+        let popup = self.popup_open();
+        let Some(d) = self.row_drag.as_mut().filter(|d| d.started) else {
+            return;
+        };
+        // No view (the layout changed under the drag) or a popup over it: no more steps, so the
+        // frame timer is not asked for again.
+        let Some(rect) = rect.filter(|_| !popup) else {
+            d.stepped = None;
+            return;
+        };
+        let Some(last) = d.stepped else {
+            return;
+        };
+        let now = anim::Clock::now(&self.moving.clock);
+        // A frame late by a lot (the window was busy) scrolls as if it had been on time.
+        let dt = now.saturating_duration_since(last).as_secs_f32().min(0.1);
+        d.stepped = Some(now);
+        let speed = self.playlist.edge_speed(rect, d.y);
+        // The reload puts the marker on the rows that came in.
+        if speed != 0.0 && self.playlist.scroll_by(speed * dt, rect) {
+            self.reload_playlist();
+            self.dirty = true;
+        }
+        self.row_drag_mark();
+    }
+
+    /// Files or folders dropped from Explorer at a physical point: added where they are dropped
+    /// in the playlist view, or at its end anywhere else. False when there is nothing to add.
+    pub fn files_dropped(&mut self, paths: Vec<String>, px: i32, py: i32) -> bool {
+        // The Look dialog has every input while open, and Layout Editing Mode edits the panes,
+        // not the playlist: a drop on either adds nothing.
+        if paths.is_empty() || self.look_form.is_some() || self.editing {
+            return false;
+        }
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        let to = self
+            .playlist_rect()
+            .filter(|r| r.contains(x, y))
+            .and_then(|r| self.playlist.insert_at(r, y))
+            // Off the playlist: the end, whatever the view last read (the shim clamps).
+            .map_or(usize::MAX, |ins| ins.to);
+        self.pending.push(Action::PlAdd(paths, to));
+        self.dirty = true;
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "rowdrag_tests.rs"]
+mod tests;

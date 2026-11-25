@@ -174,6 +174,27 @@ inline ctx_sel ctx_select_plan(int32_t first, int32_t count, size_t n, bool all_
     return all_selected ? ctx_sel_keep : ctx_sel_replace;
 }
 
+// The permutation mdp_host_pl_move_selection hands playlist_reorder_items (order[new] = old): the
+// unselected items before `to`, then every selected item in its order, then the unselected items
+// from `to` on, as Default UI's list drops a dragged selection. `sel` and `order` hold n entries
+// each. False, with `order` left partly written, when `to` > n, nothing is selected, or the order
+// is the one there is (a drop beside the selection itself): the caller then does nothing.
+inline bool move_order(const uint8_t* sel, size_t n, size_t to, size_t* order) {
+    if (!sel || !order || to > n) return false;
+    size_t k = 0;
+    for (size_t i = 0; i < to; ++i)
+        if (!sel[i]) order[k++] = i;
+    const size_t before = k;
+    for (size_t i = 0; i < n; ++i)
+        if (sel[i]) order[k++] = i;
+    if (k == before) return false;
+    for (size_t i = to; i < n; ++i)
+        if (!sel[i]) order[k++] = i;
+    for (size_t i = 0; i < n; ++i)
+        if (order[i] != i) return true;
+    return false;
+}
+
 // Generations: the next one after g, skipping 0; whether a request for `gen` may act on the kept
 // menu (held: a menu is kept; cur: its generation).
 inline uint32_t ctx_gen_next(uint32_t g) {

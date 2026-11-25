@@ -124,6 +124,7 @@ impl App {
 
     /// The frame the animator asked for is due: the window is painted again.
     pub fn frame_due(&mut self) {
+        self.row_drag_frame();
         self.dirty = true;
     }
 }

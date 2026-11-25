@@ -38,12 +38,14 @@ enum mdp_event {
                             // value: 0 the items themselves changed (added, removed, reordered,
                             // replaced, another playlist); 1 only their info changed (a tag or
                             // statistics write, the info read after an add)
-    MDP_EV_SELECTION = 9,   // the active playlist's selection or focus changed
+    MDP_EV_SELECTION = 9,   // the active playlist's selection (value 0) or only its focus (1) changed
     MDP_EV_GROUPS    = 10,  // the groups mdp_host_pl_groups answered -2 for are ready: ask again
     MDP_EV_ART       = 11,  // one or more art jobs finished (or were dropped): ask
                             // mdp_host_art_take for each pending id. value unused (0), so a
                             // latched event loses nothing
 };
+// MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
+#define MDP_EV_SELECTION_FOCUS 1
 void    mdp_ui_event(int32_t kind, double value);
 
 // ---- implemented by the shim (component/src/host.cpp), called by Rust ----------------------
@@ -109,6 +111,22 @@ int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap);
 // Selects item `index` alone, focuses it and makes foobar2000 show it; plays it.
 void    mdp_host_pl_select(int32_t index);
 void    mdp_host_pl_play(int32_t index);
+
+// ---- dragging in the playlist (Phase 3, D-036) ----------------------------------------------
+// Moves the active playlist's selection, in its order, to before item `to` as the list is now
+// (`to` == the item count: to the end), as one undo step; the selection and focus stay with the
+// items. 1 when the order changed; 0 when there is nothing to do (no active playlist, nothing
+// selected, `to` < 0 or past the end, a drop that leaves the order as it is); -1 on failure (the
+// playlist is locked, an exception).
+int32_t mdp_host_pl_move_selection(int32_t to);
+
+// Adds `count` paths (UTF-8, each NUL-terminated, one after another in `paths`: files or folders,
+// as Explorer drops them) to the active playlist before item `to` (clamped to its end). foobar2000
+// reads them in the background, through its own filter (its sorting, its masks, its progress
+// dialog for a long add); when that ends the items go into the playlist that was active at the
+// call, if it is still there and not locked against adds, as one undo step, selected and the first focused. 1 when the add was
+// started; 0 for nothing to add (no active playlist, count <= 0, NULL paths); -1 on failure.
+int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to);
 
 // ---- the playlist's right-click menu (Phase 3 slice 2b, D-020) ------------------------------
 // Built from contextmenu_manager for the active playlist's selection and drawn by mdplay. The shim

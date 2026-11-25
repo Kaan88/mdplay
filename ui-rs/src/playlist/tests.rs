@@ -971,6 +971,7 @@ fn abi_constants_match_the_header() {
     for want in [
         format!("MDP_EV_PLAYLIST={},", host::EV_PLAYLIST),
         format!("MDP_EV_SELECTION={},", host::EV_SELECTION),
+        format!("#defineMDP_EV_SELECTION_FOCUS{}", host::EV_SELECTION_FOCUS),
         format!("MDP_EV_GROUPS={},", host::EV_GROUPS),
         format!("#defineMDP_ROW_SCRIPTS_MAX{}", host::ROW_SCRIPTS_MAX),
         format!("#defineMDP_CELL_MAX{}", host::CELL_MAX),

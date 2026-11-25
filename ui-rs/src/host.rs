@@ -36,6 +36,8 @@ unsafe extern "C" {
     fn mdp_host_pl_select(index: i32);
     fn mdp_host_pl_play(index: i32);
     fn mdp_host_pl_context_select(first: i32, count: i32);
+    fn mdp_host_pl_move_selection(to: i32) -> i32;
+    fn mdp_host_pl_add_paths(paths: *const c_char, count: i32, to: i32) -> i32;
     fn mdp_host_ctx_build(view: i32, generation: *mut u32) -> i32;
     fn mdp_host_ctx_row(
         i: i32,
@@ -87,6 +89,8 @@ pub const EV_PLAYLIST: i32 = 8;
 pub const EV_PLAYLIST_INFO: f64 = 1.0;
 /// The active playlist's selection or focus changed: re-read, keep the formatted rows.
 pub const EV_SELECTION: i32 = 9;
+/// `EV_SELECTION`'s value when only the focus moved.
+pub const EV_SELECTION_FOCUS: f64 = 1.0;
 /// The album groups `pl_groups` answered "pending" for are ready: ask again (D-018).
 pub const EV_GROUPS: i32 = 10;
 /// Scripts one `pl_format_row` call takes at most (`MDP_ROW_SCRIPTS_MAX`).
@@ -340,6 +344,27 @@ pub fn pl_play(index: usize) {
     if let Ok(i) = i32::try_from(index) {
         unsafe { mdp_host_pl_play(i) }
     }
+}
+
+/// Moves the active playlist's selection to before item `to` (the item count: the end), as one
+/// undo step (D-036). True when the order changed.
+pub fn pl_move_selection(to: usize) -> bool {
+    i32::try_from(to).is_ok_and(|t| unsafe { mdp_host_pl_move_selection(t) } == 1)
+}
+
+/// Hands foobar2000 dropped files or folders to add to the active playlist before item `to`; it
+/// reads them in the background and inserts them when done (D-036). A path with a NUL in it cannot
+/// be passed and is left out. True when the add was started.
+pub fn pl_add_paths(paths: &[String], to: usize) -> bool {
+    let mut buf = Vec::new();
+    let mut count = 0i32;
+    for p in paths.iter().filter(|p| !p.is_empty() && !p.contains('\0')) {
+        buf.extend_from_slice(p.as_bytes());
+        buf.push(0);
+        count = count.saturating_add(1);
+    }
+    let to = i32::try_from(to).unwrap_or(i32::MAX);
+    count > 0 && unsafe { mdp_host_pl_add_paths(buf.as_ptr().cast(), count, to) } == 1
 }
 
 /// The selection a right-click makes in the active playlist: `count` items from `first`, or
@@ -921,6 +946,97 @@ pub mod fake {
                 h.pl_focus = index;
             }
         });
+    }
+    /// The shim's `move_order` and reorder over the fake playlist: every per-item vector follows
+    /// the items, and the focus stays on its item.
+    pub unsafe fn mdp_host_pl_move_selection(to: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_move {to}"));
+            let n = h.pl.len();
+            let Ok(to) = usize::try_from(to) else {
+                return 0;
+            };
+            if to > n {
+                return 0;
+            }
+            h.pl_selected.resize(n, false);
+            let sel = h.pl_selected.clone();
+            let order: Vec<usize> = (0..to)
+                .filter(|&i| !sel[i])
+                .chain((0..n).filter(|&i| sel[i]))
+                .chain((to..n).filter(|&i| !sel[i]))
+                .collect();
+            if order.iter().enumerate().all(|(k, &i)| k == i) {
+                return 0;
+            }
+            fn permute<T: Clone>(v: &mut Vec<T>, order: &[usize]) {
+                if v.len() == order.len() {
+                    *v = order.iter().map(|&i| v[i].clone()).collect();
+                }
+            }
+            permute(&mut h.pl, &order);
+            permute(&mut h.pl_selected, &order);
+            for col in h.pl_cols.values_mut() {
+                permute(col, &order);
+            }
+            if let Some(keys) = h.pl_keys.as_mut() {
+                permute(keys, &order);
+            }
+            let follow = |x: i32| {
+                usize::try_from(x)
+                    .ok()
+                    .and_then(|old| order.iter().position(|&i| i == old))
+                    .map_or(x, |k| k as i32)
+            };
+            h.pl_focus = follow(h.pl_focus);
+            h.pl_playing = follow(h.pl_playing);
+            1
+        })
+    }
+    /// An add the fake finishes at once: each path's file name becomes an item's title, inserted
+    /// at `to` (clamped), selected, the first focused.
+    pub unsafe fn mdp_host_pl_add_paths(paths: *const c_char, count: i32, to: i32) -> i32 {
+        let mut names = Vec::new();
+        let mut p = paths;
+        for _ in 0..count.max(0) {
+            // SAFETY: the wrapper passes `count` NUL-terminated strings one after another.
+            let s = unsafe { CStr::from_ptr(p) };
+            names.push(s.to_string_lossy().into_owned());
+            p = unsafe { p.add(s.to_bytes().len() + 1) };
+        }
+        with(|h| {
+            h.calls
+                .push(format!("pl_add {} {to}: {}", count, names.join("|")));
+            if names.is_empty() {
+                return 0;
+            }
+            let n = h.pl.len();
+            let at = usize::try_from(to).unwrap_or(0).min(n);
+            h.pl_selected.resize(n, false);
+            h.pl_selected.iter_mut().for_each(|s| *s = false);
+            let titles: Vec<String> = names
+                .iter()
+                .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_string())
+                .collect();
+            let k = titles.len();
+            h.pl.splice(at..at, titles.iter().cloned());
+            h.pl_selected.splice(at..at, std::iter::repeat_n(true, k));
+            for col in h.pl_cols.values_mut() {
+                if col.len() == n {
+                    col.splice(at..at, titles.iter().cloned());
+                }
+            }
+            if let Some(keys) = h.pl_keys.as_mut()
+                && keys.len() == n
+            {
+                keys.splice(at..at, titles.iter().cloned());
+            }
+            if h.pl_playing >= at as i32 {
+                h.pl_playing += k as i32;
+            }
+            h.pl_focus = at as i32;
+            1
+        })
     }
     pub unsafe fn mdp_host_pl_play(index: i32) {
         with(|h| {
