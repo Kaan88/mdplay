@@ -97,11 +97,12 @@ impl App {
         true
     }
 
-    /// Title `i`'s menu could not be shown (no rows, a failed build): the keyboard stays on the
-    /// titles there and a hidden bar stays in sight, rather than everything vanishing.
-    pub fn bar_open_failed(&mut self, i: usize) {
+    /// Title `i`'s menu could not be shown (no rows, a failed build): a hidden bar stays in sight
+    /// and, when the keyboard asked, the keyboard stays on that title, rather than all vanishing.
+    pub fn bar_open_failed(&mut self, i: usize, keyboard: bool) {
         if i < self.bar.len() {
-            self.bar.focus = Some(i);
+            // A pointer's open leaves no keyboard on the titles.
+            self.bar.focus = keyboard.then_some(i);
             self.bar.shown = true;
             self.dirty = true;
         }

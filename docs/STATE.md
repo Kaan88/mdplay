@@ -52,7 +52,7 @@ first paint, not in `ui_init`.
 selecting its album, collapsing, a setting for the art column, the command palette, elements
 in the other slots, playlist tabs, inline search and drag and drop.
 
-**Tests: 453** unit tests (beside each module), the shot runner (65 states) and the shim's
+**Tests: 454** unit tests (beside each module), the shot runner (65 states) and the shim's
 `pure_test`. Every fix has a test that fails with it reverted.
 
 ## Releases
@@ -62,12 +62,12 @@ is released until the owner names a version. `release.yml` and its recovery: `do
 
 ## What was verified, and what was not
 
-Verified on Windows for L2 (2026-11-25): fmt and clippy clean; 453 tests (the mockup's 208);
+Verified on Windows for L2 (2026-11-25): fmt and clippy clean; 454 tests (the mockup's 208);
 `test-shim.ps1`; 65 shots, the seven `menubar-*` looked at; the DLL 3734 KB (3692 before).
 An Opus review against the prototype found twelve faults (Alt with Ctrl, F10's release, a taken
 chord's beep, a right press under a hidden bar's menu, the playlist not re-read when the row
 comes or goes, the toolbar's 14 px, flush menus and others), all fixed, each test failing with
-its fix reverted. On the testbed: foobar2000's real six menus with their shortcuts and
+its fix reverted; a re-review found one more (Alt's release eaten), fixed. On the testbed: foobar2000's real six menus with their shortcuts and
 submenus; Alt, Enter, Right, Escape, Alt+P, F10 down and up, and Play run from Playback, all as
 posted messages.
 

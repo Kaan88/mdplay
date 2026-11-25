@@ -157,6 +157,18 @@ fn a_chord_foobar2000_took_swallows_its_character_and_one_mdplay_used_does_not()
 }
 
 #[test]
+fn alts_own_press_consumed_by_an_open_menu_still_taps_on_release() {
+    let mut k = AltKeys::default();
+    k.down(ALT, false, false);
+    k.sys_down_taken(ALT, true, false);
+    assert!(!k.up_eaten(ALT), "Alt's release is never eaten");
+    assert!(
+        k.up_is_tap(ALT, false),
+        "it closes the menu or leaves the titles"
+    );
+}
+
+#[test]
 fn the_release_of_an_f10_mdplay_took_is_eaten_once() {
     let mut k = AltKeys::default();
     k.down(F10, false, false);

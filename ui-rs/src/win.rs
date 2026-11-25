@@ -197,7 +197,7 @@ fn run_actions() {
                         shown
                     });
                     if !shown {
-                        with_app(|a| a.bar_open_failed(menu));
+                        with_app(|a| a.bar_open_failed(menu, keyboard));
                     }
                 }
                 Action::Caption { dark, bar, text } => {

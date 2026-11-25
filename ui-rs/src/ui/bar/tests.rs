@@ -445,9 +445,13 @@ fn a_menu_that_cannot_open_leaves_the_keyboard_on_its_title() {
     assert!(a.key_down(VK_DOWN, Mods::NONE));
     actions(&mut a);
     // win.rs calls this when the shim built nothing or the rows were no menu.
-    a.bar_open_failed(1);
+    a.bar_open_failed(1, true);
     assert_eq!((a.bar.focus, a.bar.shown), (Some(1), true));
     assert_eq!(a.title_rects().len(), 6, "the hidden bar still shows");
+    // From a press on a title: the bar stays, the keyboard is not put on it.
+    a.bar_leave();
+    a.bar_open_failed(2, false);
+    assert_eq!((a.bar.focus, a.bar.shown), (None, true));
 }
 
 #[test]

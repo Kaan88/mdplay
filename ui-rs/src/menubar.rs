@@ -273,7 +273,10 @@ impl AltKeys {
     /// shortcuts, took it.
     pub fn sys_down_taken(&mut self, vk: u32, mdplay: bool, host: bool) {
         self.chord_taken = host;
-        self.eat_up = (mdplay || host).then_some(vk);
+        // A modifier's release is never eaten: Alt's is the tap that closes a menu or leaves the
+        // titles, whoever consumed its press.
+        let modifier = matches!(vk, 0x10..=0x12 | 0xA0..=0xA5);
+        self.eat_up = ((mdplay || host) && !modifier).then_some(vk);
     }
 
     /// A key released: true when it is Alt's after a tap.
