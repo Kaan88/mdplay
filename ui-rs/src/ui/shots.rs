@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 114] = [
+const NAMES: [&str; 119] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -125,6 +125,11 @@ const NAMES: [&str; 114] = [
     "dui-editing",
     "dui-missing",
     "dui-edit-menu",
+    "spectrum",
+    "spectrum-light",
+    "spectrum-cards",
+    "spectrum-150",
+    "spectrum-still",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -163,6 +168,19 @@ fn host(playing: Option<(f64, f64, bool)>) {
             )
         });
     }
+}
+
+/// Half an FFT of 2048 at 44.1 kHz shaped like a track: loud in the bass, falling off toward the
+/// top, with a few peaks; `gain` scales it.
+fn track_bins(gain: f32) -> Vec<f32> {
+    (0..1024)
+        .map(|i| {
+            let hz = (i as f32 + 0.5) * 22_050.0 / 1024.0;
+            let tilt = -16.0 - 5.5 * (hz / 60.0).max(1.0).log2();
+            let ripple = 6.0 * (hz.ln() * 5.3).sin() + 4.0 * (hz.ln() * 13.1).cos();
+            gain * 10f32.powf((tilt + ripple) / 20.0)
+        })
+        .collect()
 }
 
 fn new_app(w: u32, h: u32, scale: f32) -> App {
@@ -1696,6 +1714,44 @@ fn the_shots_render_and_each_state_looks_different() {
     let spectrum = a.edit_cascade().menu(2).expect("the group").row_rect(0);
     hover_at(&mut a, spectrum.cx(), spectrum.cy());
     shot("dui-edit-menu", &mut a);
+
+    // mdplay's own spectrum and peak meter (D-040), its tab the one showing: a track's spectrum,
+    // louder a moment ago, so the caps hold above the bars and the meters' above theirs; Light,
+    // Cards, at 150%; and at rest (stopped), the caps on the floor.
+    let spectrum =
+        |look: &dyn Fn(&mut crate::look::Look), w: u32, h: u32, scale: f32, play: bool| {
+            host(play.then_some((61.0, 245.0, false)));
+            grouped_playlist(&[14, 15, 16], 15, 12);
+            let mut a = new_app(w, h, scale);
+            set_look(&mut a, look);
+            let mut l = Layout::default_layout();
+            let (path, i) = l
+                .stack_of(crate::spectrum::ELEMENT)
+                .expect("a Spectrum tab");
+            assert!(l.set_active(&path, i));
+            a.set_layout(l);
+            a.refresh();
+            a.paint();
+            for (frames, gain, peaks) in [(8, 1.0, [0.92, 0.81]), (5, 0.35, [0.55, 0.48])] {
+                fake::with(|h| h.vis = Some((track_bins(gain), peaks, 44_100)));
+                for _ in 0..frames {
+                    a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+                    a.frame_due();
+                    a.paint();
+                }
+            }
+            a
+        };
+    let mut a = spectrum(&|_| {}, 1100, 700, 1.0, true);
+    shot("spectrum", &mut a);
+    let mut a = spectrum(&|l| l.base.scheme = Scheme::Light, 1100, 700, 1.0, true);
+    shot("spectrum-light", &mut a);
+    let mut a = spectrum(&|l| l.depth = Depth::Cards, 1100, 700, 1.0, true);
+    shot("spectrum-cards", &mut a);
+    let mut a = spectrum(&|_| {}, 1650, 1050, 1.5, true);
+    shot("spectrum-150", &mut a);
+    let mut a = spectrum(&|_| {}, 1100, 700, 1.0, false);
+    shot("spectrum-still", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

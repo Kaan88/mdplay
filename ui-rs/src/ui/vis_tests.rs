@@ -1,0 +1,326 @@
+//! mdplay's own spectrum in the window (D-040): when it reads, moves and is drawn.
+
+use super::*;
+use crate::host::fake;
+use crate::spectrum;
+
+/// The default layout with the Spectrum tab the one showing.
+fn spectrum_layout() -> Layout {
+    let mut l = Layout::default_layout();
+    let (path, i) = l.stack_of(spectrum::ELEMENT).expect("a Spectrum tab");
+    assert!(l.set_active(&path, i));
+    l
+}
+
+/// Loud bins everywhere and both channels near full: every bar and meter has somewhere to go.
+fn loud() {
+    fake::with(|h| h.vis = Some((vec![0.25; 1024], [0.9, 0.8], 44_100)));
+}
+
+/// An app over `lay`, playing, painted once, the host's calls taken.
+fn playing(lay: Layout) -> App {
+    fake::reset();
+    fake::play(10.0, 180.0, false);
+    loud();
+    let mut a = App::new(1.0, 1100, 700);
+    a.set_layout(lay);
+    a.refresh();
+    a.paint();
+    calls();
+    a
+}
+
+/// The visualisation calls since the last ask.
+fn calls() -> Vec<String> {
+    fake::with(|h| {
+        let all = std::mem::take(&mut h.calls);
+        all.into_iter().filter(|c| c.starts_with("vis_")).collect()
+    })
+}
+
+/// The frame timer fires `ms` after now.
+fn frame(a: &mut App, ms: u64) {
+    a.moving.clock.advance_ms(ms);
+    a.frame_due();
+}
+
+#[test]
+fn a_spectrum_that_does_not_show_reads_nothing_and_asks_for_no_frame() {
+    // The default layout: its Spectrum is a tab behind Now playing.
+    let mut a = playing(Layout::default_layout());
+    assert_eq!(a.next_frame(), None);
+    frame(&mut a, 40);
+    a.paint();
+    assert!(calls().is_empty());
+}
+
+#[test]
+fn a_spectrum_that_shows_reads_each_frame_while_it_plays_and_its_bars_rise() {
+    let mut a = playing(spectrum_layout());
+    assert!(
+        a.next_frame().is_some(),
+        "playing and shown: a frame is due"
+    );
+    frame(&mut a, 0);
+    assert_eq!(calls(), ["vis_read"]);
+    assert!(a.vis.levels.bars.iter().all(|v| *v > 0.0));
+    assert!(a.vis.levels.meters[0] > a.vis.levels.meters[1]);
+    a.paint();
+    let next = a.next_frame().expect("the next frame");
+    let now = mdshared_ui::anim::Clock::now(&a.moving.clock);
+    assert_eq!(
+        next.saturating_duration_since(now).as_millis(),
+        spectrum::FRAME_MS as u128,
+        "30 a second"
+    );
+    frame(&mut a, spectrum::FRAME_MS);
+    assert_eq!(calls(), ["vis_read"]);
+}
+
+#[test]
+fn a_frame_another_motion_asked_for_early_is_not_a_step() {
+    let mut a = playing(spectrum_layout());
+    frame(&mut a, 0);
+    a.paint();
+    let after_one = a.vis.levels.bars[10];
+    calls();
+    frame(&mut a, 10);
+    assert!(calls().is_empty(), "not due yet");
+    assert_eq!(a.vis.levels.bars[10], after_one, "the bars did not move on");
+}
+
+#[test]
+fn paused_it_reads_nothing_and_settles_then_lets_the_stream_go() {
+    let mut a = playing(spectrum_layout());
+    frame(&mut a, 0);
+    a.paint();
+    fake::play(10.0, 180.0, true);
+    a.refresh();
+    a.paint();
+    calls();
+    let mut n = 0;
+    while a.next_frame().is_some() {
+        frame(&mut a, spectrum::FRAME_MS);
+        a.paint();
+        n += 1;
+        assert!(n < 200, "it settles");
+    }
+    let c = calls();
+    assert!(!c.contains(&"vis_read".to_string()), "{c:?}");
+    assert_eq!(c, ["vis_close"], "let go once, when it came to rest");
+    let lv = &a.vis.levels;
+    assert!(
+        lv.bars
+            .iter()
+            .chain(&lv.caps)
+            .chain(&lv.meters)
+            .chain(&lv.meter_caps)
+            .all(|v| *v == 0.0)
+    );
+}
+
+#[test]
+fn the_stream_goes_when_the_pane_stops_showing_and_layout_editing_stops_it() {
+    let mut a = playing(spectrum_layout());
+    frame(&mut a, 0);
+    a.paint();
+    calls();
+    // Another tab chosen: no more frames, the stream let go.
+    a.set_layout(Layout::default_layout());
+    a.paint();
+    assert_eq!(calls(), ["vis_close"]);
+    assert_eq!(a.next_frame(), None);
+    // Back, then Layout Editing Mode: the same.
+    a.set_layout(spectrum_layout());
+    a.paint();
+    frame(&mut a, 0);
+    a.paint();
+    calls();
+    a.enter_edit();
+    a.paint();
+    assert_eq!(calls(), ["vis_close"]);
+    assert_eq!(a.next_frame(), None);
+}
+
+#[test]
+fn a_frame_of_the_spectrum_alone_paints_its_pane_and_nothing_else() {
+    let mut a = playing(spectrum_layout());
+    let r = a.vis_rect().expect("shown");
+    frame(&mut a, 0);
+    assert!(!a.dirty, "only its pane is asked for");
+    let px = |a: &App, x: f32, y: f32| {
+        let i = (y as usize * a.bmp.width as usize + x as usize) * 4;
+        a.bmp.pixels[i..i + 4].to_vec()
+    };
+    // A mark outside the pane: a whole paint would draw over it.
+    let (ox, oy) = (5.0, r.y + 5.0);
+    let marked = [1, 2, 3, 255];
+    let i = (oy as usize * a.bmp.width as usize + ox as usize) * 4;
+    a.bmp.pixels[i..i + 4].copy_from_slice(&marked);
+    let inside_before = a.bmp.pixels.clone();
+    let (x0, y0) = (r.x.floor() as i32, r.y.floor() as i32);
+    let (x1, y1) = (r.right().ceil() as i32, r.bottom().ceil() as i32);
+    assert_eq!(a.vis_dirty_px(), Some([x0, y0, x1 - x0, y1 - y0]));
+    a.paint();
+    assert_eq!(px(&a, ox, oy), marked, "outside the pane: untouched");
+    assert_ne!(a.bmp.pixels, inside_before, "the bars were drawn");
+    assert!(a.next_frame().is_some(), "and the next one asked for");
+
+    // With a menu open the frame is the whole window's.
+    let l = a.geom();
+    a.mouse_down(l.menu.cx() as i32, l.menu.cy() as i32);
+    a.mouse_up(l.menu.cx() as i32, l.menu.cy() as i32);
+    a.paint();
+    frame(&mut a, spectrum::FRAME_MS);
+    assert!(a.dirty, "a popup is open: everything is drawn");
+    assert_eq!(a.vis_dirty_px(), None);
+}
+
+#[test]
+fn the_pane_sent_alone_is_in_device_pixels() {
+    fake::reset();
+    fake::play(10.0, 180.0, false);
+    loud();
+    let mut a = App::new(1.5, 1650, 1050);
+    a.set_layout(spectrum_layout());
+    a.refresh();
+    a.paint();
+    frame(&mut a, 0);
+    let r = a.vis_rect().unwrap();
+    let [x, y, w, h] = a.vis_dirty_px().expect("its pane alone");
+    assert_eq!(
+        (x, y),
+        ((r.x * 1.5).floor() as i32, (r.y * 1.5).floor() as i32)
+    );
+    assert!(w as f32 >= r.w * 1.5 && h as f32 >= r.h * 1.5);
+}
+
+#[test]
+fn stopped_with_nothing_up_it_asks_for_nothing() {
+    let mut a = playing(spectrum_layout());
+    fake::with(|h| h.state = 0);
+    a.refresh();
+    a.paint();
+    assert_eq!(a.next_frame(), None);
+    assert!(calls().is_empty(), "never read, never opened");
+}
+
+/// A window system that shows the backdrop.
+struct Shows;
+
+impl mdshared_ui::frost::System for Shows {
+    fn available(&mut self) -> bool {
+        true
+    }
+    fn set(&mut self, _: mdshared_app::backdrop::Backdrop) -> bool {
+        true
+    }
+}
+
+/// An app over the spectrum's layout in `depth` and `scheme` at `scale`, playing, focused with the
+/// backdrop showing if `frosted` (the look's Acrylic), its first frame stepped and painted whole.
+fn styled(depth: Depth, scheme: mdshared_ui::appearance::Scheme, scale: f32, frosted: bool) -> App {
+    fake::reset();
+    fake::play(10.0, 180.0, false);
+    loud();
+    let mut a = App::new(scale, (1100.0 * scale) as u32, (700.0 * scale) as u32);
+    a.look.depth = depth;
+    a.look.base.scheme = scheme;
+    a.apply_look();
+    a.set_layout(spectrum_layout());
+    a.refresh();
+    a.paint();
+    if frosted {
+        a.set_focused(true);
+        a.sync_frost(&mut Shows);
+        a.paint();
+        assert!(a.frosted().is_some(), "the backdrop shows");
+    }
+    frame(&mut a, 0);
+    a.dirty = true;
+    a.paint();
+    a
+}
+
+#[test]
+fn a_frame_of_the_pane_alone_is_the_same_picture_as_the_whole_window_painted() {
+    use mdshared_ui::appearance::Scheme;
+    for depth in [Depth::Tones, Depth::TonesShadows, Depth::Cards] {
+        for scheme in [Scheme::Dark, Scheme::Light] {
+            for (scale, frosted) in [(1.0, false), (1.5, false), (1.0, true), (1.5, true)] {
+                let mut a = styled(depth, scheme, scale, frosted);
+                frame(&mut a, spectrum::FRAME_MS);
+                assert!(
+                    a.vis_dirty_px().is_some(),
+                    "{depth:?}: a frame of the pane alone"
+                );
+                a.paint();
+                let alone = a.bmp.pixels.clone();
+                a.dirty = true;
+                a.paint();
+                // Alpha too: it carries the backdrop's marks.
+                let differ = alone
+                    .chunks(4)
+                    .zip(a.bmp.pixels.chunks(4))
+                    .filter(|(x, y)| x != y)
+                    .count();
+                assert_eq!(
+                    differ, 0,
+                    "{depth:?} {scheme:?} at {scale}, frosted {frosted}: pixels differ"
+                );
+            }
+        }
+    }
+}
+
+/// Puts the app in a state.
+type Setup = fn(&mut App);
+
+#[test]
+fn anything_else_moving_or_over_the_pane_makes_the_frame_the_whole_windows() {
+    let cases: [(&str, Setup); 4] = [
+        ("an animation", |a| a.moving.anim_busy = true),
+        ("a divider under the pointer", |a| {
+            let area = a.main_rect();
+            a.hover_split = a.lay.solve(area).splitters().into_iter().next();
+            assert!(a.hover_split.is_some());
+        }),
+        ("a playlist's name edited", |a| {
+            fake::fake_playlists(2);
+            a.event(crate::host::EV_PLAYLISTS, 0.0);
+            a.refresh();
+            a.start_rename(0, true);
+            assert!(a.rename.is_some());
+        }),
+        ("the Look dialog", |a| {
+            a.open_look();
+            assert!(a.look_open());
+        }),
+    ];
+    for (what, set) in cases {
+        let mut a = playing(spectrum_layout());
+        frame(&mut a, 0);
+        a.paint();
+        // Come between a frame and its paint: the paint is the window's.
+        frame(&mut a, spectrum::FRAME_MS);
+        set(&mut a);
+        a.dirty = false;
+        assert_eq!(a.vis_dirty_px(), None, "{what}");
+        // And at the next frame (a paint asks the animator again, so the state is set again).
+        a.paint();
+        set(&mut a);
+        a.dirty = false;
+        frame(&mut a, spectrum::FRAME_MS);
+        assert!(a.dirty, "{what}: the whole window is painted");
+    }
+}
+
+#[test]
+fn a_frame_while_an_animation_runs_paints_the_window_whether_or_not_the_spectrum_shows() {
+    // The default layout: the spectrum is a tab behind, so only the animation asks for frames.
+    let mut a = playing(Layout::default_layout());
+    a.moving.anim_busy = true;
+    a.dirty = false;
+    frame(&mut a, 16);
+    assert!(a.dirty, "the animation's next frame is drawn");
+}

@@ -278,6 +278,21 @@ void    mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uin
 // Layout Editing Mode on (1) or off (0): what an element's is_edit_mode_enabled answers.
 void    mdp_host_dui_edit_mode(int32_t on);
 
+// ---- the visualisation stream (Phase 4, D-040) ---------------------------------------------
+#define MDP_VIS_FFT     2048           // the FFT size asked for: MDP_VIS_BINS bins
+#define MDP_VIS_BINS    1024           // spectrum bins handed over at most
+#define MDP_VIS_PEAK_S  (1.0 / 30.0)   // seconds of samples the peaks are taken over
+
+// Main thread. The spectrum of what plays now (foobar2000's visualisation stream, made at the first
+// call): each bin's magnitude, 0 to 1, the loudest channel's, from 0 Hz up to half of `*rate`, into
+// `bins` (cap of them at most); the largest sample of the last MDP_VIS_PEAK_S seconds of the first
+// two channels into peaks[0] and peaks[1] (a mono track's twice), 0 to 1; the sample rate into
+// `*rate`. The bins written, or 0 with nothing to show (stopped, just started, after a seek, a
+// NULL pointer, cap <= 0), peaks and rate then 0.
+int32_t mdp_host_vis_read(float* bins, int32_t cap, float* peaks, uint32_t* rate);
+// Main thread. The stream let go (the spectrum is not shown): foobar2000 stops keeping data for it.
+void    mdp_host_vis_close(void);
+
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------
 #define MDP_ART_SIZE_MAX   512          // a thumbnail's side in pixels at most
 #define MDP_ART_BYTES_MAX  (16u << 20)  // a picture's bytes at most; a bigger one is "no art"

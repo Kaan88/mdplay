@@ -53,6 +53,9 @@ pub(crate) struct Moving {
     pub clock: MotionClock,
     /// When the next frame is due, from the last paint; none while nothing moves.
     pub next: Option<Instant>,
+    /// The animator asked for a frame at the last full paint: a frame of the spectrum alone
+    /// would leave its motion behind (D-040).
+    pub anim_busy: bool,
     /// The tests' switch: motion is off in a test (every value at its target) unless it is set.
     pub in_tests: bool,
     /// The menu drawn last frame: what is open (`MenuKey`) and everything it covered, its tab
@@ -75,6 +78,7 @@ impl Moving {
             anim: Animator::new(),
             clock: MotionClock::default(),
             next: None,
+            anim_busy: false,
             in_tests: false,
             drawn: None,
             ghost: None,
@@ -130,6 +134,14 @@ impl App {
     /// The frame the animator asked for is due: the window is painted again.
     pub fn frame_due(&mut self) {
         self.row_drag_frame();
-        self.dirty = true;
+        if self.moving.anim_busy || self.row_drag.is_some() {
+            self.dirty = true;
+        }
+        // The spectrum's frame (D-040): its pane alone when nothing else needs drawing, else the
+        // whole window.
+        self.vis_frame();
+        if self.vis.pending && !self.vis_alone() {
+            self.dirty = true;
+        }
     }
 }

@@ -1,0 +1,189 @@
+use super::*;
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
+
+#[test]
+fn frequencies_sit_on_a_log_scale_from_30_hz_to_16_khz() {
+    assert_eq!(freq_pos(LO_HZ), 0.0);
+    assert_eq!(freq_pos(HI_HZ), 1.0);
+    assert_eq!(freq_pos(10.0), 0.0, "below the range: the left edge");
+    assert_eq!(freq_pos(40_000.0), 1.0);
+    // A decade is the same width wherever it is.
+    let d1 = freq_pos(1000.0) - freq_pos(100.0);
+    let d2 = freq_pos(10_000.0) - freq_pos(1000.0);
+    assert!(close(d1, d2), "{d1} {d2}");
+}
+
+#[test]
+fn a_magnitude_is_read_in_decibels_between_the_floor_and_the_top() {
+    for nothing in [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(db_level(nothing, FLOOR_DB, TOP_DB), 0.0, "{nothing}");
+    }
+    let at = |db: f32| 10f32.powf(db / 20.0);
+    assert!(close(db_level(at(FLOOR_DB), FLOOR_DB, TOP_DB), 0.0));
+    assert!(close(db_level(at(TOP_DB), FLOOR_DB, TOP_DB), 1.0));
+    assert!(close(db_level(at(-42.0), FLOOR_DB, TOP_DB), 0.5));
+    assert_eq!(db_level(1.0, FLOOR_DB, TOP_DB), 1.0, "past the top: full");
+    assert_eq!(
+        db_level(at(-90.0), FLOOR_DB, TOP_DB),
+        0.0,
+        "under the floor: none"
+    );
+    assert!(close(meter_level(1.0), 1.0));
+    assert!(close(meter_level(at(-24.0)), 0.5));
+    assert_eq!(meter_level(at(-60.0)), 0.0);
+}
+
+/// Half an FFT of 2048 at 44.1 kHz with one loud bin at `hz`, the rest at -90 dB.
+fn tone(hz: f32) -> Vec<f32> {
+    let mut bins = vec![10f32.powf(-90.0 / 20.0); 1024];
+    bins[(hz / (22_050.0 / 1024.0)) as usize] = 0.5;
+    bins
+}
+
+#[test]
+fn a_tone_lights_the_bar_of_its_frequency_and_no_other() {
+    let b = bands(&tone(1000.0), 44_100);
+    let lit: Vec<usize> = (0..BANDS).filter(|i| b[*i] > 0.0).collect();
+    assert!(!lit.is_empty() && lit.len() <= 2, "{lit:?}");
+    let at = (freq_pos(1000.0) * BANDS as f32) as usize;
+    assert!(lit.contains(&at), "1 kHz is bar {at}: {lit:?}");
+    assert!(close(b[at], db_level(0.5, FLOOR_DB, TOP_DB)));
+    // The low bars, narrower than a bin, each take the bin they start in.
+    let low = bands(&tone(60.0), 44_100);
+    assert!(low.iter().any(|v| *v > 0.0));
+}
+
+#[test]
+fn nothing_past_half_the_rate_and_nothing_from_nothing() {
+    // At 8 kHz the bins stop at 4 kHz: the bars above it stay empty, however loud the bins.
+    let loud = vec![1.0_f32; 512];
+    let b = bands(&loud, 8000);
+    let edge = (freq_pos(4000.0) * BANDS as f32) as usize;
+    assert!(b[..edge].iter().all(|v| *v == 1.0));
+    assert!(b[edge + 1..].iter().all(|v| *v == 0.0), "{b:?}");
+    assert_eq!(bands(&[], 44_100), [0.0; BANDS]);
+    assert_eq!(bands(&loud, 0), [0.0; BANDS]);
+    // A bin that is not a number is passed over.
+    let mut odd = tone(1000.0);
+    odd.iter_mut().for_each(|v| *v = f32::NAN);
+    assert_eq!(bands(&odd, 44_100), [0.0; BANDS]);
+}
+
+#[test]
+fn bars_rise_most_of_the_way_fall_steadily_and_their_caps_hold_then_fall() {
+    let mut lv = Levels::default();
+    let mut target = [0.0; BANDS];
+    target[5] = 1.0;
+    assert!(lv.step(Some((&target, [0.0; 2])), 0.033));
+    assert!(close(lv.bars[5], 0.6), "60% of the way: {}", lv.bars[5]);
+    lv.step(Some((&target, [0.0; 2])), 0.033);
+    assert!(close(lv.bars[5], 0.84));
+    assert!(close(lv.caps[5], 0.84), "the cap rides the bar up");
+    // Silence: the bar falls 1.6 a second; the cap holds half a second (steps of a 32nd, exact in
+    // binary).
+    let s = 0.03125;
+    lv.step(None, s);
+    assert!(close(lv.bars[5], 0.79));
+    assert!(close(lv.caps[5], 0.84));
+    for _ in 0..15 {
+        lv.step(None, s);
+    }
+    assert!(close(lv.bars[5], 0.04), "{}", lv.bars[5]);
+    assert!(close(lv.caps[5], 0.84), "held: {}", lv.caps[5]);
+    lv.step(None, s); // the half second is out: 0.7 a second
+    assert!(close(lv.caps[5], 0.818125), "{}", lv.caps[5]);
+    assert_eq!(lv.bars[5], 0.0);
+    // Everything comes to rest, and then nothing moves.
+    let mut n = 0;
+    while lv.step(None, 0.1) {
+        n += 1;
+        assert!(n < 100);
+    }
+    assert_eq!(lv, Levels::default().with_hold_spent(&lv));
+}
+
+#[test]
+fn meters_jump_up_and_fall_with_their_caps_behind() {
+    let mut lv = Levels::default();
+    lv.step(Some((&[0.0; BANDS], [0.9, 0.5])), 0.033);
+    assert_eq!(lv.meters, [0.9, 0.5], "a peak shows at once");
+    assert_eq!(lv.meter_caps, [0.9, 0.5]);
+    lv.step(None, 0.05);
+    assert!(close(lv.meters[0], 0.84), "1.2 a second: {}", lv.meters[0]);
+    assert!(
+        close(lv.meter_caps[0], 0.88),
+        "the cap 0.4 a second: {}",
+        lv.meter_caps[0]
+    );
+}
+
+#[test]
+fn a_step_of_no_time_a_huge_one_or_one_that_is_not_a_number_is_held_in_bounds() {
+    let mut lv = Levels::default();
+    lv.step(Some((&[1.0; BANDS], [1.0, 1.0])), 0.033);
+    let before = lv.clone();
+    lv.step(None, f32::NAN);
+    assert_eq!(lv.bars, before.bars, "no time passed");
+    lv.step(None, 1000.0);
+    assert!(
+        close(lv.bars[0], before.bars[0] - FALL * 0.05),
+        "at most a twentieth of a second, as the prototype's"
+    );
+    // Targets past the range are held to it.
+    let mut lv = Levels::default();
+    lv.step(Some((&[7.0; BANDS], [-3.0, 9.0])), 0.033);
+    assert!(lv.bars.iter().all(|v| *v <= 1.0) && lv.meters == [0.0, 1.0]);
+}
+
+impl Levels {
+    /// `self` with the caps' hold times of `other`, which are not drawn.
+    fn with_hold_spent(mut self, other: &Levels) -> Levels {
+        self.hold = other.hold;
+        self
+    }
+}
+
+#[test]
+fn the_pane_is_the_page_and_its_bars_stand_square_on_the_baseline() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    let skin = crate::look::Look::default().skin(None, None);
+    assert!(skin.radius >= 2.0, "rounded corners to look for");
+    let mut bmp = Bitmap::new(600, 200);
+    let mut gfx = Gfx::new();
+    let r = Rect::new(0.0, 0.0, 600.0, 200.0);
+    let lv = Levels {
+        bars: [0.5; BANDS],
+        meters: [0.5; 2],
+        ..Levels::default()
+    };
+    paint(&mut Painter::new(&mut bmp, &mut gfx, 1.0), r, &lv, &skin);
+    let at = |x: f32, y: f32| {
+        let i = (y as usize * 600 + x as usize) * 4;
+        [bmp.pixels[i + 2], bmp.pixels[i + 1], bmp.pixels[i]]
+    };
+    // The prototype's pane is the page, framed by nothing of its own.
+    assert_eq!(at(1.0, 1.0), skin.pal.page);
+    assert_eq!(at(599.0, 199.0), skin.pal.page);
+    // The canvas, as `paint` places it: the first bar and the left meter, on the baseline.
+    let c = Rect::new(16.0, 10.0, 568.0, 180.0);
+    let base = c.bottom() - 14.0;
+    let bw = (c.w - METERS_W - 14.0) / BANDS as f32;
+    let foot = |x: f32| at(x, base - 0.5);
+    let top = |x: f32, h: f32| at(x, base - h + 0.5);
+    let span = base - (c.y + 4.0);
+    let (bar, meter) = (c.x + 1.0, c.right() - METERS_W + 6.0);
+    // Feet square: the very corner pixel is filled as the middle is.
+    assert_eq!(foot(bar), foot(bar + bw / 2.0), "the bar's foot corner");
+    assert_eq!(
+        foot(meter),
+        foot(meter + METER_W / 2.0),
+        "the meter's foot corner"
+    );
+    // Tops round: the very corner pixel is not.
+    assert_eq!(top(bar, 0.5 * span), skin.pal.page, "the bar's top corner");
+    assert_ne!(top(bar + bw / 2.0, 0.5 * span), skin.pal.page);
+}

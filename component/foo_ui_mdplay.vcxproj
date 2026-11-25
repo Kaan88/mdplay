@@ -74,11 +74,13 @@
     <ClCompile Include="src\ui.cpp" />
     <ClCompile Include="src\host.cpp" />
     <ClCompile Include="src\dui.cpp" />
+    <ClCompile Include="src\vis.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\stdafx.h" />
     <ClInclude Include="src\mdplay_abi.h" />
     <ClInclude Include="src\dui.h" />
+    <ClInclude Include="src\vis.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="third_party\foobar2000_sdk\foobar2000\SDK\foobar2000_SDK.vcxproj">

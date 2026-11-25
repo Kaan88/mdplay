@@ -26,6 +26,7 @@ mod frost;
 mod motion;
 mod pltabs;
 mod rowdrag;
+mod vis;
 pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
 use mdshared_ui::chrome::WinButton;
@@ -589,6 +590,8 @@ pub struct App {
     palette: Option<cmdpal::PaletteOpen>,
     /// foobar2000's own elements hosted in the layout (D-039).
     dui: dui::Hosted,
+    /// mdplay's own spectrum and peak meter (D-040).
+    vis: vis::Vis,
     pub pending: Vec<Action>,
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
@@ -661,6 +664,7 @@ impl App {
             pls_middle: None,
             palette: None,
             dui: dui::Hosted::default(),
+            vis: vis::Vis::default(),
         };
         app.skin = app.look.skin(app.system_accent, None);
         app.lay.set_gap(app.skin.depth.split_gap());
@@ -989,6 +993,12 @@ impl App {
     // ---- painting ----
 
     pub fn paint(&mut self) {
+        // A frame of the spectrum alone (D-040): its pane, and nothing else, drawn again.
+        if self.vis_alone() {
+            self.paint_vis();
+            return;
+        }
+        self.vis.pending = false;
         let caption_h = self.caption_h();
         self.measure_bar();
         self.follow_bar_space();
@@ -1318,6 +1328,7 @@ impl App {
             pls: &self.playlists,
             pv: pls_view,
             dui: &self.dui,
+            vis: &self.vis.levels,
             dui_hidden: self.editing || self.look_form.is_some(),
         };
         paint_layout(
@@ -1510,10 +1521,17 @@ impl App {
         self.moving.drawn = drawn;
         self.moving.top_only = top_only;
         // A row drag held at an edge scrolls on the same one-shot frame timer (D-036).
-        self.moving.next = match (self.moving.anim.end_frame(), self.row_drag_next()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let anim_next = self.moving.anim.end_frame();
+        self.moving.anim_busy = anim_next.is_some();
+        // The spectrum's frames ride the same timer (D-040); its stream goes when it is not shown.
+        let vis_next = self.vis_next();
+        if vis_next.is_none() {
+            self.vis_rest();
+        }
+        self.moving.next = [anim_next, self.row_drag_next(), vis_next]
+            .into_iter()
+            .flatten()
+            .min();
         self.dirty = false;
     }
 
@@ -3194,6 +3212,8 @@ struct Elems<'a> {
     /// dialog), when their panes show their names instead.
     dui: &'a dui::Hosted,
     dui_hidden: bool,
+    /// The spectrum's levels (D-040).
+    vis: &'a crate::spectrum::Levels,
 }
 
 fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Skin, m: &mut Moved) {
@@ -3207,6 +3227,9 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Ski
         }
         Some(s) if s.element == plists::ELEMENT => {
             pltabs::paint_list(p, r, el.pls, &el.pv, skin, m)
+        }
+        Some(s) if s.element == crate::spectrum::ELEMENT => {
+            crate::spectrum::paint(p, r, el.vis, skin)
         }
         Some(s) if dui::guid_of(&s.element).is_some() => panel(
             p,
@@ -3266,6 +3289,8 @@ mod shots;
 mod tests;
 #[cfg(test)]
 mod tools_tests;
+#[cfg(test)]
+mod vis_tests;
 
 /// The shadows the bars cast on the panes between them (D-024's tones and shadows): one smooth
 /// falloff under the top bars, 12 px, and a shorter one above the status bar, 8 px. Each device

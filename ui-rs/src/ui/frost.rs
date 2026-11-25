@@ -117,12 +117,30 @@ fn leaves(s: &Solved, out: &mut Vec<Rect>) {
 /// Marks the chrome of a frame just drawn (and nothing over it yet) for the window to key out,
 /// and returns where it lies in device px. Nothing is marked while the chrome is not frosted.
 pub(super) fn mark_chrome(p: &mut Painter, c: &Chrome) -> Vec<Area> {
+    mark_chrome_within(p, c, (0, 0, i32::MAX, i32::MAX))
+}
+
+/// `mark_chrome` for the device px of `within` alone (x0, y0, x1, y1): what a whole paint marks
+/// there, for a frame that repainted only that part (the spectrum's pane, D-040).
+pub(super) fn mark_chrome_within(
+    p: &mut Painter,
+    c: &Chrome,
+    within: (i32, i32, i32, i32),
+) -> Vec<Area> {
     if !c.on {
         return Vec::new();
     }
+    let cut = |d: (i32, i32, i32, i32)| {
+        (
+            d.0.max(within.0),
+            d.1.max(within.1),
+            d.2.min(within.2),
+            d.3.min(within.3),
+        )
+    };
     let mut areas = Vec::new();
     let mut mark = |p: &mut Painter, r: Rect| {
-        let d = p.dev_rect(r);
+        let d = cut(p.dev_rect(r));
         frost::mark(p.bmp, d);
         let u = |v: i32| v.max(0) as usize;
         areas.push((u(d.0), u(d.1), u(d.2), u(d.3)));
@@ -135,7 +153,7 @@ pub(super) fn mark_chrome(p: &mut Painter, c: &Chrome) -> Vec<Area> {
         let corner = (r.2 - r.0).max(0) + 1;
         for card in cards {
             let d = p.dev_rect(*card);
-            unmark_card(p.bmp, d, c.bar, corner);
+            unmark_card(p.bmp, d, cut(d), c.bar, corner);
         }
     }
     // Then the bars and, as the look says, the art pane, whether it is a card or not.
@@ -149,10 +167,17 @@ pub(super) fn mark_chrome(p: &mut Painter, c: &Chrome) -> Vec<Area> {
 /// `corner` device px of a corner, which are the corners rounded off (`round_off`) and stay
 /// chrome. Anything else of the bars' tone inside the card (a chip of Layout Editing Mode) is
 /// the card's.
-fn unmark_card(bmp: &mut mdshared_text::Bitmap, d: (i32, i32, i32, i32), bar: Rgb, corner: i32) {
+/// Only the pixels inside `only` are touched.
+fn unmark_card(
+    bmp: &mut mdshared_text::Bitmap,
+    d: (i32, i32, i32, i32),
+    only: (i32, i32, i32, i32),
+    bar: Rgb,
+    corner: i32,
+) {
     let (w, h) = (bmp.width as i32, bmp.height as i32);
-    let (x0, x1) = (d.0.clamp(0, w) as usize, d.2.clamp(0, w) as usize);
-    let (y0, y1) = (d.1.clamp(0, h) as usize, d.3.clamp(0, h) as usize);
+    let (x0, x1) = (only.0.clamp(0, w) as usize, only.2.clamp(0, w) as usize);
+    let (y0, y1) = (only.1.clamp(0, h) as usize, only.3.clamp(0, h) as usize);
     let stride = bmp.width as usize;
     let near = |v: i32, lo: i32, hi: i32| v < lo + corner || v >= hi - corner;
     for y in y0..y1 {

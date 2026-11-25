@@ -12,6 +12,7 @@ mod look;
 mod menubar;
 mod playlist;
 mod playlists;
+mod spectrum;
 mod theme;
 mod ui;
 mod win;

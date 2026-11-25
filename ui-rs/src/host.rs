@@ -112,6 +112,8 @@ unsafe extern "C" {
         font_px: i32,
     );
     fn mdp_host_dui_edit_mode(on: i32);
+    fn mdp_host_vis_read(bins: *mut f32, cap: i32, peaks: *mut f32, rate: *mut u32) -> i32;
+    fn mdp_host_vis_close();
 }
 
 pub const PB_STOP: i32 = 0;
@@ -363,6 +365,46 @@ pub fn dui_theme(text: u32, back: u32, highlight: u32, selection: u32, dark: boo
 
 pub fn dui_edit_mode(on: bool) {
     unsafe { mdp_host_dui_edit_mode(on as i32) }
+}
+
+/// How many spectrum bins the shim hands over at most (`MDP_VIS_BINS`): half an FFT of 2048.
+pub const VIS_BINS: usize = 1024;
+
+/// What the visualisation stream holds for the moment playing now (D-040).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct VisFrame {
+    /// The spectrum bins written, from 0 Hz to half of `rate`.
+    pub bins: usize,
+    /// The sample rate the spectrum came from.
+    pub rate: u32,
+    /// The largest sample of the last moment, left and right (a mono track's twice), 0 to 1.
+    pub peaks: [f32; 2],
+}
+
+/// The spectrum (magnitudes, 0 to 1) into `bins` and the channels' peaks, opening foobar2000's
+/// visualisation stream the first time; None when it has nothing (stopped, just started, a seek).
+pub fn vis_read(bins: &mut [f32; VIS_BINS]) -> Option<VisFrame> {
+    let mut peaks = [0.0_f32; 2];
+    let mut rate = 0_u32;
+    let n = unsafe {
+        mdp_host_vis_read(
+            bins.as_mut_ptr(),
+            VIS_BINS as i32,
+            peaks.as_mut_ptr(),
+            &mut rate,
+        )
+    };
+    let n = usize::try_from(n).ok().filter(|n| *n > 0)?.min(VIS_BINS);
+    (rate > 0).then_some(VisFrame {
+        bins: n,
+        rate,
+        peaks,
+    })
+}
+
+/// The visualisation stream released: foobar2000 stops keeping its data for mdplay.
+pub fn vis_close() {
+    unsafe { mdp_host_vis_close() }
 }
 
 fn c(s: &str) -> CString {
@@ -908,6 +950,9 @@ pub mod fake {
         pub dui_fails: Vec<String>,
         /// The hosted instances the fake holds: handle and GUID.
         pub dui_live: Vec<(u32, String)>,
+        /// What the visualisation stream gives (D-040): bins, peaks, rate; None while it has
+        /// nothing.
+        pub vis: Option<(Vec<f32>, [f32; 2], u32)>,
         /// Everything the UI asked of the host, as readable strings.
         pub calls: Vec<String>,
     }
@@ -1757,6 +1802,30 @@ pub mod fake {
     }
     pub unsafe fn mdp_host_dui_edit_mode(on: i32) {
         with(|h| h.calls.push(format!("dui_edit {on}")));
+    }
+    pub unsafe fn mdp_host_vis_read(
+        bins: *mut f32,
+        cap: i32,
+        peaks: *mut f32,
+        rate: *mut u32,
+    ) -> i32 {
+        with(|h| {
+            h.calls.push("vis_read".to_string());
+            let Some((b, p, r)) = &h.vis else {
+                return 0;
+            };
+            let n = b.len().min(cap.max(0) as usize);
+            unsafe {
+                std::ptr::copy_nonoverlapping(b.as_ptr(), bins, n);
+                *peaks = p[0];
+                *peaks.add(1) = p[1];
+                *rate = *r;
+            }
+            n as i32
+        })
+    }
+    pub unsafe fn mdp_host_vis_close() {
+        with(|h| h.calls.push("vis_close".to_string()));
     }
     pub unsafe fn mdp_host_mm_count() -> i32 {
         with(|h| h.mm_titles.len() as i32)

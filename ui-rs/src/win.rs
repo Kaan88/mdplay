@@ -701,6 +701,15 @@ fn sync_window() {
     }
     if dirty {
         unsafe { InvalidateRect(hwnd as HWND, std::ptr::null(), 0) };
+    } else if let Some([x, y, w, h]) = with_app(|a| a.vis_dirty_px()).flatten() {
+        // A frame of the spectrum alone (D-040): its pane is all that is sent.
+        let r = RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        unsafe { InvalidateRect(hwnd as HWND, &r, 0) };
     }
     sync_dwell();
 }
@@ -1216,7 +1225,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                             frost_cuts(app.bitmap().width, app.bitmap().height, areas)
                         });
                         blit(hdc, app.bitmap(), cuts.as_deref().unwrap_or(&[]));
-                        blit_frosted(hdc, app);
+                        let r = ps.rcPaint;
+                        blit_frosted(hdc, app, [r.left, r.top, r.right, r.bottom]);
                         sync_frame(hwnd, app.next_frame());
                         true
                     } else {
@@ -1638,6 +1648,23 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     }
 }
 
+/// The part of a frosted area (x0, y0, x1, y1) inside the paint's update rectangle `paint`
+/// (left, top, right, bottom): only that is keyed and sent, so a frame of the spectrum's pane alone
+/// does not key the whole chrome (D-040). None when they do not meet.
+fn area_in_paint(
+    area: (usize, usize, usize, usize),
+    paint: [i32; 4],
+) -> Option<(usize, usize, usize, usize)> {
+    let p = paint.map(|v| v.max(0) as usize);
+    let a = (
+        area.0.max(p[0]),
+        area.1.max(p[1]),
+        area.2.min(p[2]),
+        area.3.min(p[3]),
+    );
+    (a.0 < a.2 && a.1 < a.3).then_some(a)
+}
+
 /// Where the keyed areas go on the window, as `keyed_area` clamps them (x, y, w, h, device px):
 /// what the opaque blit leaves out.
 fn frost_cuts(width: u32, height: u32, areas: &[(usize, usize, usize, usize)]) -> Vec<[i32; 4]> {
@@ -1684,7 +1711,7 @@ fn keyed_area(
 /// The frosted areas of the frame just blitted, sent again with the flat colour of the chrome
 /// taken out (shared `frost::key_out`), so the backdrop behind the window shows through them. The
 /// bitmap itself is left as it was drawn. Nothing is done while the chrome is not frosted.
-unsafe fn blit_frosted(hdc: HDC, app: &App) {
+unsafe fn blit_frosted(hdc: HDC, app: &App, paint: [i32; 4]) {
     let Some((key, areas)) = app.frosted() else {
         KEYED.with(|k| {
             let mut k = k.borrow_mut();
@@ -1697,8 +1724,8 @@ unsafe fn blit_frosted(hdc: HDC, app: &App) {
     let bmp = app.bitmap();
     KEYED.with(|k| {
         let mut buf = k.borrow_mut();
-        for area in areas {
-            let Some((x0, y0, w, h)) = keyed_area(bmp, *area, key, &mut buf) else {
+        for area in areas.iter().filter_map(|a| area_in_paint(*a, paint)) {
+            let Some((x0, y0, w, h)) = keyed_area(bmp, area, key, &mut buf) else {
                 continue;
             };
             let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
@@ -1820,6 +1847,21 @@ mod tests {
             !focus_wanted(0x3000, me, false),
             "another window's focus is not ours"
         );
+    }
+
+    #[test]
+    fn only_the_frosted_part_inside_the_update_rectangle_is_keyed_and_sent() {
+        let bars = (0, 0, 1100, 100);
+        // A frame of a pane below the bars: nothing of them.
+        assert_eq!(area_in_paint(bars, [275, 530, 1100, 674]), None);
+        // A pane reaching into them: that part.
+        assert_eq!(
+            area_in_paint(bars, [200, 80, 400, 300]),
+            Some((200, 80, 400, 100))
+        );
+        // The whole window: all of it; an empty or negative rectangle: nothing past its edges.
+        assert_eq!(area_in_paint(bars, [0, 0, 1100, 700]), Some(bars));
+        assert_eq!(area_in_paint(bars, [-5, -5, 0, 0]), None);
     }
 
     #[test]

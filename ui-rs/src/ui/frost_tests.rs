@@ -299,7 +299,7 @@ fn the_bars_tone_inside_a_card_away_from_its_corners_stays_opaque() {
     for px in bmp.pixels.chunks_mut(4) {
         px.copy_from_slice(&[bar[2], bar[1], bar[0], MARK]);
     }
-    super::unmark_card(&mut bmp, (0, 0, 20, 20), bar, 4);
+    super::unmark_card(&mut bmp, (0, 0, 20, 20), (0, 0, 20, 20), bar, 4);
     let a = |x: usize, y: usize| bmp.pixels[(y * 20 + x) * 4 + 3];
     assert_eq!(a(0, 0), MARK, "a corner");
     assert_eq!(a(19, 19), MARK, "the opposite corner");

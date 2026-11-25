@@ -4,6 +4,7 @@
 #include "pure.h"
 #include "timing.h"
 #include "dui.h"
+#include "vis.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1296,6 +1297,8 @@ void mdp_host_shutdown(void) { MDP_TRY
 	ctx_release();
 	// Any hosted element mdplay did not destroy (it does, before its window goes).
 	mdplay_dui_shutdown();
+	// The visualisation stream, if the spectrum left it open.
+	mdplay_vis_shutdown();
 	g_tf_cache.clear();
 MDP_CATCH_VOID
 }

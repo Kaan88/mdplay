@@ -596,3 +596,46 @@ inline void dui_cfgs_set(std::vector<dui_cfg>& cfgs, const pure_guid& guid, std:
         }
     cfgs.push_back(dui_cfg{guid, std::move(data)});
 }
+
+// ---- the visualisation stream (D-040) ----------------------------------------------------------
+
+// The magnitude of a sample or bin as a number from 0 to 1: its size, 0 for one that is not a
+// finite number (NaN, an infinity), 1 for one above 1.
+template <typename T>
+inline float vis_level(T v) {
+    const double a = v < 0 ? -static_cast<double>(v) : static_cast<double>(v);
+    if (!(a == a) || a > 1e300) return 0.0f;  // NaN fails a == a; an infinity is past 1e300
+    return a > 1.0 ? 1.0f : static_cast<float>(a);
+}
+
+// The spectrum of `frames` bins of `channels` interleaved channels into `out`, the loudest channel
+// of each bin, `cap` bins at most: how many were written. Nothing for no data, no channels or no
+// room.
+template <typename T>
+inline size_t vis_bins(const T* data, size_t frames, unsigned channels, float* out, size_t cap) {
+    if (!data || !out || channels == 0) return 0;
+    const size_t n = frames < cap ? frames : cap;
+    for (size_t i = 0; i < n; ++i) {
+        float m = 0.0f;
+        for (unsigned c = 0; c < channels; ++c) {
+            const float v = vis_level(data[i * channels + c]);
+            if (v > m) m = v;
+        }
+        out[i] = m;
+    }
+    return n;
+}
+
+// The largest sample of `frames` frames of `channels` interleaved channels: the first channel's into
+// out[0], the second's into out[1] (the first's again for one channel). Zeros for no data.
+template <typename T>
+inline void vis_peaks(const T* data, size_t frames, unsigned channels, float out[2]) {
+    out[0] = out[1] = 0.0f;
+    if (!data || channels == 0) return;
+    for (size_t i = 0; i < frames; ++i) {
+        const float l = vis_level(data[i * channels]);
+        const float r = channels > 1 ? vis_level(data[i * channels + 1]) : l;
+        if (l > out[0]) out[0] = l;
+        if (r > out[1]) out[1] = r;
+    }
+}

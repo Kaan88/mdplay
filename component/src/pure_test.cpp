@@ -7,6 +7,8 @@
 // overruns the buffer, and the state machine's generation, dirty and failure rules each have a
 // check of their own. The art queue's newest-first order, its 16-job cap, the results table's
 // take-once rule and the id wrap each have one too.
+#include <cmath>
+#include <limits>
 #include "pure.h"
 #include <cstdio>
 #include <string>
@@ -639,6 +641,32 @@ static void check_guid_text() {
     CHECK(!guid_parse(nullptr, kept));
 }
 
+// The visualisation stream's numbers (D-040): the loudest channel per bin, NaN and infinities as 0,
+// above 1 as 1, the cap kept; the peaks of left and right, a mono track's twice; nothing from
+// nothing.
+static void check_vis() {
+    const double bins[] = {0.5, -0.25, 0.1, 0.9, 2.0, 0.0, std::nan(""), 0.3,
+                           -std::numeric_limits<double>::infinity(), 0.0};
+    float out[8] = {};
+    CHECK(vis_bins(bins, 5, 2, out, 8) == 5);
+    CHECK(out[0] == 0.5f && out[1] == 0.9f && out[2] == 1.0f && out[3] == 0.3f && out[4] == 0.0f);
+    CHECK(vis_bins(bins, 5, 2, out, 3) == 3);
+    CHECK(vis_bins(bins, 5, 0, out, 8) == 0);
+    CHECK(vis_bins<double>(nullptr, 5, 2, out, 8) == 0);
+    const float mono[] = {0.1f, -0.7f, 0.2f};
+    CHECK(vis_bins(mono, 3, 1, out, 8) == 3 && out[1] == 0.7f);
+    float pk[2] = {9, 9};
+    vis_peaks(bins, 5, 2, pk);
+    CHECK(pk[0] == 1.0f && pk[1] == 0.9f);
+    vis_peaks(mono, 3, 1, pk);
+    CHECK(pk[0] == 0.7f && pk[1] == 0.7f);
+    vis_peaks<float>(nullptr, 3, 2, pk);
+    CHECK(pk[0] == 0.0f && pk[1] == 0.0f);
+    const double six[] = {0.1, 0.2, 0.6, 0.4, 0.3, 0.5};
+    vis_peaks(six, 2, 3, pk);  // a third channel is left out
+    CHECK(pk[0] == 0.4f && pk[1] == 0.3f);
+}
+
 // The saved configurations (D-039): written and read back, one per GUID, an empty one kept; a
 // wrong mark, a count over the bound, a size running past the end, a cut record and bytes left
 // over all refused with nothing read.
@@ -701,6 +729,7 @@ int main() {
     check_mm_all();
     check_guid_text();
     check_dui_cfgs();
+    check_vis();
     check_mm_order();
     check_art();
     if (g_failed) {
