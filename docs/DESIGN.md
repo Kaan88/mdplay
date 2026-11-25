@@ -232,14 +232,32 @@ prototype.
 
 ## The toolbar
 
-Logical px, in `layout()`: a toolbar 46 high with six transport buttons (stop, play, pause,
-previous, next, random; 34 square, 2 apart), the playback-order dropdown (150 wide), the volume
-slider (120 wide) with its dB text, and the menu button (≡) at the right edge; under it the seekbar
-row (30 high) with the elapsed time at the left and the length at the right. The area below is the
-layout tree (next section). The status bar is 26 high at the bottom.
+Logical px, in `layout_with(w, h, bar, tools)`: a toolbar 46 high with the transport (stop,
+play, pause, previous, next, random; 34 square, 2 apart), the playback-order dropdown (150 wide),
+the volume slider (120 wide) with its dB text, and the menu button (≡) at the right edge; under it
+the seekbar row (30 high) with the elapsed time at the left and the length at the right. The area
+below is the layout tree (next section). The status bar is 26 high at the bottom. `Lay.bars_end`
+is where the bars end, the hairline or their shadow drawn there.
+
+The look's choices (L3, D-029), read as `Tools` from the skin:
+
+- **Transport:** two buttons, or one Play/Pause in Play's place (the default). Pause then has an
+  empty rectangle, never drawn or hit, and the rest close up. The toggle draws what a press does
+  (Pause's bars while playing, else Play's triangle) in the text's colour, and sends `PB_PAUSE`
+  while playing, else `PB_PLAY` (`button_command`).
+- **Seek bar:** on its own row (the default); in the toolbar, as the prototype's `.tool .seekblk`:
+  12 px after the transport, the times 52 wide and the bar 8 px from each, 14 px before the order
+  field, the order field and volume closing up to ≡, no seek row; or on its row after a
+  now-playing strip (`Lay.np`, 250 wide, at most half the row): the playing album's cover at 20 px
+  (the playlist's cached thumbnail; none, no picture), the title, and " · artist" muted, from one
+  `format_playing` of `NP_SCRIPT` per refresh, made only while the strip shows.
+- **What does not fit is dropped**, never drawn under ≡: an element whose right edge passes ≡ less
+  8 px gets an empty rectangle. In the toolbar the seek block keeps 160 px by dropping the volume's
+  text, then the volume, then the order field; below 160 its times go, below 24 the bar. Painting
+  and hit testing skip an empty rectangle.
 
 - **Buttons:** Play is "unpause if paused, else start". Stop and Pause are dimmed while stopped. Play
-  is tinted while playing, Pause while paused.
+  is tinted while playing, Pause while paused (two buttons only).
 - **Playback order:** a dropdown of foobar2000's playback orders (`order_names`), opened as a popup
   menu; the active one is checked. Choosing sends `Action::Order(i)`. `refresh` re-reads the list only
   when it is empty, or when the active order moved and no popup is open; opening the dropdown

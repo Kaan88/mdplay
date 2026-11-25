@@ -32,6 +32,7 @@ could otherwise make again, differently, without knowing.
 | Faint name chips while editing | D-023 |
 | The look and its settings | D-024, D-025, D-026, D-027 |
 | The menu bar | D-028 |
+| The toolbar's choices | D-029 |
 
 ---
 
@@ -714,3 +715,21 @@ Would overturn it: the owner wanting the window dimmed as before, or row hover (
 Would overturn it: the owner wanting Alt to show the bar without the keyboard focus (as the
 prototype does), or foobar2000's own menu bar (a native `HMENU`) for compatibility with a
 component that expects one.
+
+## D-029. The toolbar's choices: one Play/Pause by default, the seek bar's place
+
+**2026-11-25.** L3 of the look (D-024). Two settings in the Look dialog's Layout section, as the
+prototype offers them, with its defaults:
+
+- **Transport**: *One Play/Pause* (the default) or *Play + Pause*. The toggle sits in Play's place,
+  shows what a press does, and is not lit in the accent (the prototype's `#b-toggle`). The classic
+  skin of the Rust mockup keeps two buttons.
+- **Seek bar**: *Own row* (the default), *In toolbar*, or *Row + now playing* (cover, title,
+  artist before the times). The strip's text is one `format_playing` per refresh, only in that
+  mode; its cover is the playlist's cached thumbnail, never a fetch of its own.
+- **A toolbar that does not fit drops pieces** rather than drawing them under ≡: the volume's
+  text, then the volume, then the order field. This also covers L2's menu bar in the toolbar,
+  which at the window's 660 px minimum ran past ≡ before.
+
+Would overturn it: the owner wanting the order field kept before the seek bar in a narrow window,
+or the strip to take its text from foobar2000's status script.
