@@ -132,8 +132,8 @@ The owner's look from `mockup/html`, as a setting with their choice as the defau
 - [x] L5. The Cards depth
 - [x] L6. The title bar drawn by mdplay, with snap layouts; Windows' own kept as a choice
       (D-033; answered by mdplay's own window procedure, shared `snap` is winit's)
-- [ ] L7. Acrylic and Mica behind the bars and the art pane (shared `frost`), measured; solid
-      where DWM has none
+- [x] L7. Acrylic and Mica behind the bars and the art pane (shared `frost`), measured; solid
+      where DWM has none (D-034)
 
 ### 4. Hosting Default UI elements
 - [ ] Host any DUI element (`ui_element` instances) in a slot: stock ones (Album List, Properties, Console,

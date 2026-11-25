@@ -36,6 +36,7 @@ could otherwise make again, differently, without knowing.
 | Motion | D-031 |
 | The Cards depth | D-032 |
 | The title bar drawn by mdplay | D-033 |
+| The backdrop behind the bars | D-034 |
 
 ---
 
@@ -871,3 +872,44 @@ Would overturn it: the owner wanting a top margin, or a pane's content inset ins
 
 Would overturn it: Wine drawing the frame badly without its caption (D-019's check), or the owner
 wanting Windows' own buttons kept.
+
+## D-034. The backdrop behind the bars: shared `frost`, the chrome marked before the popups
+
+**2026-11-25.** Roadmap L7. Carries out D-024's "Material" line; D-024 stands.
+
+- **What shows it, as the prototype's `.chrome` and `data-reach`:** the title bar, the menu bar's
+  row, the toolbar, the seek row and the status bar; with "Bars and art pane" (the default) the
+  album art pane too, a card or not; with the Cards depth the gaps between the cards and their
+  rounded-off corners. The playlist and every other pane, the menus and the Look dialog stay opaque (menus
+  solid, as D-024 chose). Look..., Material: Off, Mica or Acrylic (the default, the owner's),
+  and how far it reaches.
+- **How, shared `frost` as mdedit, mdview and Hub use it:** the frame is drawn exactly as
+  without a backdrop. Once the chrome is drawn and before any popup goes over it, its pixels'
+  alpha is marked (`frost::mark`; a card is given its full alpha back except pixels of the
+  bars' tone within its corner radius, so a chip of that tone inside a card stays opaque; the
+  bars and the art pane are marked after the cards). When the frame goes to the window, win.rs blits it as before, then
+  sends each frosted area again from a copy with the key colour taken out (`frost::key_out`); the
+  frame itself is never changed, so the menu's fade and every partial redraw still blend against
+  flat colours. The compositor is asked through shared `platform::set_backdrop` (blur-behind with
+  an empty region, so DWM honours each pixel's alpha, and `DWMWA_SYSTEMBACKDROP_TYPE`).
+- **When:** shared `Frost::sync` decides. The compositor is asked while the look names a backdrop
+  and the system shows one (Windows 11 22H2 and later, transparency on, no high contrast, no
+  battery saver). The chrome is keyed only while the window has the keyboard, so an inactive
+  window's bars are flat, as Windows' own backdrop goes; the focus at creation is read from
+  `GetForegroundWindow`, since the first `WM_ACTIVATE` comes before the app exists (not the
+  thread's active window: behind a foreground lock Windows draws it inactive). Windows 10, Wine
+  or a refusal: the bars stay solid and nothing else changes. With Off, a sync is one comparison.
+- **Cost:** no timer and nothing at rest; keying the frosted areas of a 1100x700 frame takes
+  0.28 ms at paint time, in a buffer as large as the largest frosted area (about 0.6 MB at
+  1100x700, about 2.5 MB with Cards, whose area is most of the window), kept while frosted and
+  freed when not. `mdshared-app` (the
+  `Backdrop` type) becomes a direct dependency of `ui-rs` and `mockup/` at the same pin: it was
+  already in the lock as `mdshared-ui`'s, so no crate is added. The DLL gains no import of a new
+  library (its new calls are in dwmapi, gdi32 and kernel32).
+
+Blur-behind makes every pixel's alpha count: a child window drawn by GDI without alpha (Phase
+4's hosted panels) would show the backdrop through; such a pane is to be kept off the frosted
+areas or drawn opaque, decided with that step.
+
+Would overturn it: the owner finding the keyed text's edges wrong over a busy desktop (the veil is
+shared's), or Wine drawing the blur-behind window badly (D-019's check).

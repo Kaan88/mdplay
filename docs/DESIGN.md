@@ -269,8 +269,39 @@ prototype.
   click, double click included, goes no further). While it is open it has the pointer, the wheel
   and every key, so foobar2000's shortcuts wait; F10 and Alt chords go to Windows alone
   (`DefWindowProc`), AltGr types, Ctrl with a letter reaches its text field. Its caret does not
-  blink (no timer, D-011). It offers what is drawn today; the backdrop and the title bar join it
-  with their steps (PLAN, L6 and L7).
+  blink (no timer, D-011). It offers only what is drawn, the title bar (L6) and the backdrop
+  (L7) included.
+
+## The backdrop
+
+D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keyed blit).
+
+- **The setting:** `Look.backdrop` (shared `Backdrop`: Off, Mica, Acrylic; saved as `backdrop`)
+  and `Look.reach` (`Reach::Bars` or `Side`; saved as `reach chrome` or `side`), in the Skin.
+- **When:** `App::sync_frost` runs shared `Frost::sync` from win.rs's `sync_window` with
+  `WindowSystem(hwnd)`. The focus reaches the app through win.rs's `FOCUS`: `create` sets it
+  from `GetForegroundWindow` (the first `WM_ACTIVATE` comes before the app exists),
+  `WM_ACTIVATE` sets it, and `sync_window`'s `deliver_focus` hands it to `set_focused`, keeping
+  it while the app is borrowed. A change of what is frosted repaints.
+- **What is chrome** (`App::chrome`, before the painter exists): `0..bars_end` across the window,
+  the status bar from its line down, the `album-art` element's rectangle with `Reach::Side`, and
+  with Cards the area between the bars and the status bar, the cards (`leaves` of the solve of
+  `main_rect`, and Layout Editing Mode's banner) unmarked but for pixels of exactly the bars'
+  tone within the corner radius of a corner (`unmark_card`); the bars and the art pane are marked
+  after the cards, so the art card is frosted under Cards too.
+- **Marking** (`mark_chrome`): in `paint`, right after the status bar's text and before the
+  closing menu's ghost, the menus and the Look dialog, so all of those are opaque once shown.
+  A fade blends over the marked pixels and keeps their mark, so for the frames of a menu's Drop
+  or Side entrance and the closing ghost the part over the bars is keyed with them. The areas
+  (device px) are kept in `Frost::areas`.
+- **Over the art pane:** with `Reach::Side` the whole pane is marked, cover art included; only
+  pixels near the key colour change much when keyed (shared `key_out`).
+- **Present** (`blit_frosted`): after the whole frame is blitted, each area is copied into a
+  thread-local buffer, keyed out (`keyed_area`) and sent with `SetDIBitsToDevice` at its place.
+  The buffer (`KEYED`) grows to the largest area, about 2.5 MB with Cards at 1100x700, and is
+  freed when the chrome is not frosted. Blur-behind makes every pixel's alpha count (D-034).
+- **Shots:** `backdrop-*` lay the keyed frame over a made-up diagonal backdrop (`frost::preview`),
+  as the prototype's desktop pictures do; nothing there is what Windows draws.
 
 ## Motion
 

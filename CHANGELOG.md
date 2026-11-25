@@ -101,8 +101,12 @@ No version has been released yet: rename this section when the first one is, and
   app's mark, the title centred and muted, minimize, maximize and close drawn in the look's
   colours, close turning red; Windows 11's snap layouts open over maximize, the row drags and
   snaps the window, and with the menu bar on its own row its titles sit in the title bar.
-- 537 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws eighty-eight interface states to PNG without a window, and CI on Windows
+- The backdrop behind the bars (Look..., Material): Windows 11's Acrylic (the default) or Mica
+  through the title bar, the toolbar, the seek row, the status bar and the album art pane, or the
+  bars only; the playlist, the menus and the Look dialog stay solid. Off, on Windows 10 and where
+  transparency is turned off, the bars are their flat colours.
+- 552 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws ninety-six interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
