@@ -129,8 +129,13 @@ No version has been released yet: rename this section when the first one is, and
   under Wine too: 48 bars from 30 Hz to 16 kHz with caps that hold and fall, and left and right
   meters. It runs only while its pane shows and something plays or still falls, and costs nothing
   otherwise.
-- 721 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws a hundred and nineteen interface states to PNG without a window, and CI on Windows
+- Motion at the display's own rate, 60 to 240 frames a second, for menus, hovers and the spectrum,
+  paced by a clock of mdplay's own rather than Windows' 15.6 ms timer tick. The seek bar and the
+  time run on between foobar2000's reads, half a pixel at a time, instead of moving five times a
+  second; a step draws only the bar's row.
+- 761 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws a hundred and twenty-one interface states to PNG without a
+  window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

@@ -1262,3 +1262,77 @@ capture, the write, the console lines) is not.
 
 Would overturn it: the owner wanting fonts in the file (then a shared opt-in first), or colour
 rows in the dialog.
+
+## D-043. At least 60 frames a second, a frame clock, and a seek bar that runs between reads
+
+**2026-11-25.** The owner asked for 60 frames a second at least and a seek bar that moves smoothly
+instead of ticking. Replaces D-040's "30 frames a second on the shared frame timer" and its 5 ms
+early step, and the 200 ms tick as what moves the seek bar (D-011's timer stays, as the reading of
+foobar2000's state). D-011's "no CPU at idle" and D-031's one-shot frames stand.
+
+- **A frame clock** (`frameclock.rs`). `SetTimer` wakes on the system's 15.6 ms tick, so the
+  16 ms frame asked for came after 31 ms: about 32 frames a second whatever was asked. A thread of
+  mdplay's own sleeps to the frame's time with `thread::sleep` (a high-resolution wait on Windows)
+  and posts `WM_FRAME`; the window's thread does all the work. It is one-shot: the window gives it
+  the next frame's time after each paint, and it wakes for that alone, not on each period of a
+  fast display (at 144 Hz the periodic first version woke 144 times a second to find 90 frames).
+  One frame is posted at a time; one never taken for 250 ms counts as lost (a message loop
+  dropped it) and posted again, without waiting for another paint to ask (a timed wait on the
+  condition variable, not a sleep, so a frame asked for meanwhile is not held up). A frame that
+  comes while the app is busy (a hosted element pumping messages inside a call) is not dropped:
+  the window is painted once the app is free, which asks again. With nothing due the thread waits on a condition variable. Only a frame
+  due within 25 ms is the clock's; a later one (a long track's next half pixel) is the one-shot
+  `ANIM_ID` timer's, as the clock's sleep cannot be cut short. Without a clock thread the timer
+  takes every frame.
+- **The display's rate**, from `DwmGetCompositionTimingInfo`, read at start and on
+  `WM_DISPLAYCHANGE`, held to 60 to 240 Hz (60 where it cannot be read, as on Wine). The animator
+  asks for its frames at that period. A frame may come up to half a period early and still be the
+  one due (`Moving::slack`), the same rule in the window, the seek bar and the spectrum, so a frame
+  the window runs is never one that each part passes over.
+- **The seek bar runs between reads** (`ui/seek.rs`). foobar2000 is still read on the 200 ms tick;
+  between reads the bar and the time show the last read run on by the clock. A read within
+  0.35 s of the running position keeps it, so at normal speed the bar never steps back; a farther
+  one (a seek, a new track) starts it again. A stalled stream or a tempo other than 1x (a
+  playback-speed DSP) does pull the bar back or forward by up to 0.35 s at a time: the run
+  assumes a second of track a second. A frame is asked for only when the fill reaches its next
+  half device pixel (its end is anti-aliased) or the time's second turns over, and never sooner
+  than a display period on, so a four-minute track over 1000 px is about 8 frames a second and a
+  10 s one the display's rate. A step taken early is drawn for the time it was due, so the next
+  is a whole step on. With no seek row shown (a toolbar too narrow for it) there are no steps.
+  With something open that makes each step a paint of the whole window (a popup, the Look dialog,
+  Layout Editing Mode, a drag, a divider under the pointer, a rename), the steps come 50 ms apart at least (`WHOLE_STEP`).
+- **A step paints its row alone**: the bars' tone, the times and the bar in a band 9 px either
+  side of the row's middle (clear of the cards' shadows and the bars' hairline), then the
+  backdrop's marks, as `paint_vis` does for the spectrum; the picture is the same as a whole
+  paint's (tested over the depths, schemes, frost and scale). Anything else changed, moving or
+  open makes the frame the whole window's.
+- **The spectrum** steps every 16 ms, its rise by time (`1 - 0.4^(dt·60)`), so it moves as far in
+  a second at any frame rate. A frame that leaves every bar where it was drawn (silence, a held
+  sound) reads the stream and paints nothing, and asks for the next itself.
+- **The blit sends the paint's rows only**, not the whole frame clipped: a step of the bar or the
+  spectrum converts and sends its band.
+
+Measured (testbed, 1100x700 logical px at the system scale, a 60 s silent track, the Spectrum
+shown, a 144 Hz display, 20 s per state, foo_webview2 set aside): stopped 0–31 ms, paused
+0–16 ms, stopped minimized 0 ms, playing 281–406 ms (1.4–2.0%), playing minimized 47–63 ms.
+The look file's build gave 126 ms playing (0.63%). Of the rest, measured inside the window: the spectrum's read about 0.09 ms a
+frame at 62 frames a second, a step of the bar 0.035 ms to paint, the status line's whole paint
+once a second (it shows the time) about 2 ms. A step costs 20–30 µs in the unit tests. Not
+measured: real audio, where the spectrum paints every frame (its pane alone, about 0.25 ms).
+These figures are from before the second and third reviews' fixes, not measured again: those
+add one wake of the clock thread 250 ms after its last frame (none after that) and make fewer
+whole paints while something is open, so they cannot raise them.
+
+Known: the clock's sleep cannot be cut short, so a frame asked for while it sleeps toward a
+later one comes when that sleep ends (25 ms at most); the rate is the primary display's, so a
+window on a slower second display runs at the primary's; frames are not locked to the vertical
+blank, so at exactly 60 Hz they may beat against it; a playback-speed DSP makes the bar jump by
+up to 0.35 s every so often (a rate taken from successive reads would fix it). The Opus review's
+first pass found the short track's steps above the display's rate, a lost frame stopping the
+clock and a busy app dropping a frame; its second, two of those fixes without a test, a lost
+frame waiting for the next paint, and whole-window steps at the display's rate while something
+is open. All are fixed, each with a test that fails with it reverted.
+
+Would overturn it: the owner finding 60 frames a second not worth its CPU while playing (then a
+frame rate in Look... or the spectrum at 30), or a display where the clock's frames fall out of
+step with its refresh visibly (then a wait on DWM's vertical blank).

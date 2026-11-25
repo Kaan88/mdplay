@@ -147,7 +147,7 @@ foobar2000.exe's manifest. Only 100% has been seen on a real display.
 **The timer** (D-011): there is none while stopped, paused or minimized. `sync_timer` (called from
 `sync_window`, which every path ends in) starts a 200 ms timer only when a track plays, is not
 paused, and the window is visible and not minimized; it stops it otherwise. The tick re-reads the
-position so the seekbar moves smoothly between foobar2000's once-a-second time events.
+position; between reads the bar runs on by itself (D-043, "Motion" below).
 
 **Test mode:** `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with
 `SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow`, and neither reads nor writes the saved
@@ -190,9 +190,11 @@ D-033, roadmap L6; `ui/caption.rs` (the row, its hit test and its buttons), `win
 
 `App::paint` composes the whole frame, top to bottom, with mdshared's `Painter` into an mdshared
 `Bitmap` (BGRA, premultiplied alpha handled by the painter), then `WM_PAINT` blits it with a single
-`SetDIBitsToDevice`. `WM_ERASEBKGND` is swallowed. `dirty` says whether a repaint is needed;
-`sync_window` invalidates the window when it is set. The painter's font family list is fixed in the
-shared crate ("Segoe UI Variable Text, Segoe UI, Inter, ..."), so Segoe UI wins over Inter;
+`SetDIBitsToDevice` of the rows the paint covers (`paint_rows`: a step of the seek bar or the
+spectrum sends its band, not the whole frame clipped, D-043). `WM_ERASEBKGND` is swallowed.
+`dirty` says whether a repaint is needed; `sync_window` invalidates the window when it is set.
+The painter's font family list is fixed in the shared crate ("Segoe UI Variable Text, Segoe UI,
+Inter, ..."), so Segoe UI wins over Inter;
 changing that is a change in the shared repo.
 
 Colours and shapes are read from a `Skin` (`theme.rs`), copied once per paint: the palette with
@@ -321,10 +323,38 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
 `travel` 167 point to point, `page` 250 decelerating) and what menus need between frames.
 
 - **The frame loop.** `paint` begins an animator frame, asks for each moving value by name, and
-  ends the frame, which gives when the next is due (`Moving::next`). After the blit win.rs arms
-  `ANIM_ID` (3) one-shot for that time, clamped to 1..1000 ms, or kills it; the timer only marks the
-  window dirty. A name not asked for in a frame is forgotten, so a part that stops being drawn
-  leaves nothing behind.
+  ends the frame, which gives when the next is due (`Moving::next`: the earliest of the animator,
+  the row drag, the spectrum and the seek bar). After the blit win.rs (`sync_frame`,
+  `frame_source`) gives a frame due within `CLOCK_WITHIN` (25 ms) to the frame clock and a later
+  one to `ANIM_ID` (3), one-shot, clamped to 1..1000 ms; nothing moving, neither runs. A frame only
+  marks what changed. A frame that painted nothing (`after_frame`: no update region) asks for the
+  app's next frame still to come, while the window shows. A name not asked for in a frame is
+  forgotten, so a part that stops being drawn leaves nothing behind.
+- **The frame clock** (D-043, `frameclock.rs`): a thread that sleeps (`thread::sleep`,
+  high-resolution) to the one frame it is given (`set_due`) and posts `WM_FRAME` (`WM_APP+0x31`),
+  one at a time (`taken`; one not taken in `LOST_AFTER`, 250 ms, counts as lost and is posted
+  again, the thread waiting for that on the condition variable with a timeout); a failed post is
+  tried a period on; dropped with the window, the thread ends. A `WM_FRAME` or `after_frame` that
+  finds the app borrowed sets `PAINT_MISSED`, so the paint once it is free asks again. The period
+  is the display's (`DwmGetCompositionTimingInfo`, 60 to 240 Hz, `period`), read
+  at start and on `WM_DISPLAYCHANGE`; the animator asks for frames at it (`set_frame_period`), and
+  `Moving::slack`, half of it, is how early a frame may come and still be the one due: the window's
+  `WM_FRAME` runs a frame due within it, and the seek bar and the spectrum take one within it.
+- **The seek bar's run** (D-043, `ui/seek.rs`). `pos_base` is the last position taken and when;
+  `shown_position` runs it on while playing (not paused, not dragged), never past the length. A
+  read (`position_read`, on the tick and on events) within `RESYNC_S` (0.35 s) of the shown
+  position is kept; a farther one, or a seek (`position_set`), starts the run again. `seek_next`
+  is the fill's next `STEP_PX` (half a device pixel) or the time's next second, whichever is first,
+  never sooner than a display period (twice the slack), and none while no seek row shows;
+  `seek_schedule` holds it `WHOLE_STEP` (50 ms) on while something open makes each step a paint of
+  the whole window (`seek_over_whole`: a popup, Layout Editing Mode, a drag, a split, a rename);
+  `seek_schedule` keeps it in `seek_due` after each paint, and `seek_frame` marks the step pending
+  (`seek_pending`) when a frame comes within the slack of it. `seek_time` draws a step taken early
+  for the time it was due. A pending step alone (`seek_alone`: nothing else dirty, moving or open)
+  paints only `seek_row`, the time, bar and length in a band `BAND` (9 px) either side of the row's
+  middle (`paint_seek`: the bars' tone, `paint_seek_row`, the backdrop's marks), and win.rs
+  invalidates only its device rectangle (`seek_dirty_px`); otherwise the step makes the frame the
+  whole window's.
 - **What moves.** Hover and press shades (buttons, ≡, the menu bar's titles, the order field's
   fill) fade in 83 ms. The toggle's two icons cross-fade; the order field's arrow cross-fades
   from down to up (no rotation in the painter); the volume glides after a wheel notch
@@ -392,7 +422,8 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
 - **Volume:** foobar2000's -100..0 dB mapped with a square-root curve, `dB = -100 (1-t)^2`, so the
   quiet end is not crammed into the first pixels; the left end is -100 (mute, drawn "mute"); the
   wheel moves 2 dB per notch.
-- **Seekbar:** the groove is drawn whenever the window is; the fill only while a track plays with a
+- **Seekbar:** it runs on between foobar2000's reads, half a device pixel a step ("Motion",
+  D-043). The groove is drawn whenever the window is; the fill only while a track plays with a
   length above zero — the same test that shows the length text (`st.play.playing && len > 0.0`) — and
   the knob on top of that only while the pointer is over the seekbar or a drag is in progress. A drag
   shows the position; the seek is sent on release, and a drag only starts while playing a track that
@@ -990,11 +1021,14 @@ D-040. `spectrum.rs` (pure: the bands, the levels and their motion, the drawing)
 - **The levels** (`spectrum::Levels::step`): each frame steps the bars, caps and meters toward the
   target (or toward nothing) by the prototype's rates, `dt` held to 0..0.05 s; it answers whether
   anything is still above 0.001.
-- **The frames** (`App::vis_next`, `vis_frame`): due every `FRAME_MS` (33) while the pane shows
-  (`vis::shown_rect`: a split's slot, or the active tab's page) and it plays or still moves; not in
-  Layout Editing Mode. The frame timer is shared (`moving.next` is the earliest of the animator,
-  the row drag and the spectrum), so a frame more than 5 ms early is not a step. At rest the frames
-  stop and the stream is let go (`vis_rest`, `vis_close`).
+- **The frames** (`App::vis_next`, `vis_frame`): due every `FRAME_MS` (16, D-043) while the pane
+  shows (`vis::shown_rect`: a split's slot, or the active tab's page) and it plays or still moves;
+  not in Layout Editing Mode. The frames are shared (`moving.next` is the earliest of the animator,
+  the row drag, the spectrum and the seek bar), so a frame earlier than the slack (half the
+  display's period) is not a step. The rise is by time (`RISE_HZ`), the same at any rate. A step
+  that leaves the drawn levels (bars, caps, meters and theirs) as they were marks nothing to paint
+  and sets `moving.next` to the spectrum's next frame (or the seek bar's step, if sooner) itself.
+  At rest the frames stop and the stream is let go (`vis_rest`, `vis_close`).
 - **The pane alone** (`vis_alone`): when only the spectrum's frame waits (nothing animating, no
   popup (the Look dialog is one), drag, rename, split hover or Layout Editing Mode), `paint` paints
   just the pane (`paint_vis`, clipped): the spectrum, then with Cards `card_over` on what holds it
