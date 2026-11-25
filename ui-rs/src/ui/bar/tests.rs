@@ -64,7 +64,7 @@ fn starting_measures_no_title_and_the_first_paint_and_a_new_scale_do() {
     fake::reset();
     fake::fake_main_menus();
     let mut a = App::new(1.0, 1100, 700);
-    a.look.menubar = MenuBar::Row;
+    a.look.menubar = MenuBar::Toolbar;
     a.apply_look();
     assert!(
         a.bar.needs_measure(),
@@ -72,12 +72,14 @@ fn starting_measures_no_title_and_the_first_paint_and_a_new_scale_do() {
     );
     a.paint();
     assert!(!a.bar.needs_measure(), "the first paint measures them");
-    let w1 = a.title_rects()[0].w;
+    // A new scale measures them at once: the toolbar's buttons, placed after the titles, are
+    // where the next paint leaves them, so a press before it lands where it is drawn.
     a.resize(1650, 1050, 1.5);
-    assert!(a.bar.needs_measure(), "a new scale measures them again");
+    assert!(!a.bar.needs_measure(), "a new scale measures them again");
+    let before = a.geom().buttons[0];
     a.paint();
-    assert!(!a.bar.needs_measure());
-    assert!(a.title_rects()[0].w > 0.0 && w1 > 0.0);
+    assert_eq!(a.geom().buttons[0], before);
+    assert!(before.x > 14.0 + 6.0 * 20.0, "after six measured titles");
 }
 
 #[test]
@@ -361,4 +363,122 @@ fn a_joined_menus_title_is_drawn_as_its_tab() {
     open_title(&mut a, 0);
     assert_ne!(px(&a, x, y), a.skin.menu_pal.popup);
     assert_eq!(px(&a, x, y), a.skin.pal.hover);
+}
+
+/// Opens a hidden bar's title `i` by Alt with its letter, as the keyboard does.
+fn open_by_letter(a: &mut App, ch: char, i: usize) {
+    assert!(a.alt_char(ch));
+    run(a);
+    assert_eq!(a.bar_menu, Some(i));
+}
+
+#[test]
+fn a_right_press_outside_a_hidden_bars_menu_only_closes_it() {
+    let mut a = bar_app(MenuBar::Hidden);
+    fake::with(|h| {
+        h.pl = (1..=40).map(|i| format!("Track {i}")).collect();
+        h.pl_selected = vec![false; 40];
+    });
+    a.refresh();
+    open_by_letter(&mut a, 'f', 0);
+    calls();
+    // A row well under the menu, where the rows move up by the bar's row once it goes.
+    let r = a.playlist_rect().expect("a playlist");
+    let (x, y) = (r.right() - 40.0, r.y + 300.0);
+    a.right_down(x as i32, y as i32);
+    a.right_up(x as i32, y as i32, false);
+    assert!(a.ctx.is_none() && a.bar_menu.is_none(), "the menu closed");
+    assert!(
+        actions(&mut a).iter().all(|x| !x.starts_with("CtxOpen")),
+        "no playlist menu opens under a row that moved"
+    );
+    assert!(
+        calls().iter().all(|c| !c.starts_with("pl_context_select")),
+        "and nothing was selected"
+    );
+}
+
+#[test]
+fn f10_closes_an_open_menu_and_from_the_titles_opens_the_first() {
+    let mut a = bar_app(MenuBar::Row);
+    open_title(&mut a, 2);
+    assert!(a.key_down(VK_F10, Mods::NONE));
+    assert!(a.ctx.is_none() && a.bar_menu.is_none(), "F10 closed View");
+    assert!(
+        actions(&mut a).iter().all(|x| !x.starts_with("BarOpen")),
+        "and opened nothing"
+    );
+    // The keyboard on the titles (after Alt), on Edit: F10 opens the first menu, as with none.
+    assert!(a.alt_tap());
+    assert!(a.key_down(VK_RIGHT, Mods::NONE));
+    assert!(a.key_down(VK_F10, Mods::NONE));
+    assert_eq!(actions(&mut a), vec!["BarOpen { menu: 0, keyboard: true }"]);
+}
+
+#[test]
+fn the_playlist_is_read_again_when_the_bars_row_comes_or_goes() {
+    let mut a = bar_app(MenuBar::Row);
+    fake::with(|h| {
+        h.pl = (1..=200).map(|i| format!("Track {i}")).collect();
+        h.pl_selected = vec![false; 200];
+    });
+    a.refresh();
+    let r = a.playlist_rect().expect("a playlist");
+    while a.playlist.scroll_by(50.0, r) {}
+    a.refresh();
+    // The row goes: the slot is 28 px taller, so the bottom is reached sooner.
+    a.look.menubar = MenuBar::Hidden;
+    a.apply_look();
+    a.paint();
+    let r = a.playlist_rect().expect("a playlist");
+    assert!(
+        a.playlist.scroll() <= playlist::max_scroll(a.playlist.rows(), r),
+        "scrolled no further than the taller slot allows"
+    );
+}
+
+#[test]
+fn a_menu_that_cannot_open_leaves_the_keyboard_on_its_title() {
+    let mut a = bar_app(MenuBar::Hidden);
+    assert!(a.alt_tap());
+    assert!(a.key_down(VK_RIGHT, Mods::NONE));
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+    actions(&mut a);
+    // win.rs calls this when the shim built nothing or the rows were no menu.
+    a.bar_open_failed(1);
+    assert_eq!((a.bar.focus, a.bar.shown), (Some(1), true));
+    assert_eq!(a.title_rects().len(), 6, "the hidden bar still shows");
+}
+
+#[test]
+fn in_the_toolbar_the_first_title_starts_where_the_prototypes_does() {
+    let a = bar_app(MenuBar::Toolbar);
+    // The toolbar's 10 px padding and the titles' own 4 px (index.html, .tool and .titles).
+    assert_eq!(title(&a, 0).x, 14.0);
+}
+
+#[test]
+fn a_bar_menu_hangs_flush_under_its_title_when_menus_are_not_joined() {
+    let mut a = bar_app(MenuBar::Row);
+    a.look.base.joined = false;
+    a.apply_look();
+    a.paint();
+    open_title(&mut a, 3);
+    let r = title(&a, 3);
+    let m = a.ctx.as_ref().expect("open").menu(0).expect("level").rect();
+    assert_eq!(
+        m.y,
+        r.bottom(),
+        "flush, as the prototype hangs every bar menu"
+    );
+}
+
+#[test]
+fn a_click_on_the_bars_own_row_keeps_a_bar_alt_showed() {
+    let mut a = bar_app(MenuBar::Hidden);
+    assert!(a.alt_tap());
+    let last = title(&a, 5);
+    click(&mut a, last.right() + 200.0, last.cy());
+    assert!(a.bar.shown, "still in sight");
+    assert_eq!(a.title_rects().len(), 6);
 }

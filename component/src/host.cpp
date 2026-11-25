@@ -401,9 +401,8 @@ static void mm_tops_read() {
 		popup->get_display_string(name);
 		const size_t n = utf8_cut(name.c_str(), name.length(), (size_t)(MDP_CTX_LABEL_MAX - 1));
 		tops.push_back({group->get_guid(), group->get_sort_priority(), std::string(name.c_str(), n)});
-		if (tops.size() >= (size_t)MDP_MM_MAX) break;
 	}
-	std::stable_sort(tops.begin(), tops.end(), [](const mm_top& a, const mm_top& b) { return a.priority < b.priority; });
+	mm_order(tops, (size_t)MDP_MM_MAX);
 	g_mm_tops = std::move(tops);
 }
 

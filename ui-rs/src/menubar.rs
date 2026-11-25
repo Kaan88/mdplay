@@ -26,7 +26,7 @@ const FILL_Y: f32 = 3.0;
 /// In the toolbar: where the first title starts (where the buttons started), the titles' height,
 /// the room after the last one, and the rule between them and the buttons (`.vsep`, 1 x 20, 4
 /// before and 8 after it).
-const TOOL_LEFT: f32 = 10.0;
+const TOOL_LEFT: f32 = 14.0;
 const TOOL_TITLE_H: f32 = 34.0;
 const TOOL_GAP: f32 = 6.0;
 const SEP_BEFORE: f32 = 4.0;
@@ -224,6 +224,81 @@ pub fn draw_label(p: &mut Painter, label: &str, r: Rect, c: mdshared_ui::gfx::Rg
 /// The title under a point.
 pub fn title_at(rects: &[Rect], x: f32, y: f32) -> Option<usize> {
     rects.iter().position(|r| r.contains(x, y))
+}
+
+/// The Alt key as Windows' menu bars read it, kept apart from the window so it can be tested: what
+/// a press, a release and a `WM_SYSCHAR` mean for the bar. win.rs feeds it every key message.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AltKeys {
+    /// Alt is down and nothing else has happened since: its release is a tap.
+    alone: bool,
+    /// foobar2000's shortcuts took the last Alt chord: its character is nobody's.
+    chord_taken: bool,
+    /// A system key mdplay consumed (F10, an Alt chord): its release is not DefWindowProc's, which
+    /// would enter the system menu's invisible mode on F10's.
+    eat_up: Option<u32>,
+}
+
+/// What `WM_SYSCHAR` is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SysChar {
+    /// A title's letter, if one has it (`App::alt_char`); DefWindowProc's otherwise.
+    Title,
+    /// foobar2000's shortcut took the chord: consumed, so DefWindowProc does not beep.
+    Swallow,
+}
+
+const VK_MENU: u32 = 0x12;
+
+impl AltKeys {
+    /// A key pressed (`WM_KEYDOWN` or `WM_SYSKEYDOWN`); `ctrl`: Ctrl is held, so Alt is AltGr or
+    /// a Ctrl+Alt chord, never a tap.
+    pub fn down(&mut self, vk: u32, repeat: bool, ctrl: bool) {
+        if vk == VK_MENU {
+            if !repeat {
+                self.alone = !ctrl;
+            }
+        } else {
+            self.alone = false;
+        }
+        self.chord_taken = false;
+    }
+
+    /// A press of any mouse button, the wheel, or the window losing activation: no tap.
+    pub fn other_input(&mut self) {
+        self.alone = false;
+    }
+
+    /// What became of a system key's press: `mdplay` consumed it, or `host`, foobar2000's
+    /// shortcuts, took it.
+    pub fn sys_down_taken(&mut self, vk: u32, mdplay: bool, host: bool) {
+        self.chord_taken = host;
+        self.eat_up = (mdplay || host).then_some(vk);
+    }
+
+    /// A key released: true when it is Alt's after a tap.
+    pub fn up_is_tap(&mut self, vk: u32, ctrl: bool) -> bool {
+        vk == VK_MENU && std::mem::take(&mut self.alone) && !ctrl
+    }
+
+    /// A key's release: true when its press was consumed and the release is eaten with it.
+    pub fn up_eaten(&mut self, vk: u32) -> bool {
+        if self.eat_up == Some(vk) {
+            self.eat_up = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `WM_SYSCHAR`: whose the character is.
+    pub fn sys_char(&mut self) -> SysChar {
+        if std::mem::take(&mut self.chord_taken) {
+            SysChar::Swallow
+        } else {
+            SysChar::Title
+        }
+    }
 }
 
 #[cfg(test)]

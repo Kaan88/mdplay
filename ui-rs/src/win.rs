@@ -3,6 +3,7 @@
 //! `Bitmap` with SetDIBitsToDevice (the whole frame is composed off-screen first, so no flicker).
 
 use crate::host;
+use crate::menubar::{AltKeys, SysChar};
 use crate::ui::{Action, App, Cursor, MIN_H, MIN_W, wants_tick};
 use mdshared_ui::gfx::Rgb;
 use std::cell::{Cell, RefCell};
@@ -82,15 +83,20 @@ thread_local! {
     /// A key whose press closed a popup: its auto-repeat is swallowed so it does not then act on
     /// the list the popup was over.
     static SWALLOW: Cell<Option<u32>> = const { Cell::new(None) };
-    /// Alt is down and nothing else has happened since: its release is an Alt tap (the menu bar).
-    static ALT_ALONE: Cell<bool> = const { Cell::new(false) };
-    /// The last Alt chord was taken (a foobar2000 shortcut, a menu key): its `WM_SYSCHAR` opens
-    /// no title.
-    static CHORD_TAKEN: Cell<bool> = const { Cell::new(false) };
+    /// The Alt key as the menu bar reads it: a tap, a taken chord, a release to eat.
+    static ALT: Cell<AltKeys> = Cell::new(AltKeys::default());
     /// The level and row the dwell timer is running for (see `sync_dwell`).
     static DWELL_ARMED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// `SPI_GETMENUSHOWDELAY`, read once when the window is made.
     static MENU_DELAY: Cell<u32> = const { Cell::new(MENU_DELAY_DEFAULT) };
+}
+
+/// Runs `f` on the Alt state and keeps what it changed.
+fn alt<R>(f: impl FnOnce(&mut AltKeys) -> R) -> R {
+    let mut k = ALT.get();
+    let r = f(&mut k);
+    ALT.set(k);
+    r
 }
 
 /// Test mode (MDPLAY_TEST_OFFSCREEN=1): the window is created far off-screen, shown without
@@ -182,11 +188,16 @@ fn run_actions() {
                     deliver_latched();
                     // Shift held as it opens asks for the full menu, as foobar2000's own does.
                     let full = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
-                    if let Some((generation, rows)) = host::mm_build(menu, full)
-                        && !with_app(|a| a.show_bar_menu(menu, generation, rows, keyboard))
-                            .unwrap_or(false)
-                    {
-                        host::ctx_close(generation);
+                    let shown = host::mm_build(menu, full).is_some_and(|(generation, rows)| {
+                        let shown = with_app(|a| a.show_bar_menu(menu, generation, rows, keyboard))
+                            .unwrap_or(false);
+                        if !shown {
+                            host::ctx_close(generation);
+                        }
+                        shown
+                    });
+                    if !shown {
+                        with_app(|a| a.bar_open_failed(menu));
                     }
                 }
                 Action::Caption { dark, bar, text } => {
@@ -833,7 +844,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_LBUTTONDOWN => {
-            ALT_ALONE.set(false);
+            alt(AltKeys::other_input);
             TEST_DOWN.set(offscreen());
             unsafe { SetCapture(hwnd) };
             with_app(|a| a.mouse_down(lo_i16(lp), hi_i16(lp)));
@@ -863,6 +874,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         // A right press: the selection it makes, and the release asks for the menu. No capture: a
         // native menu takes none either.
         WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
+            alt(AltKeys::other_input);
             with_app(|a| a.right_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
             Some(0)
@@ -916,15 +928,19 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
         }
         WM_KEYUP | WM_SYSKEYUP => {
-            if SWALLOW.get() == Some(wp as u32) {
+            let vk = wp as u32;
+            if SWALLOW.get() == Some(vk) {
                 SWALLOW.set(None);
+            }
+            // The release of a system key mdplay or foobar2000 consumed (F10 above all, whose
+            // release DefWindowProc would turn into the system menu's invisible mode).
+            if alt(|k| k.up_eaten(vk)) {
+                return Some(0);
             }
             // Alt let go with nothing between: the menu bar's, and not DefWindowProc's system menu
             // mode, when the bar took it.
-            if wp as u32 == VK_MENU as u32
-                && ALT_ALONE.replace(false)
-                && with_app(|a| a.alt_tap()).unwrap_or(false)
-            {
+            let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+            if alt(|k| k.up_is_tap(vk, ctrl)) && with_app(|a| a.alt_tap()).unwrap_or(false) {
                 run_actions();
                 sync_window();
                 return Some(0);
@@ -934,8 +950,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         // Alt with a character: a menu bar title's letter opens its menu, unless the chord's key
         // was already taken. Anything else (Alt+Space included) is DefWindowProc's.
         WM_SYSCHAR => {
-            if CHORD_TAKEN.replace(false) {
-                return None;
+            // foobar2000's shortcut took the chord: consumed, or DefWindowProc beeps for it.
+            if alt(AltKeys::sys_char) == SysChar::Swallow {
+                return Some(0);
             }
             let consumed = char::from_u32(wp as u32)
                 .map(|ch| with_app(|a| a.alt_char(ch)).unwrap_or(false))
@@ -950,7 +967,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         // A popup closes when the window stops being the place the pointer acts on, and the frame
         // taking the press does the same; the default handling still runs.
         WM_ACTIVATE if (wp as u32 & 0xffff) == WA_INACTIVE => {
-            ALT_ALONE.set(false);
+            alt(AltKeys::other_input);
             with_app(|a| a.close_popups_on_deactivate());
             run_actions();
             None
@@ -981,6 +998,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             None
         }
         WM_MOUSEWHEEL => {
+            alt(AltKeys::other_input);
             // Wheel coordinates are in screen space.
             let mut pt = windows_sys::Win32::Foundation::POINT {
                 x: lo_i16(lp),
@@ -1002,15 +1020,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             SWALLOW.set(None);
             LAST_KEY.set(vk);
-            // Alt alone so far, or another key with it (which makes its release no tap).
-            if vk == VK_MENU as u32 {
-                if !repeat {
-                    ALT_ALONE.set(true);
-                }
-            } else {
-                ALT_ALONE.set(false);
-            }
             let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k as i32) } < 0;
+            // Alt alone so far, or another key with it (which makes its release no tap); Ctrl
+            // with it is AltGr or a Ctrl+Alt chord, never a tap.
+            alt(|k| k.down(vk, repeat, held(VK_CONTROL)));
             let mods = crate::ui::Mods {
                 shift: held(VK_SHIFT),
                 ctrl: held(VK_CONTROL),
@@ -1022,8 +1035,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             if open && !with_app(|a| a.popup_open()).unwrap_or(true) {
                 SWALLOW.set(Some(vk));
             }
-            if msg == WM_SYSKEYDOWN {
-                CHORD_TAKEN.set(consumed);
+            if msg == WM_SYSKEYDOWN && consumed {
+                alt(|k| k.sys_down_taken(vk, true, false));
             }
             if consumed {
                 run_actions();
@@ -1037,7 +1050,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             if host::key(vk) {
                 if msg == WM_SYSKEYDOWN {
-                    CHORD_TAKEN.set(true);
+                    alt(|k| k.sys_down_taken(vk, false, true));
                 }
                 return Some(0);
             }

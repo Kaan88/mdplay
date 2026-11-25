@@ -359,6 +359,8 @@ pub struct App {
     bar: Bar,
     /// The title whose menu `ctx` shows, when it is a main menu rather than the playlist's.
     bar_menu: Option<usize>,
+    /// The bar's row height the playlist was last loaded for (`follow_bar_space`).
+    bar_row: f32,
     /// A right press in the playlist whose release asks for the menu.
     right_armed: bool,
     /// Layout Editing Mode (D-022) and what it holds; all of it is dropped when it is left.
@@ -411,6 +413,7 @@ impl App {
             ctx_gen: 0,
             bar: Bar::default(),
             bar_menu: None,
+            bar_row: 0.0,
             right_armed: false,
             editing: false,
             history: History::new(),
@@ -444,6 +447,8 @@ impl App {
         let rescaled = self.scale != scale;
         self.scale = scale;
         if rescaled {
+            // Measured again below, at the new scale, so the toolbar's titles are never laid out
+            // unmeasured once the window has painted.
             self.bar.forget();
         }
         // A DPI change makes the next load ask for covers at the new pixel size; the thumbnails
@@ -454,8 +459,12 @@ impl App {
         if self.bmp.width != w_px || self.bmp.height != h_px {
             self.bmp = Bitmap::new(w_px, h_px);
         }
+        if rescaled {
+            self.measure_bar();
+        }
         // A new size or DPI moves the slot's edges and changes how many rows fit: the window the
         // view keeps no longer matches it, so it is read again here rather than left blank.
+        self.bar_row = self.bar_space().row;
         self.reload_playlist();
         self.dirty = true;
     }
@@ -653,6 +662,7 @@ impl App {
 
     pub fn paint(&mut self) {
         self.measure_bar();
+        self.follow_bar_space();
         let lay = self.geom();
         let skin = self.skin;
         let pal = skin.pal;
@@ -1276,10 +1286,12 @@ impl App {
     }
 
     pub fn mouse_up(&mut self, px: i32, py: i32) {
+        let on_row = self.on_bar_row(py as f32 / self.scale);
         self.release(px, py);
         // A click elsewhere ends the keyboard's stay on the titles and hides a bar Alt showed;
-        // only now, so the click was read in the places it was made in.
-        if self.bar_menu.is_none() {
+        // only now, so the click was read in the places it was made in. One on the bar's own row
+        // keeps it, as the prototype does.
+        if self.bar_menu.is_none() && !on_row {
             self.bar_leave();
         }
     }
@@ -1463,6 +1475,9 @@ impl App {
         if self.edit_menu.is_some() {
             return self.edit_menu_key(vk, mods);
         }
+        if vk == bar::VK_F10 && !mods.shift && !mods.ctrl && self.f10() {
+            return true;
+        }
         if self.ctx.is_some() && self.bar_menu_key(vk) {
             return true;
         }
@@ -1517,10 +1532,6 @@ impl App {
         }
         if let Some(used) = self.bar_focus_key(vk, mods) {
             return used;
-        }
-        if vk == bar::VK_F10 && !mods.shift && !mods.ctrl && !self.bar.is_empty() {
-            self.open_bar(0, true);
-            return true;
         }
         if self.editing {
             // The list keys are off while editing; the mode's own keys are consumed here.
@@ -1646,8 +1657,14 @@ impl App {
                 self.dirty = true;
                 return;
             }
-            // The press missed every level. It closes the menu here; the playlist press below is
-            // what opens the new one at this row when the button comes up (D-020).
+            // The press missed every level. A main menu only closes: a hidden bar's row goes
+            // with it and the rows under the pointer move, so nothing is selected by it.
+            if self.bar_menu.is_some() {
+                self.close_context();
+                return;
+            }
+            // It closes the menu here; the playlist press below is what opens the new one at this
+            // row when the button comes up (D-020).
             self.close_context();
         }
         // A drag in progress owns the pointer.

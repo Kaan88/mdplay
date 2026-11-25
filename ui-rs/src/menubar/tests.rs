@@ -100,3 +100,69 @@ fn a_bar_with_no_titles_takes_nothing_anywhere() {
     }
     assert_eq!(b.access('f'), None);
 }
+
+const ALT: u32 = 0x12;
+const F10: u32 = 0x79;
+const KEY_A: u32 = 0x41;
+const KEY_F: u32 = 0x46;
+
+#[test]
+fn alt_pressed_and_let_go_alone_is_a_tap_and_held_with_auto_repeat_still_is() {
+    let mut k = AltKeys::default();
+    k.down(ALT, false, false);
+    k.down(ALT, true, false);
+    assert!(k.up_is_tap(ALT, false));
+    assert!(!k.up_is_tap(ALT, false), "once");
+}
+
+#[test]
+fn alt_with_another_key_a_press_or_ctrl_is_no_tap() {
+    let mut k = AltKeys::default();
+    k.down(ALT, false, false);
+    k.down(KEY_F, false, false);
+    assert!(!k.up_is_tap(ALT, false), "Alt+F");
+    k.down(ALT, false, false);
+    k.other_input();
+    assert!(
+        !k.up_is_tap(ALT, false),
+        "a click or the wheel, or Alt+Tab's deactivation"
+    );
+    // AltGr is Ctrl and right Alt: a Turkish Q layout types with it.
+    k.down(ALT, false, true);
+    assert!(!k.up_is_tap(ALT, false), "AltGr");
+    k.down(ALT, false, false);
+    assert!(!k.up_is_tap(ALT, true), "Ctrl held at the release");
+}
+
+#[test]
+fn a_chord_foobar2000_took_swallows_its_character_and_one_mdplay_used_does_not() {
+    let mut k = AltKeys::default();
+    k.down(ALT, false, false);
+    k.down(KEY_A, false, false);
+    k.sys_down_taken(KEY_A, false, true);
+    assert_eq!(
+        k.sys_char(),
+        SysChar::Swallow,
+        "Alt+A, Always on Top: no beep"
+    );
+    assert!(k.up_eaten(KEY_A));
+    // After an Alt tap the keyboard is on the titles and mdplay takes Alt+F's press; its
+    // character still opens File.
+    k.down(KEY_F, false, false);
+    k.sys_down_taken(KEY_F, true, false);
+    assert_eq!(k.sys_char(), SysChar::Title);
+    // A chord nobody took: the character is the titles', then DefWindowProc's.
+    k.down(KEY_A, false, false);
+    assert_eq!(k.sys_char(), SysChar::Title);
+}
+
+#[test]
+fn the_release_of_an_f10_mdplay_took_is_eaten_once() {
+    let mut k = AltKeys::default();
+    k.down(F10, false, false);
+    k.sys_down_taken(F10, true, false);
+    assert!(k.up_eaten(F10), "not DefWindowProc's menu mode");
+    assert!(!k.up_eaten(F10));
+    k.down(F10, false, false);
+    assert!(!k.up_eaten(F10), "an F10 nobody took is the system's");
+}

@@ -371,6 +371,22 @@ struct test_item {
     uint32_t flags() { return fl; }
 };
 
+struct test_top {
+    uint32_t priority;
+    int name;
+};
+
+// The top-level menus are sorted by priority, equal ones kept in order, before the cap cuts.
+static void check_mm_order() {
+    std::vector<test_top> tops{{5, 0}, {1, 1}, {5, 2}, {0, 3}, {9, 4}};
+    mm_order(tops, 3);
+    CHECK(tops.size() == 3);
+    CHECK(tops[0].name == 3 && tops[1].name == 1 && tops[2].name == 0);
+    std::vector<test_top> few{{2, 0}, {1, 1}};
+    mm_order(few, 32);
+    CHECK(few.size() == 2 && few[0].name == 1 && few[1].name == 0);
+}
+
 static void check_mm() {
     CHECK(mm_flags(0) == 0);
     CHECK(mm_flags(k_mm_checked) == k_ctx_checked);
@@ -518,6 +534,7 @@ int main() {
     check_ctx_gen();
     check_ctx_flatten();
     check_mm();
+    check_mm_order();
     check_art();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);

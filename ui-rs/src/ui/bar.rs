@@ -83,13 +83,9 @@ impl App {
             self.bar_menu = was;
             return false;
         };
-        let control = if self.skin.joined {
-            title
-        } else {
-            Rect::new(title.x, title.y, title.w, title.h + 4.0)
-        };
+        // Flush under its title whether or not the look joins menus, as the prototype hangs them.
         let Some(cascade) = ctxmenu::Cascade::new(root, title.x, title.bottom(), keyboard)
-            .map(|c| c.with_look(self.skin.menu).around(control))
+            .map(|c| c.with_look(self.skin.menu).around(title))
         else {
             self.bar_menu = was;
             return false;
@@ -97,6 +93,48 @@ impl App {
         self.ctx = Some(cascade);
         self.ctx_gen = generation;
         self.menu = None;
+        self.dirty = true;
+        true
+    }
+
+    /// Title `i`'s menu could not be shown (no rows, a failed build): the keyboard stays on the
+    /// titles there and a hidden bar stays in sight, rather than everything vanishing.
+    pub fn bar_open_failed(&mut self, i: usize) {
+        if i < self.bar.len() {
+            self.bar.focus = Some(i);
+            self.bar.shown = true;
+            self.dirty = true;
+        }
+    }
+
+    /// The bar's row appeared or went (Alt, a menu of a hidden bar, the Look's setting): the
+    /// playlist's slot moved, so its rows and scroll are read again for the new height.
+    pub(super) fn follow_bar_space(&mut self) {
+        let row = self.bar_space().row;
+        if row != self.bar_row {
+            self.bar_row = row;
+            self.reload_playlist();
+        }
+    }
+
+    /// Whether a point is on the bar's own row (a click there keeps a bar Alt showed).
+    pub(super) fn on_bar_row(&self, y: f32) -> bool {
+        y >= 0.0 && y < self.bar_space().row
+    }
+
+    /// F10 as Windows' menu bars take it: an open popup closes, otherwise the first title's menu
+    /// opens. False when there is no bar to open.
+    pub(super) fn f10(&mut self) -> bool {
+        if self.bar.is_empty() {
+            return false;
+        }
+        if self.ctx.is_some() || self.menu.is_some() {
+            self.close_context();
+            self.close_menu();
+            self.bar_leave();
+        } else {
+            self.open_bar(0, true);
+        }
         self.dirty = true;
         true
     }

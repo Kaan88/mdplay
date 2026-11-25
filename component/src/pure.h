@@ -7,6 +7,7 @@
 // checked before it is used, and the only byte arithmetic is index arithmetic over the caller's
 // sizes. The one exception is `ctx_flatten`, which allocates and calls the node type's methods
 // (component code when `N` is `contextmenu_node`); it is only called inside `MDP_TRY`.
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -245,6 +246,15 @@ inline uint32_t mm_flags(uint32_t sdk) {
     if (sdk & k_mm_radio) f |= k_ctx_radio;
     if (sdk & k_mm_disabled) f |= k_ctx_disabled;
     return f;
+}
+
+// The top-level main menus in the order foobar2000 gives them (`priority`, lowest first; equal
+// ones keep their order), then at most `cap` of them: sorted before the cut, so a cut keeps the
+// first. `T` has a `priority` (mm_top in host.cpp).
+template <class T> void mm_order(std::vector<T>& tops, size_t cap) {
+    std::stable_sort(tops.begin(), tops.end(),
+                     [](const T& a, const T& b) { return a.priority < b.priority; });
+    if (tops.size() > cap) tops.resize(cap);
 }
 
 // The depth-first walk of a main menu: the children of `parent` at `depth`, a submenu followed by
