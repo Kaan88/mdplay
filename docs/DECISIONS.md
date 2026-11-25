@@ -37,6 +37,7 @@ could otherwise make again, differently, without knowing.
 | The Cards depth | D-032 |
 | The title bar drawn by mdplay | D-033 |
 | The backdrop behind the bars | D-034 |
+| Inline search: type-to-find | D-035 |
 
 ---
 
@@ -913,3 +914,34 @@ areas or drawn opaque, decided with that step.
 
 Would overturn it: the owner finding the keyed text's edges wrong over a busy desktop (the veil is
 shared's), or Wine drawing the blur-behind window badly (D-019's check).
+
+## D-035. Inline search is type-to-find in the playlist view
+
+**2026-11-25.** Phase 3's "Inline search". The prototype has no design for it; this is the
+type-to-find of Windows lists (Default UI's playlist has one; which columns it matches and its
+pause were not checked), the smallest thing the name can mean.
+
+- **What:** while the list keys go to the playlist (it was clicked or scrolled), letters typed move
+  the focus to the next item whose artist/album or title column starts with them, round past the
+  end. Both sides are folded a character at a time (`playlist::fold`): lower case, the Turkish İ,
+  I, ı and i all `i`, a final sigma a sigma, a combining dot above dropped; leading spaces skipped.
+  The item is selected alone and scrolled into view, through foobar2000's own selection as a click
+  is. A new search, or the same letter typed again, steps past the focused item; more letters keep
+  it while it still matches. A pause of a second starts a new search; a search keeps at most 64
+  characters. Nothing found: the focus stays. Nothing is drawn for the search.
+- **What it is not:** a filter or a search field. foobar2000's own search (Edit > Search, its
+  Library > Search) stays foobar2000's, reached through the menu bar.
+- **Whose key:** a character is the search's only when nothing else took it (a popup, the menu
+  bar's keyboard, the Look dialog, Layout Editing Mode) and its key was not used by mdplay or by
+  foobar2000's keyboard shortcuts (`KEY_TAKEN` in win.rs, set at `WM_KEYDOWN`): a letter bound to
+  a shortcut runs the shortcut only. A space does not start a search. The menu bar's keyboard
+  mode now keeps OEM and numpad keys too (a Turkish ö or ı), as the right-click menu does, so
+  their characters stay the bar's and do not fall through to the search.
+- **Cost:** no timer (the pause is the time between two keys). Rows on screen match from their
+  cells; the others are formatted by foobar2000 as they are reached, the two columns only, and
+  not kept. In the testbed, 20 000 items: a match near the focus 0.1 ms; nothing found (all of
+  them formatted) 17.7 to 23.8 ms, on that key only: a needle that found nothing is kept for
+  the search, and its extensions and repeats (a key held down) answer at once without looking.
+
+Would overturn it: the owner wanting a visible search field or a filter, or a match on other
+columns.

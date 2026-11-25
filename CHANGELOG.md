@@ -105,8 +105,11 @@ No version has been released yet: rename this section when the first one is, and
   through the title bar, the toolbar, the seek row, the status bar and the album art pane, or the
   bars only; the playlist, the menus and the Look dialog stay solid. Off, on Windows 10 and where
   transparency is turned off, the bars are their flat colours.
-- 552 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws ninety-six interface states to PNG without a window, and CI on Windows
+- Type-to-find in the playlist: once the playlist has been clicked, typing the start of an
+  artist, album or title moves to the next track that matches; the same letter again goes on to
+  the next one, and a pause of a second starts afresh.
+- 569 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws ninety-seven interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

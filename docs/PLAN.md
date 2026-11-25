@@ -114,7 +114,8 @@ component's commands, Spotify via foo_librespot.
   - [x] S2b: the right-click menu from `contextmenu_manager`, drawn by mdplay (D-020)
   - [x] S2c: an album art column (`album_art_manager_v2`, fetched and decoded off the main thread,
         short albums padded so a cover is never cut) (D-021)
-- [ ] Inline search; drag and drop (files, reorder, between lists)
+- [x] Inline search: type-to-find in the playlist view (D-035)
+- [ ] Drag and drop (files, reorder, between lists)
 - [x] Right-click menu from `contextmenu_manager` (the playlist's, S2b)
 - [ ] Playlist tabs and playlist manager
 

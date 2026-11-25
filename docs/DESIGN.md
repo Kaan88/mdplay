@@ -650,8 +650,22 @@ through `deliver_latched`, playlist first, each once; still borrowed, they stay 
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
 Not part of this slice: a column title bar, resizing, sorting and an editor (and so a stored column
-model), clicking a header to select its album, collapsing groups, playlist tabs, drag
-and drop and inline search; the playing row is not scrolled into view on its own.
+model), clicking a header to select its album, collapsing groups, playlist tabs and drag
+and drop; the playing row is not scrolled into view on its own.
+
+**Type-to-find** (D-035; `ui/find.rs`, `Playlist::find`). win.rs's `WM_CHAR` goes through
+`typed`: `App::char_in` (popups, the menu bar, the Look dialog) first, then, if the key's
+`WM_KEYDOWN` was not used (`KEY_TAKEN`), `App::find_char`. That needs the list keys, no popup,
+no Layout Editing Mode and a printable character. `Find` keeps the letters and the last key's
+time (the motion clock, moved by hand in tests); over `PAUSE` (1 s) the letters start again. A
+new search or one repeated letter looks from the item after the focus, a longer one from the
+focus. `Playlist::find(from, needle)` walks the items round from `from`: a row's cells from the
+cache, else `pl_format_row` with the artist/album and title scripts only (not cached);
+`starts_with` compares after leading spaces, both sides through `fold` (lower case, Turkish
+i's as `i`, final sigma as sigma, the combining dot above dropped). A needle that found nothing is
+kept in `Find::missed` with the item count; its extensions are answered without a walk until the
+pause. The match goes through `select_row` and `reveal`, as an arrow key does. The menu bar's
+keyboard mode (`bar_focus_key`) keeps OEM and numpad keys so their characters stay the bar's.
 
 ## The album art column
 
