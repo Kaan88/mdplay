@@ -282,6 +282,9 @@ prototype.
   `Form::pointer_with` with the mouse message's Shift and Ctrl, each step a `Changed`; the
   cursor is `Form::cursor_at` at `last_pointer`; a leave while a value is in hand is not passed
   on (`look_dragging`), or the far-off point would set the row's minimum.
+  The Custom accent row is a colour row (`show_as_colour`, D-048): a swatch and the shared
+  picker under it, whose picks come as the row's text; a leave while the picker is open is not
+  passed on either (`look_colour_open`).
 - **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
   (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
   foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes

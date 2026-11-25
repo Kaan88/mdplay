@@ -1569,3 +1569,55 @@ D-025 stands: the rows are still the toolkit's form.
 
 Would overturn it: the owner wanting another pace, a slider instead, or the drag on the whole
 row rather than its value.
+
+## D-048. The custom accent picked with a colour picker; shared moved to 6017fcd
+
+**2026-11-26.** The owner asked whether a colour wheel existed for the custom accent; the
+toolkit's session made a colour row a shared opt-in (`settings::Form::show_as_colour`, shared
+PR #25). D-025 stands: the row is still the form's text row.
+
+- **What:** Look..., Custom accent shows a swatch of its colour before the hex field. A click on
+  the swatch, or Enter or F4 on the row, opens the picker under it: a saturation and value
+  square, a hue strip and a hex field. Every pick is applied and saved as it is made, as typing
+  the hex is; Enter keeps it, Escape or a press outside the picker puts back the colour it opened
+  on. With the accent on Custom the window follows each pick. Typing in the field works as before.
+  Alt+Down, which the shared form also takes, never reaches it: mdplay gives Alt chords to Windows
+  (D-028).
+- **How:** `look::form` marks `ID_CUSTOM` with `show_as_colour`; the picks come as the text
+  row's `Changed` and take `Look::set`'s path unchanged. The look file's `colour.<name>` lines
+  stay out of the dialog (D-042), so they get no picker.
+- **The leave, again:** a drag in the picker's square or strip given the far-off point of a
+  `WM_MOUSELEAVE` would pull the pick to an edge (white, in the test), as D-047 found for the
+  numbers. While the picker is open the leave is not passed to the form (`look_colour_open`).
+- **Found in review, fixed:** the shared `cursor_at` does not know of the picker, so over its card,
+  which covers three draggable values, the cursor became the resize arrow; `App::cursor` asks it
+  only with no picker open (and shared was asked to). And a picker opened on a text that is not
+  a colour (`#12`, typed) put that text back on Escape, which `Look::set` ignores, so the pick
+  stayed: mdplay keeps the colour the picker opened on and puts it back, saved, when the picker
+  closes over such a text (`look_colour_restore`).
+- **The pin:** `ui-rs` and `mockup/` move from 11fbb93 to 6017fcd (the colour row only). The 136
+  shots are byte-identical before and after the move; `mockup/` builds.
+- **Measured:** the shots with the picker open paint in 3.21–3.88 ms (`look-colour`), 3.14–3.32
+  (`-light`), 3.32 (`-keys`) and 6.76–7.17 at 150% (`-150`), under the 8 ms; nothing runs at
+  start or at rest (the mark is made when the dialog opens; the picker draws only while open, and has no timer). The
+  DLL 4271 KB (4233). Against Default UI (`vs-dui.ps1`, the 20 000 items kept, two runs of three
+  and four starts): `ui_init` 12.5–34.0 ms, once 158.9 while the machine was busy (that start's
+  group pass took 243 ms against 36–76, and the window was up at 42 ms); the window up 39–124 ms
+  against 68–184; private memory 15.5–15.6 MiB stopped against 10.7–10.8 (+4.8), 22.4 playing
+  against 14.9 (+7.5); CPU stopped 16–31 ms against 0, playing below Default UI's.
+- **Seen in the testbed** (posted messages, off-screen): a click on the swatch opened the picker
+  over #4fa3a5, a press in the square picked #99c6c7, Enter kept it and closed the picker. Not
+  seen there: a drag in the square or strip, Escape, F4, the window following on Custom: unit
+  tests and shots only.
+- Tests: the row is a colour (it has a swatch); a press in the square is saved and Enter keeps
+  it; Escape puts the colour back; on Custom the accent follows; a leave during a drag in the
+  square keeps the colour (probed); F4 and Enter open the picker; Escape leaves the dialog open;
+  the cursor over the open picker is the arrow (probed); Escape from a picker opened on `#12`
+  keeps the colour (probed); a lost button during a drag in the square keeps the colour and ends
+  the drag; closed with no pick on `#12`, nothing is written (probed). Shots `look-colour`, `-light`, `-150`, `-not-a-colour` (the swatch's slash) and
+  `-keys` (opened by F4, the hex field focused). A test's press in the field moved right of the
+  swatch. Not done here: the row's own field keeps its caret while the picker has the keys
+  (shared, asked).
+
+Would overturn it: the owner wanting the picker for the look file's colours too (it would need
+them in the dialog), or a picker of another shape.

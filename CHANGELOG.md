@@ -78,6 +78,8 @@ No version has been released yet: rename this section when the first one is, and
   `colour.<name> #rrggbb` lines setting any of the palette's colours over the theme's.
 - Look...'s numbers (corners, shadows, menu rows, the panes' backdrop, the submenu delay) drag
   left and right by their value, a step every 4 px, finer with Shift; Escape puts the value back.
+- The custom accent (Look..., Custom accent) has a colour picker: a click on its swatch opens a
+  saturation and value square, a hue strip and a hex field; Enter keeps the pick, Escape undoes it.
 - The look is a setting: ☰ > Look... opens a dialog that changes it live and saves it. Four
   themes (Dark, Light, Warm, Cool, the title bar following), the accent from the theme, from
   Windows, from the playing album's cover or a colour of your own, corners, shadows, the bars'
