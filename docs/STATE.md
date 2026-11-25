@@ -123,8 +123,7 @@ Not verified:
 - **While editing, a faint chip's name overlaps the pane's text** (D-023); its hover is stale after
   an undo or resize.
 - **A hosted element's colours are its own reading of ours**: the Console lightens the page it is
-  given for its log box (D-039). An element drawn with Direct2D is not frosted and may not draw
-  under Wine. **Two "Console"s, "Spectrum"s**: mdplay's placeholders and foobar2000's elements
+  given for its log box (D-039); one drawn with Direct2D is not frosted. **Two "Console"s, "Spectrum"s**: mdplay's placeholders and foobar2000's elements
   share names in the layout menu and the tabs (the owner's call, D-039).
 - **The art column has no setting** (hide, size), and **a cover changed on disk shows after a
   restart** (D-021). Covers smaller than 88 px are drawn at their own size, not enlarged.
@@ -134,8 +133,7 @@ Not verified:
   fade, the bar row growing, the old pane fading, the scrollbar, the dialog's entrance.
 - **The menu stays inside mdplay's window**; **radio items show a check**; **the order dropdown and
   main menu stay open on focus loss.** **The palette at 150% is over the frame budget** (D-038; a
-  one-line shared fix awaits the owner). **No marker while files are dragged over** the playlist (D-036); **rows cannot be dragged out**;
-  **PrintWindow captures of the testbed lag** a frame or two.
+  one-line shared fix awaits the owner). **No marker while files are dragged over** the playlist (D-036); **rows cannot be dragged out**; **testbed captures lag** a frame or two.
 - **A change between the first load and `on_init` that keeps the item count** is not seen by the
   groups until the next change; **a build whose completion could not be posted** stays pending
   (D-018). **Page Up/Down move a page of items**, not of rows.
@@ -146,7 +144,6 @@ Not verified:
 
 ## Next
 
-1. **The owner looks at L1 to L7 and what followed** (each passed milestone's DLL is installed
-   into the owner's foobar2000). Merging shared `wk/menulook` is the owner's.
-2. Phase 4's rest (`docs/PLAN.md`): the Painter's spectrum and peak meter; last, Wine (D-019). Prototype `mockup/html` (`mockup/` runs it on a
-   fake shim); `foobar_plugin\NATIVE_METER_SCOPE.md`, `docs/PANELS.md`.
+1. **The owner looks at L1 to L7 and what followed** (each passed milestone's DLL is installed).
+2. Phase 4's rest (`docs/PLAN.md`): mdplay's own spectrum and peak meter, as `mockup/html` draws
+   them; last, the full Wine check (D-019).
