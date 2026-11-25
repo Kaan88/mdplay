@@ -38,6 +38,18 @@ unsafe extern "C" {
     fn mdp_host_pl_context_select(first: i32, count: i32);
     fn mdp_host_pl_move_selection(to: i32) -> i32;
     fn mdp_host_pl_add_paths(paths: *const c_char, count: i32, to: i32) -> i32;
+    fn mdp_host_pls_count() -> i32;
+    fn mdp_host_pls_active() -> i32;
+    fn mdp_host_pls_playing() -> i32;
+    fn mdp_host_pls_name(i: i32, buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_pls_items(i: i32) -> i32;
+    fn mdp_host_pls_locks(i: i32) -> u32;
+    fn mdp_host_pls_activate(i: i32);
+    fn mdp_host_pls_create(at: i32) -> i32;
+    fn mdp_host_pls_rename(i: i32, name: *const c_char) -> i32;
+    fn mdp_host_pls_remove(i: i32) -> i32;
+    fn mdp_host_pls_move(from: i32, to: i32) -> i32;
+    fn mdp_host_pls_send(target: i32) -> i32;
     fn mdp_host_ctx_build(view: i32, generation: *mut u32) -> i32;
     fn mdp_host_ctx_row(
         i: i32,
@@ -80,6 +92,10 @@ pub const CMD_PREFERENCES: i32 = 0;
 pub const CMD_EXIT: i32 = 1;
 pub const CMD_SWITCH_DEFAULT_UI: i32 = 2;
 
+/// A new track started (or the playing one's info changed).
+pub const EV_NEW_TRACK: i32 = 1;
+/// Playback stopped.
+pub const EV_STOP: i32 = 2;
 /// The active playlist's items changed: re-read and re-format the rows.
 /// The playback time's once-a-second event (`MDP_EV_TIME`): only what moves with time changes.
 pub const EV_TIME: i32 = 5;
@@ -100,6 +116,13 @@ pub const CELL_MAX: usize = 1024;
 
 /// The album art event: a job finished (or was dropped); take what is ready.
 pub const EV_ART: i32 = 11;
+/// The playlists changed (made, removed, renamed, moved, locked, made active, items added or
+/// removed): read them again (D-037).
+pub const EV_PLAYLISTS: i32 = 12;
+/// `mdp_pls_lock`'s bits: a playlist locked against a rename, its removal, adding items.
+pub const PLS_NO_RENAME: u32 = 1;
+pub const PLS_NO_REMOVE: u32 = 2;
+pub const PLS_NO_ADD: u32 = 4;
 /// A thumbnail's side at most, `MDP_ART_SIZE_MAX`.
 pub const ART_SIZE_MAX: u32 = 512;
 /// A picture's bytes at most, `MDP_ART_BYTES_MAX`.
@@ -365,6 +388,65 @@ pub fn pl_add_paths(paths: &[String], to: usize) -> bool {
     }
     let to = i32::try_from(to).unwrap_or(i32::MAX);
     count > 0 && unsafe { mdp_host_pl_add_paths(buf.as_ptr().cast(), count, to) } == 1
+}
+
+/// One of foobar2000's playlists as the tabs and the manager show it (D-037).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct PlaylistInfo {
+    pub name: String,
+    pub items: usize,
+    /// `PLS_NO_*` bits.
+    pub locks: u32,
+}
+
+/// Every playlist, in foobar2000's order, with the active one and the one playback takes items
+/// from. A playlist whose name cannot be read is listed with an empty name, so the indices stay
+/// foobar2000's.
+pub fn pls_read() -> (Vec<PlaylistInfo>, Option<usize>, Option<usize>) {
+    let n = unsafe { mdp_host_pls_count() }.max(0);
+    let list = (0..n)
+        .map(|i| PlaylistInfo {
+            name: read(|b, cap| unsafe { mdp_host_pls_name(i, b, cap) }).unwrap_or_default(),
+            items: usize::try_from(unsafe { mdp_host_pls_items(i) }).unwrap_or(0),
+            locks: unsafe { mdp_host_pls_locks(i) },
+        })
+        .collect::<Vec<_>>();
+    let index = |v: i32| usize::try_from(v).ok().filter(|&i| i < list.len());
+    let active = index(unsafe { mdp_host_pls_active() });
+    let playing = index(unsafe { mdp_host_pls_playing() });
+    (list, active, playing)
+}
+/// Makes playlist `i` the active one.
+pub fn pls_activate(i: usize) {
+    if let Ok(i) = i32::try_from(i) {
+        unsafe { mdp_host_pls_activate(i) }
+    }
+}
+/// Makes a new playlist before playlist `at` (past the end: at the end) and makes it active; its
+/// index.
+pub fn pls_create(at: usize) -> Option<usize> {
+    let at = i32::try_from(at).unwrap_or(-1);
+    usize::try_from(unsafe { mdp_host_pls_create(at) }).ok()
+}
+/// Renames playlist `i`; true when it was renamed.
+pub fn pls_rename(i: usize, name: &str) -> bool {
+    let s = c(name);
+    i32::try_from(i).is_ok_and(|i| unsafe { mdp_host_pls_rename(i, s.as_ptr()) } == 1)
+}
+/// Removes playlist `i` as the user asked for it (the only one stays); true when removed.
+pub fn pls_remove(i: usize) -> bool {
+    i32::try_from(i).is_ok_and(|i| unsafe { mdp_host_pls_remove(i) } == 1)
+}
+/// Moves playlist `from` to before playlist `to` (the count: the end); true when the order changed.
+pub fn pls_move(from: usize, to: usize) -> bool {
+    match (i32::try_from(from), i32::try_from(to)) {
+        (Ok(f), Ok(t)) => (unsafe { mdp_host_pls_move(f, t) }) == 1,
+        _ => false,
+    }
+}
+/// Adds copies of the active playlist's selection to the end of playlist `target`; true when added.
+pub fn pls_send(target: usize) -> bool {
+    i32::try_from(target).is_ok_and(|t| unsafe { mdp_host_pls_send(t) } == 1)
 }
 
 /// The selection a right-click makes in the active playlist: `count` items from `first`, or
@@ -648,6 +730,11 @@ pub mod fake {
         pub layout: String,
         /// The look's text foobar2000 has stored.
         pub look: String,
+        /// foobar2000's playlists (D-037), with the active one and the playing one (-1 for none).
+        /// The active playlist's items are `pl` all the same: the fake does not swap them.
+        pub pls: Vec<PlaylistInfo>,
+        pub pls_active: i32,
+        pub pls_playing: i32,
         /// Everything the UI asked of the host, as readable strings.
         pub calls: Vec<String>,
     }
@@ -659,6 +746,8 @@ pub mod fake {
             orders: vec!["Default".into(), "Repeat".into(), "Random".into()],
             pl_focus: -1,
             pl_playing: -1,
+            pls_active: -1,
+            pls_playing: -1,
             // Art job ids start at 1, as the shim's do: 0 is never a job.
             art_next: 1,
             ..Host::default()
@@ -993,6 +1082,174 @@ pub mod fake {
             1
         })
     }
+    /// `n` playlists named "List 0", "List 1"..., each with `10 * (i + 1)` items, the first active.
+    pub fn fake_playlists(n: usize) {
+        with(|h| {
+            h.pls = (0..n)
+                .map(|i| PlaylistInfo {
+                    name: format!("List {i}"),
+                    items: 10 * (i + 1),
+                    locks: 0,
+                })
+                .collect();
+            h.pls_active = if n > 0 { 0 } else { -1 };
+        });
+    }
+
+    fn pls_at(h: &Host, i: i32) -> Option<usize> {
+        usize::try_from(i).ok().filter(|&i| i < h.pls.len())
+    }
+    pub unsafe fn mdp_host_pls_count() -> i32 {
+        with(|h| h.pls.len() as i32)
+    }
+    pub unsafe fn mdp_host_pls_active() -> i32 {
+        with(|h| h.pls_active)
+    }
+    pub unsafe fn mdp_host_pls_playing() -> i32 {
+        with(|h| h.pls_playing)
+    }
+    pub unsafe fn mdp_host_pls_name(i: i32, buf: *mut c_char, cap: i32) -> i32 {
+        with(|h| match pls_at(h, i) {
+            Some(i) => put(&h.pls[i].name, buf, cap),
+            None => -1,
+        })
+    }
+    pub unsafe fn mdp_host_pls_items(i: i32) -> i32 {
+        with(|h| pls_at(h, i).map_or(-1, |i| h.pls[i].items as i32))
+    }
+    pub unsafe fn mdp_host_pls_locks(i: i32) -> u32 {
+        with(|h| pls_at(h, i).map_or(0, |i| h.pls[i].locks))
+    }
+    pub unsafe fn mdp_host_pls_activate(i: i32) {
+        with(|h| {
+            h.calls.push(format!("pls_activate {i}"));
+            if pls_at(h, i).is_some() {
+                h.pls_active = i;
+            }
+        })
+    }
+    /// The shim's naming: "New Playlist", then "New Playlist (2)" and on.
+    pub unsafe fn mdp_host_pls_create(at: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pls_create {at}"));
+            let n = h.pls.len();
+            let at = usize::try_from(at).ok().filter(|&a| a <= n).unwrap_or(n);
+            let taken = |s: &str| h.pls.iter().any(|p| p.name == s);
+            let mut name = "New Playlist".to_string();
+            let mut k = 2;
+            while taken(&name) {
+                name = format!("New Playlist ({k})");
+                k += 1;
+            }
+            h.pls.insert(
+                at,
+                PlaylistInfo {
+                    name,
+                    items: 0,
+                    locks: 0,
+                },
+            );
+            if h.pls_playing >= at as i32 {
+                h.pls_playing += 1;
+            }
+            h.pls_active = at as i32;
+            at as i32
+        })
+    }
+    pub unsafe fn mdp_host_pls_rename(i: i32, name: *const c_char) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let name = unsafe { CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.calls.push(format!("pls_rename {i} {name}"));
+            let Some(i) = pls_at(h, i) else {
+                return 0;
+            };
+            if name.is_empty() || h.pls[i].name == name {
+                return 0;
+            }
+            if h.pls[i].locks & PLS_NO_RENAME != 0 {
+                return -1;
+            }
+            h.pls[i].name = name;
+            1
+        })
+    }
+    /// As `remove_playlist_user`: the only playlist and a locked one stay; the next one (or the
+    /// one before, for the last) becomes active when the active one goes.
+    pub unsafe fn mdp_host_pls_remove(i: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pls_remove {i}"));
+            let Some(k) = pls_at(h, i) else {
+                return 0;
+            };
+            if h.pls.len() == 1 || h.pls[k].locks & PLS_NO_REMOVE != 0 {
+                return 0;
+            }
+            h.pls.remove(k);
+            let last = h.pls.len() as i32 - 1;
+            let after = |x: i32| match x {
+                x if x == i => -2,
+                x if x > i => x - 1,
+                x => x,
+            };
+            h.pls_active = match after(h.pls_active) {
+                -2 => i.min(last),
+                x => x,
+            };
+            h.pls_playing = match after(h.pls_playing) {
+                -2 => -1,
+                x => x,
+            };
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pls_move(from: i32, to: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pls_move {from} {to}"));
+            let n = h.pls.len();
+            let (Some(f), Ok(t)) = (pls_at(h, from), usize::try_from(to)) else {
+                return 0;
+            };
+            if t > n || t == f || t == f + 1 {
+                return 0;
+            }
+            let order: Vec<usize> = (0..t)
+                .filter(|&i| i != f)
+                .chain(std::iter::once(f))
+                .chain((t..n).filter(|&i| i != f))
+                .collect();
+            h.pls = order.iter().map(|&i| h.pls[i].clone()).collect();
+            let follow = |x: i32| {
+                usize::try_from(x)
+                    .ok()
+                    .and_then(|old| order.iter().position(|&i| i == old))
+                    .map_or(x, |k| k as i32)
+            };
+            h.pls_active = follow(h.pls_active);
+            h.pls_playing = follow(h.pls_playing);
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pls_send(target: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pls_send {target}"));
+            let Some(t) = pls_at(h, target) else {
+                return 0;
+            };
+            let k = h.pl_selected.iter().filter(|&&s| s).count();
+            if target == h.pls_active || k == 0 {
+                return 0;
+            }
+            if h.pls[t].locks & PLS_NO_ADD != 0 {
+                return -1;
+            }
+            h.pls[t].items += k;
+            1
+        })
+    }
+
     /// An add the fake finishes at once: each path's file name becomes an item's title, inserted
     /// at `to` (clamped), selected, the first focused.
     pub unsafe fn mdp_host_pl_add_paths(paths: *const c_char, count: i32, to: i32) -> i32 {

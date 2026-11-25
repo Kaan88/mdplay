@@ -102,6 +102,8 @@ impl App {
         self.menu = None;
         self.pressed = Hit::None;
         self.row_drag_cancel();
+        self.pls_cancel();
+        self.rename_cancel();
         self.editing = true;
         self.playlist_keys = false;
         self.hover_split = None;

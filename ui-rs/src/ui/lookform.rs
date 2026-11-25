@@ -201,7 +201,7 @@ impl App {
     }
 }
 
-fn key_mods(m: Mods) -> KeyMods {
+pub(super) fn key_mods(m: Mods) -> KeyMods {
     KeyMods {
         ctrl: m.ctrl,
         shift: m.shift,
@@ -212,7 +212,7 @@ fn key_mods(m: Mods) -> KeyMods {
 
 /// A virtual-key code as the toolkit names it; None for a key the dialog has no use for.
 /// Printable keys come as characters through `WM_CHAR`, so they are not named here.
-fn key_name(vk: u32) -> Option<KeyName> {
+pub(super) fn key_name(vk: u32) -> Option<KeyName> {
     Some(match vk {
         0x09 => KeyName::Tab,
         0x1B => KeyName::Escape,

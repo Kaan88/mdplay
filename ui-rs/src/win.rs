@@ -28,6 +28,8 @@ const WM_CHAR: u32 = 0x0102;
 const WM_SYSCHAR: u32 = 0x0106;
 const WM_CONTEXTMENU: u32 = 0x007B;
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
+const WM_MBUTTONDOWN: u32 = 0x0207;
+const WM_MBUTTONUP: u32 = 0x0208;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 200;
 /// The submenu-hover timer: one shot, armed only while the pointer rests on a row (D-020).
@@ -395,6 +397,22 @@ fn run_actions() {
                 Action::PlAdd(paths, to) => {
                     host::pl_add_paths(&paths, to);
                 }
+                Action::PlsActivate(i) => host::pls_activate(i),
+                Action::PlsCreate(at) => {
+                    host::pls_create(at);
+                }
+                Action::PlsRename(i, name) => {
+                    host::pls_rename(i, &name);
+                }
+                Action::PlsRemove(i) => {
+                    host::pls_remove(i);
+                }
+                Action::PlsMove(from, to) => {
+                    host::pls_move(from, to);
+                }
+                Action::PlsSend(i) => {
+                    host::pls_send(i);
+                }
                 Action::CtxOpen {
                     x,
                     y,
@@ -493,11 +511,13 @@ fn sync_timer() {
 
 /// The event kinds that are latched, in the order they are delivered: the playlist first, since
 /// it re-reads everything the others do.
-const LATCHED: [i32; 4] = [
+const LATCHED: [i32; 5] = [
     host::EV_PLAYLIST,
     host::EV_GROUPS,
     host::EV_SELECTION,
     host::EV_ART,
+    // The playlists are read again only after their event (D-037).
+    host::EV_PLAYLISTS,
 ];
 
 /// Remembers an event the app could not take now. Kinds outside `LATCHED` are dropped: every
@@ -1270,6 +1290,19 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             run_actions();
             Some(0)
         }
+        // The middle button removes the playlist it clicks (D-037). No capture: it acts on its
+        // release only over the playlist it was pressed on.
+        WM_MBUTTONDOWN => {
+            alt(AltKeys::other_input);
+            with_app(|a| a.middle_down(lo_i16(lp), hi_i16(lp)));
+            run_actions();
+            Some(0)
+        }
+        WM_MBUTTONUP => {
+            with_app(|a| a.middle_up(lo_i16(lp), hi_i16(lp)));
+            run_actions();
+            Some(0)
+        }
         WM_RBUTTONUP => {
             let shift = wp & MK_SHIFT_BIT != 0;
             with_app(|a| a.right_up(lo_i16(lp), hi_i16(lp), shift));
@@ -1602,6 +1635,9 @@ mod tests {
         assert!(take_latched().is_empty(), "delivered once");
         latch(host::EV_SELECTION);
         assert_eq!(take_latched(), [host::EV_SELECTION]);
+        // The playlists are read again only after their own event (D-037): it is kept too.
+        latch(host::EV_PLAYLISTS);
+        assert_eq!(take_latched(), [host::EV_PLAYLISTS]);
     }
 
     #[test]

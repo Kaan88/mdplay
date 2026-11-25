@@ -29,7 +29,7 @@ pub(super) struct RowDrag {
     x: f32,
     y: f32,
     /// When the view last scrolled at an edge; none while the pointer is away from them.
-    stepped: Option<Instant>,
+    pub(super) stepped: Option<Instant>,
 }
 
 impl App {
@@ -100,8 +100,19 @@ impl App {
             return;
         };
         let (x, y) = (d.x, d.y);
-        let at = rect.and_then(|r| self.row_drop_at(r, x, y));
+        // Over another playlist's tab or manager row the rows would be copied there instead.
+        let to_pls = self.pls_drop_at(x, y);
+        let at = rect
+            .filter(|_| to_pls.is_none())
+            .and_then(|r| self.row_drop_at(r, x, y));
+        if to_pls != self.row_drop_pls {
+            self.row_drop_pls = to_pls;
+            self.dirty = true;
+        }
+        // Aiming at a tab or a manager row (the strip sits on the rows' top edge) scrolls nothing.
         let at_edge = !self.popup_open()
+            && to_pls.is_none()
+            && self.pls_hit(x, y).is_none()
             && rect.is_some_and(|r| {
                 self.row_scroll_zone(r, x, y) && self.playlist.edge_speed(r, y) != 0.0
             });
@@ -130,7 +141,9 @@ impl App {
             let rect = self.playlist_rect();
             let to = rect.and_then(|r| self.row_drop_at(r, d.x, d.y));
             self.playlist.set_insert(None);
-            if let Some(ins) = to {
+            if let Some(target) = self.row_drop_pls.take() {
+                self.pending.push(Action::PlsSend(target));
+            } else if let Some(ins) = to {
                 self.pending.push(Action::PlMove(ins.to));
             }
         } else if d.defer {
@@ -142,6 +155,7 @@ impl App {
 
     /// A row press or drag ends with nothing done (Escape, a lost capture). True when one did.
     pub(super) fn row_drag_cancel(&mut self) -> bool {
+        self.row_drop_pls = None;
         if self.row_drag.take().is_none() {
             return false;
         }

@@ -1,0 +1,842 @@
+//! The playlists in the window (D-037): the tab strip over the playlist view, shown with two
+//! playlists or more, and the playlist manager element. A press makes a playlist active, a double
+//! click renames it in place, a double click on the empty part makes a new one, the middle button
+//! removes one, a drag moves one, the right button opens their menu, and rows dragged from the
+//! view onto another playlist's tab or row are copied there. Everything goes through foobar2000's
+//! playlist manager; nothing here runs without input or an event, so idle CPU is untouched.
+
+use super::*;
+use crate::ctxmenu::{Entry, Level, Node as MenuNode};
+use crate::playlists::{self, Playlists};
+use mdshared_ui::keys::KeyName;
+use mdshared_ui::textfield::{FieldColors, TextField};
+
+/// What a point of the strip or the manager is over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PlsHit {
+    /// A tab of the strip.
+    Tab(usize),
+    /// The strip right of the last tab.
+    Strip,
+    /// A row of the manager.
+    Row(usize),
+    /// The manager below the last row.
+    List,
+}
+
+impl PlsHit {
+    /// The playlist it is over, if any.
+    pub(super) fn index(self) -> Option<usize> {
+        match self {
+            PlsHit::Tab(i) | PlsHit::Row(i) => Some(i),
+            PlsHit::Strip | PlsHit::List => None,
+        }
+    }
+
+    fn in_strip(self) -> bool {
+        matches!(self, PlsHit::Tab(_) | PlsHit::Strip)
+    }
+}
+
+/// A press on a tab or a row of the manager, and the move it may become.
+pub(super) struct PlsPress {
+    index: usize,
+    from: (f32, f32),
+    strip: bool,
+    started: bool,
+    /// Where a release would move it (a gap of the list), when that is somewhere new.
+    gap: Option<usize>,
+}
+
+/// A playlist's name being edited in place.
+pub(super) struct Rename {
+    pub(super) index: usize,
+    pub(super) strip: bool,
+    pub(super) field: TextField,
+    /// The text area and its caret stops as last drawn, for the pointer.
+    area: Rect,
+    stops: Vec<f32>,
+    /// What of the field can be seen, inside the strip or the manager: a press elsewhere is not
+    /// the field's.
+    shown: Rect,
+}
+
+/// What the strip and the manager draw beyond the list itself.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PlsView {
+    pub(super) hover: Option<PlsHit>,
+    /// The playlist rows dragged from the view would be copied to.
+    pub(super) drop: Option<usize>,
+    /// A moving tab's or row's gap: in the strip (true) or the manager.
+    pub(super) gap: Option<(bool, usize)>,
+    /// The playlist whose name is being edited, in the strip (true) or the manager.
+    pub(super) renaming: Option<(bool, usize)>,
+}
+
+// The menu's commands.
+const CMD_NEW: u32 = 1;
+const CMD_RENAME: u32 = 2;
+const CMD_REMOVE: u32 = 3;
+
+/// The playlist element's rect split into the strip, when it shows, and the rows under it.
+pub(super) fn strip_split(r: Rect, pls: &Playlists) -> (Option<Rect>, Rect) {
+    let tab = crate::layout::TAB_H;
+    if pls.strip_shown() && r.h > tab {
+        (
+            Some(Rect::new(r.x, r.y, r.w, tab)),
+            Rect::new(r.x, r.y + tab, r.w, r.h - tab),
+        )
+    } else {
+        (None, r)
+    }
+}
+
+impl App {
+    // ---- where things are ----
+
+    /// The playlist element's whole rect: its strip and its rows.
+    pub(super) fn playlist_element_rect(&self) -> Option<Rect> {
+        self.lay.element_rect(self.main_rect(), playlist::ELEMENT)
+    }
+
+    /// The tab strip over the playlist view, while it shows.
+    pub(super) fn pls_strip_rect(&self) -> Option<Rect> {
+        self.playlist_element_rect()
+            .and_then(|r| strip_split(r, &self.playlists).0)
+    }
+
+    /// The playlist manager's rect, when the layout has one.
+    pub(super) fn pls_list_rect(&self) -> Option<Rect> {
+        self.lay.element_rect(self.main_rect(), playlists::ELEMENT)
+    }
+
+    /// What a logical point is over, in the strip or the manager.
+    pub(super) fn pls_hit(&self, x: f32, y: f32) -> Option<PlsHit> {
+        if let Some(s) = self.pls_strip_rect().filter(|s| s.contains(x, y)) {
+            return Some(match self.playlists.tab_at(s, x, y) {
+                Some(i) => PlsHit::Tab(i),
+                None => PlsHit::Strip,
+            });
+        }
+        let v = self.pls_list_rect().filter(|v| v.contains(x, y))?;
+        Some(match self.playlists.row_at(v, x, y) {
+            Some(i) => PlsHit::Row(i),
+            None => PlsHit::List,
+        })
+    }
+
+    /// What `paint` draws of the strip and the manager beyond the list.
+    pub(super) fn pls_view(&self) -> PlsView {
+        PlsView {
+            hover: self.pls_hover.filter(|_| !self.editing),
+            drop: self.row_drop_pls,
+            gap: self
+                .pls_press
+                .as_ref()
+                .filter(|p| p.started)
+                .and_then(|p| p.gap.map(|g| (p.strip, g))),
+            renaming: self.rename.as_ref().map(|r| (r.strip, r.index)),
+        }
+    }
+
+    // ---- reading ----
+
+    /// Reads the playlists when an event made them stale. An edit of the list (a playlist made,
+    /// removed, renamed or moved) ends whatever was aimed at one by its index: the menu, a moving
+    /// tab, a rename. The strip showing or going moves the rows, which are read again.
+    pub(super) fn sync_playlists(&mut self) {
+        let names: Vec<String> = self
+            .playlists
+            .names()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let strip = self.playlists.strip_shown();
+        if !self.playlists.load() {
+            return;
+        }
+        self.dirty = true;
+        if self.playlists.names() != names {
+            if self.pls_menu.is_some() {
+                self.close_context();
+            }
+            self.pls_press = None;
+            self.pls_right = None;
+            self.pls_middle = None;
+            self.rename = None;
+            self.row_drop_pls = None;
+        }
+        // The strip came or went: the rows moved, and those it uncovered were never read (this
+        // event may be the only one, a playlist removed by its tab's middle click).
+        if strip != self.playlists.strip_shown() {
+            // After the names: a row drag re-marked by it keeps the target it finds.
+            self.reload_playlist();
+        }
+        if self.playlists.take_reveal()
+            && let Some(a) = self.playlists.active()
+        {
+            // Another playlist made active from elsewhere scrolls the strip: a name being edited
+            // is kept rather than left to scroll out of sight with its keys.
+            self.rename_commit();
+            if let Some(s) = self.pls_strip_rect() {
+                self.playlists.reveal_tab(s, a);
+            }
+            if let Some(v) = self.pls_list_rect() {
+                self.playlists.reveal_row(v, a);
+            }
+        }
+    }
+
+    // ---- the pointer ----
+
+    /// A left press on the strip or the manager: the playlist pressed becomes active at once and
+    /// may then be dragged. True when the press was theirs.
+    pub(super) fn pls_mouse_down(&mut self, x: f32, y: f32) -> bool {
+        let Some(hit) = self.pls_hit(x, y) else {
+            return false;
+        };
+        self.playlist_keys = false;
+        self.pressed = Hit::None;
+        if let Some(i) = hit.index() {
+            if self.playlists.active() != Some(i) {
+                self.pending.push(Action::PlsActivate(i));
+            }
+            self.pls_press = Some(PlsPress {
+                index: i,
+                from: (x, y),
+                strip: hit.in_strip(),
+                started: false,
+                gap: None,
+            });
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// A double click on the strip or the manager: a playlist's name is edited in place, the
+    /// empty part makes a new playlist at the end. True when it was theirs.
+    pub(super) fn pls_double_click(&mut self, x: f32, y: f32) -> bool {
+        let Some(hit) = self.pls_hit(x, y) else {
+            return false;
+        };
+        self.pls_press = None;
+        match hit.index() {
+            Some(i) => self.start_rename(i, hit.in_strip()),
+            None => self.pending.push(Action::PlsCreate(usize::MAX)),
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// The pointer moved with a tab or a manager row pressed. False when none is.
+    pub(super) fn pls_drag_move(&mut self, x: f32, y: f32) -> bool {
+        let strip = self.pls_strip_rect();
+        let list = self.pls_list_rect();
+        let count = self.playlists.count();
+        let Some(p) = self.pls_press.as_mut() else {
+            return false;
+        };
+        if !p.started {
+            let (dx, dy) = (x - p.from.0, y - p.from.1);
+            if dx.abs() < rowdrag::START && dy.abs() < rowdrag::START {
+                return true;
+            }
+            p.started = true;
+        }
+        let gap = if p.strip {
+            strip
+                .filter(|s| s.contains(x, y))
+                .map(|s| self.playlists.tab_gap_at(s, x))
+        } else {
+            list.filter(|v| v.contains(x, y))
+                .map(|v| self.playlists.row_gap_at(v, y))
+        }
+        .and_then(|g| playlists::move_to(p.index, g, count));
+        if gap != p.gap {
+            p.gap = gap;
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// The release of a tab or a manager row: a drag that found a new place asks for the move.
+    /// False when none was pressed.
+    pub(super) fn pls_release(&mut self) -> bool {
+        let Some(p) = self.pls_press.take() else {
+            return false;
+        };
+        if p.started
+            && let Some(to) = p.gap
+        {
+            self.pending.push(Action::PlsMove(p.index, to));
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// A moving tab or row is dropped where it was (Escape, a lost capture). True when one was.
+    pub(super) fn pls_cancel(&mut self) -> bool {
+        if self.pls_press.take().is_none() {
+            return false;
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Whether a tab or a manager row is being moved.
+    pub(super) fn pls_dragging(&self) -> bool {
+        self.pls_press.as_ref().is_some_and(|p| p.started)
+    }
+
+    /// A middle click (its release) on a playlist removes it, as on Default UI's tabs.
+    pub fn middle_up(&mut self, px: i32, py: i32) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        let pressed = self.pls_middle.take();
+        if self.look_form.is_some()
+            || self.editing
+            || self.popup_open()
+            || self.row_dragging()
+            || self.pls_dragging()
+        {
+            return;
+        }
+        if let Some(i) = self.pls_hit(x, y).and_then(PlsHit::index)
+            && pressed == Some(i)
+        {
+            self.pending.push(Action::PlsRemove(i));
+            self.dirty = true;
+        }
+    }
+
+    /// A middle press: the playlist under it, for the release to remove.
+    pub fn middle_down(&mut self, px: i32, py: i32) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.rename_press_outside(x, y);
+        self.pls_middle = self.pls_hit(x, y).and_then(PlsHit::index);
+    }
+
+    /// The wheel over the strip scrolls its tabs, over the manager its rows. True when it was
+    /// theirs.
+    pub(super) fn pls_wheel(&mut self, x: f32, y: f32, notches: f32) -> bool {
+        if let Some(s) = self.pls_strip_rect().filter(|s| s.contains(x, y)) {
+            let step = self.playlists.tab_w(s);
+            if self.playlists.scroll_strip(s, -notches * step) {
+                self.dirty = true;
+            }
+            return true;
+        }
+        if let Some(v) = self.pls_list_rect().filter(|v| v.contains(x, y)) {
+            let step = playlists::ROW_H * playlist::WHEEL_ROWS;
+            if self.playlists.scroll_list(v, -notches * step) {
+                self.dirty = true;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The hover, after a move: true when what it is over changed.
+    pub(super) fn pls_hover_update(&mut self, x: f32, y: f32) -> bool {
+        let h = if self.editing {
+            None
+        } else {
+            self.pls_hit(x, y)
+        };
+        if h != self.pls_hover {
+            self.pls_hover = h;
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    /// The playlist rows dragged from the view would be copied to at a logical point: another
+    /// playlist's tab or manager row, one that takes items.
+    pub(super) fn pls_drop_at(&self, x: f32, y: f32) -> Option<usize> {
+        let i = self.pls_hit(x, y)?.index()?;
+        let p = self.playlists.get(i)?;
+        (Some(i) != self.playlists.active() && p.locks & host::PLS_NO_ADD == 0).then_some(i)
+    }
+
+    // ---- the menu ----
+
+    /// A right press on the strip or the manager: the release opens their menu. True when it
+    /// was theirs.
+    pub(super) fn pls_right_down(&mut self, x: f32, y: f32) -> bool {
+        let Some(hit) = self.pls_hit(x, y) else {
+            return false;
+        };
+        self.pls_right = Some(hit);
+        self.dirty = true;
+        true
+    }
+
+    /// The right release: their menu, for the playlist the press was on (or none for the empty
+    /// part), if the release is still over it. True when a right press was theirs.
+    pub(super) fn pls_right_up(&mut self, x: f32, y: f32) -> bool {
+        let Some(pressed) = self.pls_right.take() else {
+            return false;
+        };
+        if self.pls_hit(x, y) == Some(pressed) {
+            self.open_pls_menu(pressed.index(), pressed.in_strip(), x, y);
+        }
+        true
+    }
+
+    /// Opens the playlists' menu at a logical point, for playlist `target` (none: the empty part).
+    pub(super) fn open_pls_menu(&mut self, target: Option<usize>, strip: bool, x: f32, y: f32) {
+        let cmd = |label: &str, enabled: bool, id: u32| MenuNode {
+            label: label.to_string(),
+            hint: String::new(),
+            enabled,
+            checked: false,
+            sep_before: false,
+            kind: Entry::Command(id),
+        };
+        let level = Level {
+            nodes: vec![
+                cmd("New playlist", true, CMD_NEW),
+                cmd(
+                    "Rename",
+                    target.is_some_and(|i| self.playlists.can_rename(i)),
+                    CMD_RENAME,
+                ),
+                cmd(
+                    "Remove",
+                    target.is_some_and(|i| self.playlists.can_remove(i)),
+                    CMD_REMOVE,
+                ),
+            ],
+        };
+        let Some(cascade) =
+            ctxmenu::Cascade::new(level, x, y, false).map(|c| c.with_look(self.skin.menu))
+        else {
+            return;
+        };
+        self.menu = None;
+        self.bar_menu = None;
+        self.ctx = Some(cascade);
+        self.pls_menu_gen = self.pls_menu_gen.wrapping_add(1);
+        self.pls_menu = Some((target, strip));
+        self.dirty = true;
+    }
+
+    /// Runs a command of the playlists' menu.
+    pub(super) fn run_pls_menu(&mut self, target: (Option<usize>, bool), id: u32) {
+        let (index, strip) = target;
+        match (id, index) {
+            // After the playlist it was opened on, as Default UI's tabs do; at the end otherwise.
+            (CMD_NEW, Some(i)) => self.pending.push(Action::PlsCreate(i + 1)),
+            (CMD_NEW, None) => self.pending.push(Action::PlsCreate(usize::MAX)),
+            (CMD_RENAME, Some(i)) => self.start_rename(i, strip),
+            (CMD_REMOVE, Some(i)) => self.pending.push(Action::PlsRemove(i)),
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    // ---- renaming in place ----
+
+    /// Starts editing playlist `i`'s name in its tab or its manager row, all of it selected.
+    pub(super) fn start_rename(&mut self, i: usize, strip: bool) {
+        let Some(p) = self
+            .playlists
+            .get(i)
+            .filter(|_| self.playlists.can_rename(i))
+        else {
+            return;
+        };
+        let mut field = TextField::new();
+        field.set_text(&p.name);
+        field.select_all();
+        // Edited where it can be seen whole: a tab or row cut by the edge comes in first.
+        if strip {
+            if let Some(s) = self.pls_strip_rect() {
+                self.playlists.reveal_tab(s, i);
+            }
+        } else if let Some(v) = self.pls_list_rect() {
+            self.playlists.reveal_row(v, i);
+        }
+        self.rename = Some(Rename {
+            index: i,
+            strip,
+            field,
+            area: Rect::new(0.0, 0.0, 0.0, 0.0),
+            stops: Vec::new(),
+            shown: Rect::new(0.0, 0.0, 0.0, 0.0),
+        });
+        self.dirty = true;
+    }
+
+    /// Ends the edit and asks for the new name, when there is one: an empty name, or the one the
+    /// playlist has, changes nothing.
+    pub(super) fn rename_commit(&mut self) {
+        let Some(r) = self.rename.take() else {
+            return;
+        };
+        self.dirty = true;
+        let name = r.field.text().trim();
+        if !name.is_empty() && self.playlists.get(r.index).is_some_and(|p| p.name != name) {
+            self.pending
+                .push(Action::PlsRename(r.index, name.to_string()));
+        }
+    }
+
+    /// Ends the edit with the name as it was.
+    pub(super) fn rename_cancel(&mut self) -> bool {
+        if self.rename.take().is_none() {
+            return false;
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// A press while a name is edited: inside the field it places the caret (true); anywhere else
+    /// it ends the edit, keeping the name typed, and the press goes on (false).
+    pub(super) fn rename_press_outside(&mut self, x: f32, y: f32) -> bool {
+        let Some(r) = self.rename.as_mut() else {
+            return false;
+        };
+        if r.area.w > 0.0 && r.area.contains(x, y) && r.shown.contains(x, y) {
+            r.field.press(x - r.area.x, &r.stops, false);
+            self.dirty = true;
+            return true;
+        }
+        self.rename_commit();
+        false
+    }
+
+    /// A double click inside the field selects the word under it. True when it was in the field.
+    pub(super) fn rename_double(&mut self, x: f32, y: f32) -> bool {
+        let Some(r) = self.rename.as_mut() else {
+            return false;
+        };
+        if r.area.w > 0.0 && r.area.contains(x, y) && r.shown.contains(x, y) {
+            r.field.select_word_at(x - r.area.x, &r.stops);
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    /// A key while a name is edited: Enter keeps it, Escape drops it, the field takes the editing
+    /// keys and Ctrl with a letter (select all and the clipboard). Every other key is held, so
+    /// foobar2000's shortcuts wait. F10 and Alt chords end the edit, keeping the name, and return
+    /// false: they then do what they do anywhere (the menu bar, a shortcut of foobar2000's).
+    pub(super) fn rename_key(&mut self, vk: u32, mods: Mods) -> bool {
+        const VK_F10: u32 = 0x79;
+        if vk == VK_F10 || (mods.alt && !mods.ctrl) {
+            self.rename_commit();
+            return false;
+        }
+        let name = if mods.ctrl && (0x41..=0x5A).contains(&vk) {
+            Some(KeyName::Char(char::from(vk as u8).to_ascii_lowercase()))
+        } else {
+            lookform::key_name(vk)
+        };
+        match name {
+            Some(KeyName::Enter) => self.rename_commit(),
+            Some(KeyName::Escape) => {
+                self.rename_cancel();
+            }
+            Some(name) => {
+                if let Some(r) = self.rename.as_mut()
+                    && r.field
+                        .handle_key(&name, lookform::key_mods(mods), None, true)
+                        .is_some()
+                {
+                    self.dirty = true;
+                }
+            }
+            None => {}
+        }
+        true
+    }
+
+    /// A typed character while a name is edited: text for the field.
+    pub(super) fn rename_char(&mut self, ch: char) -> bool {
+        let Some(r) = self.rename.as_mut() else {
+            return false;
+        };
+        if !ch.is_control() && r.field.insert(&ch.to_string()) {
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// The field's box: inside the tab or the manager row it edits, while that is shown.
+    pub(super) fn rename_rect(&self) -> Option<(Rect, Rect)> {
+        let r = self.rename.as_ref()?;
+        let at = if r.strip {
+            let s = self.pls_strip_rect()?;
+            let t = self.playlists.tab_rect(s, r.index);
+            let at = Rect::new(
+                t.x + 3.0,
+                t.y + 3.0,
+                (t.w - 6.0).max(0.0),
+                (t.h - 6.0).max(0.0),
+            );
+            (at, s)
+        } else {
+            let v = self.pls_list_rect()?;
+            let t = self.playlists.row_rect(v, r.index);
+            let at = Rect::new(
+                t.x + 20.0,
+                t.y + 1.0,
+                (t.w - 24.0).max(0.0),
+                (t.h - 2.0).max(0.0),
+            );
+            (at, v)
+        };
+        Some(at)
+    }
+}
+
+/// Where two rectangles overlap; empty when they do not.
+fn meet(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    Rect::new(
+        x,
+        y,
+        (a.right().min(b.right()) - x).max(0.0),
+        (a.bottom().min(b.bottom()) - y).max(0.0),
+    )
+}
+
+/// The rename field drawn over its tab or row: a page-coloured box framed in the accent, the
+/// name with its selection and caret. The text area and its caret stops are kept for the pointer.
+pub(super) fn paint_rename(
+    p: &mut Painter,
+    r: &mut Rename,
+    (at, within): (Rect, Rect),
+    skin: &Skin,
+) {
+    let pal = &skin.pal;
+    // Never over the pane beside it: held to the strip or the manager.
+    let shown = meet(at, within);
+    let clip = p.clip(shown);
+    r.shown = shown;
+    p.frame(at, skin.radius.min(4.0), pal.page, pal.accent);
+    let area = Rect::new(at.x + 6.0, at.y, (at.w - 12.0).max(0.0), at.h);
+    let colors = FieldColors {
+        text: pal.text,
+        placeholder: pal.muted,
+        selection: pal.accent,
+        caret: pal.text,
+    };
+    r.field
+        .draw(p, area, Face::Ui, 12.0, &colors, "", true, true);
+    r.stops = p.caret_stops(Face::Ui, 12.0, r.field.text());
+    r.area = area;
+    p.restore(clip);
+}
+
+/// The tab strip over the playlist view, drawn as the layout's tab strips are: the active tab on
+/// the page's tone with the accent under it, the hover's shade following the pointer, hairlines
+/// between the others; the playing playlist marked with the accent's triangle; a playlist rows
+/// would be copied to lit; a moving tab's place as an accent line.
+pub(super) fn paint_strip(
+    p: &mut Painter,
+    strip: Rect,
+    pls: &Playlists,
+    v: &PlsView,
+    skin: &Skin,
+    m: &mut Moved,
+) {
+    let pal = &skin.pal;
+    p.fill(
+        strip,
+        if skin.depth == Depth::Cards {
+            pal.page
+        } else {
+            pal.bar
+        },
+    );
+    let clip = p.clip(strip);
+    let tabs = pls.tab_rects(strip);
+    let active = pls.active();
+    let hovered = match v.hover {
+        Some(PlsHit::Tab(i)) => Some(i),
+        _ => None,
+    };
+    let over = hovered.filter(|h| Some(*h) != active);
+    let a = m.anim.toggle("pls-tab-hover", over.is_some(), m.mo.fade);
+    let at = |f: f32| tab_between(&tabs, f);
+    let shade = match over {
+        Some(h) => Some(m.anim.value("pls-tab-hover-at", h as f32, m.mo.travel)),
+        None => m.anim.get::<f32>("pls-tab-hover-at"),
+    }
+    .and_then(at);
+    if let Some(r) = shade.filter(|_| a > 0.0) {
+        m.anim.keep("pls-tab-hover-at");
+        p.rbox_a(r, 0.0, pal.hover, a);
+    }
+    if let Some(i) = active
+        && let Some(ind) = at(m.anim.value("pls-tab-on", i as f32, m.mo.travel))
+    {
+        p.fill(ind, pal.page);
+        p.fill(Rect::new(ind.x, ind.bottom() - 2.0, ind.w, 2.0), pal.accent);
+    }
+    if let Some(r) = v.drop.and_then(|i| tabs.get(i)) {
+        p.rbox_a(*r, 0.0, pal.accent, 0.16);
+    }
+    for (i, r) in tabs.iter().enumerate() {
+        if r.right() < strip.x || r.x > strip.right() {
+            continue;
+        }
+        let on = Some(i) == active;
+        let lit = on || hovered == Some(i) || v.drop == Some(i);
+        if !lit && i > 0 && Some(i - 1) != active && hovered != Some(i - 1) {
+            let hair = p.px();
+            p.fill(
+                Rect::new(r.x, r.y + 7.0, hair, (r.h - 14.0).max(0.0)),
+                pal.line,
+            );
+        }
+        if v.renaming == Some((true, i)) {
+            continue;
+        }
+        let Some(info) = pls.get(i) else {
+            continue;
+        };
+        let mut x = r.x + 10.0;
+        if pls.playing() == Some(i) {
+            let (cx, cy) = (x + 3.0, r.cy());
+            p.polygon(
+                &[(cx - 3.0, cy - 4.0), (cx - 3.0, cy + 4.0), (cx + 4.0, cy)],
+                pal.accent,
+            );
+            x += 12.0;
+        }
+        let color = m.anim.value(
+            ("pls-tab-text", i),
+            if lit { pal.text } else { pal.muted },
+            m.mo.fade_fast,
+        );
+        p.text(
+            Face::Ui,
+            12.0,
+            x,
+            r.cy(),
+            &info.name,
+            color,
+            (r.right() - 6.0 - x).max(0.0),
+        );
+    }
+    if let Some((true, g)) = v.gap {
+        let gx = playlists::held(pls.tab_gap_x(strip, g), strip.x + 1.0, strip.right() - 1.0);
+        p.rbox(
+            Rect::new(gx - 1.0, strip.y + 4.0, 2.0, strip.h - 8.0),
+            1.0,
+            pal.accent,
+        );
+    }
+    p.restore(clip);
+    let hair = p.px();
+    p.fill(
+        Rect::new(strip.x, strip.bottom() - hair, strip.w, hair),
+        pal.line,
+    );
+}
+
+/// The playlist manager: one row per playlist, its name and its item count, the active one
+/// selected as the view's rows are, the playing one with the accent's triangle, the hover's
+/// shade, a playlist rows would be copied to lit, a moving row's place as an accent line.
+pub(super) fn paint_list(
+    p: &mut Painter,
+    view: Rect,
+    pls: &Playlists,
+    v: &PlsView,
+    skin: &Skin,
+    m: &mut Moved,
+) {
+    let pal = &skin.pal;
+    p.fill(view, pal.page);
+    let clip = p.clip(view);
+    let rounded = skin.rows == theme::Rows::Rounded;
+    let band = |r: Rect| {
+        if rounded {
+            Rect::new(
+                r.x + 4.0,
+                r.y + 1.0,
+                (r.w - 8.0).max(0.0),
+                (r.h - 2.0).max(0.0),
+            )
+        } else {
+            r
+        }
+    };
+    let radius = if rounded { skin.radius } else { 0.0 };
+    let selected = if skin.prototype { 0.30 } else { 0.16 };
+    for i in 0..pls.count() {
+        let r = pls.row_rect(view, i);
+        if r.bottom() < view.y || r.y > view.bottom() {
+            continue;
+        }
+        let Some(info) = pls.get(i) else {
+            continue;
+        };
+        let hover = m.anim.toggle(
+            ("pls-row-hover", i),
+            v.hover == Some(PlsHit::Row(i)),
+            m.mo.fade,
+        );
+        if hover > 0.0 {
+            p.rbox_a(band(r), radius, pal.hover, hover);
+        }
+        if pls.active() == Some(i) {
+            p.rbox_a(band(r), radius, pal.accent, selected);
+        }
+        if v.drop == Some(i) {
+            p.rbox_a(band(r), radius, pal.accent, 0.30);
+        }
+        if pls.playing() == Some(i) {
+            let (cx, cy) = (r.x + 11.0, r.cy());
+            p.polygon(
+                &[(cx - 3.5, cy - 4.5), (cx - 3.5, cy + 4.5), (cx + 4.5, cy)],
+                pal.accent,
+            );
+        }
+        let count = info.items.to_string();
+        let cw = p.measure(Face::Ui, 12.0, &count);
+        p.text(
+            Face::Ui,
+            12.0,
+            r.right() - 10.0 - cw,
+            r.cy(),
+            &count,
+            pal.muted,
+            f32::INFINITY,
+        );
+        if v.renaming != Some((false, i)) {
+            p.text(
+                Face::Ui,
+                13.0,
+                r.x + 24.0,
+                r.cy(),
+                &info.name,
+                pal.text,
+                (r.w - 24.0 - cw - 20.0).max(0.0),
+            );
+        }
+    }
+    if let Some((false, g)) = v.gap {
+        let gy = playlists::held(pls.row_gap_y(view, g), view.y + 1.0, view.bottom() - 1.0) - 1.0;
+        let w = (view.w - 8.0).max(0.0);
+        p.fill(
+            Rect::new(view.x + 5.0, gy, (w - 2.0).max(0.0), 2.0),
+            pal.accent,
+        );
+        p.fill_a(Rect::new(view.x + 4.0, gy, 1.0, 2.0), pal.accent, 0.5);
+        p.fill_a(
+            Rect::new(view.x + 4.0 + w - 1.0, gy, 1.0, 2.0),
+            pal.accent,
+            0.5,
+        );
+    }
+    p.restore(clip);
+}
+
+#[cfg(test)]
+#[path = "pltabs_tests.rs"]
+mod tests;

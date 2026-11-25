@@ -739,6 +739,108 @@ int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to) { MD
 MDP_CATCH(-1)
 }
 
+// ---- the playlists: the tabs and the manager (Phase 3, D-037) ------------------------------------
+
+static bool pls_valid(int32_t i) {
+	return i >= 0 && (t_size)i < playlist_manager::get()->get_playlist_count();
+}
+static int32_t pls_index(t_size i) {
+	return i == pfc::infinite_size || i > (t_size)INT32_MAX ? -1 : (int32_t)i;
+}
+
+int32_t mdp_host_pls_count(void) { MDP_TRY
+	const int32_t n = pls_index(playlist_manager::get()->get_playlist_count());
+	return n < 0 ? 0 : n;
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_active(void) { MDP_TRY
+	return pls_index(playlist_manager::get()->get_active_playlist());
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_playing(void) { MDP_TRY
+	return pls_index(playlist_manager::get()->get_playing_playlist());
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_name(int32_t i, char* buf, int32_t cap) { MDP_TRY
+	if (!buf || cap <= 0 || !pls_valid(i)) return -1;
+	pfc::string8 name;
+	if (!playlist_manager::get()->playlist_get_name((t_size)i, name)) return -1;
+	return copy_out(name.c_str(), name.length(), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_items(int32_t i) { MDP_TRY
+	if (!pls_valid(i)) return -1;
+	const t_size n = playlist_manager::get()->playlist_get_item_count((t_size)i);
+	return n > (t_size)INT32_MAX ? INT32_MAX : (int32_t)n;
+MDP_CATCH(-1)
+}
+uint32_t mdp_host_pls_locks(int32_t i) { MDP_TRY
+	if (!pls_valid(i)) return 0;
+	const t_uint32 mask = playlist_manager::get()->playlist_lock_get_filter_mask((t_size)i);
+	uint32_t out = 0;
+	if (mask & playlist_lock::filter_rename) out |= MDP_PLS_NO_RENAME;
+	if (mask & playlist_lock::filter_remove_playlist) out |= MDP_PLS_NO_REMOVE;
+	if (mask & playlist_lock::filter_add) out |= MDP_PLS_NO_ADD;
+	return out;
+MDP_CATCH(0)
+}
+void mdp_host_pls_activate(int32_t i) { MDP_TRY
+	if (pls_valid(i)) playlist_manager::get()->set_active_playlist((t_size)i);
+MDP_CATCH_VOID
+}
+int32_t mdp_host_pls_create(int32_t at) { MDP_TRY
+	auto pm = playlist_manager::get();
+	const t_size n = pm->get_playlist_count();
+	const t_size where = at < 0 || (t_size)at > n ? pfc::infinite_size : (t_size)at;
+	const t_size made = pm->create_playlist_autoname(where);
+	if (made == pfc::infinite_size) return -1;
+	pm->set_active_playlist(made);
+	return pls_index(made);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_rename(int32_t i, const char* name) { MDP_TRY
+	if (!name || !*name || !pls_valid(i)) return 0;
+	auto pm = playlist_manager::get();
+	pfc::string8 old;
+	if (pm->playlist_get_name((t_size)i, old) && strcmp(old.c_str(), name) == 0) return 0;
+	if (pm->playlist_lock_get_filter_mask((t_size)i) & playlist_lock::filter_rename) return -1;
+	return pm->playlist_rename((t_size)i, name, pfc::infinite_size) ? 1 : -1;
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_remove(int32_t i) { MDP_TRY
+	if (!pls_valid(i)) return 0;
+	return playlist_manager::get()->remove_playlist_user((t_size)i) ? 1 : 0;
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_move(int32_t from, int32_t to) { MDP_TRY
+	auto pm = playlist_manager::get();
+	const t_size n = pm->get_playlist_count();
+	if (from < 0 || to < 0 || (t_size)from >= n || (t_size)to > n) return 0;
+	std::vector<uint8_t> sel(n, 0);
+	sel[(size_t)from] = 1;
+	std::vector<size_t> order(n);
+	if (!move_order(sel.data(), n, (size_t)to, order.data())) return 0;
+	return pm->reorder(order.data(), n) ? 1 : 0;
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_send(int32_t target) { MDP_TRY
+	auto pm = playlist_manager::get();
+	const t_size active = pm->get_active_playlist();
+	if (active == pfc::infinite_size || !pls_valid(target) || (t_size)target == active) return 0;
+	metadb_handle_list items;
+	pm->activeplaylist_get_selected_items(items);
+	if (items.get_count() == 0) return 0;
+	const t_size pl = (t_size)target;
+	if (pm->playlist_lock_get_filter_mask(pl) & playlist_lock::filter_add) return -1;
+	pm->playlist_undo_backup(pl);
+	pm->playlist_clear_selection(pl);
+	const t_size first = pm->playlist_insert_items(pl, pfc::infinite_size, items, bit_array_true());
+	if (first == pfc::infinite_size) return -1;
+	pm->playlist_set_focus_item(pl, first);
+	return 1;
+MDP_CATCH(-1)
+}
+
 void mdp_host_pl_context_select(int32_t first, int32_t count) { MDP_TRY
 	// With no active playlist the count is 0, which only the clear plan acts on, and the clear does
 	// nothing without a playlist: exactly "nothing changes".
@@ -1217,9 +1319,29 @@ namespace {
 		void on_item_focus_change(t_size, t_size) override { mdp_ui_event(MDP_EV_SELECTION, MDP_EV_SELECTION_FOCUS); }
 	};
 
+	// The playlists themselves, for the tabs and the manager (D-037): any made, removed, renamed,
+	// moved, locked or made active, and items added to or removed from any of them (the manager
+	// shows the counts). One event for each; the UI reads the list again when it next draws.
+	class mdplay_playlists_callback : public playlist_callback_impl_base {
+	public:
+		mdplay_playlists_callback() : playlist_callback_impl_base(
+			flag_on_playlist_activate | flag_on_playlist_created | flag_on_playlists_reorder |
+			flag_on_playlists_removed | flag_on_playlist_renamed | flag_on_playlist_locked |
+			flag_on_items_added | flag_on_items_removed) {}
+		void on_playlist_activate(t_size, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
+		void on_playlist_created(t_size, const char*, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
+		void on_playlists_reorder(const t_size*, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
+		void on_playlists_removed(const bit_array&, t_size, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
+		void on_playlist_renamed(t_size, const char*, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
+		void on_playlist_locked(t_size, bool) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
+		void on_items_added(t_size, t_size, metadb_handle_list_cref, const bit_array&) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
+		void on_items_removed(t_size, const bit_array&, t_size, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
+	};
+
 	class mdplay_initquit : public initquit {
 		std::unique_ptr<mdplay_order_callback> m_order;
 		std::unique_ptr<mdplay_playlist_callback> m_playlist;
+		std::unique_ptr<mdplay_playlists_callback> m_playlists;
 	public:
 		void on_init() override {
 			// An allocation that throws here would unwind out of foobar2000's own init chain: the
@@ -1227,6 +1349,7 @@ namespace {
 			try {
 				m_order = std::make_unique<mdplay_order_callback>();
 				m_playlist = std::make_unique<mdplay_playlist_callback>();
+				m_playlists = std::make_unique<mdplay_playlists_callback>();
 				// on_init runs after the main window exists, so the first load inside mdp_ui_init
 				// came before these callbacks were registered, and whatever changed in between would
 				// otherwise leave stale cells. The groups need no second pass, though: that load
@@ -1236,11 +1359,16 @@ namespace {
 				// tag edit, an in-place replace) is unseen, and the headers show the old text until
 				// the next change.
 				if (!groups_current()) groups_invalidate(false);
+				// The playlists first: one created, renamed or moved before this callback was
+				// registered would otherwise wait for the next change, and the strip they bring
+				// or take away decides the rows' rect the playlist's reload reads for (D-037).
+				mdp_ui_event(MDP_EV_PLAYLISTS, 0);
 				mdp_ui_event(MDP_EV_PLAYLIST, 0);
 			} catch (std::exception const& e) {
 				console::complain("mdplay", e);
 				m_order.reset();
 				m_playlist.reset();
+				m_playlists.reset();
 			} catch (...) {}
 		}
 		void on_quit() override {
@@ -1250,6 +1378,7 @@ namespace {
 			try { mdp_host_art_cancel_all(); } catch (...) {}
 			m_order.reset();
 			m_playlist.reset();
+			m_playlists.reset();
 		}
 	};
 	static initquit_factory_t<mdplay_initquit> g_initquit;

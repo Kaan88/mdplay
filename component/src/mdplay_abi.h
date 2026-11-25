@@ -43,6 +43,9 @@ enum mdp_event {
     MDP_EV_ART       = 11,  // one or more art jobs finished (or were dropped): ask
                             // mdp_host_art_take for each pending id. value unused (0), so a
                             // latched event loses nothing
+    MDP_EV_PLAYLISTS = 12,  // the playlists changed: one made, removed, renamed, moved, locked or
+                            // unlocked, another made active, or items added to or removed from
+                            // any of them. value unused (0)
 };
 // MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
 #define MDP_EV_SELECTION_FOCUS 1
@@ -127,6 +130,42 @@ int32_t mdp_host_pl_move_selection(int32_t to);
 // call, if it is still there and not locked against adds, as one undo step, selected and the first focused. 1 when the add was
 // started; 0 for nothing to add (no active playlist, count <= 0, NULL paths); -1 on failure.
 int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to);
+
+// ---- the playlists: the tabs and the manager (Phase 3, D-037) ------------------------------
+// Playlists by index, in foobar2000's order, read whole when MDP_EV_PLAYLISTS says they changed.
+// Every call takes an index as it is now; an index out of range does nothing (0, or -1 to read).
+enum mdp_pls_lock {
+    MDP_PLS_NO_RENAME = 1,  // locked against a rename
+    MDP_PLS_NO_REMOVE = 2,  // locked against removal
+    MDP_PLS_NO_ADD    = 4,  // locked against adding items
+};
+int32_t  mdp_host_pls_count(void);                          // playlists, 0 if none
+int32_t  mdp_host_pls_active(void);                         // the active one, -1 when none
+int32_t  mdp_host_pls_playing(void);                        // the one playback takes items from, -1
+// Playlist `i`'s name, cut to cap - 1 bytes (the UI reads a cut sequence as U+FFFD) and
+// NUL-terminated; the bytes
+// written without the NUL, or -1 (no such playlist, NULL buf, cap <= 0).
+int32_t  mdp_host_pls_name(int32_t i, char* buf, int32_t cap);
+int32_t  mdp_host_pls_items(int32_t i);                     // its item count, -1 for no such playlist
+uint32_t mdp_host_pls_locks(int32_t i);                     // mdp_pls_lock bits, 0 for none or no such
+void     mdp_host_pls_activate(int32_t i);                  // makes it the active playlist
+// Makes a playlist named as foobar2000 names a new one ("New Playlist", then "New Playlist (2)"...)
+// before playlist `at` (< 0 or past the end: at the end) and makes it active. Its index, or -1.
+int32_t  mdp_host_pls_create(int32_t at);
+// Renames playlist `i` to `name` (UTF-8). 1 renamed; 0 nothing to do (no such playlist, a NULL or
+// empty name, the name it has); -1 refused (locked against renames, a failure).
+int32_t  mdp_host_pls_rename(int32_t i, const char* name);
+// Removes playlist `i` as Default UI does when asked to by the user: another one becomes active,
+// and the only playlist, or one locked against removal, stays (foobar2000 beeps). 1 removed, 0 not.
+int32_t  mdp_host_pls_remove(int32_t i);
+// Moves playlist `from` to before playlist `to` as the list is now (`to` == the count: to the end).
+// 1 when the order changed; 0 when there is nothing to do (an index out of range, the same place).
+int32_t  mdp_host_pls_move(int32_t from, int32_t to);
+// Adds copies of the active playlist's selection, in its order, to the end of playlist `target`,
+// as one undo step there; they are its selection afterwards, the first focused, and the active
+// playlist is left as it is. 1 added; 0 nothing to add (no active playlist, nothing selected,
+// `target` the active one or out of range); -1 refused (locked against adds, a failure).
+int32_t  mdp_host_pls_send(int32_t target);
 
 // ---- the playlist's right-click menu (Phase 3 slice 2b, D-020) ------------------------------
 // Built from contextmenu_manager for the active playlist's selection and drawn by mdplay. The shim

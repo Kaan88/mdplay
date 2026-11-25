@@ -104,6 +104,7 @@ impl Slot {
             "spectrum" => "Spectrum",
             "console" => "Console",
             "properties" => "Properties",
+            "playlists" => "Playlists",
             other => other,
         }
     }

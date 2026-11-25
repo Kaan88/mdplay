@@ -88,7 +88,7 @@ fn default_layout_elements_and_free() {
             "console"
         ]
     );
-    assert_eq!(l.free_elements(), ["properties"]);
+    assert_eq!(l.free_elements(), ["properties", "playlists"]);
     assert!(l.contains("console"));
     assert!(!l.contains("properties"));
 }

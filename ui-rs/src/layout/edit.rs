@@ -15,6 +15,7 @@ pub const CATALOG: &[&str] = &[
     "spectrum",
     "console",
     "properties",
+    "playlists",
 ];
 
 /// The minimum size (logical px) a pane made by an edit gets.

@@ -993,6 +993,13 @@ fn abi_constants_match_the_header() {
         // The byte limit's own expression is what the header spells: 16 MiB, compared as text.
         "#defineMDP_ART_BYTES_MAX(16u<<20)".to_string(),
         format!("#defineMDP_ART_QUEUE_MAX{}", host::ART_QUEUE_MAX),
+        // The playlists' event and lock bits (D-037).
+        format!("MDP_EV_PLAYLISTS={},", host::EV_PLAYLISTS),
+        format!("MDP_EV_NEW_TRACK={},", host::EV_NEW_TRACK),
+        format!("MDP_EV_STOP={},", host::EV_STOP),
+        format!("MDP_PLS_NO_RENAME={},", host::PLS_NO_RENAME),
+        format!("MDP_PLS_NO_REMOVE={},", host::PLS_NO_REMOVE),
+        format!("MDP_PLS_NO_ADD={},", host::PLS_NO_ADD),
         // The playlist event's value 1 is the info-only change the menu stays open for.
         "value:0theitemsthemselveschanged".to_string(),
         "1onlytheirinfochanged".to_string(),

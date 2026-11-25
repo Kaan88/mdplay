@@ -90,6 +90,8 @@ pub(crate) enum MenuKey {
     Context(u32),
     Bar(usize, u32),
     Edit,
+    /// The playlists' own menu (D-037), by how many have opened.
+    Playlists(u32),
 }
 
 impl App {

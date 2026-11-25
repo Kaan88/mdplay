@@ -11,6 +11,7 @@ pub mod layout;
 mod look;
 mod menubar;
 mod playlist;
+mod playlists;
 mod theme;
 mod ui;
 mod win;

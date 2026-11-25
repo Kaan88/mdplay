@@ -363,6 +363,15 @@ pub struct App {
 }
 
 impl App {
+    /// MOCKUP: the component's playlist tabs and manager (D-037) are not in the mockup; the
+    /// shared `edit.rs` ends a moving tab and a rename on entering Layout Editing Mode, so there
+    /// is never one to end here.
+    fn pls_cancel(&mut self) -> bool {
+        false
+    }
+    fn rename_cancel(&mut self) -> bool {
+        false
+    }
     /// MOCKUP: the component's row drag (D-036) is not in the mockup; the shared `edit.rs` ends
     /// one on entering Layout Editing Mode, so there is never one to end here.
     fn row_drag_cancel(&mut self) -> bool {

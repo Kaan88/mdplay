@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 98] = [
+const NAMES: [&str; 107] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -51,6 +51,15 @@ const NAMES: [&str; 98] = [
     "playlist-menu-150",
     "playlist-find",
     "playlist-drag",
+    "playlist-tabs",
+    "playlist-tabs-rename",
+    "playlist-tabs-menu",
+    "playlist-tabs-move",
+    "playlist-tabs-drop",
+    "playlist-tabs-many",
+    "playlist-tabs-cards",
+    "playlists-manager",
+    "playlists-manager-move",
     "layout-edit",
     "layout-edit-menu",
     "layout-edit-drag",
@@ -336,6 +345,37 @@ fn click_at(a: &mut App, x: f32, y: f32) {
     a.mouse_down(px, py);
     a.mouse_up(px, py);
 }
+
+/// foobar2000's playlists for the tab shots (D-037): `names` with item counts, `active` the one
+/// shown, `playing` the one playback takes items from.
+fn playlists(names: &[&str], active: i32, playing: i32) {
+    fake::with(|h| {
+        h.pls = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| host::PlaylistInfo {
+                name: n.to_string(),
+                items: 12 + 37 * i,
+                locks: 0,
+            })
+            .collect();
+        h.pls_active = active;
+        h.pls_playing = playing;
+    });
+}
+
+const PLAYLISTS: [&str; 5] = [
+    "Albums",
+    "Library Viewer Selection",
+    "Late night",
+    "Radio",
+    "New Playlist",
+];
+
+/// The layout with the playlist manager where the album art is (D-037).
+const MANAGER_LAYOUT: &str = "(mdplay-layout 1 (split h 0.25 150 0.75 240 (slot playlists) \
+    (split v 0.7 200 0.3 100 (slot playlist) \
+    (tabs 0 (slot now-playing) (slot spectrum) (slot console)))))";
 
 /// The tabs of the whole-area tab stack a shot installed.
 fn tab_rects(a: &App) -> Vec<Rect> {
@@ -862,6 +902,125 @@ fn the_shots_render_and_each_state_looks_different() {
     assert!(a.pending.is_empty(), "the selection is the drag's");
     assert_eq!(a.playlist.insert().map(|i| i.to), Some(6));
     shot("playlist-drag", &mut a);
+
+    // The playlists' tab strip over the view (D-037): five playlists, Albums shown, Late night
+    // playing (its triangle), the pointer resting on the second tab (its shade).
+    let tabs_app = |active: i32| {
+        host(Some((61.0, 245.0, false)));
+        grouped_playlist(&[13, 14], 14, 12);
+        playlists(&PLAYLISTS, active, 2);
+        let mut a = new_app(1100, 700, 1.0);
+        a.paint();
+        a
+    };
+    let tab_of = |a: &App, i: usize| {
+        let s = a.pls_strip_rect().expect("the strip shows");
+        a.playlists.tab_rect(s, i)
+    };
+    let mut a = tabs_app(0);
+    let t = tab_of(&a, 1);
+    hover_at(&mut a, t.cx(), t.cy());
+    frames_for(&mut a, 300);
+    shot("playlist-tabs", &mut a);
+
+    // A double click on the second tab: its name in a field, "Late" typed over it.
+    let mut a = tabs_app(0);
+    let t = tab_of(&a, 1);
+    let (x, y) = (t.cx() as i32, t.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.double_click(x, y);
+    a.mouse_up(x, y);
+    for ch in "Late".chars() {
+        a.char_in(ch);
+    }
+    a.pending.clear();
+    assert!(a.rename.is_some());
+    shot("playlist-tabs-rename", &mut a);
+
+    // The tabs' menu, from a right click on the third tab.
+    let mut a = tabs_app(0);
+    let t = tab_of(&a, 2);
+    right_click_at(&mut a, t.cx(), t.cy(), false);
+    assert!(a.popup_open());
+    a.paint();
+    shot("playlist-tabs-menu", &mut a);
+
+    // The first tab taken along the strip: the accent line where it would go, before Radio.
+    let mut a = tabs_app(0);
+    let (f, to) = (tab_of(&a, 0), tab_of(&a, 3));
+    a.mouse_move(f.cx() as i32, f.cy() as i32, false);
+    a.mouse_down(f.cx() as i32, f.cy() as i32);
+    a.mouse_move(f.cx() as i32 + 8, f.cy() as i32, true);
+    a.mouse_move((to.x + 20.0) as i32, to.cy() as i32, true);
+    assert_eq!(a.pls_view().gap, Some((true, 3)));
+    shot("playlist-tabs-move", &mut a);
+
+    // Two selected tracks dragged from the view onto Radio's tab: it is lit, the rows show no
+    // line.
+    let mut a = tabs_app(0);
+    let r = a.playlist_rect().expect("a playlist");
+    let from = a.playlist.item_rect(r, 13).expect("item 13 on screen");
+    let t = tab_of(&a, 3);
+    let (x, y) = (from.x + 300.0, from.cy());
+    a.mouse_move(x as i32, y as i32, false);
+    a.mouse_down(x as i32, y as i32);
+    a.mouse_move(x as i32, (y - 10.0) as i32, true);
+    a.mouse_move(t.cx() as i32, t.cy() as i32, true);
+    assert_eq!(a.pls_view().drop, Some(3));
+    shot("playlist-tabs-drop", &mut a);
+
+    // Thirty playlists in a strip with room for ten: the fifteenth shown, scrolled into view.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let many: Vec<String> = (1..=30).map(|i| format!("Mix {i:02}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    playlists(&many, 14, 2);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    let s = a.pls_strip_rect().expect("the strip shows");
+    assert!(a.playlists.tab_rect(s, 0).x < s.x, "scrolled");
+    shot("playlist-tabs-many", &mut a);
+
+    // The strip with the Cards depth, on the card's page.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(&PLAYLISTS, 1, 2);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| l.depth = Depth::Cards);
+    a.refresh();
+    a.paint();
+    shot("playlist-tabs-cards", &mut a);
+
+    // The playlist manager in the album art's place: a row per playlist with its count, Library
+    // Viewer Selection active, Late night playing, the pointer on Radio.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(&PLAYLISTS, 1, 2);
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(Layout::parse(MANAGER_LAYOUT).expect("the format"));
+    a.refresh();
+    a.paint();
+    let v = a.pls_list_rect().expect("the manager");
+    let row = a.playlists.row_rect(v, 3);
+    hover_at(&mut a, row.cx(), row.cy());
+    frames_for(&mut a, 300);
+    shot("playlists-manager", &mut a);
+
+    // Albums taken down the manager: the line where it would go, under Radio.
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(Layout::parse(MANAGER_LAYOUT).expect("the format"));
+    a.refresh();
+    a.paint();
+    let v = a.pls_list_rect().expect("the manager");
+    let (f, to) = (a.playlists.row_rect(v, 0), a.playlists.row_rect(v, 3));
+    a.mouse_move(f.cx() as i32, f.cy() as i32, false);
+    a.mouse_down(f.cx() as i32, f.cy() as i32);
+    a.mouse_move(f.cx() as i32, f.cy() as i32 + 8, true);
+    a.mouse_move(to.cx() as i32, (to.y + 16.0) as i32, true);
+    assert_eq!(a.pls_view().gap, Some((false, 4)));
+    a.pending.clear();
+    shot("playlists-manager-move", &mut a);
 
     // Layout Editing Mode: the default layout with the banner, a frame round every pane, a name
     // chip on each plain slot and the stack's own tabs.

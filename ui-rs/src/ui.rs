@@ -6,6 +6,7 @@ use crate::layout::history::History;
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::menubar::{self, Bar};
 use crate::playlist::{self, Playlist};
+use crate::playlists::{self as plists, Playlists};
 use crate::theme::{self, Depth, Entrance, MenuBar, Reach, SeekBar, Skin, TitleBar, Transport};
 use crate::{ctxmenu, host::CtxRow};
 use mdshared_text::Bitmap;
@@ -21,6 +22,7 @@ mod edit;
 mod find;
 mod frost;
 mod motion;
+mod pltabs;
 mod rowdrag;
 pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
@@ -62,6 +64,18 @@ pub enum Action {
     PlMove(usize),
     /// Add dropped files or folders before an item (D-036).
     PlAdd(Vec<String>, usize),
+    /// Make a playlist the active one (D-037).
+    PlsActivate(usize),
+    /// Make a new playlist before a playlist (past the end: at the end) and make it active.
+    PlsCreate(usize),
+    /// Rename a playlist.
+    PlsRename(usize, String),
+    /// Remove a playlist, as the user asks for it (the only one stays).
+    PlsRemove(usize),
+    /// Move a playlist to before another (the count: the end).
+    PlsMove(usize, usize),
+    /// Copy the active playlist's selection to the end of another playlist.
+    PlsSend(usize),
     /// Build the playlist's menu and show it at a logical point: the full one when `full`, opened
     /// by the keyboard when `keyboard`.
     CtxOpen {
@@ -546,6 +560,25 @@ pub struct App {
     find: find::Find,
     /// A press on a playlist row, and the drag it may become (D-036).
     row_drag: Option<rowdrag::RowDrag>,
+    /// The playlist a row drag would copy its rows to: another one's tab or manager row (D-037).
+    row_drop_pls: Option<usize>,
+    /// foobar2000's playlists, for the tab strip and the manager (D-037).
+    playlists: Playlists,
+    /// What the pointer is over in the strip or the manager.
+    pls_hover: Option<pltabs::PlsHit>,
+    /// A press on a tab or a manager row, and the move it may become.
+    pls_press: Option<pltabs::PlsPress>,
+    /// A playlist's name being edited in place.
+    rename: Option<pltabs::Rename>,
+    /// The open `ctx` is the playlists' own menu: the playlist it was opened on (none for the
+    /// empty part) and whether in the strip. Nothing of it is the shim's to release.
+    pls_menu: Option<(Option<usize>, bool)>,
+    /// Counts the playlists' menus opened, so each one comes in as a new menu.
+    pls_menu_gen: u32,
+    /// A right press on the strip or the manager, for its release.
+    pls_right: Option<pltabs::PlsHit>,
+    /// A middle press on a playlist, for its release.
+    pls_middle: Option<usize>,
     pub pending: Vec<Action>,
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
@@ -607,6 +640,15 @@ impl App {
             frost: Default::default(),
             find: Default::default(),
             row_drag: None,
+            row_drop_pls: None,
+            playlists: Playlists::new(),
+            pls_hover: None,
+            pls_press: None,
+            rename: None,
+            pls_menu: None,
+            pls_menu_gen: 0,
+            pls_right: None,
+            pls_middle: None,
         };
         app.skin = app.look.skin(app.system_accent, None);
         app.lay.set_gap(app.skin.depth.split_gap());
@@ -723,8 +765,10 @@ impl App {
     }
 
     /// The area the playlist view is drawn in: the slot named `playlist`, if the layout has one.
+    /// The playlist view's rows: its element, under the playlists' tab strip when that shows.
     pub(crate) fn playlist_rect(&self) -> Option<Rect> {
-        self.lay.element_rect(self.main_rect(), playlist::ELEMENT)
+        self.playlist_element_rect()
+            .map(|r| pltabs::strip_split(r, &self.playlists).1)
     }
 
     /// Reads the playlist rows the view shows now; true when something drawn changed.
@@ -844,6 +888,8 @@ impl App {
             }
             self.title = title;
         }
+        // The playlists first: their strip showing or going moves the rows.
+        self.sync_playlists();
         if self.reload_playlist() {
             self.dirty = true;
         }
@@ -872,7 +918,7 @@ impl App {
     /// the open right-click menu stays then, as a native one would (D-020).
     pub fn event(&mut self, kind: i32, value: f64) {
         let mut art_dirty = false;
-        if self.ctx.is_some() && self.bar_menu.is_none() {
+        if self.ctx.is_some() && self.bar_menu.is_none() && self.pls_menu.is_none() {
             match kind {
                 // The menu describes a selection that is gone: its commands would act on another.
                 host::EV_SELECTION => self.close_context(),
@@ -893,6 +939,11 @@ impl App {
             _ => {}
         }
         match kind {
+            // The playing playlist's mark moves with a track starting or stopping.
+            host::EV_PLAYLISTS | host::EV_NEW_TRACK | host::EV_STOP => self.playlists.invalidate(),
+            _ => {}
+        }
+        match kind {
             host::EV_PLAYLIST => self.playlist.invalidate(),
             // Selection and focus moved; the rows on screen are re-read, not re-formatted.
             host::EV_SELECTION => {}
@@ -903,9 +954,13 @@ impl App {
             host::EV_ART => art_dirty = self.playlist.art_finished(self.playlist_rect()),
             _ => {}
         }
-        // The time's own event moves the position and the status bar, as the tick does.
+        // The time's own event moves the position and the status bar, as the tick does. The
+        // playlists' own (an item added to any of them, during a library scan many) reads them
+        // alone; a switch of the active one comes with its own EV_PLAYLIST.
         if kind == host::EV_TIME {
             self.tick();
+        } else if kind == host::EV_PLAYLISTS {
+            self.sync_playlists();
         } else {
             self.refresh();
         }
@@ -956,6 +1011,8 @@ impl App {
         let (w, h) = (self.w, self.h);
         let kind = self.menu_kind();
         let edit_view = self.edit_view();
+        let pls_view = self.pls_view();
+        let rename_at = self.rename_rect();
         let main = self.main_rect();
         let titles = self.title_rects();
         let cap_buttons = self.cap_buttons();
@@ -1237,17 +1294,26 @@ impl App {
         // over (or dragging) drawn brighter on top (D-014).
         let solved = self.lay.solve(main);
         let mut moved = Moved { anim, mo };
+        let elems = Elems {
+            pl: &self.playlist,
+            pls: &self.playlists,
+            pv: pls_view,
+        };
         paint_layout(
             &mut p,
             self.lay.root(),
             &solved,
             &mut Vec::new(),
             self.hover_tab.as_ref(),
-            &self.playlist,
+            &elems,
             &skin,
             &mut moved,
         );
         let anim = moved.anim;
+        // A playlist's name edited in place, over its tab or its manager row.
+        if let (Some(at), Some(r)) = (rename_at, self.rename.as_mut()) {
+            pltabs::paint_rename(&mut p, r, at, &skin);
+        }
         // The divider under the pointer brightens and dims (`.div::after`), where it was.
         let mark = self.hover_split.as_ref().and_then(|m| {
             solved
@@ -1426,6 +1492,9 @@ impl App {
         if let Some(kind) = self.menu_kind() {
             return Some(MenuKey::Toolbar(kind == MenuKind::Order));
         }
+        if self.ctx.is_some() && self.pls_menu.is_some() {
+            return Some(MenuKey::Playlists(self.pls_menu_gen));
+        }
         if self.ctx.is_some() {
             return Some(match self.bar_menu {
                 Some(i) => MenuKey::Bar(i, self.ctx_gen),
@@ -1484,6 +1553,9 @@ impl App {
             self.dirty = true;
         }
         self.row_drag_cancel();
+        self.pls_cancel();
+        self.pls_right = None;
+        self.pls_middle = None;
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -1545,7 +1617,8 @@ impl App {
         // A move without the left button means a left button-up was missed. While a right press is
         // waiting for its release there is no left press to abandon, and the jitter between the two
         // messages must not cancel the menu the release asks for (D-020).
-        if !left_down && !self.right_armed {
+        if !left_down && !self.right_armed && self.pls_right.is_none() && self.pls_middle.is_none()
+        {
             self.cancel_drag();
         }
         if self.look_form.is_some() {
@@ -1602,9 +1675,13 @@ impl App {
         if self.row_drag_move(x, y) {
             return;
         }
+        if self.pls_drag_move(x, y) {
+            return;
+        }
         if self.editing {
             self.edit_hover_update(x, y);
         }
+        self.pls_hover_update(x, y);
         let h = self.hit(x, y);
         // An element is drawn under the divider's grab band too, so a divider can still be taken
         // hold of where the playlist reaches it.
@@ -1630,6 +1707,9 @@ impl App {
 
     pub fn mouse_leave(&mut self) {
         self.right_armed = false;
+        // A right or middle release outside the window is never seen: its press is forgotten.
+        self.pls_right = None;
+        self.pls_middle = None;
         self.look_pointer(-1.0e6, -1.0e6);
         if self.edit_hover.take().is_some() {
             self.dirty = true;
@@ -1649,6 +1729,9 @@ impl App {
             }
             return;
         }
+        if self.pls_hover.take().is_some() {
+            self.dirty = true;
+        }
         if self.hover != Hit::None || self.hover_split.is_some() || self.hover_tab.is_some() {
             self.hover = Hit::None;
             self.hover_split = None;
@@ -1663,6 +1746,11 @@ impl App {
         self.look_closing_click = false;
         if self.look_form.is_some() {
             self.look_press(x, y, 1);
+            return;
+        }
+        // A name being edited takes a press in its field; anywhere else the press keeps the name
+        // typed and goes on.
+        if self.rename_press_outside(x, y) {
             return;
         }
         if self.edit_menu.is_some() {
@@ -1726,6 +1814,9 @@ impl App {
             self.dirty = true;
             return;
         }
+        if self.pls_mouse_down(x, y) {
+            return;
+        }
         let h = self.hit(x, y);
         if let Hit::Title(i) = h {
             self.open_bar(i, false);
@@ -1747,7 +1838,7 @@ impl App {
         match h {
             Hit::Playlist => {
                 self.playlist_keys = true;
-                if let Some(r) = solved.element(self.lay.root(), playlist::ELEMENT) {
+                if let Some(r) = self.playlist_rect() {
                     match self.playlist.press(r, x, y) {
                         Some(row) => self.row_press(row, x, y),
                         // A press on the scrollbar moved the view even if no drag follows: the
@@ -1784,11 +1875,17 @@ impl App {
             self.look_press(px as f32 / self.scale, py as f32 / self.scale, 2);
             return;
         }
-        self.mouse_down(px, py);
-        if self.editing {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.rename_double(x, y) {
             return;
         }
-        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.mouse_down(px, py);
+        if self.editing || self.popup_open() {
+            return;
+        }
+        if self.pls_double_click(x, y) {
+            return;
+        }
         if self.pressed != Hit::Playlist {
             return;
         }
@@ -1882,6 +1979,10 @@ impl App {
             self.pressed = Hit::None;
             return;
         }
+        if self.pls_release() {
+            self.pressed = Hit::None;
+            return;
+        }
         let pressed = std::mem::replace(&mut self.pressed, Hit::None);
         self.vol_drag = false;
         if let Some(pos) = self.seek_drag.take() {
@@ -1955,6 +2056,8 @@ impl App {
 
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        // The field would scroll away from its tab or row: the name typed is kept.
+        self.rename_commit();
         if self.look_form.is_some() {
             self.look_wheel(x, y, notches);
             return;
@@ -1978,6 +2081,9 @@ impl App {
             {
                 self.dirty = true;
             }
+            return;
+        }
+        if self.pls_wheel(x, y, notches) {
             return;
         }
         if self.hit(x, y) == Hit::Volume {
@@ -2014,8 +2120,18 @@ impl App {
             }
             return true;
         }
+        // A moving tab holds the keyboard the same way.
+        if self.pls_dragging() {
+            if vk == VK_ESCAPE {
+                self.pls_cancel();
+            }
+            return true;
+        }
         if self.look_form.is_some() {
             return self.look_key(vk, mods);
+        }
+        if self.rename.is_some() && self.rename_key(vk, mods) {
+            return true;
         }
         if self.edit_menu.is_some() {
             return self.edit_menu_key(vk, mods);
@@ -2191,6 +2307,11 @@ impl App {
             return;
         }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        // A right press whose release was never seen is not this one's.
+        self.pls_right = None;
+        if self.rename_press_outside(x, y) {
+            return;
+        }
         // A press on the order dropdown or the main menu closes it, as it does for mdplay's other
         // popups.
         if self.menu.is_some() {
@@ -2223,7 +2344,12 @@ impl App {
             || self.seek_drag.is_some()
             || self.split_drag.is_some()
             || self.playlist.is_dragging()
+            || self.row_drag.is_some()
+            || self.pls_press.is_some()
         {
+            return;
+        }
+        if self.pls_right_down(x, y) {
             return;
         }
         let Some(r) = self.playlist_rect() else {
@@ -2277,6 +2403,9 @@ impl App {
             }
             return;
         }
+        if self.pls_right_up(x, y) {
+            return;
+        }
         if !armed {
             return;
         }
@@ -2298,6 +2427,8 @@ impl App {
     pub fn context_key(&mut self, full: bool) {
         if self.popup_open()
             || self.row_dragging()
+            || self.pls_dragging()
+            || self.rename.is_some()
             || self.editing
             || !self.playlist_keys
             || self.playlist.count() == 0
@@ -2357,6 +2488,7 @@ impl App {
         };
         self.ctx = Some(cascade);
         self.ctx_gen = generation;
+        self.pls_menu = None;
         self.menu = None;
         self.dirty = true;
         true
@@ -2364,6 +2496,14 @@ impl App {
 
     /// Closes the menu and releases the one the shim keeps.
     pub fn close_context(&mut self) {
+        // The playlists' own menu: nothing of it is the shim's.
+        if self.pls_menu.take().is_some() {
+            if self.ctx.take().is_some() {
+                self.dirty = true;
+            }
+            self.right_armed = false;
+            return;
+        }
         if self.ctx.take().is_some() {
             self.pending.push(Action::CtxClose(self.ctx_gen));
             self.dirty = true;
@@ -2379,6 +2519,11 @@ impl App {
     /// Runs a command of the open menu: only the run is queued, since a close before it would
     /// release the menu the run needs.
     fn choose_context(&mut self, id: u32) {
+        if let Some(target) = self.pls_menu.take() {
+            self.ctx = None;
+            self.run_pls_menu(target, id);
+            return;
+        }
         self.ctx = None;
         if self.bar_menu.take().is_some() {
             self.bar.shown = false;
@@ -2393,6 +2538,11 @@ impl App {
     /// The window lost the pointer's reason to show a popup (focus, a modal state, the frame): the
     /// playlist's menu closes. The order dropdown and the main menu are left as they are for now.
     pub fn close_popups_on_deactivate(&mut self) {
+        // A name being edited keeps what was typed, as an edit box losing the focus does.
+        self.rename_commit();
+        // A right or middle release elsewhere (the title bar, another window) is never seen.
+        self.pls_right = None;
+        self.pls_middle = None;
         self.close_context();
         self.close_edit_menu();
         self.bar_leave();
@@ -2418,6 +2568,22 @@ impl App {
                     }
                     Action::PlAdd(paths, to) => {
                         host::pl_add_paths(paths, *to);
+                    }
+                    Action::PlsActivate(i) => host::pls_activate(*i),
+                    Action::PlsCreate(at) => {
+                        host::pls_create(*at);
+                    }
+                    Action::PlsRename(i, name) => {
+                        host::pls_rename(*i, name);
+                    }
+                    Action::PlsRemove(i) => {
+                        host::pls_remove(*i);
+                    }
+                    Action::PlsMove(from, to) => {
+                        host::pls_move(*from, *to);
+                    }
+                    Action::PlsSend(i) => {
+                        host::pls_send(*i);
                     }
                     Action::CtxOpen {
                         x,
@@ -2453,11 +2619,14 @@ impl App {
     pub fn char_in(&mut self, ch: char) -> bool {
         // A row drag holds the keyboard: a character (a title's letter while the bar has the
         // keys) does nothing, as its key did nothing.
-        if self.row_dragging() {
+        if self.row_dragging() || self.pls_dragging() {
             return true;
         }
         if self.look_form.is_some() {
             return self.look_char(ch);
+        }
+        if self.rename.is_some() {
+            return self.rename_char(ch);
         }
         if self.edit_menu.is_some() {
             return self.edit_menu_char(ch);
@@ -2754,14 +2923,14 @@ fn paint_layout(
     s: &Solved,
     path: &mut Vec<usize>,
     hover_tab: Option<&TabHit>,
-    pl: &Playlist,
+    el: &Elems,
     skin: &Skin,
     m: &mut Moved,
 ) {
     let pal = &skin.pal;
     let card = skin.depth == Depth::Cards && !matches!(node, Node::Split(_));
     match (node, &s.kind) {
-        (Node::Slot(slot), SolvedKind::Slot) => element(p, Some(slot), s.rect, pl, skin, m),
+        (Node::Slot(slot), SolvedKind::Slot) => element(p, Some(slot), s.rect, el, skin, m),
         (
             Node::Tabs(t),
             SolvedKind::Tabs {
@@ -2866,7 +3035,7 @@ fn paint_layout(
                 p.fill(*content, pal.page);
             }
             anim::pop(p, *content, k, (0.0, 4.0), |p| {
-                element(p, child, *content, pl, skin, m)
+                element(p, child, *content, el, skin, m)
             });
             p.restore(c);
         }
@@ -2880,7 +3049,7 @@ fn paint_layout(
         ) => {
             for (i, (child, solved)) in sp.children.iter().zip(children.iter()).enumerate() {
                 path.push(i);
-                paint_layout(p, child, solved, path, hover_tab, pl, skin, m);
+                paint_layout(p, child, solved, path, hover_tab, el, skin, m);
                 path.pop();
             }
             // Cards stand apart on the bars' tone; the other depths divide with a hairline.
@@ -2934,16 +3103,26 @@ fn card_over(p: &mut Painter, skin: &Skin, r: Rect) {
 
 /// One element's area: the playlist draws its rows, everything else is the placeholder panel with
 /// the element's name until the real element exists.
-fn element(
-    p: &mut Painter,
-    slot: Option<&Slot>,
-    r: Rect,
-    pl: &Playlist,
-    skin: &Skin,
-    m: &mut Moved,
-) {
+/// What the elements draw from: the playlist view, and the playlists for its tab strip and the
+/// manager (D-037).
+struct Elems<'a> {
+    pl: &'a Playlist,
+    pls: &'a Playlists,
+    pv: pltabs::PlsView,
+}
+
+fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Skin, m: &mut Moved) {
     match slot {
-        Some(s) if s.element == playlist::ELEMENT => pl.paint_moving(p, r, skin, m.anim),
+        Some(s) if s.element == playlist::ELEMENT => {
+            let (strip, rows) = pltabs::strip_split(r, el.pls);
+            if let Some(strip) = strip {
+                pltabs::paint_strip(p, strip, el.pls, &el.pv, skin, m);
+            }
+            el.pl.paint_moving(p, rows, skin, m.anim)
+        }
+        Some(s) if s.element == plists::ELEMENT => {
+            pltabs::paint_list(p, r, el.pls, &el.pv, skin, m)
+        }
         Some(s) => panel(p, skin, r, s.title()),
         None => panel(p, skin, r, ""),
     }
