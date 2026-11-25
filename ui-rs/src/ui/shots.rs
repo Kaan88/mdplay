@@ -6,11 +6,11 @@
 use super::*;
 use crate::host::fake;
 use crate::layout::{Layout, Splitter};
-use crate::theme::MenuBar;
+use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 65] = [
+const NAMES: [&str; 70] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -76,6 +76,11 @@ const NAMES: [&str; 65] = [
     "menubar-toolbar",
     "menubar-light",
     "menubar-150",
+    "tools-separate",
+    "tools-seek-toolbar",
+    "tools-np",
+    "tools-np-150",
+    "tools-narrow",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -276,7 +281,7 @@ fn set_look(a: &mut App, f: impl FnOnce(&mut crate::look::Look)) {
 
 /// The first divider of the app's layout, for the hover and drag states.
 fn first_splitter(a: &App) -> Splitter {
-    let area = layout(a.w, a.h).main;
+    let area = a.geom().main;
     a.lay
         .solve(area)
         .splitters()
@@ -294,7 +299,7 @@ fn click_at(a: &mut App, x: f32, y: f32) {
 
 /// The tabs of the whole-area tab stack a shot installed.
 fn tab_rects(a: &App) -> Vec<Rect> {
-    let area = layout(a.w, a.h).main;
+    let area = a.geom().main;
     let solved = a.lay.solve(area);
     let SolvedKind::Tabs { tabs, .. } = &solved.kind else {
         panic!("the shot's layout is one tab stack");
@@ -381,7 +386,7 @@ fn the_shots_render_and_each_state_looks_different() {
     host(Some((61.0, 245.0, false)));
     let mut a = new_app(1100, 700, 1.0);
     shot("playing", &mut a);
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
 
     // A seek in progress, held at three quarters.
     let track = lay.seek.inset(6.0);
@@ -465,7 +470,7 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     let sp = a
         .lay
-        .solve(layout(a.w, a.h).main)
+        .solve(a.geom().main)
         .splitters()
         .into_iter()
         .find(|s| s.dir == crate::layout::Dir::V)
@@ -529,7 +534,7 @@ fn the_shots_render_and_each_state_looks_different() {
     host(Some((61.0, 245.0, false)));
     active_playlist(500, &[], -1, 260);
     let mut a = new_app(1100, 700, 1.0);
-    let main = layout(a.w, a.h).main;
+    let main = a.geom().main;
     let (px, py) = (main.cx() as i32, (main.y + 40.0) as i32);
     a.wheel(px, py, -60.0);
     shot("playlist-many", &mut a);
@@ -1046,6 +1051,50 @@ fn the_shots_render_and_each_state_looks_different() {
     a.paint();
     assert_eq!(cascade(&a).levels(), 2, "Recent opened");
     shot("menubar-150", &mut a);
+
+    // The toolbar's choices (L3): playing the first album's second track, the look's default
+    // being one Play/Pause (which shows Pause while playing) and the seek bar on its own row.
+    let tools_app = |transport: Transport, seek: SeekBar, w: u32, h: u32, scale: f32| {
+        host(Some((61.0, 245.0, false)));
+        art_playlist(&[11, 12], 12, 1);
+        fake::with(|h| h.title_text = "Song number 2 of Preservation\tNadia Reid".into());
+        let mut a = new_app(w, h, scale);
+        a.reload_playlist();
+        set_look(&mut a, |l| {
+            l.transport = transport;
+            l.seek = seek;
+        });
+        a.refresh();
+        a.paint();
+        a
+    };
+
+    // Play and Pause apart: Play lit while playing, as mdplay's first toolbar.
+    let mut a = tools_app(Transport::Separate, SeekBar::Row, 1100, 700, 1.0);
+    shot("tools-separate", &mut a);
+
+    // The seek bar in the toolbar, no row of its own; the pointer on it.
+    let mut a = tools_app(Transport::Toggle, SeekBar::Toolbar, 1100, 700, 1.0);
+    let seek = a.geom().seek;
+    a.mouse_move(seek.cx() as i32, seek.cy() as i32, false);
+    shot("tools-seek-toolbar", &mut a);
+
+    // Its own row after the now-playing strip: cover, title and artist.
+    let mut a = tools_app(Transport::Toggle, SeekBar::NowPlaying, 1100, 700, 1.0);
+    assert!(a.geom().np.w > 0.0);
+    shot("tools-np", &mut a);
+    let mut a = tools_app(Transport::Toggle, SeekBar::NowPlaying, 1650, 1050, 1.5);
+    shot("tools-np-150", &mut a);
+
+    // The smallest window with the menu bar and the seek bar both in the toolbar: what does not
+    // fit (the volume's text, here) is left out rather than drawn under the menu button.
+    let mut a = tools_app(Transport::Toggle, SeekBar::Toolbar, MIN_W as u32, 700, 1.0);
+    fake::fake_main_menus();
+    a.bar = Bar::new(&host::mm_titles());
+    set_look(&mut a, |l| l.menubar = MenuBar::Toolbar);
+    a.paint();
+    assert_eq!(a.geom().volume_text.w, 0.0);
+    shot("tools-narrow", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

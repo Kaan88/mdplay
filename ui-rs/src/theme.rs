@@ -141,6 +141,26 @@ pub enum MenuBar {
     Toolbar,
 }
 
+/// The transport's Play and Pause (L3, D-029).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Transport {
+    /// Play and Pause, two buttons (mdplay's first toolbar).
+    Separate,
+    /// One button that plays or pauses, showing what a press does (the owner's choice, D-024).
+    Toggle,
+}
+
+/// Where the seek bar is (L3, D-029).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeekBar {
+    /// On its own row under the toolbar.
+    Row,
+    /// In the toolbar, between the transport and the order field.
+    Toolbar,
+    /// On its own row, after a strip with the playing track's cover, title and artist.
+    NowPlaying,
+}
+
 /// How the bars stand off the panes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Depth {
@@ -185,6 +205,10 @@ pub struct Skin {
     pub prototype: bool,
     /// Where the main menu bar is.
     pub menubar: MenuBar,
+    /// One Play/Pause or two buttons.
+    pub transport: Transport,
+    /// Where the seek bar is.
+    pub seek: SeekBar,
 }
 
 impl Skin {
@@ -206,6 +230,8 @@ impl Skin {
             field_foot: palette().line,
             prototype: false,
             menubar: MenuBar::Hidden,
+            transport: Transport::Separate,
+            seek: SeekBar::Row,
         }
     }
 }

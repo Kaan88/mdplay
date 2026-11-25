@@ -26,7 +26,7 @@ impl App {
 
     /// The window's places with the bar where the look puts it.
     pub(super) fn geom(&self) -> Lay {
-        layout_with(self.w, self.h, self.bar_space())
+        layout_with(self.w, self.h, self.bar_space(), Tools::of(&self.skin))
     }
 
     /// The titles' rectangles as drawn now; empty while the bar is hidden.

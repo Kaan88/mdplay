@@ -290,3 +290,46 @@ fn the_menu_bar_is_hidden_by_default_and_its_place_is_saved_and_chosen() {
     // The classic skin (the Rust mockup's) keeps its bar out of sight.
     assert_eq!(theme::Skin::classic().menubar, MenuBar::Hidden);
 }
+
+#[test]
+fn the_transport_and_the_seek_bar_are_the_owners_by_default_and_saved_and_chosen() {
+    use crate::theme::{SeekBar, Transport};
+    let d = Look::default();
+    assert_eq!(
+        (d.transport, d.seek),
+        (Transport::Toggle, SeekBar::Row),
+        "the prototype's"
+    );
+    let mut l = Look::default();
+    for t in [Transport::Separate, Transport::Toggle] {
+        for s in [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying] {
+            l.transport = t;
+            l.seek = s;
+            let back = Look::parse(&l.to_text());
+            assert_eq!((back.transport, back.seek), (t, s));
+            let skin = l.skin(None, None);
+            assert_eq!((skin.transport, skin.seek), (t, s));
+        }
+    }
+    // Unknown values keep the defaults.
+    let text = Look::default()
+        .to_text()
+        .replace("transport toggle", "transport three")
+        .replace("seek row", "seek sideways");
+    let back = Look::parse(&text);
+    assert_eq!(
+        (back.transport, back.seek),
+        (Transport::Toggle, SeekBar::Row)
+    );
+    // The dialog's choices, in the prototype's order.
+    let mut l = Look::default();
+    assert_eq!(form(&l).value(ID_TRANSPORT), Some(Value::Choice(1)));
+    assert_eq!(form(&l).value(ID_SEEK), Some(Value::Choice(0)));
+    assert!(l.set(ID_TRANSPORT, &Value::Choice(0)));
+    assert_eq!(l.transport, Transport::Separate);
+    assert!(l.set(ID_SEEK, &Value::Choice(2)));
+    assert_eq!(l.seek, SeekBar::NowPlaying);
+    assert!(l.set(ID_SEEK, &Value::Choice(1)));
+    assert_eq!(l.seek, SeekBar::Toolbar);
+    assert!(!l.set(ID_SEEK, &Value::Choice(9)));
+}

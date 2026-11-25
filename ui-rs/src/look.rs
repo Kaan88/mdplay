@@ -6,7 +6,7 @@
 //! it does not know is kept and written back, so a newer mdplay's choices survive an older one.
 
 use crate::host;
-use crate::theme::{self, Depth, MenuBar, Rows, Scrollbars, Skin};
+use crate::theme::{self, Depth, MenuBar, Rows, Scrollbars, SeekBar, Skin, Transport};
 use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
 use mdshared_ui::gfx::{Rgb, mix};
 use mdshared_ui::settings::{Form, Row, Style, Value};
@@ -57,6 +57,9 @@ pub struct Look {
     pub depth: Depth,
     /// Where the main menu bar is (L2).
     pub menubar: MenuBar,
+    /// One Play/Pause or two buttons, and where the seek bar is (L3).
+    pub transport: Transport,
+    pub seek: SeekBar,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Keys this version does not know, written back as they came.
@@ -81,6 +84,8 @@ impl Default for Look {
             scroll: Scrollbars::Thin,
             depth: Depth::TonesShadows,
             menubar: MenuBar::Hidden,
+            transport: Transport::Toggle,
+            seek: SeekBar::Row,
             custom: theme::ACCENT,
             extra: Vec::new(),
         }
@@ -129,6 +134,8 @@ impl Look {
         pairs.push(("scrollbars".into(), scroll_name(self.scroll).into()));
         pairs.push(("depth".into(), depth_name(self.depth).into()));
         pairs.push(("menubar".into(), menubar_name(self.menubar).into()));
+        pairs.push(("transport".into(), transport_name(self.transport).into()));
+        pairs.push(("seek".into(), seek_name(self.seek).into()));
         pairs.push(("custom".into(), hex(self.custom)));
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
@@ -150,6 +157,14 @@ impl Look {
             },
             "menubar" => match MENUBARS.iter().find(|r| menubar_name(**r) == value) {
                 Some(r) => self.menubar = *r,
+                None => return true,
+            },
+            "transport" => match TRANSPORTS.iter().find(|t| transport_name(**t) == value) {
+                Some(t) => self.transport = *t,
+                None => return true,
+            },
+            "seek" => match SEEKS.iter().find(|s| seek_name(**s) == value) {
+                Some(s) => self.seek = *s,
                 None => return true,
             },
             "custom" => {
@@ -198,6 +213,8 @@ impl Look {
             },
             prototype: true,
             menubar: self.menubar,
+            transport: self.transport,
+            seek: self.seek,
         }
     }
 
@@ -269,6 +286,16 @@ impl Look {
                     self.menubar = *m;
                 }
             }
+            (ID_TRANSPORT, Value::Choice(i)) => {
+                if let Some(t) = TRANSPORTS.get(*i) {
+                    self.transport = *t;
+                }
+            }
+            (ID_SEEK, Value::Choice(i)) => {
+                if let Some(s) = SEEKS.get(*i) {
+                    self.seek = *s;
+                }
+            }
             (ID_SCROLL, Value::Choice(i)) => {
                 if let Some(r) = SCROLLS.get(*i) {
                     self.scroll = *r;
@@ -297,6 +324,24 @@ const ROWS: [Rows; 3] = [Rows::Tint, Rows::Bar, Rows::Rounded];
 const SCROLLS: [Scrollbars; 2] = [Scrollbars::Thin, Scrollbars::Full];
 const DEPTHS: [Depth; 2] = [Depth::Tones, Depth::TonesShadows];
 const MENUBARS: [MenuBar; 3] = [MenuBar::Row, MenuBar::Toolbar, MenuBar::Hidden];
+
+const TRANSPORTS: [Transport; 2] = [Transport::Separate, Transport::Toggle];
+const SEEKS: [SeekBar; 3] = [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying];
+
+fn transport_name(t: Transport) -> &'static str {
+    match t {
+        Transport::Separate => "separate",
+        Transport::Toggle => "toggle",
+    }
+}
+
+fn seek_name(s: SeekBar) -> &'static str {
+    match s {
+        SeekBar::Row => "row",
+        SeekBar::Toolbar => "toolbar",
+        SeekBar::NowPlaying => "np",
+    }
+}
 
 fn menubar_name(m: MenuBar) -> &'static str {
     match m {
@@ -355,6 +400,8 @@ pub(crate) const ID_MENU_ROW: u32 = 8;
 pub(crate) const ID_ROWS: u32 = 9;
 pub(crate) const ID_SCROLL: u32 = 10;
 pub(crate) const ID_MENUBAR: u32 = 11;
+pub(crate) const ID_TRANSPORT: u32 = 12;
+pub(crate) const ID_SEEK: u32 = 13;
 
 /// The accent choice's index: Teal (the theme's own), System, Album art, Custom.
 fn accent_index(a: AccentFrom) -> usize {
@@ -415,6 +462,21 @@ pub fn form(look: &Look) -> Form {
             MENUBARS
                 .iter()
                 .position(|m| *m == look.menubar)
+                .unwrap_or(0),
+        ),
+        Row::choice(
+            ID_SEEK,
+            "Seek bar",
+            &["Own row", "In toolbar", "Row + now playing"],
+            SEEKS.iter().position(|s| *s == look.seek).unwrap_or(0),
+        ),
+        Row::choice(
+            ID_TRANSPORT,
+            "Transport",
+            &["Play + Pause", "One Play/Pause"],
+            TRANSPORTS
+                .iter()
+                .position(|t| *t == look.transport)
                 .unwrap_or(0),
         ),
         Row::header("Playlist"),

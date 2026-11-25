@@ -6,7 +6,7 @@ use crate::layout::history::History;
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::menubar::{self, Bar};
 use crate::playlist::{self, Playlist};
-use crate::theme::{Depth, Skin};
+use crate::theme::{Depth, SeekBar, Skin, Transport};
 use crate::{ctxmenu, host::CtxRow};
 use mdshared_text::Bitmap;
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
@@ -22,6 +22,8 @@ pub const STATUS_PLAYING: &str =
     "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
 pub const STATUS_STOPPED: &str = "Playback stopped.";
 const TITLE_SCRIPT: &str = "[%artist% - ]%title%";
+/// The now-playing strip's title and artist, a tab between (L3).
+pub(crate) const NP_SCRIPT: &str = "%title%$char(9)[%artist%]";
 
 const TOOL_H: f32 = 46.0;
 const SEEK_H: f32 = 30.0;
@@ -169,50 +171,160 @@ struct Lay {
     seek: Rect,
     time_l: Rect,
     time_r: Rect,
+    /// The now-playing strip before the seek bar; empty unless the look puts one there.
+    np: Rect,
+    /// Where the bars end and the panes begin: under the seek row, or the toolbar when the seek
+    /// bar is in it.
+    bars_end: f32,
     main: Rect,
     status: Rect,
 }
 
+/// What the look puts on the toolbar (L3, D-029).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Tools {
+    /// One Play/Pause in Play's place, no Pause.
+    toggle: bool,
+    seek: SeekBar,
+}
+
+impl Tools {
+    /// mdplay's first toolbar: Play and Pause, the seek bar on its own row.
+    #[cfg(test)]
+    const CLASSIC: Tools = Tools {
+        toggle: false,
+        seek: SeekBar::Row,
+    };
+
+    fn of(skin: &Skin) -> Tools {
+        Tools {
+            toggle: skin.transport == Transport::Toggle,
+            seek: skin.seek,
+        }
+    }
+}
+
+/// The seek block in the toolbar is given at least this much before the volume's text, then the
+/// volume, then the order field are dropped for it.
+const SEEK_BLOCK_MIN: f32 = 160.0;
+/// The now-playing strip's width, the prototype's.
+const NP_W: f32 = 250.0;
+
 /// The window's places with no menu bar (the tests' and the shots' fixed geometry).
 #[cfg(test)]
 fn layout(w: f32, h: f32) -> Lay {
-    layout_with(w, h, menubar::Space::NONE)
+    layout_with(w, h, menubar::Space::NONE, Tools::CLASSIC)
 }
 
 /// The window's places, the menu bar taking `bar`: a row above the toolbar, room at its start.
-fn layout_with(w: f32, h: f32, bar: menubar::Space) -> Lay {
+fn layout_with(w: f32, h: f32, bar: menubar::Space, tools: Tools) -> Lay {
     let top = bar.row;
     let tool = Rect::new(0.0, top, w, TOOL_H);
-    let mut buttons = [Rect::default(); 6];
     let by = top + (TOOL_H - BTN) / 2.0;
+    // The transport: with one Play/Pause, Play's place is the toggle and Pause has none.
+    let mut buttons = [Rect::default(); 6];
+    let mut x = 10.0 + bar.inline;
     for (i, b) in buttons.iter_mut().enumerate() {
-        *b = Rect::new(10.0 + bar.inline + i as f32 * (BTN + 2.0), by, BTN, BTN);
+        if tools.toggle && i == 2 {
+            continue;
+        }
+        *b = Rect::new(x, by, BTN, BTN);
+        x += BTN + 2.0;
     }
-    let order = Rect::new(
-        buttons[5].right() + 16.0,
-        top + (TOOL_H - 28.0) / 2.0,
-        150.0,
-        28.0,
-    );
-    let volume = Rect::new(order.right() + 18.0, order.y, 120.0, 28.0);
-    let volume_text = Rect::new(volume.right() + 8.0, volume.y, 62.0, 28.0);
+    let after_buttons = x - 2.0;
     let menu = Rect::new(w - 10.0 - BTN, by, BTN, BTN);
-    let seek_y = top + TOOL_H;
-    let time_l = Rect::new(14.0, seek_y, 58.0, SEEK_H);
-    let time_r = Rect::new(w - 14.0 - 58.0, seek_y, 58.0, SEEK_H);
-    let seek = Rect::new(
-        time_l.right() + 4.0,
-        seek_y,
-        (time_r.x - time_l.right() - 8.0).max(10.0),
-        SEEK_H,
-    );
+    // Nothing reaches past here: what does not fit is dropped, the volume's text first.
+    let limit = menu.x - 8.0;
+    let field_y = top + (TOOL_H - 28.0) / 2.0;
+    let mut np = Rect::default();
+    let (mut order, mut volume, mut volume_text);
+    let (seek, time_l, time_r);
+    let bars_end;
+    if tools.seek == SeekBar::Toolbar {
+        // The prototype's `.tool .seekblk`: between the transport (12 px after it) and the order
+        // field (14 px before it), the times 52 px wide and the bar 8 px from each; the order
+        // field and the volume close up to the menu button.
+        let start = after_buttons + 2.0 + 12.0;
+        let mut keep = 3;
+        loop {
+            let mut right = limit;
+            volume_text = Rect::default();
+            volume = Rect::default();
+            order = Rect::default();
+            if keep >= 3 {
+                volume_text = Rect::new(right - 62.0, field_y, 62.0, 28.0);
+                right = volume_text.x - 8.0;
+            }
+            if keep >= 2 {
+                volume = Rect::new(right - 120.0, field_y, 120.0, 28.0);
+                right = volume.x - 18.0;
+            }
+            if keep >= 1 {
+                order = Rect::new(right - 150.0, field_y, 150.0, 28.0);
+                right = order.x;
+            }
+            let end = if keep >= 1 { right - 14.0 } else { limit };
+            if end - start >= SEEK_BLOCK_MIN || keep == 0 {
+                let block = (end - start).max(0.0);
+                let sy = top + (TOOL_H - SEEK_H) / 2.0;
+                if block >= SEEK_BLOCK_MIN {
+                    time_l = Rect::new(start, sy, 52.0, SEEK_H);
+                    time_r = Rect::new(start + block - 52.0, sy, 52.0, SEEK_H);
+                    seek = Rect::new(
+                        time_l.right() + 8.0,
+                        sy,
+                        time_r.x - time_l.right() - 16.0,
+                        SEEK_H,
+                    );
+                } else {
+                    // Too narrow for its times: the bar alone, if there is room for one at all.
+                    time_l = Rect::default();
+                    time_r = Rect::default();
+                    seek = if block >= 24.0 {
+                        Rect::new(start, sy, block, SEEK_H)
+                    } else {
+                        Rect::default()
+                    };
+                }
+                break;
+            }
+            keep -= 1;
+        }
+        bars_end = top + TOOL_H;
+    } else {
+        order = Rect::new(after_buttons + 16.0, field_y, 150.0, 28.0);
+        volume = Rect::new(order.right() + 18.0, field_y, 120.0, 28.0);
+        volume_text = Rect::new(volume.right() + 8.0, field_y, 62.0, 28.0);
+        if volume_text.right() > limit {
+            volume_text = Rect::default();
+        }
+        if volume.right() > limit {
+            volume = Rect::default();
+        }
+        if order.right() > limit {
+            order = Rect::default();
+        }
+        let seek_y = top + TOOL_H;
+        let mut left = 14.0;
+        if tools.seek == SeekBar::NowPlaying {
+            // The prototype's `.npstrip`: 250 px, 6 px before the times; narrower in a narrow
+            // window, so the bar keeps at least half.
+            let width = NP_W.min(((w - 28.0) / 2.0 - 6.0).max(0.0));
+            np = Rect::new(left, seek_y, width, SEEK_H);
+            left = np.right() + 6.0;
+        }
+        time_l = Rect::new(left, seek_y, 58.0, SEEK_H);
+        time_r = Rect::new(w - 14.0 - 58.0, seek_y, 58.0, SEEK_H);
+        seek = Rect::new(
+            time_l.right() + 4.0,
+            seek_y,
+            (time_r.x - time_l.right() - 8.0).max(10.0),
+            SEEK_H,
+        );
+        bars_end = seek_y + SEEK_H;
+    }
     let status = Rect::new(0.0, h - STATUS_H, w, STATUS_H);
-    let main = Rect::new(
-        0.0,
-        top + TOOL_H + SEEK_H,
-        w,
-        (status.y - top - TOOL_H - SEEK_H).max(0.0),
-    );
+    let main = Rect::new(0.0, bars_end, w, (status.y - bars_end).max(0.0));
     Lay {
         tool,
         buttons,
@@ -223,6 +335,8 @@ fn layout_with(w: f32, h: f32, bar: menubar::Space) -> Lay {
         seek,
         time_l,
         time_r,
+        np,
+        bars_end,
         main,
         status,
     }
@@ -361,6 +475,8 @@ pub struct App {
     bar_menu: Option<usize>,
     /// The bar's row height the playlist was last loaded for (`follow_bar_space`).
     bar_row: f32,
+    /// The playing track's title and artist for the now-playing strip; empty unless it shows.
+    np: (String, String),
     /// A right press in the playlist whose release asks for the menu.
     right_armed: bool,
     /// Layout Editing Mode (D-022) and what it holds; all of it is dropped when it is left.
@@ -414,6 +530,7 @@ impl App {
             bar: Bar::default(),
             bar_menu: None,
             bar_row: 0.0,
+            np: Default::default(),
             right_armed: false,
             editing: false,
             history: History::new(),
@@ -543,6 +660,17 @@ impl App {
         self.playlist.load(self.playlist_rect())
     }
 
+    /// The command transport button `i` sends: one Play/Pause pauses while playing, else plays
+    /// (which also resumes from a pause).
+    fn button_command(&self, i: usize) -> i32 {
+        let play = self.st.play;
+        if self.skin.transport == Transport::Toggle && i == 1 && play.playing && !play.paused {
+            host::PB_PAUSE
+        } else {
+            BUTTONS[i].0
+        }
+    }
+
     /// What the cursor should be where the pointer is: a splitter says how it moves (win.rs
     /// sets it on `WM_SETCURSOR`, so a still pointer costs nothing).
     pub fn cursor(&self) -> Cursor {
@@ -611,6 +739,16 @@ impl App {
         };
         if status != self.status {
             self.status = status;
+            self.dirty = true;
+        }
+        // The strip's title and artist, read only while the look shows the strip.
+        let np = (play.playing && self.skin.seek == SeekBar::NowPlaying)
+            .then(|| host::format_playing(NP_SCRIPT))
+            .flatten()
+            .map(|t| split_np(&t))
+            .unwrap_or_default();
+        if np != self.np {
+            self.np = np;
             self.dirty = true;
         }
         self.title = window_title(
@@ -683,7 +821,7 @@ impl App {
         });
         let title_cues = self.bar.focus.is_some()
             || (bar_menu.is_some() && self.ctx.as_ref().is_some_and(|c| c.cues()));
-        let bars_end = lay.seek.bottom();
+        let bars_end = lay.bars_end;
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
 
         p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
@@ -704,8 +842,12 @@ impl App {
             p.fill(Rect::new(r.x, r.y, 1.0 / self.scale, r.h), pal.line);
         }
 
-        // Transport buttons.
+        // Transport buttons; a button with no place (Pause beside one Play/Pause) is not drawn.
+        let toggle = skin.transport == Transport::Toggle;
         for (i, r) in lay.buttons.iter().enumerate() {
+            if r.w <= 0.0 {
+                continue;
+            }
             let state = hit_state(hover, pressed, Hit::Button(i));
             if state > 0 {
                 p.rbox(
@@ -714,7 +856,9 @@ impl App {
                     if state == 2 { pal.press } else { pal.hover },
                 );
             }
-            let on = (i == 1 && st.play.playing && !st.play.paused) || (i == 2 && st.play.paused);
+            // One Play/Pause shows what a press does, in the text's colour, as the prototype's.
+            let plays = st.play.playing && !st.play.paused;
+            let on = !toggle && ((i == 1 && plays) || (i == 2 && st.play.paused));
             let enabled = match i {
                 0 | 2 => st.play.playing,
                 _ => true,
@@ -726,11 +870,13 @@ impl App {
             } else {
                 mix(pal.text, pal.bar, 0.65)
             };
-            transport_icon(&mut p, i, r.cx(), r.cy(), col);
+            let icon = if toggle && i == 1 && plays { 2 } else { i };
+            transport_icon(&mut p, icon, r.cx(), r.cy(), col);
         }
 
-        // Playback order dropdown.
+        // Playback order dropdown, unless a narrow toolbar dropped it.
         let state = hit_state(hover, pressed, Hit::Order);
+        let has_order = lay.order.w > 0.0;
         let open = kind == Some(MenuKind::Order);
         let fill = if open || state == 2 {
             pal.press
@@ -739,7 +885,8 @@ impl App {
         } else {
             pal.field
         };
-        if skin.prototype {
+        if !has_order {
+        } else if skin.prototype {
             // The prototype's field: its own outline, a shade darker along the bottom on a
             // light page, and no accent while its menu is open (the arrow says it is).
             p.frame(lay.order, skin.radius, fill, skin.field_line);
@@ -764,27 +911,33 @@ impl App {
                 if open { pal.accent } else { pal.line },
             );
         }
-        order_text(&mut p, &pal, lay.order, &st, open);
+        if has_order {
+            order_text(&mut p, &pal, lay.order, &st, open);
+        }
 
-        // Volume.
-        let t = vol_to_t(st.volume);
-        slider(
-            &mut p,
-            &pal,
-            lay.volume,
-            t,
-            hover == Hit::Volume || self.vol_drag,
-        );
-        let vtxt = volume_text(st.volume);
-        p.text(
-            Face::Ui,
-            12.0,
-            lay.volume_text.x,
-            lay.volume_text.cy(),
-            &vtxt,
-            pal.muted,
-            lay.volume_text.w,
-        );
+        // Volume, and its text, each unless a narrow toolbar dropped it.
+        if lay.volume.w > 0.0 {
+            let t = vol_to_t(st.volume);
+            slider(
+                &mut p,
+                &pal,
+                lay.volume,
+                t,
+                hover == Hit::Volume || self.vol_drag,
+            );
+        }
+        if lay.volume_text.w > 0.0 {
+            let vtxt = volume_text(st.volume);
+            p.text(
+                Face::Ui,
+                12.0,
+                lay.volume_text.x,
+                lay.volume_text.cy(),
+                &vtxt,
+                pal.muted,
+                lay.volume_text.w,
+            );
+        }
 
         // Menu button.
         let state = hit_state(hover, pressed, Hit::Menu);
@@ -802,19 +955,27 @@ impl App {
         }
         p.icon(HAMBURGER, 18.0, lay.menu.cx(), lay.menu.cy(), pal.text);
 
+        // The now-playing strip: the playing album's cover, its title and, muted, its artist.
+        if lay.np.w > 0.0 {
+            let cover = self.playlist.playing_cover().and_then(|(_, art)| art);
+            paint_np(&mut p, &skin, lay.np, &self.np, cover);
+        }
+
         // Seekbar with times.
         let len = st.length.max(0.0);
         let frac = seek_fraction(seek_pos, len);
-        p.text(
-            Face::Ui,
-            12.0,
-            lay.time_l.x,
-            lay.time_l.cy(),
-            &fmt_time(if st.play.playing { seek_pos } else { 0.0 }),
-            pal.muted,
-            lay.time_l.w,
-        );
-        if st.play.playing && len > 0.0 {
+        if lay.time_l.w > 0.0 {
+            p.text(
+                Face::Ui,
+                12.0,
+                lay.time_l.x,
+                lay.time_l.cy(),
+                &fmt_time(if st.play.playing { seek_pos } else { 0.0 }),
+                pal.muted,
+                lay.time_l.w,
+            );
+        }
+        if st.play.playing && len > 0.0 && lay.time_r.w > 0.0 {
             p.text_right(
                 Face::Ui,
                 12.0,
@@ -826,7 +987,9 @@ impl App {
         }
         let active = hover == Hit::Seek || self.seek_drag.is_some();
         let seekable = st.play.playing && len > 0.0;
-        seek_bar(&mut p, &pal, lay.seek, frac, active && seekable, seekable);
+        if lay.seek.w > 0.0 {
+            seek_bar(&mut p, &pal, lay.seek, frac, active && seekable, seekable);
+        }
 
         // The layout area: splits, tab stacks and element slots, then the divider a pointer is
         // over (or dragging) drawn brighter on top (D-014).
@@ -1358,7 +1521,10 @@ impl App {
         } else if pressed != Hit::None && pressed == self.hit(x, y) {
             let lay = self.geom();
             match pressed {
-                Hit::Button(i) => self.pending.push(Action::Pb(BUTTONS[i].0)),
+                Hit::Button(i) => {
+                    let cmd = self.button_command(i);
+                    self.pending.push(Action::Pb(cmd));
+                }
                 Hit::Order => self.open_order_menu(&lay),
                 Hit::Menu => self.open_main_menu(&lay),
                 _ => {}
@@ -2018,6 +2184,54 @@ fn hit_state(hover: Hit, pressed: Hit, which: Hit) -> u8 {
 const HAMBURGER: &str = "M2.5 4h11M2.5 8h11M2.5 12h11";
 const SHUFFLE: &str = "M1.5 4.5h2.2c3.2 0 4 7 7.2 7H14M1.5 11.5h2.2c1.1 0 1.9-.9 2.6-2M9.2 6.4c.5-1 1.5-1.9 2.6-1.9H14M12 2.5l2 2-2 2M12 9.5l2 2-2 2";
 
+/// The title and artist of `NP_SCRIPT`'s answer: before and after its first tab.
+fn split_np(text: &str) -> (String, String) {
+    match text.split_once('\t') {
+        Some((t, a)) => (t.to_string(), a.to_string()),
+        None => (text.to_string(), String::new()),
+    }
+}
+
+/// The now-playing strip (the prototype's `.npstrip`): a 20 px cover with the look's corners (at
+/// most 4 px), 8 px, then the title and, muted, " · artist", cut to the strip.
+fn paint_np(
+    p: &mut Painter,
+    skin: &Skin,
+    r: Rect,
+    np: &(String, String),
+    cover: Option<&crate::art::Art>,
+) {
+    const COVER: f32 = 20.0;
+    let mut x = r.x;
+    if let Some(art) = cover {
+        let dst = Rect::new(x, r.cy() - COVER / 2.0, COVER, COVER);
+        let radius = if skin.radius.is_finite() {
+            skin.radius.clamp(0.0, 4.0)
+        } else {
+            0.0
+        };
+        p.image(&art.rgba, art.w, art.h, dst, radius, 1.0);
+        x += COVER + 8.0;
+    }
+    let (title, artist) = np;
+    let room = (r.right() - x).max(0.0);
+    if title.is_empty() || room <= 0.0 {
+        return;
+    }
+    let used = p.text(Face::Ui, 12.0, x, r.cy(), title, skin.pal.text, room);
+    if !artist.is_empty() && used < room {
+        p.text(
+            Face::Ui,
+            12.0,
+            x + used,
+            r.cy(),
+            &format!(" \u{b7} {artist}"),
+            skin.pal.muted,
+            room - used,
+        );
+    }
+}
+
 fn transport_icon(p: &mut Painter, i: usize, cx: f32, cy: f32, c: Rgb) {
     match i {
         0 => p.rbox(Rect::new(cx - 5.0, cy - 5.0, 10.0, 10.0), 1.5, c),
@@ -2217,6 +2431,8 @@ fn system_accent() -> Option<Rgb> {
 mod shots;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tools_tests;
 
 /// The shadows the bars cast on the panes between them (D-024's tones and shadows): one smooth
 /// falloff under the top bars, 12 px, and a shorter one above the status bar, 8 px. Each device

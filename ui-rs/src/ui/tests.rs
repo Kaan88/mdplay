@@ -89,7 +89,7 @@ fn the_wheel_moves_2_db_a_notch_inside_the_range() {
 #[test]
 fn the_wheel_over_the_volume_asks_for_a_new_volume_and_elsewhere_does_nothing() {
     let mut a = app();
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let (x, y) = center(lay.volume);
     a.wheel(x as i32, y as i32, 1.0);
     assert_eq!(actions(&mut a), ["Volume(-18.0)"]);
@@ -100,7 +100,7 @@ fn the_wheel_over_the_volume_asks_for_a_new_volume_and_elsewhere_does_nothing() 
 #[test]
 fn dragging_the_volume_follows_the_pointer_and_stops_at_the_ends() {
     let mut a = app();
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let track = lay.volume.inset(8.0);
     let y = lay.volume.cy() as i32;
 
@@ -175,7 +175,7 @@ fn seek_target_needs_a_known_length_and_stays_inside_it() {
 #[test]
 fn a_click_on_the_seekbar_seeks_on_release_to_that_place() {
     let mut a = playing_app(10.0, 200.0, false);
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let track = lay.seek.inset(6.0);
     let y = lay.seek.cy() as i32;
     let x = (track.x + track.w / 2.0) as i32;
@@ -224,7 +224,7 @@ fn the_seekbar_does_nothing_when_stopped_unseekable_or_of_unknown_length() {
 #[test]
 fn a_drag_on_the_seekbar_shows_its_own_position_over_the_hosts() {
     let mut a = playing_app(10.0, 200.0, false);
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let track = lay.seek.inset(6.0);
     let y = lay.seek.cy() as i32;
     a.mouse_down((track.x + track.w * 0.75) as i32, y);
@@ -263,7 +263,7 @@ fn the_order_label_is_the_active_name_or_a_prompt() {
 fn the_order_dropdown_lists_the_orders_checks_the_active_one_and_sends_the_chosen_index() {
     let mut a = app();
     fake::with(|h| h.order = 2);
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let (x, y) = center(lay.order);
     click(&mut a, x, y);
     assert_eq!(a.menu_kind(), Some(MenuKind::Order));
@@ -303,7 +303,9 @@ fn choosing_maps_each_menu_item_to_its_action() {
 #[test]
 fn each_transport_button_sends_its_command() {
     let mut a = app();
-    let lay = layout(a.w, a.h);
+    a.look.transport = crate::theme::Transport::Separate;
+    a.apply_look();
+    let lay = a.geom();
     for (i, want) in ["Pb(0)", "Pb(1)", "Pb(2)", "Pb(3)", "Pb(4)", "Pb(5)"]
         .iter()
         .enumerate()
@@ -317,7 +319,7 @@ fn each_transport_button_sends_its_command() {
 #[test]
 fn a_press_released_somewhere_else_is_not_a_click() {
     let mut a = app();
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let (x, y) = center(lay.buttons[1]);
     a.mouse_move(x as i32, y as i32, false);
     a.mouse_down(x as i32, y as i32);
@@ -329,7 +331,7 @@ fn a_press_released_somewhere_else_is_not_a_click() {
 // ---- the popup's keys ----
 
 fn open_main_menu(a: &mut App) {
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let (x, y) = center(lay.menu);
     click(a, x, y);
     assert_eq!(a.menu_kind(), Some(MenuKind::Main));
@@ -443,7 +445,7 @@ fn cancel_drag_with_nothing_to_cancel_does_not_ask_for_a_repaint() {
 #[test]
 fn a_move_without_the_button_held_cancels_a_drag_and_with_it_continues() {
     let mut a = playing_app(10.0, 200.0, false);
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let track = lay.seek.inset(6.0);
     let y = lay.seek.cy() as i32;
     a.mouse_down(track.x as i32 + 10, y);
@@ -663,7 +665,7 @@ fn at_150_percent_the_layout_is_the_same_in_logical_px() {
     let mut a = App::new(1.5, 1560, 900);
     assert_eq!((a.w, a.h), (1040.0, 600.0));
     assert_eq!((a.bitmap().width, a.bitmap().height), (1560, 900));
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let (x, y) = center(lay.buttons[1]);
     click(&mut a, x, y);
     assert_eq!(actions(&mut a), ["Pb(1)"]);
@@ -675,8 +677,12 @@ fn at_150_percent_the_layout_is_the_same_in_logical_px() {
 #[test]
 fn every_part_of_the_toolbar_is_hit_where_it_is_drawn() {
     let a = app();
-    let l = layout(a.w, a.h);
+    let l = a.geom();
     for (i, b) in l.buttons.iter().enumerate() {
+        if i == 2 {
+            assert_eq!(b.w, 0.0, "one Play/Pause by default: Pause has no place");
+            continue;
+        }
         assert_eq!(a.hit(b.cx(), b.cy()), Hit::Button(i));
     }
     assert_eq!(a.hit(l.order.cx(), l.order.cy()), Hit::Order);
@@ -707,7 +713,7 @@ fn a_resize_makes_the_bitmap_match_the_client_and_asks_for_a_repaint() {
 fn painting_draws_every_state_without_panicking() {
     let mut a = playing_app(61.0, 245.0, false);
     a.paint();
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     click(&mut a, lay.order.cx(), lay.order.cy());
     a.paint();
     a.key_down(VK_ESCAPE, Mods::NONE);
@@ -737,7 +743,7 @@ fn splitter_at(a: &App, path: &[usize], index: usize) -> Splitter {
 #[test]
 fn the_layout_tree_fills_the_rows_between_the_toolbar_and_the_status_bar() {
     let a = app();
-    let l = layout(a.w, a.h);
+    let l = a.geom();
     let s = solved_main(&a);
     assert_eq!(s.rect, l.main);
     let SolvedKind::Split {
@@ -1371,7 +1377,7 @@ fn the_list_keys_go_to_foobar2000_until_the_playlist_is_clicked() {
     assert!(a.key_down(VK_DOWN, Mods::NONE));
     apply(&mut a);
     // A press on the toolbar takes the keys back.
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     click(&mut a, lay.buttons[0].cx(), lay.buttons[0].cy());
     apply(&mut a);
     assert!(!a.key_down(VK_DOWN, Mods::NONE));
@@ -2093,7 +2099,7 @@ fn a_resize_or_a_new_scale_closes_the_menu() {
 fn a_context_request_while_another_popup_is_open_is_ignored() {
     let mut a = menu_app(50);
     // The order dropdown open.
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     click(&mut a, lay.order.cx(), lay.order.cy());
     assert!(a.menu.is_some());
     a.context_key(false);
@@ -3171,7 +3177,7 @@ fn a_divider_press_that_never_moves_records_nothing() {
 #[test]
 fn the_toolbar_keeps_working_and_the_volume_wheel_too_while_editing() {
     let mut a = edit_app();
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let (x, y) = center(lay.buttons[1]);
     click(&mut a, x, y);
     assert_eq!(actions(&mut a), ["Pb(1)"]);
@@ -3333,7 +3339,7 @@ fn after_a_drop_the_chip_under_the_release_point_is_full() {
 #[test]
 fn a_volume_drag_across_a_chip_lights_no_chip() {
     let mut a = edit_app();
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let (vx, vy) = center(lay.volume);
     press_at(&mut a, vx, vy);
     let r = chip_of(&a, "playlist");
@@ -3532,7 +3538,7 @@ fn a_joined_order_menu_opens_flush_and_draws_its_field_as_the_tab() {
         let mut a = app();
         a.look.base.joined = joined;
         a.apply_look();
-        let lay = layout(a.w, a.h);
+        let lay = a.geom();
         click(&mut a, lay.order.cx(), lay.order.cy());
         a.paint();
         let m = a.menu.as_ref().expect("the order menu").rect();
@@ -3753,7 +3759,7 @@ fn the_bars_keep_their_hairline_when_no_shadow_is_cast() {
 /// columns, below the middle for an arrow that points down and above for one that points up.
 /// `bg` is the field's fill, taken at the top of the arrow's square.
 fn arrow_lean(a: &App) -> f32 {
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let (cx, cy) = (lay.order.right() - 15.0, lay.order.cy());
     let bg = luma(frame_rgb(a, cx, cy - 7.0)) as f32;
     let (mut sum, mut weight) = (0.0, 0.0);
@@ -3781,7 +3787,7 @@ fn the_order_fields_arrow_points_up_while_its_menu_is_open() {
             "closed, it points down: {}",
             arrow_lean(&a)
         );
-        let lay = layout(a.w, a.h);
+        let lay = a.geom();
         click(&mut a, lay.order.cx(), lay.order.cy());
         assert!(a.menu.is_some(), "the order menu is open");
         a.paint();
@@ -3813,7 +3819,7 @@ fn the_look_dialog_takes_new_corners_while_it_is_open() {
 #[test]
 fn a_menus_highlight_is_the_prototypes_veil_over_the_popup() {
     let mut a = app();
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     click(&mut a, lay.menu.cx(), lay.menu.cy());
     a.paint();
     let row = a.menu.as_ref().expect("the main menu").row_rect(1);
@@ -3845,7 +3851,7 @@ fn the_order_field_keeps_its_outline_while_its_menu_is_open() {
     let mut a = app();
     a.look.base.joined = false;
     a.apply_look();
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     click(&mut a, lay.order.cx(), lay.order.cy());
     a.paint();
     assert!(a.menu.is_some(), "the order menu is open");
@@ -3861,7 +3867,7 @@ fn a_light_order_field_has_the_prototypes_outline_darker_along_its_foot() {
     a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
     a.apply_look();
     a.paint();
-    let lay = layout(a.w, a.h);
+    let lay = a.geom();
     let side = frame_rgb(&a, lay.order.x + 0.5, lay.order.cy());
     let foot = frame_rgb(&a, lay.order.cx(), lay.order.bottom() - 0.5);
     assert_eq!(side, [0xd2, 0xd2, 0xd2]);
