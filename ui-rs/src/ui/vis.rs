@@ -8,9 +8,6 @@ use crate::spectrum::{self, BANDS, Levels};
 use mdshared_ui::gfx::{Painter, Rect};
 use std::time::{Duration, Instant};
 
-/// How early a frame may come and still be the spectrum's step (timers are not exact).
-const EARLY: Duration = Duration::from_millis(5);
-
 /// The spectrum's state between frames.
 pub struct Vis {
     pub levels: Levels,
@@ -108,11 +105,9 @@ impl App {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         // The timer is shared: a frame another motion asked for, before this one's is due, is not
         // a step (the bars rise by a share of the way each step).
-        if self
-            .vis
-            .last
-            .is_some_and(|t| now + EARLY < t + Duration::from_millis(spectrum::FRAME_MS))
-        {
+        if self.vis.last.is_some_and(|t| {
+            now + self.moving.slack < t + Duration::from_millis(spectrum::FRAME_MS)
+        }) {
             return;
         }
         let dt = self
@@ -132,16 +127,25 @@ impl App {
                 target = Some((bands, meters));
             }
         }
+        let drawn = |l: &Levels| (l.bars, l.caps, l.meters, l.meter_caps);
+        let before = drawn(&self.vis.levels);
         let moving = self
             .vis
             .levels
             .step(target.as_ref().map(|(b, m)| (b, *m)), dt);
-        self.vis.pending = true;
+        // A step that left every bar where it was drawn (silence, a still sound) is not painted
+        // (D-043): the stream is read again at the next frame, which is asked for here.
+        if drawn(&self.vis.levels) != before {
+            self.vis.pending = true;
+        }
         if moving || self.vis_live() {
             self.vis.last = Some(now);
         } else {
             self.vis.last = None;
             self.vis_close();
+        }
+        if !self.vis.pending {
+            self.moving.next = [self.vis_next(), self.seek_due].into_iter().flatten().min();
         }
     }
 
@@ -200,7 +204,6 @@ impl App {
         let within = p.dev_rect(r);
         frost::mark_chrome_within(&mut p, &chrome, within);
         p.restore(clip);
-        self.moving.next = self.vis_next();
     }
 
     /// The device pixels a frame of the spectrum alone changes (x, y, w, h), for the window to

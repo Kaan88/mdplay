@@ -48,7 +48,8 @@ fn frame(a: &mut App, ms: u64) {
 fn a_spectrum_that_does_not_show_reads_nothing_and_asks_for_no_frame() {
     // The default layout: its Spectrum is a tab behind Now playing.
     let mut a = playing(Layout::default_layout());
-    assert_eq!(a.next_frame(), None);
+    assert_eq!(a.vis_next(), None);
+    assert_eq!(a.next_frame(), a.seek_due, "the seek bar's steps alone");
     frame(&mut a, 40);
     a.paint();
     assert!(calls().is_empty());
@@ -71,7 +72,7 @@ fn a_spectrum_that_shows_reads_each_frame_while_it_plays_and_its_bars_rise() {
     assert_eq!(
         next.saturating_duration_since(now).as_millis(),
         spectrum::FRAME_MS as u128,
-        "30 a second"
+        "60 a second"
     );
     frame(&mut a, spectrum::FRAME_MS);
     assert_eq!(calls(), ["vis_read"]);
@@ -84,9 +85,63 @@ fn a_frame_another_motion_asked_for_early_is_not_a_step() {
     a.paint();
     let after_one = a.vis.levels.bars[10];
     calls();
-    frame(&mut a, 10);
+    // More than the frame's slack (half a 60 Hz period) before the step is due.
+    frame(&mut a, 5);
     assert!(calls().is_empty(), "not due yet");
     assert_eq!(a.vis.levels.bars[10], after_one, "the bars did not move on");
+}
+
+#[test]
+fn silence_is_read_each_frame_and_not_painted_and_the_next_frame_is_still_asked_for() {
+    fake::reset();
+    fake::play(10.0, 180.0, false);
+    fake::with(|h| h.vis = Some((vec![0.0; 1024], [0.0, 0.0], 44_100)));
+    let mut a = App::new(1.0, 1100, 700);
+    a.set_layout(spectrum_layout());
+    a.refresh();
+    a.paint();
+    calls();
+    for _ in 0..3 {
+        let due = a.next_frame().expect("a frame asked for");
+        let wait = due.saturating_duration_since(mdshared_ui::anim::Clock::now(&a.moving.clock));
+        frame(&mut a, wait.as_millis() as u64);
+        assert_eq!(calls(), ["vis_read"], "the stream is read");
+        assert!(!a.dirty && a.vis_dirty_px().is_none(), "nothing to paint");
+        let next = a
+            .next_frame()
+            .expect("the next frame, though nothing was painted");
+        assert!(next > mdshared_ui::anim::Clock::now(&a.moving.clock));
+    }
+    loud();
+    let due = a.next_frame().expect("a frame");
+    let wait = due.saturating_duration_since(mdshared_ui::anim::Clock::now(&a.moving.clock));
+    frame(&mut a, wait.as_millis() as u64);
+    assert!(
+        a.vis_dirty_px().is_some(),
+        "sound: the bars rise and are painted"
+    );
+}
+
+#[test]
+fn a_frame_within_half_a_period_of_the_step_is_the_step() {
+    // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
+    // the frame would change nothing and the next step wait for a timer.
+    let mut a = playing(spectrum_layout());
+    frame(&mut a, 0);
+    a.paint();
+    calls();
+    frame(&mut a, spectrum::FRAME_MS - 8);
+    assert_eq!(calls(), ["vis_read"], "8 ms early at 60 Hz: the step");
+    a.paint();
+    calls();
+    a.set_frame_period(std::time::Duration::from_secs_f64(1.0 / 144.0));
+    frame(&mut a, spectrum::FRAME_MS - 6);
+    assert!(
+        calls().is_empty(),
+        "at 144 Hz the next frame is nearer than 6 ms is early"
+    );
+    frame(&mut a, 3);
+    assert_eq!(calls(), ["vis_read"]);
 }
 
 #[test]
@@ -129,7 +184,8 @@ fn the_stream_goes_when_the_pane_stops_showing_and_layout_editing_stops_it() {
     a.set_layout(Layout::default_layout());
     a.paint();
     assert_eq!(calls(), ["vis_close"]);
-    assert_eq!(a.next_frame(), None);
+    assert_eq!(a.vis_next(), None);
+    assert_eq!(a.next_frame(), a.seek_due, "only the seek bar's own steps");
     // Back, then Layout Editing Mode: the same.
     a.set_layout(spectrum_layout());
     a.paint();
@@ -139,7 +195,8 @@ fn the_stream_goes_when_the_pane_stops_showing_and_layout_editing_stops_it() {
     a.enter_edit();
     a.paint();
     assert_eq!(calls(), ["vis_close"]);
-    assert_eq!(a.next_frame(), None);
+    assert_eq!(a.vis_next(), None);
+    assert_eq!(a.next_frame(), a.seek_due, "only the seek bar's own steps");
 }
 
 #[test]

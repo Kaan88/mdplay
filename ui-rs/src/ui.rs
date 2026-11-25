@@ -26,6 +26,7 @@ mod frost;
 mod motion;
 mod pltabs;
 mod rowdrag;
+mod seek;
 mod vis;
 pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
@@ -512,6 +513,13 @@ pub struct App {
     /// `travel` after the press (the prototype's `.seek.glide`, dropped after 167 ms); a drag
     /// that follows, and playback's steps after it, move it directly.
     seek_glide: Option<std::time::Instant>,
+    /// The position last taken from foobar2000 and when, while it plays: the bar runs on from
+    /// it between reads (D-043).
+    pos_base: Option<(f64, std::time::Instant)>,
+    /// When the bar's next step is due, from the last paint.
+    seek_due: Option<std::time::Instant>,
+    /// The bar's step came and is not painted yet: its row alone is, when nothing else changed.
+    seek_pending: bool,
     /// A wheel notch moved the volume: the slider glides there.
     vol_glide: bool,
     vol_drag: bool,
@@ -619,6 +627,9 @@ impl App {
             pressed: Hit::None,
             seek_drag: None,
             seek_glide: None,
+            pos_base: None,
+            seek_due: None,
+            seek_pending: false,
             vol_glide: false,
             vol_drag: false,
             lay: Layout::parse_or_default(&host::layout_get()),
@@ -874,7 +885,10 @@ impl App {
             order_names,
             order_active,
         };
-        if self.seek_drag.is_some() {
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+        let running = play.playing && !play.paused && self.seek_drag.is_none();
+        // A read close to the running position is not a change: the bar runs on (D-043).
+        if self.seek_drag.is_some() || !self.position_read(st.position, running, now) {
             st.position = self.st.position;
         }
         if st != self.st {
@@ -995,11 +1009,21 @@ impl App {
     // ---- painting ----
 
     pub fn paint(&mut self) {
+        // The bar's step is drawn for the time it was due, which a frame may come a little before.
+        let seek_at = self.seek_time(mdshared_ui::anim::Clock::now(&self.moving.clock));
         // A frame of the spectrum alone (D-040): its pane, and nothing else, drawn again.
-        if self.vis_alone() {
-            self.paint_vis();
+        if self.vis_alone() || self.seek_alone() {
+            if self.vis_alone() {
+                self.paint_vis();
+            }
+            if self.seek_alone() {
+                self.paint_seek(seek_at);
+            }
+            let seek_next = self.seek_schedule(seek_at);
+            self.moving.next = [self.vis_next(), seek_next].into_iter().flatten().min();
             return;
         }
+        self.seek_pending = false;
         self.vis.pending = false;
         let caption_h = self.caption_h();
         self.measure_bar();
@@ -1036,7 +1060,9 @@ impl App {
         let pal = skin.pal;
         let st = self.st.clone();
         let (hover, pressed) = (self.hover, self.pressed);
-        let seek_pos = self.seek_drag.unwrap_or(st.position);
+        let seek_pos = self
+            .seek_drag
+            .unwrap_or_else(|| self.shown_position(seek_at));
         let status = self.status_text().to_string();
         let (w, h) = (self.w, self.h);
         let kind = self.menu_kind();
@@ -1293,33 +1319,19 @@ impl App {
             }
         };
         let frac = anim.value("seek", seek_fraction(seek_pos, len), glide);
-        if lay.time_l.w > 0.0 {
-            p.text(
-                Face::Ui,
-                12.0,
-                lay.time_l.x,
-                lay.time_l.cy(),
-                &fmt_time(if st.play.playing { seek_pos } else { 0.0 }),
-                pal.muted,
-                lay.time_l.w,
-            );
-        }
-        if st.play.playing && len > 0.0 && lay.time_r.w > 0.0 {
-            p.text_right(
-                Face::Ui,
-                12.0,
-                lay.time_r.right(),
-                lay.time_r.cy(),
-                &fmt_time(len),
-                pal.muted,
-            );
-        }
         let active = hover == Hit::Seek || self.seek_drag.is_some();
         let seekable = st.play.playing && len > 0.0;
         let thumb = anim.toggle("seek-thumb", active && seekable, mo.enter);
-        if lay.seek.w > 0.0 {
-            seek_bar(&mut p, &pal, lay.seek, frac, thumb, seekable);
-        }
+        paint_seek_row(
+            &mut p,
+            &pal,
+            &lay,
+            st.play.playing,
+            seek_pos,
+            len,
+            frac,
+            thumb,
+        );
 
         // The layout area: splits, tab stacks and element slots, then the divider a pointer is
         // over (or dragging) drawn brighter on top (D-014).
@@ -1530,7 +1542,8 @@ impl App {
         if vis_next.is_none() {
             self.vis_rest();
         }
-        self.moving.next = [anim_next, self.row_drag_next(), vis_next]
+        let seek_next = self.seek_schedule(seek_at);
+        self.moving.next = [anim_next, self.row_drag_next(), vis_next, seek_next]
             .into_iter()
             .flatten()
             .min();
@@ -2053,7 +2066,8 @@ impl App {
         self.vol_drag = false;
         if let Some(pos) = self.seek_drag.take() {
             self.pending.push(Action::Seek(pos));
-            self.st.position = pos;
+            let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+            self.position_set(pos, now);
         } else if pressed != Hit::None && pressed == self.hit(x, y) {
             let lay = self.geom();
             match pressed {
@@ -2985,6 +2999,45 @@ fn slider(p: &mut Painter, pal: &Palette, r: Rect, t: f32, active: bool) {
             mix(pal.text, pal.page, 0.15)
         },
     );
+}
+
+/// The seek row: the time played, the length and the bar between them, at `frac` of the way
+/// with the thumb `thumb` grown. A step of the playing bar paints this alone (D-043).
+#[allow(clippy::too_many_arguments)]
+fn paint_seek_row(
+    p: &mut Painter,
+    pal: &Palette,
+    lay: &Lay,
+    playing: bool,
+    pos: f64,
+    len: f64,
+    frac: f32,
+    thumb: f32,
+) {
+    if lay.time_l.w > 0.0 {
+        p.text(
+            Face::Ui,
+            12.0,
+            lay.time_l.x,
+            lay.time_l.cy(),
+            &fmt_time(if playing { pos } else { 0.0 }),
+            pal.muted,
+            lay.time_l.w,
+        );
+    }
+    if playing && len > 0.0 && lay.time_r.w > 0.0 {
+        p.text_right(
+            Face::Ui,
+            12.0,
+            lay.time_r.right(),
+            lay.time_r.cy(),
+            &fmt_time(len),
+            pal.muted,
+        );
+    }
+    if lay.seek.w > 0.0 {
+        seek_bar(p, pal, lay.seek, frac, thumb, playing && len > 0.0);
+    }
 }
 
 /// The seek bar at `t` of the track; `thumb` is how present its thumb is (it fades in under the

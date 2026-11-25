@@ -36,10 +36,17 @@ fn step(a: &mut App, ms: u64) {
     }
 }
 
-/// Frames every 16 ms until nothing moves, at most two seconds of them.
+/// Nothing moves but the playing seek bar's own steps (D-043): the animator is at rest, and the
+/// next frame is the bar's or none.
+fn only_seek_steps(a: &App) -> bool {
+    !a.moving.anim_busy && (a.next_frame().is_none() || a.next_frame() == a.seek_due)
+}
+
+/// Frames every 16 ms until nothing moves but the playing bar's own steps, at most two seconds of
+/// them.
 fn settle(a: &mut App) {
     for _ in 0..125 {
-        if a.next_frame().is_none() {
+        if only_seek_steps(a) {
             return;
         }
         step(a, 16);
@@ -357,7 +364,7 @@ fn the_submenu_delay_is_the_looks() {
 }
 
 #[test]
-fn a_clicked_seek_glides_once_and_playback_then_moves_it_with_no_frames() {
+fn a_clicked_seek_glides_once_and_playback_then_moves_it_by_its_own_steps_alone() {
     let mut a = moving_app();
     fake::play(10.0, 200.0, false);
     a.refresh();
@@ -368,12 +375,14 @@ fn a_clicked_seek_glides_once_and_playback_then_moves_it_with_no_frames() {
     a.paint();
     assert!(a.next_frame().is_some(), "gliding to the click");
     settle(&mut a);
-    // The track plays on: each tick's step is drawn where it is, with no frames after.
+    // The track plays on: no glide after a tick, only the bar's own steps (D-043).
     for pos in [60.0, 60.2, 60.4] {
         fake::play(pos, 200.0, false);
         a.tick();
         a.paint();
-        assert_eq!(a.next_frame(), None, "at {pos}");
+        assert!(!a.moving.anim_busy, "at {pos}");
+        assert!(a.seek_due.is_some(), "at {pos}");
+        assert!(only_seek_steps(&a), "at {pos}");
     }
 }
 
@@ -568,5 +577,6 @@ fn a_seek_glide_lasts_its_own_time_even_while_playback_moves_on_at_soft() {
         a.tick();
         a.paint();
     }
-    assert_eq!(a.next_frame(), None, "the glide ended");
+    assert!(!a.moving.anim_busy, "the glide ended");
+    assert!(only_seek_steps(&a), "the glide ended");
 }

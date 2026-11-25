@@ -40,6 +40,12 @@ const MENU_DELAY_MIN: u32 = 10;
 /// The next frame of something moving (L4): one shot, armed by a paint for the time the animator
 /// asks, and not armed at all while nothing moves (D-011).
 const ANIM_ID: usize = 3;
+/// A frame from the frame clock (D-043): posted by its thread, one at a time.
+const WM_FRAME: u32 = WM_APP + 0x31;
+/// A frame due within this long (a 60 Hz period and a half) is paced by the frame clock; a later
+/// one by a one-shot timer, as the clock would only wake to wait: a long track's bar, a step every
+/// 50 ms or more, wakes for its steps alone. The timer's 15.6 ms tick is half a pixel's slip.
+const CLOCK_WITHIN: std::time::Duration = std::time::Duration::from_millis(25);
 /// `MK_SHIFT` in a message's `wParam`.
 const MK_SHIFT_BIT: usize = 0x0004;
 
@@ -101,6 +107,8 @@ thread_local! {
     /// mdplay draws the title bar (L6): the caption is taken out of the frame and hit-tested
     /// here. Read before the window exists, so its first frame is already the right one.
     static CUSTOM_FRAME: Cell<bool> = const { Cell::new(false) };
+    /// The frame clock (D-043), made with the window and stopped before it goes.
+    static CLOCK: RefCell<Option<crate::frameclock::FrameClock>> = const { RefCell::new(None) };
     /// A `WM_NCMOUSELEAVE` is asked for: the pointer is over the title bar's non-client parts.
     static NC_TRACKING: Cell<bool> = const { Cell::new(false) };
     /// The frosted areas' pixels as they go to the window (L7): kept between frames while the
@@ -654,15 +662,120 @@ fn frame_delay(now: Instant, at: Instant) -> u32 {
     at.saturating_duration_since(now).as_millis().clamp(1, 1000) as u32
 }
 
-/// Arms the frame timer for the animator's next frame, or kills it when nothing moves. Called
+/// Where the next frame comes from: the frame clock for one due soon, a one-shot timer for a
+/// later one, nothing when nothing moves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FrameSource {
+    Clock,
+    Timer(u32),
+    Nothing,
+}
+
+fn frame_source(now: Instant, next: Option<Instant>) -> FrameSource {
+    match next {
+        Some(at) if at.saturating_duration_since(now) <= CLOCK_WITHIN => FrameSource::Clock,
+        Some(at) => FrameSource::Timer(frame_delay(now, at)),
+        None => FrameSource::Nothing,
+    }
+}
+
+/// The frame asked for, when it is still to come at `now`: a frame that came and changed nothing
+/// does not ask again for one already past, which would wake the clock for nothing until the next
+/// paint (D-011).
+fn still_to_come(now: Instant, next: Option<Instant>) -> Option<Instant> {
+    next.filter(|at| *at > now)
+}
+
+/// After a frame: a paint on its way asks for the next frame. A frame that painted nothing (the
+/// spectrum read the same silence) waits for the next frame the app now asks for, by the clock or
+/// a timer; one already past is not waited for again. A window that does not show (minimized,
+/// hidden) asks for none, as it is not painted. With the app busy the window is painted once it
+/// is free, which asks again.
+fn after_frame(hwnd: HWND) {
+    if unsafe { GetUpdateRect(hwnd, std::ptr::null_mut(), 0) } == 0 {
+        let Some(next) = with_app(|a| a.next_frame()) else {
+            PAINT_MISSED.set(true);
+            return;
+        };
+        sync_frame(hwnd, frame_wanted(is_visible(), Instant::now(), next));
+    }
+}
+
+/// The frame a frame that painted nothing waits for: the next still to come, while the window
+/// shows.
+fn frame_wanted(shows: bool, now: Instant, next: Option<Instant>) -> Option<Instant> {
+    still_to_come(now, next).filter(|_| shows)
+}
+
+/// The frame clock's next frame, or none.
+fn clock_due(at: Option<Instant>) {
+    CLOCK.with(|c| {
+        if let Some(c) = c.borrow().as_ref() {
+            c.set_due(at);
+        }
+    });
+}
+
+fn clock_works() -> bool {
+    CLOCK.with(|c| c.borrow().as_ref().is_some_and(|c| c.works()))
+}
+
+/// Arms the frame clock or timer for the next frame, or stops both when nothing moves. Called
 /// after each paint, so a window that is not painted (hidden, minimized) asks for no frames.
 fn sync_frame(hwnd: HWND, next: Option<Instant>) {
-    match next {
-        Some(at) => set_timer(hwnd, ANIM_ID, frame_delay(Instant::now(), at)),
-        None => unsafe {
+    let now = Instant::now();
+    let source = match frame_source(now, next) {
+        // No clock thread: the timer, at its 15.6 ms tick, rather than no frame.
+        FrameSource::Clock if !clock_works() => {
+            FrameSource::Timer(next.map_or(1, |at| frame_delay(now, at)))
+        }
+        s => s,
+    };
+    clock_due(next.filter(|_| source == FrameSource::Clock));
+    match source {
+        FrameSource::Timer(ms) => set_timer(hwnd, ANIM_ID, ms),
+        FrameSource::Clock | FrameSource::Nothing => unsafe {
             KillTimer(hwnd, ANIM_ID);
         },
     }
+}
+
+/// The display's refresh rate, as DWM composes it; None where it cannot say (Wine).
+fn display_hz() -> Option<f64> {
+    use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+    let mut info: DWM_TIMING_INFO = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<DWM_TIMING_INFO>() as u32;
+    if unsafe { DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut info) } < 0 {
+        return None;
+    }
+    let r = info.rateRefresh;
+    (r.uiDenominator != 0).then(|| f64::from(r.uiNumerator) / f64::from(r.uiDenominator))
+}
+
+/// The frame clock and the animator take the display's period (at least 60 a second).
+fn sync_period() {
+    let period = crate::frameclock::period(display_hz());
+    CLOCK.with(|c| {
+        if let Some(c) = c.borrow().as_ref() {
+            c.set_period(period);
+        }
+    });
+    with_app(|a| a.set_frame_period(period));
+}
+
+/// Starts the frame clock for a window: its frames are `WM_FRAME` posted to it.
+fn start_clock(hwnd: HWND) {
+    let target = hwnd as isize;
+    let post = Box::new(move || unsafe { PostMessageW(target as HWND, WM_FRAME, 0, 0) != 0 });
+    let clock = crate::frameclock::FrameClock::new(crate::frameclock::period(None), post);
+    CLOCK.with(|c| *c.borrow_mut() = Some(clock));
+    sync_period();
+}
+
+/// The frame clock goes with the window: its thread is stopped and waited for.
+fn stop_clock() {
+    let clock = CLOCK.with(|c| c.borrow_mut().take());
+    drop(clock);
 }
 
 /// Keeps the submenu-hover timer in step with the app: armed for a row the pointer rests on, and
@@ -739,15 +852,19 @@ fn sync_window() {
     }
     if dirty {
         unsafe { InvalidateRect(hwnd as HWND, std::ptr::null(), 0) };
-    } else if let Some([x, y, w, h]) = with_app(|a| a.vis_dirty_px()).flatten() {
-        // A frame of the spectrum alone (D-040): its pane is all that is sent.
-        let r = RECT {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
-        unsafe { InvalidateRect(hwnd as HWND, &r, 0) };
+    } else {
+        // A frame of the spectrum alone (D-040) or of the seek bar's step (D-043): their own
+        // areas are all that is sent.
+        let parts = with_app(|a| [a.vis_dirty_px(), a.seek_dirty_px()]).unwrap_or_default();
+        for [x, y, w, h] in parts.into_iter().flatten() {
+            let r = RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            };
+            unsafe { InvalidateRect(hwnd as HWND, &r, 0) };
+        }
     }
     sync_dwell();
 }
@@ -848,6 +965,7 @@ pub fn create(hook: Option<HookProc>) -> isize {
         // foreground window, not the thread's active one: behind a foreground lock Windows draws
         // the window inactive, and so must the backdrop.
         FOCUS.set(Some(GetForegroundWindow() == hwnd));
+        start_clock(hwnd);
         // Files and folders dragged from Explorer come as WM_DROPFILES (D-036).
         windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         sync_window();
@@ -901,6 +1019,7 @@ pub fn destroy() {
             KillTimer(hwnd as HWND, DWELL_ID);
             TIMER_ON.set(false);
             DWELL_ARMED.set(None);
+            stop_clock();
             HWND_MAIN.set(0);
             DestroyWindow(hwnd as HWND);
         }
@@ -1262,9 +1381,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                         let cuts = app.frosted().map(|(_, areas)| {
                             frost_cuts(app.bitmap().width, app.bitmap().height, areas)
                         });
-                        blit(hdc, app.bitmap(), cuts.as_deref().unwrap_or(&[]));
                         let r = ps.rcPaint;
-                        blit_frosted(hdc, app, [r.left, r.top, r.right, r.bottom]);
+                        let paint = [r.left, r.top, r.right, r.bottom];
+                        blit(hdc, app.bitmap(), cuts.as_deref().unwrap_or(&[]), paint);
+                        blit_frosted(hdc, app, paint);
                         sync_frame(hwnd, app.next_frame());
                         true
                     } else {
@@ -1366,11 +1486,44 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             sync_window();
             Some(0)
         }
+        // A frame from the clock (D-043), one shot like the timer's: the paint it brings, or
+        // `after_frame`, asks for the next. One that came before its frame was due (the frame was
+        // moved later) asks again for that frame.
+        WM_FRAME => {
+            CLOCK.with(|c| {
+                if let Some(c) = c.borrow().as_ref() {
+                    c.taken();
+                }
+            });
+            let now = Instant::now();
+            let half = CLOCK.with(|c| c.borrow().as_ref().map(|c| c.period() / 2));
+            let Some(next) = with_app(|a| a.next_frame()) else {
+                // The app is busy (a hosted element's code pumping inside a call): the frame
+                // is not dropped; the window is painted once it is free, which asks again.
+                PAINT_MISSED.set(true);
+                return Some(0);
+            };
+            if !is_visible() || next.is_none() {
+                sync_frame(hwnd, None);
+            } else if next.is_some_and(|at| at <= now + half.unwrap_or_default()) {
+                with_app(|a| a.frame_due());
+                sync_window();
+                after_frame(hwnd);
+            } else {
+                sync_frame(hwnd, next);
+            }
+            Some(0)
+        }
+        WM_DISPLAYCHANGE => {
+            sync_period();
+            None
+        }
         // Something is moving: its next frame (one shot; the paint arms the next, if any).
         WM_TIMER if wp == ANIM_ID => {
             unsafe { KillTimer(hwnd, ANIM_ID) };
             with_app(|a| a.frame_due());
             sync_window();
+            after_frame(hwnd);
             Some(0)
         }
         // The pointer rested on a row long enough: its submenu opens (one shot, nothing repeats).
@@ -1600,6 +1753,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 KillTimer(hwnd, TIMER_ID);
                 KillTimer(hwnd, DWELL_ID);
             }
+            stop_clock();
             TIMER_ON.set(false);
             DWELL_ARMED.set(None);
             HWND_MAIN.set(0);
@@ -1793,8 +1947,23 @@ unsafe fn blit_frosted(hdc: HDC, app: &App, paint: [i32; 4]) {
     });
 }
 
-/// The frame to the window, but for `cuts` (x, y, w, h), which `blit_frosted` sends keyed.
-unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap, cuts: &[[i32; 4]]) {
+/// The rows of the frame a paint covers (`paint`: left, top, right, bottom): the first and how
+/// many, clamped to the frame. A step of the seek bar or the spectrum sends its band alone, not
+/// the whole frame clipped (D-043).
+fn paint_rows(height: u32, paint: [i32; 4]) -> (u32, u32) {
+    let h = height.min(i32::MAX as u32) as i32;
+    let top = paint[1].clamp(0, h) as u32;
+    let bottom = paint[3].clamp(0, h) as u32;
+    (top, bottom.saturating_sub(top))
+}
+
+/// The frame to the window within `paint`, but for `cuts` (x, y, w, h), which `blit_frosted`
+/// sends keyed.
+unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap, cuts: &[[i32; 4]], paint: [i32; 4]) {
+    let (top, rows) = paint_rows(bmp.height, paint);
+    if rows == 0 || bmp.width == 0 {
+        return;
+    }
     let saved = if cuts.is_empty() {
         0
     } else {
@@ -1807,22 +1976,28 @@ unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap, cuts: &[[i32; 4]]) {
     let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
     bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
     bi.bmiHeader.biWidth = bmp.width as i32;
-    bi.bmiHeader.biHeight = -(bmp.height as i32); // top-down
+    // Top-down, and starting at the paint's first row: those rows alone are converted and sent.
+    bi.bmiHeader.biHeight = -(rows as i32);
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
+    let start = top as usize * bmp.width as usize * 4;
+    let len = rows as usize * bmp.width as usize * 4;
+    let Some(from) = bmp.pixels.get(start..start + len) else {
+        return;
+    };
     unsafe {
         SetDIBitsToDevice(
             hdc,
             0,
-            0,
+            top as i32,
             bmp.width,
-            bmp.height,
+            rows,
             0,
             0,
             0,
-            bmp.height,
-            bmp.pixels.as_ptr().cast(),
+            rows,
+            from.as_ptr().cast(),
             &bi,
             DIB_RGB_COLORS,
         );
@@ -2169,6 +2344,78 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_that_changed_nothing_waits_for_the_next_still_to_come_and_not_one_past() {
+        let now = Instant::now();
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(still_to_come(now, Some(now + ms(4))), Some(now + ms(4)));
+        assert_eq!(still_to_come(now, Some(now)), None);
+        assert_eq!(still_to_come(now + ms(1), Some(now)), None);
+        assert_eq!(still_to_come(now, None), None);
+        assert_eq!(
+            frame_source(now, still_to_come(now, Some(now + ms(40)))),
+            FrameSource::Timer(40)
+        );
+        assert_eq!(
+            frame_wanted(true, now, Some(now + ms(4))),
+            Some(now + ms(4))
+        );
+        assert_eq!(
+            frame_wanted(false, now, Some(now + ms(4))),
+            None,
+            "minimized or hidden: no frames, as no paints"
+        );
+    }
+
+    #[test]
+    fn a_paint_sends_its_own_rows_of_the_frame_and_none_outside_it() {
+        assert_eq!(
+            paint_rows(600, [0, 0, 800, 600]),
+            (0, 600),
+            "the whole window"
+        );
+        assert_eq!(
+            paint_rows(600, [40, 500, 700, 518]),
+            (500, 18),
+            "the seek band"
+        );
+        assert_eq!(
+            paint_rows(600, [0, -10, 800, 700]),
+            (0, 600),
+            "clamped to the frame"
+        );
+        assert_eq!(
+            paint_rows(600, [0, 650, 800, 700]),
+            (600, 0),
+            "below it: nothing"
+        );
+        assert_eq!(
+            paint_rows(600, [0, 300, 800, 200]),
+            (300, 0),
+            "an empty paint"
+        );
+    }
+
+    #[test]
+    fn a_frame_due_soon_comes_from_the_clock_a_later_one_from_a_timer_and_none_from_nothing() {
+        let now = Instant::now();
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(frame_source(now, Some(now)), FrameSource::Clock);
+        assert_eq!(frame_source(now, Some(now + ms(16))), FrameSource::Clock);
+        assert_eq!(frame_source(now, Some(now + ms(25))), FrameSource::Clock);
+        assert_eq!(
+            frame_source(now, Some(now + ms(26))),
+            FrameSource::Timer(26),
+            "the clock does not wake twice to wait for one frame"
+        );
+        assert_eq!(
+            frame_source(now, Some(now + ms(267))),
+            FrameSource::Timer(267),
+            "a long track's next half pixel"
+        );
+        assert_eq!(frame_source(now, None), FrameSource::Nothing);
+    }
+
+    #[test]
     fn a_key_held_after_it_closed_a_menu_does_not_repeat_into_the_list() {
         // The press that closed a popup, held down: its repeats are swallowed.
         assert!(swallow_repeat(Some(0x0D), 0x0D, true));
@@ -2188,6 +2435,24 @@ mod tests {
         });
         APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
         crate::host::fake::with(|h| h.calls.clear());
+    }
+
+    #[test]
+    fn a_frame_that_comes_while_the_app_is_borrowed_is_painted_once_it_is_free() {
+        install_app();
+        for during in ["WM_FRAME", "after_frame"] {
+            PAINT_MISSED.set(false);
+            APP.with(|a| {
+                let _held = a.borrow_mut();
+                if during == "WM_FRAME" {
+                    assert_eq!(handle(std::ptr::null_mut(), WM_FRAME, 0, 0), Some(0));
+                } else {
+                    after_frame(std::ptr::null_mut());
+                }
+            });
+            assert!(PAINT_MISSED.get(), "{during}: kept for the next sync");
+        }
+        PAINT_MISSED.set(false);
     }
 
     #[test]

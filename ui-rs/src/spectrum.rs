@@ -19,13 +19,16 @@ pub const FLOOR_DB: f32 = -72.0;
 pub const TOP_DB: f32 = -12.0;
 /// The meter's range: a peak this quiet or quieter is an empty meter, 0 dB a full one.
 pub const METER_FLOOR_DB: f32 = -48.0;
-/// A frame while it moves: 30 a second.
-pub const FRAME_MS: u64 = 33;
+/// A frame while it moves: 60 a second (D-043), as the prototype's `requestAnimationFrame`.
+pub const FRAME_MS: u64 = 16;
 
-/// The prototype's motion: a bar rises 60% of the way to its level each frame and falls 1.6 of its
+/// The prototype's motion: a bar rises 60% of the way to its level each 60th of a second (each of
+/// its frames at 60 Hz; any other step rises as far in the same time) and falls 1.6 of its
 /// height a second; a cap holds half a second, then falls 0.7 a second; a meter falls 1.2 a second,
 /// its cap 0.4. A step is never longer than `MAX_STEP_S`, as the prototype's.
 const RISE: f32 = 0.6;
+/// The rate `RISE` is a share of the way at: the prototype's frames.
+const RISE_HZ: f32 = 60.0;
 const FALL: f32 = 1.6;
 const HOLD_S: f32 = 0.5;
 const CAP_FALL: f32 = 0.7;
@@ -114,6 +117,8 @@ impl Levels {
         } else {
             0.0
         };
+        // The share of the way a bar rises in this step, the same in a given time at any rate.
+        let rise = 1.0 - (1.0 - RISE).powf(dt * RISE_HZ);
         let zero = [0.0; BANDS];
         let (bars, meters) = target.unwrap_or((&zero, [0.0; 2]));
         let mut moving = false;
@@ -121,7 +126,7 @@ impl Levels {
             let t = target.clamp(0.0, 1.0);
             let v = &mut self.bars[b];
             *v = if t > *v {
-                *v + (t - *v) * RISE
+                *v + (t - *v) * rise
             } else {
                 t.max(*v - FALL * dt)
             };

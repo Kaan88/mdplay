@@ -3971,3 +3971,290 @@ fn the_look_file_dialog_gives_the_path_or_none_when_cancelled_or_too_long() {
     fake::with(|h| h.look_file = "x".repeat(32767 * 3 + 1));
     assert_eq!(host::look_file_dialog(false), None, "longer than a path");
 }
+
+// ---- the seek bar's smooth progress (D-043) ----
+
+/// Playing at `pos` of a 200 s track, read once.
+fn running_app(pos: f64) -> App {
+    let mut a = playing_app(pos, 200.0, false);
+    a.refresh();
+    a.paint();
+    a
+}
+
+fn now_of(a: &App) -> std::time::Instant {
+    mdshared_ui::anim::Clock::now(&a.moving.clock)
+}
+
+#[test]
+fn between_reads_the_position_runs_on_and_stops_at_the_end_and_while_paused() {
+    let mut a = running_app(10.0);
+    a.moving.clock.advance_ms(150);
+    assert!((a.shown_position(now_of(&a)) - 10.15).abs() < 1e-6);
+    a.moving.clock.advance_ms(500_000);
+    assert_eq!(a.shown_position(now_of(&a)), 200.0, "never past the end");
+    fake::play(42.0, 200.0, true);
+    a.tick();
+    a.moving.clock.advance_ms(1000);
+    assert_eq!(a.shown_position(now_of(&a)), 42.0, "paused: the read");
+}
+
+#[test]
+fn a_tick_close_to_the_running_position_changes_nothing_and_a_far_one_is_taken() {
+    let mut a = running_app(10.0);
+    a.moving.clock.advance_ms(200);
+    // foobar2000 says 10.1 where the bar runs at 10.2: kept, no paint for it.
+    fake::play(10.1, 200.0, false);
+    a.tick();
+    assert!(!a.dirty, "no step back, no repaint");
+    assert!((a.shown_position(now_of(&a)) - 10.2).abs() < 1e-6);
+    // A seek elsewhere: taken at once.
+    fake::play(90.0, 200.0, false);
+    a.tick();
+    assert!(a.dirty);
+    assert_eq!(a.shown_position(now_of(&a)), 90.0);
+}
+
+#[test]
+fn the_bar_asks_for_a_frame_at_its_next_half_pixel_and_none_while_paused_or_stopped() {
+    let mut a = running_app(10.0);
+    let now = now_of(&a);
+    // 200 s over 1000 device px: 5 px a second, so half a pixel is a tenth of a second.
+    let next = a.seek_next(1000.0, now).expect("playing");
+    assert_eq!(next - now, std::time::Duration::from_millis(100));
+    // No bar: the time's next second.
+    a.moving.clock.advance_ms(250);
+    let now = now_of(&a);
+    let next = a.seek_next(0.0, now).expect("the time still turns");
+    assert_eq!(next - now, std::time::Duration::from_millis(750));
+    // A 10 s track over 1000 px would step every 5 ms: held to the display's period.
+    let mut short = playing_app(1.0, 10.0, false);
+    short.refresh();
+    let n = now_of(&short);
+    let period = std::time::Duration::from_secs_f64(1.0 / 60.0);
+    let wait = short.seek_next(1000.0, n).expect("playing") - n;
+    assert!(
+        wait >= period - std::time::Duration::from_micros(1) && wait < period * 2,
+        "{wait:?}"
+    );
+    short.set_frame_period(std::time::Duration::from_secs_f64(1.0 / 144.0));
+    let wait = short.seek_next(1000.0, n).expect("playing") - n;
+    assert!(
+        wait < std::time::Duration::from_millis(8),
+        "a 144 Hz display: {wait:?}"
+    );
+    // At the end of the track, no more frames.
+    let mut end = playing_app(200.0, 200.0, false);
+    end.refresh();
+    assert_eq!(end.seek_next(1000.0, now_of(&end)), None, "at the end");
+    end.moving.clock.advance_ms(5000);
+    assert_eq!(end.seek_next(1000.0, now_of(&end)), None, "and after it");
+    fake::play(10.0, 200.0, true);
+    a.tick();
+    assert_eq!(a.seek_next(1000.0, now_of(&a)), None, "paused");
+    fake::reset();
+    a.tick();
+    assert_eq!(a.seek_next(1000.0, now_of(&a)), None, "stopped");
+}
+
+#[test]
+fn with_no_seek_row_shown_the_bar_asks_for_no_steps() {
+    fake::reset();
+    fake::play(1.0, 10.0, false);
+    let mut a = App::new(1.0, 200, 700);
+    a.look.seek = crate::theme::SeekBar::Toolbar;
+    a.apply_look();
+    a.refresh();
+    a.paint();
+    assert!(
+        a.seek_next(0.0, now_of(&a)).is_some(),
+        "playing: a step when shown"
+    );
+    assert_eq!(a.seek_row(), None, "a toolbar too narrow for the block");
+    assert_eq!(a.seek_due, None);
+}
+
+#[test]
+fn with_something_open_the_steps_that_repaint_the_whole_window_come_slower() {
+    // A short one steps at the display's rate alone, and 50 ms apart with something open.
+    let mut s = playing_app(1.0, 10.0, false);
+    s.refresh();
+    s.paint();
+    let n = now_of(&s);
+    let alone = s.seek_schedule(n).expect("a step") - n;
+    assert!(alone < std::time::Duration::from_millis(20), "{alone:?}");
+    s.editing = true;
+    let open = s.seek_schedule(n).expect("a step") - n;
+    assert!(open >= super::seek::WHOLE_STEP, "{open:?}");
+    s.editing = false;
+    assert_eq!(s.seek_schedule(n).expect("a step") - n, alone);
+}
+
+#[test]
+fn a_frame_repaints_the_bar_only_once_its_step_is_due() {
+    let mut a = running_app(10.0);
+    let due = a.seek_due.expect("a step asked for after the paint");
+    assert_eq!(a.next_frame(), Some(due));
+    let wait = (due - now_of(&a)).as_millis() as u64;
+    a.moving.clock.advance_ms(wait / 2);
+    a.frame_due();
+    assert!(!a.dirty && a.seek_dirty_px().is_none(), "not yet");
+    a.moving.clock.advance_ms(wait);
+    a.frame_due();
+    assert!(!a.dirty, "not the whole window");
+    let [_, y, _, h] = a.seek_dirty_px().expect("its row alone");
+    let row = a.seek_row().expect("shown");
+    assert_eq!(
+        (y, h),
+        (
+            row.y.floor() as i32,
+            (row.bottom().ceil() - row.y.floor()) as i32
+        )
+    );
+    a.paint();
+    assert!(a.seek_dirty_px().is_none(), "painted");
+    assert!(a.seek_due.is_some(), "and the next step asked for");
+}
+
+#[test]
+fn a_frame_within_half_a_period_of_the_step_takes_it_and_an_earlier_one_does_not() {
+    // The window runs a clock frame due within half a period (D-043); a frame it runs that the bar
+    // passed over would change nothing, and the bar would wait for a timer.
+    let mut a = running_app(10.0);
+    let due = a.seek_due.expect("a step");
+    let wait = (due - now_of(&a)).as_millis() as u64;
+    a.moving.clock.advance_ms(wait - 10);
+    a.frame_due();
+    assert!(a.seek_dirty_px().is_none(), "10 ms early at 60 Hz: not yet");
+    a.moving.clock.advance_ms(3);
+    a.frame_due();
+    assert!(a.seek_dirty_px().is_some(), "7 ms early at 60 Hz: the step");
+    a.paint();
+    let next = a.seek_due.expect("the next step");
+    assert!(
+        next - due >= std::time::Duration::from_millis(99),
+        "a whole step on from the one taken early, not the same again: {:?}",
+        next - due
+    );
+    a.moving.clock.advance_ms(17);
+    a.frame_due();
+    assert!(
+        a.seek_dirty_px().is_none(),
+        "the next frame has nothing to draw"
+    );
+    let due = next;
+    let wait = (due - now_of(&a)).as_millis() as u64;
+    a.set_frame_period(std::time::Duration::from_secs_f64(1.0 / 144.0));
+    a.moving.clock.advance_ms(wait - 7);
+    a.frame_due();
+    assert!(
+        a.seek_dirty_px().is_none(),
+        "7 ms early at 144 Hz: a nearer frame comes"
+    );
+}
+
+#[test]
+fn a_step_of_the_bar_alone_is_the_same_picture_as_the_whole_window_painted() {
+    use mdshared_ui::appearance::Scheme;
+    struct Shows;
+    impl mdshared_ui::frost::System for Shows {
+        fn available(&mut self) -> bool {
+            true
+        }
+        fn set(&mut self, _: mdshared_app::backdrop::Backdrop) -> bool {
+            true
+        }
+    }
+    let seeks = [
+        crate::theme::SeekBar::Row,
+        crate::theme::SeekBar::Toolbar,
+        crate::theme::SeekBar::NowPlaying,
+    ];
+    for seek in seeks {
+        for depth in [
+            theme::Depth::Tones,
+            theme::Depth::TonesShadows,
+            theme::Depth::Cards,
+        ] {
+            for scheme in [Scheme::Dark, Scheme::Light] {
+                for (scale, frosted) in [(1.0, false), (1.5, false), (1.0, true), (1.5, true)] {
+                    fake::reset();
+                    fake::play(10.0, 30.0, false);
+                    let mut a = App::new(scale, (1100.0 * scale) as u32, (700.0 * scale) as u32);
+                    a.look.depth = depth;
+                    a.look.base.scheme = scheme;
+                    a.look.seek = seek;
+                    a.apply_look();
+                    a.refresh();
+                    a.paint();
+                    if frosted {
+                        a.set_focused(true);
+                        a.sync_frost(&mut Shows);
+                        a.paint();
+                        assert!(a.frosted().is_some());
+                    }
+                    let what =
+                        format!("{seek:?} {depth:?} {scheme:?} at {scale}, frosted {frosted}");
+                    for i in 0..3 {
+                        // The last step with the pointer on the bar: its thumb is drawn too.
+                        if i == 2 {
+                            a.hover = Hit::Seek;
+                        }
+                        let due = a.seek_due.expect("a step");
+                        a.moving
+                            .clock
+                            .advance_ms((due - now_of(&a)).as_millis() as u64 + 1);
+                        a.frame_due();
+                        assert!(a.seek_dirty_px().is_some(), "{what}: a step alone");
+                        a.paint();
+                        let alone = a.bmp.pixels.clone();
+                        a.dirty = true;
+                        a.paint();
+                        let differ = alone
+                            .chunks(4)
+                            .zip(a.bmp.pixels.chunks(4))
+                            .filter(|(x, y)| x != y)
+                            .count();
+                        assert_eq!(differ, 0, "{what}: pixels differ");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn anything_else_changed_or_open_makes_the_bars_step_the_whole_windows() {
+    type Setup = fn(&mut App);
+    let cases: [(&str, Setup); 3] = [
+        ("an animation", |a| a.moving.anim_busy = true),
+        ("the Look dialog", |a| a.open_look()),
+        ("layout editing", |a| a.enter_edit()),
+    ];
+    for (what, set) in cases {
+        let mut a = running_app(10.0);
+        let due = a.seek_due.expect("a step");
+        a.moving
+            .clock
+            .advance_ms((due - now_of(&a)).as_millis() as u64 + 1);
+        set(&mut a);
+        a.dirty = false;
+        a.frame_due();
+        assert_eq!(a.seek_dirty_px(), None, "{what}");
+        assert!(a.dirty, "{what}: the whole window is painted");
+    }
+}
+
+#[test]
+fn a_seek_made_by_dragging_runs_on_from_where_it_was_dropped() {
+    let mut a = running_app(10.0);
+    let s = a.geom().seek;
+    let (px, py) = ((s.x + s.w * 0.5) as i32, s.cy() as i32);
+    a.mouse_move(px, py, false);
+    a.mouse_down(px, py);
+    a.mouse_up(px, py);
+    let dropped = a.st.position;
+    assert!(dropped > 50.0, "{dropped}");
+    a.moving.clock.advance_ms(1000);
+    assert!((a.shown_position(now_of(&a)) - (dropped + 1.0)).abs() < 1e-6);
+}

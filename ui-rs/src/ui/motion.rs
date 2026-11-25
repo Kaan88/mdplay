@@ -53,6 +53,9 @@ pub(crate) struct Moving {
     pub clock: MotionClock,
     /// When the next frame is due, from the last paint; none while nothing moves.
     pub next: Option<Instant>,
+    /// How early a frame may come and still be the one due: half the display's period, as the
+    /// window takes it (D-043). A frame the window runs is then never one that changes nothing.
+    pub slack: std::time::Duration,
     /// The animator asked for a frame at the last full paint: a frame of the spectrum alone
     /// would leave its motion behind (D-040).
     pub anim_busy: bool,
@@ -78,6 +81,7 @@ impl Moving {
             anim: Animator::new(),
             clock: MotionClock::default(),
             next: None,
+            slack: std::time::Duration::from_secs_f64(0.5 / crate::frameclock::MIN_HZ),
             anim_busy: false,
             in_tests: false,
             drawn: None,
@@ -131,8 +135,16 @@ impl App {
         self.moving.next
     }
 
+    /// The time between frames, the display's (D-043): the animator asks for its frames at it.
+    pub fn set_frame_period(&mut self, period: std::time::Duration) {
+        self.moving.anim.set_frame_interval(period);
+        self.moving.slack = period / 2;
+    }
+
     /// The frame the animator asked for is due: the window is painted again.
     pub fn frame_due(&mut self) {
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+        self.seek_frame(now);
         self.row_drag_frame();
         if self.moving.anim_busy || self.row_drag.is_some() {
             self.dirty = true;
@@ -141,6 +153,10 @@ impl App {
         // whole window.
         self.vis_frame();
         if self.vis.pending && !self.vis_alone() {
+            self.dirty = true;
+        }
+        // The bar's step likewise (D-043).
+        if self.seek_pending && !self.seek_alone() {
             self.dirty = true;
         }
     }

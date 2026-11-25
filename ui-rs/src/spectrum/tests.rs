@@ -77,9 +77,10 @@ fn bars_rise_most_of_the_way_fall_steadily_and_their_caps_hold_then_fall() {
     let mut lv = Levels::default();
     let mut target = [0.0; BANDS];
     target[5] = 1.0;
-    assert!(lv.step(Some((&target, [0.0; 2])), 0.033));
+    let frame = 1.0 / 60.0;
+    assert!(lv.step(Some((&target, [0.0; 2])), frame));
     assert!(close(lv.bars[5], 0.6), "60% of the way: {}", lv.bars[5]);
-    lv.step(Some((&target, [0.0; 2])), 0.033);
+    lv.step(Some((&target, [0.0; 2])), frame);
     assert!(close(lv.bars[5], 0.84));
     assert!(close(lv.caps[5], 0.84), "the cap rides the bar up");
     // Silence: the bar falls 1.6 a second; the cap holds half a second (steps of a 32nd, exact in
@@ -186,4 +187,22 @@ fn the_pane_is_the_page_and_its_bars_stand_square_on_the_baseline() {
     // Tops round: the very corner pixel is not.
     assert_eq!(top(bar, 0.5 * span), skin.pal.page, "the bar's top corner");
     assert_ne!(top(bar + bw / 2.0, 0.5 * span), skin.pal.page);
+}
+
+#[test]
+fn a_bar_rises_as_far_in_the_same_time_at_any_frame_rate() {
+    let mut target = [0.0; BANDS];
+    target[3] = 1.0;
+    let rise = |steps: usize, hz: f32| {
+        let mut lv = Levels::default();
+        for _ in 0..steps {
+            lv.step(Some((&target, [0.0; 2])), 1.0 / hz);
+        }
+        lv.bars[3]
+    };
+    // A 30th of a second: two frames at 60 Hz, one at 30 Hz, four at 120 Hz.
+    let at60 = rise(2, 60.0);
+    assert!(close(at60, 0.84), "{at60}");
+    assert!(close(rise(1, 30.0), at60), "{}", rise(1, 30.0));
+    assert!(close(rise(4, 120.0), at60), "{}", rise(4, 120.0));
 }

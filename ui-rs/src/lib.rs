@@ -6,6 +6,7 @@
 
 mod art;
 mod ctxmenu;
+mod frameclock;
 mod host;
 pub mod layout;
 mod look;
