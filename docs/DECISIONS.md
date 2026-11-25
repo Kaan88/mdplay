@@ -33,6 +33,7 @@ could otherwise make again, differently, without knowing.
 | The look and its settings | D-024, D-025, D-026, D-027 |
 | The menu bar | D-028 |
 | The toolbar's choices | D-029, D-030 |
+| Motion | D-031 |
 
 ---
 
@@ -748,3 +749,51 @@ or the strip to take its text from foobar2000's status script.
   while the cover loads, so the title does not jump.
 
 Would overturn it: the owner preferring the fields at the right edge.
+
+## D-031. Motion: the shared animator driven by the whole-frame paint, a frame timer only while something moves
+
+**2026-11-25.** Roadmap L4. Replaces D-020's submenu delay (the system's `SPI_GETMENUSHOWDELAY`):
+the delay is now the look's. D-011 stands and is how this is built.
+
+- **One animator, asked by each paint.** `App::paint` asks the shared `anim::Animator` for every
+  value that moves (a hover's shade, a menu's entrance, the tab underline's place) and the animator
+  says when the next frame is due. win.rs then arms a one-shot timer (id 3) for that moment, or
+  kills it when nothing moves. At rest there is no timer and no frame: D-011's "no CPU at idle"
+  is kept by construction, and a hidden or minimized window, which is not painted, asks for none.
+- **The prototype's timings, scaled by the look's speed.** Fluent's 83, 167 and 250 ms with its
+  curves (`ui/motion.rs`, `Motions`); Speed is Off, Snappy (0.66), Fluent (1, the default) or
+  Soft (1.5). Off moves nothing, and neither does any speed while Windows' "Animation effects"
+  is turned off (`platform::motion_reduced`, read at start and on `WM_SETTINGCHANGE`).
+- **Menus enter as the prototype's do.** Menus enter (Look..., Motion): Unfold (the default) or
+  Drop. A menu hanging from its control or title unfolds from that edge, or fades and drops 6 px
+  with Drop; one opened above its control rises; the playlist's menu, opened at the pointer,
+  drops; a submenu slides 6 px in from beside its row. Moving along the menu bar from one menu to
+  the next is instant, as in Windows.
+- **A closed menu fades out from its last pixels.** The frame before a menu closes is kept (its
+  bounds, its joined control included) and faded over the new frame for 167 ms, accelerating.
+  Only the top level fades: while a submenu is open, each paint keeps the top level as it looked
+  before its submenus were drawn, and that is what fades, the submenus going at once as the
+  prototype's do. A menu opened during the fade replaces it. No close path had to change, and
+  nothing is kept once it has gone.
+- **Glides end.** A press on the seek bar glides there for one `travel` from the press, as the
+  prototype drops `.glide` after 167 ms, whatever playback does meanwhile; a wheel notch glides
+  the volume until it arrives. After that playback's steps, drags and foobar2000's own volume
+  changes move them directly, so a playing track asks for no frames at any speed. The tab
+  underline and the hover's shade move by tab index, mapped onto the tabs as they are in each
+  frame, so a resize or a dragged divider carries them and only a change of tab slides them.
+- **The submenu delay is the look's**: 0 to 600 ms in steps of 50, 200 by default, as in the
+  prototype; the timer's floor stays 10 ms.
+- **Tests draw at rest.** In a test the animator's policy is Never unless the test asks for
+  motion, so every existing test and shot draws each value at its target; the motion tests and seven
+  shots move a hand-driven clock in 10 ms frames.
+- **Where it differs from the prototype**: the painter does not rotate or scale, so the order
+  field's arrow cross-fades from down to up rather than turning 180°, and the toggle's two icons
+  cross-fade (167 ms, linear) without the prototype's scale and turn.
+- **Left for later:** the menu rows' own hover fade (inside the shared `Menu`), the menu bar row
+  growing as it appears, the old pane fading out under the new one (the new pane fades in over
+  the page), the playlist scrollbar's widening at the prototype's 167 ms decelerating and at the
+  look's speed (shared's `draw_scrollbar_animated` uses a fixed 83 ms linear fade), and an
+  entrance for the Look dialog.
+
+Would overturn it: a frame timer measured at rest, or the owner finding a motion wrong against the
+prototype.

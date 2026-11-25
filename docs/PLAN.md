@@ -127,7 +127,7 @@ The owner's look from `mockup/html`, as a setting with their choice as the defau
 - [x] L2. The menu bar from `mainmenu_commands` (Phase 2's item), hidden until Alt or F10 by
       default, or on its own row or in the toolbar; its menus joined to their titles
 - [x] L3. Toolbar choices: one Play/Pause or separate buttons; the seek bar's row
-- [ ] L4. Motion through the shared `anim`: menus, hover fades, tabs and panes, controls; speed
+- [x] L4. Motion through the shared `anim`: menus, hover fades, tabs and panes, controls; speed
       and submenu delay; a timer only while something moves (D-011)
 - [ ] L5. The Cards depth
 - [ ] L6. The title bar drawn by mdplay, with snap layouts (shared `snap`); Windows' own kept as

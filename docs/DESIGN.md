@@ -227,8 +227,47 @@ prototype.
   click, double click included, goes no further). While it is open it has the pointer, the wheel
   and every key, so foobar2000's shortcuts wait; F10 and Alt chords go to Windows alone
   (`DefWindowProc`), AltGr types, Ctrl with a letter reaches its text field. Its caret does not
-  blink (no timer, D-011). It offers what is drawn today; motion, the submenu delay, the backdrop,
-  the title bar and the menu bar join it with their steps (PLAN, L2 to L7).
+  blink (no timer, D-011). It offers what is drawn today; the backdrop and the title bar join it
+  with their steps (PLAN, L6 and L7).
+
+## Motion
+
+D-031. `ui/motion.rs` holds the animator (shared `anim::Animator`), its clock (the system's;
+a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the chosen speed:
+`fade` 83 ms linear, `fade_fast` 167 linear, `enter` 167 decelerating, `exit` 167 accelerating,
+`travel` 167 point to point, `page` 250 decelerating) and what menus need between frames.
+
+- **The frame loop.** `paint` begins an animator frame, asks for each moving value by name, and
+  ends the frame, which gives when the next is due (`Moving::next`). After the blit win.rs arms
+  `ANIM_ID` (3) one-shot for that time, clamped to 1..1000 ms, or kills it; the timer only marks the
+  window dirty. A name not asked for in a frame is forgotten, so a part that stops being drawn
+  leaves nothing behind.
+- **What moves.** Hover and press shades (buttons, ≡, the menu bar's titles, the order field's
+  fill) fade in 83 ms. The toggle's two icons cross-fade; the order field's arrow cross-fades
+  from down to up (no rotation in the painter); the volume glides after a wheel notch
+  (`vol_glide`, dropped once it has arrived), and a press on the seek bar glides there for one
+  `travel` from the press (`seek_glide`, a deadline), so a drag, a click on the volume, playback's steps and foobar2000's own
+  volume changes move them directly; the seek thumb grows and fades in under the pointer. The divider's
+  highlight fades. Tabs: the hover shade follows the pointer from tab to tab; the active tab's page
+  and underline slide to a new one (`("tab-on", path)`), both animated as a tab index and mapped
+  onto the tabs of the frame (`tab_between`), so a strip that moves or narrows carries them; labels change colour over 167 ms; a newly
+  chosen pane fades in rising 4 px (`anim::pop`). The playlist's thin scrollbar widens as it is
+  taken (shared `draw_scrollbar_animated`).
+- **Menus.** A change of the open menu between frames (`MenuKey`) starts a new entrance
+  (`("menu-in", gen)`); shared `Menu::draw_in_entering` and `draw_entering_with` draw it as
+  `Entrance::Unfold`, `Drop`, `Side` or `Fade`. The toolbar's menus hang (Unfold or Drop, the
+  look's); the playlist's menu drops; a main menu hangs; each submenu slides from its side
+  (`("menu-sub", gen, path)`). From one main menu to the next is instant. Each frame records what
+  the open menu covered (`Moving::drawn`, its joined control included); when it closes, the next
+  paint fades those pixels from the previous frame over the new one (`Moving::ghost`). A cascade is drawn in two steps (`Cascade::draw_levels`): while a submenu is open the
+  top level alone is kept between them (`Moving::top_only`), and that is what a closing cascade
+  fades. A menu opening drops a ghost still fading; a resize keeps which menu is open (so it does
+  not enter again) and drops the pixels.
+- **Off.** The look's Off, Windows' Animation effects off (`set_system_reduced`), and every test
+  that does not set `Moving::in_tests` give the animator the policy Never: each value is at its
+  target in the frame it changes.
+- **The submenu delay** is the look's (`Skin::submenu_delay_ms`, 0 to 600), the dwell timer's
+  floor 10 ms.
 
 ## The toolbar
 
@@ -632,7 +671,7 @@ the run (with the mouse capture released) and the close, with the app unborrowed
 drains actions queued outside any handler. The menu closes on a left press outside, Esc, losing
 activation, `WM_CANCELMODE`, a frame press, `WM_ENTERSIZEMOVE`, a resize or scale change, a
 selection change or a structural playlist change; an info-only playlist change (value 1) leaves it.
-The dwell timer (id 2, `SPI_GETMENUSHOWDELAY` clamped to 10–2000 ms, read once) is one-shot and
+The dwell timer (id 2, the look's submenu delay with a 10 ms floor, D-031) is one-shot and
 armed only while a row is rested on. Access keys arrive as `WM_CHAR`, so the layout's own
 characters count. A key whose press closed a popup has its auto-repeat swallowed.
 

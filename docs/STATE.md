@@ -3,18 +3,18 @@
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
 `docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-25 on `main`, with the look's
-first three steps (L1, D-024 to D-027; L2, the menu bar, D-028; L3, the toolbar's choices, D-029)
-and shared `wk/menulook` pinned.
+first four steps (L1, D-024 to D-027; L2, the menu bar, D-028; L3, the toolbar's choices, D-029;
+L4, motion, D-031) and shared `wk/menulook` pinned.
 
 ## Branches
 
 The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phase 1, the releases
 machinery, Phase 2's layout tree and saved layout, Phase 3's playlist view (columns, album groups,
 right-click menu, album art), Layout Editing Mode, the look as a setting (L1), the menu bar
-(L2) and the toolbar's choices (L3). GitHub's `main` has all of it, L3 pushed after its
-review passed, under the owner's roadmap goal. `ui-rs` and `mockup/` pin shared a335d1b, the pushed
-tip of `wk/menulook` (`appearance`, joined menus, soft shadows, the form's style, a menu's text size
-and lead column; roadmap L11, L12; not merged into `feat/anim`). No local `[patch]` is in use.
+(L2), the toolbar's choices (L3) and motion (L4). Each step is pushed after its review passed,
+under the owner's roadmap goal. `ui-rs` and `mockup/` pin shared `wk/menulook`'s pushed tip
+(`appearance`, joined menus, soft shadows, the form's style, a menu's text size and lead column,
+menu entrances; roadmap L11, L12; not merged into `feat/anim`). No local `[patch]` is in use.
 The pushed history was scrubbed of personal data; an older local clone must not be pushed.
 
 ## What is built
@@ -54,53 +54,52 @@ Play/Pause (the default) or Play and Pause; the seek bar on its own row (the def
 toolbar, or on its row after a now-playing strip (cover, title, artist). A toolbar too narrow
 drops the volume's text, then the volume, then the order field, never drawing under ≡.
 
+**Motion, L4** (D-031; `docs/DESIGN.md` "Motion"). The shared animator asked by each paint, a
+one-shot frame timer only while something moves. Hovers fade; menus unfold or drop, submenus
+slide, a closed menu fades from its last pixels; tabs slide, panes rise; glides on the volume and
+the seek bar. Look..., Motion: speed (Off to Soft), how menus enter, the submenu delay.
+
 **Not built yet:** a column title bar, resizing, sorting and editor, a left click on a header
 selecting its album, collapsing, a setting for the art column, the command palette, elements
 in the other slots, playlist tabs, inline search and drag and drop.
 
-**Tests: 471** unit tests (beside each module), the shot runner (70 states) and the shim's
+**Tests: 495** unit tests (beside each module), the shot runner (77 states) and the shim's
 `pure_test`. Every fix has a test that fails with it reverted.
 
 ## Releases
 
-Never run (D-013): `CHANGELOG.md`'s `## Unreleased` covers everything through L3, and nothing
-is released until the owner names a version. `release.yml` and its recovery: `docs/CI.md`.
+Never run (D-013): `## Unreleased` covers all through L4 until the owner names a version (`docs/CI.md`).
 
 ## What was verified, and what was not
 
-Verified on Windows for L3 (2026-11-25): fmt and clippy clean; 471 tests; 70 shots, the five
-`tools-*` looked at; the DLL 3742 KB. Each behaviour's test fails with its fix reverted. An Opus
-review found no bug; its fidelity points and test gaps were fixed (D-030). On the testbed the
-toggle played, then paused.
+Verified on Windows for L4 (2026-11-25): fmt and clippy clean, shared's CI commands too; 495
+tests; 77 shots, the seven `motion-*` looked at; the DLL 3801 KB. Two Opus reviews found seven
+bugs (seek glides that did not end, at Fluent and at Soft; the tab underline lagging a resize; a
+ghost over a reopened menu; a replayed entrance; the dwell's fallback) and fidelity points, all
+fixed, each fix failing a test when reverted; a third passed. On the testbed the order menu opened
+and closed leaving nothing behind, and a seek click while playing cost 172 ms over 20 s after.
 
-L2: 454 tests then, 65 shots, the `menubar-*` looked at; an Opus review's twelve faults and a
-re-review's one fixed; on the testbed foobar2000's real six menus, Alt, F10, Alt+P, the arrows and
-a Playback command, as posted messages. L1: 58 shots compared with the prototype in headless Edge;
-shared `wk/menulook`'s CI commands pass. Earlier slices were seen on the testbed: real items and
-menus, the worker at 20 000 items, covers, a dragged pane surviving a restart, Light and the DWM
-title bar. The testbed profile keeps the Light look.
+Earlier: L3's and L2's Opus reviews' points fixed (D-030); on the testbed the toggle, the real
+six main menus, Alt, F10 and the arrows (posted); L1's 58 shots against the prototype in Edge;
+real items, 20 000 items, covers, a pane surviving a restart, Light and the DWM title bar.
 
 Not verified:
 
-- **The look in foobar2000, beyond Dark and Light**: Warm, Cool, the cover and custom accents and
-  the system accent on `WM_SETTINGCHANGE` were seen in shots and unit tests only. D-026's shadows
-  were shown on the testbed for the owner to look at; nothing there was checked by a script.
-  The joined ☰ menu at 125% and 150%: shared's tests only (a9b9890), no shot.
-- **Embedded art, and any type but JPEG and PNG** (only folder `cover.jpg` files were used). **A
-  real 150% monitor** (shots and unit tests only). **A cover over the 4096 limit on the testbed.**
+- **The look in foobar2000 beyond Dark and Light** (other schemes and accents), D-026's shadows
+  by script, the joined ☰ menu at 125% and 150%: shots, unit tests and shared's tests only.
+- **Embedded art, other types than JPEG and PNG, a real 150% monitor, a cover over 4096.**
 - **Hover, dwell and keys in foobar2000's loop** (the playlist menu's, the layout mode's, the Look
   dialog's): unit-tested only; posted moves hold no hover. Access keys on a Turkish layout: not tried.
-- **The menu bar with real keys**: posted messages only. AltGr, Alt+Tab, a foobar2000 Alt
-  shortcut's swallowed character, the bar in the toolbar and on its own row in foobar2000 are
-  unit-tested, not seen there. A main-menu command's run path (`ctx_run`) has no `pure_test`.
-- **Shift and Ctrl with the list keys on Windows** (posted messages cannot set `GetKeyState`; seen
-  only under Wine). **Regroup after a removal.** **A playlist switch during a worker build or an art
-  job.** **A tag over 1023 bytes of multibyte text** (`pure_test` only).
-- **Wine.** One run of slice 2a (D-019). The full check is the roadmap's last goal.
-- **CI and the release.** No workflow has run: the account's Actions budget is used up.
+- **The menu bar with real keys** (AltGr, Alt+Tab, a swallowed Alt character) and in the toolbar
+  or its own row in foobar2000: unit-tested only. `ctx_run` for a main menu has no `pure_test`.
+- **Shift and Ctrl with the list keys on Windows** (Wine only). **Regroup after a removal; a
+  playlist switch during a worker build or art job; a long multibyte tag** (`pure_test` only).
+- **Wine**: one run of slice 2a (D-019), the full check last. **CI**: no run (Actions budget).
 - **L3's choices in foobar2000** beyond the default toggle: the seek bar in the toolbar and the
-  strip were seen in shots only. **L3's idle CPU and memory** were not measured: it adds no timer
-  and one `format_playing` per event, only while the strip shows.
+  strip were seen in shots only.
+- **Motion in foobar2000** beyond the order menu opening and closing: posted messages hold no
+  hover, so hover fades, the tab slide and the glides were seen in tests and shots only. Frame
+  pacing (each frame's timer is `SetTimer`'s, about 16 ms at best) was not watched by eye.
 - **Memory added over Default UI**: not measured; only mdplay's own private bytes are.
 - **`override_statusbar_text`** never provoked; **placement restore** not checked since test mode.
 
@@ -108,11 +107,11 @@ Not verified:
 
 | Budget | Target | Measured |
 |---|---|---|
-| Startup time | under 50 ms | shim's `ui_init` (first paint not included). L2: 7.93–10.95 ms warm (28–37 ms before the titles' measure moved to the first paint, which loads the font as before L2). 2a, cold: empty 5.6–6.3 ms; 2000 items 10.5–16.2 ms; 20 000 items 10.1–17.1 ms (groups on the worker). 2b, empty: 4.28 ms. 2c, 24 items with covers: 6.06–10.78 ms warm, 44.24 ms on the first start after installing the DLL (cold page cache); requests are only queued in `init`, nothing decodes on the main thread. L1: 7.54–9.28 ms. L3: 7.77–8.84 ms |
-| Private memory added | under 15 MiB | not measured against Default UI. mdplay's testbed at 20 000 items (2a): 12.9 MiB stopped, 21.5 MiB playing. 2c, 24 items: 12.5 MiB without covers, 12.7–13.2 MiB with them cached; a 3000x3000 decode peaks 26 MiB above that for its 60 ms (10 ms samples). L1: 12.8 MiB stopped, 21.3 playing (the DLL 3647 KB, 3256 before). L2: 12.8 stopped, 20.9 playing |
-| Frame time | under 8 ms at 1100x700, at 100% and 150% | warm paint into the bitmap: `tools-*` 0.77–1.21 ms, `tools-np-150` 2.42; `menubar-*` 1.09–1.39 ms, `menubar-150` 3.30; `look-dialog` 2.57 ms, `-150` 5.75 (14.2 before shared f6e10ea), `-150-max` (largest corners, shadow 100%) 5.64, `menu-open-150-max` 2.59, the other `look-*` 1.02 to 2.08, `order-open` 1.20, `menu-open` 1.14; `layout-edit-150` 2.42; `playlist-art-150` 2.46; `playlist-menu-150` 2.92; a 500-row menu level 2.40; older states under 2.4 ms |
+| Startup time | under 50 ms | shim's `ui_init` (first paint not included). L2: 7.93–10.95 ms warm (28–37 ms before the titles' measure moved to the first paint, which loads the font as before L2). 2a, cold: empty 5.6–6.3 ms; 2000 items 10.5–16.2 ms; 20 000 items 10.1–17.1 ms (groups on the worker). 2b, empty: 4.28 ms. 2c, 24 items with covers: 6.06–10.78 ms warm, 44.24 ms on the first start after installing the DLL (cold page cache); requests are only queued in `init`, nothing decodes on the main thread. L1: 7.54–9.28 ms. L3: 7.77–8.84 ms. L4 not timed: it adds an animator and a clock read, no host call |
+| Private memory added | under 15 MiB | not measured against Default UI. mdplay's testbed at 20 000 items (2a): 12.9 MiB stopped, 21.5 MiB playing. 2c, 24 items: 12.5 MiB without covers, 12.7–13.2 MiB with them cached; a 3000x3000 decode peaks 26 MiB above that for its 60 ms (10 ms samples). L1: 12.8 MiB stopped, 21.3 playing (the DLL 3647 KB, 3256 before). L2: 12.8 stopped, 20.9 playing. L4: 12.8 stopped, 20.9 playing (the DLL 3801 KB) |
+| Frame time | under 8 ms at 1100x700, at 100% and 150% | warm paint into the bitmap: `motion-*` mid-motion 0.87–1.60 ms, `motion-tab` (a pane rising) 2.61; `tools-*` 0.77–1.21 ms, `tools-np-150` 2.42; `menubar-*` 1.09–1.39 ms, `menubar-150` 3.30; `look-dialog` 2.57 ms, `-150` 5.75 (14.2 before shared f6e10ea), `-150-max` (largest corners, shadow 100%) 5.64, `menu-open-150-max` 2.59, the other `look-*` 1.02 to 2.08, `order-open` 1.20, `menu-open` 1.14; `layout-edit-150` 2.42; `playlist-art-150` 2.46; `playlist-menu-150` 2.92; a 500-row menu level 2.40; older states under 2.4 ms |
 | Art jobs | off the main thread | fetch 0.9–1.2 ms; decode and fit of a cover 1.6–2.5 ms, of a 3000x3000 one 60 ms; no art 0.5 ms |
-| CPU at idle | nothing while stopped, paused or minimized | 2a, `measure.ps1`, 45 s per state, 20 000 items: stopped 0.03%, paused 0.07%, minimized 0.00%, playing 0.90%. 2c: stopped with covers cached, 0 ms over 45 s. L1: stopped 0 ms (0.00%), paused 0.07%, stopped and minimized 0.03%, playing 0.80%, playing minimized 0.38%. L2 (two runs): stopped 78 then 16 ms over 45 s (0.17%, 0.03%), paused 0.07% and 0.03%, minimized 0.03% and 0.00%, playing 1.0–1.3%, playing minimized 0.45–0.49% |
+| CPU at idle | nothing while stopped, paused or minimized | 2a, `measure.ps1`, 45 s per state, 20 000 items: stopped 0.03%, paused 0.07%, minimized 0.00%, playing 0.90%. 2c: stopped with covers cached, 0 ms over 45 s. L1: stopped 0 ms (0.00%), paused 0.07%, stopped and minimized 0.03%, playing 0.80%, playing minimized 0.38%. L2 (two runs): stopped 78 then 16 ms over 45 s (0.17%, 0.03%), paused 0.07% and 0.03%, minimized 0.03% and 0.00%, playing 1.0–1.3%, playing minimized 0.45–0.49%. L4 (final build): stopped 31 ms over 45 s (0.07%), paused 62 ms (0.14%), stopped minimized 16 ms (0.03%), playing 1.32%, playing minimized 0.42%; an earlier L4 build gave stopped and paused 0 ms |
 | Launch path | `init` creates a window and paints once | plus one `cfg_string` read, one bounded parse, one group pass (up to 2000 items) or a handle snapshot, and at most 8 queued art requests. Layout Editing Mode adds nothing here and was not measured for startup, memory or idle CPU: it starts off with an empty history, has no timer, and its history (at most 1 MiB a side) is freed on leaving |
 
 ## Known problems and open items
@@ -124,8 +123,10 @@ Not verified:
 - **The cover accent needs the art column**: a flat view, a window too narrow for the column or a
   hidden playlist keeps the last accent (D-025). **The system accent's registry read** is the only
   outside value; a bad one falls back to the theme's.
-- **The Look dialog has no caret blink** (no timer) and **offers only what is drawn**: motion,
-  submenu delay, backdrop and title bar wait for L4 to L7.
+- **The Look dialog has no caret blink** (no timer) and **offers only what is drawn**: backdrop
+  and title bar wait for L6 and L7. **Motion left for later** (D-031): menu rows' hover fade, the
+  menu bar row growing, the old pane fading out, the scrollbar at the look's speed, the dialog's
+  entrance.
 - **The menu stays inside mdplay's window**: taller scrolls, wider is elided at 420 px. **Radio
   items show a check.** **The order dropdown and the main menu stay open on focus loss.**
 - **The first PrintWindow capture about 0.35 s after a testbed resize is white**; from 0.7 s on
@@ -139,11 +140,10 @@ Not verified:
 
 ## Next
 
-1. **The owner looks at L1 to L3** (L1 was installed in the owner's foobar2000 at the owner's
-   word; L2 and L3 were not). Merging shared `wk/menulook` into `feat/anim` is the owner's.
-2. **The look, L4 to L7** (`docs/PLAN.md`): motion through shared `anim` next.
-3. The rest of Phase 3: inline search, drag and drop, playlist tabs.
-4. Last: the Wine check of everything (D-019), with a window manager.
+1. **The owner looks at L1 to L4** (L1 was installed in the owner's foobar2000 at the owner's
+   word; L2 to L4 were not). Merging shared `wk/menulook` into `feat/anim` is the owner's.
+2. **The look, L5 to L7** (`docs/PLAN.md`): the Cards depth next.
+3. The rest of Phase 3 (inline search, drag and drop, playlist tabs); last, the Wine check (D-019).
 
-The look was chosen (D-024) in the HTML prototype `mockup/html`; the Rust `mockup/` runs mdplay's
-real modules on a fake shim. Elsewhere: `foobar_plugin\NATIVE_METER_SCOPE.md`, `docs/PANELS.md`.
+The look's prototype is `mockup/html`; `mockup/` runs mdplay's modules on a fake shim. Elsewhere:
+`foobar_plugin\NATIVE_METER_SCOPE.md`, `docs/PANELS.md`.

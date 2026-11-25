@@ -90,8 +90,13 @@ No version has been released yet: rename this section when the first one is, and
   the seek bar on its own row, in the toolbar, or on its row after the playing track's cover, title
   and artist. A narrow toolbar leaves out the volume's text, then the volume, then the order
   field, rather than drawing them under the menu button.
-- 471 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws seventy interface states to PNG without a window, and CI on Windows
+- Motion (Look..., Motion), timed as the prototype: hovers fade, menus unfold from their control
+  or fade and drop, submenus slide in from beside their row, a closed menu fades out, the tab
+  underline slides and a chosen pane rises into place, the volume and a clicked seek position
+  glide. Speed is Off, Snappy, Fluent (the default) or Soft, and Windows' Animation effects setting
+  is followed. The submenu delay is a setting, 200 ms by default. Nothing runs while nothing moves.
+- 495 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws seventy-seven interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
