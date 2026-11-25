@@ -11,8 +11,8 @@ and shared `wk/menulook` pinned.
 The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phase 1, the releases
 machinery, Phase 2's layout tree and saved layout, Phase 3's playlist view (columns, album groups,
 right-click menu, album art), Layout Editing Mode, the look as a setting (L1), the menu bar
-(L2) and the toolbar's choices (L3). GitHub's `main` ends at L2 (29782ae); L3 goes up once its
-review passes, under the owner's roadmap goal. `ui-rs` and `mockup/` pin shared a335d1b, the pushed
+(L2) and the toolbar's choices (L3). GitHub's `main` has all of it, L3 pushed after its
+review passed, under the owner's roadmap goal. `ui-rs` and `mockup/` pin shared a335d1b, the pushed
 tip of `wk/menulook` (`appearance`, joined menus, soft shadows, the form's style, a menu's text size
 and lead column; roadmap L11, L12; not merged into `feat/anim`). No local `[patch]` is in use.
 The pushed history was scrubbed of personal data; an older local clone must not be pushed.
