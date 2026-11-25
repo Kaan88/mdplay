@@ -7,7 +7,9 @@ use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHi
 use crate::menubar::{self, Bar};
 use crate::playlist::{self, Playlist};
 use crate::playlists::{self as plists, Playlists};
-use crate::theme::{self, Depth, Entrance, MenuBar, Reach, SeekBar, Skin, TitleBar, Transport};
+use crate::theme::{
+    self, Depth, Entrance, MenuBar, Reach, SeekBar, Skin, TitleBar, ToolItem, ToolList, Transport,
+};
 use crate::{ctxmenu, host::CtxRow};
 use mdshared_text::Bitmap;
 use mdshared_ui::anim::{self, Motion};
@@ -27,6 +29,7 @@ mod motion;
 mod pltabs;
 mod rowdrag;
 mod seek;
+mod toolmenu;
 mod vis;
 pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
@@ -231,6 +234,8 @@ struct Tools {
     /// One Play/Pause in Play's place, no Pause.
     toggle: bool,
     seek: SeekBar,
+    /// The items, in order (D-045).
+    items: ToolList,
 }
 
 impl Tools {
@@ -239,12 +244,14 @@ impl Tools {
     const CLASSIC: Tools = Tools {
         toggle: false,
         seek: SeekBar::Row,
+        items: ToolList::DEFAULT,
     };
 
     fn of(skin: &Skin) -> Tools {
         Tools {
             toggle: skin.transport == Transport::Toggle,
             seek: skin.seek,
+            items: skin.toolbar,
         }
     }
 }
@@ -254,6 +261,62 @@ impl Tools {
 const SEEK_BLOCK_MIN: f32 = 160.0;
 /// The now-playing strip's width, the prototype's.
 const NP_W: f32 = 250.0;
+
+/// Where the toolbar's items go; an empty rectangle is an item not there.
+#[derive(Default)]
+struct Places {
+    buttons: [Rect; 6],
+    order: Rect,
+    volume: Rect,
+    volume_text: Rect,
+}
+
+/// Places `items` one after another from `x` (D-045): buttons 2 px apart, 16 between a button and
+/// a field, 18 between two fields; the volume's text 8 px after it, when `text`. Returns the right
+/// edge of the last (`x` when there is none).
+fn place_items(
+    items: &[ToolItem],
+    x: f32,
+    by: f32,
+    field_y: f32,
+    text: bool,
+    at: &mut Places,
+) -> f32 {
+    let mut end = x;
+    let mut prev: Option<bool> = None;
+    for t in items {
+        let button = t.button().is_some();
+        let gap = match prev {
+            None => 0.0,
+            Some(true) if button => 2.0,
+            Some(false) if !button => 18.0,
+            Some(_) => 16.0,
+        };
+        let x = end + gap;
+        match t {
+            ToolItem::Order => {
+                at.order = Rect::new(x, field_y, 150.0, 28.0);
+                end = at.order.right();
+            }
+            ToolItem::Volume => {
+                at.volume = Rect::new(x, field_y, 120.0, 28.0);
+                end = at.volume.right();
+                if text {
+                    at.volume_text = Rect::new(end + 8.0, field_y, 62.0, 28.0);
+                    end = at.volume_text.right();
+                }
+            }
+            b => {
+                if let Some(i) = b.button() {
+                    at.buttons[i] = Rect::new(x, by, BTN, BTN);
+                    end = at.buttons[i].right();
+                }
+            }
+        }
+        prev = Some(button);
+    }
+    end
+}
 
 /// The window's places with no menu bar (the tests' and the shots' fixed geometry).
 #[cfg(test)]
@@ -267,43 +330,59 @@ fn layout_with(w: f32, h: f32, bar: menubar::Space, tools: Tools, caption: f32) 
     let top = caption + bar.row;
     let tool = Rect::new(0.0, top, w, TOOL_H);
     let by = top + (TOOL_H - BTN) / 2.0;
-    // The transport: with one Play/Pause, Play's place is the toggle and Pause has none.
-    let mut buttons = [Rect::default(); 6];
-    let mut x = 10.0 + bar.inline;
-    for (i, b) in buttons.iter_mut().enumerate() {
-        if tools.toggle && i == 2 {
-            continue;
-        }
-        *b = Rect::new(x, by, BTN, BTN);
-        x += BTN + 2.0;
-    }
-    let after_buttons = x - 2.0;
     let menu = Rect::new(w - 10.0 - BTN, by, BTN, BTN);
     // Nothing reaches past here: what does not fit is dropped, the volume's text first.
     let limit = menu.x - 8.0;
-    // A transport pushed past it by a long menu bar in the toolbar loses its last buttons.
-    for b in buttons.iter_mut() {
-        if b.right() > limit {
-            *b = Rect::default();
-        }
-    }
     let field_y = top + (TOOL_H - 28.0) / 2.0;
+    // The items in the toolbar's order (D-045); beside one Play/Pause, Pause has no place.
+    // A fixed array, not a Vec: `geom` runs on every pointer move.
+    let list = ToolList::new(
+        tools
+            .items
+            .as_slice()
+            .iter()
+            .copied()
+            .filter(|t| !(tools.toggle && *t == ToolItem::Pause)),
+    );
+    let items = list.as_slice();
+    let x0 = 10.0 + bar.inline;
+    let mut at = Places::default();
     let mut np = Rect::default();
-    let (mut order, mut volume, mut volume_text);
     let (seek, time_l, time_r);
     let bars_end;
     if tools.seek == SeekBar::Toolbar {
-        // The prototype's `.tool .seekblk`: 12 px after the transport and 14 px before the order
-        // field, whose own 14 px margin makes the gap 28; the times 52 px wide and the bar 8 px
-        // from each. The block and the spacer before the menu button share what is left (both
-        // `flex: 1`); the spacer gives up its half before anything is dropped.
-        let start = after_buttons + 2.0 + 12.0;
-        // What the fields take after the block, as many of them as are kept.
-        let fields = |keep: u8| match keep {
-            3 => 28.0 + 150.0 + 18.0 + 120.0 + 8.0 + 62.0,
-            2 => 28.0 + 150.0 + 18.0 + 120.0,
-            1 => 28.0 + 150.0,
-            _ => 0.0,
+        // The prototype's `.tool .seekblk`, after the first run of buttons (the transport): 12 px
+        // after them and 14 px before what follows, whose own 14 px margin makes the gap 28; the
+        // times 52 px wide and the bar 8 px from each. The block and the spacer before the menu
+        // button share what is left (both `flex: 1`); the spacer gives up its half before
+        // anything is dropped.
+        let k = items
+            .iter()
+            .position(|t| t.button().is_none())
+            .unwrap_or(items.len());
+        let (head, tail) = items.split_at(k);
+        let head_end = place_items(head, x0, by, field_y, true, &mut at);
+        let start = if head.is_empty() {
+            x0
+        } else {
+            head_end + 2.0 + 12.0
+        };
+        // What follows the block, as much of it as is kept: the volume's text goes first, then
+        // the volume, then the order field.
+        let kept = |keep: u8| {
+            ToolList::new(tail.iter().copied().filter(|t| match t {
+                ToolItem::Volume => keep >= 2,
+                ToolItem::Order => keep >= 1,
+                _ => true,
+            }))
+        };
+        let fields = |keep: u8| {
+            let items = kept(keep);
+            if items.is_empty() {
+                return 0.0;
+            }
+            let mut scratch = Places::default();
+            28.0 + place_items(items.as_slice(), 0.0, by, field_y, keep >= 3, &mut scratch)
         };
         let mut keep = 3u8;
         while keep > 0 && limit - start - fields(keep) < SEEK_BLOCK_MIN {
@@ -331,35 +410,25 @@ fn layout_with(w: f32, h: f32, bar: menubar::Space, tools: Tools, caption: f32) 
                 Rect::default()
             };
         }
-        let mut x = start + block + 28.0;
-        order = Rect::default();
-        volume = Rect::default();
-        volume_text = Rect::default();
-        if keep >= 1 {
-            order = Rect::new(x, field_y, 150.0, 28.0);
-            x = order.right() + 18.0;
-        }
-        if keep >= 2 {
-            volume = Rect::new(x, field_y, 120.0, 28.0);
-            x = volume.right() + 8.0;
-        }
-        if keep >= 3 {
-            volume_text = Rect::new(x, field_y, 62.0, 28.0);
-        }
+        // With no room even for the bar, what follows closes up to the buttons (no empty gap).
+        let after = if seek.w > 0.0 {
+            start + block + 28.0
+        } else if head.is_empty() {
+            x0
+        } else {
+            head_end + 16.0
+        };
+        place_items(
+            kept(keep).as_slice(),
+            after,
+            by,
+            field_y,
+            keep >= 3,
+            &mut at,
+        );
         bars_end = top + TOOL_H;
     } else {
-        order = Rect::new(after_buttons + 16.0, field_y, 150.0, 28.0);
-        volume = Rect::new(order.right() + 18.0, field_y, 120.0, 28.0);
-        volume_text = Rect::new(volume.right() + 8.0, field_y, 62.0, 28.0);
-        if volume_text.right() > limit {
-            volume_text = Rect::default();
-        }
-        if volume.right() > limit {
-            volume = Rect::default();
-        }
-        if order.right() > limit {
-            order = Rect::default();
-        }
+        place_items(items, x0, by, field_y, true, &mut at);
         let seek_y = top + TOOL_H;
         let mut left = 14.0;
         if tools.seek == SeekBar::NowPlaying {
@@ -379,6 +448,23 @@ fn layout_with(w: f32, h: f32, bar: menubar::Space, tools: Tools, caption: f32) 
         );
         bars_end = seek_y + SEEK_H;
     }
+    // What reaches past the limit is dropped (a transport pushed there by a long menu bar in the
+    // toolbar loses its last buttons; a narrow window the volume's text, then the volume, ...).
+    for r in at
+        .buttons
+        .iter_mut()
+        .chain([&mut at.order, &mut at.volume, &mut at.volume_text])
+    {
+        if r.right() > limit {
+            *r = Rect::default();
+        }
+    }
+    let Places {
+        buttons,
+        order,
+        volume,
+        volume_text,
+    } = at;
     let status = Rect::new(0.0, h - STATUS_H, w, STATUS_H);
     let main = Rect::new(0.0, bars_end, w, (status.y - bars_end).max(0.0));
     Lay {
@@ -600,6 +686,12 @@ pub struct App {
     pls_menu_gen: u32,
     /// A right press on the strip or the manager, for its release.
     pls_right: Option<pltabs::PlsHit>,
+    /// The toolbar's menu (D-045) when `ctx` shows it: for an item, or the empty toolbar.
+    tool_menu: Option<Option<ToolItem>>,
+    /// How many toolbar menus have opened (its motion's key).
+    tool_menu_gen: u32,
+    /// A right press on the toolbar, for its release.
+    tool_right: Option<Option<ToolItem>>,
     /// A middle press on a playlist, for its release.
     pls_middle: Option<usize>,
     /// The command palette, while it is open (D-038).
@@ -683,6 +775,9 @@ impl App {
             pls_menu: None,
             pls_menu_gen: 0,
             pls_right: None,
+            tool_menu: None,
+            tool_menu_gen: 0,
+            tool_right: None,
             pls_middle: None,
             palette: None,
             dui: dui::Hosted::default(),
@@ -964,7 +1059,11 @@ impl App {
             return;
         }
         let mut art_dirty = false;
-        if self.ctx.is_some() && self.bar_menu.is_none() && self.pls_menu.is_none() {
+        if self.ctx.is_some()
+            && self.bar_menu.is_none()
+            && self.pls_menu.is_none()
+            && self.tool_menu.is_none()
+        {
             match kind {
                 // The menu describes a selection that is gone: its commands would act on another.
                 host::EV_SELECTION => self.close_context(),
@@ -1224,7 +1323,7 @@ impl App {
         } else if state == 1 {
             pal.hover
         } else {
-            pal.field
+            skin.field_fill
         };
         let fill = anim.value("order-fill", fill, mo.fade);
         let turn = anim.toggle("order-chevron", open, mo.travel);
@@ -1571,6 +1670,9 @@ impl App {
         if self.ctx.is_some() && self.pls_menu.is_some() {
             return Some(MenuKey::Playlists(self.pls_menu_gen));
         }
+        if self.ctx.is_some() && self.tool_menu.is_some() {
+            return Some(MenuKey::ToolItems(self.tool_menu_gen));
+        }
         if self.ctx.is_some() {
             return Some(match self.bar_menu {
                 Some(i) => MenuKey::Bar(i, self.ctx_gen),
@@ -1632,6 +1734,7 @@ impl App {
         self.pls_cancel();
         self.pls_right = None;
         self.pls_middle = None;
+        self.tool_right = None;
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -2411,6 +2514,7 @@ impl App {
         if self.palette.is_some() {
             // Its release must not act on a press from before the palette opened.
             self.pls_right = None;
+            self.tool_right = None;
             self.right_armed = false;
             let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
             if !self.palette_covers(x, y) {
@@ -2421,6 +2525,7 @@ impl App {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         // A right press whose release was never seen is not this one's.
         self.pls_right = None;
+        self.tool_right = None;
         if self.rename_press_outside(x, y) {
             return;
         }
@@ -2461,7 +2566,7 @@ impl App {
         {
             return;
         }
-        if self.pls_right_down(x, y) {
+        if self.pls_right_down(x, y) || self.tool_right_down(x, y) {
             return;
         }
         let Some(r) = self.playlist_rect() else {
@@ -2515,7 +2620,7 @@ impl App {
             }
             return;
         }
-        if self.pls_right_up(x, y) {
+        if self.pls_right_up(x, y) || self.tool_right_up(x, y) {
             return;
         }
         if !armed {
@@ -2601,6 +2706,7 @@ impl App {
         self.ctx = Some(cascade);
         self.ctx_gen = generation;
         self.pls_menu = None;
+        self.tool_menu = None;
         self.menu = None;
         self.dirty = true;
         true
@@ -2608,8 +2714,8 @@ impl App {
 
     /// Closes the menu and releases the one the shim keeps.
     pub fn close_context(&mut self) {
-        // The playlists' own menu: nothing of it is the shim's.
-        if self.pls_menu.take().is_some() {
+        // The playlists' and the toolbar's own menus: nothing of them is the shim's.
+        if self.pls_menu.take().is_some() || self.tool_menu.take().is_some() {
             if self.ctx.take().is_some() {
                 self.dirty = true;
             }
@@ -2636,6 +2742,11 @@ impl App {
             self.run_pls_menu(target, id);
             return;
         }
+        if let Some(target) = self.tool_menu.take() {
+            self.ctx = None;
+            self.run_tool_menu(target, id);
+            return;
+        }
         self.ctx = None;
         if self.bar_menu.take().is_some() {
             self.bar.shown = false;
@@ -2655,6 +2766,7 @@ impl App {
         // A right or middle release elsewhere (the title bar, another window) is never seen.
         self.pls_right = None;
         self.pls_middle = None;
+        self.tool_right = None;
         self.palette_close();
         self.close_context();
         self.close_edit_menu();

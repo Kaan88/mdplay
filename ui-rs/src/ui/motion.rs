@@ -103,6 +103,8 @@ pub(crate) enum MenuKey {
     Edit,
     /// The playlists' own menu (D-037), by how many have opened.
     Playlists(u32),
+    /// The toolbar's menu (D-045), by how many have opened.
+    ToolItems(u32),
 }
 
 impl App {

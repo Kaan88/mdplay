@@ -3859,11 +3859,15 @@ fn the_order_field_keeps_its_outline_while_its_menu_is_open() {
     let side = frame_rgb(&a, lay.order.x + 0.5, lay.order.cy());
     assert_eq!(side, a.skin.field_line, "{side:?}");
     assert_ne!(side, a.skin.pal.accent);
-    assert_eq!(a.skin.field_line, [0x30, 0x30, 0x30]);
+    let pal = a.skin.pal;
+    assert_eq!(
+        a.skin.field_line,
+        mdshared_ui::gfx::mix(pal.bar, pal.text, 0.16)
+    );
 }
 
 #[test]
-fn a_light_order_field_has_the_prototypes_outline_darker_along_its_foot() {
+fn a_light_order_field_has_its_outline_darker_along_its_foot() {
     let mut a = app();
     a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
     a.apply_look();
@@ -3871,10 +3875,76 @@ fn a_light_order_field_has_the_prototypes_outline_darker_along_its_foot() {
     let lay = a.geom();
     let side = frame_rgb(&a, lay.order.x + 0.5, lay.order.cy());
     let foot = frame_rgb(&a, lay.order.cx(), lay.order.bottom() - 0.5);
-    assert_eq!(side, [0xd2, 0xd2, 0xd2]);
-    let want = mdshared_ui::gfx::mix([0xd2, 0xd2, 0xd2], a.skin.pal.text, 0.3);
+    let line = mdshared_ui::gfx::mix(a.skin.pal.bar, a.skin.pal.text, 0.16);
+    assert_eq!(side, line);
+    let want = mdshared_ui::gfx::mix(line, a.skin.pal.text, 0.3);
     assert_eq!(foot, want);
     assert_ne!(foot, side);
+}
+
+#[test]
+fn the_order_field_is_drawn_from_the_bar_and_page_in_every_theme_and_look_file() {
+    use mdshared_ui::appearance::Scheme;
+    use mdshared_ui::gfx::mix;
+    let field_at = |a: &App| {
+        let lay = a.geom();
+        // Inside the field, clear of its text and its chevron.
+        frame_rgb(a, lay.order.right() - 40.0, lay.order.y + 3.0)
+    };
+    for scheme in Scheme::ALL {
+        let mut a = app();
+        a.look.base.scheme = scheme;
+        a.apply_look();
+        a.paint();
+        let pal = a.skin.pal;
+        assert_eq!(field_at(&a), mix(pal.bar, pal.page, 0.5), "{scheme:?}");
+    }
+    // A look file's own bar and page: the field follows them.
+    let mut a = app();
+    a.look = crate::look::Look::parse(
+        "mdplay-look 1
+colour.bar #405060
+colour.page #102030
+",
+    );
+    a.apply_look();
+    a.paint();
+    assert_eq!(
+        field_at(&a),
+        mix([0x40, 0x50, 0x60], [0x10, 0x20, 0x30], 0.5)
+    );
+    // A look file that names the field's colour has it.
+    let mut a = app();
+    a.look = crate::look::Look::parse(
+        "mdplay-look 1
+colour.field #ff0000
+",
+    );
+    a.apply_look();
+    a.paint();
+    assert_eq!(field_at(&a), [0xff, 0, 0]);
+}
+
+#[test]
+fn under_the_backdrop_a_light_order_field_lets_it_through_as_the_bar_does() {
+    use mdshared_app::backdrop::Backdrop;
+    let mut a = app();
+    a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
+    a.look.backdrop = Backdrop::Acrylic;
+    a.apply_look();
+    let key =
+        mdshared_ui::frost::Key::new(a.skin.pal.bar, mdshared_ui::frost::veil(Backdrop::Acrylic));
+    let keyed = |c: Rgb| {
+        let px = (u32::from(mdshared_ui::frost::MARK) << 24)
+            | (u32::from(c[0]) << 16)
+            | (u32::from(c[1]) << 8)
+            | u32::from(c[2]);
+        key.apply(px) >> 24
+    };
+    // The page-white field of before stayed solid over the glass; this one is part glass.
+    assert_eq!(keyed([0xff, 0xff, 0xff]), 255);
+    let fill = a.skin.field_fill;
+    assert!(keyed(fill) <= 210, "{}", keyed(fill));
 }
 
 #[test]

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 129] = [
+const NAMES: [&str; 135] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -140,6 +140,12 @@ const NAMES: [&str; 129] = [
     "spectrum-cards",
     "spectrum-150",
     "spectrum-still",
+    "toolbar-menu",
+    "toolbar-menu-empty",
+    "toolbar-menu-default",
+    "toolbar-custom",
+    "toolbar-empty",
+    "backdrop-order-light",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -1839,6 +1845,74 @@ fn the_shots_render_and_each_state_looks_different() {
     shot("spectrum-150", &mut a);
     let mut a = spectrum(&|_| {}, 1100, 700, 1.0, false);
     shot("spectrum-still", &mut a);
+
+    // The toolbar's own menu (D-045): a right click on Play, of a toolbar without Previous and
+    // Random, its "Replace with" open on them; a right click on its empty part (Add, Reset).
+    use crate::theme::{ToolItem as T, ToolList};
+    let mut a = tools_app(Transport::Separate, SeekBar::Row, 1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.toolbar = ToolList::new([T::Stop, T::Play, T::Pause, T::Next, T::Order, T::Volume])
+    });
+    a.paint();
+    let play = a.geom().buttons[1];
+    right_click_at(&mut a, play.cx(), play.cy(), false);
+    a.paint();
+    let row = cascade(&a).menu(0).expect("the toolbar's menu").row_rect(0);
+    hover_at(&mut a, row.cx(), row.cy());
+    a.dwell_elapsed();
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "Replace with opened");
+    shot("toolbar-menu", &mut a);
+    let mut a = tools_app(Transport::Separate, SeekBar::Row, 1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.toolbar = ToolList::new([T::Stop, T::Play, T::Order])
+    });
+    a.paint();
+    let x = a.geom().order.right() + 120.0;
+    let y = a.geom().tool.cy();
+    right_click_at(&mut a, x, y, false);
+    a.paint();
+    assert!(a.ctx.is_some(), "the toolbar's menu on its empty part");
+    shot("toolbar-menu-empty", &mut a);
+    // The default toolbar beside one Play/Pause, its menu on Play/Pause: named for both, nothing
+    // to replace it with or add (every item shows), nothing to reset.
+    let mut a = tools_app(Transport::Toggle, SeekBar::Row, 1100, 700, 1.0);
+    let play = a.geom().buttons[1];
+    right_click_at(&mut a, play.cx(), play.cy(), false);
+    a.paint();
+    let row = cascade(&a).menu(0).expect("the toolbar's menu").row_rect(1);
+    hover_at(&mut a, row.cx(), row.cy());
+    a.paint();
+    shot("toolbar-menu-default", &mut a);
+
+    // A toolbar of the owner's own order, in Light with the seek bar in it: Previous,
+    // Play/Pause and Next, the seek block after them, then the order field and the volume.
+    let mut a = tools_app(Transport::Toggle, SeekBar::Toolbar, 1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.base.scheme = Scheme::Light;
+        l.toolbar = ToolList::new([T::Previous, T::Play, T::Next, T::Order, T::Volume]);
+    });
+    a.paint();
+    shot("toolbar-custom", &mut a);
+    // Every item removed: ≡ alone, the toolbar's empty part the whole row.
+    let mut a = tools_app(Transport::Toggle, SeekBar::Row, 1100, 700, 1.0);
+    set_look(&mut a, |l| l.toolbar = ToolList::new([]));
+    a.paint();
+    shot("toolbar-empty", &mut a);
+
+    // The order menu open on Light under the backdrop through the whole window (D-045), joined to
+    // its field (drawn pressed while open; at rest it is in `backdrop-light` and
+    // `backdrop-window-light`, drawn from the bar and page).
+    let mut a = backdrop(&|l| {
+        l.base.scheme = Scheme::Light;
+        l.reach = crate::theme::Reach::Window;
+    });
+    let order = a.geom().order;
+    click_at(&mut a, order.cx(), order.cy());
+    a.sync_frost(&mut Shows);
+    a.paint();
+    assert!(a.menu.is_some(), "the order menu opened");
+    shot("backdrop-order-light", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

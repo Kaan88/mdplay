@@ -235,6 +235,7 @@ fn a_narrow_window_keeps_half_the_row_for_the_seek_bar_beside_the_strip() {
     let tools = Tools {
         toggle: true,
         seek: SeekBar::NowPlaying,
+        items: ToolList::DEFAULT,
     };
     let l = layout_with(500.0, 700.0, menubar::Space::NONE, tools, 0.0);
     assert!(l.np.w < 250.0 && l.np.w > 0.0, "{:?}", l.np);
@@ -289,37 +290,65 @@ fn every_choice_at_every_width_fits_before_the_menu_button_and_nothing_overlaps(
             inline: 600.0,
         },
     ];
-    for bar in bars {
-        for toggle in [false, true] {
-            for seek in [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying] {
-                for w in [660.0, 700.0, 729.9, 730.0, 799.9, 800.0, 1100.0, 1920.0] {
-                    let l = layout_with(w, 700.0, bar, Tools { toggle, seek }, 0.0);
-                    let at = format!("{bar:?} toggle {toggle} {seek:?} at {w}");
-                    let limit = l.menu.x - 8.0;
-                    let mut parts: Vec<Rect> = l.buttons.to_vec();
-                    parts.extend([l.order, l.volume, l.volume_text]);
-                    if seek == SeekBar::Toolbar {
-                        parts.extend([l.time_l, l.seek, l.time_r]);
-                    }
-                    for (i, r) in parts.iter().enumerate() {
-                        assert!(r.w >= 0.0 && r.h >= 0.0, "{r:?} {at}");
-                        assert!(r.w == 0.0 || r.right() <= limit + 0.01, "{r:?} past ≡ {at}");
-                        assert!(
-                            r.w == 0.0 || r.x >= bar.inline,
-                            "{r:?} under the titles {at}"
+    // The default, and lists of the owner's own (D-045): empty, one item, fields first, fields
+    // between buttons, the seek block with buttons after it, every item from the volume.
+    use crate::theme::ToolItem::*;
+    let lists = [
+        ToolList::DEFAULT,
+        ToolList::new([]),
+        ToolList::new([Order]),
+        ToolList::new([Volume]),
+        ToolList::new([Pause]),
+        ToolList::new([Order, Volume]),
+        ToolList::new([Volume, Order]),
+        ToolList::new([Order, Volume, Stop, Play, Pause, Next]),
+        ToolList::new([Stop, Order, Play, Volume, Next, Random]),
+        ToolList::new([Play, Pause, Order, Previous, Next, Volume, Random]),
+        ToolList::new([Volume, Random, Next, Previous, Pause, Play, Stop, Order]),
+    ];
+    for items in lists {
+        for bar in bars {
+            for toggle in [false, true] {
+                for seek in [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying] {
+                    for w in [660.0, 700.0, 729.9, 730.0, 799.9, 800.0, 1100.0, 1920.0] {
+                        let l = layout_with(
+                            w,
+                            700.0,
+                            bar,
+                            Tools {
+                                toggle,
+                                seek,
+                                items,
+                            },
+                            0.0,
                         );
-                        for o in &parts[i + 1..] {
-                            assert!(apart(*r, *o), "{r:?} overlaps {o:?} {at}");
+                        let at = format!("{items:?} {bar:?} toggle {toggle} {seek:?} at {w}");
+                        let limit = l.menu.x - 8.0;
+                        let mut parts: Vec<Rect> = l.buttons.to_vec();
+                        parts.extend([l.order, l.volume, l.volume_text]);
+                        if seek == SeekBar::Toolbar {
+                            parts.extend([l.time_l, l.seek, l.time_r]);
                         }
-                    }
-                    if seek != SeekBar::Toolbar {
-                        for r in [l.np, l.time_l, l.seek, l.time_r] {
-                            assert!(r.w >= 0.0 && r.right() <= w, "{r:?} {at}");
+                        for (i, r) in parts.iter().enumerate() {
+                            assert!(r.w >= 0.0 && r.h >= 0.0, "{r:?} {at}");
+                            assert!(r.w == 0.0 || r.right() <= limit + 0.01, "{r:?} past ≡ {at}");
+                            assert!(
+                                r.w == 0.0 || r.x >= bar.inline,
+                                "{r:?} under the titles {at}"
+                            );
+                            for o in &parts[i + 1..] {
+                                assert!(apart(*r, *o), "{r:?} overlaps {o:?} {at}");
+                            }
                         }
-                        assert!(apart(l.np, l.time_l) && apart(l.time_l, l.seek), "{at}");
-                        assert!(apart(l.seek, l.time_r), "{at}");
+                        if seek != SeekBar::Toolbar {
+                            for r in [l.np, l.time_l, l.seek, l.time_r] {
+                                assert!(r.w >= 0.0 && r.right() <= w, "{r:?} {at}");
+                            }
+                            assert!(apart(l.np, l.time_l) && apart(l.time_l, l.seek), "{at}");
+                            assert!(apart(l.seek, l.time_r), "{at}");
+                        }
+                        assert_eq!(l.main.y, l.bars_end, "{at}");
                     }
-                    assert_eq!(l.main.y, l.bars_end, "{at}");
                 }
             }
         }

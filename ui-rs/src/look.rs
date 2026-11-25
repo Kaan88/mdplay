@@ -53,14 +53,41 @@ pub fn cap_hover(scheme: Scheme, bar: Rgb) -> Rgb {
     mix(bar, ink, alpha)
 }
 
-/// A field's outline in `scheme`: the prototype's `--fieldline`.
-pub fn field_line(scheme: Scheme) -> Rgb {
-    match scheme {
-        Scheme::Dark => [0x30, 0x30, 0x30],
-        Scheme::Light => [0xd2, 0xd2, 0xd2],
-        Scheme::Warm => [0xd9, 0xcf, 0xbf],
-        Scheme::Cool => [0xcd, 0xd6, 0xe0],
+/// The toolbar's items as the look's text writes them: their names, or `none`.
+fn toolbar_text(list: &theme::ToolList) -> String {
+    if list.is_empty() {
+        return "none".into();
     }
+    let names: Vec<&str> = list.as_slice().iter().map(|t| t.name()).collect();
+    names.join(" ")
+}
+
+/// The toolbar's items from the look's text: names it does not know are passed over, `none` is
+/// an empty toolbar, and a value naming nothing it knows keeps the default.
+fn parse_toolbar(value: &str) -> theme::ToolList {
+    if value.trim() == "none" {
+        return theme::ToolList::new([]);
+    }
+    let items: Vec<theme::ToolItem> = value
+        .split_whitespace()
+        .filter_map(|n| theme::ToolItem::ALL.iter().copied().find(|t| t.name() == n))
+        .collect();
+    if items.is_empty() {
+        theme::ToolList::DEFAULT
+    } else {
+        theme::ToolList::new(items)
+    }
+}
+
+/// The order field's fill: halfway from the bar it stands on to the page (D-045), so it sits in
+/// every theme and look file and frosts with the bars; a look file's `colour.field` is used as set.
+pub fn field_fill(p: &Palette) -> Rgb {
+    mix(p.bar, p.page, 0.5)
+}
+
+/// The order field's outline: the bar a sixth of the way to the text (D-045).
+pub fn field_line(p: &Palette) -> Rgb {
+    mix(p.bar, p.text, 0.16)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +114,8 @@ pub struct Look {
     /// With the whole window frosted: how much the playlist's pane lets through (%), apart from
     /// the other panes; 0 is the page colour, solid.
     pub playlist_frost: u8,
+    /// The toolbar's items, in order (D-045).
+    pub toolbar: theme::ToolList,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Colours a look file sets over the scheme's (`colour.page #202020`), in [`COLOURS`]'
@@ -123,6 +152,7 @@ impl Default for Look {
             reach: Reach::Side,
             pane_frost: DEFAULT_PANE_FROST,
             playlist_frost: DEFAULT_PANE_FROST,
+            toolbar: theme::ToolList::DEFAULT,
             custom: theme::ACCENT,
             colours: Vec::new(),
             extra: Vec::new(),
@@ -180,6 +210,7 @@ impl Look {
         pairs.push(("reach".into(), reach_name(self.reach).into()));
         pairs.push(("pane-frost".into(), self.pane_frost.to_string()));
         pairs.push(("playlist-frost".into(), self.playlist_frost.to_string()));
+        pairs.push(("toolbar".into(), toolbar_text(&self.toolbar)));
         pairs.push(("custom".into(), hex(self.custom)));
         for (name, c) in &self.colours {
             pairs.push((format!("{COLOUR_KEY}{name}"), hex(*c)));
@@ -235,6 +266,7 @@ impl Look {
                 Ok(n) => self.pane_frost = n.min(100),
                 Err(_) => return true,
             },
+            "toolbar" => self.toolbar = parse_toolbar(value),
             "playlist-frost" => match value.parse::<u8>() {
                 Ok(n) => self.playlist_frost = n.min(100),
                 Err(_) => return true,
@@ -331,11 +363,17 @@ impl Look {
             menu: self.menu_look(),
             soft_covers: true,
             menu_pal: menu_palette(self.base.scheme, &pal),
-            field_line: field_line(self.base.scheme),
-            field_foot: if pal.dark {
-                field_line(self.base.scheme)
+            field_fill: if self.colours.iter().any(|(name, _)| *name == "field") {
+                pal.field
             } else {
-                mix(field_line(self.base.scheme), pal.text, 0.3)
+                field_fill(&pal)
+            },
+            toolbar: self.toolbar,
+            field_line: field_line(&pal),
+            field_foot: if pal.dark {
+                field_line(&pal)
+            } else {
+                mix(field_line(&pal), pal.text, 0.3)
             },
             prototype: true,
             menubar: self.menubar,

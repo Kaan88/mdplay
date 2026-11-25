@@ -164,6 +164,204 @@ pub enum MenuBar {
     Toolbar,
 }
 
+/// An item the toolbar can hold (D-045). The six buttons keep their places in `Lay::buttons`
+/// (Stop 0 to Random 5); the toolbar's list says where each goes and whether it is there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ToolItem {
+    Stop,
+    Play,
+    Pause,
+    Previous,
+    Next,
+    Random,
+    Order,
+    Volume,
+}
+
+impl ToolItem {
+    pub const ALL: [ToolItem; 8] = [
+        ToolItem::Stop,
+        ToolItem::Play,
+        ToolItem::Pause,
+        ToolItem::Previous,
+        ToolItem::Next,
+        ToolItem::Random,
+        ToolItem::Order,
+        ToolItem::Volume,
+    ];
+
+    /// Its name in the look's text.
+    pub fn name(self) -> &'static str {
+        match self {
+            ToolItem::Stop => "stop",
+            ToolItem::Play => "play",
+            ToolItem::Pause => "pause",
+            ToolItem::Previous => "previous",
+            ToolItem::Next => "next",
+            ToolItem::Random => "random",
+            ToolItem::Order => "order",
+            ToolItem::Volume => "volume",
+        }
+    }
+
+    /// Its place in `Lay::buttons`, for a button.
+    pub fn button(self) -> Option<usize> {
+        (self as usize <= ToolItem::Random as usize).then_some(self as usize)
+    }
+
+    /// What its menu calls it; Play is Play/Pause beside no Pause.
+    pub fn label(self, toggle: bool) -> &'static str {
+        match self {
+            ToolItem::Stop => "Stop",
+            ToolItem::Play if toggle => "Play/Pause",
+            ToolItem::Play => "Play",
+            ToolItem::Pause => "Pause",
+            ToolItem::Previous => "Previous",
+            ToolItem::Next => "Next",
+            ToolItem::Random => "Random",
+            ToolItem::Order => "Playback order",
+            ToolItem::Volume => "Volume",
+        }
+    }
+}
+
+/// The toolbar's items in order, each at most once (D-045). A fixed array, so `Tools` stays `Copy`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ToolList {
+    items: [ToolItem; 8],
+    len: u8,
+}
+
+impl ToolList {
+    /// mdplay's toolbar: every item, in `ToolItem::ALL`'s order.
+    pub const DEFAULT: ToolList = ToolList {
+        items: ToolItem::ALL,
+        len: 8,
+    };
+
+    /// The items given, in order, a repeated one kept at its first place.
+    pub fn new(items: impl IntoIterator<Item = ToolItem>) -> ToolList {
+        let mut out = ToolList {
+            items: ToolItem::ALL,
+            len: 0,
+        };
+        for t in items {
+            if !out.contains(t) && (out.len as usize) < out.items.len() {
+                out.items[out.len as usize] = t;
+                out.len += 1;
+            }
+        }
+        out
+    }
+
+    pub fn as_slice(&self) -> &[ToolItem] {
+        &self.items[..self.len as usize]
+    }
+
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn contains(&self, t: ToolItem) -> bool {
+        self.as_slice().contains(&t)
+    }
+
+    pub fn position(&self, t: ToolItem) -> Option<usize> {
+        self.as_slice().iter().position(|a| *a == t)
+    }
+
+    /// The list as units: each item with the `hidden` items right after it (Pause after Play
+    /// beside one Play/Pause), which go wherever it goes. A hidden item first is a unit alone.
+    fn units(&self, hidden: Option<ToolItem>) -> Vec<Vec<ToolItem>> {
+        let mut out: Vec<Vec<ToolItem>> = Vec::new();
+        for &a in self.as_slice() {
+            match out.last_mut() {
+                Some(u) if Some(a) == hidden => u.push(a),
+                _ => out.push(vec![a]),
+            }
+        }
+        out
+    }
+
+    /// The unit `t` heads, if it heads one.
+    fn unit_of(units: &[Vec<ToolItem>], t: ToolItem) -> Option<usize> {
+        units.iter().position(|u| u.first() == Some(&t))
+    }
+
+    /// `t` and the hidden items it carries taken out (a hidden item alone, just itself).
+    pub fn remove(&mut self, t: ToolItem, hidden: Option<ToolItem>) {
+        let mut u = self.units(hidden);
+        match Self::unit_of(&u, t) {
+            Some(k) => {
+                u.remove(k);
+                *self = ToolList::new(u.into_iter().flatten());
+            }
+            None => *self = ToolList::new(self.as_slice().iter().copied().filter(|a| *a != t)),
+        }
+    }
+
+    /// `new` in the place of `old` and the hidden items it carries; nothing when `old` heads no
+    /// unit or `new` is already held.
+    pub fn replace(&mut self, old: ToolItem, new: ToolItem, hidden: Option<ToolItem>) {
+        if self.contains(new) {
+            return;
+        }
+        let mut u = self.units(hidden);
+        if let Some(k) = Self::unit_of(&u, old) {
+            u[k] = vec![new];
+            *self = ToolList::new(u.into_iter().flatten());
+        }
+    }
+
+    /// `new` after `at` and the hidden items it carries, or at the end when `at` is none or heads
+    /// no unit; nothing when held already.
+    pub fn insert_after(&mut self, at: Option<ToolItem>, new: ToolItem, hidden: Option<ToolItem>) {
+        if self.contains(new) {
+            return;
+        }
+        let mut u = self.units(hidden);
+        let k = at
+            .and_then(|a| Self::unit_of(&u, a))
+            .map_or(u.len(), |k| k + 1);
+        u.insert(k, vec![new]);
+        *self = ToolList::new(u.into_iter().flatten());
+    }
+
+    /// The list without `hidden` (Pause beside one Play/Pause, which has no place on the toolbar
+    /// but stays in the list, after Play, for when Play and Pause are apart again).
+    pub fn visible(&self, hidden: Option<ToolItem>) -> ToolList {
+        ToolList::new(
+            self.as_slice()
+                .iter()
+                .copied()
+                .filter(|a| Some(*a) != hidden),
+        )
+    }
+
+    /// `t`, with the hidden items it carries, one place left (`by` -1) or right (1) among what
+    /// shows: it changes places with its visible neighbour and the hidden items that one carries.
+    /// Nothing at an end, or when `t` is hidden.
+    pub fn shift(&mut self, t: ToolItem, by: isize, hidden: Option<ToolItem>) {
+        let mut u = self.units(hidden);
+        // Only a hidden item first heads a unit that does not show, and it stays first.
+        let shown: Vec<usize> = (0..u.len())
+            .filter(|&k| u[k].first().is_some_and(|a| Some(*a) != hidden))
+            .collect();
+        let Some(i) = shown.iter().position(|&k| u[k].first() == Some(&t)) else {
+            return;
+        };
+        let Some(&j) = i.checked_add_signed(by).and_then(|j| shown.get(j)) else {
+            return;
+        };
+        u.swap(shown[i], j);
+        *self = ToolList::new(u.into_iter().flatten());
+    }
+}
+
 /// The transport's Play and Pause (L3, D-029).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Transport {
@@ -247,6 +445,10 @@ pub struct Skin {
     /// page, the prototype's `--fieldline`). The classic skin's are `pal.line`.
     pub field_line: Rgb,
     pub field_foot: Rgb,
+    /// The order field's fill (D-045).
+    pub field_fill: Rgb,
+    /// The toolbar's items, in order (D-045).
+    pub toolbar: ToolList,
     /// Rows as the prototype draws them: the selection at 30%, the focus frame at 55% and only
     /// on rows that are not selected, the playing row's title semibold and its number in the
     /// accent, numbers and durations muted, no playing triangle; and the order field's outline
@@ -295,6 +497,8 @@ impl Skin {
             menu_pal: palette(),
             field_line: palette().line,
             field_foot: palette().line,
+            field_fill: palette().field,
+            toolbar: ToolList::DEFAULT,
             prototype: false,
             menubar: MenuBar::Hidden,
             transport: Transport::Separate,
