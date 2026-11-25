@@ -1375,3 +1375,52 @@ Not seen by me: the backdrop by eye over a real desktop; the owner looked at the
 Would overturn it: the whole window found hard to read over a busy desktop (then a heavier
 default), or the keying at 150% and above found to drop frames (then the panes keyed at half
 resolution, or the reach held to Side above 125%).
+
+## D-045. The toolbar's items, by right click; the order field drawn from the bar
+
+**2026-11-25.** The owner asked for "item options" on the toolbar, "replace, remove etc.", and
+said the order dropdown was "out of place in many colors and variations, especially with
+transparencies active". Replaces D-029's fixed order of the toolbar (its choices of transport and
+seek bar stand) and, for the order field only, D-027's prototype `--field` and `--fieldline`.
+
+- **The toolbar is a list the look holds** (`Look::toolbar`, saved `toolbar stop play pause previous
+  next random order volume`, the default and the old order; `none` for an empty one). Each item at
+  most once; names it does not know are passed over, and a value with none it knows gives the
+  default. The layout places the list's items in its order: buttons 2 px apart, 16 between a button
+  and a field, 18 between two fields; ≡ stays at the right edge, outside the list.
+- **A right click on an item** opens an in-window menu (the `ctxmenu` cascade): Replace with ▸
+  (the items the toolbar does not hold), Remove <item>, Move left, Move right, Add after it ▸, Reset
+  toolbar. On the toolbar's empty part: Add ▸ (at the end) and Reset toolbar. ≡, the seek block
+  in the toolbar (its times, its bar and the gaps between them) and the menu bar's titles keep
+  their own uses. Each change is saved and applied at once, as the Look dialog's.
+- **Beside one Play/Pause, Pause stays in the list, hidden, after Play**, for when Play and Pause
+  are apart again. It is not offered, Play is named "Play/Pause", and the menu judges by what shows.
+  An item and the hidden items right after it are one unit: a move swaps the unit with its visible
+  neighbour's, Add after it goes after the unit, and Replace and Remove act on the whole unit
+  (Play/Pause replaced or removed takes its Pause with it; a look file that puts Pause after
+  another item makes that item carry it). Move left and right are disabled at the visible ends,
+  and Reset when what shows is the default. A menu cannot go stale: the transport changes only in
+  the Look dialog, which closes it first.
+- **With the seek bar in the toolbar** its block follows the first run of buttons (none: it comes
+  first), and what follows it is dropped as D-029 says when it does not fit. With the seek bar on
+  its own row, what does not fit is dropped from the right, whatever it is: D-029's order (the
+  volume's text, then the volume, then the order field) holds for the default list.
+- **The order field's fill is the bar halfway to the page, its line the bar a sixth of the way to
+  the text** (`look::field_fill`, `field_line`), in every theme, accent and look file; a look
+  file's `colour.field` is used as set. The prototype's fixed `#ffffff` or `#101010` field stood
+  out on Warm and Cool and, keyed as an opaque white block, did not frost under the backdrop.
+  Drawn from the bar it is part glass: on a light scheme the key is the lightest chrome colour,
+  so the field keys as a light veil (alpha about 200 under Acrylic against the bar's 150, 128
+  under Mica against 0), far less than the old white field's solid 255.
+- **A look file carries the toolbar**, as it carries the transport and the seek bar (D-042): one
+  with no `toolbar` line opens with the default toolbar.
+
+Measured: `geom()` (run on every pointer move) 34 ns with the seek bar on its row, 51 ns in the
+toolbar (fast build, 100 000 calls; the lists are fixed arrays, nothing allocated). Paint of the new
+states (fast build): `toolbar-menu` 1.67 ms, `-menu-empty` 1.30, `toolbar-custom` 1.15,
+`backdrop-order-light` 1.59, `toolbar-menu-default` 1.35, `toolbar-empty` 1.06. Nothing runs at
+start but the look's parse of one more line, so startup, memory and idle CPU cannot move.
+
+Would overturn it: the owner wanting items dragged along the toolbar (a later step, as the
+layout's chips are), ≡ movable too, the prototype's white field back on Light, or a look file
+without a toolbar to keep the current one.

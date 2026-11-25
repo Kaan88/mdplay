@@ -399,9 +399,11 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
 
 ## The toolbar
 
-Logical px, in `layout_with(w, h, bar, tools)`: a toolbar 46 high with the transport (stop,
-play, pause, previous, next, random; 34 square, 2 apart), the playback-order dropdown (150 wide),
-the volume slider (120 wide) with its dB text, and the menu button (≡) at the right edge; under it
+Logical px, in `layout_with(w, h, bar, tools)`: a toolbar 46 high with the look's items in the
+look's order (`Tools.items`, D-045; by default the transport: stop, play, pause, previous, next,
+random, 34 square, 2 apart; the playback-order dropdown, 150 wide; the volume slider, 120 wide,
+with its dB text 8 px after it), placed by `place_items` (16 px between a button and a field, 18
+between two fields), and the menu button (≡) at the right edge, outside the list; under it
 the seekbar row (30 high) with the elapsed time at the left and the length at the right. The area
 below is the layout tree (next section). The status bar is 26 high at the bottom. `Lay.bars_end`
 is where the bars end, the hairline or their shadow drawn there.
@@ -409,29 +411,44 @@ is where the bars end, the hairline or their shadow drawn there.
 The look's choices (L3, D-029), read as `Tools` from the skin:
 
 - **Transport:** two buttons, or one Play/Pause in Play's place (the default). Pause then has an
-  empty rectangle, never drawn or hit, and the rest close up. The toggle draws what a press does
-  (Pause's bars while playing, else Play's triangle) in the text's colour, and sends `PB_PAUSE`
-  while playing, else `PB_PLAY` (`button_command`).
+  empty rectangle, never drawn or hit, and the rest close up; it stays in the toolbar's list, hidden
+  (D-045). The toggle draws what a press does (Pause's bars while playing, else Play's triangle) in
+  the text's colour, and sends `PB_PAUSE` while playing, else `PB_PLAY` (`button_command`).
 - **Seek bar:** on its own row (the default); in the toolbar, as the prototype's `.tool .seekblk`:
-  12 px after the transport, the times 52 wide and the bar 8 px from each, 28 px before the order
-  field (its 14 and the field's), no seek row. The block and the room before ≡ share what the
-  fields leave (both `flex: 1` there), the room giving up its half first. Or on its row after a
-  now-playing strip (`Lay.np`, 250 wide, at most half the row): the playing album's cover at 20 px
-  (the playlist's cached thumbnail; its place kept empty while there is none), the title, and
-  " · artist" muted, from one `format_playing` of `NP_SCRIPT` (tabs in the tags made spaces).
-  The text is read on events and when the seek bar's place changes, never on the 200 ms tick
-  or the time's once-a-second event (`App::tick`), and only while the strip shows.
+  12 px after the first run of buttons (first, when the list starts with a field; D-045), the times
+  52 wide and the bar 8 px from each, 28 px before what follows (its 14 and the field's), no seek
+  row; with no room even for the bar, what follows closes up to the buttons. The block and the room
+  before ≡ share what the fields leave (both `flex: 1` there), the room giving up its half first. Or
+  on its row after a now-playing strip (`Lay.np`, 250 wide, at most half the row): the playing
+  album's cover at 20 px (the playlist's cached thumbnail; its place kept empty while there is
+  none), the title, and " · artist" muted, from one `format_playing` of `NP_SCRIPT` (tabs in the
+  tags made spaces). The text is read on events and when the seek bar's place changes, never on the
+  200 ms tick or the time's once-a-second event (`App::tick`), and only while the strip shows.
 - **What does not fit is dropped**, never drawn under ≡: an element whose right edge passes ≡ less
   8 px gets an empty rectangle, the transport's last buttons included (a long menu bar in the
   toolbar). The menu bar's own titles are not cut: at 660 px they would need over 600 px to
   reach ≡ (foobar2000's six take about 330). In the toolbar the seek block keeps 160 px by dropping the volume's text, then the
-  volume, then the order field; below 160 its times go, below 24 the bar. Painting and hit testing
-  skip an empty rectangle.
+  volume, then the order field; below 160 its times go, below 24 the bar. With the seek bar on its
+  row, a custom list is dropped from the right, whatever comes last (D-045). Painting and hit
+  testing skip an empty rectangle.
 
+- **The items' menu** (`ui/toolmenu.rs`, D-045): a right press and release on an item opens the
+  `ctxmenu` cascade (`tool_menu` holds its target): Replace with ▸ and Add after it ▸ list the items
+  the toolbar lacks (Pause not beside one Play/Pause; an empty one is drawn disabled), Remove, Move
+  left and right (disabled at the ends), Reset toolbar (disabled at the default). On the toolbar's
+  empty part: Add ▸ and Reset. `tool_target` decides: a button, the order field or the volume and
+  its text are items; the seek block in the toolbar (times, bar and the gaps), ≡ and the menu bar's
+  titles are not the toolbar's. Beside one Play/Pause the menu judges by what shows
+  (`ToolList::visible`); every edit works on units, an item and the hidden items right after it
+  (`ToolList::units`), so Pause stays after Play. `run_tool_menu` edits `Look::toolbar`, saves the
+  look (`look_set`) and applies it, so the layout follows at once.
 - **Buttons:** Play is "unpause if paused, else start". Stop and Pause are dimmed while stopped. Play
   is tinted while playing, Pause while paused (two buttons only).
 - **Playback order:** a dropdown of foobar2000's playback orders (`order_names`), opened as a popup
-  menu; the active one is checked. Choosing sends `Action::Order(i)`. `refresh` re-reads the list only
+  menu; the active one is checked. Its fill is the bar halfway to the page (`Skin.field_fill`),
+  its line the bar a sixth toward the text (`look::field_line`), its foot on a light scheme 30%
+  further toward the text: drawn from the bar, it fits every theme and is part glass under the
+  backdrop (D-045). Choosing sends `Action::Order(i)`. `refresh` re-reads the list only
   when it is empty, or when the active order moved and no popup is open; opening the dropdown
   (`open_order_menu`) re-reads it every time.
 - **Volume:** foobar2000's -100..0 dB mapped with a square-root curve, `dB = -100 (1-t)^2`, so the

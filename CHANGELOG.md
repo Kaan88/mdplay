@@ -110,6 +110,11 @@ No version has been released yet: rename this section when the first one is, and
 - The backdrop through the whole window (Look..., Material, Backdrop reaches: Whole window): the
   panes let through less than the bars (Through the panes, 35% by default) and the playlist its
   own amount (Through the playlist, 0% for solid); the menus and the Look dialog stay solid.
+- The toolbar's items by right click: replace an item with one the toolbar does not show,
+  remove it, move it left or right, add one after it, or reset the toolbar; on its empty part,
+  add one at the end. The order is kept with the look. The playback order field is drawn from
+  the toolbar's own colour, so it sits in every theme and look file and lets the backdrop through
+  as the toolbar does.
 - Type-to-find in the playlist: once the playlist has been clicked, typing the start of an
   artist, album or title moves to the next track that matches; the same letter again goes on to
   the next one, and a pause of a second starts afresh.
