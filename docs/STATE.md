@@ -3,7 +3,7 @@
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
 `docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-25 on `main`, through
-D-039 (hosted Default UI elements), with shared `wk/menulook` pinned.
+D-040 (mdplay's own spectrum and peak meter), with shared `main` 80fa8b4 pinned.
 
 ## Branches
 
@@ -11,9 +11,9 @@ The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phase 1, the
 machinery, Phase 2's layout tree and saved layout, Phase 3's playlist view (columns, album groups,
 right-click menu, album art), Layout Editing Mode, the look's steps L1 to L7 (D-024 to D-034),
 type-to-find (D-035), drag and drop (D-036), playlist tabs (D-037), the command palette
-(D-038) and hosted Default UI elements (D-039), each pushed under the owner's roadmap goal once an Opus review passed it. `ui-rs` and `mockup/` pin shared
+(D-038), hosted Default UI elements (D-039) and mdplay's own spectrum (D-040), each pushed under the owner's roadmap goal once an Opus review passed it. `ui-rs` and `mockup/` pin shared
 `main` at 80fa8b4, the owner's merge of `wk/menulook` (PR #11: menus, shadows, the form's style,
-`round_off`, `outline`, with `feat/anim`); the 114 shots are pixel-identical to the old pin's.
+`round_off`, `outline`, with `feat/anim`); the shots were pixel-identical to the old pin's.
 No local `[patch]` is in use. CI does not build `mockup/`: check it by hand.
 The pushed history was scrubbed of personal data; an older local clone must not be pushed.
 
@@ -62,26 +62,26 @@ command by its path and shortcut (shared `palette`); typing narrows it, Enter or
 **Hosted elements** (D-039, Phase 4's first slice): any of foobar2000's Default UI elements
 takes a slot (`dui.<guid>`), offered by group in the layout menu, a child window in its pane,
 themed through the element callback, cut around mdplay's popups, its settings kept per element.
+**The spectrum** (D-040): the Spectrum pane draws the prototype's 48 bars and L/R peak meters with
+the Painter from foobar2000's visualisation stream, 30 frames a second only while it shows and
+plays or still falls; a frame of it alone paints and sends its pane alone.
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
-album, collapsing, an art column setting, the Painter's spectrum and peak meter (Phase 4), rows
-dragged out of mdplay, keyboard access to the tabs.
+album, collapsing, an art column setting, rows dragged out of mdplay, keyboard access to the tabs.
 
-**Tests: 700** unit tests (beside each module), the shot runner (114 states) and the shim's
+**Tests: 721** unit tests (beside each module), the shot runner (119 states) and the shim's
 `pure_test`. Every fix has a test that fails with it reverted. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
 
-Verified on Windows for hosted elements (2026-11-25): fmt and clippy clean; 700 tests and
-`pure_test` (22 reversions probed, the review's fixes too, each fails a test); the three `dui-*`
-shots looked at; in the testbed (posted messages) the layout menu listed the real catalogue by group
-(DSP, Media Library Viewers, Playback Visualization, Playlist Renderers, Selection Information,
-Utility), the Console was placed in a pane, kept across a restart with its settings, and cut around
-the open palette and restored when it closed; under Wine 10 (the VM, Xvfb) the same menu,
-foobar2000's Direct2D Spectrum hosted and drawn, cut by the palette, hidden behind another tab and
-kept across a restart (still, no audio: the VM has no sound card). Acrylic's flicker on hover fixed
-and seen gone by the owner. Earlier: the palette, tabs, row drags, type-to-find, L5 to L7, menus,
-Alt, F10.
+Verified on Windows for the spectrum (2026-11-25): fmt and clippy clean; 721 tests and
+`pure_test` (39 reversions probed, each fails a test); the five `spectrum*` shots looked at; in
+the testbed, playing silence with the Spectrum tab in front, the stream answered (1024 bins at
+44.1 kHz) and was let go once paused. Not seen: bars moving with real audio, the spectrum on Wine.
+Hosted elements (D-039): the real catalogue by group, the Console placed, kept across a restart,
+cut around the palette; on Wine 10 the Direct2D Spectrum hosted, cut, hidden, kept. Acrylic's
+flicker fixed and seen gone by the owner. Earlier: the palette, tabs, row drags, type-to-find,
+L5 to L7, menus, Alt, F10.
 **Rule 7 breaches:** a posted maximize (L6), `/runcmd` (tabs): windows on the owner's monitor.
 
 Not verified:
@@ -111,11 +111,11 @@ Not verified:
 
 | Budget | Target | Measured |
 |---|---|---|
-| Startup time | under 50 ms | shim's `ui_init` (first paint not included). L2: 7.93–10.95 ms warm (28–37 ms before the titles' measure moved to the first paint, which loads the font as before L2). 2a, cold: empty 5.6–6.3 ms; 2000 items 10.5–16.2 ms; 20 000 items 10.1–17.1 ms (groups on the worker). 2b, empty: 4.28 ms. 2c, 24 items with covers: 6.06–10.78 ms warm, 44.24 ms on the first start after installing the DLL (cold page cache); requests are only queued in `init`, nothing decodes on the main thread. L1: 7.54–9.28 ms. L3: 7.77–8.84 ms. L6: 6.66–7.94 ms (three warm starts). L7: 6.74–7.38 ms (four). Type-to-find: 7.67–8.96 ms (four; it adds nothing at start). Drag and drop: 7.20–8.28 ms (three; `DragAcceptFiles` is its one call at start). Playlist tabs: 7.27–9.41 ms (three, before the review's fixes; one read of the playlists at start). Palette: 7.16–10.83 ms (three; nothing at start); opening it builds 75 rows in 0.78–4.41 ms. Hosted elements: 7.57 and 8.55 ms (two starts) with a Console in the layout (the catalogue read and the instance made at the first paint, not in `init`). L4 not timed: it adds an animator and a clock read, no host call |
-| Private memory added | under 15 MiB | not measured against Default UI. mdplay's testbed at 20 000 items (2a): 12.9 MiB stopped, 21.5 MiB playing. 2c, 24 items: 12.5 MiB without covers, 12.7–13.2 MiB with them cached; a 3000x3000 decode peaks 26 MiB above that for its 60 ms (10 ms samples). L1: 12.8 MiB stopped, 21.3 playing (the DLL 3647 KB, 3256 before). L2: 12.8 stopped, 20.9 playing. L4: 12.8 stopped, 20.9 playing (the DLL 3801 KB). L5 with Cards: 13.0 stopped, 21.3 playing. L6: 12.9 stopped, 21.4 playing (the DLL 3828 KB). L7 (Acrylic asked for, unfocused): 13.0 stopped, 21.0 playing (the DLL 3846 KB); while frosted a buffer of the largest frosted area is kept (about 0.6 MB at 1100x700, 2.5 MB with Cards). Type-to-find: 13.2 stopped, 21.2 playing (the DLL 3852 KB). Drag and drop: 13.2 stopped, 21.2 playing (the DLL 3876 KB). Playlist tabs: 13.3–13.6 stopped, 21.1–21.2 playing (the DLL 3912 KB). Palette: 13.0 stopped, 20.9 playing (the DLL 3982 KB). Hosted elements, a Console in the layout: 13.5 stopped, 21.3 playing (the Console's own cost included; the DLL 4052 KB) |
-| Frame time | under 8 ms at 1100x700, at 100% and 150% | warm paint into the bitmap (release, LTO): `dui-editing` 1.09 ms, `dui-missing` 1.04, `dui-edit-menu` 1.84 (a hosted element draws itself, outside this); `palette` 3.5 ms, `-query` 2.0, `-light` 3.6, **`-150` 7.8–10.2, over budget** (the shared card shadow; 3.9 with a one-line shared fix, not committed, the owner's call); `playlist-tabs*` and `playlists-manager*` 0.98–2.29 ms (the menu the most), `playlist-drag` 1.04 ms, `playlist-find` 1.11 ms; a search on a key: 0.1 ms found near, 17.7–23.8 ms over 20 000 items with no match; `backdrop-*` 1.10–1.81 ms, `-150` 2.49, plus 0.28 ms keying at the blit; `caption-*` 1.41–1.95 ms, `caption-150` 2.37; `depth-cards` 1.52 ms, `-150` 3.32, `layout-edit-cards` 1.87; `motion-*` mid-motion 0.87–1.60 ms, `motion-tab` (a pane rising) 2.61; `tools-*` 0.77–1.21 ms, `tools-np-150` 2.42; `menubar-*` 1.09–1.39 ms, `menubar-150` 3.30; `look-dialog` 2.57 ms, `-150` 5.75 (14.2 before shared f6e10ea), `-150-max` (largest corners, shadow 100%) 5.64, `menu-open-150-max` 2.59, the other `look-*` 1.02 to 2.08, `order-open` 1.20, `menu-open` 1.14; `layout-edit-150` 2.42; `playlist-art-150` 2.46; `playlist-menu-150` 2.92; a 500-row menu level 2.40; older states under 2.4 ms |
+| Startup time | under 50 ms | shim's `ui_init` (first paint not included). Spectrum: 8.14 and 9.85 ms (two starts; nothing at start). L2: 7.93–10.95 ms warm (28–37 ms before the titles' measure moved to the first paint, which loads the font as before L2). 2a, cold: empty 5.6–6.3 ms; 2000 items 10.5–16.2 ms; 20 000 items 10.1–17.1 ms (groups on the worker). 2b, empty: 4.28 ms. 2c, 24 items with covers: 6.06–10.78 ms warm, 44.24 ms on the first start after installing the DLL (cold page cache); requests are only queued in `init`, nothing decodes on the main thread. L1: 7.54–9.28 ms. L3: 7.77–8.84 ms. L6: 6.66–7.94 ms (three warm starts). L7: 6.74–7.38 ms (four). Type-to-find: 7.67–8.96 ms (four; it adds nothing at start). Drag and drop: 7.20–8.28 ms (three; `DragAcceptFiles` is its one call at start). Playlist tabs: 7.27–9.41 ms (three, before the review's fixes; one read of the playlists at start). Palette: 7.16–10.83 ms (three; nothing at start); opening it builds 75 rows in 0.78–4.41 ms. Hosted elements: 7.57 and 8.55 ms (two starts) with a Console in the layout (the catalogue read and the instance made at the first paint, not in `init`). L4 not timed: it adds an animator and a clock read, no host call |
+| Private memory added | under 15 MiB | not measured against Default UI. mdplay's testbed at 20 000 items (2a): 12.9 MiB stopped, 21.5 MiB playing. 2c, 24 items: 12.5 MiB without covers, 12.7–13.2 MiB with them cached; a 3000x3000 decode peaks 26 MiB above that for its 60 ms (10 ms samples). L1: 12.8 MiB stopped, 21.3 playing (the DLL 3647 KB, 3256 before). L2: 12.8 stopped, 20.9 playing. L4: 12.8 stopped, 20.9 playing (the DLL 3801 KB). L5 with Cards: 13.0 stopped, 21.3 playing. L6: 12.9 stopped, 21.4 playing (the DLL 3828 KB). L7 (Acrylic asked for, unfocused): 13.0 stopped, 21.0 playing (the DLL 3846 KB); while frosted a buffer of the largest frosted area is kept (about 0.6 MB at 1100x700, 2.5 MB with Cards). Type-to-find: 13.2 stopped, 21.2 playing (the DLL 3852 KB). Drag and drop: 13.2 stopped, 21.2 playing (the DLL 3876 KB). Playlist tabs: 13.3–13.6 stopped, 21.1–21.2 playing (the DLL 3912 KB). Palette: 13.0 stopped, 20.9 playing (the DLL 3982 KB). Hosted elements, a Console in the layout: 13.5 stopped, 21.3 playing (the Console's own cost included; the DLL 4052 KB). Spectrum shown: 13.5 stopped, 22.9 playing (foobar2000 keeps audio for the stream; the DLL 4076 KB) |
+| Frame time | under 8 ms at 1100x700, at 100% and 150% | warm paint into the bitmap (release, LTO): `spectrum` 1.13 ms whole, `-light` 1.07, `-cards` 1.51, `-150` 2.28, `-still` 1.00 (fast build; a frame of the pane alone paints less); `dui-editing` 1.09 ms, `dui-missing` 1.04, `dui-edit-menu` 1.84 (a hosted element draws itself, outside this); `palette` 3.5 ms, `-query` 2.0, `-light` 3.6, **`-150` 7.8–10.2, over budget** (the shared card shadow; 3.9 with a one-line shared fix, not committed, the owner's call); `playlist-tabs*` and `playlists-manager*` 0.98–2.29 ms (the menu the most), `playlist-drag` 1.04 ms, `playlist-find` 1.11 ms; a search on a key: 0.1 ms found near, 17.7–23.8 ms over 20 000 items with no match; `backdrop-*` 1.10–1.81 ms, `-150` 2.49, plus 0.28 ms keying at the blit; `caption-*` 1.41–1.95 ms, `caption-150` 2.37; `depth-cards` 1.52 ms, `-150` 3.32, `layout-edit-cards` 1.87; `motion-*` mid-motion 0.87–1.60 ms, `motion-tab` (a pane rising) 2.61; `tools-*` 0.77–1.21 ms, `tools-np-150` 2.42; `menubar-*` 1.09–1.39 ms, `menubar-150` 3.30; `look-dialog` 2.57 ms, `-150` 5.75 (14.2 before shared f6e10ea), `-150-max` (largest corners, shadow 100%) 5.64, `menu-open-150-max` 2.59, the other `look-*` 1.02 to 2.08, `order-open` 1.20, `menu-open` 1.14; `layout-edit-150` 2.42; `playlist-art-150` 2.46; `playlist-menu-150` 2.92; a 500-row menu level 2.40; older states under 2.4 ms |
 | Art jobs | off the main thread | fetch 0.9–1.2 ms; decode and fit of a cover 1.6–2.5 ms, of a 3000x3000 one 60 ms; no art 0.5 ms |
-| CPU at idle | nothing while stopped, paused or minimized | 2a, `measure.ps1`, 45 s per state, 20 000 items: stopped 0.03%, paused 0.07%, minimized 0.00%, playing 0.90%. 2c: stopped with covers cached, 0 ms over 45 s. L1: stopped 0 ms (0.00%), paused 0.07%, stopped and minimized 0.03%, playing 0.80%, playing minimized 0.38%. L2 (two runs): stopped 78 then 16 ms over 45 s (0.17%, 0.03%), paused 0.07% and 0.03%, minimized 0.03% and 0.00%, playing 1.0–1.3%, playing minimized 0.45–0.49%. L4 (final build): stopped 31 ms over 45 s (0.07%), paused 62 ms (0.14%), stopped minimized 16 ms (0.03%), playing 1.32%, playing minimized 0.42%; an earlier L4 build gave stopped and paused 0 ms. L6 (30 s per state): stopped 0 ms, paused 16 ms (0.05%), stopped minimized 0, playing 1.72%, playing minimized 0.21%. L7 (30 s, final build, unfocused): stopped 16 ms (0.05%), paused 47 ms (0.16%), stopped minimized 0, playing 1.46%, playing minimized 0.31%; two earlier builds: stopped and paused 0 to 31 ms. Type-to-find (30 s): stopped 16 ms, paused 47 ms, stopped minimized 16 ms, playing 1.93%, playing minimized 0.31% (it adds no per-frame work; the playing figure varies run to run). Drag and drop (30 s, two builds): stopped 0 and 16 ms, paused 0 and 16, stopped minimized 0 and 16, playing 1.25% and 1.61%, playing minimized 0.36% and 0.52% (nothing runs without a drag). Playlist tabs (30 s, two runs): stopped 78 and 31 ms, paused 31 and 31, stopped minimized 0 and 0, playing 1.77%, playing minimized 0.31% and 0.52% (no timer; a read only after an event). Palette (30 s): stopped 31 ms, paused 31, stopped minimized 0, playing 1.25%, playing minimized 0.26%. Hosted elements (30 s, a Console in the layout): stopped 47 ms, paused 16, stopped minimized 31, playing 1.61%, playing minimized 0.47% (mdplay places only on a change; the Console's own work included) |
+| CPU at idle | nothing while stopped, paused or minimized | 2a, `measure.ps1`, 45 s per state, 20 000 items: stopped 0.03%, paused 0.07%, minimized 0.00%, playing 0.90%. 2c: stopped with covers cached, 0 ms over 45 s. L1: stopped 0 ms (0.00%), paused 0.07%, stopped and minimized 0.03%, playing 0.80%, playing minimized 0.38%. L2 (two runs): stopped 78 then 16 ms over 45 s (0.17%, 0.03%), paused 0.07% and 0.03%, minimized 0.03% and 0.00%, playing 1.0–1.3%, playing minimized 0.45–0.49%. L4 (final build): stopped 31 ms over 45 s (0.07%), paused 62 ms (0.14%), stopped minimized 16 ms (0.03%), playing 1.32%, playing minimized 0.42%; an earlier L4 build gave stopped and paused 0 ms. L6 (30 s per state): stopped 0 ms, paused 16 ms (0.05%), stopped minimized 0, playing 1.72%, playing minimized 0.21%. L7 (30 s, final build, unfocused): stopped 16 ms (0.05%), paused 47 ms (0.16%), stopped minimized 0, playing 1.46%, playing minimized 0.31%; two earlier builds: stopped and paused 0 to 31 ms. Type-to-find (30 s): stopped 16 ms, paused 47 ms, stopped minimized 16 ms, playing 1.93%, playing minimized 0.31% (it adds no per-frame work; the playing figure varies run to run). Drag and drop (30 s, two builds): stopped 0 and 16 ms, paused 0 and 16, stopped minimized 0 and 16, playing 1.25% and 1.61%, playing minimized 0.36% and 0.52% (nothing runs without a drag). Playlist tabs (30 s, two runs): stopped 78 and 31 ms, paused 31 and 31, stopped minimized 0 and 0, playing 1.77%, playing minimized 0.31% and 0.52% (no timer; a read only after an event). Palette (30 s): stopped 31 ms, paused 31, stopped minimized 0, playing 1.25%, playing minimized 0.26%. Hosted elements (30 s, a Console in the layout): stopped 47 ms, paused 16, stopped minimized 31, playing 1.61%, playing minimized 0.47% (mdplay places only on a change; the Console's own work included). Spectrum shown (20 s): stopped 0 ms, paused 0, playing 0.78%, playing minimized 0, stopped minimized 16 ms |
 | Launch path | `init` creates a window and paints once | plus one `cfg_string` read, one bounded parse, one group pass (up to 2000 items) or a handle snapshot, and at most 8 queued art requests. Layout Editing Mode adds nothing here and was not measured for startup, memory or idle CPU: it starts off with an empty history, has no timer, and its history (at most 1 MiB a side) is freed on leaving |
 
 ## Known problems and open items
@@ -123,8 +123,9 @@ Not verified:
 - **While editing, a faint chip's name overlaps the pane's text** (D-023); its hover is stale after
   an undo or resize.
 - **A hosted element's colours are its own reading of ours**: the Console lightens the page it is
-  given for its log box (D-039); one drawn with Direct2D is not frosted. **Two "Console"s, "Spectrum"s**: mdplay's placeholders and foobar2000's elements
+  given for its log box (D-039); one drawn with Direct2D is not frosted. **Two "Console"s, "Spectrum"s**: mdplay's own and foobar2000's elements
   share names in the layout menu and the tabs (the owner's call, D-039).
+- **The spectrum's lowest bars pair up** (a bin is 21.5 Hz); minimized, it holds the stream (D-040).
 - **The art column has no setting** (hide, size), and **a cover changed on disk shows after a
   restart** (D-021). Covers smaller than 88 px are drawn at their own size, not enlarged.
 - **The cover accent needs the art column** (a flat view, a narrow window or a hidden playlist
@@ -137,13 +138,12 @@ Not verified:
 - **A change between the first load and `on_init` that keeps the item count** is not seen by the
   groups until the next change; **a build whose completion could not be posted** stays pending
   (D-018). **Page Up/Down move a page of items**, not of rows.
-- **Tabs are mouse-only**; **the layout is not a file** (D-015); **a type-to-find test once failed
-  on the desktop's real modifiers** (`GetKeyState`). **Core dialogs** are real windows.
-- **Phase 1 gaps**: no tooltips; `show_now_playing` does nothing; `hide` minimizes; the playing
-  row is not scrolled into view; **`foo_ui_std.dll` cannot be removed** from a 2.26.3 install.
+- **Tabs are mouse-only**; **the layout is not a file** (D-015); **core dialogs** are real
+  windows. **Phase 1 gaps**: no tooltips; `show_now_playing` does nothing; `hide` minimizes; the
+  playing row is not scrolled into view; **`foo_ui_std.dll` cannot be removed** (2.26.3).
 
 ## Next
 
 1. **The owner looks at L1 to L7 and what followed** (each passed milestone's DLL is installed).
-2. Phase 4's rest (`docs/PLAN.md`): mdplay's own spectrum and peak meter, as `mockup/html` draws
-   them; last, the full Wine check (D-019).
+2. Phase 4's rest (`docs/PLAN.md`): the owner's WebView panels checked as they are; then Phase 5,
+   mdplay's own WebView element; last, the full Wine check (D-019).

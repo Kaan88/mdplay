@@ -1161,3 +1161,43 @@ they are under Wine (`docs/PLAN.md`).
 Would overturn it: an element that cannot live with its region cut or its window hidden (then
 mdplay's popups would become windows of their own), Wine failing to host child windows, or the
 owner wanting the stock Console and Properties in place of mdplay's placeholders of those names.
+
+## D-040. mdplay's own spectrum and peak meter, drawn with the Painter
+
+**2026-11-25.** Phase 4's second slice (`docs/PLAN.md`): the `spectrum` slot, until now a
+placeholder named Spectrum, draws the prototype's Spectrum pane (`mockup/html/app.js`, `drawSpec`)
+with the Painter, so it shows under Wine where foobar2000's Direct2D visualisations do not.
+Replaces nothing.
+
+- **One pane, both:** the bars and, in a column at its right, the left and right peak meters, as
+  the prototype has them. There is no separate peak meter element.
+- **The data** is foobar2000's visualisation stream (`visualisation_manager::create_stream`, the
+  new FFT), read through `mdp_host_vis_read`: a 2048-point spectrum at the playing moment, 1024
+  bins, each the loudest channel's magnitude; and each channel's peak over the last 1/30 s of
+  samples. Nothing is copied or kept on the C++ side beyond the stream itself.
+- **The bars:** 48, log-spaced from 30 Hz to 16 kHz, each the loudest bin of its range (at least
+  the one bin it starts in, so the low bars, narrower than a bin, share theirs); a bin at -72 dB or
+  less is no bar, -12 dB or more a full one. **The meters:** -48 dB empty, 0 dB full.
+- **The motion is the prototype's:** a bar rises 60% of the way each frame and falls 1.6 of the
+  pane's height a second; a cap holds half a second, then falls 0.7 a second; a meter jumps up,
+  falls 1.2 a second, its cap 0.4. 30 frames a second on the shared frame timer, a step never
+  longer than a twentieth of a second (the prototype's bound).
+- **The pane is the page**, as the prototype's `.pane`, so it joins its active tab; bars and meters
+  have their top corners rounded and stand square on the baseline. The frequencies under the bars
+  are written where they fall on the log scale (100 Hz at 19%, 1 kHz at 56%, 10 kHz at 93%), not
+  at the prototype's fixed quarters, which do not match its own scale.
+- **When it runs:** only while its pane shows (a split's slot or the active tab), never in Layout
+  Editing Mode. Playing, it reads each frame; paused or stopped it reads nothing and falls to rest,
+  and once nothing moves the frames stop and the stream is let go (`mdp_host_vis_close`), as when
+  the pane is hidden. A minimized window is not painted, so its frames stop at once; the stream is
+  held until it shows again.
+- **A frame of the spectrum alone** (nothing else moving, no popup, no drag, not editing) paints
+  only its pane into the bitmap, with what a whole paint lays over it (the card's corners and
+  border, the bars' cast shadow, the backdrop's marks), and sends only that rectangle to the
+  window, keying only the frosted part inside it; the picture is the same as a whole paint's. Otherwise the window is painted whole as before.
+
+Known: the stream's resolution makes the lowest bars pairs of equal height (a bin is 21.5 Hz at
+44.1 kHz). foobar2000's own Spectrum keeps its name too, so the layout menu can list two.
+
+Would overturn it: the owner wanting a finer bass (a larger FFT, a few more microseconds a frame),
+a separate peak meter element, different ranges, or the cost while playing growing past the budget.

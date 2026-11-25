@@ -123,8 +123,12 @@ No version has been released yet: rename this section when the first one is, and
   one) in the layout: Layout Editing Mode's menus offer them by group, each lives in its pane as a
   child window, follows its tabs, is cut around mdplay's menus and the palette, and keeps its own
   settings across restarts.
-- 700 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws a hundred and fourteen interface states to PNG without a window, and CI on Windows
+- mdplay's own spectrum and peak meter in the Spectrum pane, drawn by mdplay itself so it shows
+  under Wine too: 48 bars from 30 Hz to 16 kHz with caps that hold and fall, and left and right
+  meters. It runs only while its pane shows and something plays or still falls, and costs nothing
+  otherwise.
+- 721 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws a hundred and nineteen interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

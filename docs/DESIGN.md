@@ -962,6 +962,44 @@ take the focus back (`take_focus`); the shim's `focus_back` gives it to mdplay's
 element holding it is hidden or destroyed, and `request_activation` is refused in Layout Editing
 Mode.
 
+## The spectrum and peak meter
+
+D-040. `spectrum.rs` (pure: the bands, the levels and their motion, the drawing) and `ui/vis.rs`
+(when it reads and paints); the shim's side is `component/src/vis.cpp`.
+
+- **The read** (`host::vis_read`, `mdp_host_vis_read`): the stream is made at the first read
+  (`KStreamFlagNewFFT`); `get_absolute_time`, then `get_spectrum_absolute` with `MDP_VIS_FFT`
+  (2048) gives 1024 bins per channel, folded to the loudest (`pure.h` `vis_bins`, NaN and
+  infinities as nothing, clamped to 1), and `get_chunk_absolute` over the last `MDP_VIS_PEAK_S`
+  (1/30 s) gives each channel's peak (`vis_peaks`; mono gives both). The rate comes back with them.
+  `mdp_host_vis_close` releases the stream; so does the shim's shutdown.
+- **The bands** (`spectrum::bands`): bar `b` covers 30 Hz × (16000/30)^(b/48) to the next; its
+  level is the loudest bin from the one its start falls in to the one past its end, in dB between
+  -72 and -12 (`db_level`). Bars above half the rate stay empty. The meters are each peak in dB
+  between -48 and 0.
+- **The levels** (`spectrum::Levels::step`): each frame steps the bars, caps and meters toward the
+  target (or toward nothing) by the prototype's rates, `dt` held to 0..0.05 s; it answers whether
+  anything is still above 0.001.
+- **The frames** (`App::vis_next`, `vis_frame`): due every `FRAME_MS` (33) while the pane shows
+  (`vis::shown_rect`: a split's slot, or the active tab's page) and it plays or still moves; not in
+  Layout Editing Mode. The frame timer is shared (`moving.next` is the earliest of the animator,
+  the row drag and the spectrum), so a frame more than 5 ms early is not a step. At rest the frames
+  stop and the stream is let go (`vis_rest`, `vis_close`).
+- **The pane alone** (`vis_alone`): when only the spectrum's frame waits (nothing animating, no
+  popup (the Look dialog is one), drag, rename, split hover or Layout Editing Mode), `paint` paints
+  just the pane (`paint_vis`, clipped): the spectrum, then with Cards `card_over` on what holds it
+  (`vis::shown_rect` gives the slot or the whole stack), then `cast_shadows`, then the backdrop's
+  marks inside the pane (`frost::mark_chrome_within`), the order of a whole paint, so the pixels
+  and their alpha are the same. `win.rs` invalidates just its device rectangle (`vis_dirty_px`),
+  and `blit_frosted` keys and sends only the frosted parts inside the paint's update rectangle
+  (`area_in_paint`). Any other change paints the window whole, the spectrum with it.
+- **The drawing** (`spectrum::paint`, as `drawSpec`): the page, in every depth; the canvas 16 px
+  in from the sides and 10 from the top and bottom; bars in the accent at 0.9, top corners of half
+  the look's radius up to 3 and square feet (`stand`), caps 2 px in the muted colour at 0.75; 30,
+  100, 1k and 10k under them at 10 px, where they fall on the scale; at the right a 40 px column with the L and R meters
+  (9 px wide, 14 apart) on a track of 6% white (dark) or black (light), filled in the accent, with
+  muted caps.
+
 ## The status bar
 
 Left-aligned muted text. While playing, the title-format
