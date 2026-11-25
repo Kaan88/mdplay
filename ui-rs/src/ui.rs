@@ -2067,11 +2067,14 @@ mod tests;
 /// Whether the bars cast their shadow onto the panes `main`: with tones and shadows, a strength
 /// above 0 and panes at least 24 px high. When they do not, a hairline ends the bars instead.
 fn casts_shadows(skin: &Skin, main: Rect) -> bool {
-    skin.depth == Depth::TonesShadows && shadow_strength(skin) >= MIN_CAST && main.h >= 24.0
+    skin.depth == Depth::TonesShadows && skin.shadow >= MIN_CAST && main.h >= 24.0
 }
 
-/// The weakest cast shadow drawn: below it the first row moves the page by a level or two, too
-/// little to mark where the bars end, so the hairline marks it instead.
+/// The weakest shadow setting that casts: below it the first row moves a dark page by a level or
+/// two, too little to mark where the bars end, so the hairline marks it instead. It is the
+/// setting, not the strength after a light page's 0.45, so a light page casts from the same
+/// setting (it shows there sooner: at 15% a white page moves by about five levels). NaN casts
+/// nothing.
 const MIN_CAST: f32 = 0.15;
 
 /// The cast shadow's strength: the look's, under half on a light page; 0 for nonsense.

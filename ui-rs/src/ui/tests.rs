@@ -3723,6 +3723,17 @@ fn the_bars_keep_their_hairline_when_no_shadow_is_cast() {
     a.apply_look();
     a.paint();
     assert_ne!(frame_rgb(&a, x, y), a.skin.pal.line, "shadows at 20%");
+    // A light page casts from the same setting, though its shadow is under half as dark.
+    a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
+    a.look.base.shadow = 0.3;
+    a.apply_look();
+    a.paint();
+    assert!(!a.skin.pal.dark);
+    assert_ne!(
+        frame_rgb(&a, x, y),
+        a.skin.pal.line,
+        "light, shadows at 30%"
+    );
     fake::reset();
     let mut low = App::new(1.0, 1100, 120);
     low.look.depth = theme::Depth::TonesShadows;
