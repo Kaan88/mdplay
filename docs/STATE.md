@@ -3,16 +3,18 @@
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
 `docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-25 on `main`, with the look's
-first step (L1, D-024, D-025) on shared `wk/menulook`.
+first step (L1, D-024, D-025, D-026) on shared `wk/menulook`.
 
 ## Branches
 
 The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phase 1, the releases
 machinery, Phase 2's layout tree and saved layout, Phase 3's playlist view (columns, album groups,
 right-click menu, album art), Layout Editing Mode and the look as a setting (L1); none of it since
-slice 2a is pushed (pushing is the owner's). `ui-rs` and `mockup/` pin shared
-a9b9890, the tip of `wk/menulook` (`appearance`, joined menus, a menu's shadow strength, a cheaper
-dialog shadow; roadmap L11, L12), pushed and not merged into `feat/anim`.
+slice 2a is pushed (pushing is the owner's). `ui-rs` and `mockup/` pin shared a9b9890 on
+`wk/menulook` (`appearance`, joined menus, a menu's shadow strength; roadmap L11, L12). **The soft
+shadows (D-026) are in later, unpushed `wk/menulook` commits**, reached through the untracked
+`[patch]` in a repository-root `.cargo/config.toml`: `main` since 2698825 does not build from a fresh
+clone until the owner pushes the branch and the pin moves. `Cargo.lock` is left as it was.
 The pushed history was scrubbed of personal data; an older local clone must not be pushed.
 
 ## What is built
@@ -42,7 +44,9 @@ the title bar coloured through DWM; accent from the theme, Windows (re-read on
 `WM_SETTINGCHANGE`), the playing album's cover in the art column, or a hex; corners, shadow
 strength, the bars' cast shadows, joined order and ☰ menus, menu rows, the playing row as tint,
 bar or rounded box, thin or full scrollbars. The default is the owner's (dark, album-art accent,
-bar rows, tones and shadows, joined). While the dialog is open it has every input; Alt chords and
+bar rows, tones and shadows, joined). Shadows are the prototype's box-shadows computed (D-026):
+menus, the joined tab, the dialog card and the album covers; the dialog in the prototype's style
+(neutral pills, small-capital headings). While the dialog is open it has every input; Alt chords and
 F10 go to Windows, never to foobar2000's shortcuts.
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a left click on a header
@@ -62,12 +66,13 @@ released; it covers up to Layout Editing Mode. `release.yml` and its recovery: `
 
 ## What was verified, and what was not
 
-Verified on Windows (2026-11-25, L1): fmt and clippy (`-D warnings`) clean; `cargo test --release`
-398 passed; `tests/shots.ps1` wrote 55 PNGs, the eleven `look-*` and `order-open`,
-`playlist-art` looked at; `build.ps1` built the DLL (3647 KB, 3256 before). Two cc-reviewer
-passes (medium, then high) found twelve faults, all fixed, each fix's test failing with it
-reverted (eighteen reverted-fix runs). Shared `wk/menulook`: the nine CI commands pass (1256 tests). On the pin a9b9890, with no
-`[patch]`: the same checks, 55 shots, the DLL (3648 KB) and the mockup's 197 tests.
+Verified on Windows (2026-11-25, L1 and D-026): fmt and clippy (`-D warnings`) clean; `cargo test
+--release` 408 passed; `tests/shots.ps1` wrote 58 PNGs, `look-dialog`, `order-open` and the covers
+compared side by side with the prototype captured in headless Edge; `build.ps1` built the DLL
+(3690 KB; 3256 before L1). Reviews (cc-reviewer, four passes) found faults, all fixed, each fix's
+test failing with it reverted. Shared `wk/menulook` at 075d4f7: the nine CI commands pass except
+`clipboard_round_trip`, which reads back another process's clipboard (it fails with no change to
+`platform.rs`; another session tests `feat/anim` on this PC at the same time).
 Earlier slices: `test-shim.ps1`; 2a to 2c and Layout Editing Mode seen on the testbed (headers and
 columns over real items, the worker path at 20 000 items, foobar2000's real menu, covers beside
 their albums, a dragged pane surviving a restart). L1 on the testbed: the dialog opened from ☰,
@@ -77,7 +82,8 @@ Light applied and the title bar turned light through DWM; `ui_init` 7.54 and 9.2
 Not verified:
 
 - **The look in foobar2000, beyond Dark and Light**: Warm, Cool, the cover and custom accents and
-  the system accent on `WM_SETTINGCHANGE` were seen in shots and unit tests only.
+  the system accent on `WM_SETTINGCHANGE` were seen in shots and unit tests only. D-026's shadows
+  were shown on the testbed for the owner to look at; nothing there was checked by a script.
   The joined ☰ menu at 125% and 150%: shared's tests only (a9b9890), no shot.
 - **Embedded art, and any type but JPEG and PNG** (only folder `cover.jpg` files were used). **A
   real 150% monitor** (shots and unit tests only). **A cover over the 4096 limit on the testbed.**
@@ -97,7 +103,7 @@ Not verified:
 |---|---|---|
 | Startup time | under 50 ms | shim's `ui_init` (first paint not included). 2a, cold: empty 5.6–6.3 ms; 2000 items 10.5–16.2 ms; 20 000 items 10.1–17.1 ms (groups on the worker). 2b, empty: 4.28 ms. 2c, 24 items with covers: 6.06–10.78 ms warm, 44.24 ms on the first start after installing the DLL (cold page cache); requests are only queued in `init`, nothing decodes on the main thread. L1: 7.54–9.28 ms |
 | Private memory added | under 15 MiB | not measured against Default UI. mdplay's testbed at 20 000 items (2a): 12.9 MiB stopped, 21.5 MiB playing. 2c, 24 items: 12.5 MiB without covers, 12.7–13.2 MiB with them cached; a 3000x3000 decode peaks 26 MiB above that for its 60 ms (10 ms samples). L1: 12.8 MiB stopped, 21.3 playing (the DLL 3647 KB, 3256 before) |
-| Frame time | under 8 ms at 1100x700, at 100% and 150% | warm paint into the bitmap: `look-dialog` 2.56 ms, `-150` 5.48 (14.2 before shared f6e10ea), the other `look-*` 0.96 to 1.27, `order-open` 1.27, `menu-open` 1.20; `layout-edit-150` 2.31; `playlist-art-150` 2.62; `playlist-menu-150` 3.37; a 500-row menu level 2.07; older states under 2.4 ms |
+| Frame time | under 8 ms at 1100x700, at 100% and 150% | warm paint into the bitmap: `look-dialog` 2.52 ms, `-150` 5.42 (14.2 before shared f6e10ea), `-150-max` (largest corners, shadow 100%) 5.51, `menu-open-150-max` 2.52, the other `look-*` 0.96 to 1.27, `order-open` 1.27, `menu-open` 1.20; `layout-edit-150` 2.31; `playlist-art-150` 2.62; `playlist-menu-150` 3.37; a 500-row menu level 2.07; older states under 2.4 ms |
 | Art jobs | off the main thread | fetch 0.9–1.2 ms; decode and fit of a cover 1.6–2.5 ms, of a 3000x3000 one 60 ms; no art 0.5 ms |
 | CPU at idle | nothing while stopped, paused or minimized | 2a, `measure.ps1`, 45 s per state, 20 000 items: stopped 0.03%, paused 0.07%, minimized 0.00%, playing 0.90%. 2c: stopped with covers cached, 0 ms over 45 s. L1: stopped 0 ms (0.00%), paused 0.07%, stopped and minimized 0.03%, playing 0.80%, playing minimized 0.38% |
 | Launch path | `init` creates a window and paints once | plus one `cfg_string` read, one bounded parse, one group pass (up to 2000 items) or a handle snapshot, and at most 8 queued art requests. Layout Editing Mode adds nothing here and was not measured for startup, memory or idle CPU: it starts off with an empty history, has no timer, and its history (at most 1 MiB a side) is freed on leaving |
@@ -130,8 +136,9 @@ Not verified:
 
 ## Next
 
-1. **The owner looks at L1** (`tests/shots.ps1`, the `look-*` shots). Shared `wk/menulook` waits
-   for the owner to merge it into `feat/anim`.
+1. **The owner looks at L1 with D-026's shadows** (the testbed, `tests/shots.ps1`), then pushes
+   shared `wk/menulook`; the pin moves to its tip and the local `[patch]` goes. Merging it into
+   `feat/anim` is the owner's.
 2. **The look, L2 to L7** (`docs/PLAN.md`): the menu bar next.
 3. The rest of Phase 3: inline search, drag and drop, playlist tabs.
 4. Last: the Wine check of everything (D-019), with a window manager.

@@ -198,13 +198,21 @@ prototype.
   and the wide thumb at rest. Tones and shadows adds one shadow under the toolbar onto the panes
   (12 px, 36% falling to nothing) and a shorter one above the status bar (8 px), an alpha per
   device row so it does not band, under half as dark on a light page; the shadow setting scales
-  both.
+  both. With that depth the bars have no hairline under them; it comes back whenever no shadow is
+  cast: a strength under 15% (too faint to mark the edge), or a list under 24 px high. Covers have the corners (at most 6) and the
+  prototype's soft shadow (`0 2px 8px 30%`), clipped to the art column and their album's rows
+  (`playlist::paint_soft_cover`, `Skin::soft_covers`).
 - **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
-  ☰ menu, the playlist's cascade and the layout menu alike. Joined, the order and ☰ menus open
+  ☰ menu, the playlist's cascade and the layout menu alike, with the shared soft shadow on
+  (`soft_shadow`, the prototype's popup shadow, D-026) and 11 px separators. The order field's
+  arrow points up while its menu is open. Joined, the order and ☰ menus open
   flush under their control (`Menu::around`) and the control is drawn as the menu's tab
   (`menu::join_under`, `join_over`), its label redrawn over it; a menu that could not open flush
   (no room below) is drawn apart.
-- **The Look dialog** (☰ > Look...) is the toolkit's `settings::Form` drawn over the window last.
+- **The Look dialog** (☰ > Look...) is the toolkit's `settings::Form` drawn over the window last,
+  in mdplay's form style (`look::form_style`: the card's corners are the look's + 2 with the soft
+  shadow, the chosen segment a neutral pill, headings in small capitals), restyled when the look
+  changes while it is open.
   Each change applies and saves at once; Escape, its close button or a click outside shuts it (that
   click, double click included, goes no further). While it is open it has the pointer, the wheel
   and every key, so foobar2000's shortcuts wait; F10 and Alt chords go to Windows alone

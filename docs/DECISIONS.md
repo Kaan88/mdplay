@@ -30,7 +30,7 @@ could otherwise make again, differently, without knowing.
 | Album art in the playlist | D-021 |
 | Layout Editing Mode | D-022 |
 | Faint name chips while editing | D-023 |
-| The look and its settings | D-024, D-025 |
+| The look and its settings | D-024, D-025, D-026 |
 
 ---
 
@@ -624,3 +624,34 @@ share (Phase 7's theme file) instead of a menu.
 Would overturn it: the owner wanting the submenu after all, a setting text that has to be shared
 with other apps (then it becomes Phase 7's look file), or the cover accent wanted in the flat view
 (it would need the playing track's art asked for on its own).
+
+## D-026. Shadows are the prototype's box-shadows, computed, not stacked boxes
+
+**2026-11-25.** Refines D-024 (the look) and D-025 (its shared pieces); both stand.
+
+The owner, looking at L1: "close but not exactly there. especially the drop shadows". Measured
+against the prototype at full resolution (headless Edge), the Look dialog's shadow was a black band
+(the toolkit's stacked boxes, each blended and rounded down, so a dimmed page went to 0 for 9 px),
+and menus' shadows were as tall above as below.
+
+- **A soft shadow is the CSS box-shadow it imitates**: a rounded box blurred by a Gaussian (sigma =
+  blur / 2), offset, blended once per pixel and rounded to nearest (shared `Painter::soft_shadow`,
+  `Shade::POPUP` = `0 8px 24px 55%, 0 2px 6px 35%`, `Shade::TAB`; ×0.45 on light pages). Under
+  the order menu and the covers it matches the prototype within 1/255. Corners are cut into strips
+  by the blur, not by the pixels, so a big corner costs no more than a small one (the dialog at
+  150% with the largest corners: 5.5 ms).
+- **Every one of them is an opt-in in shared** (`menu::Look::soft_shadow`,
+  `overlay::draw_dialog_card_with`, `settings::Style`): no other app's pixels change.
+- **mdplay draws as the prototype does**: menus, the joined tab and the dialog card cast the soft
+  shadow; the dialog's card has the corners + 2, its chosen segment is a neutral raised pill and its
+  headings small capitals; menu separators are 11 px; the order field's arrow points up while its
+  menu is open; covers have rounded corners and a shadow; under "tones and shadows" the bars end in
+  their shadow, not a hairline (the hairline comes back whenever no shadow is cast; under 15% none is,
+  since it would move the page by a level or two).
+- **Not matched, on purpose**: sliders and a two-way Joined/Apart instead of steppers and a toggle
+  (the shared form has no such rows yet), letter-spacing on headings (the painter has none), the
+  prototype's 13 px menu text (shared, every app's menus would change), and the dimmed backdrop
+  stays (the prototype has no modal dialog to compare with).
+
+Would overturn it: the owner preferring a lighter or heavier shadow than the prototype's (the
+Shadows setting already scales it), or a shadow showing in a profile run.
