@@ -134,7 +134,7 @@ Not verified:
 - **Playing costs more since D-043**: 1.4–2.0% with the Spectrum shown, 0.6% at 30 frames
   before, both with 2 s tracks (the bar steps at the display's rate; 0.1–0.5% with 240 s tracks in the default layout, D-046); on real audio the spectrum paints every frame. **No caret blink** (Look dialog, rename). **Motion left for later** (D-031): menu rows' hover
   fade, the bar row growing, the old pane fading, the scrollbar, the dialog's entrance. **The
-  look file has no fonts** (a shared opt-in, D-042).
+  look file has no fonts** (a shared opt-in, D-042). **Still open in shared** (D-049): an IME's composition while the colour picker is open, and the hover it keeps as it was when it opened.
 - **The menu stays inside mdplay's window**; **radio items show a check**; **the order dropdown and
   main menu stay open on focus loss.** **The palette at 150% is over the frame budget** (D-038; a
   one-line shared fix awaits the owner). **No marker while files are dragged over** the playlist (D-036); **rows cannot be dragged out**; **testbed captures lag** a frame or two.
