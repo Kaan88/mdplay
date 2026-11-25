@@ -116,8 +116,11 @@ No version has been released yet: rename this section when the first one is, and
   a double click renames it in place, the middle button removes it, dragging moves it, and a right
   click offers New playlist, Rename and Remove. Tracks dragged onto another playlist's tab are
   copied there. A Playlists pane lists them all with their track counts, for the layout.
-- 650 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws a hundred and seven interface states to PNG without a window, and CI on Windows
+- A command palette: Ctrl+Shift+P, or Command palette... in the menu, lists every command of
+  foobar2000's main menu by its path (File › New playlist) with its shortcut; typing narrows the
+  list and Enter or a click runs the command.
+- 679 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws a hundred and eleven interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

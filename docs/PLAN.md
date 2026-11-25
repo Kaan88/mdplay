@@ -101,8 +101,8 @@ component's commands, Spotify via foo_librespot.
 - [ ] Export/import of the layout text to a file (not needed now: the cfg_var carries it across a restart)
 - [x] Layout Editing Mode: replace, split, add as tab, remove, move by drag, cut and paste,
       undo and redo, reset to the default layout (D-022)
-- [ ] Menu bar built from `mainmenu_commands` (all components' items appear), command palette over the same
-      (the menu bar is done, L2 and D-028; the palette is not)
+- [x] Menu bar built from `mainmenu_commands` (all components' items appear), command palette over the same
+      (the menu bar L2 and D-028, the palette D-038)
 
 ### 3. Playlist elements
 - [x] Playlist view: virtualised, title-format columns, album grouping with art column, the owner's current columns

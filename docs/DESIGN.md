@@ -879,6 +879,40 @@ scale measures the titles at once. A hidden bar hides again when its menu
 closes, a command runs, the keyboard leaves the titles or the window loses activation. Selection
 and playlist changes do not close a main menu.
 
+## The command palette
+
+D-038. **The shim**: `mdp_host_mm_build_all(view, &gen)` releases any kept menu, takes the next
+generation and, for each top-level menu `mm_tops_read` found, instantiates a
+`mainmenu_manager_v2` (`tryGet`, one per menu), generates its tree with the same flags as
+`mdp_host_mm_build`; `mm_flatten_all` (`pure.h`, tested in `pure_test`) pushes each title as a
+popup row at depth 0 and flattens its tree under it with `mm_flatten(root, 1, …)`, command ids
+running on across the menus, and begins no menu at the row cap. The managers
+(`g_mm_all`), items and rows are kept only once every menu is built; `ctx_held`,
+`ctx_release` and the main-menu branch of `mdp_host_ctx_run` treat `g_mm_all` as they treat
+`g_mm`. The fake host concatenates `mm_menus` under `mm_titles` the same way.
+
+**The app** (`ui/cmdpal.rs`). `entries` turns the rows into `palette::Entry`s: a path stack cut
+to each row's depth, a popup pushing its name, a command labelled by the path joined with
+`PATH_SEP` (" › ") and its name (unnamed popups skipped), the text after a tab as the hint
+(`CHECK` before it when the row is checked), `enabled` from the row.
+`open_palette` (the ☰ item, or `key_unclaimed` for Ctrl+Shift+P: `win.rs`'s `pass_key` sends a
+key no popup used to nothing while a dialog holds the keyboard, then to `host::key`, then to
+`key_unclaimed`) commits a rename, closes the other popups and queues
+`PaletteOpen`; `run_actions` delivers latched events, builds with `mm_build_all(false)` and
+calls `show_palette` (neither copy builds while one is open), which keeps the generation in `PaletteOpen` (or the caller releases it
+when there is no command). `App`'s input entry points hand everything to the palette while it
+is open, after the Look dialog: `palette_key` (named keys and Ctrl+letters to `Palette::key`;
+an unused key closes it when it is the opener, and an unnamed key or chord is held unless Alt
+is down), `palette_char`, `palette_pointer`, `palette_press`/`palette_release`,
+`palette_wheel` (100 px a notch); `right_down` and `middle_down` close it outside the card (the
+right press also forgets a right press from before it opened) and `right_up` does nothing
+while it is open; `files_dropped` adds nothing; `closing_click` (the Look dialog's flag, made
+general) eats the rest of a click that closed it or ran a command; `popup_open` counts it, so the menu key, type-to-find and the
+double click do nothing under it; `alt_char` and `alt_tap` leave Alt to the system.
+`palette_outcome` queues `CtxRun` for a chosen command (no `CtxClose` before it, which would
+release the menus) and `CtxClose` when it closes. It is painted after the layout and before
+the Look dialog, with the menus' palette, under the title row (`caption_h`).
+
 ## The status bar
 
 Left-aligned muted text. While playing, the title-format

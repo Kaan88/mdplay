@@ -40,6 +40,7 @@ could otherwise make again, differently, without knowing.
 | Inline search: type-to-find | D-035 |
 | Drag and drop in the playlist | D-036 |
 | Playlist tabs and the playlist manager | D-037 |
+| The command palette | D-038 |
 
 ---
 
@@ -1051,3 +1052,52 @@ D-036's drag. The prototype draws one playlist and no tabs; the tabs take the lo
 
 Would overturn it: the owner wanting tabs with one playlist, tabs elsewhere (a separate element
 or under the view), hover-to-switch while dragging rows, or a move (Shift) between playlists.
+
+## D-038. The command palette over foobar2000's main menu
+
+**2026-11-25.** Phase 2's "command palette over the same" (the menu bar is D-028). The palette is
+the shared `mdshared_ui::palette::Palette` that mdedit uses (the card, the query box, the
+ranking with the matched letters lit, the selection, the scroll, the footer), drawn with the
+menus' palette; mdplay gives it the entries and runs what is chosen. No mockup draws it.
+
+- **What it lists:** every command of foobar2000's main menu, all top-level menus at once, as
+  the menu bar would show them without Shift (the reduced view; Ctrl+Shift+P holds Shift, which
+  must not ask for the full one). Each is named by its path, "Playback › Order › Shuffle
+  (tracks)", with its shortcut (the text after a tab in foobar2000's name) at the right; one
+  foobar2000 has disabled is greyed and cannot be chosen; a checked one (an option on, the
+  playback order in use) shows a ✓ before its shortcut; separators and empty names are left
+  out; a popup is only a step of the path, and one with no name is no step. Other components' commands are there as they are in
+  the menu bar.
+- **How it is built:** `mdp_host_mm_build_all(view, &gen)` builds each top-level menu through its
+  own `mainmenu_manager_v2` (an instance holds one menu), writes its title as a popup row at
+  depth 0 and its rows under it, and keeps the managers and items in the one kept slot under one
+  generation, as `mdp_host_mm_build` keeps one menu. A chosen command runs through
+  `mdp_host_ctx_run` as a menu bar's does (the managers live while it runs); closing releases
+  them. Built when it opens, never at start, so a component's commands are as current as the
+  menu bar's.
+- **How it opens:** the ☰ menu's "Command palette...", or Ctrl+Shift+P when foobar2000's own
+  keyboard shortcuts left that key alone (they are asked first, as for every key; a user who
+  binds Ctrl+Shift+P in Preferences gets their command). A menu open when it is pressed closes
+  on that key, as on any key it has no use for, and the palette opens. Not while the layout is
+  edited, the Look dialog is open, or a row or a tab is being dragged. While a playlist's name is
+  being edited the key is the field's and does nothing; the ☰ item commits the name and opens it.
+- **While it is open** it has the input, as the Look dialog does: keys go to its query (no
+  playlist key, type-to-find, menu bar or foobar2000 shortcut), Alt chords it has no use for
+  (Alt+F4) go to the system, never to foobar2000's shortcuts, the wheel scrolls its list, a press
+  of any button outside its card closes it and does nothing else (the rest of that click, a
+  double click included, is eaten, as is the rest of the click that ran a command), files dropped
+  from Explorer are not added, and Escape, Ctrl+Shift+P again or focus loss close it. Enter or a
+  click runs the selected command and closes it. The card sits under the title bar. It is the
+  shared widget's card (corners, shadow, 34 px rows) whatever Look... says, as the Look dialog is;
+  menus follow Look....
+- **Cost:** nothing at rest and nothing at start (a `None` field). Opening it builds every menu
+  once: 75 rows in 0.78 to 4.41 ms in the testbed's foobar2000 2.26. A frame with it open is
+  3.5 ms at 1100x700 and 7.8 to 10.2 ms at 1650x1050 (150%), over the 8 ms budget: the shared
+  widget blends its card's shadow under the whole card. Drawing it through
+  `shadow_under_frame` (as the dialog card does) gives the same bytes at 1.8 and 3.9 ms: one
+  line in the shared `palette.rs`'s `draw`, tried and measured but committed to no shared branch;
+  whether it goes onto `wk/menulook` is the owner's call. The DLL grows by 70 KB (3912 to
+  3982 KB). No new dependency.
+
+Would overturn it: the owner wanting the full menus (Shift) listed too, the playlist's own
+commands (the right-click menu) in the list, recently run commands first, or another key.
