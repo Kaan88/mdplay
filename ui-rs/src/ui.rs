@@ -633,8 +633,10 @@ impl App {
 
         p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
         p.fill(Rect::new(0.0, 0.0, w, TOOL_H + SEEK_H), pal.bar);
-        // Flat tones end the bars with a hairline; with shadows the cast shadow is the edge.
-        if skin.depth != Depth::TonesShadows {
+        // A hairline ends the bars, unless their cast shadow does: flat tones, shadows at 0% or
+        // panes too low for one keep it.
+        let casts = casts_shadows(&skin, main);
+        if !casts {
             p.fill(
                 Rect::new(0.0, TOOL_H + SEEK_H - 1.0 / self.scale, w, 1.0 / self.scale),
                 pal.line,
@@ -766,7 +768,7 @@ impl App {
         if let Some(v) = &edit_view {
             edit::paint_edit(&mut p, v, &pal);
         }
-        if skin.depth == Depth::TonesShadows {
+        if casts {
             cast_shadows(&mut p, &skin, main);
         }
 
@@ -2062,9 +2064,21 @@ mod tests;
 /// The shadows the bars cast on the panes between them (D-024's tones and shadows): one smooth
 /// falloff under the top bars, 12 px, and a shorter one above the status bar, 8 px. Each device
 /// row gets its own alpha, so there are no bands; on a light page they are under half as dark.
-fn cast_shadows(p: &mut Painter, skin: &Skin, main: Rect) {
+/// Whether the bars cast their shadow onto the panes `main`: with tones and shadows, a strength
+/// above 0 and panes at least 24 px high. When they do not, a hairline ends the bars instead.
+fn casts_shadows(skin: &Skin, main: Rect) -> bool {
+    skin.depth == Depth::TonesShadows && shadow_strength(skin) > 0.0 && main.h >= 24.0
+}
+
+/// The cast shadow's strength: the look's, under half on a light page; 0 for nonsense.
+fn shadow_strength(skin: &Skin) -> f32 {
     let k = skin.shadow * if skin.pal.dark { 1.0 } else { 0.45 };
-    if k.is_nan() || k <= 0.0 || main.h < 24.0 {
+    if k.is_nan() { 0.0 } else { k }
+}
+
+fn cast_shadows(p: &mut Painter, skin: &Skin, main: Rect) {
+    let k = shadow_strength(skin);
+    if !casts_shadows(skin, main) {
         return;
     }
     let (x0, y0, x1, y1) = p.dev_rect(main);

@@ -3702,6 +3702,32 @@ fn with_shadows_the_bars_end_in_their_shadow_and_with_tones_in_a_hairline() {
     assert_eq!(frame_rgb(&a, x, y), a.skin.pal.bar);
 }
 
+#[test]
+fn the_bars_keep_their_hairline_when_no_shadow_is_cast() {
+    // Tones and shadows, but the shadow at 0% or panes too low for it: nothing would mark where
+    // the bars end, so the hairline does.
+    let (x, y) = (3.0, TOOL_H + SEEK_H - 0.5);
+    let mut a = app();
+    a.look.depth = theme::Depth::TonesShadows;
+    a.look.base.shadow = 0.0;
+    a.apply_look();
+    a.paint();
+    assert_eq!(frame_rgb(&a, x, y), a.skin.pal.line, "shadows at 0%");
+    fake::reset();
+    let mut low = App::new(1.0, 1100, 120);
+    low.look.depth = theme::Depth::TonesShadows;
+    low.apply_look();
+    let main = low.main_rect();
+    assert!(main.h < 24.0, "panes {} high", main.h);
+    low.paint();
+    assert_eq!(frame_rgb(&low, x, y), low.skin.pal.line, "panes too low");
+    // A strength that is not a number casts nothing either.
+    a.look.base.shadow = f32::NAN;
+    a.apply_look();
+    a.paint();
+    assert_eq!(frame_rgb(&a, x, y), a.skin.pal.line, "shadows not a number");
+}
+
 /// Where the order field's arrow has its point, from its middle: the ink of its middle two
 /// columns, below the middle for an arrow that points down and above for one that points up.
 /// `bg` is the field's fill, taken at the top of the arrow's square.
