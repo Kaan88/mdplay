@@ -583,6 +583,9 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
+    /// The Custom accent's colour when its picker opened: a cancel puts it back when the row's
+    /// text is not a colour to carry it (D-048).
+    look_colour_kept: Option<Rgb>,
     /// The press that closed the Look dialog or the command palette, or the click that ran a
     /// palette's command: the rest of that click (its release, a double click) is eaten, so it
     /// does not act on what was under them.
@@ -720,6 +723,7 @@ impl App {
             skin: Skin::classic(),
             look: crate::look::Look::load(),
             look_form: None,
+            look_colour_kept: None,
             closing_click: false,
             last_pointer: (0.0, 0.0),
             system_accent: system_accent(),
@@ -932,7 +936,10 @@ impl App {
     /// sets it on `WM_SETCURSOR`, so a still pointer costs nothing), and a draggable number row
     /// in the open Look dialog asks for the left-right resize arrow.
     pub fn cursor(&self) -> Cursor {
+        // An open colour picker covers rows of the dialog: over its card the number values
+        // under it are not what the pointer is on (D-048).
         if let Some(f) = &self.look_form
+            && f.colour_open().is_none()
             && f.cursor_at(self.last_pointer.0, self.last_pointer.1)
                 == Some(mdshared_ui::cursor::Cursor::ResizeEw)
         {
@@ -1914,11 +1921,13 @@ impl App {
         self.pls_right = None;
         self.pls_middle = None;
         // The pointer left: a value in hand stays where the last move left it (the far-off point
-        // would clamp it to its row's minimum), and its cursor stays the drag's; with no drag the
-        // off point clears the hover as before.
-        if !self.look_dragging() {
-            // The pointer is gone: the cursor asks the dialog about nowhere.
-            self.last_pointer = (-1.0e6, -1.0e6);
+        // would clamp it to its row's minimum), and its cursor stays the drag's; an open colour
+        // picker is not told the far-off point either, or a drag in its square or hue strip would
+        // jump to an edge; with no drag the off point clears the hover as before (D-047, D-048).
+        // The pointer is gone, so the cursor asks the dialog about nowhere: clearing the place is
+        // safe with either in hand, as `cursor_at` answers wherever a number is held.
+        self.last_pointer = (-1.0e6, -1.0e6);
+        if !self.look_dragging() && !self.look_colour_open() {
             self.look_pointer(-1.0e6, -1.0e6, Mods::NONE);
         }
         if self.edit_hover.take().is_some() {

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 136] = [
+const NAMES: [&str; 141] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -81,6 +81,11 @@ const NAMES: [&str; 136] = [
     "look-dialog-light",
     "look-dialog-150-max",
     "look-dialog-file",
+    "look-colour",
+    "look-colour-light",
+    "look-colour-150",
+    "look-colour-not-a-colour",
+    "look-colour-keys",
     "look-file-opened",
     "menu-open-150-max",
     "menubar-alt",
@@ -377,6 +382,77 @@ fn set_look(a: &mut App, f: impl FnOnce(&mut crate::look::Look)) {
     f(&mut a.look);
     a.apply_look();
     a.pending.clear();
+}
+
+/// Opens the Look dialog's Custom accent picker as a click on its swatch does, and picks a
+/// colour in its saturation and brightness square (D-048).
+fn open_accent_picker(a: &mut App) {
+    // The rows are laid out by a paint: before it every control's rectangle is empty.
+    a.paint();
+    let i = a
+        .look_form
+        .as_ref()
+        .expect("the Look dialog is open")
+        .rows()
+        .iter()
+        .position(|r| r.id() == Some(crate::look::ID_CUSTOM))
+        .expect("the Custom accent row");
+    let sw = a.look_form.as_ref().expect("open").swatch_rect(i);
+    click_at(a, sw.cx(), sw.cy());
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        Some(crate::look::ID_CUSTOM),
+        "the picker opened"
+    );
+    let square = a
+        .look_form
+        .as_ref()
+        .expect("open")
+        .picker_layout()
+        .expect("a picker")
+        .square;
+    click_at(a, square.x + square.w * 0.72, square.y + square.h * 0.62);
+}
+
+/// The Custom accent row's index in the open dialog.
+fn custom_accent_row(a: &App) -> usize {
+    a.look_form
+        .as_ref()
+        .expect("the Look dialog is open")
+        .rows()
+        .iter()
+        .position(|r| r.id() == Some(crate::look::ID_CUSTOM))
+        .expect("the Custom accent row")
+}
+
+/// A click in the Custom accent row's text field, which focuses the row (the field starts after
+/// its 28 px swatch and the 6 px gap).
+fn click_custom_field(a: &mut App) {
+    let c = a
+        .look_form
+        .as_ref()
+        .expect("the Look dialog is open")
+        .control_rect(custom_accent_row(a));
+    click_at(a, c.x + 46.0, c.cy());
+}
+
+/// Selects the Custom accent row's text and types `text` over it, as the user would.
+fn type_custom_accent(a: &mut App, text: &str) {
+    assert!(
+        a.look_form
+            .as_mut()
+            .expect("the Look dialog is open")
+            .focus_row(crate::look::ID_CUSTOM),
+        "the row took the focus"
+    );
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(0x41, ctrl), "the dialog had the key");
+    for ch in text.chars() {
+        a.char_in(ch);
+    }
 }
 
 /// The first divider of the app's layout, for the hover and drag states.
@@ -1291,6 +1367,83 @@ fn the_shots_render_and_each_state_looks_different() {
     assert!(f.focus_row(crate::look::ID_SAVE_FILE));
     a.dirty = true;
     shot("look-dialog-file", &mut a);
+
+    // The custom accent's colour picker open over the window, after a pick, the accent set to
+    // Custom so the window follows it (D-048).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.base.accent = AccentFrom::Custom(l.custom);
+    });
+    a.choose(Choice::Look);
+    open_accent_picker(&mut a);
+    shot("look-colour", &mut a);
+
+    // The same on the light scheme.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.base.scheme = Scheme::Light;
+        l.base.accent = AccentFrom::Custom(l.custom);
+    });
+    a.choose(Choice::Look);
+    open_accent_picker(&mut a);
+    shot("look-colour-light", &mut a);
+
+    // And at 150%, where the picker's square is drawn at one and a half times the pixels.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1650, 1050, 1.5);
+    set_look(&mut a, |l| {
+        l.base.accent = AccentFrom::Custom(l.custom);
+    });
+    a.choose(Choice::Look);
+    open_accent_picker(&mut a);
+    shot("look-colour-150", &mut a);
+
+    // The row's text typed to "#12", which is not a colour: its swatch shows the slash and no
+    // picker is open.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.base.accent = AccentFrom::Custom(l.custom);
+    });
+    a.choose(Choice::Look);
+    a.paint();
+    type_custom_accent(&mut a, "#12");
+    assert_eq!(
+        a.look_form
+            .as_ref()
+            .expect("open")
+            .colour(crate::look::ID_CUSTOM),
+        None,
+        "the text is not a colour"
+    );
+    shot("look-colour-not-a-colour", &mut a);
+
+    // The picker opened from the keyboard, F4 on the focused row, and Tab twice reaching its hex
+    // field, where the ring is drawn.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.base.accent = AccentFrom::Custom(l.custom);
+    });
+    a.choose(Choice::Look);
+    a.paint();
+    click_custom_field(&mut a);
+    assert!(a.key_down(0x73, Mods::NONE), "the dialog had the key");
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        Some(crate::look::ID_CUSTOM),
+        "F4 opened the picker"
+    );
+    a.key_down(0x09, Mods::NONE);
+    a.key_down(0x09, Mods::NONE);
+    shot("look-colour-keys", &mut a);
 
     // A look file opened: a light scheme in Solarized's colours, over a playing grouped list.
     host(Some((61.0, 245.0, false)));

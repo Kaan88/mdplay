@@ -6,6 +6,7 @@ use crate::host::fake;
 
 const VK_ESCAPE: u32 = 0x1B;
 const VK_RETURN: u32 = 0x0D;
+const VK_F4: u32 = 0x73;
 const VK_UP: u32 = 0x26;
 const VK_DOWN: u32 = 0x28;
 
@@ -4062,17 +4063,58 @@ fn at_150_percent_a_drag_steps_every_4_logical_px() {
     assert_eq!(saved_radius(), 7.0, "and saved");
 }
 
-/// The custom accent's text box in logical px: a point just inside its text at the left, one at
-/// the right, and its middle line.
-fn custom_field_points(a: &App) -> (f32, f32, f32) {
-    let f = a.look_form.as_ref().expect("the dialog is open");
-    let i = f
+/// The index of the Custom accent row in the open dialog.
+fn custom_row(a: &App) -> usize {
+    a.look_form
+        .as_ref()
+        .expect("the dialog is open")
         .rows()
         .iter()
         .position(|r| r.id() == Some(crate::look::ID_CUSTOM))
-        .expect("the Custom accent row");
-    let c = f.control_rect(i);
-    (c.x + 12.0, c.right() - 12.0, c.cy())
+        .expect("the Custom accent row")
+}
+
+/// The custom accent's text box in logical px: a point just inside its text at the left, one at
+/// the right, and its middle line. The text field starts after the 28 px swatch and its 6 px gap
+/// (D-048), so a press at the control's left is on the swatch now.
+fn custom_field_points(a: &App) -> (f32, f32, f32) {
+    let f = a.look_form.as_ref().expect("the dialog is open");
+    let c = f.control_rect(custom_row(a));
+    (c.x + 46.0, c.right() - 12.0, c.cy())
+}
+
+/// The custom accent the host has saved, read back from its look text.
+fn saved_custom() -> Rgb {
+    crate::look::Look::parse(&fake::with(|h| h.look.clone())).custom
+}
+
+/// How many times the look has been written to the host, as its `calls` record it.
+fn look_writes() -> usize {
+    fake::with(|h| {
+        h.calls
+            .iter()
+            .filter(|c| c.starts_with("look set "))
+            .count()
+    })
+}
+
+/// Opens the Custom accent's picker with a click on its swatch, and gives its saturation and
+/// brightness square in logical px.
+fn open_custom_picker(a: &mut App) -> Rect {
+    let i = custom_row(a);
+    let sw = a.look_form.as_ref().expect("open").swatch_rect(i);
+    click(a, sw.cx(), sw.cy());
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        Some(crate::look::ID_CUSTOM),
+        "a click on the swatch opens the picker"
+    );
+    a.look_form
+        .as_ref()
+        .expect("open")
+        .picker_layout()
+        .expect("a picker")
+        .square
 }
 
 #[test]
@@ -4126,6 +4168,319 @@ fn shift_click_in_the_custom_accent_field_extends_the_selection() {
         text(&a),
         Some(before),
         "no Shift, no selection: nothing removed"
+    );
+}
+
+#[test]
+fn the_custom_accent_row_is_a_colour() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let f = a.look_form.as_ref().expect("the dialog is open");
+    assert_eq!(f.colour(crate::look::ID_CUSTOM), Some(a.look.custom));
+    let sw = f.swatch_rect(custom_row(&a));
+    assert!(sw.w > 0.0, "drawn as a colour, with a swatch: {sw:?}");
+}
+
+#[test]
+fn a_pick_in_the_pickers_square_is_saved_and_enter_keeps_it() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let before = a.look.custom;
+    let square = open_custom_picker(&mut a);
+    assert_eq!(a.look.custom, before, "opening the picker changes nothing");
+    // The square's foot left is near black: a colour no scheme has.
+    let (x, y) = (square.x + square.w * 0.04, square.y + square.h * 0.96);
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_down(px, py);
+    let picked = a.look.custom;
+    assert_ne!(picked, before, "the press picked the colour there");
+    assert_eq!(saved_custom(), picked, "and it was saved at once");
+    // Enter keeps it and closes the picker.
+    assert!(a.key_down(VK_RETURN, Mods::NONE), "the dialog had the key");
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        None,
+        "Enter closed the picker"
+    );
+    assert_eq!(a.look.custom, picked, "and kept the colour");
+    assert_eq!(saved_custom(), picked);
+}
+
+#[test]
+fn escape_after_a_pick_puts_the_custom_accent_back() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let before = a.look.custom;
+    let square = open_custom_picker(&mut a);
+    let (x, y) = (square.x + square.w * 0.9, square.y + square.h * 0.1);
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_down(px, py);
+    assert_ne!(a.look.custom, before, "a pick moved the colour");
+    assert_eq!(saved_custom(), a.look.custom);
+    // Escape goes back to the exact colour the picker opened with, and saves that.
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE), "the dialog had the key");
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        None,
+        "Escape closed the picker"
+    );
+    assert_eq!(a.look.custom, before, "the colour came back");
+    assert_eq!(saved_custom(), before, "and was saved");
+    assert!(a.look_open(), "Escape closed the picker, not the dialog");
+}
+
+#[test]
+fn a_pick_changes_the_accent_when_the_accent_is_custom() {
+    use mdshared_ui::appearance::AccentFrom;
+    use mdshared_ui::settings::{Outcome, Value};
+    let mut a = app();
+    let theme = a.look.custom;
+    // The accent choice's fourth row is Custom: the look follows the custom colour from then on.
+    a.look_outcome(Outcome::Changed {
+        id: crate::look::ID_ACCENT,
+        value: Value::Choice(3),
+    });
+    a.choose(Choice::Look);
+    a.paint();
+    assert_eq!(a.look.base.accent, AccentFrom::Custom(theme));
+    let square = open_custom_picker(&mut a);
+    let skin_before = a.skin;
+    let (x, y) = (square.x + square.w * 0.2, square.y + square.h * 0.8);
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_down(px, py);
+    let picked = a.look.custom;
+    assert_ne!(picked, theme);
+    assert_eq!(a.look.base.accent, AccentFrom::Custom(picked));
+    assert_ne!(a.skin, skin_before, "the window's look follows");
+    a.mouse_up(px, py);
+}
+
+#[test]
+fn leaving_the_window_during_a_picker_drag_keeps_the_colour() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let square = open_custom_picker(&mut a);
+    // Hold the middle of the square, then move a little: the colour follows the drag.
+    let (px, py) = (
+        (square.cx() * a.scale) as i32,
+        (square.cy() * a.scale) as i32,
+    );
+    a.mouse_down(px, py);
+    a.mouse_move_mods(px + 12, py, true, Mods::NONE);
+    let dragged = a.look.custom;
+    assert_eq!(saved_custom(), dragged, "the drag's colour was saved");
+    // The pointer leaves mid-drag: the far-off leave point would clamp the square's marker to
+    // its black corner; the colour must stay where the drag left it.
+    a.mouse_leave();
+    assert_eq!(a.look.custom, dragged, "the leave did not move the colour");
+    assert_eq!(saved_custom(), dragged);
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        Some(crate::look::ID_CUSTOM),
+        "the picker is still open"
+    );
+    a.mouse_up(px + 12, py);
+    assert_eq!(a.look.custom, dragged, "the release keeps it");
+}
+
+#[test]
+fn the_cursor_over_the_open_picker_is_the_arrow_not_a_values_resize() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let square = open_custom_picker(&mut a);
+    // A point of the square that covers a draggable value: the form still answers ResizeEw
+    // there, as if the picker's card were not over it. The card is what the pointer is on.
+    let mut over: Option<(f32, f32)> = None;
+    for i in 0..=20 {
+        for j in 0..=20 {
+            let x = square.x + square.w * i as f32 / 20.0;
+            let y = square.y + square.h * j as f32 / 20.0;
+            if a.look_form
+                .as_ref()
+                .expect("open")
+                .cursor_at(x, y)
+                .is_some()
+            {
+                over = Some((x, y));
+            }
+        }
+    }
+    let (x, y) = over.expect("the picker's card covers a draggable value");
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_move(px, py, false);
+    assert_eq!(a.cursor(), Cursor::Arrow, "the picker is what is under it");
+    // Closed, the same point is the value's, and asks for the drag cursor.
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE), "the dialog had the key");
+    a.mouse_move(px, py, false);
+    assert_eq!(a.cursor(), Cursor::SizeWe);
+}
+
+#[test]
+fn escape_from_a_picker_opened_on_text_that_is_no_colour_keeps_the_colour() {
+    use mdshared_ui::settings::Value;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let before = a.look.custom;
+    // The field is typed to text that is not a colour: the look keeps its colour.
+    assert!(
+        a.look_form
+            .as_mut()
+            .expect("open")
+            .focus_row(crate::look::ID_CUSTOM)
+    );
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(0x41, ctrl), "the dialog had the key");
+    for ch in "#12".chars() {
+        a.char_in(ch);
+    }
+    assert_eq!(
+        a.look_form
+            .as_ref()
+            .expect("open")
+            .value(crate::look::ID_CUSTOM),
+        Some(Value::Text("#12".into())),
+        "the field holds no colour"
+    );
+    assert_eq!(a.look.custom, before);
+    // F4 opens the picker from the keyboard; a press in the square picks and saves at once.
+    a.paint();
+    assert!(a.key_down(VK_F4, Mods::NONE), "the dialog had the key");
+    let square = a
+        .look_form
+        .as_ref()
+        .expect("open")
+        .picker_layout()
+        .expect("a picker")
+        .square;
+    let (x, y) = (square.x + square.w * 0.06, square.y + square.h * 0.94);
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_down(px, py);
+    let picked = a.look.custom;
+    assert_ne!(picked, before, "the pick moved the colour");
+    assert_eq!(saved_custom(), picked, "and saved it");
+    // Escape puts "#12" back, which is no colour to carry the old one back through: the look's
+    // colour must come back too, not stay at the pick.
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE), "the dialog had the key");
+    assert_eq!(a.look.custom, before, "the colour came back");
+    assert_eq!(saved_custom(), before, "and was saved");
+    assert!(a.look_open());
+}
+
+#[test]
+fn a_picker_closed_without_a_pick_on_text_that_is_no_colour_saves_nothing() {
+    use mdshared_ui::appearance::AccentFrom;
+    use mdshared_ui::settings::{Outcome, Value};
+    let mut a = app();
+    // The accent is Custom, so a restore would rewrite the accent as well as the colour.
+    a.look_outcome(Outcome::Changed {
+        id: crate::look::ID_ACCENT,
+        value: Value::Choice(3),
+    });
+    a.choose(Choice::Look);
+    a.paint();
+    let before = a.look.custom;
+    assert_eq!(a.look.base.accent, AccentFrom::Custom(before));
+    assert!(
+        a.look_form
+            .as_mut()
+            .expect("open")
+            .focus_row(crate::look::ID_CUSTOM)
+    );
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(0x41, ctrl), "the dialog had the key");
+    for ch in "#12".chars() {
+        a.char_in(ch);
+    }
+    // F4 opens the picker on the row and Escape closes it with nothing picked.
+    assert!(a.key_down(VK_F4, Mods::NONE), "the dialog had the key");
+    let writes = look_writes();
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE), "the dialog had the key");
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        None,
+        "the picker closed"
+    );
+    // The text is "#12", which cannot carry the colour back, but the colour never moved: the
+    // look is not saved again for nothing.
+    assert_eq!(look_writes(), writes, "no look was written");
+    assert_eq!(a.look.custom, before);
+    assert_eq!(a.look.base.accent, AccentFrom::Custom(before));
+}
+
+#[test]
+fn enter_on_the_focused_custom_accent_opens_the_picker() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, _, y) = custom_field_points(&a);
+    click(&mut a, x, y);
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        None,
+        "a click in the field only focuses the row"
+    );
+    assert!(a.key_down(VK_RETURN, Mods::NONE), "the dialog had the key");
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        Some(crate::look::ID_CUSTOM),
+        "Enter opened the picker"
+    );
+    assert!(a.look_open());
+}
+
+#[test]
+fn a_lost_button_during_a_picker_drag_keeps_the_colour_and_ends_the_drag() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let square = open_custom_picker(&mut a);
+    let (px, py) = (
+        (square.cx() * a.scale) as i32,
+        (square.cy() * a.scale) as i32,
+    );
+    a.mouse_down(px, py);
+    a.mouse_move_mods(px + 12, py, true, Mods::NONE);
+    let dragged = a.look.custom;
+    assert_eq!(saved_custom(), dragged, "the drag's colour was saved");
+    // The button-up was missed: the move says the button is not held, which ends the drag where
+    // it was (the release it sends reads no place) and keeps the colour.
+    a.mouse_move_mods(px + 24, py, false, Mods::NONE);
+    assert_eq!(a.look.custom, dragged, "the lost button moved nothing");
+    // A later move that still says the button is down does not take the square again.
+    a.mouse_move_mods(px + 40, py, true, Mods::NONE);
+    assert_eq!(a.look.custom, dragged, "the drag is over");
+    assert!(a.look_open());
+}
+
+#[test]
+fn f4_on_the_custom_accent_opens_the_picker() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, _, y) = custom_field_points(&a);
+    click(&mut a, x, y);
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        None,
+        "a click in the field only focuses the row"
+    );
+    assert!(a.key_down(VK_F4, Mods::NONE), "the dialog had the key");
+    assert_eq!(
+        a.look_form.as_ref().expect("open").colour_open(),
+        Some(crate::look::ID_CUSTOM),
+        "F4 opened the picker"
     );
 }
 

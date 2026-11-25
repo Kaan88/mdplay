@@ -3,6 +3,7 @@
 //! and the keys, and nothing reaches the window under it.
 
 use super::*;
+use mdshared_ui::appearance::AccentFrom;
 use mdshared_ui::keys::{KeyName, Mods as KeyMods};
 use mdshared_ui::settings::{Form, Outcome};
 
@@ -13,6 +14,7 @@ impl App {
         self.close_context();
         self.close_edit_menu();
         self.look_form = Some(crate::look::form(&self.look));
+        self.look_colour_kept = None;
         self.dirty = true;
     }
 
@@ -46,6 +48,14 @@ impl App {
         self.look_form
             .as_ref()
             .is_some_and(|f| f.cursor_at(-1.0e6, -1.0e6).is_some())
+    }
+
+    /// Whether the open form has a colour picker open in it. Its square and hue strip follow a
+    /// held pointer, so the far-off leave point must not reach them (D-048).
+    pub(super) fn look_colour_open(&self) -> bool {
+        self.look_form
+            .as_ref()
+            .is_some_and(|f| f.colour_open().is_some())
     }
 
     /// A press in the dialog that lost its release (capture lost, a button-up missed): ended off
@@ -153,6 +163,54 @@ impl App {
                 self.dirty = true;
             }
         }
+        self.look_colour_restore();
+    }
+
+    /// Follows the Custom accent's picker opening and closing (D-048). It opens on the row's
+    /// text, which need not be a colour: a pick then changes the look at once, and a cancel puts
+    /// the text back, which `Look::set` ignores when it is not a colour, so the colour the look
+    /// had when the picker opened is put back here. Called after every form call that may open
+    /// or close a picker.
+    fn look_colour_restore(&mut self) {
+        // A form that is gone says nothing about its row: a pick already made and saved must not
+        // be undone as if the row held no colour.
+        if self.look_form.is_none() {
+            self.look_colour_kept = None;
+            return;
+        }
+        let open = self
+            .look_form
+            .as_ref()
+            .is_some_and(|f| f.colour_open().is_some());
+        if open {
+            if self.look_colour_kept.is_none() {
+                self.look_colour_kept = Some(self.look.custom);
+            }
+            return;
+        }
+        let Some(kept) = self.look_colour_kept.take() else {
+            return;
+        };
+        // Nothing was picked: the look still holds the colour the picker opened with, so there is
+        // nothing to put back and nothing to save again.
+        if kept == self.look.custom {
+            return;
+        }
+        // A picker closed over a row that holds a colour has put it into the look already.
+        let colour = self
+            .look_form
+            .as_ref()
+            .and_then(|f| f.colour(crate::look::ID_CUSTOM));
+        if colour.is_some() {
+            return;
+        }
+        self.look.custom = kept;
+        if matches!(self.look.base.accent, AccentFrom::Custom(_)) {
+            self.look.base.accent = AccentFrom::Custom(kept);
+        }
+        host::look_set(&self.look.to_text());
+        self.apply_look();
+        self.dirty = true;
     }
 
     /// A look file's text, opened (D-042): it becomes the look, saved and applied, and the open

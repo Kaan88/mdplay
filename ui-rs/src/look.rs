@@ -904,6 +904,8 @@ pub fn form(look: &Look) -> Form {
     for &id in &DRAGGABLE {
         f.make_draggable(id);
     }
+    // The Custom accent is a colour row with the shared toolkit's picker (D-048).
+    f.show_as_colour(ID_CUSTOM);
     f
 }
 
