@@ -131,6 +131,16 @@ pub enum Scrollbars {
     Full,
 }
 
+/// Who draws the window's title bar (L6, D-033).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleBar {
+    /// Windows' own caption, tinted to the toolbar through DWM (mdplay's first).
+    Windows,
+    /// mdplay's own row: the app's mark, the title and the caption buttons, with Windows' snap
+    /// layouts on the maximize button (the owner's choice, D-024).
+    Custom,
+}
+
 /// Where foobar2000's main menu bar is (L2, D-028).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuBar {
@@ -242,6 +252,10 @@ pub struct Skin {
     pub entrance: Entrance,
     /// How long the pointer rests on a row before its submenu opens, in milliseconds.
     pub submenu_delay_ms: u32,
+    /// Who draws the title bar (L6).
+    pub titlebar: TitleBar,
+    /// A caption button's hover fill: the prototype's `--caphover` over the bars.
+    pub cap_hover: Rgb,
 }
 
 impl Skin {
@@ -268,6 +282,8 @@ impl Skin {
             motion: Speed::Off,
             entrance: Entrance::Drop,
             submenu_delay_ms: 400,
+            titlebar: TitleBar::Windows,
+            cap_hover: mix(palette().bar, [255, 255, 255], 0.08),
         }
     }
 }

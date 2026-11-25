@@ -76,6 +76,10 @@ enum Hit {
     /// menu bar, so it is never made here.
     #[allow(dead_code)]
     Title(usize),
+    /// A caption button of the component's title bar, matched by the shared `edit.rs`; the
+    /// mockup draws none, so it is never made here.
+    #[allow(dead_code)]
+    Cap(mdshared_ui::chrome::WinButton),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

@@ -13,13 +13,17 @@ const VK_DOWN: u32 = 0x28;
 const VK_F5: u32 = 0x74;
 
 /// A stopped app at 1100x700 with foobar2000's six main menus, the bar at `place`, painted once
-/// as the window is before any input.
+/// as the window is before any input. Under Windows' title bar, where the bar's own row is its
+/// own (the title bar mdplay draws holds it instead: `caption_tests`).
 fn bar_app(place: MenuBar) -> App {
     fake::reset();
     fake::fake_main_menus();
     let mut a = App::new(1.0, 1100, 700);
     a.look.menubar = place;
+    a.look.titlebar = crate::theme::TitleBar::Windows;
     a.apply_look();
+    // The frame the window is told to take is the setup's, not the test's.
+    a.pending.retain(|x| !matches!(x, Action::Frame(_)));
     a.paint();
     a
 }

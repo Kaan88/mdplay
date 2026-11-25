@@ -757,7 +757,7 @@ fn the_layout_tree_fills_the_rows_between_the_toolbar_and_the_status_bar() {
     assert_eq!(*dir, Dir::H);
     assert_eq!(children.len(), 2);
     assert_eq!(splitters.len(), 1);
-    assert_eq!(l.main.y, TOOL_H + SEEK_H);
+    assert_eq!(l.main.y, caption::CAPTION_H + TOOL_H + SEEK_H);
     assert!((l.main.bottom() - l.status.y).abs() < 0.01);
 }
 
@@ -3697,7 +3697,7 @@ fn a_drag_in_the_look_dialog_ends_when_its_button_up_is_lost() {
 fn with_shadows_the_bars_end_in_their_shadow_and_with_tones_in_a_hairline() {
     let mut a = app();
     // The bars' last row, left of every control.
-    let (x, y) = (3.0, TOOL_H + SEEK_H - 0.5);
+    let (x, y) = (3.0, a.geom().bars_end - 0.5);
     a.look.depth = theme::Depth::Tones;
     a.apply_look();
     a.paint();
@@ -3712,8 +3712,8 @@ fn with_shadows_the_bars_end_in_their_shadow_and_with_tones_in_a_hairline() {
 fn the_bars_keep_their_hairline_when_no_shadow_is_cast() {
     // Tones and shadows, but the shadow at 0% or panes too low for it: nothing would mark where
     // the bars end, so the hairline does.
-    let (x, y) = (3.0, TOOL_H + SEEK_H - 0.5);
     let mut a = app();
+    let (x, y) = (3.0, a.geom().bars_end - 0.5);
     a.look.depth = theme::Depth::TonesShadows;
     a.look.base.shadow = 0.0;
     a.apply_look();
@@ -3741,7 +3741,7 @@ fn the_bars_keep_their_hairline_when_no_shadow_is_cast() {
         "light, shadows at 30%"
     );
     fake::reset();
-    let mut low = App::new(1.0, 1100, 120);
+    let mut low = App::new(1.0, 1100, 120 + caption::CAPTION_H as u32);
     low.look.depth = theme::Depth::TonesShadows;
     low.apply_look();
     let main = low.main_rect();

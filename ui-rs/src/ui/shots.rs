@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 82] = [
+const NAMES: [&str; 88] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -93,6 +93,12 @@ const NAMES: [&str; 82] = [
     "depth-cards-150",
     "layout-edit-cards",
     "layout-edit-drag-cards",
+    "caption-hover-max",
+    "caption-hover-close",
+    "caption-maximized",
+    "caption-titles",
+    "caption-windows",
+    "caption-150",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -360,7 +366,10 @@ fn cascade(a: &App) -> &crate::ctxmenu::Cascade {
 /// paints once so its levels are placed and their rows known.
 fn open_menu_at(a: &mut App, item: usize) {
     let r = a.playlist_rect().expect("the layout has a playlist");
-    let row = a.playlist.item_rect(r, item).expect("the item's row");
+    let row = a
+        .playlist
+        .item_rect(r, item)
+        .unwrap_or_else(|| panic!("item {item} has no row in {r:?}"));
     right_click_at(a, row.cx(), row.cy(), false);
     assert!(a.ctx.is_some(), "the menu opened");
     a.paint();
@@ -370,7 +379,10 @@ fn open_menu_at(a: &mut App, item: usize) {
 /// without one covering another.
 fn open_menu_left(a: &mut App, item: usize) {
     let r = a.playlist_rect().expect("the layout has a playlist");
-    let row = a.playlist.item_rect(r, item).expect("the item's row");
+    let row = a
+        .playlist
+        .item_rect(r, item)
+        .unwrap_or_else(|| panic!("item {item} has no row in {r:?}"));
     right_click_at(a, r.x + 90.0, row.cy(), false);
     assert!(a.ctx.is_some(), "the menu opened");
     a.paint();
@@ -698,7 +710,7 @@ fn the_shots_render_and_each_state_looks_different() {
     grouped_playlist(&[14, 15, 16], 15, 12);
     fake::fake_menu();
     let mut a = new_app(1100, 700, 1.0);
-    open_menu_at(&mut a, 15);
+    open_menu_at(&mut a, 12);
     let sort = cascade(&a).menu(0).expect("the top level").row_rect(3);
     hover_at(&mut a, sort.cx(), sort.cy());
     shot("playlist-menu", &mut a);
@@ -709,7 +721,7 @@ fn the_shots_render_and_each_state_looks_different() {
     grouped_playlist(&[14, 15, 16], 15, 12);
     fake::fake_menu();
     let mut a = new_app(1100, 700, 1.0);
-    open_menu_left(&mut a, 15);
+    open_menu_left(&mut a, 12);
     // The tree folds the two rules away, so the menu's row 4 is Utilities, and its own row 0 is
     // ReplayGain.
     let utilities = cascade(&a).menu(0).expect("the top level").row_rect(4);
@@ -731,7 +743,7 @@ fn the_shots_render_and_each_state_looks_different() {
     fake::fake_menu();
     let mut a = new_app(1100, 700, 1.0);
     let r = a.playlist_rect().expect("the layout has a playlist");
-    let row = a.playlist.item_rect(r, 15).expect("the focused row");
+    let row = a.playlist.item_rect(r, 12).expect("the focused row");
     click_actions(&mut a, row.cx(), row.cy());
     a.context_key(false);
     a.apply_actions();
@@ -784,7 +796,7 @@ fn the_shots_render_and_each_state_looks_different() {
     grouped_playlist(&[14, 15, 16], 15, 12);
     fake::fake_menu();
     let mut a = new_app(1650, 1050, 1.5);
-    open_menu_at(&mut a, 15);
+    open_menu_at(&mut a, 12);
     let sort = cascade(&a).menu(0).expect("the top level").row_rect(3);
     hover_at(&mut a, sort.cx(), sort.cy());
     shot("playlist-menu-150", &mut a);
@@ -1160,7 +1172,7 @@ fn the_shots_render_and_each_state_looks_different() {
     grouped_playlist(&[14, 15, 16], 15, 12);
     fake::fake_menu();
     a.reload_playlist();
-    open_menu_at(&mut a, 15);
+    open_menu_at(&mut a, 12);
     frames_for(&mut a, 400);
     let row = cascade(&a).menu(0).expect("the top level").row_rect(3);
     hover_at(&mut a, row.cx(), row.cy());
@@ -1246,6 +1258,42 @@ fn the_shots_render_and_each_state_looks_different() {
     assert!(a.edit_drag.as_ref().is_some_and(|d| d.target.is_some()));
     shot("layout-edit-drag-cards", &mut a);
     a.cancel_drag();
+
+    // The title bar mdplay draws (L6). Playing, so the title shows; the pointer on maximize, then
+    // on close; maximized (Restore); the menu bar's titles in it; Windows' own (no row); 150%
+    // (Light is `look-light`).
+    let title_bar = |w: u32, h: u32, scale: f32, look: &dyn Fn(&mut crate::look::Look)| {
+        host(Some((61.0, 245.0, false)));
+        fake::fake_main_menus();
+        art_playlist(&[11, 12], 12, 1);
+        let mut a = new_app(w, h, scale);
+        a.reload_playlist();
+        set_look(&mut a, look);
+        a.refresh();
+        a.paint();
+        a
+    };
+    let mut a = title_bar(1100, 700, 1.0, &|_| {});
+    let b = a.cap_buttons();
+    hover_at(&mut a, b[1].cx(), b[1].cy());
+    shot("caption-hover-max", &mut a);
+    hover_at(&mut a, b[2].cx(), b[2].cy());
+    shot("caption-hover-close", &mut a);
+    let mut a = title_bar(1100, 700, 1.0, &|_| {});
+    a.set_maximized(true);
+    shot("caption-maximized", &mut a);
+    let mut a = title_bar(1100, 700, 1.0, &|l| l.menubar = MenuBar::Row);
+    a.measure_bar();
+    a.paint();
+    shot("caption-titles", &mut a);
+    let mut a = title_bar(1100, 700, 1.0, &|l| {
+        l.titlebar = crate::theme::TitleBar::Windows;
+    });
+    shot("caption-windows", &mut a);
+    let mut a = title_bar(1650, 1050, 1.5, &|_| {});
+    let b = a.cap_buttons();
+    hover_at(&mut a, b[2].cx(), b[2].cy());
+    shot("caption-150", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

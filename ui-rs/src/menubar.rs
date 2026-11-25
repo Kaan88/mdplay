@@ -163,6 +163,20 @@ impl Bar {
             .collect()
     }
 
+    /// Each title's rectangle along a row from `x`, at `y`, `h` high: the titles in the title
+    /// bar mdplay draws (L6). Empty when there are none.
+    pub fn rects_from(&self, x: f32, y: f32, h: f32) -> Vec<Rect> {
+        let mut x = x;
+        self.widths
+            .iter()
+            .map(|w| {
+                let r = Rect::new(x, y, *w, h);
+                x += w;
+                r
+            })
+            .collect()
+    }
+
     /// The rule between the titles and the buttons, in the toolbar only.
     pub fn rule(&self, place: MenuBar, tool_y: f32, tool_h: f32) -> Option<Rect> {
         if place != MenuBar::Toolbar || self.is_empty() {

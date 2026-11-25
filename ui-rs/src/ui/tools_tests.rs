@@ -116,8 +116,8 @@ fn one_play_pause_shows_what_a_press_does() {
 fn in_the_toolbar_the_seek_bar_sits_between_the_transport_and_the_order_field() {
     let a = tools_app(1100, Transport::Toggle, SeekBar::Toolbar);
     let l = a.geom();
-    assert_eq!(l.bars_end, TOOL_H, "no seek row");
-    assert_eq!(l.main.y, TOOL_H);
+    assert_eq!(l.bars_end, l.tool.bottom(), "no seek row");
+    assert_eq!(l.main.y, l.tool.bottom());
     assert_eq!(
         l.time_l.x,
         l.buttons[5].right() + 2.0 + 12.0,
@@ -236,7 +236,7 @@ fn a_narrow_window_keeps_half_the_row_for_the_seek_bar_beside_the_strip() {
         toggle: true,
         seek: SeekBar::NowPlaying,
     };
-    let l = layout_with(500.0, 700.0, menubar::Space::NONE, tools);
+    let l = layout_with(500.0, 700.0, menubar::Space::NONE, tools, 0.0);
     assert!(l.np.w < 250.0 && l.np.w > 0.0, "{:?}", l.np);
     assert!(l.np.right() <= 250.0, "no more than half the row");
 }
@@ -249,12 +249,17 @@ fn with_the_seek_bar_in_the_toolbar_the_bars_end_with_the_toolbar() {
     a.mouse_move(0, 600, false);
     a.paint();
     // Left of every control: the bars' colour down to their hairline at the toolbar's bottom.
+    let tool = a.geom().tool;
     assert_eq!(
-        px(&a, 3.0, 40.0),
+        px(&a, 3.0, tool.y + 40.0),
         a.skin.pal.bar,
         "the toolbar to its bottom"
     );
-    assert_eq!(px(&a, 3.0, TOOL_H - 0.5), a.skin.pal.line, "the hairline");
+    assert_eq!(
+        px(&a, 3.0, tool.bottom() - 0.5),
+        a.skin.pal.line,
+        "the hairline"
+    );
 }
 
 fn apart(a: Rect, b: Rect) -> bool {
@@ -288,7 +293,7 @@ fn every_choice_at_every_width_fits_before_the_menu_button_and_nothing_overlaps(
         for toggle in [false, true] {
             for seek in [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying] {
                 for w in [660.0, 700.0, 729.9, 730.0, 799.9, 800.0, 1100.0, 1920.0] {
-                    let l = layout_with(w, 700.0, bar, Tools { toggle, seek });
+                    let l = layout_with(w, 700.0, bar, Tools { toggle, seek }, 0.0);
                     let at = format!("{bar:?} toggle {toggle} {seek:?} at {w}");
                     let limit = l.menu.x - 8.0;
                     let mut parts: Vec<Rect> = l.buttons.to_vec();
@@ -379,7 +384,7 @@ fn a_transport_pushed_past_the_menu_button_loses_its_last_buttons() {
         row: 0.0,
         inline: 500.0,
     };
-    let l = layout_with(MIN_W, 700.0, bar, Tools::CLASSIC);
+    let l = layout_with(MIN_W, 700.0, bar, Tools::CLASSIC, 0.0);
     let limit = l.menu.x - 8.0;
     assert!(l.buttons[0].w > 0.0, "Stop stays");
     assert_eq!(l.buttons[5].w, 0.0, "Random goes");

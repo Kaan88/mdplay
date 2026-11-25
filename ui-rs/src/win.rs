@@ -4,7 +4,9 @@
 
 use crate::host;
 use crate::menubar::{AltKeys, SysChar};
-use crate::ui::{Action, App, Cursor, MIN_H, MIN_W, wants_tick};
+use crate::theme::TitleBar;
+use crate::ui::{Action, App, Cursor, MIN_H, MIN_W, NcHit, wants_tick};
+use mdshared_ui::chrome::WinButton;
 use mdshared_ui::gfx::Rgb;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -25,6 +27,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_CHAR: u32 = 0x0102;
 const WM_SYSCHAR: u32 = 0x0106;
 const WM_CONTEXTMENU: u32 = 0x007B;
+const WM_NCMOUSELEAVE: u32 = 0x02A2;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 200;
 /// The submenu-hover timer: one shot, armed only while the pointer rests on a row (D-020).
@@ -90,6 +93,196 @@ thread_local! {
     static ALT: Cell<AltKeys> = Cell::new(AltKeys::default());
     /// The level and row the dwell timer is running for (see `sync_dwell`).
     static DWELL_ARMED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    /// mdplay draws the title bar (L6): the caption is taken out of the frame and hit-tested
+    /// here. Read before the window exists, so its first frame is already the right one.
+    static CUSTOM_FRAME: Cell<bool> = const { Cell::new(false) };
+    /// A `WM_NCMOUSELEAVE` is asked for: the pointer is over the title bar's non-client parts.
+    static NC_TRACKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What `WM_NCHITTEST` answers while mdplay draws the title bar: Windows' own answer for the
+/// frame it still has (the sides and the foot), the top edge's resize band of a restored window,
+/// then what the app says the point is.
+fn custom_hit(default: u32, top: Option<u32>, app: NcHit) -> u32 {
+    if default != HTCLIENT {
+        return default;
+    }
+    if let Some(t) = top {
+        return t;
+    }
+    match app {
+        NcHit::Client => HTCLIENT,
+        NcHit::Caption => HTCAPTION,
+        NcHit::MaxButton => HTMAXBUTTON,
+    }
+}
+
+/// The top edge a restored window is resized by, `band` device pixels deep inside the client
+/// area (the caption is no longer the frame's), its ends the corners; none while maximized.
+fn top_edge(x: i32, y: i32, w: i32, band: i32, maximized: bool) -> Option<u32> {
+    if maximized || y < 0 || y >= band {
+        return None;
+    }
+    Some(if x < band {
+        HTTOPLEFT
+    } else if x >= w - band {
+        HTTOPRIGHT
+    } else {
+        HTTOP
+    })
+}
+
+/// The depth of the frame Windows resizes by at this window's DPI.
+fn frame_band(hwnd: HWND) -> i32 {
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    }
+}
+
+/// Tells Windows the frame changed (the title bar changed hands): `WM_NCCALCSIZE` runs again.
+fn frame_changed(hwnd: HWND) {
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// The client area's top after Windows computed the frame (`computed`) of a window whose top was
+/// `top`: the caption leaves the frame, so the client starts where the window does; maximized,
+/// Windows has put the window's top `band` above the monitor, and the client starts that far in.
+fn client_top(top: i32, maximized: bool, band: i32) -> i32 {
+    if maximized { top + band } else { top }
+}
+
+/// A maximized client area that fills its monitor hides an auto-hide taskbar for good (Windows
+/// takes the window for a full-screen one): a 2 px strip is left on each edge such a taskbar is
+/// on (`edges`: left, top, right, bottom), as Windows Terminal does.
+fn autohide_inset(mut r: RECT, edges: [bool; 4]) -> RECT {
+    const STRIP: i32 = 2;
+    if edges[0] {
+        r.left += STRIP;
+    }
+    if edges[1] {
+        r.top += STRIP;
+    }
+    if edges[2] {
+        r.right -= STRIP;
+    }
+    if edges[3] {
+        r.bottom -= STRIP;
+    }
+    r
+}
+
+/// The edges of `hwnd`'s monitor that have an auto-hide taskbar: left, top, right, bottom.
+fn autohide_edges(hwnd: HWND) -> [bool; 4] {
+    use windows_sys::Win32::UI::Shell::{
+        ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABS_AUTOHIDE,
+        APPBARDATA, SHAppBarMessage,
+    };
+    unsafe {
+        let mut d: APPBARDATA = std::mem::zeroed();
+        d.cbSize = size_of::<APPBARDATA>() as u32;
+        if SHAppBarMessage(ABM_GETSTATE, &mut d) as u32 & ABS_AUTOHIDE == 0 {
+            return [false; 4];
+        }
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return [false; 4];
+        }
+        [ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM].map(|edge| {
+            let mut d: APPBARDATA = std::mem::zeroed();
+            d.cbSize = size_of::<APPBARDATA>() as u32;
+            d.uEdge = edge;
+            d.rc = mi.rcMonitor;
+            SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut d) != 0
+        })
+    }
+}
+
+/// What a `WM_NCMOUSEMOVE` of hit code `code` is to the app while it draws the title bar: over
+/// the caption or the maximize button the pointer is still on mdplay's row, so the app hears the
+/// move (the button under it lights); over anything else (the resize band, the frame) the hover
+/// goes out, as when the pointer leaves.
+fn nc_move_feeds(code: u32) -> bool {
+    code == HTCAPTION || code == HTMAXBUTTON
+}
+
+/// What a leave (`WM_MOUSELEAVE` or `WM_NCMOUSELEAVE`) really is. Windows sends the client's leave
+/// as the pointer moves onto the caption or the maximize button, which are non-client now, and the
+/// non-client one as it moves back down: the pointer is still over mdplay's window, and the app
+/// is told where (`true`) rather than that it left. `over` says the pointer is over this window,
+/// `code` is what that point is (`WM_NCHITTEST`).
+fn leave_stays(over: bool, code: u32) -> bool {
+    over && (code == HTCLIENT || nc_move_feeds(code))
+}
+
+/// After a leave: the pointer still over the window's client or title row is a move there (see
+/// `leave_stays`), anything else the pointer leaving.
+fn after_leave(hwnd: HWND) {
+    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    let over = unsafe { GetCursorPos(&mut pt) } != 0 && unsafe { WindowFromPoint(pt) } == hwnd;
+    let code = if over {
+        let lp = ((pt.y as u16 as u32) << 16 | pt.x as u16 as u32) as i32 as isize;
+        unsafe { SendMessageW(hwnd, WM_NCHITTEST, 0, lp) as u32 }
+    } else {
+        HTNOWHERE
+    };
+    if leave_stays(over && CUSTOM_FRAME.get(), code) {
+        unsafe { ScreenToClient(hwnd, &mut pt) };
+        with_app(|a| a.mouse_move(pt.x, pt.y, false));
+    } else {
+        with_app(|a| a.mouse_leave());
+    }
+}
+
+/// The system command a caption button asks for, as Windows' own buttons do (so foobar2000's hook
+/// and anything watching `WM_SYSCOMMAND` sees it): maximize is restore while maximized.
+fn button_command(b: WinButton, maximized: bool) -> u32 {
+    match b {
+        WinButton::Min => SC_MINIMIZE,
+        WinButton::Max if maximized => SC_RESTORE,
+        WinButton::Max => SC_MAXIMIZE,
+        WinButton::Close => SC_CLOSE,
+    }
+}
+
+/// The smallest window for a client area of `min` (device px, from `AdjustWindowRectEx` with the
+/// system caption in `framed`): with the title bar drawn by mdplay the client starts at the
+/// window's top, so the caption and the top frame are not added.
+fn min_track(framed: RECT, custom: bool) -> (i32, i32) {
+    let w = framed.right - framed.left;
+    if custom {
+        (w, framed.bottom)
+    } else {
+        (w, framed.bottom - framed.top)
+    }
+}
+
+/// Whether a `WM_CONTEXTMENU` at a client point is the system menu's: the title bar mdplay draws,
+/// except over its buttons and titles (`nc` is `nc_hit` there).
+fn system_menu_at(nc: Option<NcHit>) -> bool {
+    nc.is_some_and(|h| h != NcHit::Client)
+}
+
+/// A non-client message's screen point, in client pixels.
+fn client_point(hwnd: HWND, lp: LPARAM) -> (i32, i32) {
+    let mut pt = windows_sys::Win32::Foundation::POINT {
+        x: lo_i16(lp),
+        y: hi_i16(lp),
+    };
+    unsafe { ScreenToClient(hwnd, &mut pt) };
+    (pt.x, pt.y)
 }
 
 /// Runs `f` on the Alt state and keeps what it changed.
@@ -205,6 +398,22 @@ fn run_actions() {
                     let hwnd = HWND_MAIN.get() as HWND;
                     if !hwnd.is_null() {
                         set_caption(hwnd, dark, bar, text);
+                    }
+                }
+                Action::Window(b) => {
+                    let hwnd = HWND_MAIN.get() as HWND;
+                    if !hwnd.is_null() {
+                        unsafe {
+                            let cmd = button_command(b, IsZoomed(hwnd) != 0);
+                            PostMessageW(hwnd, WM_SYSCOMMAND, cmd as usize, 0);
+                        }
+                    }
+                }
+                Action::Frame(on) => {
+                    CUSTOM_FRAME.set(on);
+                    let hwnd = HWND_MAIN.get() as HWND;
+                    if !hwnd.is_null() {
+                        frame_changed(hwnd);
                     }
                 }
             }
@@ -416,6 +625,9 @@ pub fn create(hook: Option<HookProc>) -> isize {
 
         let sys_dpi = GetDpiForSystem().max(96) as f32 / 96.0;
         let title = wide("mdplay");
+        // Who draws the title bar is known before the first WM_NCCALCSIZE (L6).
+        let look = crate::look::Look::load();
+        CUSTOM_FRAME.set(look.titlebar == TitleBar::Custom);
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
@@ -437,8 +649,11 @@ pub fn create(hook: Option<HookProc>) -> isize {
         HWND_MAIN.set(hwnd as isize);
 
         // The title bar in the saved look's colours before the window shows (D-024).
-        let (dark, bar, text) = crate::look::Look::load().caption();
+        let (dark, bar, text) = look.caption();
         set_caption(hwnd, dark, bar, text);
+        if CUSTOM_FRAME.get() {
+            frame_changed(hwnd);
+        }
 
         if offscreen() {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -735,6 +950,84 @@ fn catch_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT
 fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     match msg {
         WM_ERASEBKGND => Some(1),
+        // The title bar mdplay draws (L6): the caption leaves the frame, whose sides and foot
+        // stay Windows' (its resize borders, its shadow); a maximized window keeps its top inside
+        // the monitor, as Windows' own frame would.
+        WM_NCCALCSIZE if wp != 0 && CUSTOM_FRAME.get() => unsafe {
+            // Raw reads and writes: DefWindowProc writes through the same pointer.
+            let params = lp as *mut NCCALCSIZE_PARAMS;
+            let top = (*params).rgrc[0].top;
+            DefWindowProcW(hwnd, msg, wp, lp);
+            let zoomed = IsZoomed(hwnd) != 0;
+            let mut r = (*params).rgrc[0];
+            r.top = client_top(top, zoomed, frame_band(hwnd));
+            if zoomed {
+                r = autohide_inset(r, autohide_edges(hwnd));
+            }
+            (*params).rgrc[0] = r;
+            Some(0)
+        },
+        WM_NCHITTEST if CUSTOM_FRAME.get() => {
+            let default = unsafe { DefWindowProcW(hwnd, msg, wp, lp) } as u32;
+            if default != HTCLIENT {
+                return Some(default as LRESULT);
+            }
+            let (x, y) = client_point(hwnd, lp);
+            let (w, _) = client_size(hwnd);
+            let zoomed = unsafe { IsZoomed(hwnd) } != 0;
+            let top = top_edge(x, y, w as i32, frame_band(hwnd), zoomed);
+            let app = with_app(|a| a.nc_hit(x, y)).unwrap_or(NcHit::Client);
+            Some(custom_hit(default, top, app) as LRESULT)
+        }
+        // The pointer over the title bar's caption or its maximize button, which Windows now
+        // reports as non-client: the app still lights the button under it. Windows' own handling
+        // runs too: it is what Windows watches to open the snap layouts over the button.
+        WM_NCMOUSEMOVE if CUSTOM_FRAME.get() => {
+            if !nc_move_feeds(wp as u32) {
+                with_app(|a| a.mouse_leave());
+                sync_window();
+                return None;
+            }
+            if !NC_TRACKING.get() {
+                let mut t = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE | TME_NONCLIENT,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe { TrackMouseEvent(&mut t) };
+                NC_TRACKING.set(true);
+            }
+            let (x, y) = client_point(hwnd, lp);
+            with_app(|a| a.mouse_move(x, y, false));
+            sync_window();
+            None
+        }
+        WM_NCMOUSELEAVE => {
+            NC_TRACKING.set(false);
+            after_leave(hwnd);
+            sync_window();
+            None
+        }
+        // A press on the maximize button is mdplay's button's, not Windows' (which would
+        // maximize as well): the capture brings its release as a client message.
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if CUSTOM_FRAME.get() && wp as u32 == HTMAXBUTTON => {
+            alt(AltKeys::other_input);
+            TEST_DOWN.set(offscreen());
+            unsafe { SetCapture(hwnd) };
+            let (x, y) = client_point(hwnd, lp);
+            with_app(|a| a.mouse_down(x, y));
+            run_actions();
+            Some(0)
+        }
+        WM_NCLBUTTONUP if CUSTOM_FRAME.get() && wp as u32 == HTMAXBUTTON => {
+            TEST_DOWN.set(false);
+            let (x, y) = client_point(hwnd, lp);
+            with_app(|a| a.mouse_up(x, y));
+            unsafe { ReleaseCapture() };
+            run_actions();
+            Some(0)
+        }
         WM_PAINT => {
             unsafe {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -756,7 +1049,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             if wp as u32 != SIZE_MINIMIZED {
                 let (w, h) = client_size(hwnd);
                 let s = scale_of(hwnd);
-                with_app(|a| a.resize(w, h, s));
+                with_app(|a| {
+                    a.set_maximized(wp as u32 == SIZE_MAXIMIZED);
+                    a.resize(w, h, s);
+                });
             }
             // Minimized or restored: the timer follows (sync_timer).
             sync_window();
@@ -809,8 +1105,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     dpi,
                 );
                 let mm = &mut *(lp as *mut MINMAXINFO);
-                mm.ptMinTrackSize.x = r.right - r.left;
-                mm.ptMinTrackSize.y = r.bottom - r.top;
+                (mm.ptMinTrackSize.x, mm.ptMinTrackSize.y) = min_track(r, CUSTOM_FRAME.get());
             }
             Some(0)
         }
@@ -863,7 +1158,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_MOUSELEAVE => {
             TRACKING.set(false);
-            with_app(|a| a.mouse_leave());
+            after_leave(hwnd);
             sync_cursor();
             sync_window();
             Some(0)
@@ -929,6 +1224,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     with_app(|a| a.context_key(full));
                     run_actions();
                     Some(0)
+                }
+                // The title bar mdplay draws: its caption's menu is the system menu.
+                (CtxRoute::At, Some((x, y))) if system_menu_at(with_app(|a| a.nc_hit(x, y))) => {
+                    None
                 }
                 (CtxRoute::At, Some((x, y))) => {
                     with_app(|a| a.context_at(x, y, shift));
@@ -1185,6 +1484,119 @@ mod tests {
             context_point(point_param(150, 80), (0, 0), size),
             (CtxRoute::At, Some((150, 80)))
         );
+    }
+
+    #[test]
+    fn the_title_bar_answers_windows_hit_test_with_the_frame_first() {
+        // Windows' own answer for its frame wins: the sides, the foot, their corners.
+        assert_eq!(custom_hit(HTLEFT, None, NcHit::Caption), HTLEFT);
+        assert_eq!(
+            custom_hit(HTBOTTOMRIGHT, Some(HTTOP), NcHit::Client),
+            HTBOTTOMRIGHT
+        );
+        // Then the top edge of a restored window.
+        assert_eq!(custom_hit(HTCLIENT, Some(HTTOP), NcHit::MaxButton), HTTOP);
+        // Then what the app says.
+        assert_eq!(custom_hit(HTCLIENT, None, NcHit::Caption), HTCAPTION);
+        assert_eq!(custom_hit(HTCLIENT, None, NcHit::MaxButton), HTMAXBUTTON);
+        assert_eq!(custom_hit(HTCLIENT, None, NcHit::Client), HTCLIENT);
+    }
+
+    #[test]
+    fn the_client_starts_at_the_windows_top_and_maximized_a_frame_lower() {
+        assert_eq!(
+            client_top(100, false, 8),
+            100,
+            "the caption is the client's"
+        );
+        assert_eq!(client_top(-8, true, 8), 0, "on the monitor's top edge");
+    }
+
+    #[test]
+    fn a_maximized_window_leaves_a_strip_for_an_auto_hide_taskbar() {
+        let r = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let same = autohide_inset(r, [false; 4]);
+        assert_eq!(
+            (same.left, same.top, same.right, same.bottom),
+            (0, 0, 1920, 1080)
+        );
+        let b = autohide_inset(r, [false, false, false, true]);
+        assert_eq!((b.left, b.top, b.right, b.bottom), (0, 0, 1920, 1078));
+        let all = autohide_inset(r, [true; 4]);
+        assert_eq!(
+            (all.left, all.top, all.right, all.bottom),
+            (2, 2, 1918, 1078)
+        );
+    }
+
+    #[test]
+    fn a_non_client_move_lights_the_row_only_over_its_caption_and_maximize() {
+        assert!(nc_move_feeds(HTCAPTION));
+        assert!(nc_move_feeds(HTMAXBUTTON));
+        // The resize band over the buttons' top and the frame put the hover out.
+        assert!(!nc_move_feeds(HTTOP));
+        assert!(!nc_move_feeds(HTTOPRIGHT));
+        assert!(!nc_move_feeds(HTLEFT));
+    }
+
+    #[test]
+    fn a_leave_while_the_pointer_is_still_on_the_window_is_a_move() {
+        // From close onto maximize Windows sends the client's leave; from maximize down, the
+        // non-client one: the pointer is on mdplay all along.
+        assert!(leave_stays(true, HTMAXBUTTON));
+        assert!(leave_stays(true, HTCAPTION));
+        assert!(leave_stays(true, HTCLIENT));
+        assert!(!leave_stays(true, HTTOP), "onto the frame");
+        assert!(!leave_stays(false, HTCLIENT), "another window");
+    }
+
+    #[test]
+    fn the_caption_buttons_send_windows_system_commands() {
+        assert_eq!(button_command(WinButton::Min, false), SC_MINIMIZE);
+        assert_eq!(button_command(WinButton::Max, false), SC_MAXIMIZE);
+        assert_eq!(button_command(WinButton::Max, true), SC_RESTORE);
+        assert_eq!(button_command(WinButton::Close, true), SC_CLOSE);
+    }
+
+    #[test]
+    fn the_smallest_window_under_mdplays_title_bar_has_no_caption_above_its_client() {
+        // AdjustWindowRectEx's answer for a 660x260 client with a 31 px caption and 8 px frames.
+        let framed = RECT {
+            left: -8,
+            top: -39,
+            right: 668,
+            bottom: 268,
+        };
+        assert_eq!(min_track(framed, false), (676, 307));
+        assert_eq!(min_track(framed, true), (676, 268));
+    }
+
+    #[test]
+    fn a_right_click_on_the_title_bar_is_the_system_menus() {
+        assert!(system_menu_at(Some(NcHit::Caption)));
+        assert!(system_menu_at(Some(NcHit::MaxButton)));
+        assert!(
+            !system_menu_at(Some(NcHit::Client)),
+            "a title, a button, a pane"
+        );
+        assert!(!system_menu_at(None), "the app busy");
+    }
+
+    #[test]
+    fn a_restored_windows_top_edge_resizes_and_a_maximized_ones_does_not() {
+        let (w, band) = (1100, 8);
+        assert_eq!(top_edge(500, 0, w, band, false), Some(HTTOP));
+        assert_eq!(top_edge(500, 7, w, band, false), Some(HTTOP));
+        assert_eq!(top_edge(500, 8, w, band, false), None, "below the band");
+        assert_eq!(top_edge(3, 2, w, band, false), Some(HTTOPLEFT));
+        assert_eq!(top_edge(w - 3, 2, w, band, false), Some(HTTOPRIGHT));
+        assert_eq!(top_edge(500, 0, w, band, true), None, "maximized");
+        assert_eq!(top_edge(500, -1, w, band, false), None);
     }
 
     #[test]

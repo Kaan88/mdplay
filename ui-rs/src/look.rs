@@ -6,7 +6,9 @@
 //! it does not know is kept and written back, so a newer mdplay's choices survive an older one.
 
 use crate::host;
-use crate::theme::{self, Depth, Entrance, MenuBar, Rows, Scrollbars, SeekBar, Skin, Transport};
+use crate::theme::{
+    self, Depth, Entrance, MenuBar, Rows, Scrollbars, SeekBar, Skin, TitleBar, Transport,
+};
 use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
 use mdshared_ui::gfx::{Rgb, mix};
 use mdshared_ui::settings::{Form, Row, Style, Value};
@@ -39,6 +41,17 @@ pub fn menu_palette(scheme: Scheme, pal: &Palette) -> Palette {
     }
 }
 
+/// A caption button's hover fill in `scheme` over the bars' tone: the prototype's `--caphover`.
+pub fn cap_hover(scheme: Scheme, bar: Rgb) -> Rgb {
+    let (ink, alpha): (Rgb, f32) = match scheme {
+        Scheme::Dark => ([255, 255, 255], 0.08),
+        Scheme::Light => ([0, 0, 0], 0.06),
+        Scheme::Warm => ([60, 40, 20], 0.07),
+        Scheme::Cool => ([20, 40, 70], 0.07),
+    };
+    mix(bar, ink, alpha)
+}
+
 /// A field's outline in `scheme`: the prototype's `--fieldline`.
 pub fn field_line(scheme: Scheme) -> Rgb {
     match scheme {
@@ -63,6 +76,8 @@ pub struct Look {
     /// How a menu hanging from its control comes in (L4); the speed and the submenu delay are
     /// the shared appearance's.
     pub entrance: Entrance,
+    /// Who draws the title bar (L6).
+    pub titlebar: TitleBar,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Keys this version does not know, written back as they came.
@@ -90,6 +105,7 @@ impl Default for Look {
             transport: Transport::Toggle,
             seek: SeekBar::Row,
             entrance: Entrance::Unfold,
+            titlebar: TitleBar::Custom,
             custom: theme::ACCENT,
             extra: Vec::new(),
         }
@@ -141,6 +157,7 @@ impl Look {
         pairs.push(("transport".into(), transport_name(self.transport).into()));
         pairs.push(("seek".into(), seek_name(self.seek).into()));
         pairs.push(("entrance".into(), entrance_name(self.entrance).into()));
+        pairs.push(("titlebar".into(), titlebar_name(self.titlebar).into()));
         pairs.push(("custom".into(), hex(self.custom)));
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
@@ -174,6 +191,10 @@ impl Look {
             },
             "entrance" => match ENTRANCES.iter().find(|e| entrance_name(**e) == value) {
                 Some(e) => self.entrance = *e,
+                None => return true,
+            },
+            "titlebar" => match TITLEBARS.iter().find(|t| titlebar_name(**t) == value) {
+                Some(t) => self.titlebar = *t,
                 None => return true,
             },
             "custom" => {
@@ -227,6 +248,8 @@ impl Look {
             motion: self.base.motion,
             entrance: self.entrance,
             submenu_delay_ms: self.base.submenu_delay_ms,
+            titlebar: self.titlebar,
+            cap_hover: cap_hover(self.base.scheme, pal.bar),
         }
     }
 
@@ -323,6 +346,11 @@ impl Look {
                     self.entrance = *e;
                 }
             }
+            (ID_TITLEBAR, Value::Choice(i)) => {
+                if let Some(t) = TITLEBARS.get(*i) {
+                    self.titlebar = *t;
+                }
+            }
             (ID_SUBMENU_DELAY, Value::Number(n)) => {
                 self.base.submenu_delay_ms = (*n).clamp(0, MAX_SUBMENU_DELAY as i32) as u32;
             }
@@ -353,6 +381,14 @@ const MENUBARS: [MenuBar; 3] = [MenuBar::Row, MenuBar::Toolbar, MenuBar::Hidden]
 const TRANSPORTS: [Transport; 2] = [Transport::Separate, Transport::Toggle];
 const SEEKS: [SeekBar; 3] = [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying];
 const ENTRANCES: [Entrance; 2] = [Entrance::Unfold, Entrance::Drop];
+const TITLEBARS: [TitleBar; 2] = [TitleBar::Windows, TitleBar::Custom];
+
+fn titlebar_name(t: TitleBar) -> &'static str {
+    match t {
+        TitleBar::Windows => "windows",
+        TitleBar::Custom => "custom",
+    }
+}
 /// The Look dialog's longest submenu delay, the prototype's (a saved one may be longer, up to the
 /// shared appearance's own bound).
 /// The prototype's submenu delay, the look's default.
@@ -444,6 +480,7 @@ pub(crate) const ID_SEEK: u32 = 13;
 pub(crate) const ID_MOTION: u32 = 14;
 pub(crate) const ID_ENTRANCE: u32 = 15;
 pub(crate) const ID_SUBMENU_DELAY: u32 = 16;
+pub(crate) const ID_TITLEBAR: u32 = 17;
 
 /// The accent choice's index: Teal (the theme's own), System, Album art, Custom.
 fn accent_index(a: AccentFrom) -> usize {
@@ -456,7 +493,7 @@ fn accent_index(a: AccentFrom) -> usize {
 }
 
 /// The Look dialog for a look: what is drawn today, each change applied as it is made. The
-/// backdrop and the title bar come with their own steps (L6, L7).
+/// backdrop comes with its own step (L7).
 pub fn form(look: &Look) -> Form {
     let b = &look.base;
     let scheme = Scheme::ALL.iter().position(|s| *s == b.scheme).unwrap_or(0);
@@ -523,6 +560,15 @@ pub fn form(look: &Look) -> Form {
         .unit("ms")
         .help("Windows uses 400 ms."),
         Row::header("Layout"),
+        Row::choice(
+            ID_TITLEBAR,
+            "Title bar",
+            &["Windows", "Drawn by mdplay"],
+            TITLEBARS
+                .iter()
+                .position(|t| *t == look.titlebar)
+                .unwrap_or(1),
+        ),
         Row::choice(
             ID_MENUBAR,
             "Menu bar",

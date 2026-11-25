@@ -401,3 +401,47 @@ fn cards_are_a_depth_saved_and_chosen_in_the_dialog() {
     l.set(ID_DEPTH, &Value::Choice(2));
     assert_eq!(l.depth, Depth::Cards);
 }
+
+#[test]
+fn the_title_bar_is_mdplays_by_default_saved_and_chosen_in_the_dialog() {
+    assert_eq!(Look::default().titlebar, TitleBar::Custom);
+    assert_eq!(Look::default().skin(None, None).titlebar, TitleBar::Custom);
+    assert_eq!(theme::Skin::classic().titlebar, TitleBar::Windows);
+    let l = Look {
+        titlebar: TitleBar::Windows,
+        ..Look::default()
+    };
+    assert!(l.to_text().contains("titlebar windows"));
+    assert_eq!(Look::parse(&l.to_text()).titlebar, TitleBar::Windows);
+    // A value it does not know keeps the default.
+    let odd = l.to_text().replace("titlebar windows", "titlebar sideways");
+    assert_eq!(Look::parse(&odd).titlebar, TitleBar::Custom);
+    let mut l = Look::default();
+    assert!(l.set(ID_TITLEBAR, &Value::Choice(0)));
+    assert_eq!(l.titlebar, TitleBar::Windows);
+    assert!(l.set(ID_TITLEBAR, &Value::Choice(1)));
+    assert_eq!(l.titlebar, TitleBar::Custom);
+    assert!(
+        !l.set(ID_TITLEBAR, &Value::Choice(9)),
+        "out of range changes nothing"
+    );
+    // The dialog shows the choice as it is.
+    assert_eq!(form(&l).value(ID_TITLEBAR), Some(Value::Choice(1)));
+    l.titlebar = TitleBar::Windows;
+    assert_eq!(form(&l).value(ID_TITLEBAR), Some(Value::Choice(0)));
+}
+
+#[test]
+fn a_caption_buttons_hover_is_the_prototypes_caphover_on_each_scheme() {
+    for (scheme, ink, a) in [
+        (Scheme::Dark, [255, 255, 255], 0.08),
+        (Scheme::Light, [0, 0, 0], 0.06),
+        (Scheme::Warm, [60, 40, 20], 0.07),
+        (Scheme::Cool, [20, 40, 70], 0.07),
+    ] {
+        let mut l = Look::default();
+        l.base.scheme = scheme;
+        let s = l.skin(None, None);
+        assert_eq!(s.cap_hover, mix(s.pal.bar, ink, a), "{scheme:?}");
+    }
+}

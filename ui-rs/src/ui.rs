@@ -6,7 +6,7 @@ use crate::layout::history::History;
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::menubar::{self, Bar};
 use crate::playlist::{self, Playlist};
-use crate::theme::{self, Depth, Entrance, SeekBar, Skin, Transport};
+use crate::theme::{self, Depth, Entrance, MenuBar, SeekBar, Skin, TitleBar, Transport};
 use crate::{ctxmenu, host::CtxRow};
 use mdshared_text::Bitmap;
 use mdshared_ui::anim::{self, Motion};
@@ -16,9 +16,12 @@ use mdshared_ui::menu::{self, Entrance as MenuEntrance, Item, Menu};
 use mdshared_ui::theme::Palette;
 
 mod bar;
+mod caption;
 mod edit;
 mod motion;
+pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
+use mdshared_ui::chrome::WinButton;
 use motion::{MenuKey, Moving};
 
 pub const STATUS_PLAYING: &str =
@@ -79,6 +82,10 @@ pub enum Action {
         bar: Rgb,
         text: Rgb,
     },
+    /// A caption button of the title bar mdplay draws was clicked (L6).
+    Window(WinButton),
+    /// The title bar changed hands: mdplay's own (true) or Windows' (L6).
+    Frame(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -91,6 +98,8 @@ enum Hit {
     Menu,
     /// A menu bar title (L2).
     Title(usize),
+    /// A caption button of the title bar mdplay draws (L6).
+    Cap(WinButton),
     /// The playlist view (which row it is on is found from the pointer when it matters).
     Playlist,
 }
@@ -165,6 +174,8 @@ struct State {
 }
 
 struct Lay {
+    /// The title bar mdplay draws; no height under Windows' own (L6).
+    caption: Rect,
     /// The toolbar's row, below the menu bar's when that shows.
     tool: Rect,
     buttons: [Rect; 6],
@@ -217,12 +228,13 @@ const NP_W: f32 = 250.0;
 /// The window's places with no menu bar (the tests' and the shots' fixed geometry).
 #[cfg(test)]
 fn layout(w: f32, h: f32) -> Lay {
-    layout_with(w, h, menubar::Space::NONE, Tools::CLASSIC)
+    layout_with(w, h, menubar::Space::NONE, Tools::CLASSIC, 0.0)
 }
 
-/// The window's places, the menu bar taking `bar`: a row above the toolbar, room at its start.
-fn layout_with(w: f32, h: f32, bar: menubar::Space, tools: Tools) -> Lay {
-    let top = bar.row;
+/// The window's places, the title bar drawn by mdplay taking `caption` at the top (L6) and the
+/// menu bar taking `bar`: a row above the toolbar, room at its start.
+fn layout_with(w: f32, h: f32, bar: menubar::Space, tools: Tools, caption: f32) -> Lay {
+    let top = caption + bar.row;
     let tool = Rect::new(0.0, top, w, TOOL_H);
     let by = top + (TOOL_H - BTN) / 2.0;
     // The transport: with one Play/Pause, Play's place is the toggle and Pause has none.
@@ -340,6 +352,7 @@ fn layout_with(w: f32, h: f32, bar: menubar::Space, tools: Tools) -> Lay {
     let status = Rect::new(0.0, h - STATUS_H, w, STATUS_H);
     let main = Rect::new(0.0, bars_end, w, (status.y - bars_end).max(0.0));
     Lay {
+        caption: Rect::new(0.0, 0.0, w, caption),
         tool,
         buttons,
         order,
@@ -515,6 +528,8 @@ pub struct App {
     status_override: Option<String>,
     status: String,
     pub title: String,
+    /// Windows has the window maximized: the maximize button shows Restore (L6).
+    maximized: bool,
     pub pending: Vec<Action>,
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
@@ -571,6 +586,7 @@ impl App {
             pending: Vec::new(),
             dirty: true,
             moving: Moving::new(),
+            maximized: false,
         };
         app.skin = app.look.skin(app.system_accent, None);
         app.lay.set_gap(app.skin.depth.split_gap());
@@ -792,11 +808,18 @@ impl App {
         if !tick {
             self.read_np(play.playing);
         }
-        self.title = window_title(
+        let title = window_title(
             play.playing
                 .then(|| host::format_playing(TITLE_SCRIPT))
                 .flatten(),
         );
+        if title != self.title {
+            // The title bar mdplay draws shows it; Windows' own is told by win.rs.
+            if self.custom_caption() {
+                self.dirty = true;
+            }
+            self.title = title;
+        }
         if self.reload_playlist() {
             self.dirty = true;
         }
@@ -899,6 +922,9 @@ impl App {
         let edit_view = self.edit_view();
         let main = self.main_rect();
         let titles = self.title_rects();
+        let cap_buttons = self.cap_buttons();
+        let caption_title = self.title.clone();
+        let maximized = self.maximized;
         let rule = self.bar.rule(skin.menubar, lay.tool.y, lay.tool.h);
         let bar_menu = self.bar_menu.filter(|_| self.ctx.is_some());
         let lit = bar_menu.or(self.bar.focus).or(match hover {
@@ -947,6 +973,29 @@ impl App {
             p.fill(
                 Rect::new(0.0, bars_end - 1.0 / self.scale, w, 1.0 / self.scale),
                 pal.line,
+            );
+        }
+
+        // The title bar mdplay draws (L6): its buttons' hover fades as the toolbar's do.
+        if lay.caption.h > 0.0 {
+            let lit = caption::CAP_BUTTONS.map(|b| {
+                let state = hit_state(hover, pressed, Hit::Cap(b));
+                anim.toggle(("cap", b as u8), state > 0, mo.fade)
+            });
+            let titles_end = if skin.menubar == MenuBar::Row {
+                titles.last().map_or(0.0, |r| r.right())
+            } else {
+                0.0
+            };
+            caption::paint_caption(
+                &mut p,
+                &skin,
+                lay.caption,
+                titles_end,
+                &caption_title,
+                &cap_buttons,
+                lit,
+                maximized,
             );
         }
 
@@ -1357,6 +1406,9 @@ impl App {
     // ---- input ----
 
     fn hit(&self, x: f32, y: f32) -> Hit {
+        if let Some(b) = self.cap_at(x, y) {
+            return Hit::Cap(b);
+        }
         let lay = self.geom();
         if let Some(i) = menubar::title_at(&self.title_rects(), x, y) {
             return Hit::Title(i);
@@ -1793,6 +1845,7 @@ impl App {
                 }
                 Hit::Order => self.open_order_menu(&lay),
                 Hit::Menu => self.open_main_menu(&lay),
+                Hit::Cap(b) => self.press_cap(b),
                 _ => {}
             }
         }

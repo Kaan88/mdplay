@@ -21,23 +21,46 @@ pub(super) const VK_F10: u32 = 0x79;
 impl App {
     /// What the bar takes from the window now.
     pub(super) fn bar_space(&self) -> menubar::Space {
+        // In the title bar mdplay draws, the bar's own row is the title bar's (L6).
+        if self.titles_in_caption() {
+            return menubar::Space::NONE;
+        }
         self.bar.space(self.skin.menubar, self.bar_menu.is_some())
     }
 
     /// The window's places with the bar where the look puts it.
     pub(super) fn geom(&self) -> Lay {
-        layout_with(self.w, self.h, self.bar_space(), Tools::of(&self.skin))
+        layout_with(
+            self.w,
+            self.h,
+            self.bar_space(),
+            Tools::of(&self.skin),
+            self.caption_h(),
+        )
     }
 
     /// The titles' rectangles as drawn now; empty while the bar is hidden.
     pub(super) fn title_rects(&self) -> Vec<Rect> {
+        if self.titles_in_caption() {
+            return self
+                .bar
+                .rects_from(caption::TITLES_X, 0.0, caption::CAPTION_H);
+        }
         let lay = self.geom();
-        self.bar.rects(
+        let mut rects = self.bar.rects(
             self.skin.menubar,
             self.bar_menu.is_some(),
             lay.tool.y,
             lay.tool.h,
-        )
+        );
+        // The bar's own row is under the title bar mdplay draws.
+        if self.skin.menubar != MenuBar::Toolbar {
+            let top = self.caption_h();
+            for r in &mut rects {
+                r.y += top;
+            }
+        }
+        rects
     }
 
     /// Measures the titles if they are not (the first paint, or the first after a new scale,
@@ -120,7 +143,8 @@ impl App {
 
     /// Whether a point is on the bar's own row (a click there keeps a bar Alt showed).
     pub(super) fn on_bar_row(&self, y: f32) -> bool {
-        y >= 0.0 && y < self.bar_space().row
+        let top = self.caption_h();
+        y >= top && y < top + self.bar_space().row
     }
 
     /// F10 as Windows' menu bars take it: an open popup closes, otherwise the first title's menu

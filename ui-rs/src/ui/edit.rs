@@ -562,7 +562,13 @@ impl App {
     /// or a divider have it, as they always do.
     pub(super) fn edit_mouse_down(&mut self, x: f32, y: f32) -> bool {
         match self.hit(x, y) {
-            Hit::Button(_) | Hit::Order | Hit::Volume | Hit::Menu | Hit::Title(_) | Hit::Seek => {
+            Hit::Button(_)
+            | Hit::Order
+            | Hit::Volume
+            | Hit::Menu
+            | Hit::Title(_)
+            | Hit::Seek
+            | Hit::Cap(_) => {
                 return false;
             }
             Hit::None | Hit::Playlist => {}

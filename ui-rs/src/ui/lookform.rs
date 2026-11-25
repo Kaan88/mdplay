@@ -151,6 +151,13 @@ impl App {
         if self.skin != old {
             self.dirty = true;
         }
+        // The title bar changed hands: Windows is told, and everything under it moved.
+        if self.skin.titlebar != old.titlebar {
+            self.pending
+                .push(Action::Frame(self.skin.titlebar == TitleBar::Custom));
+            self.follow_bar_space();
+            self.reload_playlist();
+        }
         // Cards move the panes in and apart: the layout's dividers widen, and the playlist may
         // show other rows.
         if self.skin.depth != old.depth {
