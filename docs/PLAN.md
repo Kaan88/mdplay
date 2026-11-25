@@ -160,7 +160,8 @@ Kept as a record of what was dropped, not to be built:
       plus the synced "Spotify · <name>" playlists and context submenu, per `Desktop\foobar_plugin\ROADMAP.md`
 
 ### 7. Polish
-- [ ] A look file to share (colours, fonts, metrics) beside the Look submenu of D-024
+- [x] A look file to share (colours, metrics) beside the Look submenu of D-024 (D-042; fonts
+      wait on a shared opt-in, the owner's call)
 - [ ] Startup cost, memory, large playlists
 - [ ] Optional: import the current DUI layout (`profile\theme.fth`) as a starting layout
 

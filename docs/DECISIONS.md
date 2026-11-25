@@ -1226,3 +1226,39 @@ one Wine check before the first release (Phase 8, D-019), and mdplay has no fall
 
 Would overturn it: the owner wanting the visualiser fed by mdplay after all, or foo_webview2
 failing to run under mdplay.
+
+## D-042. The look file: the look's own text in a file, with colours over the scheme
+
+**2026-11-25.** Phase 7's first item (`docs/PLAN.md`). Builds on D-024 and D-025; both stand.
+
+- **The file is the saved look's text** (`mdplay-look 1`, then `key value` lines), written by
+  Look... > Look file > Save... and read by Open..., under any name (`.mdlook` offered). One
+  format for the setting and the file, so nothing is converted and a file is the setting a
+  person can read and edit.
+- **Colours**: `colour.<name> #rrggbb` sets one of the shared palette's colours (`page`, `bar`,
+  `text`, ... 23 of them, `look::COLOURS`) over the scheme's, title bar included; the accent keeps
+  its own key, and the file's colours are put over what the accent rewrites as well (`on`,
+  `on_accent`, `selection`), the accent itself derived from the file's page and panes. Each line's
+  indent and Windows line end are taken off, so a file edited by hand reads as written. The dialog has no
+  colour rows. Choosing another scheme there drops the file's
+  colours, made for the scheme they came with; the same scheme keeps them.
+- **Metrics** are the look's numbers already in the text: corners, shadow, menu row.
+- **Fonts are not in it.** The face is shared `gfx`'s one family list, a constant; a `font` key
+  needs shared to take a family from its caller, opted in (rule 5). That is the owner's call, as
+  for the palette's shadow.
+- **Opening replaces the whole look**: what the file leaves out is the default, not what was
+  there, so a file shows the same everywhere. It is saved at once and has no undo; the review
+  asked that the owner confirm this knowingly (the other way: lay the file over the look). A file that is not one (no `mdplay-look` header,
+  over 4 KiB, not UTF-8) changes nothing and says so in foobar2000's console; a byte-order mark
+  is dropped.
+- **The dialogs are foobar2000's** (`uGetOpenFileName` of the SDK's `shared.dll`, already
+  linked; `mdp_host_look_file_dialog`), shown from `run_actions` with no borrow of the app, as
+  they run a message loop. The file is read and written by Rust's `std::fs`. No new dependency.
+
+Not verified: the two dialogs in foobar2000 (modal windows on the owner's screen would break
+rule 7). Unit-tested: the dialog's wrapper over a fake that cuts a long path as the shim does,
+`Look::read_file` on temporary files, `from_file`, `open_look_file`. `win::look_file` itself (the
+capture, the write, the console lines) is not.
+
+Would overturn it: the owner wanting fonts in the file (then a shared opt-in first), or colour
+rows in the dialog.

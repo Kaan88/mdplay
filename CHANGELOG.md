@@ -74,6 +74,8 @@ No version has been released yet: rename this section when the first one is, and
   tab. Every change, divider drags included, can be undone and redone (Ctrl+Z, Ctrl+Y), the
   default layout is one click and a question away, and Esc leaves. The playlist ignores clicks
   and keys while the layout is being edited.
+- Look files (Look..., Look file): Save... writes the look to a file, Open... takes one, with
+  `colour.<name> #rrggbb` lines setting any of the palette's colours over the theme's.
 - The look is a setting: ☰ > Look... opens a dialog that changes it live and saves it. Four
   themes (Dark, Light, Warm, Cool, the title bar following), the accent from the theme, from
   Windows, from the playing album's cover or a colour of your own, corners, shadows, the bars'

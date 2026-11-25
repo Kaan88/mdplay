@@ -271,6 +271,16 @@ prototype.
   (`DefWindowProc`), AltGr types, Ctrl with a letter reaches its text field. Its caret does not
   blink (no timer, D-011). It offers only what is drawn, the title bar (L6) and the backdrop
   (L7) included.
+- **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
+  (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
+  foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
+  `App::look_file_text` or reads at most 4 KiB (`Look::read_file`) and hands it to
+  `App::open_look_file`: `Look::from_file` wants the `mdplay-look` header, and the look found
+  replaces the old one, saved, applied, and shown in the open dialog (`Form::set_rows`).
+  `colour.<name>` keys (`look::COLOURS`) are kept in `Look::colours`, in that order, and put over
+  the scheme's palette by `Look::coloured` before the accent and again after it (which rewrites
+  `on`, `on_accent`, `selection`), in `skin` and `caption`; each line's indent is taken off before it is
+  parsed (`look::tidy`). Another scheme chosen in the dialog clears them.
 
 ## The backdrop
 
