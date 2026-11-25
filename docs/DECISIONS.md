@@ -1514,3 +1514,58 @@ three at 100 000; the machine was running two VMs, a fuzzer and other builds):
 Would overturn it: the memory added growing towards the budget with the playlist, a first load
 in `ui_init` that costs mdplay itself more than the 50 ms (then moved to the first paint, as the
 titles' measure was), or type-to-find found slow in use on a large playlist.
+
+## D-047. The Look dialog's numbers dragged left and right; shared moved to 11fbb93
+
+**2026-11-25.** The owner asked whether the dialog's numbers could be dragged with the mouse; the
+toolkit's session made it a shared opt-in (`settings::Form::make_draggable`, shared PR #23).
+D-025 stands: the rows are still the toolkit's form.
+
+- **What:** every number row of Look... (Corners, Shadows, Menu rows, Through the panes, Through
+  the playlist, Submenu delay) takes a press on its value and a drag left or right, a step every
+  4 px, every 16 px with Shift; each step is applied and saved as the drag goes, as a click on
+  − or + is. Escape during the drag puts back the value it began with. Over the value, and all
+  through the drag, the cursor is the left-right arrow. The steppers and the keys work as before.
+  The press now carries Shift and Ctrl as well (before, none): a Shift+click in the Custom
+  accent's field extends its selection, as in any text field; the form reads Ctrl nowhere.
+- **How:** `look::form` opts in each id of `look::DRAGGABLE`, one list a test holds to every
+  number row. The dialog's pointer goes to `Form::pointer_with` with the modifiers of the mouse
+  message (`MK_SHIFT`, `MK_CONTROL` from `WM_MOUSEMOVE`, `WM_LBUTTONDOWN` and
+  `WM_LBUTTONDBLCLK`), whose `Changed` takes the usual path (`Look::set`, saved, applied). `App::cursor`
+  asks `Form::cursor_at` at the pointer's last place in the dialog (`last_pointer`), since
+  `WM_SETCURSOR` comes before the move.
+- **Found in the testbed, fixed:** the pointer leaving the window (`WM_MOUSELEAVE`, which an
+  off-screen window gets at once; a real window when the pointer leaves the client area during
+  the drag, which was not seen) was given to the form as a point far to the left, so a value in
+  hand fell to its minimum (Corners dragged right went from 6 to 0). While a value is in hand the leave now
+  leaves the form alone (`look_dragging`: `cursor_at` answers anywhere during a drag). A lost
+  capture was already safe: the form's release does not read the place it is given. Left as it
+  is: a leave reported over mdplay's own title row (`after_leave`) reads as a move without the
+  button and ends the drag where it is, the value kept, as it ends a seek or divider drag (read
+  in the code, not seen).
+- **The pin:** `ui-rs` and `mockup/` move from shared 80fa8b4 to 11fbb93 (the settings form's
+  motion, `anim::Stack`, tooltips at rest, the disclosure turned by motion, the menu's 117 ms
+  entrance, the Barbican roadmap, the draggable numbers). `Cargo.lock` changes only the three
+  revs. Every one of the 135 shots is byte-identical before and after the move; `mockup/` builds
+  (`cargo check --release`).
+- **Measured** (`vs-dui.ps1`, 20 000 items, three starts, one run): `ui_init` 13.4–18.6 ms, the
+  window up 36–41 ms against Default UI's 65–168; private memory 15.8 MiB stopped against 10.8
+  (+5.0), 22.4 playing against 15.0 (+7.4); CPU over 20 s stopped 0 ms against 0, playing 94
+  against 500, paused 31 against 438. Nothing of it runs at start or at rest: the opt-in is made
+  when the dialog opens. The `look-drag` shot paints in 2.58 ms. The DLL 4233 KB (4206).
+- **Seen in the testbed** (posted messages, off-screen): Corners dragged right 16 px went 0 to 4,
+  left 8 px 4 to 2, and back to 6. Not seen there: Shift (posted moves carry no `MK_SHIFT`),
+  Escape, the cursor (an off-screen window has none), 150%: unit tests only.
+- **The roadmap's order:** Phase 8, the Wine check, was stopped by the owner before its review
+  and is deferred; its draft (code, tests, a decision numbered D-047 there) is on the local
+  branch `defer/wine-phase8`, unpushed. Its decision takes the next free number when it comes back.
+- Tests: every number row is in `DRAGGABLE`; a drag changes and saves the value during the move
+  and the release keeps it; Shift's finer pace; the cursor over a value and off it; Escape puts it
+  back; a leave during a drag keeps the value; a lost capture keeps it and ends the drag; a leave
+  with no drag clears the hover; every row in `DRAGGABLE` takes the drag cursor over its value;
+  at 150% a step is 4 logical px (6 physical); a Shift+click in the Custom accent's field
+  extends its selection; the mouse message's Shift and Ctrl are read from `wParam`, and a
+  double click passes them too. Ten reversions probed.
+
+Would overturn it: the owner wanting another pace, a slider instead, or the drag on the whole
+row rather than its value.

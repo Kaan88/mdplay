@@ -3,16 +3,16 @@
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
 `docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-25 on `main`, through
-D-046 (Phase 7's measure against Default UI), with shared `main` 80fa8b4 pinned.
+D-047 (the Look dialog's numbers dragged), with shared `main` 11fbb93 pinned.
 
 ## Branches
 
 The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phases 1 to 3 (the playlist
 view), the releases machinery, Layout Editing Mode, the look's steps L1 to L7 (D-024 to D-034) and
-D-035 to D-046 (below), each committed once an Opus review passed it, then pushed (the goal).
-`ui-rs` and `mockup/` pin shared `main` at 80fa8b4 (PR #11: menus, shadows, the form's style,
-`round_off`, `outline`, `feat/anim`). No local `[patch]`; CI does not build `mockup/`: check it by
-hand. The pushed history was scrubbed of personal data; an older local clone must not be pushed.
+D-035 to D-047 (below), each committed once an Opus review passed it, then pushed (the goal).
+`ui-rs` and `mockup/` pin shared `main` at 11fbb93 (PR #23, the draggable numbers, D-047). No
+local `[patch]`; CI does not build `mockup/`: check it by hand. The pushed history was scrubbed
+of personal data; an older local clone must not be pushed.
 
 ## What is built
 
@@ -64,17 +64,17 @@ plays or still falls; a frame of it alone paints and sends its pane alone. **The
 **60 frames a second** (D-043): frames at the display's rate (60–240 Hz) from a one-shot clock
 thread; the seek bar runs on between reads, half a pixel a step, painting its row alone.
 **Toolbar items** (D-045): replaced, removed, moved, added by right click; the field from the bar.
+**Look...'s numbers** (D-047) drag left and right; Shift and Escape seen in unit tests only.
 **Phase 7** (D-046): measured against Default UI to 100 000 items; the first font lookup on a worker.
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
 album, collapsing, an art column setting, rows dragged out of mdplay, keyboard access to the tabs.
 
-**Tests: 792** unit tests (beside each module), the shot runner (135 states) and the shim's
-`pure_test`. Every fix has a test that fails with it reverted. **Releases**: never run (D-013).
+**Tests: 805** unit tests, the shot runner (136 states), the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
 
-Verified for D-043 to D-046 (2026-11-25): fmt, clippy, 792 tests (64 reversions probed), the
+Verified for D-043 to D-047 (2026-11-25): fmt, clippy, 805 tests (74 reversions probed), the
 `backdrop-window*`, `toolbar-*`, `backdrop-order-light` shots looked at; the toolbar's menus opened
 in the testbed; CPU in the testbed (Budgets), whose window is never focused, so the backdrop there
 is flat; the whole window's keying timed off-screen (D-044). Not seen: motion by eye, real audio, a
@@ -146,4 +146,4 @@ Not verified:
 
 1. **The owner looks** at the motion at 60 frames and more (D-043), foo_webview2 (D-041), a look
    file (D-042), the whole window's backdrop (D-044), the toolbar's items and order field (D-045).
-2. Phase 8, the last goal: the Wine check (D-019). Phase 7's optional `theme.fth` import waits.
+2. Shared's colour row, then Look.... `theme.fth` waits. Wine deferred: `defer/wine-phase8` (D-047).

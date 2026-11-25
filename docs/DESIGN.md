@@ -278,6 +278,10 @@ prototype.
   (`DefWindowProc`), AltGr types, Ctrl with a letter reaches its text field. Its caret does not
   blink (no timer, D-011). It offers only what is drawn, the title bar (L6) and the backdrop
   (L7) included.
+  Its number rows (`look::DRAGGABLE`) are dragged by their value (D-047): the pointer goes to
+  `Form::pointer_with` with the mouse message's Shift and Ctrl, each step a `Changed`; the
+  cursor is `Form::cursor_at` at `last_pointer`; a leave while a value is in hand is not passed
+  on (`look_dragging`), or the far-off point would set the row's minimum.
 - **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
   (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
   foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
