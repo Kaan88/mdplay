@@ -34,6 +34,7 @@ could otherwise make again, differently, without knowing.
 | The menu bar | D-028 |
 | The toolbar's choices | D-029, D-030 |
 | Motion | D-031 |
+| The Cards depth | D-032 |
 
 ---
 
@@ -797,3 +798,30 @@ the delay is now the look's. D-011 stands and is how this is built.
 
 Would overturn it: a frame timer measured at rest, or the owner finding a motion wrong against the
 prototype.
+
+## D-032. The Cards depth: panes as cards on the bars' tone, the gap owned by the layout
+
+**2026-11-25.** Roadmap L5. Adds a third depth to D-024's two; D-024 and D-025 stand.
+
+- **What it draws, as the prototype's `data-depth="cards"`:** the bars' tone runs on behind the
+  panes; every pane (a slot, or a tab stack as a whole) is a card with the look's corners + 2 px,
+  a hairline border in the scheme's line colour and the prototype's `0 1px 3px` shadow at 30% of
+  the look's strength (under half on a light page). The panes stand 6 px in from the window's
+  sides and foot (none at the top, as `.main`'s `padding: 0 6px 6px`) and 6 px apart; there are
+  no divider lines, no hairline under the bars or over the status bar, and a tab stack's strip
+  is its card's own page. A placeholder pane is the card's page too.
+- **The gap belongs to the layout tree** (`Layout::set_gap`), not to the text it is saved as:
+  every solve (painting, hit tests, a divider's drag, Layout Editing Mode's handles and docking)
+  then agrees on it. The look sets it (`Depth::split_gap`), and a tree read, edited or restored
+  keeps the gap of the one it replaces.
+- **Rounded content without a rounded clip:** a pane draws square, then the shared painter's new
+  `round_off` paints the bars' tone over what lies outside the corners and `outline` draws the
+  border, both opt-in (shared `wk/menulook`). The shadow is cast after the rounding, so it
+  shades the corners' wedges as `box-shadow` does; a tab pane rising into place is clipped to its
+  content (`.pane{overflow:hidden}`), as nothing else paints the gap under it. The divider's
+  highlight under the pointer is the same 3 px accent bar, centred in the 6 px gap, its ends
+  rounded 2 px at every depth (`.div::after`). Layout Editing Mode's frames follow the cards'
+  corners.
+
+Would overturn it: the owner wanting a top margin, or a pane's content inset inside its border
+(it is drawn to the card's edge, the border over its outermost pixel).

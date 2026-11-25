@@ -95,8 +95,10 @@ No version has been released yet: rename this section when the first one is, and
   underline slides and a chosen pane rises into place, the volume and a clicked seek position
   glide. Speed is Off, Snappy, Fluent (the default) or Soft, and Windows' Animation effects setting
   is followed. The submenu delay is a setting, 200 ms by default. Nothing runs while nothing moves.
-- 495 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws seventy-seven interface states to PNG without a window, and CI on Windows
+- The Cards depth (Look..., Depth): each pane a rounded card with a hairline border and a small
+  shadow, standing 6 px apart on the bars' tone.
+- 509 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws eighty-one interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

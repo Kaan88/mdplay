@@ -194,6 +194,16 @@ prototype.
   (`cover::colors`, made readable on the page), and the playing album's thumbnail is asked for
   before the rows on screen, within the eight per load. It is kept while stopped. Covers exist only
   in the grouped view, so a flat playlist keeps the last accent, or the scheme's own.
+- **Cards** (D-032): `theme::Depth::Cards` fills the window with the bars' tone, sets the panes
+  in by `CARD_GAP` (6) from the sides and foot (`cards_area`, applied in `main_rect`, so every
+  solve sees it) and gives the layout that gap between panes (`Layout::set_gap`, from
+  `Depth::split_gap`; `set_layout` and a cancelled drag keep it). `paint_layout` draws each slot
+  and tab stack as a card: the pane draws square (a rising tab pane clipped to its content),
+  then `card_over` rounds it off on the bars' tone, casts the soft shadow (`CARD_SHADOW`, after
+  the rounding so it follows the corners) and draws the border (shared `Painter::round_off`,
+  `outline`; radius `card_radius`, the look's + 2). No divider lines, no bar or status hairlines;
+  a tab strip and a placeholder are on the card's page. Layout Editing Mode's frames follow the
+  card's corners (`edit::round_stroke`); a divider's highlight has round ends at every depth.
 - **Shapes:** the corners are the radius of the toolbar's hover fills, the order field and the
   menu button. The playing row is a tint, a tint with a 3 px accent bar at its left end, or a
   rounded box (the selection and the focus frame then rounded too). Full scrollbars draw the track
@@ -342,11 +352,11 @@ twice gives the same rectangles, so nothing repaints unless the tree or the area
 
 **Drawing.** `App::paint` fills the main area with the tree: a slot draws its element — the playlist
 its rows (next section) — and every other element is still a placeholder `BAR` panel with a `LINE`
-frame and its title centred in `MUTED`; a tab stack is a 26 px strip (`TAB_H`) over the active slot,
+frame and its title centred in `MUTED` (the card's page, with Cards); a tab stack is a 26 px strip (`TAB_H`) over the active slot,
 its tabs at most 120 px wide (`TAB_W`) and shrinking evenly when the strip is narrow, the active one
 filled with `BG` and underlined in `ACCENT`, a tab under the pointer filled with `HOVER` and in
 `TEXT`, the others separated by hairlines; a split draws its children and a `LINE` hairline in each
-gap. The tab strip is clipped to itself, so tabs past its right edge are cut instead of drawn over
+gap (with Cards the gap is 6 px and empty). The tab strip is clipped to itself, so tabs past its right edge are cut instead of drawn over
 the next pane. Only the playlist element draws its own content; every other slot is still a
 placeholder panel until Phases 4–5 supply the element.
 

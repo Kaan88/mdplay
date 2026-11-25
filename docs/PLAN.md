@@ -129,7 +129,7 @@ The owner's look from `mockup/html`, as a setting with their choice as the defau
 - [x] L3. Toolbar choices: one Play/Pause or separate buttons; the seek bar's row
 - [x] L4. Motion through the shared `anim`: menus, hover fades, tabs and panes, controls; speed
       and submenu delay; a timer only while something moves (D-011)
-- [ ] L5. The Cards depth
+- [x] L5. The Cards depth
 - [ ] L6. The title bar drawn by mdplay, with snap layouts (shared `snap`); Windows' own kept as
       a choice
 - [ ] L7. Acrylic and Mica behind the bars and the art pane (shared `frost`), measured; solid
