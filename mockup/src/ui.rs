@@ -796,7 +796,7 @@ impl App {
         style::cast(&mut p, 0.0, w, main.y, false);
         style::cast(&mut p, 0.0, w, lay.status.y, true);
         if let Some(v) = &edit_view {
-            edit::paint_edit(&mut p, v, &pal);
+            edit::paint_edit(&mut p, v, &pal, 0.0);
         }
 
         // Status bar.

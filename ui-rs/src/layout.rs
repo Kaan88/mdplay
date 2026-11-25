@@ -66,10 +66,10 @@ impl Dir {
         }
     }
 
-    fn divider(self, area: Rect, at: f32) -> Rect {
+    fn divider(self, area: Rect, at: f32, gap: f32) -> Rect {
         match self {
-            Dir::H => Rect::new(at, area.y, SPLIT_W, area.h),
-            Dir::V => Rect::new(area.x, at, area.w, SPLIT_W),
+            Dir::H => Rect::new(at, area.y, gap, area.h),
+            Dir::V => Rect::new(area.x, at, area.w, gap),
         }
     }
 
@@ -176,11 +176,28 @@ pub enum Node {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Layout {
     root: Node,
+    /// The width of every divider, `SPLIT_W` unless the look's depth asks for room between the
+    /// panes (L5). Not part of the saved text: the look owns it.
+    gap: f32,
 }
 
 impl Layout {
     pub fn new(root: Node) -> Layout {
-        Layout { root }
+        Layout { root, gap: SPLIT_W }
+    }
+
+    /// The width of the dividers from now on; a number that is not finite, or under `SPLIT_W`,
+    /// is taken as `SPLIT_W`.
+    pub fn set_gap(&mut self, gap: f32) {
+        self.gap = if gap.is_finite() {
+            gap.max(SPLIT_W)
+        } else {
+            SPLIT_W
+        };
+    }
+
+    pub fn gap(&self) -> f32 {
+        self.gap
     }
 
     pub fn root(&self) -> &Node {
@@ -220,7 +237,7 @@ impl Layout {
     /// taken as zero, so no solved rect is ever negative.
     pub fn solve(&self, area: Rect) -> Solved {
         let area = Rect::new(area.x, area.y, area.w.max(0.0), area.h.max(0.0));
-        solve_node(&self.root, area)
+        solve_node(&self.root, area, self.gap)
     }
 
     /// The rectangle the element `element` is drawn in, or None when the tree has no such slot
@@ -281,7 +298,7 @@ impl Layout {
         if p.at != toks.len() {
             return None;
         }
-        Some(Layout { root })
+        Some(Layout::new(root))
     }
 
     /// The saved layout if it was readable, else the one mdplay ships with.
@@ -466,7 +483,7 @@ impl Solved {
     }
 }
 
-fn solve_node(node: &Node, area: Rect) -> Solved {
+fn solve_node(node: &Node, area: Rect, gap: f32) -> Solved {
     match node {
         Node::Slot(_) => Solved {
             rect: area,
@@ -503,7 +520,7 @@ fn solve_node(node: &Node, area: Rect) -> Solved {
         }
         Node::Split(s) => {
             let n = s.children.len();
-            let gaps = SPLIT_W * n.saturating_sub(1) as f32;
+            let gaps = gap * n.saturating_sub(1) as f32;
             let avail = (s.dir.len(area) - gaps).max(0.0);
             let fracs: Vec<f32> = (0..n)
                 .map(|i| s.sizes.get(i).copied().unwrap_or(0.0))
@@ -517,11 +534,11 @@ fn solve_node(node: &Node, area: Rect) -> Solved {
             let mut splitters = Vec::new();
             for (i, child) in s.children.iter().enumerate() {
                 let len = sizes.get(i).copied().unwrap_or(0.0);
-                children.push(solve_node(child, s.dir.child(area, at, len)));
+                children.push(solve_node(child, s.dir.child(area, at, len), gap));
                 at += len;
                 if i + 1 < n {
-                    splitters.push(s.dir.divider(area, at));
-                    at += SPLIT_W;
+                    splitters.push(s.dir.divider(area, at, gap));
+                    at += gap;
                 }
             }
             Solved {

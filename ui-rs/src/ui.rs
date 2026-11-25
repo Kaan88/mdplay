@@ -6,11 +6,11 @@ use crate::layout::history::History;
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::menubar::{self, Bar};
 use crate::playlist::{self, Playlist};
-use crate::theme::{Depth, Entrance, SeekBar, Skin, Transport};
+use crate::theme::{self, Depth, Entrance, SeekBar, Skin, Transport};
 use crate::{ctxmenu, host::CtxRow};
 use mdshared_text::Bitmap;
 use mdshared_ui::anim::{self, Motion};
-use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
+use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, Shade, mix};
 use mdshared_ui::glyph;
 use mdshared_ui::menu::{self, Entrance as MenuEntrance, Item, Menu};
 use mdshared_ui::theme::Palette;
@@ -573,6 +573,7 @@ impl App {
             moving: Moving::new(),
         };
         app.skin = app.look.skin(app.system_accent, None);
+        app.lay.set_gap(app.skin.depth.split_gap());
         app.read_reduced_motion();
         app.apply_motion();
         // Measured at the first paint: a measure here would load the font inside `ui_init`.
@@ -630,20 +631,23 @@ impl App {
     /// The area the layout tree fills: between the seekbar row and the status bar.
     fn main_rect(&self) -> Rect {
         let m = self.geom().main;
-        if self.editing {
+        let m = if self.editing {
             // The banner takes the top of it while the layout is being edited.
             let b = edit::BANNER_H.min(m.h);
             Rect::new(m.x, m.y + b, m.w, m.h - b)
         } else {
             m
-        }
+        };
+        cards_area(self.skin.depth, m)
     }
 
     /// Replaces the tree, as a saved or edited layout will. Hover and drag belonged to the old
     /// tree and are forgotten. Nothing is saved: this is what reads a stored tree and what the
     /// shots swap trees with.
     pub fn set_layout(&mut self, tree: Layout) {
+        let gap = self.lay.gap();
         self.lay = tree;
+        self.lay.set_gap(gap);
         self.split_drag = None;
         self.hover_split = None;
         self.hover_tab = None;
@@ -929,12 +933,17 @@ impl App {
         };
         let mut drawn: Option<(MenuKey, Rect)> = None;
 
-        p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
+        let cards = skin.depth == Depth::Cards;
+        // With Cards the bars' tone runs on behind the panes, which stand on it as cards.
+        p.fill(
+            Rect::new(0.0, 0.0, w, h),
+            if cards { pal.bar } else { pal.page },
+        );
         p.fill(Rect::new(0.0, 0.0, w, bars_end), pal.bar);
-        // A hairline ends the bars, unless their cast shadow does: flat tones, shadows at 0% or
-        // panes too low for one keep it.
+        // A hairline ends the bars, unless their cast shadow does, or the cards: flat tones,
+        // shadows at 0% or panes too low for one keep it.
         let casts = casts_shadows(&skin, main);
-        if !casts {
+        if !casts && !cards {
             p.fill(
                 Rect::new(0.0, bars_end - 1.0 / self.scale, w, 1.0 / self.scale),
                 pal.line,
@@ -1166,10 +1175,12 @@ impl App {
         };
         if let Some(r) = at.filter(|_| a > 0.0) {
             anim.keep("divider-at");
-            p.rbox_a(r, 0.0, pal.accent, a);
+            // Round-ended, as `.div::after{border-radius:2px}`.
+            p.rbox_a(r, 2.0, pal.accent, a);
         }
         if let Some(v) = &edit_view {
-            edit::paint_edit(&mut p, v, &pal);
+            let round = if cards { card_radius(&skin) } else { 0.0 };
+            edit::paint_edit(&mut p, v, &pal, round);
         }
         if casts {
             cast_shadows(&mut p, &skin, main);
@@ -1177,7 +1188,9 @@ impl App {
 
         // Status bar.
         p.fill(lay.status, pal.bar);
-        p.fill(Rect::new(0.0, lay.status.y, w, 1.0 / self.scale), pal.line);
+        if !cards {
+            p.fill(Rect::new(0.0, lay.status.y, w, 1.0 / self.scale), pal.line);
+        }
         p.text(
             Face::Ui,
             12.0,
@@ -1419,7 +1432,8 @@ impl App {
         let Some(drag) = self.split_drag.take() else {
             return false;
         };
-        if let Some(tree) = drag.before.as_deref().and_then(Layout::parse) {
+        if let Some(mut tree) = drag.before.as_deref().and_then(Layout::parse) {
+            tree.set_gap(self.lay.gap());
             self.lay = tree;
             self.reload_playlist();
         }
@@ -2621,6 +2635,7 @@ fn paint_layout(
     m: &mut Moved,
 ) {
     let pal = &skin.pal;
+    let card = skin.depth == Depth::Cards && !matches!(node, Node::Split(_));
     match (node, &s.kind) {
         (Node::Slot(slot), SolvedKind::Slot) => element(p, Some(slot), s.rect, pl, skin, m),
         (
@@ -2632,7 +2647,15 @@ fn paint_layout(
                 active,
             },
         ) => {
-            p.fill(*strip, pal.bar);
+            // With Cards the strip is the card's own page (`.strip` transparent).
+            p.fill(
+                *strip,
+                if skin.depth == Depth::Cards {
+                    pal.page
+                } else {
+                    pal.bar
+                },
+            );
             // Tabs run past a narrow strip; everything drawn for it stays inside.
             let clip = p.clip(*strip);
             let hovered = hover_tab
@@ -2710,9 +2733,13 @@ fn paint_layout(
                 _ => m.anim.value(id, 1.0_f32, m.mo.page),
             };
             let child = t.children.get(*active);
+            // Held inside the pane while it rises (`.pane{overflow:hidden}`): with Cards nothing
+            // else would paint over the gap below it.
+            let c = p.clip(*content);
             anim::pop(p, *content, k, (0.0, 4.0), |p| {
                 element(p, child, *content, pl, skin, m)
             });
+            p.restore(c);
         }
         (
             Node::Split(sp),
@@ -2727,12 +2754,53 @@ fn paint_layout(
                 paint_layout(p, child, solved, path, hover_tab, pl, skin, m);
                 path.pop();
             }
-            for r in splitters {
-                p.fill(*r, pal.line);
+            // Cards stand apart on the bars' tone; the other depths divide with a hairline.
+            if skin.depth != Depth::Cards {
+                for r in splitters {
+                    p.fill(*r, pal.line);
+                }
             }
         }
         _ => {}
     }
+    if card {
+        card_over(p, skin, s.rect);
+    }
+}
+
+/// Where the panes go: with Cards, `CARD_GAP` in from the window's sides and foot (the
+/// prototype's `.main` padding `0 6px 6px`); the whole area otherwise.
+fn cards_area(depth: Depth, m: Rect) -> Rect {
+    if depth != Depth::Cards {
+        return m;
+    }
+    let g = theme::CARD_GAP;
+    Rect::new(m.x + g, m.y, (m.w - 2.0 * g).max(0.0), (m.h - g).max(0.0))
+}
+
+/// A card's shadow, the prototype's `0 1px 3px` at 30% of the look's strength (under half as
+/// dark on a light page), cast once the corners are rounded off so it follows them.
+const CARD_SHADOW: [Shade; 1] = [Shade::new(0.0, 1.0, 3.0, 0.3)];
+
+/// A card's corners: the look's, 2 px rounder (`calc(var(--r) + 2px)`).
+fn card_radius(skin: &Skin) -> f32 {
+    if skin.radius.is_finite() {
+        skin.radius.max(0.0) + 2.0
+    } else {
+        2.0
+    }
+}
+
+/// Rounds off what the pane drew, on the bars' tone, casts the card's shadow around it (the
+/// rounded-off corners included) and draws its hairline border.
+fn card_over(p: &mut Painter, skin: &Skin, r: Rect) {
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    let radius = card_radius(skin);
+    p.round_off(r, radius, skin.pal.bar);
+    p.soft_shadow(r, radius, &CARD_SHADOW, shadow_strength(skin));
+    p.outline(r, radius, skin.pal.line);
 }
 
 /// One element's area: the playlist draws its rows, everything else is the placeholder panel with
@@ -2745,20 +2813,25 @@ fn element(
     skin: &Skin,
     m: &mut Moved,
 ) {
-    let pal = &skin.pal;
     match slot {
         Some(s) if s.element == playlist::ELEMENT => pl.paint_moving(p, r, skin, m.anim),
-        Some(s) => panel(p, pal, r, s.title()),
-        None => panel(p, pal, r, ""),
+        Some(s) => panel(p, skin, r, s.title()),
+        None => panel(p, skin, r, ""),
     }
 }
 
-/// One element's placeholder until the element itself exists: its name centred in a panel.
-fn panel(p: &mut Painter, pal: &Palette, r: Rect, title: &str) {
+/// One element's placeholder until the element itself exists: its name centred in a panel, on
+/// the bars' tone and framed, or with Cards on its card's page (the card draws the border).
+fn panel(p: &mut Painter, skin: &Skin, r: Rect, title: &str) {
     if r.w <= 0.0 || r.h <= 0.0 {
         return;
     }
-    p.frame(r, 0.0, pal.bar, pal.line);
+    let pal = &skin.pal;
+    if skin.depth == Depth::Cards {
+        p.fill(r, pal.page);
+    } else {
+        p.frame(r, 0.0, pal.bar, pal.line);
+    }
     p.text_center(Face::Ui, 13.0, r, title, pal.muted);
 }
 
@@ -2782,6 +2855,8 @@ fn system_accent() -> Option<Rgb> {
     }
 }
 
+#[cfg(test)]
+mod cards_tests;
 #[cfg(test)]
 mod motion_tests;
 #[cfg(test)]

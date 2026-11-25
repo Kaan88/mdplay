@@ -794,10 +794,26 @@ fn stroke(p: &mut Painter, r: Rect, w: f32, c: Rgb) {
 const CHIP_FAINT_BG: f32 = 0.35;
 const CHIP_FAINT_LINE: f32 = 0.45;
 
-/// The frames, chips and preview over the panes, then the banner.
-pub(super) fn paint_edit(p: &mut Painter, v: &EditView, pal: &Palette) {
+/// A border of `w` logical px inside `r`, its corners rounded to `radius` (the card's, with
+/// Cards): rings one device pixel wide, each inside the last.
+fn round_stroke(p: &mut Painter, r: Rect, radius: f32, w: f32, c: Rgb) {
+    let px = p.px();
+    let n = (w / px).round().max(1.0) as i32;
+    for k in 0..n {
+        let d = k as f32 * px;
+        p.outline(r.inset(d), (radius - d).max(0.0), c);
+    }
+}
+
+/// The frames, chips and preview over the panes, then the banner. `round` is the panes'
+/// corner radius: 0 for square panes, the card's with Cards, which the frames follow.
+pub(super) fn paint_edit(p: &mut Painter, v: &EditView, pal: &Palette, round: f32) {
     for f in &v.frames {
-        stroke(p, f.inset(1.0), 2.0, pal.accent);
+        if round > 0.0 {
+            round_stroke(p, f.inset(1.0), (round - 1.0).max(0.0), 2.0, pal.accent);
+        } else {
+            stroke(p, f.inset(1.0), 2.0, pal.accent);
+        }
     }
     for (r, title, full) in &v.chips {
         if *full {

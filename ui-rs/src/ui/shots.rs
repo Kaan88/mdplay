@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 77] = [
+const NAMES: [&str; 81] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -88,6 +88,10 @@ const NAMES: [&str; 77] = [
     "motion-tab",
     "motion-bar-unfold",
     "motion-toggle",
+    "depth-cards",
+    "depth-cards-light",
+    "depth-cards-150",
+    "layout-edit-cards",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -1196,6 +1200,33 @@ fn the_shots_render_and_each_state_looks_different() {
     a.paint();
     frames_for(&mut a, 60);
     shot("motion-toggle", &mut a);
+
+    // The Cards depth (L5): each pane a rounded, bordered card on the bars' tone, 6 px apart and
+    // from the window's sides and foot; playing, with covers.
+    let cards = |scheme: Scheme, w: u32, h: u32, scale: f32| {
+        host(Some((61.0, 245.0, false)));
+        art_playlist(&[11, 12], 12, 1);
+        let mut a = new_app(w, h, scale);
+        a.reload_playlist();
+        set_look(&mut a, |l| {
+            l.depth = Depth::Cards;
+            l.base.scheme = scheme;
+        });
+        a.refresh();
+        a.paint();
+        a
+    };
+    let mut a = cards(Scheme::Dark, 1100, 700, 1.0);
+    shot("depth-cards", &mut a);
+    let mut a = cards(Scheme::Light, 1100, 700, 1.0);
+    shot("depth-cards-light", &mut a);
+    let mut a = cards(Scheme::Dark, 1650, 1050, 1.5);
+    shot("depth-cards-150", &mut a);
+    // Layout Editing Mode over cards: the frames follow the cards' corners.
+    let mut a = cards(Scheme::Dark, 1100, 700, 1.0);
+    a.enter_edit();
+    a.paint();
+    shot("layout-edit-cards", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

@@ -721,3 +721,28 @@ fn the_default_layout_gives_the_playlist_the_area_the_tree_solved_for_it() {
         Some(s.find(&[0]).unwrap().rect)
     );
 }
+
+#[test]
+fn a_wider_gap_parts_the_children_by_it_and_still_fills_the_area() {
+    let mut l = layout(H);
+    l.set_gap(6.0);
+    let s = l.solve(Rect::new(0.0, 0.0, 1006.0, 600.0));
+    let SolvedKind::Split {
+        splitters,
+        children,
+        ..
+    } = &s.kind
+    else {
+        panic!("a split");
+    };
+    assert!(near(children[0].rect.w, 250.0), "{}", children[0].rect.w);
+    assert!(near(splitters[0].x, 250.0) && near(splitters[0].w, 6.0));
+    assert!(near(children[1].rect.x, 256.0));
+    assert!(near(children[1].rect.right(), 1006.0));
+    // Not part of the saved text, and kept to a sane width.
+    assert_eq!(l.to_text(), layout(H).to_text());
+    for bad in [f32::NAN, f32::INFINITY, -4.0, 0.0] {
+        l.set_gap(bad);
+        assert_eq!(l.gap(), SPLIT_W, "{bad}");
+    }
+}

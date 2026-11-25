@@ -347,7 +347,7 @@ fn cut(text: &str, max: usize) -> &str {
 
 const ROWS: [Rows; 3] = [Rows::Tint, Rows::Bar, Rows::Rounded];
 const SCROLLS: [Scrollbars; 2] = [Scrollbars::Thin, Scrollbars::Full];
-const DEPTHS: [Depth; 2] = [Depth::Tones, Depth::TonesShadows];
+const DEPTHS: [Depth; 3] = [Depth::Tones, Depth::TonesShadows, Depth::Cards];
 const MENUBARS: [MenuBar; 3] = [MenuBar::Row, MenuBar::Toolbar, MenuBar::Hidden];
 
 const TRANSPORTS: [Transport; 2] = [Transport::Separate, Transport::Toggle];
@@ -408,6 +408,7 @@ fn depth_name(d: Depth) -> &'static str {
     match d {
         Depth::Tones => "tones",
         Depth::TonesShadows => "tones-shadows",
+        Depth::Cards => "cards",
     }
 }
 
@@ -489,7 +490,7 @@ pub fn form(look: &Look) -> Form {
         Row::choice(
             ID_DEPTH,
             "Depth",
-            &["Tones", "Tones and shadows"],
+            &["Tones", "Tones and shadows", "Cards"],
             DEPTHS.iter().position(|d| *d == look.depth).unwrap_or(0),
         ),
         Row::toggle(ID_JOINED, "Menus joined to their button", b.joined),

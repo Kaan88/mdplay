@@ -388,3 +388,16 @@ fn motion_is_the_owners_by_default_and_saved_and_chosen() {
         Some(Value::Number(600))
     );
 }
+
+#[test]
+fn cards_are_a_depth_saved_and_chosen_in_the_dialog() {
+    let l = Look {
+        depth: Depth::Cards,
+        ..Look::default()
+    };
+    assert!(l.to_text().contains("depth cards"));
+    assert_eq!(Look::parse(&l.to_text()).depth, Depth::Cards);
+    let mut l = Look::default();
+    l.set(ID_DEPTH, &Value::Choice(2));
+    assert_eq!(l.depth, Depth::Cards);
+}

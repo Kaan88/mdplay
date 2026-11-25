@@ -178,6 +178,23 @@ pub enum Depth {
     Tones,
     /// The tones and one smooth shadow each bar casts onto the panes beside it.
     TonesShadows,
+    /// Each pane a card on the bars' tone: rounded, a hairline border and a small shadow, 6 px
+    /// apart and from the window's sides and foot (L5, the prototype's `data-depth="cards"`).
+    Cards,
+}
+
+/// The room between two panes, and around them, with Cards; the other depths' dividers are
+/// `layout::SPLIT_W`, a hairline.
+pub const CARD_GAP: f32 = 6.0;
+
+impl Depth {
+    /// The width of a divider between two panes at this depth.
+    pub fn split_gap(self) -> f32 {
+        match self {
+            Depth::Cards => CARD_GAP,
+            Depth::Tones | Depth::TonesShadows => crate::layout::SPLIT_W,
+        }
+    }
 }
 
 /// Everything a paint reads about the look: the palette (scheme and accent applied) and the

@@ -151,6 +151,12 @@ impl App {
         if self.skin != old {
             self.dirty = true;
         }
+        // Cards move the panes in and apart: the layout's dividers widen, and the playlist may
+        // show other rows.
+        if self.skin.depth != old.depth {
+            self.lay.set_gap(self.skin.depth.split_gap());
+            self.reload_playlist();
+        }
         self.apply_motion();
         // The strip comes or goes with the seek bar's place, its text read or dropped at once.
         if self.skin.seek != old.seek {
