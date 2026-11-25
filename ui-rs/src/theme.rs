@@ -131,6 +131,15 @@ pub enum Scrollbars {
     Full,
 }
 
+/// How far the backdrop reaches (L7, D-034): the prototype's `data-reach`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reach {
+    /// The bars only.
+    Bars,
+    /// The bars and the album art pane (the owner's choice).
+    Side,
+}
+
 /// Who draws the window's title bar (L6, D-033).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TitleBar {
@@ -256,6 +265,10 @@ pub struct Skin {
     pub titlebar: TitleBar,
     /// A caption button's hover fill: the prototype's `--caphover` over the bars.
     pub cap_hover: Rgb,
+    /// What shows behind the bars (L7).
+    pub backdrop: mdshared_app::backdrop::Backdrop,
+    /// How far it reaches.
+    pub reach: Reach,
 }
 
 impl Skin {
@@ -284,6 +297,8 @@ impl Skin {
             submenu_delay_ms: 400,
             titlebar: TitleBar::Windows,
             cap_hover: mix(palette().bar, [255, 255, 255], 0.08),
+            backdrop: mdshared_app::backdrop::Backdrop::Off,
+            reach: Reach::Side,
         }
     }
 }

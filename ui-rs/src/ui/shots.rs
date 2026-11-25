@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 88] = [
+const NAMES: [&str; 96] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -99,6 +99,14 @@ const NAMES: [&str; 88] = [
     "caption-titles",
     "caption-windows",
     "caption-150",
+    "backdrop-acrylic",
+    "backdrop-mica",
+    "backdrop-light",
+    "backdrop-cards",
+    "backdrop-menu",
+    "backdrop-bars",
+    "backdrop-cards-bars",
+    "backdrop-150",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -291,6 +299,18 @@ fn art_playlist(selected: &[usize], focus: i32, playing: i32) {
 }
 
 /// Changes the app's look as the dialog would, and applies it.
+/// A window system that always shows the backdrop, for the backdrop's shots.
+struct Shows;
+
+impl mdshared_ui::frost::System for Shows {
+    fn available(&mut self) -> bool {
+        true
+    }
+    fn set(&mut self, _: mdshared_app::backdrop::Backdrop) -> bool {
+        true
+    }
+}
+
 fn set_look(a: &mut App, f: impl FnOnce(&mut crate::look::Look)) {
     f(&mut a.look);
     a.apply_look();
@@ -404,6 +424,14 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut frames: Vec<(&str, Vec<u8>, f64)> = Vec::new();
     let mut shot = |name: &'static str, a: &mut App| {
         let ms = render(a);
+        // The backdrop's shots: the frosted chrome laid over a made-up backdrop, as the
+        // compositor would show it (the frame itself is drawn as for the window).
+        if name.starts_with("backdrop-")
+            && let Some((key, areas)) = a.frosted().map(|(k, r)| (*k, r.to_vec()))
+        {
+            let dark = a.skin.pal.dark;
+            frost::preview(&mut a.bmp, &key, &areas, dark);
+        }
         if let Some(dir) = &out {
             a.bitmap()
                 .write_png(&dir.join(format!("{name}.png")))
@@ -1294,6 +1322,67 @@ fn the_shots_render_and_each_state_looks_different() {
     let b = a.cap_buttons();
     hover_at(&mut a, b[2].cx(), b[2].cy());
     shot("caption-150", &mut a);
+
+    // The backdrop behind the bars (L7), over a made-up backdrop: Acrylic (the owner's), Mica,
+    // Light, the Cards depth with Mica (its gaps show it too), and a menu over the frosted bars.
+    let backdrop = |look: &dyn Fn(&mut crate::look::Look)| {
+        let mut a = title_bar(1100, 700, 1.0, look);
+        a.set_focused(true);
+        a.sync_frost(&mut Shows);
+        a.paint();
+        assert!(a.frosted().is_some(), "frosted");
+        a
+    };
+    let mut a = backdrop(&|_| {});
+    // Not a shot: what the window adds to a frosted frame, its areas keyed out (win.rs copies
+    // them out of the frame and keys them as it blits).
+    {
+        let (key, areas) = a.frosted().map(|(k, r)| (*k, r.to_vec())).expect("frosted");
+        let w = a.bitmap().width as usize;
+        let mut px: Vec<u32> = a
+            .bitmap()
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect();
+        let t = Instant::now();
+        for r in &areas {
+            mdshared_ui::frost::key_out(&key, &mut px, w, *r);
+        }
+        println!(
+            "backdrop key out: {:.2} ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    shot("backdrop-acrylic", &mut a);
+    let mut a = backdrop(&|l| l.backdrop = mdshared_app::backdrop::Backdrop::Mica);
+    shot("backdrop-mica", &mut a);
+    let mut a = backdrop(&|l| l.base.scheme = mdshared_ui::appearance::Scheme::Light);
+    shot("backdrop-light", &mut a);
+    let mut a = backdrop(&|l| {
+        l.backdrop = mdshared_app::backdrop::Backdrop::Mica;
+        l.depth = crate::theme::Depth::Cards;
+    });
+    shot("backdrop-cards", &mut a);
+    let mut a = backdrop(&|_| {});
+    let order = a.geom().order;
+    click_at(&mut a, order.cx(), order.cy());
+    a.paint();
+    shot("backdrop-menu", &mut a);
+    let mut a = backdrop(&|l| l.reach = crate::theme::Reach::Bars);
+    shot("backdrop-bars", &mut a);
+    let mut a = backdrop(&|l| {
+        l.reach = crate::theme::Reach::Bars;
+        l.depth = crate::theme::Depth::Cards;
+    });
+    shot("backdrop-cards-bars", &mut a);
+    let mut a = title_bar(1650, 1050, 1.5, &|_| {});
+    a.set_focused(true);
+    a.sync_frost(&mut Shows);
+    a.paint();
+    shot("backdrop-150", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

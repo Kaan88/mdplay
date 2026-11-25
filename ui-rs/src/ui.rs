@@ -6,7 +6,7 @@ use crate::layout::history::History;
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::menubar::{self, Bar};
 use crate::playlist::{self, Playlist};
-use crate::theme::{self, Depth, Entrance, MenuBar, SeekBar, Skin, TitleBar, Transport};
+use crate::theme::{self, Depth, Entrance, MenuBar, Reach, SeekBar, Skin, TitleBar, Transport};
 use crate::{ctxmenu, host::CtxRow};
 use mdshared_text::Bitmap;
 use mdshared_ui::anim::{self, Motion};
@@ -18,6 +18,7 @@ use mdshared_ui::theme::Palette;
 mod bar;
 mod caption;
 mod edit;
+mod frost;
 mod motion;
 pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
@@ -530,6 +531,11 @@ pub struct App {
     pub title: String,
     /// Windows has the window maximized: the maximize button shows Restore (L6).
     maximized: bool,
+    /// The window has the keyboard: the backdrop shows only then (L7).
+    focused: bool,
+    /// The backdrop behind the bars: what the compositor was asked for, the key and the
+    /// frosted areas of the last frame (shared `frost`, L7).
+    frost: mdshared_ui::frost::Frost,
     pub pending: Vec<Action>,
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
@@ -587,6 +593,8 @@ impl App {
             dirty: true,
             moving: Moving::new(),
             maximized: false,
+            focused: false,
+            frost: Default::default(),
         };
         app.skin = app.look.skin(app.system_accent, None);
         app.lay.set_gap(app.skin.depth.split_gap());
@@ -934,6 +942,7 @@ impl App {
         let title_cues = self.bar.focus.is_some()
             || (bar_menu.is_some() && self.ctx.as_ref().is_some_and(|c| c.cues()));
         let bars_end = lay.bars_end;
+        let chrome = self.chrome(&lay);
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         // The closed menu's last pixels, taken before anything is drawn over them.
         let top_only = self.moving.top_only.take();
@@ -1250,6 +1259,8 @@ impl App {
             w - 20.0,
         );
 
+        // The chrome is drawn and nothing is over it yet: it is marked for the backdrop (L7).
+        self.frost.areas = frost::mark_chrome(&mut p, &chrome);
         // A closed menu's pixels fade out over what is there now (a menu opening drops them).
         if let Some((ghost, n)) = &self.moving.ghost {
             let g = anim.value_from(("menu-out", *n), 1.0_f32, 0.0, mo.exit);

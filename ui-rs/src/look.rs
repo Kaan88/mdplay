@@ -7,8 +7,9 @@
 
 use crate::host;
 use crate::theme::{
-    self, Depth, Entrance, MenuBar, Rows, Scrollbars, SeekBar, Skin, TitleBar, Transport,
+    self, Depth, Entrance, MenuBar, Reach, Rows, Scrollbars, SeekBar, Skin, TitleBar, Transport,
 };
+use mdshared_app::backdrop::Backdrop;
 use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
 use mdshared_ui::gfx::{Rgb, mix};
 use mdshared_ui::settings::{Form, Row, Style, Value};
@@ -78,6 +79,9 @@ pub struct Look {
     pub entrance: Entrance,
     /// Who draws the title bar (L6).
     pub titlebar: TitleBar,
+    /// What shows behind the bars, and how far (L7).
+    pub backdrop: Backdrop,
+    pub reach: Reach,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Keys this version does not know, written back as they came.
@@ -106,6 +110,8 @@ impl Default for Look {
             seek: SeekBar::Row,
             entrance: Entrance::Unfold,
             titlebar: TitleBar::Custom,
+            backdrop: Backdrop::Acrylic,
+            reach: Reach::Side,
             custom: theme::ACCENT,
             extra: Vec::new(),
         }
@@ -158,6 +164,8 @@ impl Look {
         pairs.push(("seek".into(), seek_name(self.seek).into()));
         pairs.push(("entrance".into(), entrance_name(self.entrance).into()));
         pairs.push(("titlebar".into(), titlebar_name(self.titlebar).into()));
+        pairs.push(("backdrop".into(), self.backdrop.key().into()));
+        pairs.push(("reach".into(), reach_name(self.reach).into()));
         pairs.push(("custom".into(), hex(self.custom)));
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
@@ -195,6 +203,14 @@ impl Look {
             },
             "titlebar" => match TITLEBARS.iter().find(|t| titlebar_name(**t) == value) {
                 Some(t) => self.titlebar = *t,
+                None => return true,
+            },
+            "backdrop" => match Backdrop::parse(value) {
+                Some(b) => self.backdrop = b,
+                None => return true,
+            },
+            "reach" => match REACHES.iter().find(|r| reach_name(**r) == value) {
+                Some(r) => self.reach = *r,
                 None => return true,
             },
             "custom" => {
@@ -250,6 +266,8 @@ impl Look {
             submenu_delay_ms: self.base.submenu_delay_ms,
             titlebar: self.titlebar,
             cap_hover: cap_hover(self.base.scheme, pal.bar),
+            backdrop: self.backdrop,
+            reach: self.reach,
         }
     }
 
@@ -351,6 +369,16 @@ impl Look {
                     self.titlebar = *t;
                 }
             }
+            (ID_BACKDROP, Value::Choice(i)) => {
+                if let Some(b) = Backdrop::ALL.get(*i) {
+                    self.backdrop = *b;
+                }
+            }
+            (ID_REACH, Value::Choice(i)) => {
+                if let Some(r) = REACHES.get(*i) {
+                    self.reach = *r;
+                }
+            }
             (ID_SUBMENU_DELAY, Value::Number(n)) => {
                 self.base.submenu_delay_ms = (*n).clamp(0, MAX_SUBMENU_DELAY as i32) as u32;
             }
@@ -382,6 +410,14 @@ const TRANSPORTS: [Transport; 2] = [Transport::Separate, Transport::Toggle];
 const SEEKS: [SeekBar; 3] = [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying];
 const ENTRANCES: [Entrance; 2] = [Entrance::Unfold, Entrance::Drop];
 const TITLEBARS: [TitleBar; 2] = [TitleBar::Windows, TitleBar::Custom];
+const REACHES: [Reach; 2] = [Reach::Bars, Reach::Side];
+
+fn reach_name(r: Reach) -> &'static str {
+    match r {
+        Reach::Bars => "chrome",
+        Reach::Side => "side",
+    }
+}
 
 fn titlebar_name(t: TitleBar) -> &'static str {
     match t {
@@ -481,6 +517,8 @@ pub(crate) const ID_MOTION: u32 = 14;
 pub(crate) const ID_ENTRANCE: u32 = 15;
 pub(crate) const ID_SUBMENU_DELAY: u32 = 16;
 pub(crate) const ID_TITLEBAR: u32 = 17;
+pub(crate) const ID_BACKDROP: u32 = 18;
+pub(crate) const ID_REACH: u32 = 19;
 
 /// The accent choice's index: Teal (the theme's own), System, Album art, Custom.
 fn accent_index(a: AccentFrom) -> usize {
@@ -492,8 +530,7 @@ fn accent_index(a: AccentFrom) -> usize {
     }
 }
 
-/// The Look dialog for a look: what is drawn today, each change applied as it is made. The
-/// backdrop comes with its own step (L7).
+/// The Look dialog for a look: what is drawn today, each change applied as it is made.
 pub fn form(look: &Look) -> Form {
     let b = &look.base;
     let scheme = Scheme::ALL.iter().position(|s| *s == b.scheme).unwrap_or(0);
@@ -513,6 +550,20 @@ pub fn form(look: &Look) -> Form {
         )
         .help("Album art takes the playing album's colour."),
         Row::text(ID_CUSTOM, "Custom accent", hex(look.custom)).placeholder("#rrggbb"),
+        Row::header("Material"),
+        Row::choice(
+            ID_BACKDROP,
+            "Backdrop behind the bars",
+            &Backdrop::LABELS,
+            look.backdrop.index(),
+        )
+        .help("Windows 11 22H2 and later; elsewhere the bars stay solid."),
+        Row::choice(
+            ID_REACH,
+            "Backdrop reaches",
+            &["Bars", "Bars and art pane"],
+            REACHES.iter().position(|r| *r == look.reach).unwrap_or(1),
+        ),
         Row::header("Shape"),
         Row::number(ID_RADIUS, "Corners", b.radius.round() as i32, 0, 10).unit("px"),
         Row::number(

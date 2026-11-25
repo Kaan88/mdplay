@@ -98,6 +98,12 @@ thread_local! {
     static CUSTOM_FRAME: Cell<bool> = const { Cell::new(false) };
     /// A `WM_NCMOUSELEAVE` is asked for: the pointer is over the title bar's non-client parts.
     static NC_TRACKING: Cell<bool> = const { Cell::new(false) };
+    /// The frosted areas' pixels as they go to the window (L7): kept between frames while the
+    /// backdrop shows, so a paint allocates nothing; emptied when it stops.
+    static KEYED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    /// A focus change the app has not heard yet: the window was activated before the app
+    /// existed, or while it was borrowed. `sync_window` gives it over.
+    static FOCUS: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// What `WM_NCHITTEST` answers while mdplay draws the title bar: Windows' own answer for the
@@ -565,6 +571,10 @@ fn sync_window() {
     {
         PENDING_STATUS.with(|q| *q.borrow_mut() = Some(p));
     }
+    // The backdrop behind the bars follows the look and the focus (L7): one comparison while
+    // it is Off.
+    deliver_focus();
+    with_app(|a| a.sync_frost(&mut mdshared_ui::frost::WindowSystem(Some(hwnd))));
     // Borrowed (re-entrant call): leave the title and repaint to the next sync.
     let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
         return;
@@ -586,6 +596,16 @@ fn sync_window() {
         unsafe { InvalidateRect(hwnd as HWND, std::ptr::null(), 0) };
     }
     sync_dwell();
+}
+
+/// Hands a focus change waiting in `FOCUS` to the app; kept for the next sync while the app is
+/// borrowed (a re-entrant call) or not made yet.
+fn deliver_focus() {
+    if let Some(on) = FOCUS.get()
+        && with_app(|a| a.set_focused(on)).is_some()
+    {
+        FOCUS.set(None);
+    }
 }
 
 fn scale_of(hwnd: HWND) -> f32 {
@@ -663,6 +683,10 @@ pub fn create(hook: Option<HookProc>) -> isize {
 
         let (w, h) = client_size(hwnd);
         APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
+        // Showing it activated it before the app existed: that WM_ACTIVATE found no app. The
+        // foreground window, not the thread's active one: behind a foreground lock Windows draws
+        // the window inactive, and so must the backdrop.
+        FOCUS.set(Some(GetForegroundWindow() == hwnd));
         sync_window();
         hwnd as isize
     }
@@ -1038,6 +1062,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     {
                         app.paint();
                         blit(hdc, app.bitmap());
+                        blit_frosted(hdc, app);
                         sync_frame(hwnd, app.next_frame());
                     }
                 });
@@ -1290,10 +1315,16 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         // A popup closes when the window stops being the place the pointer acts on, and the frame
         // taking the press does the same; the default handling still runs.
-        WM_ACTIVATE if (wp as u32 & 0xffff) == WA_INACTIVE => {
-            alt(AltKeys::other_input);
-            with_app(|a| a.close_popups_on_deactivate());
-            run_actions();
+        WM_ACTIVATE => {
+            // Heard by the app at the sync below (or the next one, if it is borrowed now).
+            let active = (wp as u32 & 0xffff) != WA_INACTIVE;
+            FOCUS.set(Some(active));
+            if !active {
+                alt(AltKeys::other_input);
+                with_app(|a| a.close_popups_on_deactivate());
+                run_actions();
+            }
+            sync_window();
             None
         }
         WM_CANCELMODE | WM_ENTERSIZEMOVE | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN => {
@@ -1391,6 +1422,83 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         _ => None,
     }
+}
+
+/// The pixels of `area` (device px, clamped to the frame) as they go to the window: copied out of
+/// the frame into `buf` and keyed out (shared `frost::key_out`); the frame is left as drawn.
+/// Returns where they go and their size, None for an area with nothing in it.
+fn keyed_area(
+    bmp: &mdshared_text::Bitmap,
+    area: (usize, usize, usize, usize),
+    key: &mdshared_ui::frost::Key,
+    buf: &mut Vec<u32>,
+) -> Option<(usize, usize, usize, usize)> {
+    let stride = bmp.width as usize;
+    let (x0, y0) = (area.0, area.1);
+    let (x1, y1) = (area.2.min(stride), area.3.min(bmp.height as usize));
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    buf.clear();
+    for y in y0..y1 {
+        let row = &bmp.pixels[(y * stride + x0) * 4..(y * stride + x1) * 4];
+        buf.extend(
+            row.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c)),
+        );
+    }
+    mdshared_ui::frost::key_out(key, buf, w, (0, 0, w, h));
+    Some((x0, y0, w, h))
+}
+
+/// The frosted areas of the frame just blitted, sent again with the flat colour of the chrome
+/// taken out (shared `frost::key_out`), so the backdrop behind the window shows through them. The
+/// bitmap itself is left as it was drawn. Nothing is done while the chrome is not frosted.
+unsafe fn blit_frosted(hdc: HDC, app: &App) {
+    let Some((key, areas)) = app.frosted() else {
+        KEYED.with(|k| {
+            let mut k = k.borrow_mut();
+            if k.capacity() > 0 {
+                *k = Vec::new();
+            }
+        });
+        return;
+    };
+    let bmp = app.bitmap();
+    KEYED.with(|k| {
+        let mut buf = k.borrow_mut();
+        for area in areas {
+            let Some((x0, y0, w, h)) = keyed_area(bmp, *area, key, &mut buf) else {
+                continue;
+            };
+            let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
+            bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = w as i32;
+            bi.bmiHeader.biHeight = -(h as i32);
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            unsafe {
+                SetDIBitsToDevice(
+                    hdc,
+                    x0 as i32,
+                    y0 as i32,
+                    w as u32,
+                    h as u32,
+                    0,
+                    0,
+                    0,
+                    h as u32,
+                    buf.as_ptr().cast(),
+                    &bi,
+                    DIB_RGB_COLORS,
+                );
+            }
+        }
+    });
 }
 
 unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap) {
@@ -1500,6 +1608,28 @@ mod tests {
         assert_eq!(custom_hit(HTCLIENT, None, NcHit::Caption), HTCAPTION);
         assert_eq!(custom_hit(HTCLIENT, None, NcHit::MaxButton), HTMAXBUTTON);
         assert_eq!(custom_hit(HTCLIENT, None, NcHit::Client), HTCLIENT);
+    }
+
+    #[test]
+    fn a_frosted_area_goes_out_keyed_and_the_frame_stays_as_drawn() {
+        use mdshared_ui::frost::{Key, MARK};
+        let key = Key::new([0x1b, 0x1b, 0x1b], 150);
+        let mut bmp = mdshared_text::Bitmap::new(4, 3);
+        for (i, px) in bmp.pixels.chunks_mut(4).enumerate() {
+            px.copy_from_slice(&[0x1b, 0x1b, 0x1b, if i < 4 { MARK } else { 255 }]);
+        }
+        let drawn = bmp.pixels.clone();
+        let mut buf = Vec::new();
+        // The top row is marked: the key colour goes out as the key's emptiest pixel.
+        let at = keyed_area(&bmp, (0, 0, 9, 2), &key, &mut buf);
+        assert_eq!(at, Some((0, 0, 4, 2)), "clamped to the frame");
+        assert_eq!(buf.len(), 8);
+        assert_eq!(buf[0], key.apply(0x001b_1b1b));
+        assert!(buf[0] >> 24 < 255, "the backdrop shows through");
+        // The second row is not marked: as drawn.
+        assert_eq!(buf[4], 0xff1b_1b1b);
+        assert_eq!(bmp.pixels, drawn, "the frame is not changed");
+        assert_eq!(keyed_area(&bmp, (2, 5, 4, 9), &key, &mut buf), None);
     }
 
     #[test]
@@ -1679,6 +1809,26 @@ mod tests {
         });
         APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
         crate::host::fake::with(|h| h.calls.clear());
+    }
+
+    #[test]
+    fn a_focus_change_reaches_the_app_and_waits_while_it_is_borrowed() {
+        install_app();
+        FOCUS.set(Some(true));
+        // A re-entrant sync, the app borrowed: the change is kept.
+        APP.with(|a| {
+            let _held = a.borrow_mut();
+            deliver_focus();
+        });
+        assert_eq!(FOCUS.get(), Some(true), "kept for the next sync");
+        assert_eq!(with_app(|a| a.focused()), Some(false));
+        deliver_focus();
+        assert_eq!(with_app(|a| a.focused()), Some(true), "delivered");
+        assert_eq!(FOCUS.get(), None, "once");
+        // Lost again, as a WM_ACTIVATE with WA_INACTIVE sets it.
+        FOCUS.set(Some(false));
+        deliver_focus();
+        assert_eq!(with_app(|a| a.focused()), Some(false));
     }
 
     fn groups_asked() -> usize {

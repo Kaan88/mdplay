@@ -445,3 +445,44 @@ fn a_caption_buttons_hover_is_the_prototypes_caphover_on_each_scheme() {
         assert_eq!(s.cap_hover, mix(s.pal.bar, ink, a), "{scheme:?}");
     }
 }
+
+#[test]
+fn the_backdrop_is_acrylic_to_the_art_pane_by_default_saved_and_chosen_in_the_dialog() {
+    use mdshared_app::backdrop::Backdrop;
+    use theme::Reach;
+    let d = Look::default();
+    assert_eq!((d.backdrop, d.reach), (Backdrop::Acrylic, Reach::Side));
+    let s = d.skin(None, None);
+    assert_eq!((s.backdrop, s.reach), (Backdrop::Acrylic, Reach::Side));
+    assert_eq!(theme::Skin::classic().backdrop, Backdrop::Off);
+    let l = Look {
+        backdrop: Backdrop::Mica,
+        reach: Reach::Bars,
+        ..Look::default()
+    };
+    let text = l.to_text();
+    assert!(
+        text.contains("backdrop mica") && text.contains("reach chrome"),
+        "{text}"
+    );
+    let back = Look::parse(&text);
+    assert_eq!((back.backdrop, back.reach), (Backdrop::Mica, Reach::Bars));
+    // Values it does not know keep the defaults.
+    let odd = text
+        .replace("backdrop mica", "backdrop glass")
+        .replace("reach chrome", "reach far");
+    let odd = Look::parse(&odd);
+    assert_eq!((odd.backdrop, odd.reach), (Backdrop::Acrylic, Reach::Side));
+    // The dialog's rows.
+    let mut l = Look::default();
+    assert!(l.set(ID_BACKDROP, &Value::Choice(0)));
+    assert_eq!(l.backdrop, Backdrop::Off);
+    assert!(l.set(ID_BACKDROP, &Value::Choice(1)));
+    assert_eq!(l.backdrop, Backdrop::Mica);
+    assert!(!l.set(ID_BACKDROP, &Value::Choice(9)), "out of range");
+    assert!(l.set(ID_REACH, &Value::Choice(0)));
+    assert_eq!(l.reach, Reach::Bars);
+    assert!(!l.set(ID_REACH, &Value::Choice(5)));
+    assert_eq!(form(&l).value(ID_BACKDROP), Some(Value::Choice(1)));
+    assert_eq!(form(&l).value(ID_REACH), Some(Value::Choice(0)));
+}
