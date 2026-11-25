@@ -1621,3 +1621,39 @@ PR #25). D-025 stands: the row is still the form's text row.
 
 Would overturn it: the owner wanting the picker for the look file's colours too (it would need
 them in the dialog), or a picker of another shape.
+
+## D-049. The cursor over the open colour picker answered by shared; shared moved to 95bbf87
+
+**2026-11-26.** D-048 asked shared for the picker and left `App::cursor` deciding for itself that
+the picker covers the rows; shared PR #30 answers it there, and the pin moves to its merge,
+95bbf87. The rest of D-048 stands as it wrote it.
+
+- **What:** the shared `Form::cursor_at` answers nothing (`None`) while the form's colour picker is
+  open, so over the picker's card the cursor is the arrow wherever the card covers a draggable
+  number. mdplay's guard goes with it: `App::cursor` no longer asks `f.colour_open().is_none()`.
+  And the row's field no longer draws its caret while the picker has the keys, which is what
+  changed the shots.
+- **How:** `App::cursor` is the same question at `last_pointer` with one condition fewer (D-047).
+  The leave keeps its own guard (`mouse_leave`: `!look_dragging() && !look_colour_open()`), because
+  shared's `cursor_at` still knows nothing of a leave (D-048). Nothing else of 6017fcd..95bbf87 is
+  reached by mdplay's draws: the Frost veil, `Cx::set_backdrop_veil`, `anim::Stack`, `menu_rect`,
+  `menu_bounds`, `CARD_RADIUS` and `Tooltip::waiting` are the toolkit's own or for other callers.
+- **The pin:** `ui-rs` and `mockup/` move from 6017fcd to 95bbf875456cf62ebf1a6ea7e45cce9465f4a0eb
+  (PR #30); `Cargo.lock` changes only the three revs. 137 of the 141 shots are byte-identical and
+  the four that changed are `look-colour*`, and only because that field's caret is hidden now;
+  `mockup/` builds. The DLL 4271 KB, as it was.
+- **Measured** (`vs-dui.ps1`, the 20 000 items kept, three starts, 20 s a state; the first start
+  cold): `ui_init` 53.8, 14.8, 15.3 ms; the window up 75, 43, 43 ms against Default UI's 138, 56,
+  62; private memory 15.9 MiB stopped against 10.6 (+5.3), 22.6 playing against 15.3 (+7.3), 22.5
+  paused against 15.3; CPU over 20 s stopped 16 ms against 63, playing 156 against 563, paused 0
+  against 281. The picker's shots paint in 4.16 ms (`look-colour`), 3.43 (`-light`), 7.59
+  (`-150`), 2.76 (`-not-a-colour`) and 3.34 (`-keys`), under the 8 ms.
+- Tests: `the_cursor_over_the_open_picker_is_the_arrow_not_a_values_resize` finds a point that is
+  the resize arrow with the picker closed, opens the picker again by a click on the Custom row's
+  `swatch_rect`, checks `picker_rect` holds that point, the Arrow over it and the resize arrow
+  once it closes. The rest of D-048's tests stand; 816 tests, fmt and clippy clean.
+- **Still open in shared:** an IME's composition while the picker is open, and the hover it keeps
+  as it was when the picker opened.
+
+Would overturn it: shared answering the picker's cursor differently (a handle, a text caret), or a
+row that keeps its caret under the picker on purpose.

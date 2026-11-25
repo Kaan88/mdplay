@@ -280,7 +280,8 @@ prototype.
   (L7) included.
   Its number rows (`look::DRAGGABLE`) are dragged by their value (D-047): the pointer goes to
   `Form::pointer_with` with the mouse message's Shift and Ctrl, each step a `Changed`; the
-  cursor is `Form::cursor_at` at `last_pointer`; a leave while a value is in hand is not passed
+  cursor is `Form::cursor_at` at `last_pointer` (nothing over the open colour picker, D-049); a
+  leave while a value is in hand is not passed
   on (`look_dragging`), or the far-off point would set the row's minimum.
   The Custom accent row is a colour row (`show_as_colour`, D-048): a swatch and the shared
   picker under it, whose picks come as the row's text; a leave while the picker is open is not

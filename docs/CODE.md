@@ -33,7 +33,7 @@ The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
 |---|---|
 | Rust | 1.99.1, `x86_64-pc-windows-msvc` (`README.md`, and `RUST_TOOLCHAIN` in `.github/workflows/ci.yml`). There is no `rust-toolchain` file: the installed toolchain is used, and this checkout has 1.99.1. |
 | Rust edition | 2024 (`ui-rs/Cargo.toml`). |
-| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app`, `rev = 6017fcdec96863ff305a3c33121e9d2e19c013ac` on `Kaan88/markdown-shared-rs`, all at the same commit (D-005): shared `main` after PR #25, the colour row (D-048); `mockup/` pins the same. A local `[patch]` in a repository-root `.cargo/config.toml` (ignored by git) can stand in for an unpushed shared branch while both sides are built; none is in use. |
+| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app`, `rev = 95bbf875456cf62ebf1a6ea7e45cce9465f4a0eb` on `Kaan88/markdown-shared-rs`, all at the same commit (D-005): shared `main` after PR #30, the picker's cursor (D-049); `mockup/` pins the same. A local `[patch]` in a repository-root `.cargo/config.toml` (ignored by git) can stand in for an unpushed shared branch while both sides are built; none is in use. |
 | windows-sys | 0.59, features: Foundation, Dwm, Gdi, LibraryLoader, HiDpi, KeyboardAndMouse, WindowsAndMessaging. |
 | Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
 | Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |

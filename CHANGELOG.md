@@ -80,6 +80,8 @@ No version has been released yet: rename this section when the first one is, and
   left and right by their value, a step every 4 px, finer with Shift; Escape puts the value back.
 - The custom accent (Look..., Custom accent) has a colour picker: a click on its swatch opens a
   saturation and value square, a hue strip and a hex field; Enter keeps the pick, Escape undoes it.
+- The Look dialog's colour field shows no caret while the picker is open: the keys are the
+  picker's.
 - The look is a setting: ☰ > Look... opens a dialog that changes it live and saves it. Four
   themes (Dark, Light, Warm, Cool, the title bar following), the accent from the theme, from
   Windows, from the playing album's cover or a colour of your own, corners, shadows, the bars'
