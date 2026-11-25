@@ -246,15 +246,19 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
   (Pause's bars while playing, else Play's triangle) in the text's colour, and sends `PB_PAUSE`
   while playing, else `PB_PLAY` (`button_command`).
 - **Seek bar:** on its own row (the default); in the toolbar, as the prototype's `.tool .seekblk`:
-  12 px after the transport, the times 52 wide and the bar 8 px from each, 14 px before the order
-  field, the order field and volume closing up to ≡, no seek row; or on its row after a
+  12 px after the transport, the times 52 wide and the bar 8 px from each, 28 px before the order
+  field (its 14 and the field's), no seek row. The block and the room before ≡ share what the
+  fields leave (both `flex: 1` there), the room giving up its half first. Or on its row after a
   now-playing strip (`Lay.np`, 250 wide, at most half the row): the playing album's cover at 20 px
-  (the playlist's cached thumbnail; none, no picture), the title, and " · artist" muted, from one
-  `format_playing` of `NP_SCRIPT` per refresh, made only while the strip shows.
+  (the playlist's cached thumbnail; its place kept empty while there is none), the title, and
+  " · artist" muted, from one `format_playing` of `NP_SCRIPT` (tabs in the tags made spaces).
+  The text is read on events and when the seek bar's place changes, never on the 200 ms tick
+  (`App::tick`), and only while the strip shows.
 - **What does not fit is dropped**, never drawn under ≡: an element whose right edge passes ≡ less
-  8 px gets an empty rectangle. In the toolbar the seek block keeps 160 px by dropping the volume's
-  text, then the volume, then the order field; below 160 its times go, below 24 the bar. Painting
-  and hit testing skip an empty rectangle.
+  8 px gets an empty rectangle, the transport's last buttons included (a long menu bar in the
+  toolbar). In the toolbar the seek block keeps 160 px by dropping the volume's text, then the
+  volume, then the order field; below 160 its times go, below 24 the bar. Painting and hit testing
+  skip an empty rectangle.
 
 - **Buttons:** Play is "unpause if paused, else start". Stop and Pause are dimmed while stopped. Play
   is tinted while playing, Pause while paused (two buttons only).

@@ -23,7 +23,8 @@ pub const STATUS_PLAYING: &str =
 pub const STATUS_STOPPED: &str = "Playback stopped.";
 const TITLE_SCRIPT: &str = "[%artist% - ]%title%";
 /// The now-playing strip's title and artist, a tab between (L3).
-pub(crate) const NP_SCRIPT: &str = "%title%$char(9)[%artist%]";
+pub(crate) const NP_SCRIPT: &str =
+    "$replace(%title%,$char(9), )$char(9)[$replace(%artist%,$char(9), )]";
 
 const TOOL_H: f32 = 46.0;
 const SEEK_H: f32 = 30.0;
@@ -235,60 +236,70 @@ fn layout_with(w: f32, h: f32, bar: menubar::Space, tools: Tools) -> Lay {
     let menu = Rect::new(w - 10.0 - BTN, by, BTN, BTN);
     // Nothing reaches past here: what does not fit is dropped, the volume's text first.
     let limit = menu.x - 8.0;
+    // A transport pushed past it by a long menu bar in the toolbar loses its last buttons.
+    for b in buttons.iter_mut() {
+        if b.right() > limit {
+            *b = Rect::default();
+        }
+    }
     let field_y = top + (TOOL_H - 28.0) / 2.0;
     let mut np = Rect::default();
     let (mut order, mut volume, mut volume_text);
     let (seek, time_l, time_r);
     let bars_end;
     if tools.seek == SeekBar::Toolbar {
-        // The prototype's `.tool .seekblk`: between the transport (12 px after it) and the order
-        // field (14 px before it), the times 52 px wide and the bar 8 px from each; the order
-        // field and the volume close up to the menu button.
+        // The prototype's `.tool .seekblk`: 12 px after the transport and 14 px before the order
+        // field, whose own 14 px margin makes the gap 28; the times 52 px wide and the bar 8 px
+        // from each. The block and the spacer before the menu button share what is left (both
+        // `flex: 1`); the spacer gives up its half before anything is dropped.
         let start = after_buttons + 2.0 + 12.0;
-        let mut keep = 3;
-        loop {
-            let mut right = limit;
-            volume_text = Rect::default();
-            volume = Rect::default();
-            order = Rect::default();
-            if keep >= 3 {
-                volume_text = Rect::new(right - 62.0, field_y, 62.0, 28.0);
-                right = volume_text.x - 8.0;
-            }
-            if keep >= 2 {
-                volume = Rect::new(right - 120.0, field_y, 120.0, 28.0);
-                right = volume.x - 18.0;
-            }
-            if keep >= 1 {
-                order = Rect::new(right - 150.0, field_y, 150.0, 28.0);
-                right = order.x;
-            }
-            let end = if keep >= 1 { right - 14.0 } else { limit };
-            if end - start >= SEEK_BLOCK_MIN || keep == 0 {
-                let block = (end - start).max(0.0);
-                let sy = top + (TOOL_H - SEEK_H) / 2.0;
-                if block >= SEEK_BLOCK_MIN {
-                    time_l = Rect::new(start, sy, 52.0, SEEK_H);
-                    time_r = Rect::new(start + block - 52.0, sy, 52.0, SEEK_H);
-                    seek = Rect::new(
-                        time_l.right() + 8.0,
-                        sy,
-                        time_r.x - time_l.right() - 16.0,
-                        SEEK_H,
-                    );
-                } else {
-                    // Too narrow for its times: the bar alone, if there is room for one at all.
-                    time_l = Rect::default();
-                    time_r = Rect::default();
-                    seek = if block >= 24.0 {
-                        Rect::new(start, sy, block, SEEK_H)
-                    } else {
-                        Rect::default()
-                    };
-                }
-                break;
-            }
+        // What the fields take after the block, as many of them as are kept.
+        let fields = |keep: u8| match keep {
+            3 => 28.0 + 150.0 + 18.0 + 120.0 + 8.0 + 62.0,
+            2 => 28.0 + 150.0 + 18.0 + 120.0,
+            1 => 28.0 + 150.0,
+            _ => 0.0,
+        };
+        let mut keep = 3u8;
+        while keep > 0 && limit - start - fields(keep) < SEEK_BLOCK_MIN {
             keep -= 1;
+        }
+        let free = (limit - start - fields(keep)).max(0.0);
+        let block = (free / 2.0).max(free.min(SEEK_BLOCK_MIN));
+        let sy = top + (TOOL_H - SEEK_H) / 2.0;
+        if block >= SEEK_BLOCK_MIN {
+            time_l = Rect::new(start, sy, 52.0, SEEK_H);
+            time_r = Rect::new(start + block - 52.0, sy, 52.0, SEEK_H);
+            seek = Rect::new(
+                time_l.right() + 8.0,
+                sy,
+                time_r.x - time_l.right() - 16.0,
+                SEEK_H,
+            );
+        } else {
+            // Too narrow for its times: the bar alone, if there is room for one at all.
+            time_l = Rect::default();
+            time_r = Rect::default();
+            seek = if block >= 24.0 {
+                Rect::new(start, sy, block, SEEK_H)
+            } else {
+                Rect::default()
+            };
+        }
+        let mut x = start + block + 28.0;
+        order = Rect::default();
+        volume = Rect::default();
+        volume_text = Rect::default();
+        if keep >= 1 {
+            order = Rect::new(x, field_y, 150.0, 28.0);
+            x = order.right() + 18.0;
+        }
+        if keep >= 2 {
+            volume = Rect::new(x, field_y, 120.0, 28.0);
+            x = volume.right() + 8.0;
+        }
+        if keep >= 3 {
+            volume_text = Rect::new(x, field_y, 62.0, 28.0);
         }
         bars_end = top + TOOL_H;
     } else {
@@ -696,9 +707,20 @@ impl App {
         self.dirty = true;
     }
 
-    /// Re-reads everything from foobar2000 (called on events and on the timer). Sets `dirty` when
+    /// Re-reads everything from foobar2000 (called on events and when the look changes). Sets `dirty` when
     /// something visible changed.
     pub fn refresh(&mut self) {
+        self.read_state(false);
+    }
+
+    /// The seekbar timer's read: what moves while playing (the position, the status bar), not
+    /// what changes only with an event (the strip's text: a new track, its dynamic info and a
+    /// stop all come as events).
+    pub fn tick(&mut self) {
+        self.read_state(true);
+    }
+
+    fn read_state(&mut self, tick: bool) {
         let play = host::pb_state();
         let order_active = host::order_get();
         // The order list rarely changes; re-read it only when it is empty or the active order moved.
@@ -741,15 +763,9 @@ impl App {
             self.status = status;
             self.dirty = true;
         }
-        // The strip's title and artist, read only while the look shows the strip.
-        let np = (play.playing && self.skin.seek == SeekBar::NowPlaying)
-            .then(|| host::format_playing(NP_SCRIPT))
-            .flatten()
-            .map(|t| split_np(&t))
-            .unwrap_or_default();
-        if np != self.np {
-            self.np = np;
-            self.dirty = true;
+        // The strip's title and artist, never on a tick.
+        if !tick {
+            self.read_np(play.playing);
         }
         self.title = window_title(
             play.playing
@@ -761,6 +777,19 @@ impl App {
         }
         if self.update_cover() && self.look.uses_cover() {
             self.apply_look();
+        }
+    }
+
+    /// The now-playing strip's title and artist, read only while the look shows the strip.
+    fn read_np(&mut self, playing: bool) {
+        let np = (playing && self.skin.seek == SeekBar::NowPlaying)
+            .then(|| host::format_playing(NP_SCRIPT))
+            .flatten()
+            .map(|t| split_np(&t))
+            .unwrap_or_default();
+        if np != self.np {
+            self.np = np;
+            self.dirty = true;
         }
     }
 
@@ -2193,7 +2222,8 @@ fn split_np(text: &str) -> (String, String) {
 }
 
 /// The now-playing strip (the prototype's `.npstrip`): a 20 px cover with the look's corners (at
-/// most 4 px), 8 px, then the title and, muted, " · artist", cut to the strip.
+/// most 4 px), 8 px, then the title and, muted, " · artist", cut to the strip. The cover's place
+/// is kept while it has none (loading, a flat view), so the title does not jump when it comes.
 fn paint_np(
     p: &mut Painter,
     skin: &Skin,
@@ -2202,16 +2232,15 @@ fn paint_np(
     cover: Option<&crate::art::Art>,
 ) {
     const COVER: f32 = 20.0;
-    let mut x = r.x;
+    let x = r.x + COVER + 8.0;
     if let Some(art) = cover {
-        let dst = Rect::new(x, r.cy() - COVER / 2.0, COVER, COVER);
+        let dst = Rect::new(r.x, r.cy() - COVER / 2.0, COVER, COVER);
         let radius = if skin.radius.is_finite() {
             skin.radius.clamp(0.0, 4.0)
         } else {
             0.0
         };
         p.image(&art.rgba, art.w, art.h, dst, radius, 1.0);
-        x += COVER + 8.0;
     }
     let (title, artist) = np;
     let room = (r.right() - x).max(0.0);

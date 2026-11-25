@@ -125,16 +125,15 @@ fn in_the_toolbar_the_seek_bar_sits_between_the_transport_and_the_order_field() 
     );
     assert_eq!(l.seek.x, l.time_l.right() + 8.0);
     assert_eq!(
-        l.time_r.right() + 14.0,
+        l.time_r.right() + 28.0,
         l.order.x,
-        "14 px before the order field"
+        "its 14 px and the order field's 14 px before it"
     );
-    assert_eq!(
-        l.volume_text.right(),
-        l.menu.x - 8.0,
-        "the fields close up to the menu"
-    );
-    assert!(l.seek.cy() == l.tool.cy() && l.seek.w > 300.0);
+    // The block and the spacer before the menu button share what is left (both `flex: 1`).
+    let block = l.time_r.right() - l.time_l.x;
+    let spacer = l.menu.x - 8.0 - l.volume_text.right();
+    assert!((block - spacer).abs() < 0.01, "{block} and {spacer}");
+    assert!(l.seek.cy() == l.tool.cy() && l.seek.w > 100.0);
     assert_eq!(a.hit(l.seek.cx(), l.seek.cy()), Hit::Seek);
     assert_eq!(a.hit(l.order.cx(), l.order.cy()), Hit::Order);
 }
@@ -159,8 +158,18 @@ fn a_narrow_toolbar_drops_the_volume_text_then_the_volume_then_the_order_field()
     }
     assert_eq!(l.volume_text.w, 0.0, "the volume's text goes first");
     assert!(l.seek.w > 0.0, "the seek bar stays");
-    // Dropped is not there: nothing is hit at its old place, and nothing is drawn there.
-    assert_eq!(a.hit(limit + 2.0, l.menu.cy()), Hit::None);
+    // Dropped is not there: nothing after the seek bar is hit or drawn, up to the menu button.
+    a.mouse_move(0, 600, false);
+    a.paint();
+    let bar = a.skin.pal.bar;
+    let mut x = l.seek.right().max(l.time_r.right()) + 1.0;
+    while x < limit {
+        assert_eq!(a.hit(x, l.menu.cy()), Hit::None, "a hit at {x}");
+        for y in [l.menu.y + 2.0, l.menu.cy(), l.menu.bottom() - 2.0] {
+            assert_eq!(px(&a, x, y), bar, "drawn at {x},{y}");
+        }
+        x += 1.0;
+    }
     // On its own row the seek bar leaves the toolbar its fields; too narrow, they go the same way.
     a.look.seek = SeekBar::Row;
     a.apply_look();
@@ -230,4 +239,147 @@ fn a_narrow_window_keeps_half_the_row_for_the_seek_bar_beside_the_strip() {
     let l = layout_with(500.0, 700.0, menubar::Space::NONE, tools);
     assert!(l.np.w < 250.0 && l.np.w > 0.0, "{:?}", l.np);
     assert!(l.np.right() <= 250.0, "no more than half the row");
+}
+
+#[test]
+fn with_the_seek_bar_in_the_toolbar_the_bars_end_with_the_toolbar() {
+    let mut a = tools_app(1100, Transport::Toggle, SeekBar::Toolbar);
+    a.look.depth = crate::theme::Depth::Tones;
+    a.apply_look();
+    a.mouse_move(0, 600, false);
+    a.paint();
+    // Left of every control: the bars' colour down to their hairline at the toolbar's bottom.
+    assert_eq!(
+        px(&a, 3.0, 40.0),
+        a.skin.pal.bar,
+        "the toolbar to its bottom"
+    );
+    assert_eq!(px(&a, 3.0, TOOL_H - 0.5), a.skin.pal.line, "the hairline");
+}
+
+fn apart(a: Rect, b: Rect) -> bool {
+    a.w == 0.0
+        || b.w == 0.0
+        || a.right() <= b.x + 0.01
+        || b.right() <= a.x + 0.01
+        || a.bottom() <= b.y + 0.01
+        || b.bottom() <= a.y + 0.01
+}
+
+#[test]
+fn every_choice_at_every_width_fits_before_the_menu_button_and_nothing_overlaps() {
+    let bars = [
+        menubar::Space::NONE,
+        menubar::Space {
+            row: 28.0,
+            inline: 0.0,
+        },
+        menubar::Space {
+            row: 0.0,
+            inline: 340.0,
+        },
+        // Longer than any real one: titles that would push the transport past the menu button.
+        menubar::Space {
+            row: 0.0,
+            inline: 600.0,
+        },
+    ];
+    for bar in bars {
+        for toggle in [false, true] {
+            for seek in [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying] {
+                for w in [660.0, 700.0, 716.0, 786.0, 1100.0, 1920.0] {
+                    let l = layout_with(w, 700.0, bar, Tools { toggle, seek });
+                    let at = format!("{bar:?} toggle {toggle} {seek:?} at {w}");
+                    let limit = l.menu.x - 8.0;
+                    let mut parts: Vec<Rect> = l.buttons.to_vec();
+                    parts.extend([l.order, l.volume, l.volume_text]);
+                    if seek == SeekBar::Toolbar {
+                        parts.extend([l.time_l, l.seek, l.time_r]);
+                    }
+                    for (i, r) in parts.iter().enumerate() {
+                        assert!(r.w >= 0.0 && r.h >= 0.0, "{r:?} {at}");
+                        assert!(r.w == 0.0 || r.right() <= limit + 0.01, "{r:?} past ≡ {at}");
+                        assert!(
+                            r.w == 0.0 || r.x >= bar.inline,
+                            "{r:?} under the titles {at}"
+                        );
+                        for o in &parts[i + 1..] {
+                            assert!(apart(*r, *o), "{r:?} overlaps {o:?} {at}");
+                        }
+                    }
+                    if seek != SeekBar::Toolbar {
+                        for r in [l.np, l.time_l, l.seek, l.time_r] {
+                            assert!(r.w >= 0.0 && r.right() <= w, "{r:?} {at}");
+                        }
+                        assert!(apart(l.np, l.time_l) && apart(l.time_l, l.seek), "{at}");
+                        assert!(apart(l.seek, l.time_r), "{at}");
+                    }
+                    assert_eq!(l.main.y, l.bars_end, "{at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_strip_keeps_the_covers_place_while_there_is_no_cover() {
+    let mut a = tools_app(1100, Transport::Toggle, SeekBar::NowPlaying);
+    fake::play(10.0, 200.0, false);
+    fake::with(|h| h.title_text = "Song number 2\tNadia Reid".into());
+    a.refresh();
+    a.mouse_move(0, 600, false);
+    a.paint();
+    let np = a.geom().np;
+    let bar = a.skin.pal.bar;
+    for x in np.x as i32..(np.x + 28.0) as i32 {
+        for y in np.y as i32..np.bottom() as i32 {
+            assert_eq!(px(&a, x as f32, y as f32), bar, "drawn at {x},{y}");
+        }
+    }
+    let text = (np.x as i32 + 28..np.x as i32 + 80)
+        .any(|x| (np.y as i32..np.bottom() as i32).any(|y| px(&a, x as f32, y as f32) != bar));
+    assert!(text, "the title after the cover's place");
+}
+
+#[test]
+fn the_strips_text_is_read_on_events_and_not_on_the_seekbars_tick() {
+    let mut a = tools_app(1100, Transport::Toggle, SeekBar::NowPlaying);
+    fake::play(10.0, 200.0, false);
+    fake::with(|h| h.title_text = "One\tA".into());
+    a.refresh();
+    assert_eq!(a.np.0, "One");
+    fake::with(|h| h.title_text = "Two\tB".into());
+    a.tick();
+    assert_eq!(a.np.0, "One", "a tick reads no title");
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    assert_eq!(a.np.0, "Two", "an event does");
+}
+
+#[test]
+fn choosing_the_strip_reads_its_text_at_once_and_leaving_it_drops_it() {
+    let mut a = tools_app(1100, Transport::Toggle, SeekBar::Row);
+    fake::play(10.0, 200.0, true);
+    fake::with(|h| h.title_text = "Paused song\tSomeone".into());
+    a.refresh();
+    assert_eq!(a.np, (String::new(), String::new()));
+    // Paused, so no tick comes: the look's change alone reads it.
+    a.look.seek = SeekBar::NowPlaying;
+    a.apply_look();
+    assert_eq!(a.np, ("Paused song".into(), "Someone".into()));
+    a.look.seek = SeekBar::Toolbar;
+    a.apply_look();
+    assert_eq!(a.np, (String::new(), String::new()));
+}
+
+#[test]
+fn a_transport_pushed_past_the_menu_button_loses_its_last_buttons() {
+    let bar = menubar::Space {
+        row: 0.0,
+        inline: 500.0,
+    };
+    let l = layout_with(MIN_W, 700.0, bar, Tools::CLASSIC);
+    let limit = l.menu.x - 8.0;
+    assert!(l.buttons[0].w > 0.0, "Stop stays");
+    assert_eq!(l.buttons[5].w, 0.0, "Random goes");
+    assert!(l.buttons.iter().all(|b| b.w == 0.0 || b.right() <= limit));
 }

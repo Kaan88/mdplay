@@ -58,7 +58,7 @@ drops the volume's text, then the volume, then the order field, never drawing un
 selecting its album, collapsing, a setting for the art column, the command palette, elements
 in the other slots, playlist tabs, inline search and drag and drop.
 
-**Tests: 465** unit tests (beside each module), the shot runner (70 states) and the shim's
+**Tests: 471** unit tests (beside each module), the shot runner (70 states) and the shim's
 `pure_test`. Every fix has a test that fails with it reverted.
 
 ## Releases
@@ -68,10 +68,10 @@ is released until the owner names a version. `release.yml` and its recovery: `do
 
 ## What was verified, and what was not
 
-Verified on Windows for L3 (2026-11-25): fmt and clippy clean; 465 tests; 70 shots, the five
-`tools-*` looked at; the DLL 3742 KB. Each new behaviour's test fails with its fix reverted (the
-toggle's command, icon and tint, Pause's missing place, the drops, the strip read only in its mode,
-the seek block in the toolbar). On the testbed the toggle played, then paused, as posted clicks.
+Verified on Windows for L3 (2026-11-25): fmt and clippy clean; 471 tests; 70 shots, the five
+`tools-*` looked at; the DLL 3742 KB. Each behaviour's test fails with its fix reverted. An Opus
+review found no bug; its fidelity points and test gaps were fixed (D-030). On the testbed the
+toggle played, then paused.
 
 L2: 454 tests then, 65 shots, the `menubar-*` looked at; an Opus review's twelve faults and a
 re-review's one fixed; on the testbed foobar2000's real six menus, Alt, F10, Alt+P, the arrows and
@@ -100,7 +100,7 @@ Not verified:
 - **CI and the release.** No workflow has run: the account's Actions budget is used up.
 - **L3's choices in foobar2000** beyond the default toggle: the seek bar in the toolbar and the
   strip were seen in shots only. **L3's idle CPU and memory** were not measured: it adds no timer
-  and one `format_playing` per refresh, only while the strip shows.
+  and one `format_playing` per event, only while the strip shows.
 - **Memory added over Default UI**: not measured; only mdplay's own private bytes are.
 - **`override_statusbar_text`** never provoked; **placement restore** not checked since test mode.
 

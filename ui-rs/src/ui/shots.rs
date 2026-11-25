@@ -1087,7 +1087,8 @@ fn the_shots_render_and_each_state_looks_different() {
     shot("tools-np-150", &mut a);
 
     // The smallest window with the menu bar and the seek bar both in the toolbar: what does not
-    // fit (the volume's text, here) is left out rather than drawn under the menu button.
+    // fit (here the volume's text, the volume, the order field and the times) is left out rather
+    // than drawn under the menu button, the seek bar alone kept.
     let mut a = tools_app(Transport::Toggle, SeekBar::Toolbar, MIN_W as u32, 700, 1.0);
     fake::fake_main_menus();
     a.bar = Bar::new(&host::mm_titles());

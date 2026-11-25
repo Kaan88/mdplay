@@ -90,7 +90,7 @@ No version has been released yet: rename this section when the first one is, and
   the seek bar on its own row, in the toolbar, or on its row after the playing track's cover, title
   and artist. A narrow toolbar leaves out the volume's text, then the volume, then the order
   field, rather than drawing them under the menu button.
-- 465 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+- 471 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
   a shot runner that draws seventy interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.

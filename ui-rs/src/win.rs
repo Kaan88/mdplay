@@ -797,7 +797,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_TIMER if wp == TIMER_ID => {
-            with_app(|a| a.refresh());
+            with_app(|a| a.tick());
             sync_window();
             Some(0)
         }

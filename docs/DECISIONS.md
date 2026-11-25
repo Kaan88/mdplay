@@ -32,7 +32,7 @@ could otherwise make again, differently, without knowing.
 | Faint name chips while editing | D-023 |
 | The look and its settings | D-024, D-025, D-026, D-027 |
 | The menu bar | D-028 |
-| The toolbar's choices | D-029 |
+| The toolbar's choices | D-029, D-030 |
 
 ---
 
@@ -733,3 +733,18 @@ prototype offers them, with its defaults:
 
 Would overturn it: the owner wanting the order field kept before the seek bar in a narrow window,
 or the strip to take its text from foobar2000's status script.
+
+## D-030. The toolbar's choices after their review: the prototype's spacing, buttons dropped too
+
+**2026-11-25.** Adds to D-029 after its Opus review against the prototype; D-029 stands.
+
+- **The seek bar in the toolbar shares the free space with the room before ≡**, as the
+  prototype's `.seekblk` and `.spacer` (both `flex: 1`) do, and sits 28 px before the order field
+  (two 14 px margins). The first build gave the bar all of it and closed the fields up to ≡.
+- **The transport's last buttons are dropped too** when the menu bar's titles in the toolbar push
+  them past ≡, so D-029's "never drawn under ≡" holds for every part.
+- **The strip's text is read on events and on a change of the seek bar's place**, never on the
+  200 ms tick (a new track, its dynamic info and a stop are all events); its cover's place is kept
+  while the cover loads, so the title does not jump.
+
+Would overturn it: the owner preferring the fields at the right edge.
