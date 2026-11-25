@@ -80,6 +80,38 @@ unsafe extern "C" {
     fn mdp_host_look_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_look_set(value: *const c_char);
     fn mdp_host_log(text: *const c_char);
+    // Default UI elements hosted in the layout (D-039).
+    fn mdp_host_dui_count() -> i32;
+    fn mdp_host_dui_info(
+        i: i32,
+        guid: *mut c_char,
+        name: *mut c_char,
+        group: *mut c_char,
+        cap: i32,
+    ) -> i32;
+    fn mdp_host_dui_create(handle: u32, guid: *const c_char) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    fn mdp_host_dui_place(
+        handle: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        shown: i32,
+        cuts: *const i32,
+        count: i32,
+    );
+    fn mdp_host_dui_destroy(handle: u32);
+    fn mdp_host_dui_destroy_all();
+    fn mdp_host_dui_theme(
+        text: u32,
+        back: u32,
+        highlight: u32,
+        selection: u32,
+        dark: i32,
+        font_px: i32,
+    );
+    fn mdp_host_dui_edit_mode(on: i32);
 }
 
 pub const PB_STOP: i32 = 0;
@@ -124,6 +156,12 @@ pub const EV_PLAYLISTS: i32 = 12;
 pub const PLS_NO_RENAME: u32 = 1;
 pub const PLS_NO_REMOVE: u32 = 2;
 pub const PLS_NO_ADD: u32 = 4;
+/// A hosted element asked to be shown (D-039); the value is its handle.
+pub const EV_DUI_ACTIVATE: i32 = 13;
+/// Elements the shim lists at most, `MDP_DUI_MAX`.
+pub const DUI_MAX: usize = 256;
+/// Bytes an element's name or group may take, its NUL included, `MDP_DUI_NAME_MAX`.
+pub const DUI_NAME_MAX: usize = 256;
 /// A thumbnail's side at most, `MDP_ART_SIZE_MAX`.
 pub const ART_SIZE_MAX: u32 = 512;
 /// A picture's bytes at most, `MDP_ART_BYTES_MAX`.
@@ -206,6 +244,125 @@ fn read_cap(cap: usize, f: impl FnOnce(*mut c_char, i32) -> i32) -> Option<Strin
     }
     buf.truncate((n as usize).min(buf.len()));
     Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// One of foobar2000's UI elements mdplay can host (D-039): its GUID's text (lowercase
+/// 8-4-4-4-12), its name and the group Default UI lists it under.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DuiElement {
+    pub guid: String,
+    pub name: String,
+    pub group: String,
+}
+
+/// A GUID's text as the shim writes it: 36 characters, lowercase hex digits and four dashes.
+pub fn is_guid_text(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
+}
+
+/// The elements one can add, in the shim's order (by group, then name). One the shim answers
+/// with a GUID that does not read, or no name, is left out.
+pub fn dui_catalog() -> Vec<DuiElement> {
+    let n = usize::try_from(unsafe { mdp_host_dui_count() })
+        .unwrap_or(0)
+        .min(DUI_MAX);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n as i32 {
+        let mut guid = [0u8; 37];
+        let mut name = vec![0u8; DUI_NAME_MAX];
+        let mut group = vec![0u8; DUI_NAME_MAX];
+        let len = unsafe {
+            mdp_host_dui_info(
+                i,
+                guid.as_mut_ptr().cast(),
+                name.as_mut_ptr().cast(),
+                group.as_mut_ptr().cast(),
+                DUI_NAME_MAX as i32,
+            )
+        };
+        let Ok(len) = usize::try_from(len) else {
+            continue;
+        };
+        let text = |b: &[u8]| {
+            let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+            String::from_utf8_lossy(&b[..end]).into_owned()
+        };
+        let guid = text(&guid);
+        let name = String::from_utf8_lossy(&name[..len.min(DUI_NAME_MAX - 1)]).into_owned();
+        if !is_guid_text(&guid) || name.trim().is_empty() {
+            continue;
+        }
+        out.push(DuiElement {
+            guid,
+            name,
+            group: text(&group),
+        });
+    }
+    out
+}
+
+/// What making a hosted element came to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DuiMade {
+    Made,
+    /// Not made: no window, the handle in use, an element foobar2000 does not have.
+    Not,
+    /// The element's own code failed.
+    Failed,
+}
+
+pub fn dui_create(handle: u32, guid: &str) -> DuiMade {
+    let g = c(guid);
+    match unsafe { mdp_host_dui_create(handle, g.as_ptr()) } {
+        1 => DuiMade::Made,
+        0 => DuiMade::Not,
+        _ => DuiMade::Failed,
+    }
+}
+
+/// A rect in physical pixels of the client area: x, y, w, h.
+pub type PxRect = [i32; 4];
+
+pub fn dui_place(handle: u32, r: PxRect, shown: bool, cuts: &[PxRect]) {
+    let flat: Vec<i32> = cuts.iter().flatten().copied().collect();
+    let ptr = if flat.is_empty() {
+        std::ptr::null()
+    } else {
+        flat.as_ptr()
+    };
+    unsafe {
+        mdp_host_dui_place(
+            handle,
+            r[0],
+            r[1],
+            r[2],
+            r[3],
+            shown as i32,
+            ptr,
+            cuts.len() as i32,
+        )
+    }
+}
+
+pub fn dui_destroy(handle: u32) {
+    unsafe { mdp_host_dui_destroy(handle) }
+}
+
+pub fn dui_destroy_all() {
+    unsafe { mdp_host_dui_destroy_all() }
+}
+
+/// Colours as 0xRRGGBB.
+pub fn dui_theme(text: u32, back: u32, highlight: u32, selection: u32, dark: bool, font_px: i32) {
+    unsafe { mdp_host_dui_theme(text, back, highlight, selection, dark as i32, font_px) }
+}
+
+pub fn dui_edit_mode(on: bool) {
+    unsafe { mdp_host_dui_edit_mode(on as i32) }
 }
 
 fn c(s: &str) -> CString {
@@ -745,6 +902,12 @@ pub mod fake {
         pub pls: Vec<PlaylistInfo>,
         pub pls_active: i32,
         pub pls_playing: i32,
+        /// The UI elements foobar2000 offers (D-039): GUID text, name, group.
+        pub dui: Vec<(String, String, String)>,
+        /// GUIDs whose element fails when made (-1).
+        pub dui_fails: Vec<String>,
+        /// The hosted instances the fake holds: handle and GUID.
+        pub dui_live: Vec<(u32, String)>,
         /// Everything the UI asked of the host, as readable strings.
         pub calls: Vec<String>,
     }
@@ -1492,6 +1655,108 @@ pub mod fake {
             h.ctx_kept = Some(h.ctx_gen);
             h.ctx_rows.len() as i32
         })
+    }
+    pub unsafe fn mdp_host_dui_count() -> i32 {
+        with(|h| h.dui.len() as i32)
+    }
+    pub unsafe fn mdp_host_dui_info(
+        i: i32,
+        guid: *mut c_char,
+        name: *mut c_char,
+        group: *mut c_char,
+        cap: i32,
+    ) -> i32 {
+        let Some((g, n, gr)) =
+            with(|h| usize::try_from(i).ok().and_then(|i| h.dui.get(i).cloned()))
+        else {
+            return -1;
+        };
+        let gb = g.as_bytes();
+        let k = gb.len().min(36);
+        // SAFETY: `guid` is 37 writable bytes, `name` and `group` `cap` each.
+        unsafe {
+            std::ptr::copy_nonoverlapping(gb.as_ptr(), guid.cast::<u8>(), k);
+            *guid.add(k) = 0;
+        }
+        let gl = put(&gr, group, cap);
+        if gl < 0 {
+            return -1;
+        }
+        // SAFETY: `group` has `cap` bytes and `put` wrote fewer.
+        unsafe { *group.add(gl as usize) = 0 };
+        put(&n, name, cap)
+    }
+    pub unsafe fn mdp_host_dui_create(handle: u32, guid: *const c_char) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let g = unsafe { CStr::from_ptr(guid) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.calls.push(format!("dui_create {handle} {g}"));
+            if handle == 0 || h.dui_live.iter().any(|(k, _)| *k == handle) {
+                return 0;
+            }
+            if h.dui_fails.contains(&g) {
+                return -1;
+            }
+            if !h.dui.iter().any(|(k, _, _)| *k == g) {
+                return 0;
+            }
+            h.dui_live.push((handle, g));
+            1
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn mdp_host_dui_place(
+        handle: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        hh: i32,
+        shown: i32,
+        cuts: *const i32,
+        count: i32,
+    ) {
+        let cuts: Vec<i32> = if cuts.is_null() || count <= 0 {
+            Vec::new()
+        } else {
+            // SAFETY: the wrapper passes `count` rects of four.
+            unsafe { std::slice::from_raw_parts(cuts, count as usize * 4) }.to_vec()
+        };
+        with(|h| {
+            h.calls.push(format!(
+                "dui_place {handle} {x},{y},{w},{hh} {shown} {cuts:?}"
+            ))
+        });
+    }
+    pub unsafe fn mdp_host_dui_destroy(handle: u32) {
+        with(|h| {
+            h.calls.push(format!("dui_destroy {handle}"));
+            h.dui_live.retain(|(k, _)| *k != handle);
+        });
+    }
+    pub unsafe fn mdp_host_dui_destroy_all() {
+        with(|h| {
+            h.calls.push("dui_destroy_all".to_string());
+            h.dui_live.clear();
+        });
+    }
+    pub unsafe fn mdp_host_dui_theme(
+        text: u32,
+        back: u32,
+        highlight: u32,
+        selection: u32,
+        dark: i32,
+        font_px: i32,
+    ) {
+        with(|h| {
+            h.calls.push(format!(
+                "dui_theme {text:06x} {back:06x} {highlight:06x} {selection:06x} {dark} {font_px}"
+            ))
+        });
+    }
+    pub unsafe fn mdp_host_dui_edit_mode(on: i32) {
+        with(|h| h.calls.push(format!("dui_edit {on}")));
     }
     pub unsafe fn mdp_host_mm_count() -> i32 {
         with(|h| h.mm_titles.len() as i32)

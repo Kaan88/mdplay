@@ -19,6 +19,7 @@ use mdshared_ui::theme::Palette;
 mod bar;
 mod caption;
 mod cmdpal;
+mod dui;
 mod edit;
 mod find;
 mod frost;
@@ -586,6 +587,8 @@ pub struct App {
     pls_middle: Option<usize>,
     /// The command palette, while it is open (D-038).
     palette: Option<cmdpal::PaletteOpen>,
+    /// foobar2000's own elements hosted in the layout (D-039).
+    dui: dui::Hosted,
     pub pending: Vec<Action>,
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
@@ -657,6 +660,7 @@ impl App {
             pls_right: None,
             pls_middle: None,
             palette: None,
+            dui: dui::Hosted::default(),
         };
         app.skin = app.look.skin(app.system_accent, None);
         app.lay.set_gap(app.skin.depth.split_gap());
@@ -925,6 +929,11 @@ impl App {
     /// for a playlist change, 1 says only the items' info changed (a tag or statistics write), and
     /// the open right-click menu stays then, as a native one would (D-020).
     pub fn event(&mut self, kind: i32, value: f64) {
+        // A hosted element asked to be shown: its tab comes to the front. Nothing else changed.
+        if kind == host::EV_DUI_ACTIVATE {
+            self.dui_activate(value);
+            return;
+        }
         let mut art_dirty = false;
         if self.ctx.is_some() && self.bar_menu.is_none() && self.pls_menu.is_none() {
             match kind {
@@ -1045,6 +1054,7 @@ impl App {
         {
             let under = top_only.unwrap_or_else(|| p.snapshot(r));
             self.moving.ghost = Some((under, menu_gen));
+            self.moving.ghost_at = Some(r);
         }
         let mut top_only = None;
         let anim = &mut self.moving.anim;
@@ -1307,6 +1317,8 @@ impl App {
             pl: &self.playlist,
             pls: &self.playlists,
             pv: pls_view,
+            dui: &self.dui,
+            dui_hidden: self.editing || self.look_form.is_some(),
         };
         paint_layout(
             &mut p,
@@ -3065,7 +3077,7 @@ fn paint_layout(
                     12.0,
                     r.x + 10.0,
                     r.cy(),
-                    slot.title(),
+                    &dui::slot_title(el.dui, slot),
                     m.anim.value(
                         ("tab-text", &key, i),
                         if on || hovered == Some(i) {
@@ -3178,6 +3190,10 @@ struct Elems<'a> {
     pl: &'a Playlist,
     pls: &'a Playlists,
     pv: pltabs::PlsView,
+    /// The hosted elements (D-039), and whether they are hidden (Layout Editing Mode, the Look
+    /// dialog), when their panes show their names instead.
+    dui: &'a dui::Hosted,
+    dui_hidden: bool,
 }
 
 fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Skin, m: &mut Moved) {
@@ -3192,6 +3208,12 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Ski
         Some(s) if s.element == plists::ELEMENT => {
             pltabs::paint_list(p, r, el.pls, &el.pv, skin, m)
         }
+        Some(s) if dui::guid_of(&s.element).is_some() => panel(
+            p,
+            skin,
+            r,
+            &dui::pane_title(el.dui, &s.element, el.dui_hidden),
+        ),
         Some(s) => panel(p, skin, r, s.title()),
         None => panel(p, skin, r, ""),
     }
@@ -3234,6 +3256,8 @@ fn system_accent() -> Option<Rgb> {
 
 #[cfg(test)]
 mod cards_tests;
+#[cfg(test)]
+mod dui_tests;
 #[cfg(test)]
 mod motion_tests;
 #[cfg(test)]

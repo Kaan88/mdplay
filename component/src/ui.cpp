@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "mdplay_abi.h"
 #include "timing.h"
+#include "dui.h"
 
 // {6D0F3A52-7C1E-4B9A-8E21-5A4C9B7D1F30}
 static const GUID guid_mdplay_ui = { 0x6d0f3a52, 0x7c1e, 0x4b9a, { 0x8e, 0x21, 0x5a, 0x4c, 0x9b, 0x7d, 0x1f, 0x30 } };
@@ -26,6 +27,7 @@ namespace {
 				: 0.0;
 			mdplay_timing("mdplay timing: ui_init %.2f ms", ms);
 			if (!wnd) throw std::runtime_error("mdplay: could not create the main window");
+			mdplay_dui_parent(static_cast<HWND>(wnd));
 			return static_cast<fb2k::hwnd_t>(wnd);
 		}
 		void shutdown() override { mdp_ui_shutdown(); mdp_host_shutdown(); }

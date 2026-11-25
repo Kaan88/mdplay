@@ -85,6 +85,9 @@ thread_local! {
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The cursor last put on the window, so a mouse move only calls SetCursor when it changed.
     static LAST_CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
+    /// A paint came while the app was borrowed (a hosted element's code pumping inside a host
+    /// call): asked for again once it is free, by `sync_window`.
+    static PAINT_MISSED: Cell<bool> = const { Cell::new(false) };
     /// The last key pressed and not swallowed, which decides whether `WM_CONTEXTMENU` came from
     /// the Menu key with Shift (the full menu) or from Shift+F10 (the reduced one).
     static LAST_KEY: Cell<u32> = const { Cell::new(0) };
@@ -680,6 +683,9 @@ fn sync_window() {
     let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
         return;
     };
+    if PAINT_MISSED.take() {
+        unsafe { InvalidateRect(hwnd as HWND, std::ptr::null(), 0) };
+    }
     let changed = LAST_TITLE.with(|t| {
         let mut t = t.borrow_mut();
         if *t != title {
@@ -835,6 +841,9 @@ pub fn destroy() {
     // The art jobs and their results belong to the window: they go before it does (D-021).
     with_app(|a| a.art_cancel());
     host::art_cancel_all();
+    // The hosted elements save their settings and go before the window that holds them.
+    with_app(|a| a.dui_destroy_all());
+    host::dui_destroy_all();
     let hwnd = HWND_MAIN.get();
     if hwnd != 0 {
         unsafe {
@@ -1008,6 +1017,35 @@ enum CtxRoute {
     Default,
 }
 
+/// Whether a `WM_SETCURSOR` is mdplay's to answer: the pointer over its own client area. A hosted
+/// element's window passes the message up first (`wp` is that window, D-039); answering it would
+/// put mdplay's cursor over the element's edit boxes and links.
+fn cursor_is_ours(wp: usize, lp: isize, hwnd: usize) -> bool {
+    wp == hwnd && (lp as usize & 0xffff) as u32 == HTCLIENT
+}
+
+/// Whether a press on mdplay's own client area must take the keyboard back: after a press in a
+/// hosted element (D-039) the focus stays in its window (`inside`: one of mdplay's children), and
+/// the window being active already, nothing else moves it. No focus at all is left alone: a press
+/// on an inactive window is activated by Windows, and an off-screen test window must not be.
+fn focus_wanted(focus: usize, hwnd: usize, inside: bool) -> bool {
+    focus != 0 && focus != hwnd && inside
+}
+
+/// The keyboard back to mdplay's window when a hosted element has it.
+fn take_focus(hwnd: HWND) {
+    unsafe {
+        let f = GetFocus();
+        if focus_wanted(
+            f as usize,
+            hwnd as usize,
+            !f.is_null() && IsChild(hwnd, f) != 0,
+        ) {
+            SetFocus(hwnd);
+        }
+    }
+}
+
 /// Where a `WM_CONTEXTMENU` goes that is this window's, and the point in **client** pixels when it
 /// came with one: the message carries screen pixels, so `client_origin` — the client area's
 /// top-left in screen coordinates — is subtracted. A point on the caption or the frame is not the
@@ -1166,7 +1204,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             unsafe {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut ps);
-                APP.with(|a| {
+                let painted = APP.with(|a| {
                     if let Ok(mut g) = a.try_borrow_mut()
                         && let Some(app) = g.as_mut()
                     {
@@ -1174,11 +1212,36 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                         blit(hdc, app.bitmap());
                         blit_frosted(hdc, app);
                         sync_frame(hwnd, app.next_frame());
+                        true
+                    } else {
+                        false
                     }
                 });
                 EndPaint(hwnd, &ps);
+                // A paint pumped while the app is busy (a hosted element's code running inside
+                // `dui_sync`, a host call) is asked for again once it is free, not left stale; not
+                // at once, which a nested message loop would spin on.
+                if !painted {
+                    PAINT_MISSED.set(true);
+                }
             }
+            // The hosted elements follow the frame just drawn (D-039), after the paint. The app is
+            // borrowed meanwhile: a message an element sends to this window from inside a call is
+            // passed over as any re-entrant one is, and its activation is posted, not sent.
+            with_app(|a| a.dui_sync());
+            sync_window();
             Some(0)
+        }
+        // A press in a hosted element's window: mdplay's popups close as for a press outside them.
+        WM_PARENTNOTIFY
+            if matches!(
+                (wp & 0xFFFF) as u32,
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+            ) =>
+        {
+            with_app(|a| a.child_pressed());
+            sync_window();
+            None
         }
         WM_SIZE => {
             if wp as u32 != SIZE_MINIMIZED {
@@ -1268,7 +1331,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // Only the client area: the caption and frame keep Windows' own cursors. Windows
             // resets the cursor with every WM_SETCURSOR, so this always sets it, not only on a
             // change.
-            if (lp as usize & 0xffff) as u32 == HTCLIENT {
+            if cursor_is_ours(wp, lp, hwnd as usize) {
                 let cursor = with_app(|a| a.cursor()).unwrap_or(Cursor::Arrow);
                 set_cursor(cursor);
                 return Some(1);
@@ -1299,6 +1362,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_LBUTTONDOWN => {
+            take_focus(hwnd);
             alt(AltKeys::other_input);
             TEST_DOWN.set(offscreen());
             unsafe { SetCapture(hwnd) };
@@ -1329,6 +1393,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         // A right press: the selection it makes, and the release asks for the menu. No capture: a
         // native menu takes none either.
         WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
+            take_focus(hwnd);
             alt(AltKeys::other_input);
             with_app(|a| a.right_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
@@ -1337,6 +1402,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         // The middle button removes the playlist it clicks (D-037). No capture: it acts on its
         // release only over the playlist it was pressed on.
         WM_MBUTTONDOWN => {
+            take_focus(hwnd);
             alt(AltKeys::other_input);
             with_app(|a| a.middle_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
@@ -1688,6 +1754,40 @@ mod tests {
         // The playlists are read again only after their own event (D-037): it is kept too.
         latch(host::EV_PLAYLISTS);
         assert_eq!(take_latched(), [host::EV_PLAYLISTS]);
+    }
+
+    #[test]
+    fn a_hosted_elements_cursor_is_its_own_and_a_press_on_mdplay_takes_the_keys_back() {
+        let me = 0x1000;
+        let child = 0x2000;
+        assert!(cursor_is_ours(me, HTCLIENT as isize, me));
+        assert!(
+            !cursor_is_ours(child, HTCLIENT as isize, me),
+            "over a hosted element"
+        );
+        assert!(
+            !cursor_is_ours(me, HTCAPTION as isize, me),
+            "the caption keeps Windows' own"
+        );
+        // The hit code is the low word; the high word is the mouse message.
+        assert!(cursor_is_ours(
+            me,
+            (WM_MOUSEMOVE as isize) << 16 | HTCLIENT as isize,
+            me
+        ));
+        assert!(focus_wanted(child, me, true), "the element has the keys");
+        assert!(
+            !focus_wanted(me, me, false),
+            "already mdplay's: no WM_SETFOCUS churn"
+        );
+        assert!(
+            !focus_wanted(0, me, false),
+            "inactive or off-screen: not taken"
+        );
+        assert!(
+            !focus_wanted(0x3000, me, false),
+            "another window's focus is not ours"
+        );
     }
 
     #[test]

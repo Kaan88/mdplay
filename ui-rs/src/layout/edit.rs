@@ -45,6 +45,22 @@ impl Layout {
         out
     }
 
+    /// The stack holding `element` and its index there; `None` for an element in no stack.
+    pub fn stack_of(&self, element: &str) -> Option<(Vec<usize>, usize)> {
+        let mut path = Vec::new();
+        if !find_pane(&self.root, element, &mut path) {
+            return None;
+        }
+        match node_ref(&self.root, &path)? {
+            Node::Tabs(t) => t
+                .children
+                .iter()
+                .position(|s| s.element == element)
+                .map(|i| (path, i)),
+            _ => None,
+        }
+    }
+
     pub fn contains(&self, element: &str) -> bool {
         find_pane(&self.root, element, &mut Vec::new())
     }

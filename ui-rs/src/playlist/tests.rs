@@ -1000,6 +1000,10 @@ fn abi_constants_match_the_header() {
         format!("MDP_PLS_NO_RENAME={},", host::PLS_NO_RENAME),
         format!("MDP_PLS_NO_REMOVE={},", host::PLS_NO_REMOVE),
         format!("MDP_PLS_NO_ADD={},", host::PLS_NO_ADD),
+        // The hosted elements' event and limits (D-039).
+        format!("MDP_EV_DUI_ACTIVATE={},", host::EV_DUI_ACTIVATE),
+        format!("#defineMDP_DUI_MAX{}", host::DUI_MAX),
+        format!("#defineMDP_DUI_NAME_MAX{}", host::DUI_NAME_MAX),
         // The playlist event's value 1 is the info-only change the menu stays open for.
         "value:0theitemsthemselveschanged".to_string(),
         "1onlytheirinfochanged".to_string(),

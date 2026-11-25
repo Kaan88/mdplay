@@ -39,9 +39,10 @@ pub const KIND_ABOVE: u32 = 4;
 pub const KIND_BELOW: u32 = 5;
 pub const KIND_TAB: u32 = 6;
 
-/// The command that puts catalog element `index` somewhere (`kind` is one of the `KIND_`s).
+/// The command that puts element `index` somewhere (`kind` is one of the `KIND_`s): mdplay's own
+/// catalog first, then foobar2000's elements (D-039) from `CATALOG.len()` on.
 pub const fn element_cmd(kind: u32, index: usize) -> u32 {
-    kind << 8 | index as u32
+    kind << 16 | (index as u32 & 0xFFFF)
 }
 /// A pane being dragged by its handle.
 #[derive(Clone, Debug)]
@@ -105,6 +106,8 @@ impl App {
         self.pls_cancel();
         self.rename_cancel();
         self.editing = true;
+        // The panes of hosted elements show their names while the elements are hidden.
+        self.dui.catalog();
         self.playlist_keys = false;
         self.hover_split = None;
         self.hover_tab = None;
@@ -290,10 +293,20 @@ impl App {
                 }
             }
             _ => {
-                let kind = id >> 8;
-                let Some(new) = CATALOG.get((id & 0xFF) as usize) else {
-                    return;
+                let kind = id >> 16;
+                let index = (id & 0xFFFF) as usize;
+                let new = match CATALOG.get(index) {
+                    Some(own) => own.to_string(),
+                    None => match self
+                        .dui
+                        .catalog_read()
+                        .and_then(|c| c.get(index - CATALOG.len()))
+                    {
+                        Some(e) => dui::slot_id(&e.guid),
+                        None => return,
+                    },
                 };
+                let new = new.as_str();
                 let at = match kind {
                     KIND_LEFT => place(Side::Left),
                     KIND_RIGHT => place(Side::Right),
@@ -353,7 +366,47 @@ impl App {
             sep_before: sep,
             kind: Entry::Sub(level),
         };
-        let any_free = !free.is_empty();
+        // foobar2000's elements the tree does not show, a submenu per group, after mdplay's own.
+        let theirs: Vec<(usize, &host::DuiElement)> = self
+            .dui
+            .catalog_read()
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !self.lay.contains(&dui::slot_id(&e.guid)))
+            .collect();
+        let free_list = |kind: u32| {
+            let mut level = free_list(kind);
+            let mut groups: Vec<&str> = Vec::new();
+            for (_, e) in &theirs {
+                if !groups.contains(&e.group.as_str()) {
+                    groups.push(&e.group);
+                }
+            }
+            for (g, group) in groups.iter().enumerate() {
+                let nodes = theirs
+                    .iter()
+                    .filter(|(_, e)| e.group == *group)
+                    .map(|(i, e)| {
+                        cmd(
+                            &e.name,
+                            "",
+                            true,
+                            element_cmd(kind, CATALOG.len() + i),
+                            false,
+                        )
+                    })
+                    .collect();
+                level.nodes.push(sub(
+                    group,
+                    Level { nodes },
+                    true,
+                    g == 0 && !free.is_empty(),
+                ));
+            }
+            level
+        };
+        let any_free = !free.is_empty() || !theirs.is_empty();
         let with_free =
             |label: &str, kind: u32, sep: bool| sub(label, free_list(kind), any_free, sep);
         let paste = Level {
@@ -389,6 +442,8 @@ impl App {
         let Some(element) = self.element_at(x, y) else {
             return false;
         };
+        // foobar2000's elements are listed too: read them once, now.
+        self.dui.catalog();
         let level = self.build_edit_menu(&element);
         let Some(cascade) = Cascade::new(level, x, y, false).map(|c| c.with_look(self.skin.menu))
         else {
@@ -703,7 +758,7 @@ impl App {
             .into_iter()
             .filter(|h: &Handle| !h.tab)
             .map(|h| {
-                let title = Slot::new(h.element.clone()).title().to_string();
+                let title = dui::slot_title(&self.dui, &Slot::new(h.element.clone()));
                 let full = match &self.edit_drag {
                     Some(d) => d.element == h.element,
                     None => self.edit_chip_hover.as_deref() == Some(h.element.as_str()),

@@ -60,6 +60,8 @@ pub(crate) struct Moving {
     pub drawn: Option<(MenuKey, Rect)>,
     /// A closed menu's last pixels, fading out (`.menu.leaving`), and the name of that fade.
     pub ghost: Option<(Snapshot, u64)>,
+    /// Where that ghost is: what a hosted element keeps cut out of it while it fades (D-039).
+    pub ghost_at: Option<Rect>,
     /// Last frame's top level on its own, under its open submenus: what a closing cascade fades
     /// (its submenus go at once, as in the prototype). None while no submenu is open.
     pub top_only: Option<Snapshot>,
@@ -76,6 +78,7 @@ impl Moving {
             in_tests: false,
             drawn: None,
             ghost: None,
+            ghost_at: None,
             top_only: None,
             menu_gen: 0,
         }

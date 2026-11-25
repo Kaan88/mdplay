@@ -3,6 +3,7 @@
 #include "mdplay_abi.h"
 #include "pure.h"
 #include "timing.h"
+#include "dui.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1293,6 +1294,8 @@ void mdp_host_shutdown(void) { MDP_TRY
 	// The menu's manager is released here too (a release is main-thread only), so no path leaves a
 	// service reference to static destruction.
 	ctx_release();
+	// Any hosted element mdplay did not destroy (it does, before its window goes).
+	mdplay_dui_shutdown();
 	g_tf_cache.clear();
 MDP_CATCH_VOID
 }

@@ -46,6 +46,8 @@ enum mdp_event {
     MDP_EV_PLAYLISTS = 12,  // the playlists changed: one made, removed, renamed, moved, locked or
                             // unlocked, another made active, or items added to or removed from
                             // any of them. value unused (0)
+    MDP_EV_DUI_ACTIVATE = 13, // a hosted element asked to be shown (D-039): value is its handle.
+                              // Sent from foobar2000's main loop, never inside an mdp_host call
 };
 // MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
 #define MDP_EV_SELECTION_FOCUS 1
@@ -239,6 +241,42 @@ int32_t mdp_host_mm_build(int32_t menu, int32_t view, uint32_t* gen);
 // it; read, run and closed as one menu is. The row count, 0 for none, -1 on failure or a NULL
 // `gen`. Runs other components' code.
 int32_t mdp_host_mm_build_all(int32_t view, uint32_t* gen);
+
+// ---- Default UI elements hosted in the layout (Phase 4, D-039) ----------------------------
+// Other components' UI elements (foobar2000's ui_element services) as child windows of mdplay's
+// window, one per layout slot "dui.<guid>". mdplay names each instance by a handle it chooses (never
+// 0); the shim keeps the instance, its host callback and its configuration. A GUID's text is
+// lowercase 8-4-4-4-12, no braces.
+#define MDP_DUI_MAX       256   // elements listed at most
+#define MDP_DUI_NAME_MAX  256   // bytes a name or group may take, its NUL included
+
+// The elements one can add, read once at the first ask: every ui_element that is user-addable and
+// not a container, by group then name. Their count.
+int32_t mdp_host_dui_count(void);
+// Element `i`: its GUID's text into `guid` (37 bytes), its name and its group (as Default UI's
+// element list groups them: "Playback visualisation", "Utility"...) into `name` and `group`, each
+// cut at a UTF-8 boundary to cap - 1 bytes and NUL-terminated. The name's bytes without the NUL, or
+// -1 (no such element, a NULL pointer, cap <= 0).
+int32_t mdp_host_dui_info(int32_t i, char* guid, char* name, char* group, int32_t cap);
+// Makes element `guid` with the configuration last saved for it (its default when none) as handle
+// `handle`'s child window of mdplay's window, hidden. 1 made; 0 not (no window, handle 0 or in use,
+// an unknown GUID, a GUID text that does not parse); -1 the element failed. Runs its code.
+int32_t mdp_host_dui_create(uint32_t handle, const char* guid);
+// Puts handle's window at x, y, w x h (physical pixels, mdplay's client area) and shows it (shown
+// != 0) or hides it. `cuts` (count rects of x, y, w, h, the same coordinates; NULL when 0) are cut
+// out of it, so mdplay's own popups drawn there show: count 0 is no cut. An unknown handle: nothing.
+void    mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_t h, int32_t shown,
+                           const int32_t* cuts, int32_t count);
+// Saves handle's configuration and destroys it. An unknown handle: nothing.
+void    mdp_host_dui_destroy(uint32_t handle);
+// Every hosted element saved and destroyed (before mdplay's window goes).
+void    mdp_host_dui_destroy_all(void);
+// The colours (0xRRGGBB) and font (pixels high, the look's UI size at the window's scale) the
+// elements are told to use, and whether mdplay is dark. A change is passed on to each instance.
+void    mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
+                           int32_t dark, int32_t font_px);
+// Layout Editing Mode on (1) or off (0): what an element's is_edit_mode_enabled answers.
+void    mdp_host_dui_edit_mode(int32_t on);
 
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------
 #define MDP_ART_SIZE_MAX   512          // a thumbnail's side in pixels at most

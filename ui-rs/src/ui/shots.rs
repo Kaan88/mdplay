@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 111] = [
+const NAMES: [&str; 114] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -122,6 +122,9 @@ const NAMES: [&str; 111] = [
     "palette-query",
     "palette-light",
     "palette-150",
+    "dui-editing",
+    "dui-missing",
+    "dui-edit-menu",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -1614,6 +1617,85 @@ fn the_shots_render_and_each_state_looks_different() {
     a.apply_actions();
     a.paint();
     shot("palette-150", &mut a);
+
+    // foobar2000's own elements in the layout (D-039): the shots have no real element, so what
+    // they show is mdplay's side. Layout Editing Mode with a Peak meter where the album art was
+    // and the Console as the stack's tab: the elements hidden, their panes name them.
+    const PEAK: &str = "0f1a7b3d-4c25-4e6b-9a8f-2d7c6e5b4a39";
+    const SPECTRUM: &str = "d947777c-94c7-409a-b02c-9b0eb9e374fa";
+    const CONSOLE: &str = "5b652d25-ce44-4737-99bb-a3ab2c0506ff";
+    let offer = || {
+        fake::with(|h| {
+            h.dui = vec![
+                (
+                    PEAK.into(),
+                    "Peak meter".into(),
+                    "Playback visualisation".into(),
+                ),
+                (
+                    SPECTRUM.into(),
+                    "Spectrum".into(),
+                    "Playback visualisation".into(),
+                ),
+                (CONSOLE.into(), "Console".into(), "Utility".into()),
+            ]
+        })
+    };
+    let hosted = |missing: bool| {
+        let mut l = Layout::default_layout();
+        let left = if missing {
+            "dui.00000000-0000-0000-0000-000000000001".to_string()
+        } else {
+            dui::slot_id(PEAK)
+        };
+        let tab = dui::slot_id(if missing { SPECTRUM } else { CONSOLE });
+        assert!(l.replace("album-art", &left) && l.replace("console", &tab));
+        assert!(l.set_active(&[1, 1], 2));
+        l
+    };
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    offer();
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(hosted(false));
+    a.paint();
+    a.dui_sync();
+    a.enter_edit();
+    a.dui_sync();
+    shot("dui-editing", &mut a);
+
+    // One that foobar2000 no longer has and one whose own code failed: each pane says so.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    offer();
+    fake::with(|h| h.dui_fails.push(SPECTRUM.into()));
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(hosted(true));
+    a.paint();
+    a.dui_sync();
+    shot("dui-missing", &mut a);
+
+    // The layout menu's Replace with: mdplay's own free elements, then foobar2000's by group, the
+    // Playback visualisation group open (the Peak meter in use is left out).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    offer();
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(hosted(false));
+    a.enter_edit();
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    right_click_at(&mut a, r.x + 140.0, r.y + 90.0, false);
+    a.paint();
+    let replace = a.edit_cascade().menu(0).expect("the top level").row_rect(0);
+    click_actions(&mut a, replace.cx(), replace.cy());
+    a.paint();
+    let group = a.edit_cascade().menu(1).expect("Replace with").row_rect(4);
+    click_actions(&mut a, group.cx(), group.cy());
+    a.paint();
+    assert_eq!(a.edit_cascade().levels(), 3, "the group opened");
+    let spectrum = a.edit_cascade().menu(2).expect("the group").row_rect(0);
+    hover_at(&mut a, spectrum.cx(), spectrum.cy());
+    shot("dui-edit-menu", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

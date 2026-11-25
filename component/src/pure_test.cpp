@@ -613,6 +613,80 @@ static void check_art() {
     CHECK(!r.has(3) && r.size() == 0);
 }
 
+// A GUID's text both ways (D-039): the Default UI's Console as a sample; upper case read too;
+// braces, a missing dash, a short or long text and a bad digit refused and `out` left alone.
+static void check_guid_text() {
+    pure_guid g;
+    g.d1 = 0x5b652d25;
+    g.d2 = 0xce44;
+    g.d3 = 0x4737;
+    const uint8_t d4[8] = {0x99, 0xbb, 0xa3, 0xab, 0x2c, 0x05, 0x06, 0xff};
+    memcpy(g.d4, d4, 8);
+    char t[37];
+    guid_text(g, t);
+    CHECK(std::string(t) == "5b652d25-ce44-4737-99bb-a3ab2c0506ff");
+    pure_guid back;
+    CHECK(guid_parse(t, back) && back == g);
+    CHECK(guid_parse("5B652D25-CE44-4737-99BB-A3AB2C0506FF", back) && back == g);
+    pure_guid kept;
+    kept.d1 = 7;
+    for (const char* bad : {"{5b652d25-ce44-4737-99bb-a3ab2c0506ff}", "5b652d25ce44-4737-99bb-a3ab2c0506ff",
+                            "5b652d25-ce44-4737-99bb-a3ab2c0506f", "5b652d25-ce44-4737-99bb-a3ab2c0506ff0",
+                            "5b652d25-ce44-4737-99bb-a3ab2c0506fg", ""}) {
+        CHECK(!guid_parse(bad, kept));
+        CHECK(kept.d1 == 7);
+    }
+    CHECK(!guid_parse(nullptr, kept));
+}
+
+// The saved configurations (D-039): written and read back, one per GUID, an empty one kept; a
+// wrong mark, a count over the bound, a size running past the end, a cut record and bytes left
+// over all refused with nothing read.
+static void check_dui_cfgs() {
+    pure_guid a, b;
+    a.d1 = 1;
+    a.d4[7] = 9;
+    b.d1 = 0x01020304;
+    b.d2 = 0x0506;
+    b.d3 = 0x0708;
+    std::vector<dui_cfg> cfgs;
+    dui_cfgs_set(cfgs, a, {1, 2, 3});
+    dui_cfgs_set(cfgs, b, {});
+    dui_cfgs_set(cfgs, a, {4, 5});  // replaces a's
+    CHECK(cfgs.size() == 2 && cfgs[0].data == std::vector<uint8_t>({4, 5}));
+    const std::vector<uint8_t> bytes = dui_cfgs_write(cfgs);
+    CHECK(bytes.size() == 8 + 20 + 2 + 20);
+    std::vector<dui_cfg> back;
+    CHECK(dui_cfgs_parse(bytes.data(), bytes.size(), back));
+    CHECK(back.size() == 2 && back[0].guid == a && back[1].guid == b);
+    CHECK(back[0].data == std::vector<uint8_t>({4, 5}) && back[1].data.empty());
+    // the empty list
+    const std::vector<uint8_t> none = dui_cfgs_write({});
+    CHECK(dui_cfgs_parse(none.data(), none.size(), back) && back.empty());
+    // faults
+    std::vector<uint8_t> bad = bytes;
+    bad[0] = 'X';
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+    bad = bytes;
+    bad[4] = 0xFF;  // a count of 255 records, past the end
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+    bad = bytes;
+    bad[7] = 1;  // a count over k_dui_cfg_count
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back));
+    bad = bytes;
+    bad[8 + 16] = 200;  // a's size runs past the end
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+    CHECK(!dui_cfgs_parse(bytes.data(), bytes.size() - 1, back) && back.empty());  // cut
+    bad = bytes;
+    bad.push_back(0);  // a byte left over
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+    CHECK(!dui_cfgs_parse(nullptr, 0, back));
+    // an oversized configuration is not written
+    std::vector<dui_cfg> big{{a, std::vector<uint8_t>(k_dui_cfg_max + 1, 0)}, {b, {7}}};
+    const std::vector<uint8_t> w = dui_cfgs_write(big);
+    CHECK(dui_cfgs_parse(w.data(), w.size(), back) && back.size() == 1 && back[0].guid == b);
+}
+
 int main() {
     check_utf8_cut();
     check_pack_row();
@@ -625,6 +699,8 @@ int main() {
     check_ctx_flatten();
     check_mm();
     check_mm_all();
+    check_guid_text();
+    check_dui_cfgs();
     check_mm_order();
     check_art();
     if (g_failed) {

@@ -447,3 +447,152 @@ struct art_results {
         return -1;
     }
 };
+
+// ---- hosted foobar2000 elements (Phase 4, D-039) ----------------------------------------------
+// A GUID as the SDK lays it out, without the SDK.
+struct pure_guid {
+    uint32_t d1 = 0;
+    uint16_t d2 = 0, d3 = 0;
+    uint8_t d4[8] = {};
+    bool operator==(const pure_guid& o) const {
+        return d1 == o.d1 && d2 == o.d2 && d3 == o.d3 && memcmp(d4, o.d4, 8) == 0;
+    }
+};
+
+// The text of a GUID as mdplay's layout names an element: 36 characters, lower-case hex in the
+// usual 8-4-4-4-12 groups, no braces. `out` takes 37 bytes with the NUL.
+inline void guid_text(const pure_guid& g, char out[37]) {
+    static const char hex[] = "0123456789abcdef";
+    uint8_t b[16];
+    for (int i = 0; i < 4; ++i) b[i] = static_cast<uint8_t>(g.d1 >> (24 - 8 * i));
+    b[4] = static_cast<uint8_t>(g.d2 >> 8);
+    b[5] = static_cast<uint8_t>(g.d2);
+    b[6] = static_cast<uint8_t>(g.d3 >> 8);
+    b[7] = static_cast<uint8_t>(g.d3);
+    for (int i = 0; i < 8; ++i) b[8 + i] = g.d4[i];
+    size_t k = 0;
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) out[k++] = '-';
+        out[k++] = hex[b[i] >> 4];
+        out[k++] = hex[b[i] & 15];
+    }
+    out[k] = 0;
+}
+
+// The reverse of guid_text, upper or lower case: false for anything but exactly those 36
+// characters (NUL-terminated), and then `out` is left as it was.
+inline bool guid_parse(const char* s, pure_guid& out) {
+    if (!s) return false;
+    uint8_t b[16];
+    size_t k = 0;
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) {
+            if (s[k] != '-') return false;
+            ++k;
+        }
+        int v = 0;
+        for (int j = 0; j < 2; ++j) {
+            const char c = s[k++];
+            int d;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+            else return false;
+            v = v * 16 + d;
+        }
+        b[i] = static_cast<uint8_t>(v);
+    }
+    if (s[k] != 0) return false;
+    out.d1 = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+    out.d2 = static_cast<uint16_t>(b[4] << 8 | b[5]);
+    out.d3 = static_cast<uint16_t>(b[6] << 8 | b[7]);
+    memcpy(out.d4, b + 8, 8);
+    return true;
+}
+
+// Each hosted element's saved configuration, one per element GUID, as the shim keeps them in one
+// cfg_blob: "MDE1", a count, then per element its GUID (d1 d2 d3 little-endian, d4), a size and
+// that many bytes. Bounded: at most k_dui_cfg_count elements, k_dui_cfg_max bytes each.
+inline constexpr uint32_t k_dui_cfg_count = 256;
+inline constexpr uint32_t k_dui_cfg_max = 4u << 20;
+
+struct dui_cfg {
+    pure_guid guid;
+    std::vector<uint8_t> data;
+};
+
+inline void dui_put32(std::vector<uint8_t>& o, uint32_t v) {
+    for (int i = 0; i < 4; ++i) o.push_back(static_cast<uint8_t>(v >> (8 * i)));
+}
+
+inline std::vector<uint8_t> dui_cfgs_write(const std::vector<dui_cfg>& in) {
+    std::vector<uint8_t> o{'M', 'D', 'E', '1'};
+    uint32_t n = 0;
+    for (const dui_cfg& c : in)
+        if (n < k_dui_cfg_count && c.data.size() <= k_dui_cfg_max) ++n;
+    dui_put32(o, n);
+    uint32_t written = 0;
+    for (const dui_cfg& c : in) {
+        if (written == n) break;
+        if (c.data.size() > k_dui_cfg_max) continue;
+        dui_put32(o, c.guid.d1);
+        o.push_back(static_cast<uint8_t>(c.guid.d2));
+        o.push_back(static_cast<uint8_t>(c.guid.d2 >> 8));
+        o.push_back(static_cast<uint8_t>(c.guid.d3));
+        o.push_back(static_cast<uint8_t>(c.guid.d3 >> 8));
+        o.insert(o.end(), c.guid.d4, c.guid.d4 + 8);
+        dui_put32(o, static_cast<uint32_t>(c.data.size()));
+        o.insert(o.end(), c.data.begin(), c.data.end());
+        ++written;
+    }
+    return o;
+}
+
+// Reads what dui_cfgs_write wrote. False, with `out` empty, for anything else: a wrong mark, a
+// count or size over the bounds, a record running past the end, bytes left over.
+inline bool dui_cfgs_parse(const uint8_t* p, size_t n, std::vector<dui_cfg>& out) {
+    out.clear();
+    if (!p || n < 8 || memcmp(p, "MDE1", 4) != 0) return false;
+    auto get32 = [&](size_t at) {
+        return (uint32_t)p[at] | (uint32_t)p[at + 1] << 8 | (uint32_t)p[at + 2] << 16 |
+               (uint32_t)p[at + 3] << 24;
+    };
+    const uint32_t count = get32(4);
+    if (count > k_dui_cfg_count) return false;
+    size_t at = 8;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (n - at < 20) {
+            out.clear();
+            return false;
+        }
+        dui_cfg c;
+        c.guid.d1 = get32(at);
+        c.guid.d2 = static_cast<uint16_t>(p[at + 4] | p[at + 5] << 8);
+        c.guid.d3 = static_cast<uint16_t>(p[at + 6] | p[at + 7] << 8);
+        memcpy(c.guid.d4, p + at + 8, 8);
+        const uint32_t size = get32(at + 16);
+        at += 20;
+        if (size > k_dui_cfg_max || n - at < size) {
+            out.clear();
+            return false;
+        }
+        c.data.assign(p + at, p + at + size);
+        at += size;
+        out.push_back(std::move(c));
+    }
+    if (at != n) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+// Puts `data` as `guid`'s configuration: replaces the one kept, or adds it.
+inline void dui_cfgs_set(std::vector<dui_cfg>& cfgs, const pure_guid& guid, std::vector<uint8_t> data) {
+    for (dui_cfg& c : cfgs)
+        if (c.guid == guid) {
+            c.data = std::move(data);
+            return;
+        }
+    cfgs.push_back(dui_cfg{guid, std::move(data)});
+}
