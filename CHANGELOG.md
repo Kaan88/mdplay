@@ -112,8 +112,12 @@ No version has been released yet: rename this section when the first one is, and
   a selected track is taken), with a line showing where they will land and the list scrolling at
   its edges; Escape, or letting go outside the list, leaves them where they were. Files and folders dragged
   from Explorer are added where they are dropped. Both are one undo step in foobar2000.
-- 594 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws ninety-eight interface states to PNG without a window, and CI on Windows
+- Playlist tabs: with two playlists or more, a tab for each over the playlist; a click shows it,
+  a double click renames it in place, the middle button removes it, dragging moves it, and a right
+  click offers New playlist, Rename and Remove. Tracks dragged onto another playlist's tab are
+  copied there. A Playlists pane lists them all with their track counts, for the layout.
+- 650 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws a hundred and seven interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
@@ -129,7 +133,7 @@ No version has been released yet: rename this section when the first one is, and
   tabs are switched with the mouse only. While editing, a pane's name sits faintly over the top
   left of what it shows, and is drawn solid when the pointer is over it. Elements other than the playlist are placeholders that show their name.
 - The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
-  yet. There is no drag and drop or inline search; a left click on a header does not select its
+  yet. Tracks cannot be dragged out of mdplay; a left click on a header does not select its
   album and albums cannot be collapsed; the playing row is not scrolled into view. A cover changed
   on disk while foobar2000 runs shows after a restart, and the art column has no setting to hide or
   resize it.

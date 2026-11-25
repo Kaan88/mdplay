@@ -39,6 +39,7 @@ could otherwise make again, differently, without knowing.
 | The backdrop behind the bars | D-034 |
 | Inline search: type-to-find | D-035 |
 | Drag and drop in the playlist | D-036 |
+| Playlist tabs and the playlist manager | D-037 |
 
 ---
 
@@ -996,3 +997,57 @@ drag; this is what Default UI's list does, drawn with the look's accent.
   `Cargo.lock`.
 
 Would overturn it: the owner wanting a marker while files are dragged over, or rows dragged out.
+
+## D-037. Playlist tabs over the view, and the playlist manager element
+
+**2026-11-25.** Phase 3's "Playlist tabs and playlist manager", and the "between lists" part of
+D-036's drag. The prototype draws one playlist and no tabs; the tabs take the look's tab style
+(the layout's tab stacks, D-022), the manager the playlist view's rows.
+
+- **What is shown:** foobar2000's playlists, read whole (name, item count, locks; the active and
+  the playing one) after `MDP_EV_PLAYLISTS` (a new `playlist_callback`: activate, created,
+  reorder, removed, renamed, locked, items added and removed; and once when the component's
+  callbacks are registered) or a track starting or stopping, at once on the event; the
+  playlists' own event reads them alone, not the rest of the state. Nothing polls. The strip over the playlist view shows only with two
+  playlists or more: with one there is nothing to choose and the view looks as the prototype
+  draws it; a first new playlist comes from foobar2000's File menu, Ctrl+N or the manager.
+  Tabs share the strip evenly between 72 and 160 px; past that the strip scrolls with the wheel
+  (one tab a notch; the wheel over the strip never scrolls the rows) and to the active tab when
+  it changes. The playing playlist has a triangle. The manager is a layout element of its own,
+  `playlists` (in the catalog, "Playlists"): one row per playlist with its count, the active one
+  selected.
+- **What it does:** a press activates (the tab or the row). A double click renames in place, in
+  the shared `TextField` (all selected; Enter, a press elsewhere, the wheel, Alt or focus loss
+  commits a trimmed, non-empty, changed name, as does another playlist made active from
+  elsewhere; Escape cancels). The field holds the keyboard:
+  foobar2000's shortcuts wait, except F10 and Alt chords, which keep the name and then do what
+  they do anywhere (the menu bar, a shortcut). A tab or row cut by the edge is scrolled in
+  first, and the field never leaves the strip or the manager. A double click on the empty strip or below
+  the manager's rows creates a playlist at the end. The middle button pressed and released on
+  one playlist removes it (foobar2000's `remove_playlist_user`, so the active one moves as its
+  own Default UI does). A drag of 4 px (D-036's constant) moves it, with an accent line where it
+  would land, only inside the strip or the manager; Escape, a lost capture and Layout Editing
+  Mode end it, and while it moves the keyboard, letters, Alt, the right and the middle button
+  do nothing. A right or middle press waits for its release through the pointer's jitter, and
+  is forgotten when the pointer leaves the window or the window loses the focus (its release
+  would not be seen).
+  The right button opens mdplay's menu (the `ctxmenu` cascade): New playlist (after the one
+  pressed, or at the end), Rename, Remove, each greyed as the locks say; the only playlist is
+  never removed.
+- **Between playlists:** rows dragged from the view (D-036) onto another playlist's tab or row
+  light it and are copied to its end on the release (`mdp_host_pls_send`: one undo step on the
+  target, the copies selected, the first focused); the active playlist and one locked against
+  adds are no target. A copy, as Default UI's tabs do without Ctrl; hovering does not switch
+  playlists, which would change the rows under the drag, and the view does not scroll at its
+  edge while the pointer is over the strip or the manager.
+- **What ends what:** a change of the playlists' names or order closes the tabs' menu, ends a
+  press (left, right or middle), a move and a rename, since their index now names another
+  playlist; a count changing does not.
+- **Cost:** nothing at rest. One read (a name and two numbers per playlist) per change of the
+  list (an item added to any playlist is one; during a library scan, many; not measured), on
+  the main thread at once; the shim calls are `playlist_manager`'s own. A
+  rename's field exists only while editing. The DLL grows by 36 KB (3876 to 3912 KB), most of it
+  the shared `TextField` now linked in. No new dependency.
+
+Would overturn it: the owner wanting tabs with one playlist, tabs elsewhere (a separate element
+or under the view), hover-to-switch while dragging rows, or a move (Shift) between playlists.

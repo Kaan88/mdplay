@@ -115,10 +115,10 @@ component's commands, Spotify via foo_librespot.
   - [x] S2c: an album art column (`album_art_manager_v2`, fetched and decoded off the main thread,
         short albums padded so a cover is never cut) (D-021)
 - [x] Inline search: type-to-find in the playlist view (D-035)
-- [x] Drag and drop: rows reordered, files and folders from Explorer (D-036); between lists
-  waits for the playlist tabs
+- [x] Drag and drop: rows reordered, files and folders from Explorer (D-036); rows copied to
+  another playlist's tab or manager row (D-037)
 - [x] Right-click menu from `contextmenu_manager` (the playlist's, S2b)
-- [ ] Playlist tabs and playlist manager
+- [x] Playlist tabs over the view and the `playlists` manager element (D-037)
 
 ### The look (D-024), before the rest of Phase 3
 The owner's look from `mockup/html`, as a setting with their choice as the default. In order:

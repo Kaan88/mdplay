@@ -698,6 +698,52 @@ with `op_flag_delay_ui`; its completion, inside its own try, finds the playlist 
 it is locked against adds, inserts there (clamped to its length) with an undo backup, the items
 selected and the first focused.
 
+## Playlist tabs and the manager
+
+D-037. `playlists.rs` keeps foobar2000's list as last read (`PlaylistInfo`: name, items, locks;
+the active and playing index), a `stale` flag set by `invalidate` (`MDP_EV_PLAYLISTS`,
+`MDP_EV_NEW_TRACK`, `MDP_EV_STOP`) and read by `load` from `read_state` before the playlist is
+reloaded, and the geometry of both views: tabs (`tab_w`, `tab_rect`, `tab_at`, `tab_gap_at`,
+`scroll_strip`, `reveal_tab`) and manager rows (`row_rect`, `row_at`, `row_gap_at`,
+`scroll_list`, `reveal_row`); `move_to` drops a move to its own place. Pure, tested without a
+window (`playlists/tests.rs`).
+
+`ui/pltabs.rs` is the window's part. `strip_split` takes the strip (`layout::TAB_H`) off the top
+of the playlist element when `strip_shown`; `playlist_rect` is what is left. `sync_playlists`
+loads, and when the names or their order changed closes the tabs' menu and forgets the press,
+the right and middle presses, the rename and the drop target; it reveals the active tab and
+row, and reloads the view when the strip came or went (its rows moved, and a removal may bring
+no other event). `on_init` posts `MDP_EV_PLAYLISTS` before `MDP_EV_PLAYLIST` for the same
+reason. A rename is committed when another playlist made active scrolls the strip, and a press
+outside its visible part (`shown`) is not the field's. `MDP_EV_PLAYLISTS` runs it
+alone; other events through `refresh`. Input: `pls_mouse_down` (activate, start a press), `pls_drag_move`
+(the gap inside the strip or the list, filtered by `move_to`), `pls_release` (`PlsMove`),
+`middle_down`/`middle_up` (`PlsRemove` on the same playlist), `pls_double_click` (rename, or
+create on the empty part), `pls_wheel`, `pls_right_down`/`pls_right_up` and `open_pls_menu`
+(a `Cascade` in `ctx`, with `pls_menu` naming its target and `MenuKey::Playlists(gen)` its
+entrance), `run_pls_menu`. The rename (`Rename`: the index, the field, its stops and area) takes
+keys and characters before anything but the Look dialog; F10 and Alt chords commit it and go on
+to their usual handlers (`rename_key` returns false, `alt_char` commits too). It commits on a
+press outside, Alt, a right press, the wheel and deactivation, is cancelled by Layout Editing
+Mode, and is drawn clipped to its strip or list (`rename_rect` gives both), its tab or row
+revealed at the start. A right or middle press (`pls_right`, `pls_middle`) keeps `mouse_move`
+from calling `cancel_drag` until its release, and `mouse_leave` forgets it. A row drag (`ui/rowdrag.rs`)
+asks `pls_drop_at` for another playlist under the pointer that takes adds; with one, the row line
+is hidden and the release pushes `PlsSend`.
+
+Painting: `paint_strip` draws the layout's tab style (the hover shade `pls-tab-hover`, the
+sliding indicator `pls-tab-on`, the accent-tinted drop target, the playing triangle, the name
+clipped, the gap line); `paint_list` draws rows as the playlist view does (hover, the active one
+selected, the drop target, the count muted right); the rename field is painted over the layout.
+
+The shim (`host.cpp`): `mdp_host_pls_*` over `playlist_manager`. `create` uses
+`create_playlist_autoname` and activates it; `rename` refuses an empty or unchanged name and a
+locked playlist; `remove` is `remove_playlist_user`; `move` builds a `move_order` and calls
+`reorder`; `send` copies the active playlist's selection to the target's end
+(`playlist_undo_backup`, the old selection cleared, the copies selected and the first focused),
+refused when the target is locked against adds. `mdplay_playlists_callback` posts
+`MDP_EV_PLAYLISTS`.
+
 ## The album art column
 
 D-021. Code: `ui-rs/src/art.rs` (decode, fit, the cache), `playlist.rs` (`art_step`, `paint_cover`),
