@@ -48,6 +48,9 @@ unsafe extern "C" {
     ) -> i32;
     fn mdp_host_ctx_run(generation: u32, id: i32) -> i32;
     fn mdp_host_ctx_close(generation: u32);
+    fn mdp_host_mm_count() -> i32;
+    fn mdp_host_mm_title(i: i32, buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_mm_build(menu: i32, view: i32, generation: *mut u32) -> i32;
     fn mdp_host_art_request(item: i32, size: i32) -> i32;
     fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
     fn mdp_host_art_cancel_all();
@@ -106,6 +109,8 @@ pub const CTX_ROWS_MAX: usize = 4096;
 pub const CTX_DEPTH_MAX: usize = 16;
 /// Bytes one menu label may take, its NUL included (`MDP_CTX_LABEL_MAX`).
 pub const CTX_LABEL_MAX: usize = 512;
+/// Top-level main menus listed at most (`MDP_MM_MAX`).
+pub const MM_MAX: usize = 32;
 
 pub const CTX_COMMAND: i32 = 0;
 pub const CTX_POPUP: i32 = 1;
@@ -352,6 +357,38 @@ pub fn ctx_build(full: bool) -> Option<(u32, Vec<CtxRow>)> {
     let view = if full { CTX_FULL } else { CTX_REDUCED };
     let mut generation: u32 = 0;
     let n = unsafe { mdp_host_ctx_build(view, &mut generation) };
+    read_kept(n, generation)
+}
+
+/// foobar2000's top-level main menus' titles (File, Edit, ...), at most `MM_MAX`; a title the shim
+/// refuses ends the list there.
+pub fn mm_titles() -> Vec<String> {
+    let n = usize::try_from(unsafe { mdp_host_mm_count() })
+        .unwrap_or(0)
+        .min(MM_MAX);
+    let mut titles = Vec::with_capacity(n);
+    for i in 0..n as i32 {
+        match read(|b, c| unsafe { mdp_host_mm_title(i, b, c) }) {
+            Some(t) => titles.push(t),
+            None => break,
+        }
+    }
+    titles
+}
+
+/// Builds main menu `menu` (Shift's full one when `full`) and reads its rows, as `ctx_build` does
+/// for the playlist's: the same kept slot, generation and row rules.
+pub fn mm_build(menu: usize, full: bool) -> Option<(u32, Vec<CtxRow>)> {
+    let menu = i32::try_from(menu).ok()?;
+    let view = if full { CTX_FULL } else { CTX_REDUCED };
+    let mut generation: u32 = 0;
+    let n = unsafe { mdp_host_mm_build(menu, view, &mut generation) };
+    read_kept(n, generation)
+}
+
+/// The rows of the menu the shim just built, `n` of them under `generation` (or the build's
+/// failure, `n` < 0).
+fn read_kept(n: i32, generation: u32) -> Option<(u32, Vec<CtxRow>)> {
     let count = usize::try_from(n).ok()?;
     if count == 0 {
         return Some((0, Vec::new()));
@@ -517,6 +554,9 @@ pub mod fake {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
+    /// A menu row as the fake shim keeps it: kind, depth, flags, command id, label.
+    pub type FakeRow = (i32, i32, u32, i32, String);
+
     #[derive(Default)]
     pub struct Host {
         /// Bits as `mdp_host_pb_state`: 1 playing, 2 paused, 4 seekable.
@@ -548,7 +588,7 @@ pub mod fake {
         /// The script `pl_groups` was last asked with.
         pub pl_group_script: String,
         /// The playlist menu the shim last built: kind, depth, flags, command id, label.
-        pub ctx_rows: Vec<(i32, i32, u32, i32, String)>,
+        pub ctx_rows: Vec<FakeRow>,
         /// Makes `ctx_build` answer -1 and keep nothing.
         pub ctx_build_fails: bool,
         /// Makes `ctx_row` answer -1 for that row.
@@ -557,6 +597,10 @@ pub mod fake {
         pub ctx_gen: u32,
         /// The kept menu's generation, if one is kept.
         pub ctx_kept: Option<u32>,
+        /// The main menus' titles, and each one's rows as `ctx_rows` holds them; `mm_build` copies
+        /// the menu asked for into `ctx_rows`, as the shim keeps either kind in the one slot.
+        pub mm_titles: Vec<String>,
+        pub mm_menus: Vec<Vec<FakeRow>>,
         /// The picture bytes each playlist item answers with (an album's first item carries its
         /// cover); an item not in it has no art. Decoded through `art::decode`, the worker's code.
         pub art: std::collections::HashMap<usize, Vec<u8>>,
@@ -1064,6 +1108,39 @@ pub mod fake {
             h.ctx_rows.len() as i32
         })
     }
+    pub unsafe fn mdp_host_mm_count() -> i32 {
+        with(|h| h.mm_titles.len() as i32)
+    }
+    pub unsafe fn mdp_host_mm_title(i: i32, buf: *mut c_char, cap: i32) -> i32 {
+        let title = with(|h| {
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| h.mm_titles.get(i).cloned())
+        });
+        match title {
+            Some(t) => put(&t, buf, cap),
+            None => -1,
+        }
+    }
+    pub unsafe fn mdp_host_mm_build(menu: i32, view: i32, generation: *mut u32) -> i32 {
+        let rows = with(|h| {
+            h.calls.push(format!("mm_build {menu} {view}"));
+            usize::try_from(menu)
+                .ok()
+                .and_then(|m| h.mm_menus.get(m).cloned())
+                .unwrap_or_default()
+        });
+        with(|h| h.ctx_rows = rows);
+        // The rest is the playlist menu's build: a new generation, the slot released and refilled.
+        let n = unsafe { mdp_host_ctx_build(view, generation) };
+        with(|h| {
+            // Its call is the main menu's, not a playlist menu's.
+            if h.calls.last().is_some_and(|c| c.starts_with("ctx_build")) {
+                h.calls.pop();
+            }
+        });
+        n
+    }
     pub unsafe fn mdp_host_ctx_row(
         i: i32,
         kind: *mut i32,
@@ -1151,6 +1228,48 @@ pub mod fake {
                 (CTX_COMMAND, 0, D, 9, "Remove duplicates".into()),
                 (CTX_COMMAND, 0, 0, 10, "Rock & Roll test".into()),
                 (CTX_COMMAND, 0, 0, 11, "Properties\tAlt+Enter".into()),
+            ];
+        });
+    }
+
+    /// foobar2000's six main menus, with a few rows each: File's own submenu and separator, a checked
+    /// item in View, a disabled one in Edit, shortcuts after tabs.
+    pub fn fake_main_menus() {
+        use CTX_CHECKED as C;
+        use CTX_DISABLED as D;
+        with(|h| {
+            h.mm_titles = ["File", "Edit", "View", "Playback", "Library", "Help"]
+                .map(String::from)
+                .to_vec();
+            h.mm_menus = vec![
+                vec![
+                    (CTX_COMMAND, 0, 0, 0, "Open...\tCtrl+O".into()),
+                    (CTX_COMMAND, 0, 0, 1, "Open audio CD...".into()),
+                    (CTX_COMMAND, 0, 0, 2, "Add files...".into()),
+                    (CTX_COMMAND, 0, 0, 3, "Add folder...".into()),
+                    (CTX_SEPARATOR, 0, 0, -1, String::new()),
+                    (CTX_POPUP, 0, 0, -1, "Recent".into()),
+                    (CTX_COMMAND, 1, 0, 4, "Morning songs.flac".into()),
+                    (CTX_COMMAND, 1, 0, 5, "Evening songs.flac".into()),
+                    (CTX_SEPARATOR, 0, 0, -1, String::new()),
+                    (CTX_COMMAND, 0, 0, 6, "Preferences\tCtrl+P".into()),
+                    (CTX_COMMAND, 0, 0, 7, "Exit".into()),
+                ],
+                vec![
+                    (CTX_COMMAND, 0, D, 0, "Undo\tCtrl+Z".into()),
+                    (CTX_COMMAND, 0, 0, 1, "Clear".into()),
+                    (CTX_COMMAND, 0, 0, 2, "Select all\tCtrl+A".into()),
+                ],
+                vec![
+                    (CTX_COMMAND, 0, C, 0, "Always on top".into()),
+                    (CTX_COMMAND, 0, 0, 1, "Console".into()),
+                ],
+                vec![
+                    (CTX_COMMAND, 0, 0, 0, "Play".into()),
+                    (CTX_COMMAND, 0, 0, 1, "Stop".into()),
+                ],
+                vec![(CTX_COMMAND, 0, 0, 0, "Album List".into())],
+                vec![(CTX_COMMAND, 0, 0, 0, "About".into())],
             ];
         });
     }

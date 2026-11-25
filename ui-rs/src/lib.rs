@@ -9,6 +9,7 @@ mod ctxmenu;
 mod host;
 pub mod layout;
 mod look;
+mod menubar;
 mod playlist;
 mod theme;
 mod ui;

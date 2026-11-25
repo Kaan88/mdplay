@@ -237,6 +237,9 @@ pub struct Cascade {
     cues: bool,
     /// The look every level is drawn in (D-024).
     look: Look,
+    /// The top level hangs from a control (a menu bar's title) rather than a point: the shared
+    /// placer keeps it on screen, and it is never rebuilt around a point.
+    around: bool,
 }
 
 impl Cascade {
@@ -264,7 +267,20 @@ impl Cascade {
             dwell: None,
             cues,
             look: Look::ROUNDED,
+            around: false,
         })
+    }
+
+    /// The top level hung from `control` instead of the point it was made at: below it, its left
+    /// edge at the control's, above it when there is no room below (the shared `Menu::around`).
+    pub fn around(mut self, control: Rect) -> Cascade {
+        if let Some(o) = self.open.first_mut() {
+            let menu = std::mem::replace(&mut o.menu, Menu::new(Vec::new(), 0.0, 0.0, false));
+            o.menu = menu.around(control);
+            o.anchor = (control.x, control.bottom());
+        }
+        self.around = true;
+        self
     }
 
     /// The same cascade drawn in `look`, its submenus too: corners, shadow and rows.
@@ -324,7 +340,9 @@ impl Cascade {
             }
             let (ax, ay) = self.open[k].anchor;
             self.open[k].menu.place_in(p, area);
-            if k == 0 {
+            if k == 0 && self.around {
+                // Placed by the shared placer around its control, flipped there if need be.
+            } else if k == 0 {
                 // The shared placer moved it left or up to keep it in the window: the same menu
                 // hangs from the pointer's other side (left, above, or both in one rebuild).
                 let left = self.open[k].menu.rect().x < ax - 0.5;
@@ -649,6 +667,16 @@ impl Cascade {
             None if self.open_sub(k, row, true) => Pick::Changed,
             None => Pick::None,
         }
+    }
+
+    /// Whether the deepest level's highlight is on an enabled submenu, which Right opens.
+    pub fn hover_opens_sub(&self) -> bool {
+        let k = self.open.len().wrapping_sub(1);
+        self.open
+            .get(k)
+            .and_then(|o| o.menu.hover)
+            .and_then(|row| self.node(k, row))
+            .is_some_and(|n| n.enabled && matches!(n.kind, Entry::Sub(_)))
     }
 
     /// Where the deepest level's highlight is.

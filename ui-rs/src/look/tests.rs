@@ -262,3 +262,31 @@ fn the_looks_menus_have_the_prototypes_13_px_text_and_one_lead_column() {
     assert!(!classic.menu.one_lead && !classic.prototype);
     assert_eq!(classic.menu_pal, classic.pal);
 }
+
+#[test]
+fn the_menu_bar_is_hidden_by_default_and_its_place_is_saved_and_chosen() {
+    assert_eq!(Look::default().menubar, MenuBar::Hidden, "the owner's");
+    assert_eq!(Look::default().skin(None, None).menubar, MenuBar::Hidden);
+    let mut l = Look::default();
+    for place in [MenuBar::Row, MenuBar::Toolbar, MenuBar::Hidden] {
+        l.menubar = place;
+        assert_eq!(Look::parse(&l.to_text()).menubar, place);
+        assert_eq!(l.skin(None, None).menubar, place);
+    }
+    // An unknown place keeps the default.
+    let text = Look::default()
+        .to_text()
+        .replace("menubar hidden", "menubar sideways");
+    assert_eq!(Look::parse(&text).menubar, MenuBar::Hidden);
+    // The dialog's three choices, in the prototype's order: own row, in the toolbar, hidden.
+    let mut l = Look::default();
+    assert_eq!(form(&l).value(ID_MENUBAR), Some(Value::Choice(2)));
+    assert!(l.set(ID_MENUBAR, &Value::Choice(0)));
+    assert_eq!(l.menubar, MenuBar::Row);
+    assert!(l.set(ID_MENUBAR, &Value::Choice(1)));
+    assert_eq!(l.menubar, MenuBar::Toolbar);
+    assert!(!l.set(ID_MENUBAR, &Value::Choice(7)));
+    assert_eq!(form(&l).value(ID_MENUBAR), Some(Value::Choice(1)));
+    // The classic skin (the Rust mockup's) keeps its bar out of sight.
+    assert_eq!(theme::Skin::classic().menubar, MenuBar::Hidden);
+}

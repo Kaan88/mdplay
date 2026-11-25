@@ -6,7 +6,7 @@
 //! it does not know is kept and written back, so a newer mdplay's choices survive an older one.
 
 use crate::host;
-use crate::theme::{self, Depth, Rows, Scrollbars, Skin};
+use crate::theme::{self, Depth, MenuBar, Rows, Scrollbars, Skin};
 use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
 use mdshared_ui::gfx::{Rgb, mix};
 use mdshared_ui::settings::{Form, Row, Style, Value};
@@ -55,6 +55,8 @@ pub struct Look {
     pub rows: Rows,
     pub scroll: Scrollbars,
     pub depth: Depth,
+    /// Where the main menu bar is (L2).
+    pub menubar: MenuBar,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Keys this version does not know, written back as they came.
@@ -78,6 +80,7 @@ impl Default for Look {
             rows: Rows::Bar,
             scroll: Scrollbars::Thin,
             depth: Depth::TonesShadows,
+            menubar: MenuBar::Hidden,
             custom: theme::ACCENT,
             extra: Vec::new(),
         }
@@ -125,6 +128,7 @@ impl Look {
         pairs.push(("rows".into(), rows_name(self.rows).into()));
         pairs.push(("scrollbars".into(), scroll_name(self.scroll).into()));
         pairs.push(("depth".into(), depth_name(self.depth).into()));
+        pairs.push(("menubar".into(), menubar_name(self.menubar).into()));
         pairs.push(("custom".into(), hex(self.custom)));
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
@@ -142,6 +146,10 @@ impl Look {
             },
             "depth" => match DEPTHS.iter().find(|r| depth_name(**r) == value) {
                 Some(r) => self.depth = *r,
+                None => return true,
+            },
+            "menubar" => match MENUBARS.iter().find(|r| menubar_name(**r) == value) {
+                Some(r) => self.menubar = *r,
                 None => return true,
             },
             "custom" => {
@@ -189,6 +197,7 @@ impl Look {
                 mix(field_line(self.base.scheme), pal.text, 0.3)
             },
             prototype: true,
+            menubar: self.menubar,
         }
     }
 
@@ -255,6 +264,11 @@ impl Look {
                     self.rows = *r;
                 }
             }
+            (ID_MENUBAR, Value::Choice(i)) => {
+                if let Some(m) = MENUBARS.get(*i) {
+                    self.menubar = *m;
+                }
+            }
             (ID_SCROLL, Value::Choice(i)) => {
                 if let Some(r) = SCROLLS.get(*i) {
                     self.scroll = *r;
@@ -282,6 +296,15 @@ fn cut(text: &str, max: usize) -> &str {
 const ROWS: [Rows; 3] = [Rows::Tint, Rows::Bar, Rows::Rounded];
 const SCROLLS: [Scrollbars; 2] = [Scrollbars::Thin, Scrollbars::Full];
 const DEPTHS: [Depth; 2] = [Depth::Tones, Depth::TonesShadows];
+const MENUBARS: [MenuBar; 3] = [MenuBar::Row, MenuBar::Toolbar, MenuBar::Hidden];
+
+fn menubar_name(m: MenuBar) -> &'static str {
+    match m {
+        MenuBar::Hidden => "hidden",
+        MenuBar::Row => "row",
+        MenuBar::Toolbar => "toolbar",
+    }
+}
 
 fn rows_name(r: Rows) -> &'static str {
     match r {
@@ -331,6 +354,7 @@ pub(crate) const ID_JOINED: u32 = 7;
 pub(crate) const ID_MENU_ROW: u32 = 8;
 pub(crate) const ID_ROWS: u32 = 9;
 pub(crate) const ID_SCROLL: u32 = 10;
+pub(crate) const ID_MENUBAR: u32 = 11;
 
 /// The accent choice's index: Teal (the theme's own), System, Album art, Custom.
 fn accent_index(a: AccentFrom) -> usize {
@@ -343,8 +367,8 @@ fn accent_index(a: AccentFrom) -> usize {
 }
 
 /// The Look dialog for a look: what is drawn today, each change applied as it is made. Motion and
-/// the submenu delay are saved but not offered until menus move (L4); the backdrop, the title bar
-/// and the menu bar come with their own steps (L2, L6, L7).
+/// the submenu delay are saved but not offered until menus move (L4); the backdrop and the title
+/// bar come with their own steps (L6, L7).
 pub fn form(look: &Look) -> Form {
     let b = &look.base;
     let scheme = Scheme::ALL.iter().position(|s| *s == b.scheme).unwrap_or(0);
@@ -383,6 +407,16 @@ pub fn form(look: &Look) -> Form {
         ),
         Row::toggle(ID_JOINED, "Menus joined to their button", b.joined),
         Row::number(ID_MENU_ROW, "Menu rows", b.menu_row.round() as i32, 24, 34).unit("px"),
+        Row::header("Layout"),
+        Row::choice(
+            ID_MENUBAR,
+            "Menu bar",
+            &["Own row", "In toolbar", "Hidden (Alt)"],
+            MENUBARS
+                .iter()
+                .position(|m| *m == look.menubar)
+                .unwrap_or(0),
+        ),
         Row::header("Playlist"),
         Row::choice(
             ID_ROWS,

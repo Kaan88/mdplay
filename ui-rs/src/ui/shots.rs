@@ -6,10 +6,11 @@
 use super::*;
 use crate::host::fake;
 use crate::layout::{Layout, Splitter};
+use crate::theme::MenuBar;
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 58] = [
+const NAMES: [&str; 65] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -68,6 +69,13 @@ const NAMES: [&str; 58] = [
     "look-dialog-light",
     "look-dialog-150-max",
     "menu-open-150-max",
+    "menubar-alt",
+    "menubar-row",
+    "menubar-open",
+    "menubar-keyboard",
+    "menubar-toolbar",
+    "menubar-light",
+    "menubar-150",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -953,6 +961,91 @@ fn the_shots_render_and_each_state_looks_different() {
     a.paint();
     assert!(a.menu.is_some(), "the menu opened");
     shot("menu-open-150-max", &mut a);
+
+    // The main menu bar (L2): foobar2000's six menus over a playing grouped list.
+    let bar_host = || {
+        host(Some((61.0, 245.0, false)));
+        art_playlist(&[11, 12], 12, 1);
+        fake::fake_main_menus();
+    };
+    let bar_app = |place: MenuBar, w: u32, h: u32, scale: f32| {
+        let mut a = new_app(w, h, scale);
+        a.reload_playlist();
+        set_look(&mut a, |l| l.menubar = place);
+        a.paint();
+        a
+    };
+    let title_at = |a: &App, i: usize| a.title_rects()[i];
+
+    // Hidden, as the owner has it: Alt shows the row with File lit and the access keys.
+    bar_host();
+    let mut a = bar_app(MenuBar::Hidden, 1100, 700, 1.0);
+    assert!(a.alt_tap());
+    shot("menubar-alt", &mut a);
+
+    // On its own row, the pointer over View.
+    bar_host();
+    let mut a = bar_app(MenuBar::Row, 1100, 700, 1.0);
+    let r = title_at(&a, 2);
+    a.mouse_move(r.cx() as i32, r.cy() as i32, false);
+    shot("menubar-row", &mut a);
+
+    // File opened by a click, joined to its title, the pointer on Add files...
+    bar_host();
+    let mut a = bar_app(MenuBar::Row, 1100, 700, 1.0);
+    let r = title_at(&a, 0);
+    click_at(&mut a, r.cx(), r.cy());
+    a.apply_actions();
+    a.paint();
+    let row = cascade(&a).menu(0).expect("File").row_rect(2);
+    a.mouse_move(row.cx() as i32, row.cy() as i32, false);
+    assert_eq!(a.bar_menu, Some(0), "File opened");
+    shot("menubar-open", &mut a);
+
+    // Hidden, F10 then Right: Edit by the keyboard, its first enabled command lit, underlines on.
+    bar_host();
+    let mut a = bar_app(MenuBar::Hidden, 1100, 700, 1.0);
+    assert!(a.key_down(0x79, Mods::NONE));
+    a.apply_actions();
+    a.paint();
+    assert!(a.key_down(0x27, Mods::NONE));
+    a.apply_actions();
+    assert_eq!(a.bar_menu, Some(1), "Edit opened");
+    shot("menubar-keyboard", &mut a);
+
+    // In the toolbar, Playback open.
+    bar_host();
+    let mut a = bar_app(MenuBar::Toolbar, 1100, 700, 1.0);
+    let r = title_at(&a, 3);
+    click_at(&mut a, r.cx(), r.cy());
+    a.apply_actions();
+    assert_eq!(a.bar_menu, Some(3), "Playback opened");
+    shot("menubar-toolbar", &mut a);
+
+    // Light, on its own row, View open with its checked item.
+    bar_host();
+    let mut a = bar_app(MenuBar::Row, 1100, 700, 1.0);
+    set_look(&mut a, |l| l.base.scheme = Scheme::Light);
+    let r = title_at(&a, 2);
+    click_at(&mut a, r.cx(), r.cy());
+    a.apply_actions();
+    assert_eq!(a.bar_menu, Some(2), "View opened");
+    shot("menubar-light", &mut a);
+
+    // At 150%, File open with its Recent submenu.
+    bar_host();
+    let mut a = bar_app(MenuBar::Row, 1650, 1050, 1.5);
+    let r = title_at(&a, 0);
+    click_at(&mut a, r.cx(), r.cy());
+    a.apply_actions();
+    a.paint();
+    let row = cascade(&a).menu(0).expect("File").row_rect(4);
+    let (px, py) = ((row.cx() * a.scale) as i32, (row.cy() * a.scale) as i32);
+    a.mouse_move(px, py, false);
+    a.dwell_elapsed();
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "Recent opened");
+    shot("menubar-150", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

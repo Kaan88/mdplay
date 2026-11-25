@@ -4,6 +4,7 @@
 use crate::host::{self, PlayState};
 use crate::layout::history::History;
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
+use crate::menubar::{self, Bar};
 use crate::playlist::{self, Playlist};
 use crate::theme::{Depth, Skin};
 use crate::{ctxmenu, host::CtxRow};
@@ -13,6 +14,7 @@ use mdshared_ui::glyph;
 use mdshared_ui::menu::{self, Item, Menu};
 use mdshared_ui::theme::Palette;
 
+mod bar;
 mod edit;
 use edit::{BannerBtn, EditDrag};
 
@@ -59,6 +61,12 @@ pub enum Action {
     },
     /// Release the menu of generation `generation` (closed without a choice).
     CtxClose(u32),
+    /// Build main menu `menu` (a menu bar title's, L2) and show it under its title; opened by the
+    /// keyboard when `keyboard`.
+    BarOpen {
+        menu: usize,
+        keyboard: bool,
+    },
     /// Colour the title bar: the look's scheme changed (D-024).
     Caption {
         dark: bool,
@@ -75,6 +83,8 @@ enum Hit {
     Volume,
     Seek,
     Menu,
+    /// A menu bar title (L2).
+    Title(usize),
     /// The playlist view (which row it is on is found from the pointer when it matters).
     Playlist,
 }
@@ -149,6 +159,8 @@ struct State {
 }
 
 struct Lay {
+    /// The toolbar's row, below the menu bar's when that shows.
+    tool: Rect,
     buttons: [Rect; 6],
     order: Rect,
     volume: Rect,
@@ -161,22 +173,31 @@ struct Lay {
     status: Rect,
 }
 
+/// The window's places with no menu bar (the tests' and the shots' fixed geometry).
+#[cfg(test)]
 fn layout(w: f32, h: f32) -> Lay {
+    layout_with(w, h, menubar::Space::NONE)
+}
+
+/// The window's places, the menu bar taking `bar`: a row above the toolbar, room at its start.
+fn layout_with(w: f32, h: f32, bar: menubar::Space) -> Lay {
+    let top = bar.row;
+    let tool = Rect::new(0.0, top, w, TOOL_H);
     let mut buttons = [Rect::default(); 6];
-    let by = (TOOL_H - BTN) / 2.0;
+    let by = top + (TOOL_H - BTN) / 2.0;
     for (i, b) in buttons.iter_mut().enumerate() {
-        *b = Rect::new(10.0 + i as f32 * (BTN + 2.0), by, BTN, BTN);
+        *b = Rect::new(10.0 + bar.inline + i as f32 * (BTN + 2.0), by, BTN, BTN);
     }
     let order = Rect::new(
         buttons[5].right() + 16.0,
-        (TOOL_H - 28.0) / 2.0,
+        top + (TOOL_H - 28.0) / 2.0,
         150.0,
         28.0,
     );
-    let volume = Rect::new(order.right() + 18.0, (TOOL_H - 28.0) / 2.0, 120.0, 28.0);
+    let volume = Rect::new(order.right() + 18.0, order.y, 120.0, 28.0);
     let volume_text = Rect::new(volume.right() + 8.0, volume.y, 62.0, 28.0);
     let menu = Rect::new(w - 10.0 - BTN, by, BTN, BTN);
-    let seek_y = TOOL_H;
+    let seek_y = top + TOOL_H;
     let time_l = Rect::new(14.0, seek_y, 58.0, SEEK_H);
     let time_r = Rect::new(w - 14.0 - 58.0, seek_y, 58.0, SEEK_H);
     let seek = Rect::new(
@@ -188,11 +209,12 @@ fn layout(w: f32, h: f32) -> Lay {
     let status = Rect::new(0.0, h - STATUS_H, w, STATUS_H);
     let main = Rect::new(
         0.0,
-        TOOL_H + SEEK_H,
+        top + TOOL_H + SEEK_H,
         w,
-        (status.y - TOOL_H - SEEK_H).max(0.0),
+        (status.y - top - TOOL_H - SEEK_H).max(0.0),
     );
     Lay {
+        tool,
         buttons,
         order,
         volume,
@@ -333,6 +355,10 @@ pub struct App {
     ctx: Option<ctxmenu::Cascade>,
     /// The generation of the menu `ctx` shows, and of the one the shim still keeps.
     ctx_gen: u32,
+    /// foobar2000's main menus' titles (L2, D-028).
+    bar: Bar,
+    /// The title whose menu `ctx` shows, when it is a main menu rather than the playlist's.
+    bar_menu: Option<usize>,
     /// A right press in the playlist whose release asks for the menu.
     right_armed: bool,
     /// Layout Editing Mode (D-022) and what it holds; all of it is dropped when it is left.
@@ -383,6 +409,8 @@ impl App {
             menu: None,
             ctx: None,
             ctx_gen: 0,
+            bar: Bar::default(),
+            bar_menu: None,
             right_armed: false,
             editing: false,
             history: History::new(),
@@ -400,6 +428,8 @@ impl App {
             dirty: true,
         };
         app.skin = app.look.skin(app.system_accent, None);
+        // Measured at the first paint: a measure here would load the font inside `ui_init`.
+        app.bar = Bar::new(&host::mm_titles());
         app.resize(w_px, h_px, scale);
         app.refresh();
         app
@@ -411,7 +441,11 @@ impl App {
         // logical coordinates no longer mean the same pixels (D-020).
         self.close_context();
         self.edit_menu = None;
+        let rescaled = self.scale != scale;
         self.scale = scale;
+        if rescaled {
+            self.bar.forget();
+        }
         // A DPI change makes the next load ask for covers at the new pixel size; the thumbnails
         // already held draw scaled meanwhile (D-021 §4.4).
         self.playlist.set_scale(scale);
@@ -437,7 +471,7 @@ impl App {
 
     /// The area the layout tree fills: between the seekbar row and the status bar.
     fn main_rect(&self) -> Rect {
-        let m = layout(self.w, self.h).main;
+        let m = self.geom().main;
         if self.editing {
             // The banner takes the top of it while the layout is being edited.
             let b = edit::BANNER_H.min(m.h);
@@ -590,7 +624,7 @@ impl App {
     /// the open right-click menu stays then, as a native one would (D-020).
     pub fn event(&mut self, kind: i32, value: f64) {
         let mut art_dirty = false;
-        if self.ctx.is_some() {
+        if self.ctx.is_some() && self.bar_menu.is_none() {
             match kind {
                 // The menu describes a selection that is gone: its commands would act on another.
                 host::EV_SELECTION => self.close_context(),
@@ -618,7 +652,8 @@ impl App {
     // ---- painting ----
 
     pub fn paint(&mut self) {
-        let lay = layout(self.w, self.h);
+        self.measure_bar();
+        let lay = self.geom();
         let skin = self.skin;
         let pal = skin.pal;
         let st = self.st.clone();
@@ -629,18 +664,34 @@ impl App {
         let kind = self.menu_kind();
         let edit_view = self.edit_view();
         let main = self.main_rect();
+        let titles = self.title_rects();
+        let rule = self.bar.rule(skin.menubar, lay.tool.y, lay.tool.h);
+        let bar_menu = self.bar_menu.filter(|_| self.ctx.is_some());
+        let lit = bar_menu.or(self.bar.focus).or(match hover {
+            Hit::Title(i) => Some(i),
+            _ => None,
+        });
+        let title_cues = self.bar.focus.is_some()
+            || (bar_menu.is_some() && self.ctx.as_ref().is_some_and(|c| c.cues()));
+        let bars_end = lay.seek.bottom();
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
 
         p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
-        p.fill(Rect::new(0.0, 0.0, w, TOOL_H + SEEK_H), pal.bar);
+        p.fill(Rect::new(0.0, 0.0, w, bars_end), pal.bar);
         // A hairline ends the bars, unless their cast shadow does: flat tones, shadows at 0% or
         // panes too low for one keep it.
         let casts = casts_shadows(&skin, main);
         if !casts {
             p.fill(
-                Rect::new(0.0, TOOL_H + SEEK_H - 1.0 / self.scale, w, 1.0 / self.scale),
+                Rect::new(0.0, bars_end - 1.0 / self.scale, w, 1.0 / self.scale),
                 pal.line,
             );
+        }
+
+        // The menu bar's titles, on their row or at the toolbar's start (L2).
+        self.bar.draw(&mut p, &skin, &titles, lit, title_cues);
+        if let Some(r) = rule {
+            p.fill(Rect::new(r.x, r.y, 1.0 / self.scale, r.h), pal.line);
         }
 
         // Transport buttons.
@@ -827,9 +878,30 @@ impl App {
                 }
             }
         }
-        // The playlist's menu over that: its levels are stacked beside each other.
+        // The playlist's menu over that: its levels are stacked beside each other. A main menu is
+        // joined to its title as the toolbar's menus are to their controls.
         if let Some(ctx) = &mut self.ctx {
-            ctx.draw(&mut p, &skin.menu_pal, Rect::new(0.0, 0.0, w, h));
+            let area = Rect::new(0.0, 0.0, w, h);
+            let mpal = skin.menu_pal;
+            let tab = bar_menu.and_then(|i| titles.get(i).copied().map(|r| (i, r)));
+            let joined = match tab {
+                Some((_, t)) if skin.joined => {
+                    ctx.layout(&mut p, area);
+                    ctx.menu(0).is_some_and(|m| menu::joins(t, m.rect()))
+                }
+                _ => false,
+            };
+            if let (true, Some((_, t))) = (joined, tab) {
+                menu::join_under(&mut p, &mpal, &skin.menu, t);
+            }
+            ctx.draw(&mut p, &mpal, area);
+            if let (true, Some((i, t))) = (joined, tab)
+                && let Some(m) = ctx.menu(0)
+                && menu::join_over(&mut p, &mpal, &skin.menu, t, m.rect())
+                && let Some(label) = self.bar.label(i)
+            {
+                menubar::draw_label(&mut p, label, t, pal.text, title_cues);
+            }
         }
         if let Some((menu, _)) = &mut self.edit_menu {
             menu.draw(&mut p, &skin.menu_pal, Rect::new(0.0, 0.0, w, h));
@@ -852,7 +924,10 @@ impl App {
     // ---- input ----
 
     fn hit(&self, x: f32, y: f32) -> Hit {
-        let lay = layout(self.w, self.h);
+        let lay = self.geom();
+        if let Some(i) = menubar::title_at(&self.title_rects(), x, y) {
+            return Hit::Title(i);
+        }
         if let Some(i) = lay.buttons.iter().position(|r| r.contains(x, y)) {
             return Hit::Button(i);
         }
@@ -951,6 +1026,9 @@ impl App {
             self.edit_menu_pointer(x, y);
             return;
         }
+        if self.bar_menu_pointer(x, y) {
+            return;
+        }
         if let Some(ctx) = &mut self.ctx {
             if ctx.pointer(x, y) {
                 self.dirty = true;
@@ -971,7 +1049,7 @@ impl App {
             self.drag_splitter(x, y);
             return;
         }
-        let lay = layout(self.w, self.h);
+        let lay = self.geom();
         if self.vol_drag {
             self.set_volume_from(&lay, x);
             return;
@@ -1057,6 +1135,9 @@ impl App {
             self.edit_menu_press(x, y);
             return;
         }
+        if self.bar_menu_press(x, y) {
+            return;
+        }
         if let Some(ctx) = &mut self.ctx {
             // A press inside the menu is the menu's; anywhere else it closes the menu and nothing
             // else (as a press outside mdplay's other popups behaves).
@@ -1077,7 +1158,7 @@ impl App {
         if self.editing && self.edit_mouse_down(x, y) {
             return;
         }
-        let lay = layout(self.w, self.h);
+        let lay = self.geom();
         let main = self.main_rect();
         let solved = self.lay.solve(main);
         let splitter = if main.contains(x, y) {
@@ -1112,6 +1193,10 @@ impl App {
             return;
         }
         let h = self.hit(x, y);
+        if let Hit::Title(i) = h {
+            self.open_bar(i, false);
+            return;
+        }
         if h != Hit::Playlist {
             self.playlist_keys = false;
         }
@@ -1191,6 +1276,15 @@ impl App {
     }
 
     pub fn mouse_up(&mut self, px: i32, py: i32) {
+        self.release(px, py);
+        // A click elsewhere ends the keyboard's stay on the titles and hides a bar Alt showed;
+        // only now, so the click was read in the places it was made in.
+        if self.bar_menu.is_none() {
+            self.bar_leave();
+        }
+    }
+
+    fn release(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         if self.look_closing_click {
             return;
@@ -1250,7 +1344,7 @@ impl App {
             self.pending.push(Action::Seek(pos));
             self.st.position = pos;
         } else if pressed != Hit::None && pressed == self.hit(x, y) {
-            let lay = layout(self.w, self.h);
+            let lay = self.geom();
             match pressed {
                 Hit::Button(i) => self.pending.push(Action::Pb(BUTTONS[i].0)),
                 Hit::Order => self.open_order_menu(&lay),
@@ -1369,6 +1463,9 @@ impl App {
         if self.edit_menu.is_some() {
             return self.edit_menu_key(vk, mods);
         }
+        if self.ctx.is_some() && self.bar_menu_key(vk) {
+            return true;
+        }
         if self.ctx.is_some() {
             let pick = self
                 .ctx
@@ -1416,6 +1513,13 @@ impl App {
                 }
             }
             self.dirty = true;
+            return true;
+        }
+        if let Some(used) = self.bar_focus_key(vk, mods) {
+            return used;
+        }
+        if vk == bar::VK_F10 && !mods.shift && !mods.ctrl && !self.bar.is_empty() {
+            self.open_bar(0, true);
             return true;
         }
         if self.editing {
@@ -1696,6 +1800,11 @@ impl App {
             self.pending.push(Action::CtxClose(self.ctx_gen));
             self.dirty = true;
         }
+        // A main menu's bar, when Alt showed it, goes with its menu.
+        if self.bar_menu.take().is_some() {
+            self.bar.shown = false;
+            self.dirty = true;
+        }
         self.right_armed = false;
     }
 
@@ -1703,6 +1812,9 @@ impl App {
     /// release the menu the run needs.
     fn choose_context(&mut self, id: u32) {
         self.ctx = None;
+        if self.bar_menu.take().is_some() {
+            self.bar.shown = false;
+        }
         self.pending.push(Action::CtxRun {
             generation: self.ctx_gen,
             id,
@@ -1715,6 +1827,7 @@ impl App {
     pub fn close_popups_on_deactivate(&mut self) {
         self.close_context();
         self.close_edit_menu();
+        self.bar_leave();
     }
 
     /// Runs the queued actions against the host the way win.rs's `run_actions` does, for the tests
@@ -1748,6 +1861,13 @@ impl App {
                         host::ctx_run(*generation, *id);
                     }
                     Action::CtxClose(generation) => host::ctx_close(*generation),
+                    Action::BarOpen { menu, keyboard } => {
+                        if let Some((generation, rows)) = host::mm_build(*menu, false)
+                            && !self.show_bar_menu(*menu, generation, rows, *keyboard)
+                        {
+                            host::ctx_close(generation);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1764,7 +1884,7 @@ impl App {
             return self.edit_menu_char(ch);
         }
         if self.ctx.is_none() {
-            return false;
+            return self.bar_focus_char(ch);
         }
         let pick = self
             .ctx

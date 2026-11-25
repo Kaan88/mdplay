@@ -72,6 +72,10 @@ enum Hit {
     Menu,
     /// The playlist view (which row it is on is found from the pointer when it matters).
     Playlist,
+    /// A menu bar title: the component's, matched by the shared `edit.rs`; the mockup has no
+    /// menu bar, so it is never made here.
+    #[allow(dead_code)]
+    Title(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -355,6 +359,12 @@ pub struct App {
 }
 
 impl App {
+    /// The window's places; the shared `edit.rs` asks for them by this name (the component's has a
+    /// menu bar in them, the mockup's has none).
+    fn geom(&self) -> Lay {
+        layout(self.w, self.h)
+    }
+
     pub fn new(scale: f32, w_px: u32, h_px: u32) -> App {
         let mut app = App {
             gfx: Gfx::new(),

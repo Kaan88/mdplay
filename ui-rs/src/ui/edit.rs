@@ -139,7 +139,7 @@ impl App {
 
     /// The area the banner takes.
     pub fn banner_rect(&self) -> Rect {
-        let m = layout(self.w, self.h).main;
+        let m = self.geom().main;
         Rect::new(m.x, m.y, m.w, BANNER_H.min(m.h))
     }
 
@@ -562,7 +562,9 @@ impl App {
     /// or a divider have it, as they always do.
     pub(super) fn edit_mouse_down(&mut self, x: f32, y: f32) -> bool {
         match self.hit(x, y) {
-            Hit::Button(_) | Hit::Order | Hit::Volume | Hit::Menu | Hit::Seek => return false,
+            Hit::Button(_) | Hit::Order | Hit::Volume | Hit::Menu | Hit::Title(_) | Hit::Seek => {
+                return false;
+            }
             Hit::None | Hit::Playlist => {}
         }
         let banner = self.banner_rect();

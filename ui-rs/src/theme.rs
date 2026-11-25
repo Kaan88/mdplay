@@ -130,6 +130,17 @@ pub enum Scrollbars {
     Full,
 }
 
+/// Where foobar2000's main menu bar is (L2, D-028).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuBar {
+    /// Out of sight until Alt shows it on its own row (the owner's choice, D-024).
+    Hidden,
+    /// On its own row above the toolbar.
+    Row,
+    /// At the toolbar's start, a rule between it and the buttons.
+    Toolbar,
+}
+
 /// How the bars stand off the panes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Depth {
@@ -172,6 +183,8 @@ pub struct Skin {
     /// accent, numbers and durations muted, no playing triangle; and the order field's outline
     /// unchanged while its menu is open. Off in the classic skin.
     pub prototype: bool,
+    /// Where the main menu bar is.
+    pub menubar: MenuBar,
 }
 
 impl Skin {
@@ -192,6 +205,7 @@ impl Skin {
             field_line: palette().line,
             field_foot: palette().line,
             prototype: false,
+            menubar: MenuBar::Hidden,
         }
     }
 }

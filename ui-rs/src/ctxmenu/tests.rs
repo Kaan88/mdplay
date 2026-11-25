@@ -602,3 +602,36 @@ fn an_access_key_is_matched_by_the_typed_character() {
         "the mark is ASCII; the case is free"
     );
 }
+
+#[test]
+fn a_cascade_around_a_control_hangs_under_it_and_goes_above_when_there_is_no_room() {
+    let rows: Vec<CtxRow> = (0..6).map(|i| cmd(0, i, "Command")).collect();
+    let control = Rect::new(100.0, 20.0, 40.0, 28.0);
+    let mut c = Cascade::new(tree(&rows).expect("a tree"), 0.0, 0.0, false)
+        .expect("a menu")
+        .around(control);
+    lay(&mut c, area());
+    let r = c.menu(0).expect("open").rect();
+    assert_eq!((r.x, r.y), (control.x, control.bottom()), "flush under it");
+    // Near the bottom, the same menu opens above its control rather than off the window.
+    let low = Rect::new(100.0, 560.0, 40.0, 28.0);
+    let mut c = Cascade::new(tree(&rows).expect("a tree"), 0.0, 0.0, false)
+        .expect("a menu")
+        .around(low);
+    lay(&mut c, area());
+    let r = c.menu(0).expect("open").rect();
+    assert_eq!(r.bottom(), low.y, "flush above it");
+    assert_eq!(r.x, low.x);
+}
+
+#[test]
+fn right_opens_a_submenu_only_from_an_enabled_submenu_row() {
+    let mut c = sample();
+    assert!(!c.hover_opens_sub(), "nothing lit");
+    let (x, y) = row_xy(&c, 0, 2);
+    c.pointer(x, y);
+    assert!(c.hover_opens_sub(), "Sort");
+    let (x, y) = row_xy(&c, 0, 0);
+    c.pointer(x, y);
+    assert!(!c.hover_opens_sub(), "Play is a command");
+}
