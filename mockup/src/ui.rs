@@ -15,6 +15,34 @@ use mdshared_ui::theme::Palette;
 
 #[path = "../../ui-rs/src/ui/edit.rs"]
 mod edit;
+
+/// MOCKUP: foobar2000's own elements (D-039) cannot be hosted here, so the layout menu `edit.rs`
+/// builds offers none of them: an empty catalogue, and the names as the real `ui/dui.rs` gives
+/// them.
+mod dui {
+    use crate::real::host::DuiElement;
+    use crate::real::layout::Slot;
+
+    #[derive(Default)]
+    pub struct Hosted;
+
+    impl Hosted {
+        pub fn catalog(&mut self) -> &[DuiElement] {
+            &[]
+        }
+        pub fn catalog_read(&self) -> Option<&[DuiElement]> {
+            None
+        }
+    }
+
+    pub fn slot_id(guid: &str) -> String {
+        format!("dui.{guid}")
+    }
+
+    pub fn slot_title(_: &Hosted, slot: &Slot) -> String {
+        slot.title().to_string()
+    }
+}
 use edit::{BannerBtn, EditDrag};
 
 pub const STATUS_PLAYING: &str =
@@ -343,6 +371,8 @@ pub struct App {
     history: History,
     /// An element cut from the tree, waiting for a Paste.
     clipboard: Option<String>,
+    /// MOCKUP: no hosted elements (`dui` above).
+    dui: dui::Hosted,
     /// The layout menu and the element it was opened on, apart from the playlist's `ctx`.
     edit_menu: Option<(ctxmenu::Cascade, String)>,
     edit_drag: Option<EditDrag>,
@@ -411,6 +441,7 @@ impl App {
             editing: false,
             history: History::new(),
             clipboard: None,
+            dui: dui::Hosted,
             edit_menu: None,
             edit_drag: None,
             confirm_reset: false,

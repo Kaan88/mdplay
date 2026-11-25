@@ -12,10 +12,9 @@ machinery, Phase 2's layout tree and saved layout, Phase 3's playlist view (colu
 right-click menu, album art), Layout Editing Mode, the look's steps L1 to L7 (D-024 to D-034),
 type-to-find (D-035), drag and drop (D-036), playlist tabs (D-037), the command palette
 (D-038) and hosted Default UI elements (D-039), each pushed under the owner's roadmap goal once an Opus review passed it. `ui-rs` and `mockup/` pin shared
-`wk/menulook`'s pushed tip (`appearance`, joined menus, soft shadows, the form's style, a
-menu's text size and lead column, menu entrances, `round_off` and `outline`; roadmap L11, L12;
-not merged into `feat/anim`; its merge of `feat/anim` is open as shared PR #11, which the pin
-does not take yet). No local `[patch]` is in use.
+`main` at 80fa8b4, the owner's merge of `wk/menulook` (PR #11: menus, shadows, the form's style,
+`round_off`, `outline`, with `feat/anim`); the 114 shots are pixel-identical to the old pin's.
+No local `[patch]` is in use. CI does not build `mockup/`: check it by hand.
 The pushed history was scrubbed of personal data; an older local clone must not be pushed.
 
 ## What is built
