@@ -31,8 +31,9 @@ namespace {
 			return static_cast<fb2k::hwnd_t>(wnd);
 		}
 		void shutdown() override { mdp_ui_shutdown(); mdp_host_shutdown(); }
-		void activate() override { mdp_ui_activate(); }
-		void hide() override { mdp_ui_hide(); }
+		// Both written to the timing log (MDPLAY_LOG_TIMING), so a run can see who asked.
+		void activate() override { mdplay_timing("mdplay: foobar2000 asked to activate the window"); mdp_ui_activate(); }
+		void hide() override { mdplay_timing("mdplay: foobar2000 asked to hide the window"); mdp_ui_hide(); }
 		bool is_visible() override { return mdp_ui_is_visible() != 0; }
 		void override_statusbar_text(const char* text) override { mdp_ui_override_status(text); }
 		void revert_statusbar_text() override { mdp_ui_override_status(nullptr); }
