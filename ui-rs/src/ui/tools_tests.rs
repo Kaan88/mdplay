@@ -287,7 +287,7 @@ fn every_choice_at_every_width_fits_before_the_menu_button_and_nothing_overlaps(
     for bar in bars {
         for toggle in [false, true] {
             for seek in [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying] {
-                for w in [660.0, 700.0, 716.0, 786.0, 1100.0, 1920.0] {
+                for w in [660.0, 700.0, 729.9, 730.0, 799.9, 800.0, 1100.0, 1920.0] {
                     let l = layout_with(w, 700.0, bar, Tools { toggle, seek });
                     let at = format!("{bar:?} toggle {toggle} {seek:?} at {w}");
                     let limit = l.menu.x - 8.0;
@@ -351,6 +351,8 @@ fn the_strips_text_is_read_on_events_and_not_on_the_seekbars_tick() {
     fake::with(|h| h.title_text = "Two\tB".into());
     a.tick();
     assert_eq!(a.np.0, "One", "a tick reads no title");
+    a.event(host::EV_TIME, 11.0);
+    assert_eq!(a.np.0, "One", "nor does the time's event");
     a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
     assert_eq!(a.np.0, "Two", "an event does");
 }

@@ -253,10 +253,11 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
   (the playlist's cached thumbnail; its place kept empty while there is none), the title, and
   " · artist" muted, from one `format_playing` of `NP_SCRIPT` (tabs in the tags made spaces).
   The text is read on events and when the seek bar's place changes, never on the 200 ms tick
-  (`App::tick`), and only while the strip shows.
+  or the time's once-a-second event (`App::tick`), and only while the strip shows.
 - **What does not fit is dropped**, never drawn under ≡: an element whose right edge passes ≡ less
   8 px gets an empty rectangle, the transport's last buttons included (a long menu bar in the
-  toolbar). In the toolbar the seek block keeps 160 px by dropping the volume's text, then the
+  toolbar). The menu bar's own titles are not cut: at 660 px they would need over 600 px to
+  reach ≡ (foobar2000's six take about 330). In the toolbar the seek block keeps 160 px by dropping the volume's text, then the
   volume, then the order field; below 160 its times go, below 24 the bar. Painting and hit testing
   skip an empty rectangle.
 

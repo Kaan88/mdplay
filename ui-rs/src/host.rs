@@ -79,6 +79,8 @@ pub const CMD_EXIT: i32 = 1;
 pub const CMD_SWITCH_DEFAULT_UI: i32 = 2;
 
 /// The active playlist's items changed: re-read and re-format the rows.
+/// The playback time's once-a-second event (`MDP_EV_TIME`): only what moves with time changes.
+pub const EV_TIME: i32 = 5;
 pub const EV_PLAYLIST: i32 = 8;
 /// The `EV_PLAYLIST` value that says only the items' info changed (a tag or statistics write, the
 /// info read after an add), not the items: the right-click menu stays open for it (D-020).

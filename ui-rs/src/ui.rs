@@ -819,7 +819,12 @@ impl App {
             host::EV_ART => art_dirty = self.playlist.art_finished(self.playlist_rect()),
             _ => {}
         }
-        self.refresh();
+        // The time's own event moves the position and the status bar, as the tick does.
+        if kind == host::EV_TIME {
+            self.tick();
+        } else {
+            self.refresh();
+        }
         if art_dirty {
             self.dirty = true;
         }
