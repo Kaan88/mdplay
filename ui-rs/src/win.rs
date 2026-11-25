@@ -1209,7 +1209,13 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                         && let Some(app) = g.as_mut()
                     {
                         app.paint();
-                        blit(hdc, app.bitmap());
+                        // The frosted areas are left out of the opaque blit and sent once, keyed:
+                        // sent twice, a frame DWM composed between the two showed them opaque, a
+                        // flicker on every hover the pointer changed.
+                        let cuts = app.frosted().map(|(_, areas)| {
+                            frost_cuts(app.bitmap().width, app.bitmap().height, areas)
+                        });
+                        blit(hdc, app.bitmap(), cuts.as_deref().unwrap_or(&[]));
                         blit_frosted(hdc, app);
                         sync_frame(hwnd, app.next_frame());
                         true
@@ -1632,6 +1638,19 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     }
 }
 
+/// Where the keyed areas go on the window, as `keyed_area` clamps them (x, y, w, h, device px):
+/// what the opaque blit leaves out.
+fn frost_cuts(width: u32, height: u32, areas: &[(usize, usize, usize, usize)]) -> Vec<[i32; 4]> {
+    areas
+        .iter()
+        .filter_map(|a| {
+            let (x1, y1) = (a.2.min(width as usize), a.3.min(height as usize));
+            (a.0 < x1 && a.1 < y1)
+                .then(|| [a.0 as i32, a.1 as i32, (x1 - a.0) as i32, (y1 - a.1) as i32])
+        })
+        .collect()
+}
+
 /// The pixels of `area` (device px, clamped to the frame) as they go to the window: copied out of
 /// the frame into `buf` and keyed out (shared `frost::key_out`); the frame is left as drawn.
 /// Returns where they go and their size, None for an area with nothing in it.
@@ -1709,7 +1728,17 @@ unsafe fn blit_frosted(hdc: HDC, app: &App) {
     });
 }
 
-unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap) {
+/// The frame to the window, but for `cuts` (x, y, w, h), which `blit_frosted` sends keyed.
+unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap, cuts: &[[i32; 4]]) {
+    let saved = if cuts.is_empty() {
+        0
+    } else {
+        let saved = unsafe { SaveDC(hdc) };
+        for c in cuts {
+            unsafe { ExcludeClipRect(hdc, c[0], c[1], c[0] + c[2], c[1] + c[3]) };
+        }
+        saved
+    };
     let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
     bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
     bi.bmiHeader.biWidth = bmp.width as i32;
@@ -1732,6 +1761,9 @@ unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap) {
             &bi,
             DIB_RGB_COLORS,
         );
+        if saved != 0 {
+            RestoreDC(hdc, saved);
+        }
     }
 }
 
@@ -1788,6 +1820,28 @@ mod tests {
             !focus_wanted(0x3000, me, false),
             "another window's focus is not ours"
         );
+    }
+
+    #[test]
+    fn the_opaque_blit_leaves_out_exactly_what_is_sent_keyed() {
+        let mut bmp = mdshared_text::Bitmap::new(100, 60);
+        bmp.pixels.fill(0x40);
+        let key = mdshared_ui::frost::Key::new([20, 20, 20], 0);
+        let areas = [
+            (0, 0, 100, 20),   // the bars
+            (10, 50, 140, 90), // reaching past the frame: clamped
+            (30, 70, 40, 80),  // below it: nothing
+            (5, 5, 5, 9),      // empty
+        ];
+        let cuts = frost_cuts(100, 60, &areas);
+        let mut buf = Vec::new();
+        let keyed: Vec<[i32; 4]> = areas
+            .iter()
+            .filter_map(|a| keyed_area(&bmp, *a, &key, &mut buf))
+            .map(|(x, y, w, h)| [x as i32, y as i32, w as i32, h as i32])
+            .collect();
+        assert_eq!(cuts, keyed);
+        assert_eq!(cuts, [[0, 0, 100, 20], [10, 50, 90, 10]]);
     }
 
     #[test]
