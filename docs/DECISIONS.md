@@ -35,6 +35,7 @@ could otherwise make again, differently, without knowing.
 | The toolbar's choices | D-029, D-030 |
 | Motion | D-031 |
 | The Cards depth | D-032 |
+| The title bar drawn by mdplay | D-033 |
 
 ---
 
@@ -825,3 +826,48 @@ prototype.
 
 Would overturn it: the owner wanting a top margin, or a pane's content inset inside its border
 (it is drawn to the card's edge, the border over its outermost pixel).
+
+## D-033. The title bar drawn by mdplay: Windows' frame kept, its caption taken into the client area
+
+**2026-11-25.** Roadmap L6. Replaces, for the default look, D-024's title bar coloured through DWM
+(still used when the look chooses Windows' own).
+
+- **What it draws, as the prototype's `.tb`:** a 32 px row of the bars' tone at the window's top,
+  the app's mark (a note on the accent, 16 px, corners 4) at 12 px, the window title muted at
+  12 px centred between the mark (or the menu bar's titles) and the buttons, and three 46 px
+  caption buttons: minimize, maximize (restore while maximized), close. Hover fills the look's
+  `cap_hover` (the bar mixed toward the scheme's ink) and fades as the toolbar's buttons do; close
+  turns `#c42b1c` with a white glyph. With the menu bar on its own row its titles move into the
+  title bar (`#tbtitles`), so that row is not added; hidden until Alt, the bar's row comes under it.
+- **The look chooses** (Look..., Layout, "Title bar"): "Drawn by mdplay" (the default, the owner's)
+  or "Windows". The change is applied at once (`SWP_FRAMECHANGED`); the saved choice is read before
+  the window is created, so its first frame is already the right one.
+- **How, as Windows Terminal does:** the window stays `WS_OVERLAPPEDWINDOW`. `WM_NCCALCSIZE`
+  lets Windows compute the frame, then puts the client's top back where the window's is, so the
+  sides and foot (resize borders, the shadow, Aero snap) remain Windows'. Maximized, the top is
+  moved down by the frame's depth so the row stays on the monitor. `WM_NCHITTEST` gives Windows'
+  answer first, then a top resize band of the frame's depth on a restored window, then the app's
+  answer: the row itself is `HTCAPTION` (dragging, a double click, the system menu, snapping), the
+  maximize button is `HTMAXBUTTON` so Windows 11 opens its snap layouts over it, and everything
+  else (minimize, close, a title, an open popup) is the client's. Minimize and close are ordinary
+  mdplay buttons; maximize's press and release arrive as non-client messages and are routed to
+  the same button code. Shared `snap` (which D-024 named) is not used: it subclasses a winit
+  window and translates its non-client messages back for winit, and mdplay's window is its own
+  Win32 procedure that answers `WM_NCHITTEST` directly, so nothing of it would be shared code.
+  Its two lessons are kept: Windows' own handling of `WM_NCMOUSEMOVE` still runs over the
+  maximize button (it is what opens the flyout), and a leave that Windows sends while the pointer
+  only crossed between the client area and the row is read as a move there, not a leave.
+- **The rest of Windows' caption:** the buttons send `SC_MINIMIZE`, `SC_MAXIMIZE`, `SC_RESTORE`
+  and `SC_CLOSE`, as Windows' own do; a right click on the row is the system menu; maximized, a
+  2 px strip is left on an edge with an auto-hide taskbar (as Windows Terminal does), which
+  could not otherwise be shown. The smallest window counts no caption above the client. The Look
+  dialog is modal and dims the title bar too: while it is open, nothing in the row is the caption.
+- **One new system import:** `SHAppBarMessage` (the windows-sys feature `Win32_UI_Shell`, the same
+  crate, `Cargo.lock` unchanged) adds `shell32.dll` to the DLL's imports. foobar2000 has it loaded
+  already, and Wine ships it; the call asks Explorer about the taskbar only on a maximized
+  window's `WM_NCCALCSIZE` (a size or frame change), never at rest.
+- **Nothing runs at rest:** no timer, no extra host call; a new title repaints only when the title
+  bar shows it.
+
+Would overturn it: Wine drawing the frame badly without its caption (D-019's check), or the owner
+wanting Windows' own buttons kept.

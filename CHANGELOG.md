@@ -97,8 +97,12 @@ No version has been released yet: rename this section when the first one is, and
   is followed. The submenu delay is a setting, 200 ms by default. Nothing runs while nothing moves.
 - The Cards depth (Look..., Depth): each pane a rounded card with a hairline border and a small
   shadow, standing 6 px apart on the bars' tone.
-- 511 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws eighty-two interface states to PNG without a window, and CI on Windows
+- The title bar drawn by mdplay (Look..., Layout, Title bar; Windows' own is the other choice): the
+  app's mark, the title centred and muted, minimize, maximize and close drawn in the look's
+  colours, close turning red; Windows 11's snap layouts open over maximize, the row drags and
+  snaps the window, and with the menu bar on its own row its titles sit in the title bar.
+- 537 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws eighty-eight interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

@@ -127,9 +127,9 @@ together; the fake is why a missed function fails to compile under test.
 
 `win::create` registers the class `mdplay_main_window` and creates a `WS_OVERLAPPEDWINDOW` (1100x700
 logical px, at the system DPI) with a native caption in Windows 11 dark mode
-(`DWMWA_USE_IMMERSIVE_DARK_MODE`, caption and text colours set to the toolbar's). The caption
-buttons of mdshared are left for later: they need hit-testing and snap handling that is easier once
-the layout engine exists. The window procedure calls foobar2000's `HookProc` first for every
+(`DWMWA_USE_IMMERSIVE_DARK_MODE`, caption and text colours set to the toolbar's). By default
+mdplay draws the title bar itself ("The title bar" below); Windows' own, coloured, is the look's
+other choice. The window procedure calls foobar2000's `HookProc` first for every
 message (global shortcuts, taskbar, session end), then its own handler (D-006).
 
 State lives in thread-locals (`APP`, `HOOK`, the window handle); `with_app` runs a closure unless
@@ -154,6 +154,37 @@ position so the seekbar moves smoothly between foobar2000's once-a-second time e
 placement (D-010). The layout is the exception: it is read and written in test mode too, because it
 holds no screen position and the restart check needs it (D-015).
 
+
+## The title bar
+
+D-033, roadmap L6; `ui/caption.rs` (the row, its hit test and its buttons), `win.rs` (the frame).
+
+- **Geometry:** `CAPTION_H` 32 px at the top of the client area; `layout_with` takes it, so the
+  toolbar, the menu bar's row, the panes and every hit test move down under it. Buttons are 46 px
+  from the right (`cap_buttons`), the mark 16 px at x 12, the menu bar's titles from x 38
+  (`TITLES_X`) when the bar is on its own row (`titles_in_caption`; the bar then takes no row of
+  its own). Under Windows' title bar the row has no height and `cap_buttons` are empty.
+- **Painting:** `paint_caption` after the bars' fill: mark, title (muted 12 px, centred in what
+  is left between the titles and the buttons), buttons lit by the animator's `("cap", n)` fades
+  (`cap_hover`, close red). Glyphs are 10 px with 1 px strokes; restore is two windows.
+- **Hit testing** (`App::nc_hit`, device pixels): `Client` outside the row, over an open popup
+  (the right-click cascade, the edit menu, the menu), over minimize, close or a title; `MaxButton`
+  over maximize; `Caption` otherwise. `win.rs` asks it only after Windows' own answer is
+  `HTCLIENT` and the restored window's top band (`top_edge`, the frame's depth at the window's DPI)
+  is passed. `WM_CONTEXTMENU` over the caption is left to Windows: the system menu.
+- **The frame** (`win.rs`): `WM_NCCALCSIZE` keeps Windows' sides and foot and restores the top
+  (`client_top`); maximized adds `SM_CYSIZEFRAME + SM_CXPADDEDBORDER` and leaves 2 px on an
+  edge with an auto-hide taskbar (`autohide_inset`, `SHAppBarMessage`). `WM_NCMOUSEMOVE` over
+  the caption or the maximize button feeds `mouse_move` (with `TME_NONCLIENT` leave tracking) and
+  then Windows' own handling, which opens the snap layouts; over any other code the hover goes
+  out (`nc_move_feeds`). Either leave asks where the pointer is (`after_leave`): still on the
+  window's client or row, it is a move there (`leave_stays`). `WM_NCLBUTTONDOWN`/`UP` on
+  `HTMAXBUTTON` capture and press mdplay's button. Each button posts its `WM_SYSCOMMAND`
+  (`button_command`). `WM_GETMINMAXINFO` counts no caption (`min_track`). `WM_SIZE` tells the
+  app whether it is maximized. `Action::Frame` (the look changed hands) sets `CUSTOM_FRAME` and
+  sends `SWP_FRAMECHANGED`. While the Look dialog is open the row is the client's (modal).
+- **Not verified:** the snap layouts flyout needs a real pointer over the button; dragging,
+  double clicks and Aero snap by hand; a real 150% monitor; Wine.
 
 ## Painting
 
