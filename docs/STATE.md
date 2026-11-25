@@ -73,11 +73,15 @@ dragged out of mdplay, keyboard access to the tabs.
 ## What was verified, and what was not
 
 Verified on Windows for hosted elements (2026-11-25): fmt and clippy clean; 700 tests and
-`pure_test` (22 reversions probed, the review's fixes too, each fails a test); the three `dui-*` shots looked at; in the
-testbed (posted messages) the layout menu listed the real catalogue by group (DSP, Media Library
-Viewers, Playback Visualization, Playlist Renderers, Selection Information, Utility), the Console
-was placed in a pane, kept across a restart with its settings, and cut around the open palette and
-restored when it closed. Earlier: the palette (56 commands run from it), tabs, row drags, type-to-find, L7, L6, Cards, menus, Alt, F10.
+`pure_test` (22 reversions probed, the review's fixes too, each fails a test); the three `dui-*`
+shots looked at; in the testbed (posted messages) the layout menu listed the real catalogue by group
+(DSP, Media Library Viewers, Playback Visualization, Playlist Renderers, Selection Information,
+Utility), the Console was placed in a pane, kept across a restart with its settings, and cut around
+the open palette and restored when it closed; under Wine 10 (the VM, Xvfb) the same menu,
+foobar2000's Direct2D Spectrum hosted and drawn, cut by the palette, hidden behind another tab and
+kept across a restart (still, no audio: the VM has no sound card). Acrylic's flicker on hover fixed
+and seen gone by the owner. Earlier: the palette, tabs, row drags, type-to-find, L5 to L7, menus,
+Alt, F10.
 **Rule 7 breaches:** a posted maximize (L6), `/runcmd` (tabs): windows on the owner's monitor.
 
 Not verified:
@@ -98,8 +102,8 @@ Not verified:
 - **The playlists manager element in foobar2000**, a locked playlist, many tabs scrolled by hand,
   a click with jitter, a real pointer's drag and its undo, **files dropped from Explorer**
   (`mdp_host_pl_add_paths` never ran): fake host and posted messages only.
-- **Hosted elements**: only the Console was hosted in foobar2000; a press in one, activation,
-  Cards' insets, frost beside one: unit tests and shots only. **Wine**: the VM did not answer.
+- **Hosted elements**: only the Console (Windows) and the Spectrum (Wine, not moving) hosted; a
+  press in one, activation, Cards' insets, frost beside one: unit tests and shots only.
 - **The title bar by hand** (snap flyout, drag, system menu, hover, auto-hide taskbar), **memory
   over Default UI**, **`override_statusbar_text`**, **placement restore**: unchecked.
 
