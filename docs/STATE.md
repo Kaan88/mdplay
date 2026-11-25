@@ -53,11 +53,9 @@ F10 go to Windows, never to foobar2000's shortcuts.
 selecting its album, collapsing, a setting for the art column, the menu bar and palette, elements
 in the other slots, playlist tabs, inline search and drag and drop.
 
-**Tests: 398**: 178 in `ui/tests.rs`, 58 in `playlist/tests.rs`, 14 in `look/tests.rs`,
-33 in `layout/tests.rs`, 33 in `layout/edit/tests.rs`, 23 in `ctxmenu/tests.rs`, 18 in
-`layout/dock/tests.rs`, 17 in `art/tests.rs`, 11 in `layout/history/tests.rs`, 9 in `win.rs`, 2 in
-`lib.rs`, 1 in `host.rs`, the shot runner (55 states), and the shim's `pure_test`. Every fix has a
-test that fails with it reverted.
+**Tests: 408** unit tests (`ui/tests.rs`, `playlist/tests.rs`, `look/tests.rs`, `layout/`,
+`ctxmenu/`, `art/`, `win.rs`, `lib.rs`, `host.rs`), the shot runner (58 states), and the shim's
+`pure_test`. Every fix has a test that fails with it reverted.
 
 ## Releases
 
@@ -69,10 +67,9 @@ released; it covers up to Layout Editing Mode. `release.yml` and its recovery: `
 Verified on Windows (2026-11-25, L1 and D-026): fmt and clippy (`-D warnings`) clean; `cargo test
 --release` 408 passed; `tests/shots.ps1` wrote 58 PNGs, `look-dialog`, `order-open` and the covers
 compared side by side with the prototype captured in headless Edge; `build.ps1` built the DLL
-(3690 KB; 3256 before L1). Reviews (cc-reviewer, four passes) found faults, all fixed, each fix's
-test failing with it reverted. Shared `wk/menulook` at 075d4f7: the nine CI commands pass except
-`clipboard_round_trip`, which reads back another process's clipboard (it fails with no change to
-`platform.rs`; another session tests `feat/anim` on this PC at the same time).
+(3690 KB; 3256 before L1). Reviews (cc-reviewer, four passes; cc-fable against the prototype) found faults, all fixed, each
+fix's test failing with it reverted. Shared `wk/menulook` at its tip: the nine CI commands pass
+(`clipboard_round_trip` failed in one earlier run while another session tested on this PC).
 Earlier slices: `test-shim.ps1`; 2a to 2c and Layout Editing Mode seen on the testbed (headers and
 columns over real items, the worker path at 20 000 items, foobar2000's real menu, covers beside
 their albums, a dragged pane surviving a restart). L1 on the testbed: the dialog opened from ☰,

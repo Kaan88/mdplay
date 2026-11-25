@@ -199,7 +199,9 @@ prototype.
   (12 px, 36% falling to nothing) and a shorter one above the status bar (8 px), an alpha per
   device row so it does not band, under half as dark on a light page; the shadow setting scales
   both. With that depth the bars have no hairline under them; it comes back whenever no shadow is
-  cast: a strength under 15% (too faint to mark the edge), or a list under 24 px high. Covers have the corners (at most 6) and the
+  cast: a setting under 15% (too faint to mark the edge; a light page casts from the same setting),
+  or a list under 24 px high. Tones alone keeps the hairline, where the prototype has none: its
+  bars and page are only seven levels apart. Covers have the corners (at most 6) and the
   prototype's soft shadow (`0 2px 8px 30%`), clipped to the art column and their album's rows
   (`playlist::paint_soft_cover`, `Skin::soft_covers`).
 - **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
