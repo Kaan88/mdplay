@@ -5,7 +5,7 @@ markdown-shared-rs `feat/anim` (e08f3dc) put where they would go, and the menus'
 branch `wk/menulook` made off it. It is a mockup for the owner to look at. Nothing here is part
 of `foo_ui_mdplay.dll`, and `ui-rs/` is not changed by it.
 
-It builds against `wk/menulook` at a9b9890, the same pin as `ui-rs`.
+It builds against `wk/menulook` at a335d1b, the same pin as `ui-rs`.
 
 ```powershell
 cd mockup

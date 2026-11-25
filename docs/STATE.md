@@ -10,11 +10,9 @@ first step (L1, D-024 to D-027) on shared `wk/menulook`.
 The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phase 1, the releases
 machinery, Phase 2's layout tree and saved layout, Phase 3's playlist view (columns, album groups,
 right-click menu, album art), Layout Editing Mode and the look as a setting (L1); none of it since
-slice 2a is pushed (pushing is the owner's). `ui-rs` and `mockup/` pin shared a9b9890 on
-`wk/menulook` (`appearance`, joined menus, a menu's shadow strength; roadmap L11, L12). **The soft
-shadows (D-026) and D-027's menu text, lead column and backdrop are in later, unpushed `wk/menulook` commits**, reached through the untracked
-`[patch]` in a repository-root `.cargo/config.toml`: `main` since 2698825 does not build from a fresh
-clone until the owner pushes the branch and the pin moves. `Cargo.lock` is left as it was.
+slice 2a is pushed (pushing is the owner's). `ui-rs` and `mockup/` pin shared a335d1b, the pushed
+tip of `wk/menulook` (`appearance`, joined menus, soft shadows, the form's style, a menu's text size
+and lead column; roadmap L11, L12; not merged into `feat/anim`). No local `[patch]` is in use.
 The pushed history was scrubbed of personal data; an older local clone must not be pushed.
 
 ## What is built
@@ -135,9 +133,9 @@ Not verified:
 
 ## Next
 
-1. **The owner looks at L1 with D-026's shadows and D-027's rows and menus** (the testbed, `tests/shots.ps1`), then pushes
-   shared `wk/menulook`; the pin moves to its tip and the local `[patch]` goes. Merging it into
-   `feat/anim` is the owner's.
+1. **The owner looks at L1 with D-026's shadows and D-027's rows and menus** (installed in the
+   owner's foobar2000 at the owner's word). Merging shared `wk/menulook` into `feat/anim` is the
+   owner's.
 2. **The look, L2 to L7** (`docs/PLAN.md`): the menu bar next.
 3. The rest of Phase 3: inline search, drag and drop, playlist tabs.
 4. Last: the Wine check of everything (D-019), with a window manager.
