@@ -148,6 +148,30 @@ impl Default for Playlist {
     }
 }
 
+/// Type-to-find's columns: their places in [`SCRIPTS`] (artist/album and title) and their scripts.
+const FIND_CELLS: [usize; 2] = [0, 2];
+const FIND_SCRIPTS: [&std::ffi::CStr; 2] = [SCRIPTS[FIND_CELLS[0]], SCRIPTS[FIND_CELLS[1]]];
+
+/// `s` folded for type-to-find, a character at a time: lower case, the Turkish dotted and dotless
+/// i both `i` (the dot above that `İ` lowers to dropped), a final sigma a sigma. Used on what is
+/// typed and on the cells alike, so İ, I, ı and i match each other.
+pub fn fold(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars()
+        .map(|c| match c {
+            'ı' | 'İ' => 'i',
+            'ς' => 'σ',
+            c => c,
+        })
+        .flat_map(char::to_lowercase)
+        .filter(|c| *c != '\u{307}')
+}
+
+/// Whether `cell`, leading spaces skipped and folded, starts with `needle` (already folded).
+pub fn starts_with(cell: &str, needle: &str) -> bool {
+    let mut cell = fold(cell.trim_start());
+    needle.chars().all(|n| cell.next() == Some(n))
+}
+
 /// An item index from a host value: anything outside the playlist is none.
 fn index(v: i32, count: usize) -> Option<usize> {
     usize::try_from(v).ok().filter(|i| *i < count)
@@ -600,6 +624,30 @@ impl Playlist {
             .get(&item)
             .and_then(|v| v.get(k))
             .map_or("", |c| c.s.as_str())
+    }
+
+    /// The first item from `from` on, round past the end, whose artist/album or title starts
+    /// with `needle` (folded, [`fold`]; the cells are folded too, leading spaces skipped):
+    /// type-to-find. Rows on screen are matched from their cells; the others are formatted by
+    /// foobar2000 now, the two columns only, and not kept.
+    pub fn find(&self, from: usize, needle: &str) -> Option<usize> {
+        if self.count == 0 || needle.is_empty() {
+            return None;
+        }
+        let from = from % self.count;
+        (from..self.count).chain(0..from).find(|&i| {
+            let fresh;
+            let cells: [&str; 2] = match self.text.get(&i) {
+                Some(v) => {
+                    [FIND_CELLS[0], FIND_CELLS[1]].map(|k| v.get(k).map_or("", |c| c.s.as_str()))
+                }
+                None => {
+                    fresh = host::pl_format_row(i, &FIND_SCRIPTS).unwrap_or_default();
+                    [0, 1].map(|k| fresh.get(k).map_or("", String::as_str))
+                }
+            };
+            cells.iter().any(|c| starts_with(c, needle))
+        })
     }
 
     /// The header text already formatted for the group starting at item `start`.

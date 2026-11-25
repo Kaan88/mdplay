@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 96] = [
+const NAMES: [&str; 97] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -49,6 +49,7 @@ const NAMES: [&str; 96] = [
     "playlist-menu-edge",
     "playlist-menu-full",
     "playlist-menu-150",
+    "playlist-find",
     "layout-edit",
     "layout-edit-menu",
     "layout-edit-drag",
@@ -828,6 +829,20 @@ fn the_shots_render_and_each_state_looks_different() {
     let sort = cascade(&a).menu(0).expect("the top level").row_rect(3);
     hover_at(&mut a, sort.cx(), sort.cy());
     shot("playlist-menu-150", &mut a);
+
+    // Type-to-find (D-035): "jul" typed into the six albums, the focus on item 0 before. Julia
+    // Holter's first track, off screen until then, is focused, selected and scrolled into view.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[0], 0, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.playlist_keys = true;
+    for c in "jul".chars() {
+        a.moving.clock.advance_ms(120);
+        assert!(a.find_char(c));
+        a.apply_actions();
+    }
+    assert_eq!(a.playlist.focus(), Some(40));
+    shot("playlist-find", &mut a);
 
     // Layout Editing Mode: the default layout with the banner, a frame round every pane, a name
     // chip on each plain slot and the stack's own tabs.

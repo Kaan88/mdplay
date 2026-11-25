@@ -231,9 +231,14 @@ impl App {
                 return Some(true);
             }
             VK_ESCAPE => self.bar_leave(),
-            // Modifiers alone change nothing; a letter or a digit arrives as its character.
+            // Modifiers alone change nothing; a letter, a digit or an OEM key (a Turkish ö or
+            // ı) arrives as its character, as in the right-click menu.
             0x10 | 0x11 | 0x12 | 0xA0..=0xA5 => return Some(true),
-            0x30..=0x39 | 0x41..=0x5A if !mods.ctrl => return Some(true),
+            0x30..=0x39 | 0x41..=0x5A | 0x60..=0x69 | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2
+                if !mods.ctrl =>
+            {
+                return Some(true);
+            }
             _ => {
                 self.bar_leave();
                 return Some(false);

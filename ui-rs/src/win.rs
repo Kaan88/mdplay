@@ -104,6 +104,9 @@ thread_local! {
     /// A focus change the app has not heard yet: the window was activated before the app
     /// existed, or while it was borrowed. `sync_window` gives it over.
     static FOCUS: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The last key down was used, by mdplay or by foobar2000's shortcuts: the character it
+    /// types is not a letter of type-to-find.
+    static KEY_TAKEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What `WM_NCHITTEST` answers while mdplay draws the title bar: Windows' own answer for the
@@ -596,6 +599,13 @@ fn sync_window() {
         unsafe { InvalidateRect(hwnd as HWND, std::ptr::null(), 0) };
     }
     sync_dwell();
+}
+
+/// A typed character: a popup's, the menu bar's or the Look dialog's first; when nothing took
+/// it and its key was nobody's (`KEY_TAKEN`), type-to-find's. True when it was used.
+fn typed(ch: char) -> bool {
+    with_app(|a| a.char_in(ch)).unwrap_or(false)
+        || (!KEY_TAKEN.get() && with_app(|a| a.find_char(ch)).unwrap_or(false))
 }
 
 /// Hands a focus change waiting in `FOCUS` to the app; kept for the next sync while the app is
@@ -1266,9 +1276,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         // The typed character, as the layout produced it (a Turkish Q layout's `i` key types `i`
         // and is not VK_I), which is what an access key is matched against.
         WM_CHAR => {
-            let consumed = char::from_u32(wp as u32)
-                .map(|ch| with_app(|a| a.char_in(ch)).unwrap_or(false))
-                .unwrap_or(false);
+            let consumed = char::from_u32(wp as u32).is_some_and(typed);
             if consumed {
                 run_actions();
                 Some(0)
@@ -1369,6 +1377,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             let vk = wp as u32;
             // A key held down has its high bit set. WM_SYSKEYDOWN is Alt (or F10) by definition.
             let repeat = (lp as usize) & (1 << 30) != 0;
+            // Taken until shown otherwise: only a key nobody used clears it, at the end.
+            KEY_TAKEN.set(true);
             // The key that closed a popup does not auto-repeat into the list underneath it.
             if swallow_repeat(SWALLOW.get(), vk, repeat) {
                 return Some(0);
@@ -1409,6 +1419,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 }
                 return Some(0);
             }
+            KEY_TAKEN.set(false);
             None
         }
         WM_CLOSE => {
@@ -1829,6 +1840,53 @@ mod tests {
         FOCUS.set(Some(false));
         deliver_focus();
         assert_eq!(with_app(|a| a.focused()), Some(false));
+    }
+
+    #[test]
+    fn a_character_whose_key_was_taken_is_not_a_letter_of_type_to_find() {
+        // A flat playlist, so the first row is item 0 and not a group's header.
+        crate::host::fake::reset();
+        crate::host::fake::with(|h| {
+            h.pl = (0..30).map(|i| format!("Item {i}")).collect();
+            h.pl_selected = vec![false; 30];
+        });
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        with_app(|a| a.refresh());
+        let r = with_app(|a| a.playlist_rect())
+            .flatten()
+            .expect("a playlist");
+        let (x, y) = ((r.x + 40.0) as i32, (r.y + 10.0) as i32);
+        with_app(|a| {
+            a.mouse_move(x, y, false);
+            a.mouse_down(x, y);
+            a.mouse_up(x, y);
+            a.apply_actions();
+        });
+        // foobar2000's focus, once the queued selection ran.
+        let focus = || crate::host::fake::with(|h| h.pl_focus);
+        assert_eq!(focus(), 0);
+        // The key and its character as the window procedure gets them.
+        let press = |vk: u32, ch: char| {
+            let null = std::ptr::null_mut();
+            handle(null, WM_KEYDOWN, vk as WPARAM, 0);
+            handle(null, WM_CHAR, ch as WPARAM, 0)
+        };
+        // I bound to a foobar2000 shortcut: the shortcut runs, and its character is not searched.
+        crate::host::fake::with(|h| h.handled_keys = vec![0x49]);
+        assert_eq!(press(0x49, 'i'), None);
+        assert_eq!(focus(), 0);
+        // A key nobody used: "Item 1" is the next item that starts with i.
+        crate::host::fake::with(|h| h.handled_keys.clear());
+        assert_eq!(press(0x49, 'i'), Some(0));
+        assert_eq!(focus(), 1);
+        // A key mdplay used (Down moves the focus): a character after it is not searched either.
+        handle(std::ptr::null_mut(), WM_KEYDOWN, 0x28, 0);
+        assert_eq!(focus(), 2);
+        assert_eq!(
+            handle(std::ptr::null_mut(), WM_CHAR, 'i' as WPARAM, 0),
+            None
+        );
+        assert_eq!(focus(), 2);
     }
 
     fn groups_asked() -> usize {

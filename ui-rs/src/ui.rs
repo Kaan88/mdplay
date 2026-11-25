@@ -18,6 +18,7 @@ use mdshared_ui::theme::Palette;
 mod bar;
 mod caption;
 mod edit;
+mod find;
 mod frost;
 mod motion;
 pub use caption::NcHit;
@@ -536,6 +537,8 @@ pub struct App {
     /// The backdrop behind the bars: what the compositor was asked for, the key and the
     /// frosted areas of the last frame (shared `frost`, L7).
     frost: mdshared_ui::frost::Frost,
+    /// Type-to-find's letters so far (Phase 3's inline search).
+    find: find::Find,
     pub pending: Vec<Action>,
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
@@ -595,6 +598,7 @@ impl App {
             maximized: false,
             focused: false,
             frost: Default::default(),
+            find: Default::default(),
         };
         app.skin = app.look.skin(app.system_accent, None);
         app.lay.set_gap(app.skin.depth.split_gap());
@@ -711,7 +715,7 @@ impl App {
     }
 
     /// The area the playlist view is drawn in: the slot named `playlist`, if the layout has one.
-    fn playlist_rect(&self) -> Option<Rect> {
+    pub(crate) fn playlist_rect(&self) -> Option<Rect> {
         self.lay.element_rect(self.main_rect(), playlist::ELEMENT)
     }
 
