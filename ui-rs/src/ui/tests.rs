@@ -4293,8 +4293,9 @@ fn the_cursor_over_the_open_picker_is_the_arrow_not_a_values_resize() {
     a.choose(Choice::Look);
     a.paint();
     let square = open_custom_picker(&mut a);
-    // A point of the square that covers a draggable value: the form still answers ResizeEw
-    // there, as if the picker's card were not over it. The card is what the pointer is on.
+    // A point of the square that covers a draggable value: with the picker closed the form
+    // answers ResizeEw there, and its card is what the pointer is on while it is open.
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE), "the dialog had the key");
     let mut over: Option<(f32, f32)> = None;
     for i in 0..=20 {
         for j in 0..=20 {
@@ -4311,6 +4312,15 @@ fn the_cursor_over_the_open_picker_is_the_arrow_not_a_values_resize() {
         }
     }
     let (x, y) = over.expect("the picker's card covers a draggable value");
+    // Opened again over that point, the card is what the pointer is on.
+    let i = custom_row(&a);
+    let sw = a.look_form.as_ref().expect("open").swatch_rect(i);
+    click(&mut a, sw.cx(), sw.cy());
+    let card = a.look_form.as_ref().expect("open").picker_rect();
+    assert!(
+        card.contains(x, y),
+        "the card covers the value at ({x}, {y}): {card:?}"
+    );
     let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
     a.mouse_move(px, py, false);
     assert_eq!(a.cursor(), Cursor::Arrow, "the picker is what is under it");

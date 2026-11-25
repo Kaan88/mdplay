@@ -934,12 +934,10 @@ impl App {
 
     /// What the cursor should be where the pointer is: a splitter says how it moves (win.rs
     /// sets it on `WM_SETCURSOR`, so a still pointer costs nothing), and a draggable number row
-    /// in the open Look dialog asks for the left-right resize arrow.
+    /// in the open Look dialog asks for the left-right resize arrow (the form answers nothing
+    /// while its colour picker is open, D-049).
     pub fn cursor(&self) -> Cursor {
-        // An open colour picker covers rows of the dialog: over its card the number values
-        // under it are not what the pointer is on (D-048).
         if let Some(f) = &self.look_form
-            && f.colour_open().is_none()
             && f.cursor_at(self.last_pointer.0, self.last_pointer.1)
                 == Some(mdshared_ui::cursor::Cursor::ResizeEw)
         {
