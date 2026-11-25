@@ -16,6 +16,7 @@ mod playlists;
 mod spectrum;
 mod theme;
 mod ui;
+mod warm;
 mod win;
 
 use std::ffi::{CStr, c_char, c_void};

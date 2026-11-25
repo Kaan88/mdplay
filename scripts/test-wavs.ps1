@@ -6,6 +6,11 @@
 #   .\scripts\test-wavs.ps1 -Count 3 -Dir testbed\more
 #   .\scripts\test-wavs.ps1 -Count 12 -Albums 3   # three albums of four tracks, one artist each,
 #                                                 # so album grouping has real groups to draw
+#   .\scripts\test-wavs.ps1 -Count 24 -Albums 6 -Seconds 240
+#                                                 # four-minute tracks (2 s by default), for
+#                                                 # measuring playback (scripts\vs-dui.ps1): a 2 s
+#                                                 # track runs the seek bar across in 2 s and starts
+#                                                 # a new track every 2 s
 #   .\scripts\test-wavs.ps1 -Count 24 -Albums 6 -Covers
 #                                                 # one folder per album with a cover.jpg in some of
 #                                                 # them (D-021): album 1 a 300x300 colour cover,
@@ -22,6 +27,7 @@ param(
     [string]$Dir = "testbed\tracks",
     [int]$Count = 12,
     [int]$Albums = 0,
+    [ValidateRange(1, 3600)][int]$Seconds = 2,
     [switch]$Covers
 )
 $ErrorActionPreference = "Stop"
@@ -49,8 +55,8 @@ public static class SilentWav {
     static byte[] Info(string id, string text) {
         return Chunk(id, Encoding.ASCII.GetBytes(text + "\0"));
     }
-    public static void Write(string path, string artist, string title, string album) {
-        int rate = 44100, ch = 2, bits = 16, secs = 2;
+    public static void Write(string path, string artist, string title, string album, int secs) {
+        int rate = 44100, ch = 2, bits = 16;
         int dataLen = rate * secs * ch * (bits / 8);
         using (var fmt = new MemoryStream())
         using (var fw = new BinaryWriter(fmt)) {
@@ -160,6 +166,6 @@ for ($i = 0; $i -lt $Count; $i++) {
         New-Item -ItemType Directory -Force $to | Out-Null
         if ($i -eq $a * $per) { Write-Covers $to $a }
     }
-    [SilentWav]::Write((Join-Path $to $name), $artist, $title, $album)
+    [SilentWav]::Write((Join-Path $to $name), $artist, $title, $album, $Seconds)
 }
 Write-Host "$Count silent WAVs in $Dir"

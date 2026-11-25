@@ -9,6 +9,7 @@ desktop.ini
 
 # mdplay component
 /testbed/
+/testbed-*/
 /dist/
 /component/third_party/
 /component/build/

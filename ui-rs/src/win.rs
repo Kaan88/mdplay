@@ -901,6 +901,9 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
 }
 
 pub fn create(hook: Option<HookProc>) -> isize {
+    // The first text's font lookup on a worker, done by the first paint (D-046); `destroy`
+    // joins it.
+    crate::warm::start();
     HOOK.set(hook);
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
@@ -1003,6 +1006,9 @@ fn set_caption(hwnd: HWND, dark: bool, bar: Rgb, text: Rgb) {
 }
 
 pub fn destroy() {
+    // The font warm-up has long ended (it takes about 25 ms); waited for, so no thread of
+    // mdplay's outlives the window.
+    let _ = crate::warm::join();
     // The art jobs and their results belong to the window: they go before it does (D-021).
     with_app(|a| a.art_cancel());
     host::art_cancel_all();
