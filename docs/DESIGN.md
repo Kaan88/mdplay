@@ -650,8 +650,8 @@ through `deliver_latched`, playlist first, each once; still borrowed, they stay 
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
 Not part of this slice: a column title bar, resizing, sorting and an editor (and so a stored column
-model), clicking a header to select its album, collapsing groups, playlist tabs and drag
-and drop; the playing row is not scrolled into view on its own.
+model), clicking a header to select its album, collapsing groups and playlist tabs; the playing
+row is not scrolled into view on its own.
 
 **Type-to-find** (D-035; `ui/find.rs`, `Playlist::find`). win.rs's `WM_CHAR` goes through
 `typed`: `App::char_in` (popups, the menu bar, the Look dialog) first, then, if the key's
@@ -666,6 +666,37 @@ i's as `i`, final sigma as sigma, the combining dot above dropped). A needle tha
 kept in `Find::missed` with the item count; its extensions are answered without a walk until the
 pause. The match goes through `select_row` and `reveal`, as an arrow key does. The menu bar's
 keyboard mode (`bar_focus_key`) keeps OEM and numpad keys so their characters stay the bar's.
+
+**Drag and drop** (D-036; `ui/rowdrag.rs`, `Playlist::insert_at`). A press on an item row starts
+a `RowDrag` (the item, the press point, whether it was selected already); an unselected item is
+selected at once, a selected one on a release with no drag. `mouse_move` hands the pointer to
+`row_drag_move` after the scrollbar's drag: past `START` (4 px) the drag runs and each move sets
+`Playlist::set_insert(insert_at(rect, y))`, an `Insert { to, line }`: the item the selection
+would go before and the row whose top edge the marker is drawn on (`paint_moving`, inside the
+list's clip, after the covers, over the selection band's width). `row_drop_at` gives no
+`Insert` with the pointer outside the view; `row_scroll_zone` (over its columns, in the window)
+is where the edge steps may run. `release` pushes
+`Action::PlMove(to)` (`row_release`); Escape (`key_down`, which takes every key while `row_dragging`),
+`cancel_drag`, `enter_edit` and a non-info `EV_PLAYLIST` or a selection `EV_SELECTION` (not
+`EV_SELECTION_FOCUS`, the shim's value for a focus move; an event latched while the app was
+borrowed is delivered with value 0, so a latched focus move would end a drag too, though nothing a
+drag calls raises one) drop it; `char_in`, `find_char`,
+`context_key`, `alt_tap` and `alt_char` do nothing during it. `reload_playlist`
+calls `row_drag_mark`, so any scroll (the wheel, the edge steps) moves the marker. At an edge,
+`edge_speed` gives rows a second; `row_drag_mark` starts the step clock and asks for a paint,
+`paint` merges `row_drag_next` into `moving.next` so the window's one-shot frame timer comes, and
+`frame_due` runs `row_drag_frame`, which scrolls by the time since the last step (at most 0.1 s);
+with no view or a popup open it clears the clock and asks for no more frames. The shim's `mdp_host_pl_move_selection` reads the
+selection mask, builds `move_order` (unselected before `to`, the selection, the rest) and calls
+`activeplaylist_undo_backup` and `activeplaylist_reorder_items`, doing nothing for an order that
+is unchanged or a playlist locked against reordering. Files: `create` calls `DragAcceptFiles`; `WM_DROPFILES` reads the names
+(`read_drop`, `DragQueryFileW`, strict UTF-16) and the point, `DragFinish`es, then
+`App::files_dropped` pushes `Action::PlAdd(paths, to)` with `to` from `insert_at` on the playlist
+or `usize::MAX` (the end) elsewhere. `mdp_host_pl_add_paths` takes the names NUL-separated,
+keeps the active playlist's GUID (`playlist_manager_v5`) and starts `process_locations_async`
+with `op_flag_delay_ui`; its completion, inside its own try, finds the playlist again and, unless
+it is locked against adds, inserts there (clamped to its length) with an undo backup, the items
+selected and the first focused.
 
 ## The album art column
 

@@ -108,8 +108,12 @@ No version has been released yet: rename this section when the first one is, and
 - Type-to-find in the playlist: once the playlist has been clicked, typing the start of an
   artist, album or title moves to the next track that matches; the same letter again goes on to
   the next one, and a pause of a second starts afresh.
-- 569 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws ninety-seven interface states to PNG without a window, and CI on Windows
+- Drag and drop in the playlist: tracks dragged up or down move there (the whole selection when
+  a selected track is taken), with a line showing where they will land and the list scrolling at
+  its edges; Escape, or letting go outside the list, leaves them where they were. Files and folders dragged
+  from Explorer are added where they are dropped. Both are one undo step in foobar2000.
+- 594 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws ninety-eight interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

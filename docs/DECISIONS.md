@@ -38,6 +38,7 @@ could otherwise make again, differently, without knowing.
 | The title bar drawn by mdplay | D-033 |
 | The backdrop behind the bars | D-034 |
 | Inline search: type-to-find | D-035 |
+| Drag and drop in the playlist | D-036 |
 
 ---
 
@@ -945,3 +946,53 @@ pause were not checked), the smallest thing the name can mean.
 
 Would overturn it: the owner wanting a visible search field or a filter, or a match on other
 columns.
+
+## D-036. Drag and drop in the playlist: rows moved within it, files dropped from Explorer
+
+**2026-11-25.** Phase 3's "Drag and drop (files, reorder, between lists)". The prototype draws no
+drag; this is what Default UI's list does, drawn with the look's accent.
+
+- **Reorder:** a press on an item and a move of 4 px (the system's drag rectangle at 96 dpi; a
+  constant, not the user's `SM_CXDRAG`) drags the selection; a press on an item already selected
+  waits for the release to select it alone, so a selection made otherwise (foobar2000's Select
+  all, a right press) can be dragged whole. A 2 px accent line with rounded ends, under the
+  selection band, shows where it would land: before an item in its upper half, after it in its
+  lower; on an album's header, before its first item; on the blank rows after an album, after its
+  last; below the rows, at the end. Outside the view there is no line and a release drops
+  nothing, as in Default UI's list; the band above and below it, over its columns and inside the
+  window, still scrolls it. The release asks the shim to move the selection there, in
+  its order, as one undo step (`mdp_host_pl_move_selection`, the order from `move_order` in
+  `pure.h`); the selection and focus stay with the items. A locked playlist is left alone, with
+  no empty undo step.
+- **What ends it:** Escape, a lost capture, Layout Editing Mode, and a change under it: the
+  playlist's items (an add from Explorer finishing, a playlist switch) or its selection, after
+  which the release would move other items. A change of tags alone, or of the focus alone (the
+  cursor following playback; `MDP_EV_SELECTION` now carries 1 for it), does not. While it moves,
+  the keyboard is the drag's, as in Default UI's drag loop: other keys (media keys included),
+  Alt, the menu bar's letters, the context-menu key and type-to-find do nothing. The wheel still scrolls, and the line follows the rows that come
+  under the pointer.
+- **Scrolling while dragging:** within a row of the view's top or bottom edge the view scrolls,
+  6 rows a second at the band's inner side up to 40 well past the edge, stepped by the window's
+  one-shot frame timer (`ANIM_ID`, L4) only while a drag is held there, with something left to
+  scroll (to within 0.01 px), over the view's columns and with no menu open; a late frame scrolls as far as 0.1 s
+  would. No new timer.
+- **Files from Explorer:** `DragAcceptFiles` and `WM_DROPFILES` (shell32, no OLE): the files and
+  folders go to foobar2000's `process_locations_async`, so its sorting, masks, playlist files and
+  progress dialog apply; when it is done they are inserted where they were dropped (the end
+  anywhere off the playlist), selected, the first focused, as one undo step, into the playlist
+  that was active at the drop if it still exists and takes adds (found by its GUID; the x64
+  component loads only in foobar2000 2.0 and later, where every playlist has one). A name that is
+  not valid UTF-16 is left out. A drop while the Look dialog is open or the layout is being
+  edited adds nothing. No marker while files are dragged over: `WM_DROPFILES` reports nothing
+  until the drop, and an OLE drop target was not worth its weight here (and Wine's OLE drag is
+  weaker).
+- **Not in it:** dragging rows out of mdplay (to Explorer or another program), and dragging
+  between playlists, which waits for the playlist tabs.
+- **Cost:** nothing at rest; the drag's state is one small struct. The shim's move reads the
+  selection and builds one order of the playlist's length, on the release only. The DLL imports
+  four more functions from shell32, which it already loads (`SHAppBarMessage`): `DragAcceptFiles`,
+  `DragQueryFileW`, `DragQueryPoint`, `DragFinish`. A test-only use of `GlobalAlloc` turns on
+  windows-sys's `Win32_System_Memory` in `ui-rs`, already on through mdshared-ui: nothing new in
+  `Cargo.lock`.
+
+Would overturn it: the owner wanting a marker while files are dragged over, or rows dragged out.
