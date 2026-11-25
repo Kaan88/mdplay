@@ -3817,6 +3817,318 @@ fn the_look_dialog_takes_new_corners_while_it_is_open() {
     assert_eq!(frame_rgb(&a, x, y), a.skin.pal.popup);
 }
 
+/// The middle of a Look dialog number row's value text, in logical px (the dialog laid out).
+fn look_value_pos(a: &App, id: u32) -> (f32, f32) {
+    let f = a.look_form.as_ref().expect("the dialog is open");
+    let i = f
+        .rows()
+        .iter()
+        .position(|r| r.id() == Some(id))
+        .expect("the row");
+    let v = f.stepper_parts(i).1;
+    (v.cx(), v.cy())
+}
+
+/// The corners the host has saved, read back from its look text.
+fn saved_radius() -> f32 {
+    crate::look::Look::parse(&fake::with(|h| h.look.clone()))
+        .base
+        .radius
+}
+
+#[test]
+fn a_number_row_drags_its_value_during_the_move_and_saves_it() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, y) = look_value_pos(&a, crate::look::ID_RADIUS);
+    let (px, py) = (x as i32, y as i32);
+    assert_eq!(a.look.base.radius, 6.0, "the default corners");
+    // Press the value and move right one step (4 px): the look changes before the release.
+    a.mouse_down_mods(px, py, Mods::NONE);
+    a.mouse_move_mods(px + 4, py, true, Mods::NONE);
+    assert_eq!(a.look.base.radius, 7.0, "changed during the move");
+    assert_eq!(saved_radius(), 7.0, "and saved at once");
+    // A second step, then the release keeps it (each step was already reported).
+    a.mouse_move_mods(px + 8, py, true, Mods::NONE);
+    assert_eq!(a.look.base.radius, 8.0);
+    a.mouse_up(px + 8, py);
+    assert_eq!(a.look.base.radius, 8.0);
+}
+
+#[test]
+fn shift_makes_the_drag_pace_finer() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, y) = look_value_pos(&a, crate::look::ID_RADIUS);
+    let (px, py) = (x as i32, y as i32);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    a.mouse_down_mods(px, py, shift);
+    // 4 px with Shift is less than the 16 px fine step: nothing moves yet.
+    a.mouse_move_mods(px + 4, py, true, shift);
+    assert_eq!(a.look.base.radius, 6.0, "Shift needs 16 px a step");
+    // 16 px: one step.
+    a.mouse_move_mods(px + 16, py, true, shift);
+    assert_eq!(a.look.base.radius, 7.0);
+    a.mouse_up(px + 16, py);
+}
+
+#[test]
+fn a_double_click_with_shift_starts_a_fine_drag() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, y) = look_value_pos(&a, crate::look::ID_RADIUS);
+    let (px, py) = (x as i32, y as i32);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    // A real double click: the first press and its release, then the second press.
+    a.mouse_down_mods(px, py, shift);
+    a.mouse_up(px, py);
+    a.double_click_mods(px, py, shift);
+    // The press itself is fine: 4 px is less than the 16 px fine step.
+    a.mouse_move_mods(px + 4, py, true, shift);
+    assert_eq!(a.look.base.radius, 6.0, "Shift needs 16 px a step");
+    a.mouse_move_mods(px + 16, py, true, shift);
+    assert_eq!(a.look.base.radius, 7.0);
+    a.mouse_up(px + 16, py);
+}
+
+#[test]
+fn the_cursor_is_sizewe_over_a_draggable_value_and_arrow_elsewhere() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, y) = look_value_pos(&a, crate::look::ID_RADIUS);
+    a.mouse_move_mods(x as i32, y as i32, false, Mods::NONE);
+    assert_eq!(a.cursor(), Cursor::SizeWe, "over a draggable value");
+    let card = a.look_form.as_ref().expect("open").rect();
+    a.mouse_move_mods(card.x as i32 + 8, card.y as i32 + 8, false, Mods::NONE);
+    assert_eq!(a.cursor(), Cursor::Arrow, "elsewhere in the dialog");
+}
+
+#[test]
+fn escape_during_a_drag_puts_the_value_back() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, y) = look_value_pos(&a, crate::look::ID_RADIUS);
+    let (px, py) = (x as i32, y as i32);
+    a.mouse_down_mods(px, py, Mods::NONE);
+    a.mouse_move_mods(px + 8, py, true, Mods::NONE);
+    assert_eq!(a.look.base.radius, 8.0, "two steps in");
+    // Escape restores the value the drag began with, and saves it.
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE), "the dialog had the key");
+    assert_eq!(a.look.base.radius, 6.0, "back to the start");
+    assert_eq!(saved_radius(), 6.0, "and saved");
+}
+
+#[test]
+fn leaving_the_window_during_a_drag_keeps_the_dragged_value() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, y) = look_value_pos(&a, crate::look::ID_RADIUS);
+    let (px, py) = (x as i32, y as i32);
+    a.mouse_down_mods(px, py, Mods::NONE);
+    a.mouse_move_mods(px + 8, py, true, Mods::NONE);
+    assert_eq!(a.look.base.radius, 8.0, "two steps in");
+    // The pointer leaves mid-drag: the value stays where the last move left it, not clamped to
+    // the row's minimum by the far-off leave point.
+    a.mouse_leave();
+    assert_eq!(a.look.base.radius, 8.0, "the leave did not move the value");
+    assert_eq!(saved_radius(), 8.0);
+    a.mouse_up(px + 8, py);
+    assert_eq!(a.look.base.radius, 8.0, "the release keeps it");
+}
+
+#[test]
+fn a_lost_capture_during_a_drag_keeps_the_dragged_value_and_ends_it() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, y) = look_value_pos(&a, crate::look::ID_RADIUS);
+    let (px, py) = (x as i32, y as i32);
+    a.mouse_down_mods(px, py, Mods::NONE);
+    a.mouse_move_mods(px + 8, py, true, Mods::NONE);
+    assert_eq!(a.look.base.radius, 8.0, "two steps in");
+    // The capture is lost: the drag ends where it was (the form's release does not read the
+    // far-off place `look_cancel` gives it).
+    a.cancel_drag();
+    assert_eq!(a.look.base.radius, 8.0, "not clamped to the minimum");
+    assert_eq!(saved_radius(), 8.0);
+    // A further move changes nothing: the drag is over.
+    a.mouse_move_mods(px + 12, py, true, Mods::NONE);
+    assert_eq!(a.look.base.radius, 8.0, "the drag is over");
+}
+
+#[test]
+fn a_leave_without_a_drag_clears_the_hover_as_before() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, y) = look_value_pos(&a, crate::look::ID_RADIUS);
+    a.mouse_move_mods(x as i32, y as i32, false, Mods::NONE);
+    assert_eq!(a.cursor(), Cursor::SizeWe, "over a draggable value");
+    a.mouse_leave();
+    assert_eq!(a.cursor(), Cursor::Arrow, "the hover went with the pointer");
+}
+
+#[test]
+fn every_draggable_row_takes_a_drag_cursor_over_its_value() {
+    use mdshared_ui::settings::Row;
+    fake::reset();
+    // Tall enough for the card's own cap (760 px), so no row is out of the card for height.
+    let mut a = App::new(1.0, 1100, 2000);
+    a.choose(Choice::Look);
+    a.paint();
+    for &id in &crate::look::DRAGGABLE {
+        let (i, category) = {
+            let f = a.look_form.as_ref().expect("the dialog is open");
+            let i = f
+                .rows()
+                .iter()
+                .position(|r| r.id() == Some(id))
+                .unwrap_or_else(|| panic!("row {id} is in the dialog"));
+            let heads = f.rows()[..i]
+                .iter()
+                .filter(|r| matches!(r, Row::Header(_)))
+                .count();
+            (i, heads.saturating_sub(1))
+        };
+        // The body scrolls under the card's cap: its own group at the top brings the row in.
+        a.look_form
+            .as_mut()
+            .expect("open")
+            .jump_to_category(category);
+        let f = a.look_form.as_ref().expect("open");
+        let value = f.stepper_parts(i).1;
+        let (x, y) = (value.cx(), value.cy());
+        assert!(
+            f.body_rect().contains(x, y),
+            "row {id} is on screen: {value:?}"
+        );
+        assert_eq!(
+            f.cursor_at(x, y),
+            Some(mdshared_ui::cursor::Cursor::ResizeEw),
+            "row {id} takes a drag cursor over its value"
+        );
+    }
+}
+
+#[test]
+fn at_150_percent_a_drag_steps_every_4_logical_px() {
+    fake::reset();
+    let mut a = App::new(1.5, 1560, 900); // 1040x600 logical px
+    a.choose(Choice::Look);
+    a.paint();
+    assert_eq!(a.look.base.radius, 6.0, "the default corners");
+    let (x, y) = look_value_pos(&a, crate::look::ID_RADIUS);
+    // The value's centre in physical px, moved on to the next multiple of 3 so that the six
+    // physical px below are exactly four logical px (1.5 * 4): the step's edge is not rounded.
+    // From about 0.6% of start pixels, f32 truncation puts the first step at 7 physical px
+    // instead of 6, which is not visible.
+    let mut px = (x * 1.5).round() as i32;
+    px += (3 - px.rem_euclid(3)) % 3;
+    let py = (y * 1.5).round() as i32;
+    {
+        let f = a.look_form.as_ref().expect("open");
+        let i = f
+            .rows()
+            .iter()
+            .position(|r| r.id() == Some(crate::look::ID_RADIUS))
+            .expect("the Corners row");
+        let value = f.stepper_parts(i).1;
+        assert!(
+            value.contains(px as f32 / a.scale, py as f32 / a.scale),
+            "the press is on the value: {value:?}"
+        );
+    }
+    a.mouse_down_mods(px, py, Mods::NONE);
+    // Four physical px is 2.67 logical: not a whole step.
+    a.mouse_move_mods(px + 4, py, true, Mods::NONE);
+    assert_eq!(a.look.base.radius, 6.0, "2.67 logical px is no step");
+    // Six physical px is four logical: one step of the row's one px.
+    a.mouse_move_mods(px + 6, py, true, Mods::NONE);
+    assert_eq!(a.look.base.radius, 7.0, "4 logical px is one step");
+    a.mouse_up(px + 6, py);
+    assert_eq!(a.look.base.radius, 7.0, "the release keeps it");
+    assert_eq!(saved_radius(), 7.0, "and saved");
+}
+
+/// The custom accent's text box in logical px: a point just inside its text at the left, one at
+/// the right, and its middle line.
+fn custom_field_points(a: &App) -> (f32, f32, f32) {
+    let f = a.look_form.as_ref().expect("the dialog is open");
+    let i = f
+        .rows()
+        .iter()
+        .position(|r| r.id() == Some(crate::look::ID_CUSTOM))
+        .expect("the Custom accent row");
+    let c = f.control_rect(i);
+    (c.x + 12.0, c.right() - 12.0, c.cy())
+}
+
+#[test]
+fn shift_click_in_the_custom_accent_field_extends_the_selection() {
+    use mdshared_ui::settings::Value;
+    const VK_DELETE: u32 = 0x2E;
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    let text = |a: &App| {
+        a.look_form
+            .as_ref()
+            .expect("the dialog is open")
+            .value(crate::look::ID_CUSTOM)
+    };
+    // Observed through Delete: with a selection it removes exactly what the selection covers.
+    // A press at the text's start, then Shift+press at its end, selects the whole text, so
+    // Delete leaves the field empty.
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (left, right, y) = custom_field_points(&a);
+    let before = text(&a).expect("the custom accent's text");
+    let Value::Text(full) = before else {
+        panic!("a text row: {before:?}");
+    };
+    assert!(full.starts_with('#'), "the hex colour: {full}");
+    click(&mut a, left, y);
+    a.mouse_down_mods(right as i32, y as i32, shift);
+    a.mouse_up(right as i32, y as i32);
+    assert!(a.key_down(VK_DELETE, Mods::NONE), "the dialog had the key");
+    assert_eq!(
+        text(&a),
+        Some(Value::Text(String::new())),
+        "Shift extended the selection over the whole text"
+    );
+
+    // Without Shift the second press only moves the caret to the text's end, so Delete takes
+    // nothing: the test fails if Shift is not passed into the press.
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (left, right, y) = custom_field_points(&a);
+    let before = text(&a).expect("the custom accent's text");
+    click(&mut a, left, y);
+    a.mouse_down(right as i32, y as i32);
+    a.mouse_up(right as i32, y as i32);
+    assert!(a.key_down(VK_DELETE, Mods::NONE), "the dialog had the key");
+    assert_eq!(
+        text(&a),
+        Some(before),
+        "no Shift, no selection: nothing removed"
+    );
+}
+
 #[test]
 fn a_menus_highlight_is_the_prototypes_veil_over_the_popup() {
     let mut a = app();

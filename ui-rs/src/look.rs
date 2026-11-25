@@ -726,6 +726,17 @@ pub(crate) const ID_SAVE_FILE: u32 = 21;
 pub(crate) const ID_PANE_FROST: u32 = 22;
 pub(crate) const ID_PLAYLIST_FROST: u32 = 23;
 
+/// The number rows whose value is dragged left and right (D-047): every `Row::number` the
+/// dialog builds. The form opts each id in with `Form::make_draggable` after it is built.
+pub(crate) const DRAGGABLE: [u32; 6] = [
+    ID_RADIUS,
+    ID_SHADOW,
+    ID_MENU_ROW,
+    ID_PANE_FROST,
+    ID_PLAYLIST_FROST,
+    ID_SUBMENU_DELAY,
+];
+
 /// The accent choice's index: Teal (the theme's own), System, Album art, Custom.
 fn accent_index(a: AccentFrom) -> usize {
     match a {
@@ -887,9 +898,13 @@ pub fn form(look: &Look) -> Form {
         Row::action(ID_OPEN_FILE, "Open a look file", "Open..."),
         Row::action(ID_SAVE_FILE, "Save this look to a file", "Save..."),
     ];
-    Form::new("Look", rows)
+    let mut f = Form::new("Look", rows)
         .single_page()
-        .style(look.form_style())
+        .style(look.form_style());
+    for &id in &DRAGGABLE {
+        f.make_draggable(id);
+    }
+    f
 }
 
 #[cfg(test)]

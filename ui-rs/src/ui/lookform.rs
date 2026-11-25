@@ -21,25 +21,36 @@ impl App {
         self.look_form.is_some()
     }
 
-    pub(super) fn look_pointer(&mut self, x: f32, y: f32) {
-        if let Some(f) = &mut self.look_form
-            && f.pointer_move(x, y)
-        {
-            self.dirty = true;
-        }
-    }
-
-    pub(super) fn look_press(&mut self, x: f32, y: f32, clicks: u8) {
+    pub(super) fn look_pointer(&mut self, x: f32, y: f32, mods: Mods) {
         let Some(f) = &mut self.look_form else {
             return;
         };
-        let out = f.press(x, y, KeyMods::default(), clicks);
+        let out = f.pointer_with(x, y, key_mods(mods));
+        self.look_outcome(out);
+    }
+
+    pub(super) fn look_press(&mut self, x: f32, y: f32, mods: Mods, clicks: u8) {
+        let Some(f) = &mut self.look_form else {
+            return;
+        };
+        let out = f.press(x, y, key_mods(mods), clicks);
         self.closing_click = matches!(out, Outcome::Closed);
         self.look_outcome(out);
     }
 
+    /// Whether the open form has a number value in hand (a drag under way). The form has no
+    /// query for it, but `cursor_at` answers `Some(ResizeEw)` all through a drag wherever the
+    /// pointer is and `None` off the form otherwise, so a point far off the card is `Some` only
+    /// while a value is in hand.
+    pub(super) fn look_dragging(&self) -> bool {
+        self.look_form
+            .as_ref()
+            .is_some_and(|f| f.cursor_at(-1.0e6, -1.0e6).is_some())
+    }
+
     /// A press in the dialog that lost its release (capture lost, a button-up missed): ended off
-    /// every control, so a scrollbar or text drag does not carry on with the button up.
+    /// every control, so a scrollbar or text drag does not carry on with the button up. A value
+    /// in hand keeps what it was dragged to: the form's release does not read the place.
     pub(super) fn look_cancel(&mut self) {
         if let Some(f) = &mut self.look_form {
             let out = f.release(-1.0e6, -1.0e6);

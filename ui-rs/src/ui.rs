@@ -587,6 +587,9 @@ pub struct App {
     /// palette's command: the rest of that click (its release, a double click) is eaten, so it
     /// does not act on what was under them.
     closing_click: bool,
+    /// The pointer's last place in logical px, kept so `cursor` answers the drag cursor on
+    /// `WM_SETCURSOR`, which comes before the move that would set it.
+    last_pointer: (f32, f32),
     /// The desktop's accent, read when the window is made.
     system_accent: Option<Rgb>,
     /// The playing album's key and the accent its cover gives (none when it has no colourful area).
@@ -718,6 +721,7 @@ impl App {
             look: crate::look::Look::load(),
             look_form: None,
             closing_click: false,
+            last_pointer: (0.0, 0.0),
             system_accent: system_accent(),
             cover: None,
             st: State::default(),
@@ -925,8 +929,15 @@ impl App {
     }
 
     /// What the cursor should be where the pointer is: a splitter says how it moves (win.rs
-    /// sets it on `WM_SETCURSOR`, so a still pointer costs nothing).
+    /// sets it on `WM_SETCURSOR`, so a still pointer costs nothing), and a draggable number row
+    /// in the open Look dialog asks for the left-right resize arrow.
     pub fn cursor(&self) -> Cursor {
+        if let Some(f) = &self.look_form
+            && f.cursor_at(self.last_pointer.0, self.last_pointer.1)
+                == Some(mdshared_ui::cursor::Cursor::ResizeEw)
+        {
+            return Cursor::SizeWe;
+        }
         let dir = self
             .split_drag
             .as_ref()
@@ -1792,7 +1803,16 @@ impl App {
     /// `left_down`: the message said the left button is held (MK_LBUTTON). A move without it
     /// means the button-up was missed (capture lost), so no drag may continue.
     pub fn mouse_move(&mut self, px: i32, py: i32, left_down: bool) {
+        self.mouse_move_mods(px, py, left_down, Mods::NONE);
+    }
+
+    /// [`mouse_move`](Self::mouse_move), with the modifier keys held at the move (win.rs reads
+    /// `MK_SHIFT`/`MK_CONTROL` from the message), for the Look dialog's draggable number rows.
+    pub fn mouse_move_mods(&mut self, px: i32, py: i32, left_down: bool, mods: Mods) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        // Always the real last place, so `cursor` answers on the next WM_SETCURSOR whether or not
+        // the Look dialog is open.
+        self.last_pointer = (x, y);
         // A move without the left button means a left button-up was missed. While a right press is
         // waiting for its release there is no left press to abandon, and the jitter between the two
         // messages must not cancel the menu the release asks for (D-020).
@@ -1801,7 +1821,7 @@ impl App {
             self.cancel_drag();
         }
         if self.look_form.is_some() {
-            self.look_pointer(x, y);
+            self.look_pointer(x, y, mods);
             return;
         }
         if self.palette.is_some() {
@@ -1893,7 +1913,14 @@ impl App {
         // A right or middle release outside the window is never seen: its press is forgotten.
         self.pls_right = None;
         self.pls_middle = None;
-        self.look_pointer(-1.0e6, -1.0e6);
+        // The pointer left: a value in hand stays where the last move left it (the far-off point
+        // would clamp it to its row's minimum), and its cursor stays the drag's; with no drag the
+        // off point clears the hover as before.
+        if !self.look_dragging() {
+            // The pointer is gone: the cursor asks the dialog about nowhere.
+            self.last_pointer = (-1.0e6, -1.0e6);
+            self.look_pointer(-1.0e6, -1.0e6, Mods::NONE);
+        }
         if self.edit_hover.take().is_some() {
             self.dirty = true;
         }
@@ -1924,11 +1951,17 @@ impl App {
     }
 
     pub fn mouse_down(&mut self, px: i32, py: i32) {
+        self.mouse_down_mods(px, py, Mods::NONE);
+    }
+
+    /// [`mouse_down`](Self::mouse_down), with the modifier keys held at the press, for the Look
+    /// dialog's draggable number rows (Shift starts a drag at the fine pace).
+    pub fn mouse_down_mods(&mut self, px: i32, py: i32, mods: Mods) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.right_armed = false;
         self.closing_click = false;
         if self.look_form.is_some() {
-            self.look_press(x, y, 1);
+            self.look_press(x, y, mods, 1);
             return;
         }
         if self.palette.is_some() {
@@ -2054,12 +2087,19 @@ impl App {
     }
 
     /// A double click: the second press (which selects as any click does), then play the row.
+    #[cfg(test)]
     pub fn double_click(&mut self, px: i32, py: i32) {
+        self.double_click_mods(px, py, Mods::NONE);
+    }
+
+    /// [`double_click`](Self::double_click), with the modifier keys held at the press: a Shift-held
+    /// double click on a draggable number row starts its drag at the fine pace.
+    pub fn double_click_mods(&mut self, px: i32, py: i32, mods: Mods) {
         if self.closing_click {
             return;
         }
         if self.look_form.is_some() {
-            self.look_press(px as f32 / self.scale, py as f32 / self.scale, 2);
+            self.look_press(px as f32 / self.scale, py as f32 / self.scale, mods, 2);
             return;
         }
         if self.palette.is_some() {

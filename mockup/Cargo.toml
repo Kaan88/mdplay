@@ -11,9 +11,9 @@ description = "A runnable mockup of mdplay with markdown-shared-rs feat/anim's a
 [workspace]
 
 [dependencies]
-mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "80fa8b4babcde098497e05a41dffd903149eb39f" }
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "80fa8b4babcde098497e05a41dffd903149eb39f" }
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "80fa8b4babcde098497e05a41dffd903149eb39f" }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "11fbb93355e983b8e189428f109d5b27510d9416" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "11fbb93355e983b8e189428f109d5b27510d9416" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "11fbb93355e983b8e189428f109d5b27510d9416" }
 # The same pin as ui-rs: art.rs is compiled here as it is.
 zune-jpeg = "=0.5.15"
 windows-sys = { version = "0.59", features = [

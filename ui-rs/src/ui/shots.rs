@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 135] = [
+const NAMES: [&str; 136] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -76,6 +76,7 @@ const NAMES: [&str; 135] = [
     "look-menus-apart",
     "look-order-light",
     "look-dialog",
+    "look-drag",
     "look-dialog-150",
     "look-dialog-light",
     "look-dialog-150-max",
@@ -1232,6 +1233,23 @@ fn the_shots_render_and_each_state_looks_different() {
     a.choose(Choice::Look);
     assert!(a.look_open());
     shot("look-dialog", &mut a);
+
+    // The dialog's Corners value after a two-step drag to the right: it reads 8, and the card's
+    // corners have followed it. (A shot shows no cursor.)
+    let (vx, vy) = {
+        let f = a.look_form.as_ref().expect("open");
+        let i = f
+            .rows()
+            .iter()
+            .position(|r| r.id() == Some(crate::look::ID_RADIUS))
+            .expect("the Corners row");
+        let v = f.stepper_parts(i).1;
+        (v.cx(), v.cy())
+    };
+    a.mouse_down_mods(vx as i32, vy as i32, Mods::NONE);
+    a.mouse_move_mods(vx as i32 + 8, vy as i32, true, Mods::NONE);
+    assert_eq!(a.look.base.radius, 8.0, "dragged two steps");
+    shot("look-drag", &mut a);
 
     // And at 150%, the frame-time case of the dialog.
     host(Some((61.0, 245.0, false)));

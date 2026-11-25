@@ -161,6 +161,28 @@ fn the_form_shows_the_look_as_it_is() {
 }
 
 #[test]
+fn draggable_names_every_number_row() {
+    let f = form(&Look::default());
+    // Every number row the dialog builds is named in DRAGGABLE: a new one left out fails here.
+    for r in f.rows() {
+        if let Row::Number { id, .. } = r {
+            assert!(
+                DRAGGABLE.contains(id),
+                "number row {id} is not in DRAGGABLE"
+            );
+        }
+    }
+    // And each id names a number row: make_draggable answers true when it has one.
+    let mut bare = Form::new("Look", f.rows().to_vec());
+    for &id in &DRAGGABLE {
+        assert!(
+            bare.make_draggable(id),
+            "make_draggable({id}) returned false"
+        );
+    }
+}
+
+#[test]
 fn others_keys_are_kept_only_so_far_that_a_save_still_fits() {
     // Only others' keys, as much as is read: mdplay's own are added on saving.
     let mut text = "mdplay-look 1".to_string();

@@ -48,6 +48,8 @@ const WM_FRAME: u32 = WM_APP + 0x31;
 const CLOCK_WITHIN: std::time::Duration = std::time::Duration::from_millis(25);
 /// `MK_SHIFT` in a message's `wParam`.
 const MK_SHIFT_BIT: usize = 0x0004;
+/// `MK_CONTROL` in a message's `wParam`.
+const MK_CONTROL_BIT: usize = 0x0008;
 
 /// Every timer id this window may ever start. A test asserts no other appears (D-011: nothing
 /// polls; there is exactly one shot for the submenu hover).
@@ -372,6 +374,16 @@ fn set_cursor(c: Cursor) {
     };
     LAST_CURSOR.set(c);
     unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), id)) };
+}
+
+/// The modifiers held at a mouse message, from its `wParam` (`MK_SHIFT`/`MK_CONTROL`; a mouse
+/// message carries no Alt, so it is never set).
+fn mouse_mods(wp: WPARAM) -> crate::ui::Mods {
+    crate::ui::Mods {
+        shift: wp & MK_SHIFT_BIT != 0,
+        ctrl: wp & MK_CONTROL_BIT != 0,
+        alt: false,
+    }
 }
 
 /// Keeps the cursor in step with the app. `WM_SETCURSOR` arrives before the `WM_MOUSEMOVE` that
@@ -1563,7 +1575,14 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 unsafe { TrackMouseEvent(&mut t) };
                 TRACKING.set(true);
             }
-            with_app(|a| a.mouse_move(lo_i16(lp), hi_i16(lp), wp & 1 != 0 || TEST_DOWN.get()));
+            with_app(|a| {
+                a.mouse_move_mods(
+                    lo_i16(lp),
+                    hi_i16(lp),
+                    wp & 1 != 0 || TEST_DOWN.get(),
+                    mouse_mods(wp),
+                )
+            });
             run_actions();
             sync_cursor();
             Some(0)
@@ -1580,7 +1599,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             alt(AltKeys::other_input);
             TEST_DOWN.set(offscreen());
             unsafe { SetCapture(hwnd) };
-            with_app(|a| a.mouse_down(lo_i16(lp), hi_i16(lp)));
+            with_app(|a| a.mouse_down_mods(lo_i16(lp), hi_i16(lp), mouse_mods(wp)));
             run_actions();
             Some(0)
         }
@@ -1588,7 +1607,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // The second press of a double click: it selects like any click and then plays the row.
             TEST_DOWN.set(offscreen());
             unsafe { SetCapture(hwnd) };
-            with_app(|a| a.double_click(lo_i16(lp), hi_i16(lp)));
+            with_app(|a| a.double_click_mods(lo_i16(lp), hi_i16(lp), mouse_mods(wp)));
             run_actions();
             Some(0)
         }
@@ -2024,6 +2043,19 @@ unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap, cuts: &[[i32; 4]], paint: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The modifiers of a mouse message come from its wParam: MK_SHIFT and MK_CONTROL, never Alt.
+    #[test]
+    fn mouse_mods_reads_shift_and_ctrl_from_wparam() {
+        let m = mouse_mods(0x4);
+        assert!(m.shift && !m.ctrl && !m.alt);
+        let m = mouse_mods(0x8);
+        assert!(!m.shift && m.ctrl && !m.alt);
+        let m = mouse_mods(0x1 | 0x2);
+        assert!(!m.shift && !m.ctrl && !m.alt);
+        let m = mouse_mods(0x4 | 0x8 | 0x1);
+        assert!(m.shift && m.ctrl && !m.alt);
+    }
 
     #[test]
     fn an_event_the_app_could_not_take_is_delivered_on_the_next_turn() {
