@@ -107,6 +107,9 @@ No version has been released yet: rename this section when the first one is, and
   through the title bar, the toolbar, the seek row, the status bar and the album art pane, or the
   bars only; the playlist, the menus and the Look dialog stay solid. Off, on Windows 10 and where
   transparency is turned off, the bars are their flat colours.
+- The backdrop through the whole window (Look..., Material, Backdrop reaches: Whole window): the
+  panes let through less than the bars (Through the panes, 35% by default) and the playlist its
+  own amount (Through the playlist, 0% for solid); the menus and the Look dialog stay solid.
 - Type-to-find in the playlist: once the playlist has been clicked, typing the start of an
   artist, album or title moves to the next track that matches; the same letter again goes on to
   the next one, and a pause of a second starts afresh.
@@ -133,10 +136,9 @@ No version has been released yet: rename this section when the first one is, and
   paced by a clock of mdplay's own rather than Windows' 15.6 ms timer tick. The seek bar and the
   time run on between foobar2000's reads, half a pixel at a time, instead of moving five times a
   second; a step draws only the bar's row.
-- 761 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws a hundred and twenty-one interface states to PNG without a
-  window, and CI on Windows
-  that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
+- 771 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws a hundred and twenty-nine interface states to PNG without a
+  window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
 ### Notes

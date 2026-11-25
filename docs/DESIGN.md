@@ -289,7 +289,9 @@ prototype.
 D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keyed blit).
 
 - **The setting:** `Look.backdrop` (shared `Backdrop`: Off, Mica, Acrylic; saved as `backdrop`)
-  and `Look.reach` (`Reach::Bars` or `Side`; saved as `reach chrome` or `side`), in the Skin.
+  and `Look.reach` (`Reach::Bars`, `Side` or `Window`; saved as `reach chrome`, `side` or
+  `window`), in the Skin; with `Window`, `Look.pane_frost` and `Look.playlist_frost` (percent,
+  saved as `pane-frost` and `playlist-frost`, D-044).
 - **When:** `App::sync_frost` runs shared `Frost::sync` from win.rs's `sync_window` with
   `WindowSystem(hwnd)`. The focus reaches the app through win.rs's `FOCUS`: `create` sets it
   from `GetForegroundWindow` (the first `WM_ACTIVATE` comes before the app exists),
@@ -301,6 +303,14 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
   `main_rect`, and Layout Editing Mode's banner) unmarked but for pixels of exactly the bars'
   tone within the corner radius of a corner (`unmark_card`); the bars and the art pane are marked
   after the cards, so the art card is frosted under Cards too.
+- **The whole window** (D-044, `Reach::Window`, not in Layout Editing Mode): `Chrome::panes` is
+  every leaf of the solve but the art pane's (its slot, or the tab stack it shows in, which takes
+  the art's place in the bars' rectangles), and `Chrome::playlist` the one holding the centre of the
+  `playlist` element's rectangle (a slot, or the tab stack it is the showing tab of); a card in
+  either stays marked. `mark_chrome` returns `Marked { bars, panes, playlist }`; the app keeps the
+  last two in `frost_panes` and `frost_playlist`. `frosted_panes` and `frosted_playlist` key them
+  against the page colour with `pane_veil(backdrop, percent)`: of what the bars let through
+  (`255 - veil`), that percent. The 1 px dividers between panes are not marked: drawn lines.
 - **Marking** (`mark_chrome`): in `paint`, right after the status bar's text and before the
   closing menu's ghost, the menus and the Look dialog, so all of those are opaque once shown.
   A fade blends over the marked pixels and keeps their mark, so for the frames of a menu's Drop
@@ -308,8 +318,13 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
   (device px) are kept in `Frost::areas`.
 - **Over the art pane:** with `Reach::Side` the whole pane is marked, cover art included; only
   pixels near the key colour change much when keyed (shared `key_out`).
-- **Present** (`blit_frosted`): after the whole frame is blitted, each area is copied into a
-  thread-local buffer, keyed out (`keyed_area`) and sent with `SetDIBitsToDevice` at its place.
+- **Present** (`blit_frosted`): after the whole frame is blitted (`frost_sends` cut out of it),
+  each of `App::frost_sends` (the bars' areas and the panes outside them; an area inside another
+  goes with it) is copied into a thread-local buffer (`keyed_area`), keyed by `App::key_sent`
+  and sent once with `SetDIBitsToDevice` at its place. `key_sent` keys each marked pixel once:
+  inside a pane or the playlist with its key, elsewhere with the bars' (`key_outside`: bands cut
+  at the panes' edges), and, with Cards, the bars' tone in each card's corner square
+  (`Marked::corner`) with the bars' again. `frost::preview` keys the shots the same way.
   The buffer (`KEYED`) grows to the largest area, about 2.5 MB with Cards at 1100x700, and is
   freed when the chrome is not frosted. Blur-behind makes every pixel's alpha count (D-034).
 - **Shots:** `backdrop-*` lay the keyed frame over a made-up diagonal backdrop (`frost::preview`),

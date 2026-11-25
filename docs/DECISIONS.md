@@ -1336,3 +1336,42 @@ is open. All are fixed, each with a test that fails with it reverted.
 Would overturn it: the owner finding 60 frames a second not worth its CPU while playing (then a
 frame rate in Look... or the spectrum at 30), or a display where the clock's frames fall out of
 step with its refresh visibly (then a wait on DWM's vertical blank).
+
+## D-044. The backdrop through the whole window, the panes and the playlist letting through less
+
+**2026-11-25.** The owner asked for the whole window in Acrylic, "just less so than other parts",
+the playlist free to stand out; it was tried first as a build of its own, which the owner
+approved, asking for the playlist's amount to be adjustable apart, down to solid. Extends D-034,
+whose reach was the bars, or the bars and the art pane; its opaque menus and dialog stand.
+
+- **A third reach, Whole window** (`Reach::Window`, saved `reach window`): the bars and the art
+  pane as with Side, keyed as they are, and every other pane marked too.
+- **The panes let through less.** They are keyed against the page colour (the bars key their
+  own), with a veil that lets through a percent of what the bars do: Look... > Through the panes,
+  0 to 100 in steps of 5, 35 by default (`pane-frost`).
+- **The playlist has its own amount**: Through the playlist (`playlist-frost`), 35 by default as
+  the other panes; at 0 it is the page colour, solid, at 100 as clear as the bars. Its pane is
+  the one showing the playlist, a slot or the tab stack it is the showing tab of; in a hidden tab
+  its stack is a pane like the others.
+- With Cards each card stays marked and is keyed as its pane, but for the bars' tone the
+  rounding leaves in its corners, which is the bars' as the gaps are. The art pane's leaf (its
+  slot, or the tab stack it shows in, tabs and all) is the bars'. The 1 px dividers between panes
+  stay opaque, as drawn lines. In Layout Editing Mode the panes are opaque (its banner and chips
+  are drawn over them).
+- **Each pixel is keyed once, with its layer's key, and sent once.** The window sends the bars'
+  areas and the panes outside them (with Cards the cards lie in the bars' area of the cards, and
+  are keyed inside it); an area inside another goes with it. Sent twice, a frame DWM composed
+  between the two showed the first (D-034's flicker). A step of the seek bar or the spectrum
+  keys only its band.
+
+Measured, keying a whole frame as the window does (each area copied out and keyed; release, LTO,
+best of 30) and its paint (best of 10): Side 0.24 + 1.02 ms; the whole window 1.43 + 1.09 ms,
+with Cards 1.55 + 1.67; at 150% (1650x1050) 3.21 + 2.37 ms, with Cards 3.49 + 3.99, so 7.5 ms,
+under the 8 ms budget but close to it (Side with Cards at 150%: 2.93 + 3.89). The buffer kept for keying grows to the largest area, about 2.5 MB at 1100x700. CPU and
+memory in the testbed: the testbed's window is never focused (rule 7), so the backdrop there is
+flat and costs what Side does; a step keys its band alone, so the playing figures of D-043 hold.
+Not seen by me: the backdrop by eye over a real desktop; the owner looked at the test build.
+
+Would overturn it: the whole window found hard to read over a busy desktop (then a heavier
+default), or the keying at 150% and above found to drop frames (then the panes keyed at half
+resolution, or the reach held to Side above 125%).
