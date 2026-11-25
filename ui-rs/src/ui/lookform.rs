@@ -124,6 +124,11 @@ impl App {
     pub(super) fn look_outcome(&mut self, out: Outcome) {
         match out {
             Outcome::None | Outcome::Unused => {}
+            Outcome::Action(id @ (crate::look::ID_OPEN_FILE | crate::look::ID_SAVE_FILE)) => {
+                self.pending
+                    .push(Action::LookFile(id == crate::look::ID_SAVE_FILE));
+                self.dirty = true;
+            }
             Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
             Outcome::Changed { id, value } => {
                 if self.look.set(id, &value) {
@@ -137,6 +142,27 @@ impl App {
                 self.dirty = true;
             }
         }
+    }
+
+    /// A look file's text, opened (D-042): it becomes the look, saved and applied, and the open
+    /// dialog shows it. False, and nothing changes, when the text is not a look file.
+    pub fn open_look_file(&mut self, text: &str) -> bool {
+        let Some(look) = crate::look::Look::from_file(text) else {
+            return false;
+        };
+        self.look = look;
+        host::look_set(&self.look.to_text());
+        self.apply_look();
+        if let Some(f) = &mut self.look_form {
+            f.set_rows(crate::look::form(&self.look).rows().to_vec());
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// The text a look file is saved with: the look as foobar2000 keeps it.
+    pub fn look_file_text(&self) -> String {
+        self.look.to_text()
     }
 
     /// Builds the skin from the look, the system's accent and the playing cover's, and tells the

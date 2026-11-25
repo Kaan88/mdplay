@@ -112,6 +112,8 @@ pub enum Action {
     Window(WinButton),
     /// The title bar changed hands: mdplay's own (true) or Windows' (L6).
     Frame(bool),
+    /// Ask for a look file and open it, or (`true`) save the look to one (D-042).
+    LookFile(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

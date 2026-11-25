@@ -84,6 +84,10 @@ pub struct Look {
     pub reach: Reach,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
+    /// Colours a look file sets over the scheme's (`colour.page #202020`), in [`COLOURS`]'
+    /// order, one at most for each; none from the Look dialog, which drops them all when the
+    /// scheme changes (D-042).
+    pub colours: Vec<(&'static str, Rgb)>,
     /// Keys this version does not know, written back as they came.
     extra: Vec<(String, String)>,
 }
@@ -113,6 +117,7 @@ impl Default for Look {
             backdrop: Backdrop::Acrylic,
             reach: Reach::Side,
             custom: theme::ACCENT,
+            colours: Vec::new(),
             extra: Vec::new(),
         }
     }
@@ -138,9 +143,9 @@ impl Look {
     /// key that is missing or whose value is out of reason.
     pub fn parse(text: &str) -> Look {
         let mut look = Look::default();
-        let text = cut(text, MAX_TEXT);
+        let text = tidy(cut(text, MAX_TEXT));
         // Any version is read: the keys say what they are, and a later version's own are kept.
-        if let Some((_version, pairs)) = appearance::parse(text, NAME) {
+        if let Some((_version, pairs)) = appearance::parse(&text, NAME) {
             // Others' keys are kept as far as a quarter of the text, so a save always fits.
             let mut kept = 0;
             for (k, v) in look.base.read_all(pairs) {
@@ -167,11 +172,15 @@ impl Look {
         pairs.push(("backdrop".into(), self.backdrop.key().into()));
         pairs.push(("reach".into(), reach_name(self.reach).into()));
         pairs.push(("custom".into(), hex(self.custom)));
+        for (name, c) in &self.colours {
+            pairs.push((format!("{COLOUR_KEY}{name}"), hex(*c)));
+        }
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
     }
 
     fn read_own(&mut self, key: &str, value: &str) -> bool {
+        let value = value.trim();
         match key {
             "rows" => match ROWS.iter().find(|r| rows_name(**r) == value) {
                 Some(r) => self.rows = *r,
@@ -218,9 +227,61 @@ impl Look {
                     self.custom = c;
                 }
             }
-            _ => return false,
+            _ => {
+                let Some(name) = key.strip_prefix(COLOUR_KEY) else {
+                    return false;
+                };
+                // A name this version does not know is kept as it came, for a later one.
+                let Some(name) = COLOURS.iter().find(|n| **n == name) else {
+                    return false;
+                };
+                if let Some(c) = parse_hex(value) {
+                    self.colours.retain(|(n, _)| n != name);
+                    self.colours.push((name, c));
+                    self.colours
+                        .sort_by_key(|(n, _)| COLOURS.iter().position(|m| m == n));
+                }
+            }
         }
         true
+    }
+
+    /// The look a look file holds (D-042): None when the text is not one (no `mdplay-look`
+    /// header, or longer than [`MAX_TEXT`]), so a wrong file changes nothing.
+    pub fn from_file(text: &str) -> Option<Look> {
+        if text.len() > MAX_TEXT {
+            return None;
+        }
+        appearance::parse(&tidy(text), NAME)?;
+        Some(Look::parse(text))
+    }
+
+    /// The text of a look file read from disk (D-042): None when it cannot be read or is longer
+    /// than a look ([`MAX_TEXT`]), so a large file is not read whole. A byte-order mark is
+    /// dropped; bytes that are not UTF-8 make no look.
+    pub fn read_file(path: &std::path::Path) -> Option<String> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(MAX_TEXT as u64 + 4)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        if bytes.len() > MAX_TEXT {
+            return None;
+        }
+        String::from_utf8(bytes.to_vec()).ok()
+    }
+
+    /// `base` with the look file's colours over it.
+    fn coloured(&self, mut base: Palette) -> Palette {
+        for (name, c) in &self.colours {
+            if let Some(slot) = colour_slot(&mut base, name) {
+                *slot = *c;
+            }
+        }
+        base
     }
 
     /// Whether the accent follows the playing album's cover.
@@ -230,15 +291,17 @@ impl Look {
 
     /// The title bar's colours: dark or light, the bar and the text.
     pub fn caption(&self) -> (bool, Rgb, Rgb) {
-        let p = scheme_palette(self.base.scheme);
+        let p = self.coloured(scheme_palette(self.base.scheme));
         (p.dark, p.bar, p.text)
     }
 
     /// What a paint reads: the scheme's palette with the accent from its source (the desktop's or
     /// the cover's when there is one, else the scheme's own), and the shapes.
     pub fn skin(&self, system: Option<Rgb>, cover: Option<Rgb>) -> Skin {
-        let base = scheme_palette(self.base.scheme);
-        let pal = self.base.palette(&base, system, cover);
+        // The file's colours go under the accent, which reads the page, and over it again, as
+        // the accent rewrites the selection and what is drawn on it.
+        let base = self.coloured(scheme_palette(self.base.scheme));
+        let pal = self.coloured(self.base.palette(&base, system, cover));
         Skin {
             pal,
             playing: theme::playing_tint(pal.page, pal.accent),
@@ -301,6 +364,10 @@ impl Look {
         match (id, value) {
             (ID_SCHEME, Value::Choice(i)) => {
                 if let Some(s) = Scheme::ALL.get(*i) {
+                    // A look file's colours were made for its scheme, not for another.
+                    if self.base.scheme != *s {
+                        self.colours.clear();
+                    }
                     self.base.scheme = *s;
                 }
             }
@@ -387,6 +454,16 @@ impl Look {
         self.base = self.base.sane();
         *self != old
     }
+}
+
+/// The text with each line's indent and Windows line end taken off, so a look edited by hand
+/// reads as it was meant. The ends of values are left: each key trims its own, and a key this
+/// version does not know is written back as it came.
+fn tidy(text: &str) -> String {
+    text.lines()
+        .map(|l| l.trim_start().trim_end_matches('\r'))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `text` cut to at most `max` bytes, at a character boundary.
@@ -495,6 +572,66 @@ pub fn parse_hex(text: &str) -> Option<Rgb> {
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
+/// The keys of a look file's colours start with this; the rest is one of [`COLOURS`].
+const COLOUR_KEY: &str = "colour.";
+
+/// The palette's colours a look file may set, by the shared palette's names. The accent is not
+/// one: it has its own key (`accent`, and `custom` for its colour).
+pub const COLOURS: [&str; 23] = [
+    "page",
+    "title",
+    "bar",
+    "pane",
+    "text",
+    "muted",
+    "faint",
+    "hover",
+    "press",
+    "on",
+    "line",
+    "on_accent",
+    "field",
+    "popup",
+    "popup_line",
+    "folder",
+    "thumb",
+    "find_mark",
+    "find_current",
+    "selection",
+    "danger",
+    "warn",
+    "warn_bg",
+];
+
+fn colour_slot<'a>(p: &'a mut Palette, name: &str) -> Option<&'a mut Rgb> {
+    Some(match name {
+        "page" => &mut p.page,
+        "title" => &mut p.title,
+        "bar" => &mut p.bar,
+        "pane" => &mut p.pane,
+        "text" => &mut p.text,
+        "muted" => &mut p.muted,
+        "faint" => &mut p.faint,
+        "hover" => &mut p.hover,
+        "press" => &mut p.press,
+        "on" => &mut p.on,
+        "line" => &mut p.line,
+        "on_accent" => &mut p.on_accent,
+        "field" => &mut p.field,
+        "popup" => &mut p.popup,
+        "popup_line" => &mut p.popup_line,
+        "folder" => &mut p.folder,
+        "thumb" => &mut p.thumb,
+        "find_mark" => &mut p.find_mark,
+        "find_current" => &mut p.find_current,
+        "selection" => &mut p.selection,
+        "danger" => &mut p.danger,
+        "warn" => &mut p.warn,
+        "warn_bg" => &mut p.warn_bg,
+        _ => return None,
+    })
+}
+
 fn hex(c: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
@@ -519,6 +656,8 @@ pub(crate) const ID_SUBMENU_DELAY: u32 = 16;
 pub(crate) const ID_TITLEBAR: u32 = 17;
 pub(crate) const ID_BACKDROP: u32 = 18;
 pub(crate) const ID_REACH: u32 = 19;
+pub(crate) const ID_OPEN_FILE: u32 = 20;
+pub(crate) const ID_SAVE_FILE: u32 = 21;
 
 /// The accent choice's index: Teal (the theme's own), System, Album art, Custom.
 fn accent_index(a: AccentFrom) -> usize {
@@ -657,6 +796,9 @@ pub fn form(look: &Look) -> Form {
             &["Thin", "Full"],
             SCROLLS.iter().position(|s| *s == look.scroll).unwrap_or(0),
         ),
+        Row::header("Look file"),
+        Row::action(ID_OPEN_FILE, "Open a look file", "Open..."),
+        Row::action(ID_SAVE_FILE, "Save this look to a file", "Save..."),
     ];
     Form::new("Look", rows)
         .single_page()

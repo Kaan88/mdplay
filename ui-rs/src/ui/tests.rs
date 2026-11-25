@@ -3896,3 +3896,78 @@ fn the_look_dialog_dims_the_window_only_lightly() {
         );
     }
 }
+
+// ---- the look file (D-042) ----
+
+#[test]
+fn the_dialogs_open_and_save_buttons_ask_for_a_look_file_and_leave_the_dialog_open() {
+    use mdshared_ui::settings::Outcome;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.look_outcome(Outcome::Action(crate::look::ID_OPEN_FILE));
+    assert_eq!(actions(&mut a), vec!["LookFile(false)"]);
+    a.look_outcome(Outcome::Action(crate::look::ID_SAVE_FILE));
+    assert_eq!(actions(&mut a), vec!["LookFile(true)"]);
+    assert!(a.look_open());
+}
+
+#[test]
+fn a_look_file_opened_is_saved_applied_and_shown_in_the_open_dialog() {
+    use mdshared_ui::settings::Value;
+    let mut a = app();
+    a.choose(Choice::Look);
+    fake::with(|h| h.calls.clear());
+    let text = "mdplay-look 1\nscheme light\ndepth cards\ncolour.page #fdf6e3\n";
+    assert!(a.open_look_file(text));
+    assert_eq!(a.skin.pal.page, [0xfd, 0xf6, 0xe3]);
+    assert_eq!(a.skin.depth, theme::Depth::Cards);
+    let saved = fake::with(|h| h.look.clone());
+    assert_eq!(
+        crate::look::Look::parse(&saved),
+        a.look,
+        "saved as foobar2000's look"
+    );
+    assert!(
+        actions(&mut a).iter().any(|x| x.starts_with("Caption")),
+        "the title bar takes the page's colours"
+    );
+    let light = mdshared_ui::appearance::Scheme::ALL
+        .iter()
+        .position(|s| *s == mdshared_ui::appearance::Scheme::Light)
+        .unwrap();
+    let form = a.look_form.as_ref().expect("still open");
+    assert_eq!(
+        form.value(crate::look::ID_SCHEME),
+        Some(Value::Choice(light))
+    );
+    assert_eq!(a.look_file_text(), saved, "a save writes the same text");
+}
+
+#[test]
+fn a_file_that_is_not_a_look_changes_nothing() {
+    let mut a = app();
+    let (look, skin) = (a.look.clone(), a.skin);
+    fake::with(|h| h.calls.clear());
+    assert!(!a.open_look_file("scheme light\n"));
+    assert!(!a.open_look_file("<html>"));
+    assert_eq!((a.look.clone(), a.skin), (look, skin));
+    assert!(calls_of("look set").is_empty());
+    assert!(actions(&mut a).is_empty());
+}
+
+#[test]
+fn the_look_file_dialog_gives_the_path_or_none_when_cancelled_or_too_long() {
+    fake::reset();
+    assert_eq!(host::look_file_dialog(false), None, "cancelled");
+    fake::with(|h| h.look_file = "C:/looks/warm.mdlook".into());
+    assert_eq!(
+        host::look_file_dialog(true).as_deref(),
+        Some("C:/looks/warm.mdlook")
+    );
+    assert_eq!(
+        calls_of("look file dialog"),
+        vec!["look file dialog 0", "look file dialog 1"]
+    );
+    fake::with(|h| h.look_file = "x".repeat(32767 * 3 + 1));
+    assert_eq!(host::look_file_dialog(false), None, "longer than a path");
+}

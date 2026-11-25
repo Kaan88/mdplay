@@ -79,6 +79,8 @@ unsafe extern "C" {
     // The look's text (D-024), its own cfg_var.
     fn mdp_host_look_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_look_set(value: *const c_char);
+    // A look file's open or save dialog (D-042).
+    fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_log(text: *const c_char);
     // Default UI elements hosted in the layout (D-039).
     fn mdp_host_dui_count() -> i32;
@@ -858,6 +860,20 @@ pub fn look_set(value: &str) {
     let s = c(value);
     unsafe { mdp_host_look_set(s.as_ptr()) }
 }
+/// The longest path [`look_file_dialog`] takes, in bytes: Windows' longest, as UTF-8.
+const MAX_PATH_TEXT: usize = 32767 * 3;
+/// Asks for a look file to open, or (`save`) a path to save one to (D-042): the path, or None
+/// when the dialog was cancelled or failed, or the path was longer than mdplay reads. Modal: it
+/// runs a message loop, so it is called with no borrow of the app.
+pub fn look_file_dialog(save: bool) -> Option<String> {
+    let mut full = false;
+    let path = read_cap(MAX_PATH_TEXT + 1, |b, cap| {
+        let n = unsafe { mdp_host_look_file_dialog(i32::from(save), b, cap) };
+        full = n >= cap - 1;
+        n
+    })?;
+    (!path.is_empty() && !full).then_some(path)
+}
 pub fn log(text: &str) {
     let s = c(text);
     unsafe { mdp_host_log(s.as_ptr()) }
@@ -939,6 +955,8 @@ pub mod fake {
         pub layout: String,
         /// The look's text foobar2000 has stored.
         pub look: String,
+        /// The path the look file dialog answers with; empty: cancelled.
+        pub look_file: String,
         /// foobar2000's playlists (D-037), with the active one and the playing one (-1 for none).
         /// The active playlist's items are `pl` all the same: the fake does not swap them.
         pub pls: Vec<PlaylistInfo>,
@@ -2063,6 +2081,18 @@ pub mod fake {
             h.look = v.clone();
             h.calls.push(format!("look set {v}"));
         });
+    }
+    pub unsafe fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32 {
+        let s = with(|h| {
+            h.calls.push(format!("look file dialog {save}"));
+            h.look_file.clone()
+        });
+        // As the shim's `copy_out`: a path too long for the buffer is cut, its length cap - 1.
+        let b = s.as_bytes();
+        let n = b.len().min((cap.max(1) - 1) as usize);
+        // SAFETY: the caller passes a writable buffer of `cap` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), buf.cast::<u8>(), n) };
+        n as i32
     }
     pub unsafe fn mdp_host_log(text: *const c_char) {
         // SAFETY: the wrapper passes a NUL-terminated string.

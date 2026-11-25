@@ -486,3 +486,169 @@ fn the_backdrop_is_acrylic_to_the_art_pane_by_default_saved_and_chosen_in_the_di
     assert_eq!(form(&l).value(ID_BACKDROP), Some(Value::Choice(1)));
     assert_eq!(form(&l).value(ID_REACH), Some(Value::Choice(0)));
 }
+
+// ---- the look file (D-042) ----
+
+#[test]
+fn a_look_files_colours_are_read_drawn_and_written_back_in_order() {
+    let text = "mdplay-look 1\nscheme light\ncolour.text #102030\ncolour.page #fafaf0\n\
+                colour.page #fefefe\n";
+    let l = Look::parse(text);
+    // A later pair for the same colour wins, and they are kept in the palette's order.
+    assert_eq!(
+        l.colours,
+        vec![("page", [0xfe, 0xfe, 0xfe]), ("text", [0x10, 0x20, 0x30])]
+    );
+    let skin = l.skin(None, None);
+    assert_eq!(skin.pal.page, [0xfe, 0xfe, 0xfe]);
+    assert_eq!(skin.pal.text, [0x10, 0x20, 0x30]);
+    assert_eq!(
+        skin.pal.bar,
+        theme::LIGHT_PALETTE.bar,
+        "the rest is the scheme's"
+    );
+    assert_eq!(
+        l.caption().2,
+        [0x10, 0x20, 0x30],
+        "the title bar's text too"
+    );
+    let out = l.to_text();
+    assert!(
+        out.contains("colour.page #fefefe\ncolour.text #102030\n"),
+        "{out}"
+    );
+    assert_eq!(Look::parse(&out), l);
+}
+
+#[test]
+fn every_colour_a_look_file_names_reaches_the_palette() {
+    for name in COLOURS {
+        let l = Look::parse(&format!("mdplay-look 1\ncolour.{name} #010203\n"));
+        assert_eq!(l.colours, vec![(name, [1, 2, 3])], "{name}");
+        // The palette's field of the same name holds it, and no other field changed.
+        let pal = format!("{:?}", l.coloured(scheme_palette(Scheme::Dark)));
+        assert!(
+            pal.contains(&format!(" {name}: [1, 2, 3]")),
+            "{name}: {pal}"
+        );
+        assert_eq!(pal.matches("[1, 2, 3]").count(), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_colour_mdplay_does_not_know_or_a_bad_one_changes_nothing_and_a_new_name_is_kept() {
+    let l = Look::parse(
+        "mdplay-look 1\ncolour.page nope\ncolour.accent #ff0000\ncolour.glow #00ff00\n",
+    );
+    assert!(l.colours.is_empty());
+    let skin = l.skin(None, None);
+    assert_eq!(skin.pal.page, theme::palette().page);
+    // The accent has its own key; a name for a later version is written back as it came.
+    let out = l.to_text();
+    assert!(out.contains("colour.accent #ff0000\n"), "{out}");
+    assert!(out.contains("colour.glow #00ff00\n"), "{out}");
+    assert!(!out.contains("colour.page"), "{out}");
+}
+
+#[test]
+fn choosing_another_scheme_in_the_dialog_drops_the_files_colours_and_the_same_one_keeps_them() {
+    let mut l = Look::parse("mdplay-look 1\nscheme dark\ncolour.page #111111\n");
+    let dark = Scheme::ALL.iter().position(|s| *s == Scheme::Dark).unwrap();
+    l.set(ID_SCHEME, &Value::Choice(dark));
+    assert_eq!(l.colours.len(), 1, "the same scheme keeps them");
+    l.set(ID_SCHEME, &Value::Choice((dark + 1) % Scheme::ALL.len()));
+    assert!(l.colours.is_empty());
+}
+
+#[test]
+fn only_a_look_text_of_a_looks_length_opens_as_a_look_file() {
+    assert_eq!(Look::from_file(""), None);
+    assert_eq!(Look::from_file("scheme light\n"), None, "no header");
+    assert_eq!(
+        Look::from_file("mdview-look 1\nscheme light\n"),
+        None,
+        "another app's"
+    );
+    let long = format!("mdplay-look 1\n{}", "x y\n".repeat(MAX_TEXT));
+    assert_eq!(Look::from_file(&long), None, "longer than a look");
+    let l = Look::from_file("mdplay-look 1\nscheme light\n").expect("a look");
+    assert_eq!(l.base.scheme, Scheme::Light);
+    // What is not in the file is the default, not the look that was there.
+    assert_eq!(l.rows, Look::default().rows);
+}
+
+#[test]
+fn a_look_file_on_disk_is_read_without_its_bom_and_a_long_or_broken_one_is_not() {
+    let dir = std::env::temp_dir().join(format!("mdplay-look-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.mdlook");
+    std::fs::write(&f, b"\xef\xbb\xbfmdplay-look 1\nscheme warm\n").unwrap();
+    let text = Look::read_file(&f).expect("read");
+    assert!(text.starts_with("mdplay-look"), "{text:?}");
+    assert_eq!(Look::from_file(&text).unwrap().base.scheme, Scheme::Warm);
+    std::fs::write(&f, vec![b'a'; MAX_TEXT + 1]).unwrap();
+    assert_eq!(Look::read_file(&f), None, "too long");
+    std::fs::write(&f, vec![b'a'; MAX_TEXT]).unwrap();
+    assert!(Look::read_file(&f).is_some(), "a look's length is read");
+    std::fs::write(&f, b"mdplay-look 1\nscheme \xff\n").unwrap();
+    assert_eq!(Look::read_file(&f), None, "not UTF-8");
+    assert_eq!(Look::read_file(&dir.join("missing.mdlook")), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_dialog_ends_with_the_look_file_rows() {
+    let f = form(&Look::default());
+    let ids: Vec<_> = f.rows().iter().filter_map(|r| r.id()).collect();
+    assert_eq!(ids[ids.len() - 2..], [ID_OPEN_FILE, ID_SAVE_FILE]);
+}
+
+#[test]
+fn a_look_file_edited_by_hand_reads_with_indents_windows_line_ends_and_spaces_after_values() {
+    let text =
+        "  mdplay-look 1\r\n\tscheme light\r\n    colour.page #fdf6e3  \r\n  rows  rounded \r\n";
+    let l = Look::from_file(text).expect("a look");
+    assert_eq!(l.base.scheme, Scheme::Light);
+    assert_eq!(l.colours, vec![("page", [0xfd, 0xf6, 0xe3])]);
+    assert_eq!(l.rows, Rows::Rounded);
+}
+
+#[test]
+fn the_files_selection_colours_hold_over_an_accent_that_rewrites_them() {
+    let l =
+        Look::parse("mdplay-look 1\naccent #ff8800\ncolour.selection #123456\ncolour.on #234567\n");
+    let skin = l.skin(Some([0, 120, 215]), Some([200, 30, 30]));
+    assert_eq!(skin.pal.selection, [0x12, 0x34, 0x56]);
+    assert_eq!(skin.pal.on, [0x23, 0x45, 0x67]);
+    assert_eq!(
+        skin.pal.accent,
+        [0xff, 0x88, 0x00],
+        "the accent is still the file's"
+    );
+}
+
+#[test]
+fn the_accent_is_derived_from_the_files_page_and_panes_not_the_schemes() {
+    let l = Look::parse(
+        "mdplay-look 1\nscheme light\naccent #ff8800\ncolour.page #202020\ncolour.pane #303030\n",
+    );
+    let mut base = scheme_palette(Scheme::Light);
+    base.page = [0x20, 0x20, 0x20];
+    base.pane = [0x30, 0x30, 0x30];
+    let want = mdshared_ui::tokens::accented(&base, [0xff, 0x88, 0x00]);
+    let p = l.skin(None, None).pal;
+    assert_eq!(
+        (p.on, p.selection, p.accent),
+        (want.on, want.selection, want.accent)
+    );
+}
+
+#[test]
+fn a_key_this_version_does_not_know_keeps_the_spaces_at_the_end_of_its_value() {
+    let l = Look::parse("mdplay-look 1\n  later  two words  \n");
+    assert!(
+        l.to_text().contains("later  two words  \n"),
+        "{}",
+        l.to_text()
+    );
+}

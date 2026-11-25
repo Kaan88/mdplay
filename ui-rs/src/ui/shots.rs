@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 119] = [
+const NAMES: [&str; 121] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -79,6 +79,8 @@ const NAMES: [&str; 119] = [
     "look-dialog-150",
     "look-dialog-light",
     "look-dialog-150-max",
+    "look-dialog-file",
+    "look-file-opened",
     "menu-open-150-max",
     "menubar-alt",
     "menubar-row",
@@ -1249,6 +1251,41 @@ fn the_shots_render_and_each_state_looks_different() {
     a.choose(Choice::Look);
     assert!(a.look_open());
     shot("look-dialog-150-max", &mut a);
+
+    // The dialog scrolled to its end: the look file's Open and Save (D-042).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.choose(Choice::Look);
+    a.paint();
+    let f = a.look_form.as_mut().expect("open");
+    assert!(f.focus_row(crate::look::ID_SAVE_FILE));
+    a.dirty = true;
+    shot("look-dialog-file", &mut a);
+
+    // A look file opened: a light scheme in Solarized's colours, over a playing grouped list.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let file = [
+        "mdplay-look 1",
+        "scheme light",
+        "accent #268bd2",
+        "custom #268bd2",
+        "colour.page #fdf6e3",
+        "colour.pane #f5efdc",
+        "colour.bar #eee8d5",
+        "colour.title #eee8d5",
+        "colour.text #586e75",
+        "colour.muted #839496",
+        "colour.line #e4ddc8",
+        "colour.hover #e8e1cc",
+    ];
+    assert!(a.open_look_file(&(file.join("\n") + "\n")));
+    assert_eq!(a.look.colours.len(), 8, "every colour of the file was read");
+    assert_eq!(a.skin.pal.page, [0xfd, 0xf6, 0xe3]);
+    a.pending.clear();
+    shot("look-file-opened", &mut a);
     host(Some((61.0, 245.0, false)));
     let mut a = new_app(1650, 1050, 1.5);
     set_look(&mut a, max);

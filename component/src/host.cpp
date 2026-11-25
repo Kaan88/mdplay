@@ -1284,6 +1284,15 @@ MDP_CATCH(-1)
 }
 void mdp_host_look_set(const char* v) { MDP_TRY g_cfg_look.set(v ? v : ""); MDP_CATCH_VOID
 }
+int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap) { MDP_TRY
+	pfc::string8 path;
+	const char* title = save ? "Save look file" : "Open look file";
+	if (!uGetOpenFileName(core_api::get_main_window(), "mdplay look|*.mdlook|All files|*.*", 0, "mdlook",
+			title, nullptr, path, save ? TRUE : FALSE))
+		return 0;
+	return copy_out(path.c_str(), path.length(), buf, cap);
+MDP_CATCH(-1)
+}
 void mdp_host_log(const char* text) { MDP_TRY console::info(text); MDP_CATCH_VOID
 }
 void mdp_host_shutdown(void) { MDP_TRY

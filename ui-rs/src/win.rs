@@ -377,6 +377,43 @@ fn sync_cursor() {
     }
 }
 
+/// A look file opened or saved (D-042): the dialog is modal and runs a message loop, so it is
+/// shown with no borrow of the app and with the mouse released. What fails is said in
+/// foobar2000's console; the look is left as it was.
+fn look_file(save: bool) {
+    let hwnd = HWND_MAIN.get() as HWND;
+    if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
+        unsafe { ReleaseCapture() };
+    }
+    let Some(path) = host::look_file_dialog(save) else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    if save {
+        // The window went while the dialog was up: nothing is written over the file.
+        let Some(text) = with_app(|a| a.look_file_text()) else {
+            return;
+        };
+        if std::fs::write(&path, text).is_err() {
+            host::log(&format!(
+                "mdplay: could not save the look to {}",
+                path.display()
+            ));
+        }
+    } else {
+        let Some(text) = crate::look::Look::read_file(&path) else {
+            host::log(&format!(
+                "mdplay: could not read a look from {} (unreadable, over 4 KiB or not UTF-8)",
+                path.display()
+            ));
+            return;
+        };
+        if with_app(|a| a.open_look_file(&text)) == Some(false) {
+            host::log(&format!("mdplay: {} is not a look file", path.display()));
+        }
+    }
+}
+
 /// Runs the host calls the UI queued, outside any borrow of the app, then refreshes.
 fn run_actions() {
     loop {
@@ -485,6 +522,7 @@ fn run_actions() {
                         }
                     }
                 }
+                Action::LookFile(save) => look_file(save),
                 Action::Frame(on) => {
                     CUSTOM_FRAME.set(on);
                     let hwnd = HWND_MAIN.get() as HWND;
