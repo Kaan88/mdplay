@@ -3,7 +3,7 @@
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
 `docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-25 on `main`, through
-D-040 (mdplay's own spectrum and peak meter), with shared `main` 80fa8b4 pinned.
+D-041 (Phase 5 dropped, foo_webview2 hosted), with shared `main` 80fa8b4 pinned.
 
 ## Branches
 
@@ -102,8 +102,8 @@ Not verified:
 - **The playlists manager element in foobar2000**, a locked playlist, many tabs scrolled by hand,
   a click with jitter, a real pointer's drag and its undo, **files dropped from Explorer**
   (`mdp_host_pl_add_paths` never ran): fake host and posted messages only.
-- **Hosted elements**: only the Console (Windows) and the Spectrum (Wine, not moving) hosted; a
-  press in one, activation, Cards' insets, frost beside one: unit tests and shots only.
+- **Hosted elements**: the Console and foo_webview2 with the owner's visualiser (Windows, D-041),
+  the Spectrum (Wine); a press in one, activation, Cards' insets, frost beside one: unit tests and shots only.
 - **The title bar by hand** (snap flyout, drag, system menu, hover, auto-hide taskbar), **memory
   over Default UI**, **`override_statusbar_text`**, **placement restore**: unchecked.
 
@@ -125,7 +125,8 @@ Not verified:
 - **A hosted element's colours are its own reading of ours**: the Console lightens the page it is
   given for its log box (D-039); one drawn with Direct2D is not frosted. **Two "Console"s, "Spectrum"s**: mdplay's own and foobar2000's elements
   share names in the layout menu and the tabs (the owner's call, D-039).
-- **The spectrum's lowest bars pair up** (a bin is 21.5 Hz); minimized, it holds the stream (D-040).
+- **foo_webview2 minimizes the testbed window** after start, not via `hide` (D-041). **The
+  spectrum's lowest bars pair up** (a bin is 21.5 Hz); minimized, it holds the stream (D-040).
 - **The art column has no setting** (hide, size), and **a cover changed on disk shows after a
   restart** (D-021). Covers smaller than 88 px are drawn at their own size, not enlarged.
 - **The cover accent needs the art column** (a flat view, a narrow window or a hidden playlist
@@ -144,6 +145,5 @@ Not verified:
 
 ## Next
 
-1. **The owner looks at L1 to L7 and what followed** (each passed milestone's DLL is installed).
-2. Phase 4's rest (`docs/PLAN.md`): the owner's WebView panels checked as they are; then Phase 5,
-   mdplay's own WebView element; last, the full Wine check (D-019).
+1. **The owner looks** at what each milestone installed, and at foo_webview2 on screen (D-041).
+2. Phase 7's polish (Phase 6 is foo_librespot's); last, the full Wine check (D-019).

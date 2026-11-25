@@ -142,7 +142,9 @@ No version has been released yet: rename this section when the first one is, and
   everything, before the first release.
 - The layout lives in foobar2000's configuration and is not exported to or imported from a file;
   tabs are switched with the mouse only. While editing, a pane's name sits faintly over the top
-  left of what it shows, and is drawn solid when the pointer is over it. Elements other than the playlist are placeholders that show their name.
+  left of what it shows, and is drawn solid when the pointer is over it.
+- WebView panels run in foo_webview2, hosted like any Default UI element; mdplay's own WebView
+  element, once planned, was dropped (D-041).
 - The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
   yet. Tracks cannot be dragged out of mdplay; a left click on a header does not select its
   album and albums cannot be collapsed; the playing row is not scrolled into view. A cover changed

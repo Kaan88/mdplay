@@ -1201,3 +1201,28 @@ Known: the stream's resolution makes the lowest bars pairs of equal height (a bi
 
 Would overturn it: the owner wanting a finer bass (a larger FFT, a few more microseconds a frame),
 a separate peak meter element, different ranges, or the cost while playing growing past the budget.
+
+## D-041. No WebView element of mdplay's own; foobar2000's WebView2 panel is hosted instead
+
+**2026-11-25.** Replaces the plan's Phase 5 (`docs/PLAN.md`), which would have built mdplay's
+own WebView2 element with a sample-exact visualiser feed. The owner dropped it: the panels they
+use run in foo_webview2, which mdplay hosts as any Default UI element (D-039), and a check that
+it loads there is enough.
+
+- **Checked** in the testbed with foo_webview2 0.3.29 (x64, from foobar2000.org) and the owner's
+  `visualizer_pro.html`: offered under Utility in the layout menu, placed in a pane, the page
+  loaded and read foobar2000 through its API (the track's name), kept across restarts, cut
+  around the open palette.
+- **No new dependency**: mdplay links nothing of WebView2.
+
+Known: with foo_webview2 in the layout, the off-screen testbed window is minimized between 0.1
+and 7 s after start. foobar2000 does not ask mdplay to hide (the shim logs every `hide` and
+`activate`); the window's position and the page loaded are not the cause; without the component
+it stays as it was, and a start without the hidden window style is minimized all the same.
+Whether a window on screen does the same is not known.
+
+Wine: whether foo_webview2's WebView2 runs under Wine is not checked here; it waits for the
+one Wine check before the first release (Phase 8, D-019), and mdplay has no fallback for it.
+
+Would overturn it: the owner wanting the visualiser fed by mdplay after all, or foo_webview2
+failing to run under mdplay.

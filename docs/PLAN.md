@@ -6,7 +6,8 @@ What mdplay is, what it is not, the budgets, and the phases. The decisions behin
 ## What it is
 
 A foobar2000 **user interface component** (like Default UI, `foo_ui_std`) with the owner's own look,
-custom-drawn with markdown-shared-rs, later hosting the owner's WebView panels. foobar2000 keeps
+custom-drawn with markdown-shared-rs, hosting the owner's WebView panels through foo_webview2
+(D-041). foobar2000 keeps
 doing everything else, so its stock behaviour and every installed component come for free (D-001).
 
 - **Target:** foobar2000 2.26+ **x64**, portable install at `Desktop\foobar2000` (D-002). An x86
@@ -78,9 +79,9 @@ component's commands, Spotify via foo_librespot.
 - Hosted DUI elements (Phase 4) keep their own rendering: elements that draw with Direct2D
   (several visualisations) stay broken under Wine. mdplay's own built-in replacements (spectrum,
   peak meter) drawn with the Painter are the Wine answer, so they are in Phase 4.
-- WebView2 under Wine is unreliable. Phase 5 must check it first; if it fails, the WebView element
-  on Wine uses a fallback (e.g. render the panel in an external Linux-native webview window, or
-  skip panels on Wine).
+- WebView2 under Wine is unreliable. foo_webview2's panels are hosted, not mdplay's (D-041), so
+  whether they run under Wine is checked in Phase 8 (D-019); they may simply not, and mdplay has
+  no fallback of its own for them.
 - Testing: a Wine prefix with a copy of foobar2000 (Linux machine or WSL2 + WSLg); scripts like
   the Windows testbed, off-screen and silent.
 
@@ -142,15 +143,16 @@ The owner's look from `mockup/html`, as a setting with their choice as the defau
       Spectrum, Peak meter, Album art, ...) and components' (foo_webview2 panels, waveform minibar, OpenLyrics, ...)
 - [x] Feed them mdplay's theme through the element callback (colours, fonts, dark mode), so they match (D-039)
 - [x] Built-in spectrum and peak meter drawn with the Painter (Wine-safe replacements for Direct2D visualisations) (D-040)
-- [ ] The owner's current WebView panels keep working as-is at this point
+- [x] The owner's current WebView panels keep working as-is at this point (D-041; foo_webview2 hosted; off-screen testbed, on screen unverified)
 
-### 5. mdplay WebView element (better visualizer feed)
-- [ ] mdplay's own WebView2 element, API-compatible with foo_uie_webview/foo_webview2 (`getFormattedText`,
-      `getArtwork`, `requestSharedBuffer`, `onTimer`, `onPlaybackNewTrack`, ...), so the same HTML files run
-- [ ] Feed from `visualisation_stream::get_chunk_absolute`: exactly the samples since the last read, by
+### 5. mdplay WebView element (better visualizer feed): dropped (D-041), foo_webview2 is hosted instead
+Kept as a record of what was dropped, not to be built:
+- ~~mdplay's own WebView2 element, API-compatible with foo_uie_webview/foo_webview2 (`getFormattedText`,
+      `getArtwork`, `requestSharedBuffer`, `onTimer`, `onPlaybackNewTrack`, ...), so the same HTML files run~~
+- ~~Feed from `visualisation_stream::get_chunk_absolute`: exactly the samples since the last read, by
       timestamp, with `Position`, `StreamId` (new track/seek) and `Latency` in `additionalData`; tick at display
-      rate; explicit pause/stop events; optional pre-DSP tap. Ends the overlap guessing and seam matching.
-- [ ] Small patch to `visualizer_pro.html` to prefer `Position` when present (still works under foo_webview2)
+      rate; explicit pause/stop events; optional pre-DSP tap. Ends the overlap guessing and seam matching.~~
+- ~~Small patch to `visualizer_pro.html` to prefer `Position` when present (still works under foo_webview2)~~
 
 ### 6. Spotify
 - [ ] foo_librespot stays a separate component (already works on x64)
