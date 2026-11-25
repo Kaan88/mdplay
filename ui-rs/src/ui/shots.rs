@@ -9,7 +9,7 @@ use crate::layout::{Layout, Splitter};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 56] = [
+const NAMES: [&str; 58] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -66,6 +66,8 @@ const NAMES: [&str; 56] = [
     "look-dialog",
     "look-dialog-150",
     "look-dialog-light",
+    "look-dialog-150-max",
+    "menu-open-150-max",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -930,6 +932,27 @@ fn the_shots_render_and_each_state_looks_different() {
     a.choose(Choice::Look);
     assert!(a.look_open());
     shot("look-dialog-light", &mut a);
+
+    // The frame-time worst case of the soft shadows: at 150%, the largest corners and the
+    // strongest shadows the dialog allows, the dialog over the window and the menu open.
+    let max = |l: &mut crate::look::Look| {
+        l.base.radius = 10.0;
+        l.base.shadow = 1.0;
+    };
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1650, 1050, 1.5);
+    set_look(&mut a, max);
+    a.choose(Choice::Look);
+    assert!(a.look_open());
+    shot("look-dialog-150-max", &mut a);
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1650, 1050, 1.5);
+    set_look(&mut a, max);
+    click_at(&mut a, lay.menu.cx(), lay.menu.cy());
+    a.paint();
+    assert!(a.menu.is_some(), "the menu opened");
+    shot("menu-open-150-max", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();
