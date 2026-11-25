@@ -573,6 +573,12 @@ pub struct App {
     /// The backdrop behind the bars: what the compositor was asked for, the key and the
     /// frosted areas of the last frame (shared `frost`, L7).
     frost: mdshared_ui::frost::Frost,
+    /// With the whole window frosted: the panes' areas of the last frame, device px.
+    frost_panes: Vec<frost::Area>,
+    /// With the whole window frosted: the playlist's pane's areas of the last frame, device px.
+    frost_playlist: Vec<frost::Area>,
+    /// With Cards and the whole window frosted: the side of a card's corner square, device px.
+    frost_corner: usize,
     /// Type-to-find's letters so far (Phase 3's inline search).
     find: find::Find,
     /// A press on a playlist row, and the drag it may become (D-036).
@@ -664,6 +670,9 @@ impl App {
             maximized: false,
             focused: false,
             frost: Default::default(),
+            frost_panes: Vec::new(),
+            frost_playlist: Vec::new(),
+            frost_corner: 0,
             find: Default::default(),
             row_drag: None,
             row_drop_pls: None,
@@ -1400,7 +1409,11 @@ impl App {
         );
 
         // The chrome is drawn and nothing is over it yet: it is marked for the backdrop (L7).
-        self.frost.areas = frost::mark_chrome(&mut p, &chrome);
+        let marked = frost::mark_chrome(&mut p, &chrome);
+        self.frost.areas = marked.bars;
+        self.frost_panes = marked.panes;
+        self.frost_playlist = marked.playlist;
+        self.frost_corner = marked.corner;
         // A closed menu's pixels fade out over what is there now (a menu opening drops them).
         if let Some((ghost, n)) = &self.moving.ghost {
             let g = anim.value_from(("menu-out", *n), 1.0_f32, 0.0, mo.exit);

@@ -487,6 +487,52 @@ fn the_backdrop_is_acrylic_to_the_art_pane_by_default_saved_and_chosen_in_the_di
     assert_eq!(form(&l).value(ID_REACH), Some(Value::Choice(0)));
 }
 
+#[test]
+fn the_panes_and_the_playlist_let_through_their_own_amounts_saved_and_set_in_the_dialog() {
+    use theme::Reach;
+    let d = Look::default();
+    assert_eq!((d.pane_frost, d.playlist_frost), (35, 35));
+    let s = d.skin(None, None);
+    assert_eq!((s.pane_frost, s.playlist_frost), (35, 35));
+    let l = Look {
+        reach: Reach::Window,
+        pane_frost: 50,
+        playlist_frost: 0,
+        ..Look::default()
+    };
+    let text = l.to_text();
+    assert!(
+        text.contains("reach window") && text.contains("pane-frost 50"),
+        "{text}"
+    );
+    assert!(text.contains("playlist-frost 0"), "{text}");
+    let back = Look::parse(&text);
+    assert_eq!(
+        (back.reach, back.pane_frost, back.playlist_frost),
+        (Reach::Window, 50, 0)
+    );
+    let s = back.skin(None, None);
+    assert_eq!((s.pane_frost, s.playlist_frost), (50, 0));
+    // Over 100 is 100; what is not a number keeps the default.
+    let odd = Look::parse(&text.replace("playlist-frost 0", "playlist-frost 250"));
+    assert_eq!(odd.playlist_frost, 100);
+    let odd = Look::parse(&text.replace("playlist-frost 0", "playlist-frost lots"));
+    assert_eq!(odd.playlist_frost, 35);
+    // The dialog's rows.
+    let mut l = Look::default();
+    assert!(l.set(ID_REACH, &Value::Choice(2)));
+    assert_eq!(l.reach, Reach::Window);
+    assert!(l.set(ID_PANE_FROST, &Value::Number(70)));
+    assert!(l.set(ID_PLAYLIST_FROST, &Value::Number(120)));
+    assert_eq!((l.pane_frost, l.playlist_frost), (70, 100));
+    assert!(l.set(ID_PLAYLIST_FROST, &Value::Number(-5)));
+    assert_eq!(l.playlist_frost, 0);
+    let f = form(&l);
+    assert_eq!(f.value(ID_REACH), Some(Value::Choice(2)));
+    assert_eq!(f.value(ID_PANE_FROST), Some(Value::Number(70)));
+    assert_eq!(f.value(ID_PLAYLIST_FROST), Some(Value::Number(0)));
+}
+
 // ---- the look file (D-042) ----
 
 #[test]

@@ -133,6 +133,250 @@ fn the_bars_status_and_art_pane_are_marked_and_the_playlist_is_not() {
 }
 
 #[test]
+fn the_whole_window_keys_the_panes_and_the_playlist_apart_each_with_its_own_veil() {
+    let (a, _) = frosted(|l| {
+        l.reach = Reach::Window;
+        l.pane_frost = 40;
+        l.playlist_frost = 0;
+    });
+    let pl = a.playlist_rect().expect("a playlist");
+    assert_eq!(alpha(&a, pl.cx(), pl.cy()), MARK, "the playlist is marked");
+    let art = a
+        .lay
+        .element_rect(a.main_rect(), "album-art")
+        .expect("an art pane");
+    assert_eq!(alpha(&a, art.cx(), art.cy()), MARK, "the art pane");
+    // Every pixel is frosted but the dividers between the panes, drawn lines that stay opaque.
+    let mut panes = Vec::new();
+    super::leaves(&a.lay.solve(a.main_rect()), &mut panes);
+    let b = a.bitmap();
+    let w = b.width as usize;
+    let inside = |r: &Rect, x: usize, y: usize| {
+        let (x, y) = (x as f32 / a.scale, y as f32 / a.scale);
+        x >= r.x.ceil() && x + 1.0 <= r.right().floor() && y >= r.y.ceil() && y + 1.0 <= r.bottom()
+    };
+    for (i, c) in b.pixels.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (i % w, i / w);
+        if c[3] == 255 {
+            assert!(
+                y as f32 >= a.main_rect().y && !panes.iter().any(|r| inside(r, x, y)),
+                "an opaque pixel at {x},{y} is in a pane or the bars"
+            );
+        }
+    }
+    assert_eq!(all_alphas(&a), vec![MARK, 255]);
+    // The playlist's pane is a layer of its own, the other panes another; the art pane is the
+    // bars'.
+    let (pk, pareas) = a.frosted_playlist().expect("the playlist keyed");
+    let (sk, sareas) = a.frosted_panes().expect("the panes keyed");
+    let dev = |v: f32| (v * a.scale) as usize;
+    let holds = |areas: &[Area], x: f32, y: f32| {
+        areas
+            .iter()
+            .any(|r| r.0 <= dev(x) && dev(x) < r.2 && r.1 <= dev(y) && dev(y) < r.3)
+    };
+    assert!(holds(pareas, pl.cx(), pl.cy()));
+    assert!(
+        !holds(sareas, pl.cx(), pl.cy()),
+        "not among the other panes"
+    );
+    assert!(!holds(pareas, art.cx(), art.cy()) && !holds(sareas, art.cx(), art.cy()));
+    let (page, back) = (a.skin.pal.page, a.skin.backdrop);
+    assert_eq!(
+        pk,
+        Key::new(page, 255),
+        "at 0% the playlist is the page colour, solid"
+    );
+    assert_eq!(sk, Key::new(page, super::pane_veil(back, 40)));
+    assert!(
+        frost::veil(back) < super::pane_veil(back, 40),
+        "the panes let through less than the bars"
+    );
+    // Adjusted, the playlist's veil follows; at 100% it lets through as much as the bars.
+    let mut b = a;
+    b.look.playlist_frost = 100;
+    b.apply_look();
+    b.paint();
+    let (pk, _) = b.frosted_playlist().expect("keyed");
+    assert_eq!(pk, Key::new(page, frost::veil(back)));
+}
+
+#[test]
+fn with_the_playlist_in_a_hidden_tab_no_pane_is_keyed_as_the_playlist() {
+    let (mut a, _) = frosted(|l| l.reach = Reach::Window);
+    assert!(a.frosted_playlist().is_some());
+    a.lay =
+        crate::layout::Layout::parse("(mdplay-layout 1 (tabs 1 (slot playlist) (slot console)))")
+            .expect("a layout");
+    a.dirty = true;
+    a.paint();
+    assert_eq!(a.frosted_playlist(), None, "the console shows");
+    assert!(a.frosted_panes().is_some(), "the stack is a pane");
+}
+
+#[test]
+fn with_cards_the_whole_window_leaves_the_playlists_card_marked() {
+    let (a, _) = frosted(|l| {
+        l.reach = Reach::Window;
+        l.depth = crate::theme::Depth::Cards;
+    });
+    let pl = a.playlist_rect().expect("a playlist");
+    assert_eq!(alpha(&a, pl.cx(), pl.cy()), MARK, "the playlist's card");
+    assert!(a.frosted_playlist().is_some());
+}
+
+#[test]
+fn the_bars_or_side_reach_key_no_panes() {
+    for reach in [Reach::Bars, Reach::Side] {
+        let (a, _) = frosted(|l| l.reach = reach);
+        assert_eq!(a.frosted_panes(), None, "{reach:?}");
+        assert_eq!(a.frosted_playlist(), None, "{reach:?}");
+    }
+}
+
+/// What the window sends for `area` of `a`'s frame: its pixels copied out and keyed.
+fn sent(a: &App, area: Area) -> Vec<u32> {
+    let w = a.bitmap().width as usize;
+    let px: Vec<u32> = a
+        .bitmap()
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
+        .collect();
+    let mut buf: Vec<u32> = (area.1..area.3)
+        .flat_map(|y| px[y * w + area.0..y * w + area.2].iter().copied())
+        .collect();
+    a.key_sent(area, &mut buf);
+    buf
+}
+
+/// Whether two device-px areas share a pixel.
+fn meet(p: &Area, q: &Area) -> bool {
+    frost::overlap(*p, *q).is_some()
+}
+
+#[test]
+fn every_frosted_pixel_is_sent_once() {
+    for depth in [
+        crate::theme::Depth::TonesShadows,
+        crate::theme::Depth::Cards,
+    ] {
+        let (a, _) = frosted(|l| {
+            l.reach = Reach::Window;
+            l.depth = depth;
+        });
+        let sends = a.frost_sends();
+        for (i, p) in sends.iter().enumerate() {
+            for q in &sends[i + 1..] {
+                assert!(!meet(p, q), "{depth:?}: {p:?} and {q:?} sent twice");
+            }
+        }
+        // Every pane and the playlist lie in what is sent.
+        let (_, panes) = a.frosted_panes().expect("panes");
+        let (_, pl) = a.frosted_playlist().expect("the playlist");
+        for r in panes.iter().chain(pl) {
+            assert!(
+                sends
+                    .iter()
+                    .any(|s| s.0 <= r.0 && s.1 <= r.1 && r.2 <= s.2 && r.3 <= s.3),
+                "{depth:?}: {r:?} not sent"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_area_given_twice_is_sent_once_and_not_left_out() {
+    let (mut a, _) = frosted(|l| l.reach = Reach::Window);
+    let pane = a.frosted_panes().expect("panes").1[0];
+    a.frost_playlist = vec![pane];
+    let sends = a.frost_sends();
+    assert_eq!(sends.iter().filter(|s| **s == pane).count(), 1, "{sends:?}");
+}
+
+#[test]
+fn with_cards_a_cards_rounded_corner_is_keyed_as_the_bars_and_its_inside_as_its_pane() {
+    let (a, _) = frosted(|l| {
+        l.reach = Reach::Window;
+        l.depth = crate::theme::Depth::Cards;
+        l.playlist_frost = 0;
+    });
+    let (bars, _) = a.frosted().expect("frosted");
+    let bars = *bars;
+    let (pk, pl) = a.frosted_playlist().expect("the playlist");
+    let card = pl[0];
+    let w = a.bitmap().width as usize;
+    let at = |x: usize, y: usize| {
+        let o = (y * w + x) * 4;
+        let b = &a.bitmap().pixels[o..o + 4];
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+    };
+    // Sent within the area it lies in (with Cards, the bars' area of the cards).
+    let area = *a
+        .frost_sends()
+        .iter()
+        .find(|s| s.0 <= card.0 && s.1 <= card.1 && card.2 <= s.2 && card.3 <= s.3)
+        .expect("sent");
+    let buf = sent(&a, area);
+    let got = |x: usize, y: usize| buf[(y - area.1) * (area.2 - area.0) + (x - area.0)];
+    // The very corner pixel is the rounding's: the bars' tone, keyed as the gap beside it is.
+    let corner = at(card.0, card.1);
+    assert_eq!(corner >> 24, u32::from(MARK));
+    assert_eq!(
+        got(card.0, card.1),
+        bars.apply(corner),
+        "the corner is the bars'"
+    );
+    let inside = at((card.0 + card.2) / 2, (card.1 + card.3) / 2);
+    assert_eq!(
+        got((card.0 + card.2) / 2, (card.1 + card.3) / 2),
+        pk.apply(inside),
+        "the card's inside is the playlist's"
+    );
+    assert_ne!(bars.apply(corner), pk.apply(corner), "the two keys differ");
+}
+
+#[test]
+fn the_art_pane_in_a_tab_stack_is_the_bars_tabs_and_all() {
+    let (mut a, _) = frosted(|l| l.reach = Reach::Window);
+    a.lay = crate::layout::Layout::parse(
+        "(mdplay-layout 1 (split h 0.3 0 0.7 0 (tabs 0 (slot album-art) (slot console))          (slot playlist)))",
+    )
+    .expect("a layout");
+    a.dirty = true;
+    a.paint();
+    let mut leaves = Vec::new();
+    super::leaves(&a.lay.solve(a.main_rect()), &mut leaves);
+    let stack = leaves[0];
+    let dev = |v: f32| (v * a.scale) as usize;
+    let (bars_k, bars) = a.frosted().expect("frosted");
+    assert!(
+        bars.iter()
+            .any(|r| r.0 == dev(stack.x) && r.1 == dev(stack.y) && r.3 == dev(stack.bottom())),
+        "the stack, tab strip and all, is in the bars' layer"
+    );
+    let _ = bars_k;
+    assert_eq!(a.frosted_panes(), None, "no other pane");
+    assert!(a.frosted_playlist().is_some());
+    assert_eq!(alpha(&a, stack.cx(), stack.y + 4.0), MARK, "the tab strip");
+}
+
+#[test]
+fn in_layout_editing_mode_the_panes_are_opaque() {
+    let (mut a, _) = frosted(|l| l.reach = Reach::Window);
+    assert!(a.frosted_panes().is_some());
+    a.editing = true;
+    a.dirty = true;
+    a.paint();
+    assert_eq!(a.frosted_panes(), None);
+    assert_eq!(a.frosted_playlist(), None);
+    let pl = a.playlist_rect().expect("a playlist");
+    assert_eq!(alpha(&a, pl.cx(), pl.cy()), 255, "the playlist is opaque");
+}
+
+#[test]
 fn reaching_the_bars_only_leaves_the_art_pane_opaque() {
     let (a, _) = frosted(|l| l.reach = Reach::Bars);
     let lay = a.geom();

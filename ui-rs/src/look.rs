@@ -82,6 +82,11 @@ pub struct Look {
     /// What shows behind the bars, and how far (L7).
     pub backdrop: Backdrop,
     pub reach: Reach,
+    /// With the whole window frosted: how much of the bars' backdrop the panes let through (%).
+    pub pane_frost: u8,
+    /// With the whole window frosted: how much the playlist's pane lets through (%), apart from
+    /// the other panes; 0 is the page colour, solid.
+    pub playlist_frost: u8,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Colours a look file sets over the scheme's (`colour.page #202020`), in [`COLOURS`]'
@@ -116,6 +121,8 @@ impl Default for Look {
             titlebar: TitleBar::Custom,
             backdrop: Backdrop::Acrylic,
             reach: Reach::Side,
+            pane_frost: DEFAULT_PANE_FROST,
+            playlist_frost: DEFAULT_PANE_FROST,
             custom: theme::ACCENT,
             colours: Vec::new(),
             extra: Vec::new(),
@@ -171,6 +178,8 @@ impl Look {
         pairs.push(("titlebar".into(), titlebar_name(self.titlebar).into()));
         pairs.push(("backdrop".into(), self.backdrop.key().into()));
         pairs.push(("reach".into(), reach_name(self.reach).into()));
+        pairs.push(("pane-frost".into(), self.pane_frost.to_string()));
+        pairs.push(("playlist-frost".into(), self.playlist_frost.to_string()));
         pairs.push(("custom".into(), hex(self.custom)));
         for (name, c) in &self.colours {
             pairs.push((format!("{COLOUR_KEY}{name}"), hex(*c)));
@@ -221,6 +230,14 @@ impl Look {
             "reach" => match REACHES.iter().find(|r| reach_name(**r) == value) {
                 Some(r) => self.reach = *r,
                 None => return true,
+            },
+            "pane-frost" => match value.parse::<u8>() {
+                Ok(n) => self.pane_frost = n.min(100),
+                Err(_) => return true,
+            },
+            "playlist-frost" => match value.parse::<u8>() {
+                Ok(n) => self.playlist_frost = n.min(100),
+                Err(_) => return true,
             },
             "custom" => {
                 if let Some(c) = parse_hex(value) {
@@ -331,6 +348,8 @@ impl Look {
             cap_hover: cap_hover(self.base.scheme, pal.bar),
             backdrop: self.backdrop,
             reach: self.reach,
+            pane_frost: self.pane_frost,
+            playlist_frost: self.playlist_frost,
         }
     }
 
@@ -446,6 +465,10 @@ impl Look {
                     self.reach = *r;
                 }
             }
+            (ID_PANE_FROST, Value::Number(n)) => self.pane_frost = (*n).clamp(0, 100) as u8,
+            (ID_PLAYLIST_FROST, Value::Number(n)) => {
+                self.playlist_frost = (*n).clamp(0, 100) as u8;
+            }
             (ID_SUBMENU_DELAY, Value::Number(n)) => {
                 self.base.submenu_delay_ms = (*n).clamp(0, MAX_SUBMENU_DELAY as i32) as u32;
             }
@@ -487,14 +510,18 @@ const TRANSPORTS: [Transport; 2] = [Transport::Separate, Transport::Toggle];
 const SEEKS: [SeekBar; 3] = [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying];
 const ENTRANCES: [Entrance; 2] = [Entrance::Unfold, Entrance::Drop];
 const TITLEBARS: [TitleBar; 2] = [TitleBar::Windows, TitleBar::Custom];
-const REACHES: [Reach; 2] = [Reach::Bars, Reach::Side];
+const REACHES: [Reach; 3] = [Reach::Bars, Reach::Side, Reach::Window];
 
 fn reach_name(r: Reach) -> &'static str {
     match r {
         Reach::Bars => "chrome",
         Reach::Side => "side",
+        Reach::Window => "window",
     }
 }
+
+/// How much of the bars' backdrop the panes let through with the whole window frosted.
+pub const DEFAULT_PANE_FROST: u8 = 35;
 
 fn titlebar_name(t: TitleBar) -> &'static str {
     match t {
@@ -658,6 +685,8 @@ pub(crate) const ID_BACKDROP: u32 = 18;
 pub(crate) const ID_REACH: u32 = 19;
 pub(crate) const ID_OPEN_FILE: u32 = 20;
 pub(crate) const ID_SAVE_FILE: u32 = 21;
+pub(crate) const ID_PANE_FROST: u32 = 22;
+pub(crate) const ID_PLAYLIST_FROST: u32 = 23;
 
 /// The accent choice's index: Teal (the theme's own), System, Album art, Custom.
 fn accent_index(a: AccentFrom) -> usize {
@@ -700,9 +729,29 @@ pub fn form(look: &Look) -> Form {
         Row::choice(
             ID_REACH,
             "Backdrop reaches",
-            &["Bars", "Bars and art pane"],
+            &["Bars", "Bars and art pane", "Whole window"],
             REACHES.iter().position(|r| *r == look.reach).unwrap_or(1),
         ),
+        Row::number(
+            ID_PANE_FROST,
+            "Through the panes",
+            i32::from(look.pane_frost.min(100)),
+            0,
+            100,
+        )
+        .step(5)
+        .unit("%")
+        .help("With the whole window: how much of the bars' backdrop shows through the panes."),
+        Row::number(
+            ID_PLAYLIST_FROST,
+            "Through the playlist",
+            i32::from(look.playlist_frost.min(100)),
+            0,
+            100,
+        )
+        .step(5)
+        .unit("%")
+        .help("The playlist's pane on its own; at 0% it is solid."),
         Row::header("Shape"),
         Row::number(ID_RADIUS, "Corners", b.radius.round() as i32, 0, 10).unit("px"),
         Row::number(

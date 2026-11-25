@@ -26,6 +26,12 @@ pub(super) struct Chrome {
     /// With the Cards depth: the area the cards stand in, whose gaps are chrome, and each card
     /// (logical px), opaque but for the bars' tone left in its rounded-off corners.
     pub cards: Option<(Rect, Vec<Rect>)>,
+    /// With the whole window frosted: the panes (logical px), keyed with their own, heavier veil
+    /// (`App::frosted_panes`). With Cards these are the cards, left marked.
+    pub panes: Vec<Rect>,
+    /// With the whole window frosted: the pane showing the playlist, keyed with a veil of its own
+    /// (`App::frosted_playlist`); one of the cards with Cards.
+    pub playlist: Vec<Rect>,
     /// The bars' tone, what a card's rounded-off corner is filled with.
     pub bar: Rgb,
     /// A card's corner radius (logical px): only within that of each corner is the bars' tone
@@ -68,19 +74,157 @@ impl App {
         self.frost.key().map(|k| (k, self.frost.areas.as_slice()))
     }
 
+    /// The panes' key and areas with the whole window frosted: the page colour taken out, with a
+    /// veil that lets through `pane_frost` percent of what the bars let through. None otherwise.
+    pub fn frosted_panes(&self) -> Option<(Key, &[Area])> {
+        self.pane_layer(&self.frost_panes, self.skin.pane_frost)
+    }
+
+    /// The playlist's pane's key and areas with the whole window frosted, as `frosted_panes`
+    /// with `playlist_frost` percent: at 0 the page colour, solid. None otherwise.
+    pub fn frosted_playlist(&self) -> Option<(Key, &[Area])> {
+        self.pane_layer(&self.frost_playlist, self.skin.playlist_frost)
+    }
+
+    /// The areas the window sends keyed (device px): the bars' and, of the panes and the
+    /// playlist, those outside them (with Cards the cards lie in the bars' area). Each pixel is
+    /// in one area, sent once.
+    pub fn frost_sends(&self) -> Vec<Area> {
+        let bars = self.frosted().map_or(&[][..], |(_, a)| a);
+        let all: Vec<Area> = bars
+            .iter()
+            .chain(
+                [self.frosted_panes(), self.frosted_playlist()]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|(_, a)| a.iter()),
+            )
+            .copied()
+            .collect();
+        let within = |p: &Area, b: &Area| b.0 <= p.0 && b.1 <= p.1 && p.2 <= b.2 && p.3 <= b.3;
+        // An area inside another (the art card, the cards, in the cards' area) goes with it.
+        all.iter()
+            .enumerate()
+            .filter(|(i, p)| {
+                !all.iter()
+                    .enumerate()
+                    .any(|(j, b)| j != *i && within(p, b) && (p != &b || j < *i))
+            })
+            .map(|(_, p)| *p)
+            .collect()
+    }
+
+    /// Keys `buf`, the frame's pixels of `area` (device px, inside the frame) copied out as they
+    /// were drawn, rows of its width: each marked pixel with its layer's key, once. A pane's or
+    /// the playlist's pixels take theirs, but for the bars' tone the rounding left in a card's
+    /// corners, which is the bars' as are the rest.
+    pub fn key_sent(&self, area: Area, buf: &mut [u32]) {
+        let Some((bars, _)) = self.frosted() else {
+            return;
+        };
+        let (w, h) = (area.2 - area.0, area.3 - area.1);
+        let local = |r: &Area| {
+            frost::overlap(*r, area)
+                .map(|o| (o.0 - area.0, o.1 - area.1, o.2 - area.0, o.3 - area.1))
+        };
+        let layers: Vec<(Key, &[Area])> = [self.frosted_panes(), self.frosted_playlist()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let holes: Vec<Area> = layers
+            .iter()
+            .flat_map(|(_, rs)| rs.iter().filter_map(local))
+            .collect();
+        key_outside(bars, buf, w, h, &holes);
+        for (key, rs) in &layers {
+            for r in rs.iter().filter_map(local) {
+                frost::key_out(key, buf, w, r);
+            }
+        }
+        let c = self.frost_corner;
+        if c == 0 {
+            return;
+        }
+        let [r0, g0, b0] = self.skin.pal.bar;
+        let bar = (u32::from(r0) << 16) | (u32::from(g0) << 8) | u32::from(b0);
+        let mark = u32::from(frost::MARK) << 24;
+        let stride = self.bmp.width as usize;
+        for d in layers.iter().flat_map(|(_, rs)| rs.iter()) {
+            let (cw, ch) = (
+                c.min(d.2.saturating_sub(d.0)),
+                c.min(d.3.saturating_sub(d.1)),
+            );
+            let (right, foot) = (d.2.saturating_sub(cw), d.3.saturating_sub(ch));
+            let squares = [(d.0, d.1), (right, d.1), (d.0, foot), (right, foot)];
+            for (x, y) in squares {
+                let Some(s) = frost::overlap((x, y, x + cw, y + ch), area) else {
+                    continue;
+                };
+                for y in s.1..s.3 {
+                    for x in s.0..s.2 {
+                        let o = (y * stride + x) * 4;
+                        let v = u32::from_le_bytes([
+                            self.bmp.pixels[o],
+                            self.bmp.pixels[o + 1],
+                            self.bmp.pixels[o + 2],
+                            self.bmp.pixels[o + 3],
+                        ]);
+                        if v & 0xff00_0000 == mark && v & 0xff_ffff == bar {
+                            buf[(y - area.1) * w + (x - area.0)] = bars.apply(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Areas keyed against the page colour, letting through `percent` of what the bars do.
+    fn pane_layer<'a>(&self, areas: &'a [Area], percent: u8) -> Option<(Key, &'a [Area])> {
+        if areas.is_empty() {
+            return None;
+        }
+        self.frost.key()?;
+        Some((
+            Key::new(self.skin.pal.page, pane_veil(self.skin.backdrop, percent)),
+            areas,
+        ))
+    }
+
     /// What the backdrop needs of the frame about to be drawn in `lay`.
     pub(super) fn chrome(&self, lay: &Lay) -> Chrome {
         let on = self.frost.key().is_some();
         let mut rects = Vec::new();
         let mut cards = None;
+        let mut panes = Vec::new();
+        let mut playlist = Vec::new();
         if on {
             rects.push(Rect::new(0.0, 0.0, self.w, lay.bars_end));
             rects.push(Rect::new(0.0, lay.status.y, self.w, self.h - lay.status.y));
             // The panes' area: inside the cards' margins, under Layout Editing Mode's banner.
             let main = self.main_rect();
-            if self.skin.reach == Reach::Side
-                && let Some(r) = self.lay.element_rect(main, "album-art")
-            {
+            let mut art = if matches!(self.skin.reach, Reach::Side | Reach::Window) {
+                self.lay.element_rect(main, "album-art")
+            } else {
+                None
+            };
+            // With the whole window, every pane but the art's; the art's (its slot, or the tab
+            // stack it shows in, tabs and all) is the bars', so no pixel is in two layers.
+            let whole = self.skin.reach == Reach::Window && !self.editing;
+            if whole {
+                leaves(&self.lay.solve(main), &mut panes);
+                if let Some(a) = art
+                    && let Some(i) = panes.iter().position(|r| centre_in(r, &a))
+                {
+                    art = Some(panes.remove(i));
+                }
+                // The pane the playlist shows in (a slot, or the tab stack it is the tab of).
+                if let Some(pl) = self.lay.element_rect(main, crate::playlist::ELEMENT)
+                    && let Some(i) = panes.iter().position(|r| centre_in(r, &pl))
+                {
+                    playlist.push(panes.remove(i));
+                }
+            }
+            if let Some(r) = art {
                 rects.push(r);
             }
             if self.skin.depth == Depth::Cards {
@@ -100,14 +244,60 @@ impl App {
             on,
             rects,
             cards,
+            panes,
+            playlist,
             bar: self.skin.pal.bar,
             radius: card_radius(&self.skin),
         }
     }
 }
 
+/// Whether the centre of `inner` lies in `r`.
+fn centre_in(r: &Rect, inner: &Rect) -> bool {
+    let (x, y) = (inner.cx(), inner.cy());
+    x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
+}
+
+/// Keys with `key` the marked pixels of `buf` (rows of `w`, `h` of them) outside every one of
+/// `holes` (rectangles of `buf`): the rest of the area is cut into bands at the holes' edges, and
+/// each band's spans between them keyed.
+fn key_outside(key: &Key, buf: &mut [u32], w: usize, h: usize, holes: &[Area]) {
+    let mut ys: Vec<usize> = vec![0, h];
+    for r in holes {
+        ys.extend([r.1.min(h), r.3.min(h)]);
+    }
+    ys.sort_unstable();
+    ys.dedup();
+    for band in ys.windows(2) {
+        let (y0, y1) = (band[0], band[1]);
+        let mut spans: Vec<(usize, usize)> = holes
+            .iter()
+            .filter(|r| r.1 <= y0 && r.3 >= y1)
+            .map(|r| (r.0, r.2))
+            .collect();
+        spans.sort_unstable();
+        let mut x = 0;
+        for (a, b) in spans {
+            if a > x {
+                frost::key_out(key, buf, w, (x, y0, a, y1));
+            }
+            x = x.max(b);
+        }
+        if x < w {
+            frost::key_out(key, buf, w, (x, y0, w, y1));
+        }
+    }
+}
+
+/// The veil of a pane letting through `percent` of what the bars do over `backdrop`.
+pub(super) fn pane_veil(backdrop: mdshared_app::backdrop::Backdrop, percent: u8) -> u8 {
+    let through = 255 - u32::from(frost::veil(backdrop));
+    let through = through * u32::from(percent.min(100)) / 100;
+    (255 - through) as u8
+}
+
 /// Every pane (a slot, or a tab stack as a whole) of a solve: the cards.
-fn leaves(s: &Solved, out: &mut Vec<Rect>) {
+pub(super) fn leaves(s: &Solved, out: &mut Vec<Rect>) {
     match &s.kind {
         SolvedKind::Split { children, .. } => children.iter().for_each(|c| leaves(c, out)),
         _ => out.push(s.rect),
@@ -116,8 +306,19 @@ fn leaves(s: &Solved, out: &mut Vec<Rect>) {
 
 /// Marks the chrome of a frame just drawn (and nothing over it yet) for the window to key out,
 /// and returns where it lies in device px. Nothing is marked while the chrome is not frosted.
-pub(super) fn mark_chrome(p: &mut Painter, c: &Chrome) -> Vec<Area> {
+pub(super) fn mark_chrome(p: &mut Painter, c: &Chrome) -> Marked {
     mark_chrome_within(p, c, (0, 0, i32::MAX, i32::MAX))
+}
+
+/// Where a frame's chrome was marked, device px: the bars' areas, and the panes' (keyed apart).
+#[derive(Default)]
+pub(super) struct Marked {
+    pub bars: Vec<Area>,
+    pub panes: Vec<Area>,
+    pub playlist: Vec<Area>,
+    /// With Cards, the side of the square at each card's corner (device px) where the bars'
+    /// tone is the rounding's; 0 otherwise.
+    pub corner: usize,
 }
 
 /// `mark_chrome` for the device px of `within` alone (x0, y0, x1, y1): what a whole paint marks
@@ -126,9 +327,9 @@ pub(super) fn mark_chrome_within(
     p: &mut Painter,
     c: &Chrome,
     within: (i32, i32, i32, i32),
-) -> Vec<Area> {
+) -> Marked {
     if !c.on {
-        return Vec::new();
+        return Marked::default();
     }
     let cut = |d: (i32, i32, i32, i32)| {
         (
@@ -139,28 +340,47 @@ pub(super) fn mark_chrome_within(
         )
     };
     let mut areas = Vec::new();
-    let mut mark = |p: &mut Painter, r: Rect| {
+    let mut pane_areas = Vec::new();
+    let mut playlist_areas = Vec::new();
+    let mut corner_px = 0;
+    let mark = |p: &mut Painter, r: Rect, to: &mut Vec<Area>| {
         let d = cut(p.dev_rect(r));
         frost::mark(p.bmp, d);
         let u = |v: i32| v.max(0) as usize;
-        areas.push((u(d.0), u(d.1), u(d.2), u(d.3)));
+        to.push((u(d.0), u(d.1), u(d.2), u(d.3)));
     };
     if let Some((area, cards)) = &c.cards {
         // The gaps: all of the area, then each card opaque again but for the bars' tone the
         // rounding left at its corners (a square of the radius and a pixel at each).
-        mark(p, *area);
+        mark(p, *area, &mut areas);
         let r = p.dev_rect(Rect::new(0.0, 0.0, c.radius, c.radius));
         let corner = (r.2 - r.0).max(0) + 1;
+        corner_px = corner as usize;
         for card in cards {
+            // With the whole window frosted a card stays marked, keyed as a pane.
+            if c.panes.contains(card) || c.playlist.contains(card) {
+                continue;
+            }
             let d = p.dev_rect(*card);
             unmark_card(p.bmp, d, cut(d), c.bar, corner);
         }
     }
     // Then the bars and, as the look says, the art pane, whether it is a card or not.
     for r in &c.rects {
-        mark(p, *r);
+        mark(p, *r, &mut areas);
     }
-    areas
+    for r in &c.panes {
+        mark(p, *r, &mut pane_areas);
+    }
+    for r in &c.playlist {
+        mark(p, *r, &mut playlist_areas);
+    }
+    Marked {
+        bars: areas,
+        panes: pane_areas,
+        playlist: playlist_areas,
+        corner: corner_px,
+    }
 }
 
 /// Gives the pixels of a card back their full alpha, except those of exactly the bars' tone within
@@ -196,18 +416,34 @@ fn unmark_card(
 /// as the window would show it: for the shots, which have no compositor. The frame's colours are
 /// replaced; nothing else changes.
 #[cfg(test)]
-pub(super) fn preview(bmp: &mut mdshared_text::Bitmap, key: &Key, areas: &[Area], dark: bool) {
-    let (w, h) = (bmp.width as usize, bmp.height as usize);
-    let mut px: Vec<u32> = bmp
+pub(super) fn preview(app: &mut App) {
+    let dark = app.skin.pal.dark;
+    let (w, h) = (app.bmp.width as usize, app.bmp.height as usize);
+    let mut px: Vec<u32> = app
+        .bmp
         .pixels
         .as_chunks::<4>()
         .0
         .iter()
         .map(|c| u32::from_le_bytes(*c))
         .collect();
-    for a in areas {
-        frost::key_out(key, &mut px, w, *a);
+    // As the window sends them: each area copied out of the frame and keyed (`key_sent`).
+    let drawn = px.clone();
+    for a in app.frost_sends() {
+        let a = (a.0.min(w), a.1.min(h), a.2.min(w), a.3.min(h));
+        if a.0 >= a.2 || a.1 >= a.3 {
+            continue;
+        }
+        let mut buf: Vec<u32> = (a.1..a.3)
+            .flat_map(|y| drawn[y * w + a.0..y * w + a.2].iter().copied())
+            .collect();
+        app.key_sent(a, &mut buf);
+        let aw = a.2 - a.0;
+        for (i, y) in (a.1..a.3).enumerate() {
+            px[y * w + a.0..y * w + a.2].copy_from_slice(&buf[i * aw..(i + 1) * aw]);
+        }
     }
+    let bmp = &mut app.bmp;
     let (a0, b0): ([u32; 3], [u32; 3]) = if dark {
         ([0x1c, 0x3c, 0x64], [0x5a, 0x24, 0x52])
     } else {

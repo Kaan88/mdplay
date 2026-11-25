@@ -1378,8 +1378,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                         // The frosted areas are left out of the opaque blit and sent once, keyed:
                         // sent twice, a frame DWM composed between the two showed them opaque, a
                         // flicker on every hover the pointer changed.
-                        let cuts = app.frosted().map(|(_, areas)| {
-                            frost_cuts(app.bitmap().width, app.bitmap().height, areas)
+                        let cuts = app.frosted().map(|_| {
+                            let (w, h) = (app.bitmap().width, app.bitmap().height);
+                            frost_cuts(w, h, &app.frost_sends())
                         });
                         let r = ps.rcPaint;
                         let paint = [r.left, r.top, r.right, r.bottom];
@@ -1871,12 +1872,12 @@ fn frost_cuts(width: u32, height: u32, areas: &[(usize, usize, usize, usize)]) -
 }
 
 /// The pixels of `area` (device px, clamped to the frame) as they go to the window: copied out of
-/// the frame into `buf` and keyed out (shared `frost::key_out`); the frame is left as drawn.
-/// Returns where they go and their size, None for an area with nothing in it.
+/// the frame into `buf` and keyed out by `key` (given the pixels and the clamped area); the frame
+/// is left as drawn. Returns where they go and their size, None for an area with nothing in it.
 fn keyed_area(
     bmp: &mdshared_text::Bitmap,
     area: (usize, usize, usize, usize),
-    key: &mdshared_ui::frost::Key,
+    key: impl FnOnce(&mut [u32], (usize, usize, usize, usize)),
     buf: &mut Vec<u32>,
 ) -> Option<(usize, usize, usize, usize)> {
     let stride = bmp.width as usize;
@@ -1896,7 +1897,7 @@ fn keyed_area(
                 .map(|c| u32::from_le_bytes(*c)),
         );
     }
-    mdshared_ui::frost::key_out(key, buf, w, (0, 0, w, h));
+    key(buf, (x0, y0, x1, y1));
     Some((x0, y0, w, h))
 }
 
@@ -1904,7 +1905,7 @@ fn keyed_area(
 /// taken out (shared `frost::key_out`), so the backdrop behind the window shows through them. The
 /// bitmap itself is left as it was drawn. Nothing is done while the chrome is not frosted.
 unsafe fn blit_frosted(hdc: HDC, app: &App, paint: [i32; 4]) {
-    let Some((key, areas)) = app.frosted() else {
+    if app.frosted().is_none() {
         KEYED.with(|k| {
             let mut k = k.borrow_mut();
             if k.capacity() > 0 {
@@ -1914,9 +1915,16 @@ unsafe fn blit_frosted(hdc: HDC, app: &App, paint: [i32; 4]) {
         return;
     };
     let bmp = app.bitmap();
+    // Each area once, each pixel keyed with its layer's key: the bars, the panes, the playlist
+    // (with Cards the cards lie in the bars' area and are keyed inside it, `App::key_sent`).
     KEYED.with(|k| {
         let mut buf = k.borrow_mut();
-        for area in areas.iter().filter_map(|a| area_in_paint(*a, paint)) {
+        for area in app
+            .frost_sends()
+            .into_iter()
+            .filter_map(|a| area_in_paint(a, paint))
+        {
+            let key = |b: &mut [u32], a| app.key_sent(a, b);
             let Some((x0, y0, w, h)) = keyed_area(bmp, area, key, &mut buf) else {
                 continue;
             };
@@ -2092,7 +2100,7 @@ mod tests {
         let mut buf = Vec::new();
         let keyed: Vec<[i32; 4]> = areas
             .iter()
-            .filter_map(|a| keyed_area(&bmp, *a, &key, &mut buf))
+            .filter_map(|a| keyed_area(&bmp, *a, one(&key), &mut buf))
             .map(|(x, y, w, h)| [x as i32, y as i32, w as i32, h as i32])
             .collect();
         assert_eq!(cuts, keyed);
@@ -2175,7 +2183,7 @@ mod tests {
         let drawn = bmp.pixels.clone();
         let mut buf = Vec::new();
         // The top row is marked: the key colour goes out as the key's emptiest pixel.
-        let at = keyed_area(&bmp, (0, 0, 9, 2), &key, &mut buf);
+        let at = keyed_area(&bmp, (0, 0, 9, 2), one(&key), &mut buf);
         assert_eq!(at, Some((0, 0, 4, 2)), "clamped to the frame");
         assert_eq!(buf.len(), 8);
         assert_eq!(buf[0], key.apply(0x001b_1b1b));
@@ -2183,7 +2191,7 @@ mod tests {
         // The second row is not marked: as drawn.
         assert_eq!(buf[4], 0xff1b_1b1b);
         assert_eq!(bmp.pixels, drawn, "the frame is not changed");
-        assert_eq!(keyed_area(&bmp, (2, 5, 4, 9), &key, &mut buf), None);
+        assert_eq!(keyed_area(&bmp, (2, 5, 4, 9), one(&key), &mut buf), None);
     }
 
     #[test]
@@ -2426,6 +2434,16 @@ mod tests {
     }
 
     /// An app over the fake host with a grouped playlist, installed where `with_app` finds it.
+    /// Keys a copied area with one key, as the bars alone are.
+    fn one(
+        key: &mdshared_ui::frost::Key,
+    ) -> impl FnOnce(&mut [u32], (usize, usize, usize, usize)) + '_ {
+        move |b, a| {
+            let w = a.2 - a.0;
+            mdshared_ui::frost::key_out(key, b, w, (0, 0, w, a.3 - a.1));
+        }
+    }
+
     fn install_app() {
         crate::host::fake::reset();
         crate::host::fake::with(|h| {

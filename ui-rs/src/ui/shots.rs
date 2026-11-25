@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 121] = [
+const NAMES: [&str; 129] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -120,6 +120,14 @@ const NAMES: [&str; 121] = [
     "backdrop-bars",
     "backdrop-cards-bars",
     "backdrop-150",
+    "backdrop-window",
+    "backdrop-window-light",
+    "backdrop-window-cards",
+    "backdrop-window-100",
+    "backdrop-window-playlist",
+    "backdrop-window-playlist-cards",
+    "backdrop-window-150",
+    "backdrop-window-menu",
     "palette",
     "palette-query",
     "palette-light",
@@ -504,11 +512,8 @@ fn the_shots_render_and_each_state_looks_different() {
         let ms = render(a);
         // The backdrop's shots: the frosted chrome laid over a made-up backdrop, as the
         // compositor would show it (the frame itself is drawn as for the window).
-        if name.starts_with("backdrop-")
-            && let Some((key, areas)) = a.frosted().map(|(k, r)| (*k, r.to_vec()))
-        {
-            let dark = a.skin.pal.dark;
-            frost::preview(&mut a.bmp, &key, &areas, dark);
+        if name.starts_with("backdrop-") && a.frosted().is_some() {
+            frost::preview(a);
         }
         if let Some(dir) = &out {
             a.bitmap()
@@ -1647,6 +1652,51 @@ fn the_shots_render_and_each_state_looks_different() {
     a.sync_frost(&mut Shows);
     a.paint();
     shot("backdrop-150", &mut a);
+    // The whole window frosted, the panes letting through less: dark, light, Cards, and the
+    // panes letting through as much as the bars.
+    let whole = |l: &mut crate::look::Look| l.reach = crate::theme::Reach::Window;
+    let mut a = backdrop(&whole);
+    shot("backdrop-window", &mut a);
+    let mut a = backdrop(&|l| {
+        whole(l);
+        l.base.scheme = mdshared_ui::appearance::Scheme::Light;
+    });
+    shot("backdrop-window-light", &mut a);
+    let mut a = backdrop(&|l| {
+        whole(l);
+        l.depth = crate::theme::Depth::Cards;
+    });
+    shot("backdrop-window-cards", &mut a);
+    let mut a = backdrop(&|l| {
+        whole(l);
+        l.pane_frost = 100;
+    });
+    shot("backdrop-window-100", &mut a);
+    // The playlist tinted solid while the other panes let the backdrop through; and with Cards.
+    let mut a = backdrop(&|l| {
+        whole(l);
+        l.playlist_frost = 0;
+    });
+    shot("backdrop-window-playlist", &mut a);
+    let mut a = backdrop(&|l| {
+        whole(l);
+        l.depth = crate::theme::Depth::Cards;
+        l.playlist_frost = 10;
+    });
+    shot("backdrop-window-playlist-cards", &mut a);
+    // At 150% with Cards; and the playlist's menu open over the frosted panes, opaque.
+    let mut a = title_bar(1650, 1050, 1.5, &|l| {
+        whole(l);
+        l.depth = crate::theme::Depth::Cards;
+    });
+    a.set_focused(true);
+    a.sync_frost(&mut Shows);
+    a.paint();
+    shot("backdrop-window-150", &mut a);
+    let mut a = backdrop(&whole);
+    fake::fake_menu();
+    open_menu_at(&mut a, 3);
+    shot("backdrop-window-menu", &mut a);
 
     // The command palette (D-038) over a playing playlist: every main menu command by its path,
     // the first selected; the list narrowed by "play"; Light.

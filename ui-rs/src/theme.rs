@@ -138,6 +138,9 @@ pub enum Reach {
     Bars,
     /// The bars and the album art pane (the owner's choice).
     Side,
+    /// The whole window: the bars and the art pane as `Side`, and the other panes too, letting
+    /// through less (`Skin::pane_frost`).
+    Window,
 }
 
 /// Who draws the window's title bar (L6, D-033).
@@ -269,6 +272,10 @@ pub struct Skin {
     pub backdrop: mdshared_app::backdrop::Backdrop,
     /// How far it reaches.
     pub reach: Reach,
+    /// With the whole window: how much of the bars' backdrop the panes let through, in percent.
+    pub pane_frost: u8,
+    /// With the whole window: how much the playlist's pane lets through, in percent.
+    pub playlist_frost: u8,
 }
 
 impl Skin {
@@ -299,6 +306,8 @@ impl Skin {
             cap_hover: mix(palette().bar, [255, 255, 255], 0.08),
             backdrop: mdshared_app::backdrop::Backdrop::Off,
             reach: Reach::Side,
+            pane_frost: crate::look::DEFAULT_PANE_FROST,
+            playlist_frost: crate::look::DEFAULT_PANE_FROST,
         }
     }
 }
