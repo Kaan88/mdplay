@@ -204,16 +204,22 @@ prototype.
   bars and page are only seven levels apart. Covers have the corners (at most 6) and the
   prototype's soft shadow (`0 2px 8px 30%`), clipped to the art column and their album's rows
   (`playlist::paint_soft_cover`, `Skin::soft_covers`).
+- **Rows** (D-027, `Skin::prototype`): the selection is 30% of the accent; the playing row's
+  number and title are in the accent, the title semibold (`playlist::cell_style`), with no ▶;
+  numbers and durations are muted; the focus frame is at 55% and left off a selected row.
 - **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
   ☰ menu, the playlist's cascade and the layout menu alike, with the shared soft shadow on
-  (`soft_shadow`, the prototype's popup shadow, D-026) and 11 px separators. The order field's
-  arrow points up while its menu is open. Joined, the order and ☰ menus open
+  (`soft_shadow`, the prototype's popup shadow, D-026) and 11 px separators; their labels are 13 px
+  with the mark and the icon in one 30 px column (`Look::text`, `one_lead`), and their highlight is
+  the prototype's veil over the popup (`look::menu_palette`, `Skin::menu_pal`, D-027). The order field's
+  arrow points up while its menu is open; its outline is the scheme's field line, open or not, its
+  foot darker on a light scheme (`look::field_line`, `Skin::field_line`, `field_foot`). Joined, the order and ☰ menus open
   flush under their control (`Menu::around`) and the control is drawn as the menu's tab
   (`menu::join_under`, `join_over`), its label redrawn over it; a menu that could not open flush
   (no room below) is drawn apart.
 - **The Look dialog** (☰ > Look...) is the toolkit's `settings::Form` drawn over the window last,
   in mdplay's form style (`look::form_style`: the card's corners are the look's + 2 with the soft
-  shadow, the chosen segment a neutral pill, headings in small capitals), restyled when the look
+  shadow, the chosen segment a neutral pill, headings in small capitals, the window dimmed at 35% of the classic backdrop), restyled when the look
   changes while it is open.
   Each change applies and saves at once; Escape, its close button or a click outside shuts it (that
   click, double click included, goes no further). While it is open it has the pointer, the wheel

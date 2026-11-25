@@ -30,7 +30,7 @@ could otherwise make again, differently, without knowing.
 | Album art in the playlist | D-021 |
 | Layout Editing Mode | D-022 |
 | Faint name chips while editing | D-023 |
-| The look and its settings | D-024, D-025, D-026 |
+| The look and its settings | D-024, D-025, D-026, D-027 |
 
 ---
 
@@ -655,3 +655,29 @@ and menus' shadows were as tall above as below.
 
 Would overturn it: the owner preferring a lighter or heavier shadow than the prototype's (the
 Shadows setting already scales it), or a shadow showing in a profile run.
+
+## D-027. The prototype's rows, menus, field and backdrop, closer
+
+**2026-11-25.** Refines D-026 (its "not matched, on purpose" list loses the 13 px menu text and
+the backdrop) and D-024; both stand.
+
+A review against the prototype (`mockup/html`) after D-026 found six differences left; the owner:
+"Fix all six". In the look (`Skin::prototype`; the classic skin of the Rust mockup is unchanged):
+
+- **Playlist rows**: the selection is 30% of the accent (16% before); the playing row's number and
+  title are in the accent, the title semibold, and it has no ▶ (its style, tint, bar or box,
+  marks it); numbers and durations are muted; the focus frame is at 55% and only on a row that is
+  not selected.
+- **Menus** have the prototype's highlight (`--mhover`: white 10% on dark, black 6.5% on light,
+  a warm and a cool ink on Warm and Cool, over the popup), not the toolkit's hover; their labels are
+  13 px and the check mark and the icon share one 30 px column (shared `menu::Look::text`,
+  `one_lead`, opt-in, so no other app changes).
+- **The Look dialog** dims the window at 35% of the classic backdrop (shared
+  `settings::Style::backdrop`): the prototype has no modal dimming, and a look being changed
+  should stay in view; a little remains so the card reads as on top.
+- **The order field** keeps the prototype's field line (per scheme, `--fieldline`) while its menu
+  is open, where it took the accent; on a light scheme its foot is darker (30% toward the text),
+  as the prototype's `border-bottom-color`.
+
+Would overturn it: the owner wanting the window dimmed as before, or row hover (the prototype has
+36% on a hovered selected row; mdplay has no row hover and none was added).
