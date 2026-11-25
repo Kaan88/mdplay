@@ -438,6 +438,18 @@ fn run_actions() {
                     host::ctx_run(generation, id);
                 }
                 Action::CtxClose(generation) => host::ctx_close(generation),
+                // A second request while one is open would release its menus for nothing.
+                Action::PaletteOpen if !with_app(|a| a.palette_open()).unwrap_or(true) => {
+                    deliver_latched();
+                    // The reduced menus, as foobar2000 shows them without Shift: the key that
+                    // opens the palette holds Shift, which must not ask for the full ones.
+                    if let Some((generation, rows)) = host::mm_build_all(false)
+                        && !with_app(|a| a.show_palette(generation, rows)).unwrap_or(false)
+                    {
+                        host::ctx_close(generation);
+                    }
+                }
+                Action::PaletteOpen => {}
                 Action::BarOpen { menu, keyboard } => {
                     // As for the playlist's menu: a latched event is delivered before it opens.
                     deliver_latched();
@@ -537,6 +549,38 @@ fn take_latched() -> Vec<i32> {
         .filter(|(k, _)| bits & 1 << k != 0)
         .map(|(_, kind)| *kind)
         .collect()
+}
+
+/// Who took a key that no popup of mdplay's used.
+#[derive(Debug, PartialEq, Eq)]
+enum Passed {
+    /// A dialog holds the keyboard (the Look dialog, the command palette): what it passed on is
+    /// the system's (Alt+F4, F10), never foobar2000's shortcuts, which wait until it closes.
+    System,
+    /// One of foobar2000's keyboard shortcuts.
+    Shortcut,
+    /// mdplay's own, a key foobar2000's shortcuts left alone (Ctrl+Shift+P, D-038): its actions
+    /// are queued.
+    Own,
+    /// Nobody.
+    Nobody,
+}
+
+/// Where a key no popup used goes, in order: nowhere while a dialog holds the keyboard, then
+/// foobar2000's shortcuts, then mdplay's own.
+fn pass_key(dialog: bool, vk: u32, mods: crate::ui::Mods) -> Passed {
+    if dialog {
+        return Passed::System;
+    }
+    if host::key(vk) {
+        return Passed::Shortcut;
+    }
+    if with_app(|a| a.key_unclaimed(vk, mods)).unwrap_or(false) {
+        // Held, its repeats would reach what it opened (and Ctrl+Shift+P closes the palette).
+        SWALLOW.set(Some(vk));
+        return Passed::Own;
+    }
+    Passed::Nobody
 }
 
 /// Delivers the events that arrived while the app was borrowed; still borrowed (or no app),
@@ -1476,7 +1520,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 alt: msg == WM_SYSKEYDOWN || held(VK_MENU),
             };
             let open = with_app(|a| a.popup_open()).unwrap_or(false);
-            let dialog = with_app(|a| a.look_open()).unwrap_or(false);
+            // The Look dialog and the command palette hold the keyboard: none of their keys is
+            // one of foobar2000's shortcuts.
+            let dialog = with_app(|a| a.look_open() || a.palette_open()).unwrap_or(false);
             let consumed = with_app(|a| a.key_down(vk, mods)).unwrap_or(false);
             if open && !with_app(|a| a.popup_open()).unwrap_or(true) {
                 SWALLOW.set(Some(vk));
@@ -1489,19 +1535,23 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 return Some(0);
             }
             sync_window(); // the popup may just have been closed by a key we pass through
-            // What the Look dialog passes on is the system's (Alt+F4, F10), never foobar2000's
-            // shortcuts: they wait until it closes.
-            if dialog {
-                return None;
-            }
-            if host::key(vk) {
-                if msg == WM_SYSKEYDOWN {
-                    alt(|k| k.sys_down_taken(vk, false, true));
+            match pass_key(dialog, vk, mods) {
+                Passed::System => None,
+                Passed::Shortcut => {
+                    if msg == WM_SYSKEYDOWN {
+                        alt(|k| k.sys_down_taken(vk, false, true));
+                    }
+                    Some(0)
                 }
-                return Some(0);
+                Passed::Own => {
+                    run_actions();
+                    Some(0)
+                }
+                Passed::Nobody => {
+                    KEY_TAKEN.set(false);
+                    None
+                }
             }
-            KEY_TAKEN.set(false);
-            None
         }
         WM_CLOSE => {
             // Closing the main window quits foobar2000; the core then calls shutdown().
@@ -2056,6 +2106,102 @@ mod tests {
             None
         );
         assert_eq!(focus(), 2);
+    }
+
+    fn key_calls() -> Vec<String> {
+        crate::host::fake::with(|h| {
+            h.calls
+                .iter()
+                .filter(|c| c.starts_with("key "))
+                .cloned()
+                .collect()
+        })
+    }
+
+    const CTRL_SHIFT: crate::ui::Mods = crate::ui::Mods {
+        shift: true,
+        ctrl: true,
+        alt: false,
+    };
+
+    #[test]
+    fn ctrl_shift_p_is_foobar2000s_first_and_opens_the_palette_only_when_left_alone() {
+        install_app();
+        crate::host::fake::fake_main_menus();
+        // Bound in foobar2000's shortcuts: theirs, and no palette.
+        crate::host::fake::with(|h| h.handled_keys = vec![0x50]);
+        assert_eq!(pass_key(false, 0x50, CTRL_SHIFT), Passed::Shortcut);
+        assert_eq!(key_calls(), ["key 0x50"]);
+        assert!(
+            !with_app(|a| a.pending.iter().any(|x| matches!(x, Action::PaletteOpen)))
+                .unwrap_or(true)
+        );
+        // Left alone: mdplay's, and the palette is asked for.
+        crate::host::fake::with(|h| h.handled_keys.clear());
+        assert_eq!(pass_key(false, 0x50, CTRL_SHIFT), Passed::Own);
+        assert!(
+            with_app(|a| a.pending.iter().any(|x| matches!(x, Action::PaletteOpen)))
+                .unwrap_or(false)
+        );
+        // Held down, its repeats do not close what it opened.
+        run_actions();
+        assert!(with_app(|a| a.palette_open()).unwrap_or(false));
+        // Ctrl and Shift held, in this thread's own key state only (what GetKeyState reads):
+        // no input is made and nothing outside the test sees it.
+        let mut keys = [0u8; 256];
+        let mut held = keys;
+        held[VK_CONTROL as usize] = 0x80;
+        held[VK_SHIFT as usize] = 0x80;
+        // SAFETY: both buffers are the 256 bytes the calls take.
+        unsafe {
+            GetKeyboardState(keys.as_mut_ptr());
+            SetKeyboardState(held.as_ptr());
+        }
+        let repeat: LPARAM = 1 << 30;
+        let r = handle(std::ptr::null_mut(), WM_KEYDOWN, 0x50, repeat);
+        // SAFETY: as above.
+        unsafe { SetKeyboardState(keys.as_ptr()) };
+        assert_eq!(r, Some(0));
+        assert!(
+            with_app(|a| a.palette_open()).unwrap_or(false),
+            "still open"
+        );
+        SWALLOW.set(None);
+        with_app(|a| a.close_popups_on_deactivate());
+        run_actions();
+        // Another key left alone is nobody's; under a dialog no key reaches foobar2000.
+        with_app(|a| a.pending.clear());
+        assert_eq!(pass_key(false, 0x51, CTRL_SHIFT), Passed::Nobody);
+        crate::host::fake::with(|h| h.calls.clear());
+        assert_eq!(pass_key(true, 0x50, CTRL_SHIFT), Passed::System);
+        assert!(key_calls().is_empty());
+    }
+
+    #[test]
+    fn while_the_palette_is_open_an_alt_chord_runs_no_shortcut_of_foobar2000s() {
+        install_app();
+        crate::host::fake::fake_main_menus();
+        crate::host::fake::with(|h| h.handled_keys = vec![0x53]);
+        assert!(with_app(|a| a.key_unclaimed(0x50, CTRL_SHIFT)).unwrap_or(false));
+        run_actions();
+        assert!(with_app(|a| a.palette_open()).unwrap_or(false));
+        crate::host::fake::with(|h| h.calls.clear());
+        // Alt+S as the window procedure gets it: the alt state is the message's own.
+        let null = std::ptr::null_mut();
+        assert_eq!(handle(null, WM_SYSKEYDOWN, 0x53, 0), None);
+        assert!(key_calls().is_empty(), "{:?}", key_calls());
+        assert!(with_app(|a| a.palette_open()).unwrap_or(false));
+        handle(null, WM_SYSKEYUP, 0x53, 0);
+        // A second request while it is open builds nothing: its menus stay the open palette's.
+        crate::host::fake::with(|h| h.calls.clear());
+        with_app(|a| a.pending.push(Action::PaletteOpen));
+        run_actions();
+        assert!(
+            crate::host::fake::with(|h| !h.calls.iter().any(|c| c.starts_with("mm_build_all"))),
+            "no second build"
+        );
+        with_app(|a| a.close_popups_on_deactivate());
+        run_actions();
     }
 
     fn groups_asked() -> usize {

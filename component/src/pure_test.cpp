@@ -494,6 +494,61 @@ static void check_mm() {
     CHECK(rows.empty() && items.empty());
 }
 
+// The command palette's list (D-038): each menu's title a popup at depth 0, its rows under it, the
+// ids running on across menus; a menu with no command keeps its title; the walk stops where no
+// root is given; a title begun at the row cap has its rows cut.
+struct test_menu {
+    std::string name;
+    test_item* root;
+};
+
+static void check_mm_all() {
+    test_item open, exit, play;
+    open.label = "Open...";
+    exit.label = "Exit";
+    play.label = "Play";
+    test_item file, view, playback;
+    for (test_item* t : {&file, &view, &playback}) t->kind = k_mm_submenu;
+    file.kids = {&open, &exit};
+    playback.kids = {&play};
+    std::vector<test_menu> tops{{"File", &file}, {"View", &view}, {"Playback", &playback}};
+    auto give = [](const test_menu& t, test_item*& out) {
+        out = t.root;
+        return true;
+    };
+    std::vector<ctx_row> rows;
+    std::vector<test_item*> items;
+    CHECK(!mm_flatten_all(tops, give, false, rows, items));
+    CHECK(rows.size() == 6);
+    CHECK(rows[0].kind == k_ctx_popup && rows[0].depth == 0 && rows[0].label == "File");
+    CHECK(rows[1].depth == 1 && rows[1].id == 0 && rows[2].id == 1);
+    CHECK(rows[3].kind == k_ctx_popup && rows[3].label == "View");
+    CHECK(rows[4].label == "Playback" && rows[5].id == 2 && rows[5].depth == 1);
+    CHECK(items.size() == 3 && items[2] == &play);
+
+    // no root for View (no manager): the walk stops there
+    rows.clear();
+    items.clear();
+    auto stop = [](const test_menu& t, test_item*& out) {
+        out = t.root;
+        return t.name != "View";
+    };
+    CHECK(!mm_flatten_all(tops, stop, false, rows, items));
+    CHECK(rows.size() == 3 && items.size() == 2);
+
+    // the row cap: 4095 rows in the first menu, so the second's title is row 4096 with its rows cut
+    // and a third is not begun
+    std::vector<test_item> many(4094);
+    test_item big;
+    big.kind = k_mm_submenu;
+    for (auto& n : many) big.kids.push_back(&n);
+    std::vector<test_menu> capped{{"Big", &big}, {"File", &file}, {"Playback", &playback}};
+    rows.clear();
+    items.clear();
+    CHECK(mm_flatten_all(capped, give, false, rows, items));
+    CHECK(rows.size() == 4096 && rows[4095].label == "File" && items.size() == 4094);
+}
+
 // The art queue, its results table and the id rule (D-021 §3.1): LIFO order, the drop at 17, a
 // dropped id answering -1, a taken id forgotten, -2 while running, clear, and the int32 wrap.
 static void check_art() {
@@ -569,6 +624,7 @@ int main() {
     check_move_order();
     check_ctx_flatten();
     check_mm();
+    check_mm_all();
     check_mm_order();
     check_art();
     if (g_failed) {

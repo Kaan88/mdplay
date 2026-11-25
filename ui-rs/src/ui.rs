@@ -18,6 +18,7 @@ use mdshared_ui::theme::Palette;
 
 mod bar;
 mod caption;
+mod cmdpal;
 mod edit;
 mod find;
 mod frost;
@@ -97,6 +98,8 @@ pub enum Action {
         menu: usize,
         keyboard: bool,
     },
+    /// Build every main menu and show the command palette over them (D-038).
+    PaletteOpen,
     /// Colour the title bar: the look's scheme changed (D-024).
     Caption {
         dark: bool,
@@ -130,6 +133,7 @@ enum Choice {
     Order(i32),
     EditLayout,
     Look,
+    Palette,
     Preferences,
     SwitchDefault,
     Exit,
@@ -488,9 +492,10 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
-    /// The press that closed the Look dialog: the rest of that click (its release, a double
-    /// click) is eaten, so it does not act on what was under the dialog.
-    look_closing_click: bool,
+    /// The press that closed the Look dialog or the command palette, or the click that ran a
+    /// palette's command: the rest of that click (its release, a double click) is eaten, so it
+    /// does not act on what was under them.
+    closing_click: bool,
     /// The desktop's accent, read when the window is made.
     system_accent: Option<Rgb>,
     /// The playing album's key and the accent its cover gives (none when it has no colourful area).
@@ -579,6 +584,8 @@ pub struct App {
     pls_right: Option<pltabs::PlsHit>,
     /// A middle press on a playlist, for its release.
     pls_middle: Option<usize>,
+    /// The command palette, while it is open (D-038).
+    palette: Option<cmdpal::PaletteOpen>,
     pub pending: Vec<Action>,
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
@@ -596,7 +603,7 @@ impl App {
             skin: Skin::classic(),
             look: crate::look::Look::load(),
             look_form: None,
-            look_closing_click: false,
+            closing_click: false,
             system_accent: system_accent(),
             cover: None,
             st: State::default(),
@@ -649,6 +656,7 @@ impl App {
             pls_menu_gen: 0,
             pls_right: None,
             pls_middle: None,
+            palette: None,
         };
         app.skin = app.look.skin(app.system_accent, None);
         app.lay.set_gap(app.skin.depth.split_gap());
@@ -972,6 +980,7 @@ impl App {
     // ---- painting ----
 
     pub fn paint(&mut self) {
+        let caption_h = self.caption_h();
         self.measure_bar();
         self.follow_bar_space();
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
@@ -1468,6 +1477,15 @@ impl App {
             }
             menu.draw_levels(&mut p, &skin.menu_pal, area, 1..levels, &mut how);
         }
+        if let Some(open) = self.palette.as_mut() {
+            open.palette.draw(
+                &mut p,
+                &skin.menu_pal,
+                Rect::new(0.0, 0.0, w, h),
+                caption_h,
+                true,
+            );
+        }
         lookform::paint_look(&mut p, self.look_form.as_mut(), &pal, w, h);
         if self
             .moving
@@ -1625,6 +1643,10 @@ impl App {
             self.look_pointer(x, y);
             return;
         }
+        if self.palette.is_some() {
+            self.palette_pointer(x, y);
+            return;
+        }
         if self.edit_menu.is_some() {
             self.edit_menu_pointer(x, y);
             return;
@@ -1743,9 +1765,13 @@ impl App {
     pub fn mouse_down(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.right_armed = false;
-        self.look_closing_click = false;
+        self.closing_click = false;
         if self.look_form.is_some() {
             self.look_press(x, y, 1);
+            return;
+        }
+        if self.palette.is_some() {
+            self.palette_press(x, y, 1);
             return;
         }
         // A name being edited takes a press in its field; anywhere else the press keeps the name
@@ -1868,11 +1894,15 @@ impl App {
 
     /// A double click: the second press (which selects as any click does), then play the row.
     pub fn double_click(&mut self, px: i32, py: i32) {
-        if self.look_closing_click {
+        if self.closing_click {
             return;
         }
         if self.look_form.is_some() {
             self.look_press(px as f32 / self.scale, py as f32 / self.scale, 2);
+            return;
+        }
+        if self.palette.is_some() {
+            self.palette_press(px as f32 / self.scale, py as f32 / self.scale, 2);
             return;
         }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
@@ -1923,11 +1953,15 @@ impl App {
 
     fn release(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
-        if self.look_closing_click {
+        if self.closing_click {
             return;
         }
         if self.look_form.is_some() {
             self.look_release(x, y);
+            return;
+        }
+        if self.palette.is_some() {
+            self.palette_release(x, y);
             return;
         }
         if self.edit_menu.is_some() {
@@ -2062,6 +2096,10 @@ impl App {
             self.look_wheel(x, y, notches);
             return;
         }
+        if self.palette.is_some() {
+            self.palette_wheel(notches);
+            return;
+        }
         if let Some((menu, _)) = &mut self.edit_menu {
             if menu.wheel(x, y, notches) {
                 self.dirty = true;
@@ -2129,6 +2167,9 @@ impl App {
         }
         if self.look_form.is_some() {
             return self.look_key(vk, mods);
+        }
+        if self.palette.is_some() {
+            return self.palette_key(vk, mods);
         }
         if self.rename.is_some() && self.rename_key(vk, mods) {
             return true;
@@ -2273,6 +2314,7 @@ impl App {
             || self.ctx.is_some()
             || self.edit_menu.is_some()
             || self.look_form.is_some()
+            || self.palette.is_some()
     }
 
     /// How long the pointer rests on a row before its submenu opens: the look's.
@@ -2304,6 +2346,17 @@ impl App {
     pub fn right_down(&mut self, px: i32, py: i32) {
         // The Look dialog has the pointer: nothing under it is selected or opened.
         if self.look_form.is_some() {
+            return;
+        }
+        // The palette too; a right press outside its card closes it, as a left one does.
+        if self.palette.is_some() {
+            // Its release must not act on a press from before the palette opened.
+            self.pls_right = None;
+            self.right_armed = false;
+            let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+            if !self.palette_covers(x, y) {
+                self.palette_close();
+            }
             return;
         }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
@@ -2385,7 +2438,7 @@ impl App {
 
     /// A right release: the menu choice, or the request for a menu at the playlist.
     pub fn right_up(&mut self, px: i32, py: i32, shift: bool) {
-        if self.look_form.is_some() {
+        if self.look_form.is_some() || self.palette.is_some() {
             return;
         }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
@@ -2543,6 +2596,7 @@ impl App {
         // A right or middle release elsewhere (the title bar, another window) is never seen.
         self.pls_right = None;
         self.pls_middle = None;
+        self.palette_close();
         self.close_context();
         self.close_edit_menu();
         self.bar_leave();
@@ -2608,6 +2662,13 @@ impl App {
                             host::ctx_close(generation);
                         }
                     }
+                    Action::PaletteOpen if self.palette.is_none() => {
+                        if let Some((generation, rows)) = host::mm_build_all(false)
+                            && !self.show_palette(generation, rows)
+                        {
+                            host::ctx_close(generation);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2624,6 +2685,9 @@ impl App {
         }
         if self.look_form.is_some() {
             return self.look_char(ch);
+        }
+        if self.palette.is_some() {
+            return self.palette_char(ch);
         }
         if self.rename.is_some() {
             return self.rename_char(ch);
@@ -2666,6 +2730,10 @@ impl App {
                 self.open_look();
                 return;
             }
+            Choice::Palette => {
+                self.open_palette();
+                return;
+            }
             Choice::Order(i) => Action::Order(i),
             Choice::Preferences => Action::Cmd(host::CMD_PREFERENCES),
             Choice::SwitchDefault => Action::Cmd(host::CMD_SWITCH_DEFAULT_UI),
@@ -2695,6 +2763,7 @@ impl App {
             Item::new(Choice::Look, "Look..."),
             Item::new(Choice::Preferences, "Preferences..."),
             Item::new(Choice::SwitchDefault, "Switch to Default UI..."),
+            Item::new(Choice::Palette, "Command palette...").hint("Ctrl+Shift+P"),
             Item::new(Choice::Exit, "Exit").sep().icon(glyph::POWER),
         ];
         self.menu = Some(self.toolbar_menu(items, lay.menu, true));

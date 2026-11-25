@@ -234,6 +234,11 @@ int32_t mdp_host_mm_title(int32_t i, char* buf, int32_t cap);
 // anything else the reduced one; shortcuts shown), as mdp_host_ctx_build does: the row count, 0
 // for none (nothing kept), -1 on failure or a NULL `gen`. Runs other components' code.
 int32_t mdp_host_mm_build(int32_t menu, int32_t view, uint32_t* gen);
+// The command palette (D-038): every main menu built at once into the same kept slot and
+// generation, each top-level menu a popup row at depth 0 named by its title with its rows under
+// it; read, run and closed as one menu is. The row count, 0 for none, -1 on failure or a NULL
+// `gen`. Runs other components' code.
+int32_t mdp_host_mm_build_all(int32_t view, uint32_t* gen);
 
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------
 #define MDP_ART_SIZE_MAX   512          // a thumbnail's side in pixels at most

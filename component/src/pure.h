@@ -326,6 +326,30 @@ bool mm_flatten(const P& parent, int32_t depth, bool full, std::vector<ctx_row>&
     return cut;
 }
 
+// Every main menu in one list, for the command palette (D-038): for each top-level menu in
+// `tops`, a popup row at depth 0 named by its `name` (std::string), then its contents flattened by
+// mm_flatten at depth 1, command ids running on across the menus. `root(top, out)` gives a menu's
+// root, or returns false to stop the walk (no manager could be made). A menu is begun only below
+// the row cap; returns true when a cap cut something off.
+template <class T, class P, class Root>
+bool mm_flatten_all(const std::vector<T>& tops, Root root, bool full, std::vector<ctx_row>& out,
+                    std::vector<P>& items) {
+    bool cut = false;
+    for (const T& top : tops) {
+        if (out.size() >= static_cast<size_t>(k_ctx_rows_max)) return true;
+        P menu{};
+        if (!root(top, menu)) break;
+        ctx_row head;
+        head.kind = k_ctx_popup;
+        head.depth = 0;
+        head.label.assign(top.name.c_str(), utf8_cut(top.name.c_str(), top.name.size(),
+                                                      static_cast<size_t>(k_ctx_label_max - 1)));
+        out.push_back(std::move(head));
+        if (mm_flatten(menu, 1, full, out, items)) cut = true;
+    }
+    return cut;
+}
+
 // ---- album art (Phase 3 slice 2c, D-021) ------------------------------------------------------
 // Copies of MDP_ART_* so this header builds without mdplay_abi.h; host.cpp static_asserts them.
 inline constexpr int32_t k_art_size_max = 512;

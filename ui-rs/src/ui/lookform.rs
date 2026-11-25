@@ -34,7 +34,7 @@ impl App {
             return;
         };
         let out = f.press(x, y, KeyMods::default(), clicks);
-        self.look_closing_click = matches!(out, Outcome::Closed);
+        self.closing_click = matches!(out, Outcome::Closed);
         self.look_outcome(out);
     }
 

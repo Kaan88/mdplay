@@ -65,6 +65,7 @@ unsafe extern "C" {
     fn mdp_host_mm_count() -> i32;
     fn mdp_host_mm_title(i: i32, buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_mm_build(menu: i32, view: i32, generation: *mut u32) -> i32;
+    fn mdp_host_mm_build_all(view: i32, generation: *mut u32) -> i32;
     fn mdp_host_art_request(item: i32, size: i32) -> i32;
     fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
     fn mdp_host_art_cancel_all();
@@ -492,6 +493,15 @@ pub fn mm_build(menu: usize, full: bool) -> Option<(u32, Vec<CtxRow>)> {
     let view = if full { CTX_FULL } else { CTX_REDUCED };
     let mut generation: u32 = 0;
     let n = unsafe { mdp_host_mm_build(menu, view, &mut generation) };
+    read_kept(n, generation)
+}
+
+/// Builds every main menu at once for the command palette (D-038): each top-level menu a popup at
+/// depth 0 named by its title, its rows under it, in the one kept slot and generation.
+pub fn mm_build_all(full: bool) -> Option<(u32, Vec<CtxRow>)> {
+    let view = if full { CTX_FULL } else { CTX_REDUCED };
+    let mut generation: u32 = 0;
+    let n = unsafe { mdp_host_mm_build_all(view, &mut generation) };
     read_kept(n, generation)
 }
 
@@ -1510,6 +1520,30 @@ pub mod fake {
         let n = unsafe { mdp_host_ctx_build(view, generation) };
         with(|h| {
             // Its call is the main menu's, not a playlist menu's.
+            if h.calls.last().is_some_and(|c| c.starts_with("ctx_build")) {
+                h.calls.pop();
+            }
+        });
+        n
+    }
+    pub unsafe fn mdp_host_mm_build_all(view: i32, generation: *mut u32) -> i32 {
+        let rows = with(|h| {
+            h.calls.push(format!("mm_build_all {view}"));
+            let mut rows: Vec<FakeRow> = Vec::new();
+            let mut base = 0;
+            for (title, menu) in h.mm_titles.iter().zip(&h.mm_menus) {
+                rows.push((CTX_POPUP, 0, 0, -1, title.clone()));
+                for (k, d, f, id, l) in menu {
+                    let id = if *k == CTX_COMMAND { base + id } else { *id };
+                    rows.push((*k, d + 1, *f, id, l.clone()));
+                }
+                base += menu.iter().filter(|r| r.0 == CTX_COMMAND).count() as i32;
+            }
+            rows
+        });
+        with(|h| h.ctx_rows = rows);
+        let n = unsafe { mdp_host_ctx_build(view, generation) };
+        with(|h| {
             if h.calls.last().is_some_and(|c| c.starts_with("ctx_build")) {
                 h.calls.pop();
             }

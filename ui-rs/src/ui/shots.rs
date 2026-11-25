@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 107] = [
+const NAMES: [&str; 111] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -118,7 +118,20 @@ const NAMES: [&str; 107] = [
     "backdrop-bars",
     "backdrop-cards-bars",
     "backdrop-150",
+    "palette",
+    "palette-query",
+    "palette-light",
+    "palette-150",
 ];
+
+/// Ctrl+Shift, the palette's key's modifiers.
+fn ctrl_shift() -> Mods {
+    Mods {
+        shift: true,
+        ctrl: true,
+        alt: false,
+    }
+}
 
 const ORDERS: [&str; 7] = [
     "Default",
@@ -1576,6 +1589,31 @@ fn the_shots_render_and_each_state_looks_different() {
     a.sync_frost(&mut Shows);
     a.paint();
     shot("backdrop-150", &mut a);
+
+    // The command palette (D-038) over a playing playlist: every main menu command by its path,
+    // the first selected; the list narrowed by "play"; Light.
+    let palette = |look: &dyn Fn(&mut crate::look::Look)| {
+        let mut a = title_bar(1100, 700, 1.0, look);
+        assert!(a.key_unclaimed(0x50, ctrl_shift()));
+        a.apply_actions();
+        assert!(a.palette_open());
+        a.paint();
+        a
+    };
+    let mut a = palette(&|_| {});
+    shot("palette", &mut a);
+    for ch in "play".chars() {
+        a.char_in(ch);
+    }
+    a.paint();
+    shot("palette-query", &mut a);
+    let mut a = palette(&|l| l.base.scheme = mdshared_ui::appearance::Scheme::Light);
+    shot("palette-light", &mut a);
+    let mut a = title_bar(1650, 1050, 1.5, &|_| {});
+    assert!(a.key_unclaimed(0x50, ctrl_shift()));
+    a.apply_actions();
+    a.paint();
+    shot("palette-150", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

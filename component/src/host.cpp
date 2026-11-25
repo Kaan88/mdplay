@@ -368,6 +368,9 @@ static uint32_t g_ctx_gen = 0;  // grows only; 0 means no menu has been built ye
 // name by index. One menu is kept at a time, either kind, under the one generation.
 static service_ptr_t<mainmenu_manager_v2> g_mm;
 static std::vector<menu_tree_item::ptr> g_mm_items;
+// Or every main menu at once, for the command palette (D-038): a manager per top-level menu, each
+// living while the table names its commands.
+static std::vector<service_ptr_t<mainmenu_manager_v2>> g_mm_all;
 
 // Drops the kept menu and its table, on the main thread (every caller is). The generation is left
 // alone: it only grows, so the released menu can never be named again by a later request.
@@ -376,8 +379,9 @@ static void ctx_release() {
 	g_mm_items.clear();
 	g_ctx.release();
 	g_mm.release();
+	g_mm_all.clear();
 }
-static bool ctx_held() { return g_ctx.is_valid() || g_mm.is_valid(); }
+static bool ctx_held() { return g_ctx.is_valid() || g_mm.is_valid() || !g_mm_all.empty(); }
 
 // The top-level main menus: every mainmenu_group_popup whose parent is the null GUID, by sort
 // priority (File, Edit, View, Playback, Library, Help and any a component adds), read once, at the
@@ -945,6 +949,42 @@ int32_t mdp_host_mm_build(int32_t menu, int32_t view, uint32_t* gen) { MDP_TRY
 	return (int32_t)g_ctx_rows.size();
 MDP_CATCH(-1)
 }
+int32_t mdp_host_mm_build_all(int32_t view, uint32_t* gen) { MDP_TRY
+	if (!gen) return -1;
+	*gen = 0;
+	ctx_release();
+	g_ctx_gen = ctx_gen_next(g_ctx_gen);
+	mm_tops_read();
+	const auto t0 = std::chrono::steady_clock::now();
+	const bool full = view == MDP_CTX_FULL;
+	std::vector<service_ptr_t<mainmenu_manager_v2>> managers;
+	std::vector<ctx_row> rows;
+	std::vector<menu_tree_item::ptr> items;
+	// A manager per menu (an instance holds one), kept while its items are.
+	auto root = [&](const mm_top& top, menu_tree_item::ptr& out) {
+		auto m = mainmenu_manager_v2::tryGet();
+		if (!m.is_valid()) return false;
+		m->instantiate(top.guid);
+		out = m->generate_menu(mainmenu_manager::flag_show_shortcuts |
+			(full ? mainmenu_manager::flag_view_full : mainmenu_manager::flag_view_reduced));
+		managers.push_back(m);
+		return true;
+	};
+	const bool cut = mm_flatten_all(g_mm_tops, root, full, rows, items);
+	if (items.empty()) return 0;
+	if (cut) console::info("mdplay: the command palette was cut at its row or depth limit");
+	{
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		mdplay_timing("mdplay timing: mm_build_all %zu rows %.2f ms", rows.size(), ms);
+	}
+	// Only here, so anything thrown on the way leaves nothing kept.
+	g_mm_all = std::move(managers);
+	g_mm_items = std::move(items);
+	g_ctx_rows = std::move(rows);
+	*gen = g_ctx_gen;
+	return (int32_t)g_ctx_rows.size();
+MDP_CATCH(-1)
+}
 int32_t mdp_host_ctx_row(int32_t i, int32_t* kind, int32_t* depth, uint32_t* flags, int32_t* id,
 	char* label, int32_t cap) { MDP_TRY
 	if (!kind || !depth || !flags || !id || !label || cap <= 0) return -1;
@@ -964,8 +1004,9 @@ int32_t mdp_host_ctx_run(uint32_t gen, int32_t id) { MDP_TRY
 	if (!ctx_gen_ok(ctx_held(), g_ctx_gen, gen)) return 0;
 	// Let go of the menu before any component code runs: a command may call back into mdplay, build
 	// another menu, change the playlist or show a modal dialog, and must find none of this one.
-	if (g_mm.is_valid()) {
+	if (g_mm.is_valid() || !g_mm_all.empty()) {
 		auto mm = g_mm;  // its manager lives while its item runs
+		auto all = g_mm_all;  // or the palette's managers
 		auto items = std::move(g_mm_items);
 		ctx_release();
 		if (id < 0 || (size_t)id >= items.size()) return 0;

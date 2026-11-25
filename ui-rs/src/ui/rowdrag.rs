@@ -203,9 +203,9 @@ impl App {
     /// Files or folders dropped from Explorer at a physical point: added where they are dropped
     /// in the playlist view, or at its end anywhere else. False when there is nothing to add.
     pub fn files_dropped(&mut self, paths: Vec<String>, px: i32, py: i32) -> bool {
-        // The Look dialog has every input while open, and Layout Editing Mode edits the panes,
-        // not the playlist: a drop on either adds nothing.
-        if paths.is_empty() || self.look_form.is_some() || self.editing {
+        // The Look dialog and the command palette have every input while open, and Layout
+        // Editing Mode edits the panes, not the playlist: a drop on any adds nothing.
+        if paths.is_empty() || self.look_form.is_some() || self.palette.is_some() || self.editing {
             return false;
         }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);

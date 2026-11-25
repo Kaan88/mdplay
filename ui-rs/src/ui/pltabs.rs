@@ -311,6 +311,13 @@ impl App {
     /// A middle press: the playlist under it, for the release to remove.
     pub fn middle_down(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        // The palette has the pointer: a middle press outside its card closes it, as any does.
+        if self.palette.is_some() {
+            if !self.palette_covers(x, y) {
+                self.palette_close();
+            }
+            return;
+        }
         self.rename_press_outside(x, y);
         self.pls_middle = self.pls_hit(x, y).and_then(PlsHit::index);
     }
