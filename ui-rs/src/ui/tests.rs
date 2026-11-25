@@ -3713,6 +3713,16 @@ fn the_bars_keep_their_hairline_when_no_shadow_is_cast() {
     a.apply_look();
     a.paint();
     assert_eq!(frame_rgb(&a, x, y), a.skin.pal.line, "shadows at 0%");
+    // Too faint to see (10%: the first row moves the page by a level): the hairline still.
+    a.look.base.shadow = 0.1;
+    a.apply_look();
+    a.paint();
+    assert_eq!(frame_rgb(&a, x, y), a.skin.pal.line, "shadows at 10%");
+    // Strong enough to show (20%): the shadow, no hairline.
+    a.look.base.shadow = 0.2;
+    a.apply_look();
+    a.paint();
+    assert_ne!(frame_rgb(&a, x, y), a.skin.pal.line, "shadows at 20%");
     fake::reset();
     let mut low = App::new(1.0, 1100, 120);
     low.look.depth = theme::Depth::TonesShadows;
