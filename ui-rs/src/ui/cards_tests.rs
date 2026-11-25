@@ -278,3 +278,68 @@ fn a_dividers_highlight_has_round_ends() {
     assert_eq!(px(&a, hl.cx(), hl.cy()), accent, "lit");
     assert_ne!(px(&a, hl.x, hl.y), accent, "a round end");
 }
+
+#[test]
+fn a_drop_preview_over_a_card_takes_its_corners() {
+    let mut a = app_at(Depth::Cards);
+    a.enter_edit();
+    a.paint();
+    let area = a.main_rect();
+    let chip = crate::layout::dock::handles(&a.lay, area)
+        .into_iter()
+        .find(|h| h.element == "album-art")
+        .expect("a chip")
+        .rect;
+    let stack = a.lay.solve(area).find(&[1, 1]).expect("the tab stack").rect;
+    let (x, y) = (chip.cx() as i32, chip.cy() as i32);
+    a.mouse_move(x, y, false);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 12, y + 12, true);
+    a.mouse_move((stack.right() - 20.0) as i32, stack.cy() as i32, true);
+    a.paint();
+    assert!(a.edit_drag.as_ref().is_some_and(|d| d.target.is_some()));
+    let accent = a.skin.pal.accent;
+    assert_eq!(
+        px(&a, stack.right() - 1.0, stack.bottom() - 1.0),
+        a.skin.pal.bar,
+        "the card's corner stays round"
+    );
+    assert_eq!(px(&a, stack.right() - 1.0, stack.cy()), accent, "the edge");
+}
+
+#[test]
+fn with_cards_a_rising_pane_fades_in_over_its_cards_page() {
+    fake::reset();
+    let mut a = App::new(1.0, 1100, 700);
+    a.moving.in_tests = true;
+    a.look.depth = Depth::Cards;
+    a.apply_look();
+    a.mouse_move(0, 600, false);
+    a.paint();
+    let (_, _, _, stack) = panes(&a);
+    let s = a.lay.solve(a.main_rect());
+    let SolvedKind::Split { children, .. } = &s.kind else {
+        panic!("a split");
+    };
+    let SolvedKind::Split {
+        children: right, ..
+    } = &children[1].kind
+    else {
+        panic!("a split");
+    };
+    let SolvedKind::Tabs { tabs, content, .. } = &right[1].kind else {
+        panic!("a tab stack");
+    };
+    let (other, content) = (tabs[1], *content);
+    let (x, y) = (other.cx() as i32, other.cy() as i32);
+    a.mouse_move(x, y, false);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.mouse_move(0, 600, false);
+    a.moving.clock.advance_ms(10);
+    a.paint();
+    // Barely in yet: what shows is the page under it, not the bars' tone.
+    let at = px(&a, content.x + 30.0, content.y + 30.0);
+    assert!(stack.h > 0.0);
+    assert_eq!(at, a.skin.pal.page, "{at:?}");
+}

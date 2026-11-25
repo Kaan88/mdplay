@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 81] = [
+const NAMES: [&str; 82] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -92,6 +92,7 @@ const NAMES: [&str; 81] = [
     "depth-cards-light",
     "depth-cards-150",
     "layout-edit-cards",
+    "layout-edit-drag-cards",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -1227,6 +1228,24 @@ fn the_shots_render_and_each_state_looks_different() {
     a.enter_edit();
     a.paint();
     shot("layout-edit-cards", &mut a);
+    // A chip held over a card's right half: the preview takes the card's corners.
+    let mut a = cards(Scheme::Dark, 1100, 700, 1.0);
+    a.enter_edit();
+    let area = a.main_rect();
+    let chip = crate::layout::dock::handles(&a.lay, area)
+        .into_iter()
+        .find(|h| h.element == "album-art")
+        .expect("a chip for the album art")
+        .rect;
+    let stack = a.lay.solve(area).find(&[1, 1]).expect("the tab stack").rect;
+    let (px, py) = (chip.cx() as i32, chip.cy() as i32);
+    a.mouse_move(px, py, false);
+    a.mouse_down(px, py);
+    a.mouse_move(px + 12, py + 12, true);
+    a.mouse_move((stack.right() - 20.0) as i32, stack.cy() as i32, true);
+    assert!(a.edit_drag.as_ref().is_some_and(|d| d.target.is_some()));
+    shot("layout-edit-drag-cards", &mut a);
+    a.cancel_drag();
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

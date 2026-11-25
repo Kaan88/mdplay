@@ -858,8 +858,14 @@ pub(super) fn paint_edit(p: &mut Painter, v: &EditView, pal: &Palette, round: f3
         );
     }
     if let Some(r) = v.preview {
-        p.fill_a(r, pal.accent, 0.28);
-        stroke(p, r, 2.0, pal.accent);
+        if round > 0.0 {
+            // Over cards the preview takes their corners: a half or a whole pane shares them.
+            p.rbox_a(r, round, pal.accent, 0.28);
+            round_stroke(p, r, round, 2.0, pal.accent);
+        } else {
+            p.fill_a(r, pal.accent, 0.28);
+            stroke(p, r, 2.0, pal.accent);
+        }
     }
 
     let b = v.banner;

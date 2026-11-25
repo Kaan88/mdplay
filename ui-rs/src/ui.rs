@@ -2736,6 +2736,11 @@ fn paint_layout(
             // Held inside the pane while it rises (`.pane{overflow:hidden}`): with Cards nothing
             // else would paint over the gap below it.
             let c = p.clip(*content);
+            // It fades in over the card's page, as `.panel` over `.pane`; the other depths
+            // already have the page there.
+            if skin.depth == Depth::Cards {
+                p.fill(*content, pal.page);
+            }
             anim::pop(p, *content, k, (0.0, 4.0), |p| {
                 element(p, child, *content, pl, skin, m)
             });
