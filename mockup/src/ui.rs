@@ -5,7 +5,7 @@ use crate::host::{self, PlayState};
 use crate::layout::history::History;
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::playlist::{self, Playlist};
-use crate::theme::{self, ACCENT, BAR, BG, HOVER, LINE, MUTED, PRESS, TEXT, Skin};
+use crate::theme::{self, ACCENT, BAR, BG, HOVER, LINE, MUTED, PRESS, Skin, TEXT};
 use crate::{ctxmenu, host::CtxRow, style};
 use mdshared_text::Bitmap;
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
@@ -2228,7 +2228,11 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, cx: &mut Elements) {
         Some(playlist::ELEMENT) if cx.ex.sections_mode => {
             cx.ex.sections.paint(p, r, cx.xpal, cx.now, cx.playing)
         }
-        Some(playlist::ELEMENT) => cx.pl.paint(p, r, cx.skin),
+        Some(playlist::ELEMENT) => {
+            // A fresh animator: the mockup draws at rest.
+            cx.pl
+                .paint_moving(p, r, cx.skin, &mut mdshared_ui::anim::Animator::new())
+        }
         Some("album-art") => cx.ex.paint_art(p, cx.xpal, r),
         Some("now-playing") => cx.ex.paint_now_playing(p, cx.xpal, r),
         Some("spectrum") => cx.ex.paint_spectrum(p, cx.xpal, r, cx.now),

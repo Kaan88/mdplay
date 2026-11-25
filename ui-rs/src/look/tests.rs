@@ -333,3 +333,58 @@ fn the_transport_and_the_seek_bar_are_the_owners_by_default_and_saved_and_chosen
     assert_eq!(l.seek, SeekBar::Toolbar);
     assert!(!l.set(ID_SEEK, &Value::Choice(9)));
 }
+
+#[test]
+fn motion_is_the_owners_by_default_and_saved_and_chosen() {
+    use crate::theme::Entrance;
+    use mdshared_ui::appearance::Speed;
+    let d = Look::default();
+    assert_eq!(
+        (d.base.motion, d.entrance, d.base.submenu_delay_ms),
+        (Speed::Fluent, Entrance::Unfold, 200),
+        "the prototype's"
+    );
+    let mut l = Look::default();
+    for e in [Entrance::Unfold, Entrance::Drop] {
+        for s in Speed::ALL {
+            l.entrance = e;
+            l.base.motion = s;
+            l.base.submenu_delay_ms = 350;
+            let back = Look::parse(&l.to_text());
+            assert_eq!((back.entrance, back.base.motion), (e, s));
+            assert_eq!(back.base.submenu_delay_ms, 350);
+            let skin = l.skin(None, None);
+            assert_eq!(
+                (skin.entrance, skin.motion, skin.submenu_delay_ms),
+                (e, s, 350)
+            );
+        }
+    }
+    // An unknown entrance keeps the default.
+    let text = Look::default()
+        .to_text()
+        .replace("entrance unfold", "entrance spin");
+    assert_eq!(Look::parse(&text).entrance, Entrance::Unfold);
+    // The dialog's Motion rows, as the prototype's panel has them.
+    let mut l = Look::default();
+    assert_eq!(form(&l).value(ID_MOTION), Some(Value::Choice(2)));
+    assert_eq!(form(&l).value(ID_ENTRANCE), Some(Value::Choice(0)));
+    assert_eq!(form(&l).value(ID_SUBMENU_DELAY), Some(Value::Number(200)));
+    assert!(l.set(ID_MOTION, &Value::Choice(0)));
+    assert_eq!(l.base.motion, Speed::Off);
+    assert!(l.set(ID_ENTRANCE, &Value::Choice(1)));
+    assert_eq!(l.entrance, Entrance::Drop);
+    assert!(l.set(ID_SUBMENU_DELAY, &Value::Number(450)));
+    assert_eq!(l.base.submenu_delay_ms, 450);
+    assert!(l.set(ID_SUBMENU_DELAY, &Value::Number(9000)));
+    assert_eq!(l.base.submenu_delay_ms, 600, "the dialog's longest");
+    assert!(!l.set(ID_MOTION, &Value::Choice(9)));
+    // A longer delay saved by hand is shown at the dialog's longest, and kept.
+    l.base.submenu_delay_ms = 1500;
+    let back = Look::parse(&l.to_text());
+    assert_eq!(back.base.submenu_delay_ms, 1500);
+    assert_eq!(
+        form(&back).value(ID_SUBMENU_DELAY),
+        Some(Value::Number(600))
+    );
+}

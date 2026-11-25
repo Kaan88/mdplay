@@ -151,6 +151,7 @@ impl App {
         if self.skin != old {
             self.dirty = true;
         }
+        self.apply_motion();
         // The strip comes or goes with the seek bar's place, its text read or dropped at once.
         if self.skin.seek != old.seek {
             self.read_np(host::pb_state().playing);

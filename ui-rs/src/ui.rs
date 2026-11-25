@@ -6,17 +6,20 @@ use crate::layout::history::History;
 use crate::layout::{Dir, Layout, Node, Slot, Solved, SolvedKind, Splitter, TabHit};
 use crate::menubar::{self, Bar};
 use crate::playlist::{self, Playlist};
-use crate::theme::{Depth, SeekBar, Skin, Transport};
+use crate::theme::{Depth, Entrance, SeekBar, Skin, Transport};
 use crate::{ctxmenu, host::CtxRow};
 use mdshared_text::Bitmap;
+use mdshared_ui::anim::{self, Motion};
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, mix};
 use mdshared_ui::glyph;
-use mdshared_ui::menu::{self, Item, Menu};
+use mdshared_ui::menu::{self, Entrance as MenuEntrance, Item, Menu};
 use mdshared_ui::theme::Palette;
 
 mod bar;
 mod edit;
+mod motion;
 use edit::{BannerBtn, EditDrag};
+use motion::{MenuKey, Moving};
 
 pub const STATUS_PLAYING: &str =
     "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
@@ -462,6 +465,12 @@ pub struct App {
     hover: Hit,
     pressed: Hit,
     seek_drag: Option<f64>,
+    /// A press on the seek bar jumped the position: the bar glides there until this time, one
+    /// `travel` after the press (the prototype's `.seek.glide`, dropped after 167 ms); a drag
+    /// that follows, and playback's steps after it, move it directly.
+    seek_glide: Option<std::time::Instant>,
+    /// A wheel notch moved the volume: the slider glides there.
+    vol_glide: bool,
     vol_drag: bool,
     /// The layout put between the toolbar and the status bar (D-014).
     lay: Layout,
@@ -508,6 +517,8 @@ pub struct App {
     pub title: String,
     pub pending: Vec<Action>,
     pub dirty: bool,
+    /// What moves, and when the next frame is due (L4).
+    moving: Moving,
 }
 
 impl App {
@@ -528,6 +539,8 @@ impl App {
             hover: Hit::None,
             pressed: Hit::None,
             seek_drag: None,
+            seek_glide: None,
+            vol_glide: false,
             vol_drag: false,
             lay: Layout::parse_or_default(&host::layout_get()),
             split_drag: None,
@@ -557,8 +570,11 @@ impl App {
             title: "mdplay".into(),
             pending: Vec::new(),
             dirty: true,
+            moving: Moving::new(),
         };
         app.skin = app.look.skin(app.system_accent, None);
+        app.read_reduced_motion();
+        app.apply_motion();
         // Measured at the first paint: a measure here would load the font inside `ui_init`.
         app.bar = Bar::new(&host::mm_titles());
         app.resize(w_px, h_px, scale);
@@ -587,6 +603,11 @@ impl App {
         if self.bmp.width != w_px || self.bmp.height != h_px {
             self.bmp = Bitmap::new(w_px, h_px);
         }
+        // The pixels kept for a closing menu are of the old size; which menu is open stays, so
+        // an open one does not enter again.
+        self.moving.drawn = self.moving.drawn.map(|(k, _)| (k, Rect::default()));
+        self.moving.ghost = None;
+        self.moving.top_only = None;
         if rescaled {
             self.measure_bar();
         }
@@ -835,6 +856,33 @@ impl App {
     pub fn paint(&mut self) {
         self.measure_bar();
         self.follow_bar_space();
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+        self.moving.anim.begin_frame(now);
+        let mo = self.motions();
+        // What is open now against what was drawn last frame: a menu opening gets a new name for
+        // its entrance, one closing leaves its pixels to fade (`.menu.leaving`), and moving
+        // from one main menu to another is instant, as the prototype's menu bar is.
+        let open_key = self.menu_key();
+        let last_key = self.moving.drawn.map(|(k, _)| k);
+        let mut leaving = None;
+        if open_key != last_key {
+            match (last_key, open_key) {
+                (Some(MenuKey::Bar(..)), Some(MenuKey::Bar(..))) => {
+                    self.moving.menu_gen += 1;
+                    let id = ("menu-in", self.moving.menu_gen);
+                    self.moving.anim.set(id, 1.0_f32);
+                }
+                (_, Some(_)) => {
+                    // A menu opened while another fades out takes its place: the old pixels
+                    // would show through the new one's translucent entrance.
+                    self.moving.menu_gen += 1;
+                    self.moving.ghost = None;
+                }
+                (Some(_), None) => leaving = self.moving.drawn.map(|(_, r)| r),
+                (None, None) => {}
+            }
+        }
+        let menu_gen = self.moving.menu_gen;
         let lay = self.geom();
         let skin = self.skin;
         let pal = skin.pal;
@@ -857,6 +905,29 @@ impl App {
             || (bar_menu.is_some() && self.ctx.as_ref().is_some_and(|c| c.cues()));
         let bars_end = lay.bars_end;
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+        // The closed menu's last pixels, taken before anything is drawn over them.
+        let top_only = self.moving.top_only.take();
+        if let Some(r) = leaving.filter(|r| r.w > 0.0 && r.h > 0.0)
+            && self.moving.anim.animates()
+        {
+            let under = top_only.unwrap_or_else(|| p.snapshot(r));
+            self.moving.ghost = Some((under, menu_gen));
+        }
+        let mut top_only = None;
+        let anim = &mut self.moving.anim;
+        let menu_t = if open_key.is_some() {
+            anim.value_from(("menu-in", menu_gen), 0.0_f32, 1.0, mo.enter)
+        } else {
+            1.0
+        };
+        // A menu hanging from its control unfolds (the look's default) or drops; one opened at
+        // the pointer always drops.
+        let hanging = if skin.entrance == Entrance::Unfold {
+            MenuEntrance::Unfold
+        } else {
+            MenuEntrance::Drop
+        };
+        let mut drawn: Option<(MenuKey, Rect)> = None;
 
         p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
         p.fill(Rect::new(0.0, 0.0, w, bars_end), pal.bar);
@@ -871,7 +942,10 @@ impl App {
         }
 
         // The menu bar's titles, on their row or at the toolbar's start (L2).
-        self.bar.draw(&mut p, &skin, &titles, lit, title_cues);
+        let glow: Vec<f32> = (0..titles.len())
+            .map(|i| anim.toggle(("title", i), lit == Some(i), mo.fade))
+            .collect();
+        self.bar.draw(&mut p, &skin, &titles, &glow, title_cues);
         if let Some(r) = rule {
             p.fill(Rect::new(r.x, r.y, 1.0 / self.scale, r.h), pal.line);
         }
@@ -882,13 +956,16 @@ impl App {
             if r.w <= 0.0 {
                 continue;
             }
+            // The prototype's `.btn::before`: the hover's shade fades in and out, a press darkens it.
             let state = hit_state(hover, pressed, Hit::Button(i));
-            if state > 0 {
-                p.rbox(
-                    *r,
-                    skin.radius,
-                    if state == 2 { pal.press } else { pal.hover },
-                );
+            let shade = anim.value(
+                ("btn-shade", i),
+                if state == 2 { pal.press } else { pal.hover },
+                mo.fade,
+            );
+            let a = anim.toggle(("btn", i), state > 0, mo.fade);
+            if a > 0.0 {
+                p.rbox_a(*r, skin.radius, shade, a);
             }
             // One Play/Pause shows what a press does, in the text's colour, as the prototype's.
             let plays = st.play.playing && !st.play.paused;
@@ -904,8 +981,20 @@ impl App {
             } else {
                 mix(pal.text, pal.bar, 0.65)
             };
-            let icon = if toggle && i == 1 && plays { 2 } else { i };
-            transport_icon(&mut p, icon, r.cx(), r.cy(), col);
+            if toggle && i == 1 {
+                // The toggle's two icons cross (`.btn .swap`): the one a press would do comes in.
+                let k = anim.toggle("toggle-icon", plays, mo.fade_fast);
+                let (cx, cy) = (r.cx(), r.cy());
+                let bounds = r.inset(-2.0);
+                anim::pop(&mut p, bounds, 1.0 - k, (0.0, 0.0), |p| {
+                    transport_icon(p, 1, cx, cy, col);
+                });
+                anim::pop(&mut p, bounds, k, (0.0, 0.0), |p| {
+                    transport_icon(p, 2, cx, cy, col);
+                });
+            } else {
+                transport_icon(&mut p, i, r.cx(), r.cy(), col);
+            }
         }
 
         // Playback order dropdown, unless a narrow toolbar dropped it.
@@ -919,6 +1008,8 @@ impl App {
         } else {
             pal.field
         };
+        let fill = anim.value("order-fill", fill, mo.fade);
+        let turn = anim.toggle("order-chevron", open, mo.travel);
         if !has_order {
         } else if skin.prototype {
             // The prototype's field: its own outline, a shade darker along the bottom on a
@@ -946,12 +1037,22 @@ impl App {
             );
         }
         if has_order {
-            order_text(&mut p, &pal, lay.order, &st, open);
+            order_text(&mut p, &pal, lay.order, &st, turn);
         }
 
         // Volume, and its text, each unless a narrow toolbar dropped it.
         if lay.volume.w > 0.0 {
-            let t = vol_to_t(st.volume);
+            // The wheel's notch glides (the prototype's `.vol.glide`); a drag, a click and
+            // foobar2000's own volume changes move it directly.
+            let glide = if self.vol_glide {
+                mo.travel
+            } else {
+                Motion::SNAP
+            };
+            let t = anim.value("volume", vol_to_t(st.volume), glide);
+            if anim.settled("volume") {
+                self.vol_glide = false;
+            }
             slider(
                 &mut p,
                 &pal,
@@ -976,16 +1077,18 @@ impl App {
         // Menu button.
         let state = hit_state(hover, pressed, Hit::Menu);
         let open = kind == Some(MenuKind::Main);
-        if state > 0 || open {
-            p.rbox(
-                lay.menu,
-                skin.radius,
-                if state == 2 || open {
-                    pal.press
-                } else {
-                    pal.hover
-                },
-            );
+        let shade = anim.value(
+            "menu-shade",
+            if state == 2 || open {
+                pal.press
+            } else {
+                pal.hover
+            },
+            mo.fade,
+        );
+        let a = anim.toggle("menu-btn", state > 0 || open, mo.fade);
+        if a > 0.0 {
+            p.rbox_a(lay.menu, skin.radius, shade, a);
         }
         p.icon(HAMBURGER, 18.0, lay.menu.cx(), lay.menu.cy(), pal.text);
 
@@ -997,7 +1100,16 @@ impl App {
 
         // Seekbar with times.
         let len = st.length.max(0.0);
-        let frac = seek_fraction(seek_pos, len);
+        // The glide after a press lasts its own time, whatever playback does meanwhile: a tick's
+        // new position cannot keep it going.
+        let glide = match self.seek_glide {
+            Some(until) if now < until => mo.travel,
+            _ => {
+                self.seek_glide = None;
+                Motion::SNAP
+            }
+        };
+        let frac = anim.value("seek", seek_fraction(seek_pos, len), glide);
         if lay.time_l.w > 0.0 {
             p.text(
                 Face::Ui,
@@ -1021,13 +1133,15 @@ impl App {
         }
         let active = hover == Hit::Seek || self.seek_drag.is_some();
         let seekable = st.play.playing && len > 0.0;
+        let thumb = anim.toggle("seek-thumb", active && seekable, mo.enter);
         if lay.seek.w > 0.0 {
-            seek_bar(&mut p, &pal, lay.seek, frac, active && seekable, seekable);
+            seek_bar(&mut p, &pal, lay.seek, frac, thumb, seekable);
         }
 
         // The layout area: splits, tab stacks and element slots, then the divider a pointer is
         // over (or dragging) drawn brighter on top (D-014).
         let solved = self.lay.solve(main);
+        let mut moved = Moved { anim, mo };
         paint_layout(
             &mut p,
             self.lay.root(),
@@ -1036,11 +1150,23 @@ impl App {
             self.hover_tab.as_ref(),
             &self.playlist,
             &skin,
+            &mut moved,
         );
-        if let Some(mark) = &self.hover_split
-            && let Some(r) = solved.splitter(&mark.path, mark.index)
-        {
-            p.fill(divider_highlight(mark.dir, r), pal.accent);
+        let anim = moved.anim;
+        // The divider under the pointer brightens and dims (`.div::after`), where it was.
+        let mark = self.hover_split.as_ref().and_then(|m| {
+            solved
+                .splitter(&m.path, m.index)
+                .map(|r| divider_highlight(m.dir, r))
+        });
+        let a = anim.toggle("divider", mark.is_some(), mo.fade);
+        let at = match mark {
+            Some(r) => Some(anim.value("divider-at", r, Motion::SNAP)),
+            None => anim.get::<Rect>("divider-at"),
+        };
+        if let Some(r) = at.filter(|_| a > 0.0) {
+            anim.keep("divider-at");
+            p.rbox_a(r, 0.0, pal.accent, a);
         }
         if let Some(v) = &edit_view {
             edit::paint_edit(&mut p, v, &pal);
@@ -1062,6 +1188,13 @@ impl App {
             w - 20.0,
         );
 
+        // A closed menu's pixels fade out over what is there now (a menu opening drops them).
+        if let Some((ghost, n)) = &self.moving.ghost {
+            let g = anim.value_from(("menu-out", *n), 1.0_f32, 0.0, mo.exit);
+            if g > 0.0 {
+                p.fade(ghost, 1.0 - g);
+            }
+        }
         // Popup menu last, over everything; a joined one with its control drawn as its tab.
         if let Some(menu) = &mut self.menu {
             let area = Rect::new(0.0, 0.0, w, h);
@@ -1075,11 +1208,14 @@ impl App {
             if joined {
                 menu::join_under(&mut p, &mpal, &skin.menu, tab);
             }
-            menu.draw_in(&mut p, &mpal, area);
+            menu.draw_in_entering(&mut p, &mpal, area, menu_t, hanging);
+            if let Some(key) = open_key {
+                drawn = Some((key, hull(menu.drawn_bounds(), tab.inset(-12.0))));
+            }
             if joined && menu::join_over(&mut p, &mpal, &skin.menu, tab, menu.rect()) {
                 match kind {
                     Some(MenuKind::Order) => {
-                        order_text(&mut p, &pal, lay.order, &st, true);
+                        order_text(&mut p, &pal, lay.order, &st, turn);
                     }
                     _ => p.icon(HAMBURGER, 18.0, lay.menu.cx(), lay.menu.cy(), pal.text),
                 }
@@ -1101,7 +1237,29 @@ impl App {
             if let (true, Some((_, t))) = (joined, tab) {
                 menu::join_under(&mut p, &mpal, &skin.menu, t);
             }
-            ctx.draw(&mut p, &mpal, area);
+            // The playlist's menu opens at the pointer; a main menu hangs from its title.
+            let root = if tab.is_some() {
+                hanging
+            } else {
+                MenuEntrance::Drop
+            };
+            let sides: Vec<bool> = (0..ctx.levels()).map(|k| ctx.leftward(k)).collect();
+            let levels = ctx.levels();
+            let animates = anim.animates();
+            let mut how = |k: usize, path: &[usize]| {
+                if k == 0 {
+                    return (menu_t, root);
+                }
+                let id = ("menu-sub", menu_gen, path.to_vec());
+                let t = anim.value_from(id, 0.0_f32, 1.0, mo.enter);
+                let leftward = sides.get(k).copied().unwrap_or(false);
+                (t, MenuEntrance::Side { leftward })
+            };
+            ctx.draw_levels(&mut p, &mpal, area, 0..1, &mut how);
+            if let (Some(key), Some(m)) = (open_key, ctx.menu(0)) {
+                let around = tab.map_or(Rect::default(), |(_, t)| t.inset(-12.0));
+                drawn = Some((key, hull(m.drawn_bounds(), around)));
+            }
             if let (true, Some((i, t))) = (joined, tab)
                 && let Some(m) = ctx.menu(0)
                 && menu::join_over(&mut p, &mpal, &skin.menu, t, m.rect())
@@ -1109,12 +1267,67 @@ impl App {
             {
                 menubar::draw_label(&mut p, label, t, pal.text, title_cues);
             }
+            if levels > 1
+                && animates
+                && let Some((_, r)) = drawn
+            {
+                top_only = Some(p.snapshot(r));
+            }
+            ctx.draw_levels(&mut p, &mpal, area, 1..levels, &mut how);
         }
         if let Some((menu, _)) = &mut self.edit_menu {
-            menu.draw(&mut p, &skin.menu_pal, Rect::new(0.0, 0.0, w, h));
+            let sides: Vec<bool> = (0..menu.levels()).map(|k| menu.leftward(k)).collect();
+            let levels = menu.levels();
+            let animates = anim.animates();
+            let area = Rect::new(0.0, 0.0, w, h);
+            let mut how = |k: usize, path: &[usize]| {
+                if k == 0 {
+                    return (menu_t, MenuEntrance::Drop);
+                }
+                let id = ("menu-sub", menu_gen, path.to_vec());
+                let t = anim.value_from(id, 0.0_f32, 1.0, mo.enter);
+                let leftward = sides.get(k).copied().unwrap_or(false);
+                (t, MenuEntrance::Side { leftward })
+            };
+            menu.draw_levels(&mut p, &skin.menu_pal, area, 0..1, &mut how);
+            if let Some(m) = menu.menu(0) {
+                drawn = Some((MenuKey::Edit, m.drawn_bounds()));
+            }
+            if levels > 1
+                && animates
+                && let Some((_, r)) = drawn
+            {
+                top_only = Some(p.snapshot(r));
+            }
+            menu.draw_levels(&mut p, &skin.menu_pal, area, 1..levels, &mut how);
         }
         lookform::paint_look(&mut p, self.look_form.as_mut(), &pal, w, h);
+        if self
+            .moving
+            .ghost
+            .as_ref()
+            .is_some_and(|(_, n)| self.moving.anim.settled(("menu-out", *n)))
+        {
+            self.moving.ghost = None;
+        }
+        self.moving.drawn = drawn;
+        self.moving.top_only = top_only;
+        self.moving.next = self.moving.anim.end_frame();
         self.dirty = false;
+    }
+
+    /// Which menu is open, if any (L4: what a change of between two frames opens or closes).
+    fn menu_key(&self) -> Option<MenuKey> {
+        if let Some(kind) = self.menu_kind() {
+            return Some(MenuKey::Toolbar(kind == MenuKind::Order));
+        }
+        if self.ctx.is_some() {
+            return Some(match self.bar_menu {
+                Some(i) => MenuKey::Bar(i, self.ctx_gen),
+                None => MenuKey::Context(self.ctx_gen),
+            });
+        }
+        self.edit_menu.as_ref().map(|_| MenuKey::Edit)
     }
 
     fn menu_kind(&self) -> Option<MenuKind> {
@@ -1262,6 +1475,7 @@ impl App {
             return;
         }
         if self.seek_drag.is_some() {
+            self.seek_glide = None;
             self.seek_drag = self.seek_pos_at(&lay, x);
             self.dirty = true;
             return;
@@ -1434,10 +1648,14 @@ impl App {
             }
             Hit::Volume => {
                 self.vol_drag = true;
+                self.vol_glide = false;
                 self.set_volume_from(&lay, x);
             }
             Hit::Seek if self.st.play.playing && self.st.play.seekable => {
                 self.seek_drag = self.seek_pos_at(&lay, x);
+                let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+                self.seek_glide =
+                    Some(now + self.skin.motion.scale(mdshared_ui::anim::fluent::FAST));
             }
             _ => {}
         }
@@ -1647,6 +1865,7 @@ impl App {
         if self.hit(x, y) == Hit::Volume {
             let db = wheel_volume(self.st.volume, notches);
             self.st.volume = db;
+            self.vol_glide = true;
             self.pending.push(Action::Volume(db));
             self.dirty = true;
         } else if let Some(r) = self.playlist_rect()
@@ -1812,6 +2031,11 @@ impl App {
             || self.ctx.is_some()
             || self.edit_menu.is_some()
             || self.look_form.is_some()
+    }
+
+    /// How long the pointer rests on a row before its submenu opens: the look's.
+    pub fn submenu_delay_ms(&self) -> u32 {
+        self.skin.submenu_delay_ms
     }
 
     /// The level and row win.rs arms the hover timer for, if any.
@@ -2218,6 +2442,47 @@ fn hit_state(hover: Hit, pressed: Hit, which: Hit) -> u8 {
 const HAMBURGER: &str = "M2.5 4h11M2.5 8h11M2.5 12h11";
 const SHUFFLE: &str = "M1.5 4.5h2.2c3.2 0 4 7 7.2 7H14M1.5 11.5h2.2c1.1 0 1.9-.9 2.6-2M9.2 6.4c.5-1 1.5-1.9 2.6-1.9H14M12 2.5l2 2-2 2M12 9.5l2 2-2 2";
 
+/// The rectangle `f` of the way along `tabs`: tab `f` itself at a whole number, a blend of the
+/// two either side otherwise; none without tabs.
+fn tab_between(tabs: &[Rect], f: f32) -> Option<Rect> {
+    let last = tabs.len().checked_sub(1)?;
+    let f = if f.is_finite() {
+        f.clamp(0.0, last as f32)
+    } else {
+        0.0
+    };
+    let i = (f.floor() as usize).min(last);
+    let (a, b) = (*tabs.get(i)?, *tabs.get((i + 1).min(last))?);
+    let k = f - i as f32;
+    let mix = |x: f32, y: f32| x + (y - x) * k;
+    Some(Rect::new(
+        mix(a.x, b.x),
+        mix(a.y, b.y),
+        mix(a.w, b.w),
+        mix(a.h, b.h),
+    ))
+}
+
+/// The animator and the look's motions, handed down to what the layout draws.
+struct Moved<'a> {
+    anim: &'a mut mdshared_ui::anim::Animator,
+    mo: motion::Motions,
+}
+
+/// The smallest rectangle holding both; an empty one adds nothing.
+fn hull(a: Rect, b: Rect) -> Rect {
+    if b.w <= 0.0 || b.h <= 0.0 {
+        return a;
+    }
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect::new(
+        x,
+        y,
+        a.right().max(b.right()) - x,
+        a.bottom().max(b.bottom()) - y,
+    )
+}
+
 /// The title and artist of `NP_SCRIPT`'s answer: before and after its first tab.
 fn split_np(text: &str) -> (String, String) {
     match text.split_once('\t') {
@@ -2314,7 +2579,9 @@ fn slider(p: &mut Painter, pal: &Palette, r: Rect, t: f32, active: bool) {
     );
 }
 
-fn seek_bar(p: &mut Painter, pal: &Palette, r: Rect, t: f32, active: bool, enabled: bool) {
+/// The seek bar at `t` of the track; `thumb` is how present its thumb is (it fades in under the
+/// pointer and while dragged).
+fn seek_bar(p: &mut Painter, pal: &Palette, r: Rect, t: f32, thumb: f32, enabled: bool) {
     let track = r.inset(6.0);
     let g = Rect::new(track.x, r.cy() - 2.0, track.w, 4.0);
     p.rbox(g, 2.0, pal.line);
@@ -2326,9 +2593,15 @@ fn seek_bar(p: &mut Painter, pal: &Palette, r: Rect, t: f32, active: bool, enabl
         2.0,
         pal.accent,
     );
-    if active {
+    if thumb > 0.0 {
         let kx = track.x + track.w * t;
-        p.rbox(Rect::new(kx - 6.0, r.cy() - 6.0, 12.0, 12.0), 6.0, pal.text);
+        let kr = 4.0 + 2.0 * thumb;
+        p.rbox_a(
+            Rect::new(kx - kr, r.cy() - kr, kr * 2.0, kr * 2.0),
+            kr,
+            pal.text,
+            thumb,
+        );
     }
 }
 
@@ -2345,10 +2618,11 @@ fn paint_layout(
     hover_tab: Option<&TabHit>,
     pl: &Playlist,
     skin: &Skin,
+    m: &mut Moved,
 ) {
     let pal = &skin.pal;
     match (node, &s.kind) {
-        (Node::Slot(slot), SolvedKind::Slot) => element(p, Some(slot), s.rect, pl, skin),
+        (Node::Slot(slot), SolvedKind::Slot) => element(p, Some(slot), s.rect, pl, skin, m),
         (
             Node::Tabs(t),
             SolvedKind::Tabs {
@@ -2364,13 +2638,36 @@ fn paint_layout(
             let hovered = hover_tab
                 .filter(|h| h.path.as_slice() == path.as_slice())
                 .map(|h| h.index);
+            let key = path.clone();
+            // The hover's shade follows the pointer from tab to tab and fades (`.tabhover`); the
+            // active tab's page and underline slide to a newly chosen one (`.ind`).
+            let over = hovered.filter(|h| h != active).and_then(|h| tabs.get(h));
+            let a = m
+                .anim
+                .toggle(("tab-hover", &key), over.is_some(), m.mo.fade);
+            // Both move by tab: a place between two tabs, mapped onto the tabs as they are now, so
+            // a strip that is resized or moved carries them rather than leaving them to catch up.
+            let at = |f: f32| tab_between(tabs, f);
+            let over_i = hovered.filter(|h| h != active && *h < tabs.len());
+            let shade = match over_i {
+                Some(h) => Some(m.anim.value(("tab-hover-at", &key), h as f32, m.mo.travel)),
+                None => m.anim.get::<f32>(("tab-hover-at", &key)),
+            }
+            .and_then(at);
+            if let Some(r) = shade.filter(|_| a > 0.0) {
+                m.anim.keep(("tab-hover-at", &key));
+                p.rbox_a(r, 0.0, pal.hover, a);
+            }
+            if tabs.get(*active).is_some()
+                && let Some(ind) = at(m.anim.value(("tab-on", &key), *active as f32, m.mo.travel))
+            {
+                p.fill(ind, pal.page);
+                p.fill(Rect::new(ind.x, ind.bottom() - 2.0, ind.w, 2.0), pal.accent);
+            }
             for (i, (slot, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
                 let on = i == *active;
-                if on {
-                    p.fill(*r, pal.page);
-                    p.fill(Rect::new(r.x, r.bottom() - 2.0, r.w, 2.0), pal.accent);
-                } else if hovered == Some(i) {
-                    p.fill(*r, pal.hover);
+                if on || hovered == Some(i) {
+                    // Under the active tab's page or the hover's shade, drawn above.
                 } else if i > 0 {
                     let hair = p.px();
                     p.fill(
@@ -2384,11 +2681,15 @@ fn paint_layout(
                     r.x + 10.0,
                     r.cy(),
                     slot.title(),
-                    if on || hovered == Some(i) {
-                        pal.text
-                    } else {
-                        pal.muted
-                    },
+                    m.anim.value(
+                        ("tab-text", &key, i),
+                        if on || hovered == Some(i) {
+                            pal.text
+                        } else {
+                            pal.muted
+                        },
+                        m.mo.fade_fast,
+                    ),
                     (r.w - 14.0).max(0.0),
                 );
             }
@@ -2398,7 +2699,20 @@ fn paint_layout(
                 Rect::new(strip.x, strip.bottom() - hair, strip.w, hair),
                 pal.line,
             );
-            element(p, t.children.get(*active), *content, pl, skin);
+            // A pane newly chosen fades in, rising 4 px into place (`.panel`); the first frame a
+            // stack is seen, its pane is simply there.
+            let last = m.anim.get::<f32>(("tabs-active", &key));
+            m.anim
+                .value(("tabs-active", &key), *active as f32, Motion::SNAP);
+            let id = ("pane-in", &key, *active);
+            let k = match last {
+                Some(l) if l != *active as f32 => m.anim.value_from(id, 0.0_f32, 1.0, m.mo.page),
+                _ => m.anim.value(id, 1.0_f32, m.mo.page),
+            };
+            let child = t.children.get(*active);
+            anim::pop(p, *content, k, (0.0, 4.0), |p| {
+                element(p, child, *content, pl, skin, m)
+            });
         }
         (
             Node::Split(sp),
@@ -2410,7 +2724,7 @@ fn paint_layout(
         ) => {
             for (i, (child, solved)) in sp.children.iter().zip(children.iter()).enumerate() {
                 path.push(i);
-                paint_layout(p, child, solved, path, hover_tab, pl, skin);
+                paint_layout(p, child, solved, path, hover_tab, pl, skin, m);
                 path.pop();
             }
             for r in splitters {
@@ -2423,10 +2737,17 @@ fn paint_layout(
 
 /// One element's area: the playlist draws its rows, everything else is the placeholder panel with
 /// the element's name until the real element exists.
-fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, pl: &Playlist, skin: &Skin) {
+fn element(
+    p: &mut Painter,
+    slot: Option<&Slot>,
+    r: Rect,
+    pl: &Playlist,
+    skin: &Skin,
+    m: &mut Moved,
+) {
     let pal = &skin.pal;
     match slot {
-        Some(s) if s.element == playlist::ELEMENT => pl.paint(p, r, skin),
+        Some(s) if s.element == playlist::ELEMENT => pl.paint_moving(p, r, skin, m.anim),
         Some(s) => panel(p, pal, r, s.title()),
         None => panel(p, pal, r, ""),
     }
@@ -2461,6 +2782,8 @@ fn system_accent() -> Option<Rgb> {
     }
 }
 
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod shots;
 #[cfg(test)]
@@ -2515,7 +2838,9 @@ fn cast_shadows(p: &mut Painter, skin: &Skin, main: Rect) {
 }
 
 /// The order field's text and its arrow, which points up while its menu is open.
-fn order_text(p: &mut Painter, pal: &Palette, r: Rect, st: &State, open: bool) {
+/// The order field's label and its arrow; `open` is how far its menu is open, the arrow turning
+/// from down to up with it (`.open .chev`).
+fn order_text(p: &mut Painter, pal: &Palette, r: Rect, st: &State, open: f32) {
     let label = order_label(&st.order_names, st.order_active);
     p.text(
         Face::Ui,
@@ -2526,6 +2851,12 @@ fn order_text(p: &mut Painter, pal: &Palette, r: Rect, st: &State, open: bool) {
         pal.text,
         r.w - 36.0,
     );
-    let arrow = if open { glyph::UP } else { glyph::DOWN };
-    p.icon(arrow, 14.0, r.right() - 15.0, r.cy(), pal.muted);
+    let (x, y) = (r.right() - 15.0, r.cy());
+    let bounds = Rect::new(x - 9.0, y - 9.0, 18.0, 18.0);
+    anim::pop(p, bounds, 1.0 - open, (0.0, 0.0), |p| {
+        p.icon(glyph::DOWN, 14.0, x, y, pal.muted);
+    });
+    anim::pop(p, bounds, open, (0.0, 0.0), |p| {
+        p.icon(glyph::UP, 14.0, x, y, pal.muted);
+    });
 }

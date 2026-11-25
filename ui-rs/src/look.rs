@@ -6,7 +6,7 @@
 //! it does not know is kept and written back, so a newer mdplay's choices survive an older one.
 
 use crate::host;
-use crate::theme::{self, Depth, MenuBar, Rows, Scrollbars, SeekBar, Skin, Transport};
+use crate::theme::{self, Depth, Entrance, MenuBar, Rows, Scrollbars, SeekBar, Skin, Transport};
 use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
 use mdshared_ui::gfx::{Rgb, mix};
 use mdshared_ui::settings::{Form, Row, Style, Value};
@@ -60,6 +60,9 @@ pub struct Look {
     /// One Play/Pause or two buttons, and where the seek bar is (L3).
     pub transport: Transport,
     pub seek: SeekBar,
+    /// How a menu hanging from its control comes in (L4); the speed and the submenu delay are
+    /// the shared appearance's.
+    pub entrance: Entrance,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Keys this version does not know, written back as they came.
@@ -77,7 +80,7 @@ impl Default for Look {
         base.menu_row = 26.0;
         base.joined = true;
         base.motion = Speed::Fluent;
-        base.submenu_delay_ms = 200;
+        base.submenu_delay_ms = DEFAULT_SUBMENU_DELAY;
         Look {
             base,
             rows: Rows::Bar,
@@ -86,6 +89,7 @@ impl Default for Look {
             menubar: MenuBar::Hidden,
             transport: Transport::Toggle,
             seek: SeekBar::Row,
+            entrance: Entrance::Unfold,
             custom: theme::ACCENT,
             extra: Vec::new(),
         }
@@ -136,6 +140,7 @@ impl Look {
         pairs.push(("menubar".into(), menubar_name(self.menubar).into()));
         pairs.push(("transport".into(), transport_name(self.transport).into()));
         pairs.push(("seek".into(), seek_name(self.seek).into()));
+        pairs.push(("entrance".into(), entrance_name(self.entrance).into()));
         pairs.push(("custom".into(), hex(self.custom)));
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
@@ -165,6 +170,10 @@ impl Look {
             },
             "seek" => match SEEKS.iter().find(|s| seek_name(**s) == value) {
                 Some(s) => self.seek = *s,
+                None => return true,
+            },
+            "entrance" => match ENTRANCES.iter().find(|e| entrance_name(**e) == value) {
+                Some(e) => self.entrance = *e,
                 None => return true,
             },
             "custom" => {
@@ -215,6 +224,9 @@ impl Look {
             menubar: self.menubar,
             transport: self.transport,
             seek: self.seek,
+            motion: self.base.motion,
+            entrance: self.entrance,
+            submenu_delay_ms: self.base.submenu_delay_ms,
         }
     }
 
@@ -301,6 +313,19 @@ impl Look {
                     self.scroll = *r;
                 }
             }
+            (ID_MOTION, Value::Choice(i)) => {
+                if let Some(s) = Speed::ALL.get(*i) {
+                    self.base.motion = *s;
+                }
+            }
+            (ID_ENTRANCE, Value::Choice(i)) => {
+                if let Some(e) = ENTRANCES.get(*i) {
+                    self.entrance = *e;
+                }
+            }
+            (ID_SUBMENU_DELAY, Value::Number(n)) => {
+                self.base.submenu_delay_ms = (*n).clamp(0, MAX_SUBMENU_DELAY as i32) as u32;
+            }
             _ => return false,
         }
         self.base = self.base.sane();
@@ -327,6 +352,19 @@ const MENUBARS: [MenuBar; 3] = [MenuBar::Row, MenuBar::Toolbar, MenuBar::Hidden]
 
 const TRANSPORTS: [Transport; 2] = [Transport::Separate, Transport::Toggle];
 const SEEKS: [SeekBar; 3] = [SeekBar::Row, SeekBar::Toolbar, SeekBar::NowPlaying];
+const ENTRANCES: [Entrance; 2] = [Entrance::Unfold, Entrance::Drop];
+/// The Look dialog's longest submenu delay, the prototype's (a saved one may be longer, up to the
+/// shared appearance's own bound).
+/// The prototype's submenu delay, the look's default.
+pub const DEFAULT_SUBMENU_DELAY: u32 = 200;
+const MAX_SUBMENU_DELAY: u32 = 600;
+
+fn entrance_name(e: Entrance) -> &'static str {
+    match e {
+        Entrance::Unfold => "unfold",
+        Entrance::Drop => "drop",
+    }
+}
 
 fn transport_name(t: Transport) -> &'static str {
     match t {
@@ -402,6 +440,9 @@ pub(crate) const ID_SCROLL: u32 = 10;
 pub(crate) const ID_MENUBAR: u32 = 11;
 pub(crate) const ID_TRANSPORT: u32 = 12;
 pub(crate) const ID_SEEK: u32 = 13;
+pub(crate) const ID_MOTION: u32 = 14;
+pub(crate) const ID_ENTRANCE: u32 = 15;
+pub(crate) const ID_SUBMENU_DELAY: u32 = 16;
 
 /// The accent choice's index: Teal (the theme's own), System, Album art, Custom.
 fn accent_index(a: AccentFrom) -> usize {
@@ -413,9 +454,8 @@ fn accent_index(a: AccentFrom) -> usize {
     }
 }
 
-/// The Look dialog for a look: what is drawn today, each change applied as it is made. Motion and
-/// the submenu delay are saved but not offered until menus move (L4); the backdrop and the title
-/// bar come with their own steps (L6, L7).
+/// The Look dialog for a look: what is drawn today, each change applied as it is made. The
+/// backdrop and the title bar come with their own steps (L6, L7).
 pub fn form(look: &Look) -> Form {
     let b = &look.base;
     let scheme = Scheme::ALL.iter().position(|s| *s == b.scheme).unwrap_or(0);
@@ -454,6 +494,33 @@ pub fn form(look: &Look) -> Form {
         ),
         Row::toggle(ID_JOINED, "Menus joined to their button", b.joined),
         Row::number(ID_MENU_ROW, "Menu rows", b.menu_row.round() as i32, 24, 34).unit("px"),
+        Row::header("Motion"),
+        Row::choice(
+            ID_MOTION,
+            "Speed",
+            &["Off", "Snappy", "Fluent", "Soft"],
+            Speed::ALL.iter().position(|s| *s == b.motion).unwrap_or(2),
+        )
+        .help("Fluent: 83 ms fades, 167 ms changes, 250 ms pages."),
+        Row::choice(
+            ID_ENTRANCE,
+            "Menus enter",
+            &["Unfold", "Fade + drop"],
+            ENTRANCES
+                .iter()
+                .position(|e| *e == look.entrance)
+                .unwrap_or(0),
+        ),
+        Row::number(
+            ID_SUBMENU_DELAY,
+            "Submenu delay",
+            b.submenu_delay_ms.min(MAX_SUBMENU_DELAY) as i32,
+            0,
+            MAX_SUBMENU_DELAY as i32,
+        )
+        .step(50)
+        .unit("ms")
+        .help("Windows uses 400 ms."),
         Row::header("Layout"),
         Row::choice(
             ID_MENUBAR,

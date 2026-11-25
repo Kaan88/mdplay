@@ -1,0 +1,129 @@
+//! Motion (L4, D-031): the shared `anim` driven from mdplay's whole-frame paint. Each paint asks
+//! the animator for what moves, and the animator says when the next frame is due; win.rs arms a
+//! one-shot timer for it, and none at all once everything has arrived (D-011: no CPU at rest).
+//! The look's speed scales the Fluent timings, Off and the system's wish for less motion stop
+//! them; the tests and the shot runner draw at rest unless a test asks for motion.
+
+use super::App;
+use mdshared_ui::anim::{Animator, Easing, Motion, Policy, Snapshot, fluent};
+use mdshared_ui::appearance::Speed;
+use mdshared_ui::gfx::Rect;
+use std::time::Instant;
+
+/// The frames' clock: the system's in foobar2000, one moved by hand in the tests.
+#[cfg(test)]
+pub(crate) type MotionClock = mdshared_ui::anim::ManualClock;
+#[cfg(not(test))]
+pub(crate) type MotionClock = mdshared_ui::anim::SystemClock;
+
+/// The prototype's motions (`--t-fade`, `--t-fast`, `--t-normal` with their curves) at a speed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Motions {
+    /// 83 ms, linear: a hover, a press, a colour.
+    pub fade: Motion,
+    /// 167 ms, linear: a colour that changes with a state (`transition: color var(--t-fast)`).
+    pub fade_fast: Motion,
+    /// 167 ms, decelerating: something entering or growing.
+    pub enter: Motion,
+    /// 167 ms, accelerating: something leaving.
+    pub exit: Motion,
+    /// 167 ms, point to point: a part moving to a new place.
+    pub travel: Motion,
+    /// 250 ms, decelerating: a page or a pane.
+    pub page: Motion,
+}
+
+impl Motions {
+    pub fn at(speed: Speed) -> Motions {
+        let m = |d, e: Easing| Motion::tween(speed.scale(d), e);
+        Motions {
+            fade: m(fluent::FASTER, Easing::Linear),
+            fade_fast: m(fluent::FAST, Easing::Linear),
+            enter: m(fluent::FAST, fluent::DECELERATE),
+            exit: m(fluent::FAST, fluent::ACCELERATE),
+            travel: m(fluent::FAST, fluent::POINT_TO_POINT),
+            page: m(fluent::NORMAL, fluent::DECELERATE),
+        }
+    }
+}
+
+/// What the animator and its clock need between paints.
+pub(crate) struct Moving {
+    pub anim: Animator,
+    pub clock: MotionClock,
+    /// When the next frame is due, from the last paint; none while nothing moves.
+    pub next: Option<Instant>,
+    /// The tests' switch: motion is off in a test (every value at its target) unless it is set.
+    pub in_tests: bool,
+    /// The menu drawn last frame: what is open (`MenuKey`) and everything it covered, its tab
+    /// included, so its closing can fade the pixels it left.
+    pub drawn: Option<(MenuKey, Rect)>,
+    /// A closed menu's last pixels, fading out (`.menu.leaving`), and the name of that fade.
+    pub ghost: Option<(Snapshot, u64)>,
+    /// Last frame's top level on its own, under its open submenus: what a closing cascade fades
+    /// (its submenus go at once, as in the prototype). None while no submenu is open.
+    pub top_only: Option<Snapshot>,
+    /// The generation of the open menu, moved on each time another one opens.
+    pub menu_gen: u64,
+}
+
+impl Moving {
+    pub fn new() -> Moving {
+        Moving {
+            anim: Animator::new(),
+            clock: MotionClock::default(),
+            next: None,
+            in_tests: false,
+            drawn: None,
+            ghost: None,
+            top_only: None,
+            menu_gen: 0,
+        }
+    }
+}
+
+/// Which menu is open: which of the toolbar's, the playlist's or a main menu (by its title), or
+/// the layout menu. A change of it between two frames is a menu closing or opening.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MenuKey {
+    Toolbar(bool),
+    Context(u32),
+    Bar(usize, u32),
+    Edit,
+}
+
+impl App {
+    /// The look's motions.
+    pub(crate) fn motions(&self) -> Motions {
+        Motions::at(self.skin.motion)
+    }
+
+    /// The animator's policy: the look's speed (Off never moves, the others follow the system's
+    /// wish), and never in a test that did not ask for motion.
+    pub(super) fn apply_motion(&mut self) {
+        let policy = if cfg!(test) && !self.moving.in_tests {
+            Policy::Never
+        } else {
+            self.skin.motion.policy()
+        };
+        self.moving.anim.set_policy(policy);
+    }
+
+    /// The system's "Animation effects" read again (at start and on `WM_SETTINGCHANGE`).
+    pub fn read_reduced_motion(&mut self) {
+        if !cfg!(test) {
+            let reduced = mdshared_ui::platform::motion_reduced();
+            self.moving.anim.set_system_reduced(reduced);
+        }
+    }
+
+    /// When the next frame is due, if something is on its way.
+    pub fn next_frame(&self) -> Option<Instant> {
+        self.moving.next
+    }
+
+    /// The frame the animator asked for is due: the window is painted again.
+    pub fn frame_due(&mut self) {
+        self.dirty = true;
+    }
+}

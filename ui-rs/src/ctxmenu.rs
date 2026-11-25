@@ -8,7 +8,7 @@
 use crate::host::{CTX_DEPTH_MAX, CtxKind, CtxRow};
 use mdshared_ui::gfx::{Painter, Rect};
 use mdshared_ui::glyph;
-use mdshared_ui::menu::{Item, Look, Menu, escape_access, parse_access, row_span_with};
+use mdshared_ui::menu::{Entrance, Item, Look, Menu, escape_access, parse_access, row_span_with};
 use mdshared_ui::theme::Palette;
 
 /// Two spaces of room on the right of a popup row, where the arrow is drawn: the shared menu
@@ -382,9 +382,37 @@ impl Cascade {
     }
 
     /// Draws every level, then the arrow of each popup row that is whole inside its menu.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn draw(&mut self, p: &mut Painter, pal: &Palette, area: Rect) {
+        self.draw_entering(p, pal, area, |_, _| (1.0, Entrance::Fade));
+    }
+
+    /// As [`draw`](Self::draw), each level at the presence and with the entrance `how(k, path)`
+    /// gives it (L4): the top level as its opener asks, a submenu sliding in from beside its row.
+    /// A level's arrows move and fade with it.
+    pub fn draw_entering(
+        &mut self,
+        p: &mut Painter,
+        pal: &Palette,
+        area: Rect,
+        mut how: impl FnMut(usize, &[usize]) -> (f32, Entrance),
+    ) {
+        self.draw_levels(p, pal, area, 0..usize::MAX, &mut how);
+    }
+
+    /// The same for the open levels in `levels` only: the top level alone, then the rest over it,
+    /// so what the top level looks like on its own can be kept between the two (L4: a closing
+    /// menu fades only its top level, as the prototype's do).
+    pub fn draw_levels(
+        &mut self,
+        p: &mut Painter,
+        pal: &Palette,
+        area: Rect,
+        levels: std::ops::Range<usize>,
+        how: &mut impl FnMut(usize, &[usize]) -> (f32, Entrance),
+    ) {
         self.layout(p, area);
-        for k in 0..self.open.len() {
+        for k in levels.start..levels.end.min(self.open.len()) {
             let popups: Vec<usize> = self.open[k]
                 .menu
                 .items
@@ -395,22 +423,37 @@ impl Cascade {
                 })
                 .map(|(row, _)| row)
                 .collect();
+            let (t, entrance) = how(k, &self.open[k].path);
             let Some(o) = self.open.get_mut(k) else {
                 continue;
             };
-            o.menu.draw_in(p, pal, area);
-            let rect = o.menu.rect();
-            let old = p.clip(rect);
-            for row in popups {
-                let r = o.menu.row_rect(row);
-                if r.h <= 0.0 || r.y < rect.y || r.bottom() > rect.bottom() {
-                    continue;
+            o.menu.draw_entering_with(p, area, t, entrance, |p, menu| {
+                menu.draw_in(p, pal, area);
+                let rect = menu.rect();
+                let old = p.clip(rect);
+                for row in popups {
+                    let r = menu.row_rect(row);
+                    if r.h <= 0.0 || r.y < rect.y || r.bottom() > rect.bottom() {
+                        continue;
+                    }
+                    let enabled = menu.items.get(row).is_some_and(|i| i.enabled);
+                    let color = if enabled { pal.muted } else { pal.faint };
+                    p.icon(glyph::RIGHT, ARROW, r.right() - ARROW_INSET, r.cy(), color);
                 }
-                let enabled = o.menu.items.get(row).is_some_and(|i| i.enabled);
-                let color = if enabled { pal.muted } else { pal.faint };
-                p.icon(glyph::RIGHT, ARROW, r.right() - ARROW_INSET, r.cy(), color);
-            }
-            p.restore(old);
+                p.restore(old);
+            });
+        }
+    }
+
+    /// Whether level `k` opened on its parent's left (no room on its right): its entrance comes
+    /// from that side.
+    pub fn leftward(&self, k: usize) -> bool {
+        match (
+            k.checked_sub(1).and_then(|j| self.open.get(j)),
+            self.open.get(k),
+        ) {
+            (Some(parent), Some(o)) => o.menu.rect().x < parent.menu.rect().x,
+            _ => false,
         }
     }
 

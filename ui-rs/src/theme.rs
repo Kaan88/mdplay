@@ -2,6 +2,7 @@
 //! own accent, the look mdplay was drawn in before the look became a setting; [`Skin`] is what
 //! every paint reads, built from the saved look by [`crate::look`].
 
+use mdshared_ui::appearance::Speed;
 use mdshared_ui::gfx::{Rgb, mix, rgb};
 use mdshared_ui::menu;
 use mdshared_ui::theme::{DARK, LIGHT, Palette};
@@ -161,6 +162,15 @@ pub enum SeekBar {
     NowPlaying,
 }
 
+/// How a menu hanging from its control comes in (L4, the prototype's "Menus enter").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Entrance {
+    /// From its top edge down, as if unfolding from the control (the owner's choice).
+    Unfold,
+    /// Faded in, 6 px down into place.
+    Drop,
+}
+
 /// How the bars stand off the panes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Depth {
@@ -209,6 +219,12 @@ pub struct Skin {
     pub transport: Transport,
     /// Where the seek bar is.
     pub seek: SeekBar,
+    /// How fast things move (L4): Off, or the Fluent timings scaled.
+    pub motion: Speed,
+    /// How a menu hanging from its control comes in.
+    pub entrance: Entrance,
+    /// How long the pointer rests on a row before its submenu opens, in milliseconds.
+    pub submenu_delay_ms: u32,
 }
 
 impl Skin {
@@ -232,6 +248,9 @@ impl Skin {
             menubar: MenuBar::Hidden,
             transport: Transport::Separate,
             seek: SeekBar::Row,
+            motion: Speed::Off,
+            entrance: Entrance::Drop,
+            submenu_delay_ms: 400,
         }
     }
 }

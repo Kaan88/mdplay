@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 70] = [
+const NAMES: [&str; 77] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -81,6 +81,13 @@ const NAMES: [&str; 70] = [
     "tools-np",
     "tools-np-150",
     "tools-narrow",
+    "motion-unfold",
+    "motion-drop",
+    "motion-closing",
+    "motion-submenu",
+    "motion-tab",
+    "motion-bar-unfold",
+    "motion-toggle",
 ];
 
 const ORDERS: [&str; 7] = [
@@ -326,6 +333,17 @@ fn click_actions(a: &mut App, x: f32, y: f32) {
     a.mouse_down(px, py);
     a.mouse_up(px, py);
     a.apply_actions();
+}
+
+/// Moves the motion clock on by `ms` in 10 ms frames, painting each, as the frame timer would.
+fn frames_for(a: &mut App, ms: u64) {
+    let mut left = ms;
+    while left > 0 {
+        let d = left.min(10);
+        a.moving.clock.advance_ms(d);
+        a.paint();
+        left -= d;
+    }
 }
 
 /// The menu that is open, for the shots that reach into its rows.
@@ -1096,6 +1114,88 @@ fn the_shots_render_and_each_state_looks_different() {
     a.paint();
     assert_eq!(a.geom().volume_text.w, 0.0);
     shot("tools-narrow", &mut a);
+
+    // Motion (L4): states caught part way, 60 ms into a 167 ms motion (the runner otherwise draws
+    // every value at its target). The order menu unfolding from under its field.
+    let moving = |look: &dyn Fn(&mut crate::look::Look)| {
+        host(Some((61.0, 245.0, false)));
+        let mut a = new_app(1100, 700, 1.0);
+        a.moving.in_tests = true;
+        set_look(&mut a, look);
+        hover_at(&mut a, 0.0, 600.0);
+        a.paint();
+        a
+    };
+    let open_order = |a: &mut App| {
+        let r = a.geom().order;
+        click_at(a, r.cx(), r.cy());
+        hover_at(a, 0.0, 600.0);
+        a.paint();
+    };
+    let mut a = moving(&|_| {});
+    open_order(&mut a);
+    frames_for(&mut a, 60);
+    shot("motion-unfold", &mut a);
+    // The other way in: fading in, dropping 6 px into place.
+    let mut a = moving(&|l| l.entrance = crate::theme::Entrance::Drop);
+    open_order(&mut a);
+    frames_for(&mut a, 60);
+    shot("motion-drop", &mut a);
+    // A closed menu's last pixels fading out where it was.
+    let mut a = moving(&|_| {});
+    open_order(&mut a);
+    frames_for(&mut a, 400);
+    a.key_down(0x1B, Mods::NONE);
+    hover_at(&mut a, 0.0, 601.0);
+    a.paint();
+    frames_for(&mut a, 130);
+    shot("motion-closing", &mut a);
+    // A submenu sliding in from beside its row, the playlist's menu open at rest.
+    let mut a = moving(&|_| {});
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    fake::fake_menu();
+    a.reload_playlist();
+    open_menu_at(&mut a, 15);
+    frames_for(&mut a, 400);
+    let row = cascade(&a).menu(0).expect("the top level").row_rect(3);
+    hover_at(&mut a, row.cx(), row.cy());
+    a.dwell_elapsed();
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "the submenu opened");
+    frames_for(&mut a, 60);
+    shot("motion-submenu", &mut a);
+    // A tab chosen: its page and underline on their way from the first tab, its pane rising in.
+    let mut a = moving(&|_| {});
+    a.set_layout(
+        Layout::parse("(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art) (slot console)))")
+            .expect("the format"),
+    );
+    a.paint();
+    let tabs = tab_rects(&a);
+    click_at(&mut a, tabs[2].cx(), tabs[2].cy());
+    hover_at(&mut a, 0.0, 600.0);
+    a.paint();
+    frames_for(&mut a, 60);
+    shot("motion-tab", &mut a);
+    // A main menu unfolding joined under its title, the menu bar on its own row.
+    let mut a = moving(&|l| l.menubar = MenuBar::Row);
+    fake::fake_main_menus();
+    a.bar = Bar::new(&host::mm_titles());
+    a.paint();
+    let t = a.title_rects()[1];
+    click_actions(&mut a, t.cx(), t.cy());
+    hover_at(&mut a, t.cx(), t.cy());
+    a.paint();
+    assert!(a.ctx.is_some(), "the menu opened");
+    frames_for(&mut a, 60);
+    shot("motion-bar-unfold", &mut a);
+    // Play/Pause as playback pauses: Pause's two bars giving way to Play's triangle.
+    let mut a = moving(&|_| {});
+    host(Some((61.0, 245.0, true)));
+    a.refresh();
+    a.paint();
+    frames_for(&mut a, 60);
+    shot("motion-toggle", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

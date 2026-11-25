@@ -186,24 +186,19 @@ impl Bar {
 
     /// Draws the titles in `rects`: `lit` has the hover fill (pointed at, the keyboard's, or its
     /// menu open), and the access keys are underlined while `cues`.
-    pub fn draw(
-        &self,
-        p: &mut Painter,
-        skin: &Skin,
-        rects: &[Rect],
-        lit: Option<usize>,
-        cues: bool,
-    ) {
+    pub fn draw(&self, p: &mut Painter, skin: &Skin, rects: &[Rect], glow: &[f32], cues: bool) {
         let pal = &skin.pal;
         for (i, (label, r)) in self.labels.iter().zip(rects).enumerate() {
-            if lit == Some(i) {
+            // How lit the title is: 1 under the pointer or open, on its way there or back (L4).
+            let a = glow.get(i).copied().unwrap_or(0.0);
+            if a > 0.0 {
                 let fill = Rect::new(
                     r.x + FILL_X,
                     r.y + FILL_Y,
                     (r.w - 2.0 * FILL_X).max(0.0),
                     (r.h - 2.0 * FILL_Y).max(0.0),
                 );
-                p.rbox(fill, skin.radius, pal.hover);
+                p.rbox_a(fill, skin.radius, pal.hover, a);
             }
             draw_label(p, label, *r, pal.text, cues);
         }

@@ -8,6 +8,7 @@ use crate::ui::{Action, App, Cursor, MIN_H, MIN_W, wants_tick};
 use mdshared_ui::gfx::Rgb;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
@@ -28,17 +29,19 @@ const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 200;
 /// The submenu-hover timer: one shot, armed only while the pointer rests on a row (D-020).
 const DWELL_ID: usize = 2;
-/// `SPI_GETMENUSHOWDELAY`'s answer when it cannot be read, and the bounds it is kept in.
-const MENU_DELAY_DEFAULT: u32 = 400;
+/// The shortest submenu wait a timer is armed for: `SetTimer`'s own least (a look's 0 ms opens
+/// the submenu in this time, which the eye takes for at once).
 const MENU_DELAY_MIN: u32 = 10;
-const MENU_DELAY_MAX: u32 = 2000;
+/// The next frame of something moving (L4): one shot, armed by a paint for the time the animator
+/// asks, and not armed at all while nothing moves (D-011).
+const ANIM_ID: usize = 3;
 /// `MK_SHIFT` in a message's `wParam`.
 const MK_SHIFT_BIT: usize = 0x0004;
 
 /// Every timer id this window may ever start. A test asserts no other appears (D-011: nothing
 /// polls; there is exactly one shot for the submenu hover).
 #[cfg_attr(not(test), allow(dead_code))]
-const TIMER_IDS: [usize; 2] = [TIMER_ID, DWELL_ID];
+const TIMER_IDS: [usize; 3] = [TIMER_ID, DWELL_ID, ANIM_ID];
 
 /// `SetTimer`, and in tests a note of which ids were used, so a timer added elsewhere fails the
 /// watchdog in the tests below.
@@ -87,8 +90,6 @@ thread_local! {
     static ALT: Cell<AltKeys> = Cell::new(AltKeys::default());
     /// The level and row the dwell timer is running for (see `sync_dwell`).
     static DWELL_ARMED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
-    /// `SPI_GETMENUSHOWDELAY`, read once when the window is made.
-    static MENU_DELAY: Cell<u32> = const { Cell::new(MENU_DELAY_DEFAULT) };
 }
 
 /// Runs `f` on the Alt state and keeps what it changed.
@@ -283,6 +284,30 @@ fn deliver_latched() {
     }
 }
 
+/// The submenu wait the dwell timer is armed for: the look's delay, never under `SetTimer`'s
+/// least; the look's default when the app could not be asked (a handler already has it).
+fn dwell_ms(look: Option<u32>) -> u32 {
+    look.unwrap_or(crate::look::DEFAULT_SUBMENU_DELAY)
+        .max(MENU_DELAY_MIN)
+}
+
+/// How long until a frame due at `at`, as a timer's milliseconds: at least 1 (a frame already
+/// late comes at once), and at most a second (a far deadline is asked again by the frame).
+fn frame_delay(now: Instant, at: Instant) -> u32 {
+    at.saturating_duration_since(now).as_millis().clamp(1, 1000) as u32
+}
+
+/// Arms the frame timer for the animator's next frame, or kills it when nothing moves. Called
+/// after each paint, so a window that is not painted (hidden, minimized) asks for no frames.
+fn sync_frame(hwnd: HWND, next: Option<Instant>) {
+    match next {
+        Some(at) => set_timer(hwnd, ANIM_ID, frame_delay(Instant::now(), at)),
+        None => unsafe {
+            KillTimer(hwnd, ANIM_ID);
+        },
+    }
+}
+
 /// Keeps the submenu-hover timer in step with the app: armed for a row the pointer rests on, and
 /// killed when that row is no longer the one. `SetTimer` with the same id restarts it, so a new row
 /// always gets the full delay.
@@ -296,7 +321,12 @@ fn sync_dwell() {
         DwellOp::Keep => {}
         DwellOp::Arm => {
             DWELL_ARMED.set(want);
-            set_timer(hwnd as HWND, DWELL_ID, MENU_DELAY.get());
+            // The look's submenu delay (L4, D-024: 200 ms), not Windows' own 400.
+            set_timer(
+                hwnd as HWND,
+                DWELL_ID,
+                dwell_ms(with_app(|a| a.submenu_delay_ms())),
+            );
         }
         DwellOp::Kill => {
             DWELL_ARMED.set(None);
@@ -405,22 +435,6 @@ pub fn create(hook: Option<HookProc>) -> isize {
             return 0;
         }
         HWND_MAIN.set(hwnd as isize);
-
-        // How long a pointer must rest on a popup row before its submenu opens: the system's own
-        // menu delay, read once (a failure keeps 400 ms).
-        let mut delay: u32 = 0;
-        let ok = SystemParametersInfoW(
-            SPI_GETMENUSHOWDELAY,
-            0,
-            (&mut delay as *mut u32).cast::<c_void>(),
-            0,
-        );
-        let delay = if ok == 0 {
-            MENU_DELAY_DEFAULT
-        } else {
-            delay.clamp(MENU_DELAY_MIN, MENU_DELAY_MAX)
-        };
-        MENU_DELAY.set(delay);
 
         // The title bar in the saved look's colours before the window shows (D-024).
         let (dark, bar, text) = crate::look::Look::load().caption();
@@ -731,6 +745,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     {
                         app.paint();
                         blit(hdc, app.bitmap());
+                        sync_frame(hwnd, app.next_frame());
                     }
                 });
                 EndPaint(hwnd, &ps);
@@ -769,7 +784,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         // The desktop's colours may have changed: the accent is read again (D-025). Windows
         // handles the message as well.
         WM_SETTINGCHANGE => {
-            with_app(|a| a.system_changed());
+            with_app(|a| {
+                a.system_changed();
+                a.read_reduced_motion();
+            });
             sync_window();
             None
         }
@@ -798,6 +816,13 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_TIMER if wp == TIMER_ID => {
             with_app(|a| a.tick());
+            sync_window();
+            Some(0)
+        }
+        // Something is moving: its next frame (one shot; the paint arms the next, if any).
+        WM_TIMER if wp == ANIM_ID => {
+            unsafe { KillTimer(hwnd, ANIM_ID) };
+            with_app(|a| a.frame_due());
             sync_window();
             Some(0)
         }
@@ -1174,12 +1199,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_timers_the_window_needs_are_ever_started() {
-        // TIMER_IDS is the whole list: the seekbar's and the submenu hover's. Reading it here keeps
-        // the constant honest if one is added, and every start goes through `set_timer`.
-        // Two different one-shot timers, and no others.
-        assert_eq!(TIMER_IDS, [TIMER_ID, DWELL_ID]);
-        assert_ne!(TIMER_ID, DWELL_ID, "one id for each timer");
+    fn only_the_three_timers_the_window_needs_are_ever_started() {
+        // TIMER_IDS is the whole list: the seekbar's, the submenu hover's and the next frame of
+        // something moving. Reading it here keeps the constant honest if one is added, and every
+        // start goes through `set_timer`.
+        assert_eq!(TIMER_IDS, [TIMER_ID, DWELL_ID, ANIM_ID]);
+        let mut ids = TIMER_IDS.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), TIMER_IDS.len(), "one id for each timer");
         // `SetTimer` may only be reached through the counting shim: exactly one call in the file,
         // the shim's own.
         let needle = ["Set", "Timer("].concat();
@@ -1189,6 +1217,33 @@ mod tests {
             TIMERS_SEEN.with(|t| t.borrow().len()),
             0,
             "nothing armed yet"
+        );
+    }
+
+    #[test]
+    fn the_submenu_wait_is_the_looks_with_a_floor_and_its_default_when_the_app_is_busy() {
+        assert_eq!(dwell_ms(Some(350)), 350);
+        assert_eq!(dwell_ms(Some(0)), MENU_DELAY_MIN);
+        assert_eq!(dwell_ms(None), 200);
+    }
+
+    #[test]
+    fn a_frame_is_asked_for_when_it_is_due_never_sooner_than_a_millisecond_nor_later_than_a_second()
+    {
+        let now = Instant::now();
+        assert_eq!(
+            frame_delay(now, now + std::time::Duration::from_millis(16)),
+            16
+        );
+        assert_eq!(frame_delay(now, now), 1, "due now");
+        assert_eq!(
+            frame_delay(now + std::time::Duration::from_millis(5), now),
+            1,
+            "late"
+        );
+        assert_eq!(
+            frame_delay(now, now + std::time::Duration::from_secs(60)),
+            1000
         );
     }
 

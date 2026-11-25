@@ -19,6 +19,7 @@ use crate::art::{ArtCache, REQUESTS_PER_LOAD};
 use crate::host::{self, Groups};
 use crate::theme::{Rows, Scrollbars, Skin};
 use columns::{COLUMNS, GROUP, PAD, SCRIPTS};
+use mdshared_ui::anim::Animator;
 use mdshared_ui::gfx::{Face, LIGHT_SHADOW, Painter, Path, Rect, Rgb, Shade};
 use mdshared_ui::scroll;
 use mdshared_ui::theme::Palette;
@@ -760,7 +761,14 @@ impl Playlist {
     /// Draws the rows this view has read: the headers, the cells in their columns, the playing
     /// mark, the selection and the focus, and the scrollbar. No host call: everything drawn was
     /// read by [`Playlist::load`].
+    /// As [`paint_moving`](Self::paint_moving), everything at rest (the tests').
+    #[cfg(test)]
     pub fn paint(&self, p: &mut Painter, r: Rect, skin: &Skin) {
+        self.paint_moving(p, r, skin, &mut Animator::new());
+    }
+
+    /// The rows in `r`; what moves (the scrollbar's thumb) asks `anim`.
+    pub fn paint_moving(&self, p: &mut Painter, r: Rect, skin: &Skin, anim: &mut Animator) {
         let pal = &skin.pal;
         if r.w < 2.0 || r.h < 2.0 {
             return;
@@ -814,7 +822,8 @@ impl Playlist {
         if let Some((track, thumb)) = bar {
             // Full scrollbars show the track and the wide thumb at rest too.
             let active = self.is_dragging() || skin.scroll == Scrollbars::Full;
-            scroll::draw_scrollbar(p, pal, track, thumb, active);
+            // A thin thumb widens as it is taken and narrows after (L4).
+            scroll::draw_scrollbar_animated(p, pal, anim, "playlist-scroll", track, thumb, active);
         }
     }
 
