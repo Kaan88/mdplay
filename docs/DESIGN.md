@@ -913,6 +913,55 @@ double click do nothing under it; `alt_char` and `alt_tap` leave Alt to the syst
 release the menus) and `CtxClose` when it closes. It is painted after the layout and before
 the Look dialog, with the menus' palette, under the title row (`caption_h`).
 
+## Hosted Default UI elements
+
+D-039. **The shim** (`component/src/dui.cpp`). `catalog_read` walks every `ui_element`, leaves out
+containers and elements that are not user-addable, takes the group from `get_element_group` (else
+"Other") and sorts by group, then name (`stricmp_ascii`), at most `MDP_DUI_MAX`;
+`mdp_host_dui_count` and `mdp_host_dui_info` hand it over by index, the GUID as text
+(`guid_text`, `pure.h`). `mdp_host_dui_create(handle, guid)` finds the element (`ui_element::g_find`),
+makes a `dui_child` (the `ui_element_instance_callback_receiver`) and instantiates it under the
+window `mdplay_dui_parent` was given, with the saved configuration (`cfg_find`) or, when there is
+none or the saved one throws, the default; it answers 1 made, 0 not installed, -1 failed.
+`mdp_host_dui_place` builds a region of the rectangle minus the cuts (at most 64; `SetWindowRgn`
+with NULL when there are none), moves and shows or hides the window with `SetWindowPos`, redraws it
+and its children (`RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN`) when shown, and
+sends `ui_element_notify_visibility_changed`. `mdp_host_dui_destroy` and `_destroy_all` save the
+configuration first (`cfg_save`: `get_configuration`, `dui_cfgs_set`, `g_cfg_dui.set`; the blob
+is `dui_cfgs_write`'s "MDE1" format, parsed back by `dui_cfgs_parse`, both tested in
+`pure_test`). The receiver answers `query_color` from `mdp_host_dui_theme` (text, background,
+highlight, selection; darkmode 0 or 0xFFFFFF), `query_font_ex` with Segoe UI (Consolas for
+`ui_font_console`) at the given size, `is_edit_mode_enabled` from `mdp_host_dui_edit_mode`
+and `is_elem_visible` from the last place. `request_activation`
+posts `MDP_EV_DUI_ACTIVATE` with the handle through `fb2k::inMainThread`. A theme or edit-mode
+change notifies every live instance. `mdp_host_shutdown` calls `mdplay_dui_shutdown`.
+
+**The app** (`ui/dui.rs`). A slot is `dui.<guid>` (`slot_id`, `guid_of`). `wants` walks the solved
+layout: a split's slot is shown, a stack's tab gets the stack's content rectangle and is shown only
+while it is the active tab. `Hosted` holds the catalog (read once, `catalog`), the live handles by
+element, the elements that failed, the last theme and edit mode. `sync(wants, hide, cuts, scale)`
+destroys what is no longer wanted, skips failed slots, creates what is new and calls
+`dui_place` only when the pixel rectangle, the shown flag or the cuts that overlap it changed.
+`App::dui_sync` (from `win.rs`'s `WM_PAINT`, after `EndPaint`, the app borrowed: a paint pumped
+meanwhile is asked for again) returns at once, before any solve, when the tree has no hosted slot
+(`has_slot`) and nothing is live or failed; otherwise it insets each rectangle by the pane's hairline (by
+`card_radius * 0.3` with Cards), hides everything in Layout Editing Mode or under the Look dialog,
+and passes the theme (`dui_theme`: page, text, accent, selection, dark, 13 px times the scale), the
+edit mode and the cuts. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
+layout menu's levels, the open menu's outline around its control (`moving.drawn`), a menu still
+fading out (`ghost_at`) and the palette with its shadow. `child_pressed` (`WM_PARENTNOTIFY` for a button press) closes the
+popups as a press outside them does. `dui_activate` brings the element's tab to the front
+(`Layout::stack_of`) and saves the layout. A pane with a hosted slot is drawn as a plain panel with
+`pane_title`: nothing over a live element, its name while it is hidden, "<name> could not be
+shown", "This element is not installed". Tabs and chips read `slot_title`. The layout menu
+(`ui/edit.rs`) packs a command as `kind << 16 | index`; indexes past mdplay's own `CATALOG` are the
+foobar2000 catalog's, one submenu per group of elements not already in the layout.
+`win.rs`'s `destroy` destroys every instance before the window goes. `win.rs` answers
+`WM_SETCURSOR` only when it is for its own window (`cursor_is_ours`), and its own button presses
+take the focus back (`take_focus`); the shim's `focus_back` gives it to mdplay's window when an
+element holding it is hidden or destroyed, and `request_activation` is refused in Layout Editing
+Mode.
+
 ## The status bar
 
 Left-aligned muted text. While playing, the title-format

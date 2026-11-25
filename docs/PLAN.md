@@ -138,9 +138,9 @@ The owner's look from `mockup/html`, as a setting with their choice as the defau
       where DWM has none (D-034)
 
 ### 4. Hosting Default UI elements
-- [ ] Host any DUI element (`ui_element` instances) in a slot: stock ones (Album List, Properties, Console,
+- [x] Host any DUI element (`ui_element` instances) in a slot (D-039): stock ones (Album List, Properties, Console,
       Spectrum, Peak meter, Album art, ...) and components' (foo_webview2 panels, waveform minibar, OpenLyrics, ...)
-- [ ] Feed them mdplay's theme through the element callback (colours, fonts, dark mode), so they match
+- [x] Feed them mdplay's theme through the element callback (colours, fonts, dark mode), so they match (D-039)
 - [ ] Built-in spectrum and peak meter drawn with the Painter (Wine-safe replacements for Direct2D visualisations)
 - [ ] The owner's current WebView panels keep working as-is at this point
 

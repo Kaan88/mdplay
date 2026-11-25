@@ -1101,3 +1101,63 @@ menus' palette; mdplay gives it the entries and runs what is chosen. No mockup d
 
 Would overturn it: the owner wanting the full menus (Shift) listed too, the playlist's own
 commands (the right-click menu) in the list, recently run commands first, or another key.
+
+## D-039. foobar2000's own UI elements are hosted in the layout as child windows
+
+**2026-11-25.** Phase 4's first slice (`docs/PLAN.md`): any Default UI element (a `ui_element`
+service that is not a container and is user-addable) can take a layout slot, its window a child of
+mdplay's. Replaces nothing.
+
+- **The slot** is named `dui.<guid>`: the element's GUID as lowercase 8-4-4-4-12 text, so the
+  layout's text format and its id rules are unchanged and a saved layout reads back. One element
+  is in a layout once, as every element is. Its tab and chip carry the name foobar2000 gives it.
+  One foobar2000 no longer has says "This element is not installed"; one whose own code failed
+  "<name> could not be shown". Neither is tried again until its slot leaves the layout and comes
+  back.
+- **The layout menu** lists them after mdplay's own free elements, a submenu per group as Default
+  UI groups them (Playback Visualization, Utility, ...). The catalog is read from the shim once:
+  the first time Layout Editing Mode opens, the layout menu opens, or a hosted slot is in the
+  layout. A layout without one never reads it.
+- **The shim** (`component/src/dui.cpp`) keeps every instance, the host callback it talks to and
+  its configuration. mdplay names each instance by a handle and says where it goes
+  (`mdp_host_dui_create`, `_place`, `_destroy`). The configurations are kept one per element GUID
+  in a `cfg_blob` (`pure.h`'s `dui_cfgs_*`, bounded at 256 elements of 4 MiB). An element's
+  configuration is saved when its slot leaves the layout and when the window closes. A saved
+  configuration the element no longer reads is dropped for its default.
+- **After each frame** (`App::dui_sync`, called by `WM_PAINT` after `EndPaint`; the app is
+  borrowed while it calls the shim, so a message an element sends to mdplay's window from inside
+  one of those calls is passed over as any re-entrant one is, and a paint pumped then is asked for
+  again):
+  - slots gone from the layout are destroyed and new ones made;
+  - each live element is put inside its pane's hairline (inside its rounded corners with Cards);
+  - a stack's other tabs are kept, hidden;
+  - the host is called only for what changed.
+- **mdplay's own popups** (menus, the palette, a menu fading out) are drawn in its bitmap, which a
+  child window would cover. So each element overlapping one has the popup's rectangle cut out of
+  it (`SetWindowRgn`), and its child windows are drawn again when the cut changes. A press in an
+  element (`WM_PARENTNOTIFY`) closes mdplay's popups, as a press outside them does.
+- **Hidden:** in Layout Editing Mode (its pane names it) and while the Look dialog is open.
+- **The theme** is answered through the element callback:
+  - colours: text, background (the page), highlight (the accent) and selection;
+  - dark mode, from mdplay's scheme;
+  - one font: Segoe UI, or Consolas for the console font, at 13 px times the scale.
+
+  A change is passed on as foobar2000's colours, font and edit mode notifications. An element that
+  asks for activation brings its tab to the front, posted to the main loop (refused in Layout
+  Editing Mode).
+- **The keyboard and the pointer:** a press on mdplay's own client area takes the focus back from
+  an element that has it, and an element hidden or destroyed with the focus gives it to mdplay's
+  window. Over an element its own cursor shows (mdplay answers `WM_SETCURSOR` only for itself).
+- **Cost:** nothing for a layout without a hosted slot (no call, no catalog, no solve). With one: the
+  element's own window and work, the catalog once, and one call per change of place.
+
+Known: an element reads mdplay's colours as it chooses. foobar2000's Console lightens the
+background it is given for its log box (a grey box on mdplay's dark page). An element with focus
+takes the keys, mdplay's own (Ctrl+Shift+P) among them, until a press on mdplay. An element named
+as one of mdplay's own placeholders (Console, Properties, Spectrum) shows under the same name;
+the layout menu lists both. Elements that draw with Direct2D stay as
+they are under Wine (`docs/PLAN.md`).
+
+Would overturn it: an element that cannot live with its region cut or its window hidden (then
+mdplay's popups would become windows of their own), Wine failing to host child windows, or the
+owner wanting the stock Console and Properties in place of mdplay's placeholders of those names.

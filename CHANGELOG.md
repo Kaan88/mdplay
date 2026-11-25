@@ -119,8 +119,12 @@ No version has been released yet: rename this section when the first one is, and
 - A command palette: Ctrl+Shift+P, or Command palette... in the menu, lists every command of
   foobar2000's main menu by its path (File › New playlist) with its shortcut; typing narrows the
   list and Enter or a click runs the command.
-- 679 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
-  a shot runner that draws a hundred and eleven interface states to PNG without a window, and CI on Windows
+- foobar2000's own Default UI elements (Console, Spectrum, Album list and every other installed
+  one) in the layout: Layout Editing Mode's menus offer them by group, each lives in its pane as a
+  child window, follows its tabs, is cut around mdplay's menus and the palette, and keeps its own
+  settings across restarts.
+- 700 unit tests over a fake foobar2000 host, a separate test program for the shim's own arithmetic,
+  a shot runner that draws a hundred and fourteen interface states to PNG without a window, and CI on Windows
   that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
