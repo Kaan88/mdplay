@@ -160,6 +160,24 @@ int32_t mdp_host_ctx_run(uint32_t gen, int32_t id);
 // Releases the menu of generation `gen` if it is the one kept (closed without a choice).
 void    mdp_host_ctx_close(uint32_t gen);
 
+// ---- the main menu's bar (L2, D-028) -------------------------------------------------------
+// foobar2000's main menus, each built from mainmenu_manager_v2 into the same kept slot, rows and
+// generation as the right-click menu: read with mdp_host_ctx_row, run with mdp_host_ctx_run,
+// closed with mdp_host_ctx_close. Building either kind releases the other. A main menu command's
+// id is its index among that menu's commands.
+#define MDP_MM_MAX 32   // top-level menus listed at most
+
+// The top-level menus (File, Edit, View, Playback, Library, Help and any a component adds), in
+// foobar2000's order, read once at the first ask.
+int32_t mdp_host_mm_count(void);
+// Menu `i`'s title as foobar2000 names it, cut at a UTF-8 boundary to cap - 1 bytes and
+// NUL-terminated; the bytes written without the NUL, or -1 (no such menu, NULL buf, cap <= 0).
+int32_t mdp_host_mm_title(int32_t i, char* buf, int32_t cap);
+// Builds menu `i` as it is now (MDP_CTX_FULL: Shift's full menu, default-hidden commands shown;
+// anything else the reduced one; shortcuts shown), as mdp_host_ctx_build does: the row count, 0
+// for none (nothing kept), -1 on failure or a NULL `gen`. Runs other components' code.
+int32_t mdp_host_mm_build(int32_t menu, int32_t view, uint32_t* gen);
+
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------
 #define MDP_ART_SIZE_MAX   512          // a thumbnail's side in pixels at most
 #define MDP_ART_BYTES_MAX  (16u << 20)  // a picture's bytes at most; a bigger one is "no art"

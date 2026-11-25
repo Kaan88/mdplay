@@ -58,6 +58,10 @@ static_assert(k_sdk_checked == contextmenu_item_node::FLAG_CHECKED, "the SDK's d
 static_assert(k_sdk_disabled == contextmenu_item_node::FLAG_DISABLED, "the SDK's display flags moved");
 static_assert(k_sdk_grayed == contextmenu_item_node::FLAG_GRAYED, "the SDK's display flags moved");
 static_assert(k_sdk_radio == contextmenu_item_node::FLAG_RADIOCHECKED, "the SDK's display flags moved");
+static_assert(k_mm_separator == menu_tree_item::itemSeparator && k_mm_command == menu_tree_item::itemCommand &&
+	k_mm_submenu == menu_tree_item::itemSubmenu, "the SDK's menu item types moved");
+static_assert(k_mm_disabled == menu_flags::disabled && k_mm_checked == menu_flags::checked &&
+	k_mm_radio == menu_flags::radiochecked && k_mm_hidden == menu_flags::defaulthidden, "the SDK's menu flags moved");
 
 // A compiled script by its text. One cache serves the status bar, the window title, every playlist
 // column and the group key, so it is looked up by string_view (no allocation for a hit), it
@@ -360,11 +364,47 @@ static service_ptr_t<contextmenu_manager> g_ctx;
 static std::vector<ctx_row> g_ctx_rows;
 static uint32_t g_ctx_gen = 0;  // grows only; 0 means no menu has been built yet
 
+// A main menu (L2, D-028) is kept in the same slot instead: its manager and the commands its rows
+// name by index. One menu is kept at a time, either kind, under the one generation.
+static service_ptr_t<mainmenu_manager_v2> g_mm;
+static std::vector<menu_tree_item::ptr> g_mm_items;
+
 // Drops the kept menu and its table, on the main thread (every caller is). The generation is left
 // alone: it only grows, so the released menu can never be named again by a later request.
 static void ctx_release() {
 	g_ctx_rows.clear();
+	g_mm_items.clear();
 	g_ctx.release();
+	g_mm.release();
+}
+static bool ctx_held() { return g_ctx.is_valid() || g_mm.is_valid(); }
+
+// The top-level main menus: every mainmenu_group_popup whose parent is the null GUID, by sort
+// priority (File, Edit, View, Playback, Library, Help and any a component adds), read once, at the
+// first ask.
+struct mm_top {
+	GUID guid;
+	uint32_t priority;
+	std::string name;
+};
+static std::vector<mm_top> g_mm_tops;
+static bool g_mm_tops_read = false;
+static void mm_tops_read() {
+	if (g_mm_tops_read) return;
+	g_mm_tops_read = true;
+	std::vector<mm_top> tops;
+	for (auto group : mainmenu_group::enumerate()) {
+		if (!group.is_valid() || group->get_parent() != pfc::guid_null) continue;
+		mainmenu_group_popup::ptr popup;
+		if (!group->service_query_t(popup)) continue;
+		pfc::string8 name;
+		popup->get_display_string(name);
+		const size_t n = utf8_cut(name.c_str(), name.length(), (size_t)(MDP_CTX_LABEL_MAX - 1));
+		tops.push_back({group->get_guid(), group->get_sort_priority(), std::string(name.c_str(), n)});
+		if (tops.size() >= (size_t)MDP_MM_MAX) break;
+	}
+	std::stable_sort(tops.begin(), tops.end(), [](const mm_top& a, const mm_top& b) { return a.priority < b.priority; });
+	g_mm_tops = std::move(tops);
 }
 
 extern "C" {
@@ -704,6 +744,49 @@ int32_t mdp_host_ctx_build(int32_t view, uint32_t* gen) { MDP_TRY
 	return (int32_t)g_ctx_rows.size();
 MDP_CATCH(-1)
 }
+int32_t mdp_host_mm_count(void) { MDP_TRY
+	mm_tops_read();
+	return (int32_t)g_mm_tops.size();
+MDP_CATCH(0)
+}
+int32_t mdp_host_mm_title(int32_t i, char* buf, int32_t cap) { MDP_TRY
+	mm_tops_read();
+	if (!buf || cap <= 0 || i < 0 || (size_t)i >= g_mm_tops.size()) return -1;
+	const std::string& name = g_mm_tops[(size_t)i].name;
+	return copy_out(name.c_str(), utf8_cut(name.c_str(), name.size(), (size_t)(cap - 1)), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_mm_build(int32_t menu, int32_t view, uint32_t* gen) { MDP_TRY
+	if (!gen) return -1;
+	*gen = 0;
+	ctx_release();
+	g_ctx_gen = ctx_gen_next(g_ctx_gen);
+	mm_tops_read();
+	if (menu < 0 || (size_t)menu >= g_mm_tops.size()) return 0;
+	const auto t0 = std::chrono::steady_clock::now();
+	auto m = mainmenu_manager_v2::tryGet();
+	if (!m.is_valid()) return 0;
+	const bool full = view == MDP_CTX_FULL;
+	m->instantiate(g_mm_tops[(size_t)menu].guid);
+	auto root = m->generate_menu(mainmenu_manager::flag_show_shortcuts |
+		(full ? mainmenu_manager::flag_view_full : mainmenu_manager::flag_view_reduced));
+	std::vector<ctx_row> rows;
+	std::vector<menu_tree_item::ptr> items;
+	const bool cut = mm_flatten(root, 0, full, rows, items);
+	if (rows.empty()) return 0;
+	if (cut) console::info("mdplay: the menu was cut at its row or depth limit");
+	{
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		mdplay_timing("mdplay timing: mm_build %zu rows %.2f ms", rows.size(), ms);
+	}
+	// Only here, so anything thrown on the way leaves nothing kept.
+	g_mm = m;
+	g_mm_items = std::move(items);
+	g_ctx_rows = std::move(rows);
+	*gen = g_ctx_gen;
+	return (int32_t)g_ctx_rows.size();
+MDP_CATCH(-1)
+}
 int32_t mdp_host_ctx_row(int32_t i, int32_t* kind, int32_t* depth, uint32_t* flags, int32_t* id,
 	char* label, int32_t cap) { MDP_TRY
 	if (!kind || !depth || !flags || !id || !label || cap <= 0) return -1;
@@ -720,9 +803,20 @@ int32_t mdp_host_ctx_row(int32_t i, int32_t* kind, int32_t* depth, uint32_t* fla
 MDP_CATCH(-1)
 }
 int32_t mdp_host_ctx_run(uint32_t gen, int32_t id) { MDP_TRY
-	if (!ctx_gen_ok(g_ctx.is_valid(), g_ctx_gen, gen)) return 0;
+	if (!ctx_gen_ok(ctx_held(), g_ctx_gen, gen)) return 0;
 	// Let go of the menu before any component code runs: a command may call back into mdplay, build
 	// another menu, change the playlist or show a modal dialog, and must find none of this one.
+	if (g_mm.is_valid()) {
+		auto mm = g_mm;  // its manager lives while its item runs
+		auto items = std::move(g_mm_items);
+		ctx_release();
+		if (id < 0 || (size_t)id >= items.size()) return 0;
+		auto item = items[(size_t)id];
+		items.clear();
+		if (!item.is_valid() || item->type() != menu_tree_item::itemCommand) return 0;
+		item->execute(nullptr);
+		return 1;
+	}
 	auto m = g_ctx;
 	ctx_release();
 	if (id < 0) return 0;
@@ -735,7 +829,7 @@ int32_t mdp_host_ctx_run(uint32_t gen, int32_t id) { MDP_TRY
 MDP_CATCH(0)
 }
 void mdp_host_ctx_close(uint32_t gen) { MDP_TRY
-	if (ctx_gen_ok(g_ctx.is_valid(), g_ctx_gen, gen)) ctx_release();
+	if (ctx_gen_ok(ctx_held(), g_ctx_gen, gen)) ctx_release();
 MDP_CATCH_VOID
 }
 // ---- album art (Phase 3 slice 2c, D-021) ------------------------------------------------------

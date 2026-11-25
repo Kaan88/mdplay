@@ -230,6 +230,71 @@ template <class N> bool ctx_flatten(N* parent, int32_t depth, std::vector<ctx_ro
     return cut;
 }
 
+// ---- the main menu's bar (L2, D-028) ---------------------------------------------------------
+// foobar2000's main menus (File, Edit, ... and any top-level menu a component adds) as
+// mainmenu_manager_v2's tree of menu_tree_items, walked into the same rows as the right-click
+// menu. The SDK's item types and menu_flags as plain integers; host.cpp static_asserts them.
+inline constexpr int k_mm_separator = 0, k_mm_command = 1, k_mm_submenu = 2;
+inline constexpr uint32_t k_mm_disabled = 1, k_mm_checked = 2, k_mm_radio = 4, k_mm_hidden = 8;
+
+// mdp_ctx_flag bits from menu_flags: checked for either check (radio implies checked, as with the
+// right-click menu), radio, disabled.
+inline uint32_t mm_flags(uint32_t sdk) {
+    uint32_t f = 0;
+    if (sdk & (k_mm_checked | k_mm_radio)) f |= k_ctx_checked;
+    if (sdk & k_mm_radio) f |= k_ctx_radio;
+    if (sdk & k_mm_disabled) f |= k_ctx_disabled;
+    return f;
+}
+
+// The depth-first walk of a main menu: the children of `parent` at `depth`, a submenu followed by
+// its own children at depth + 1, the same caps and label cut as ctx_flatten. A command's row id is
+// its index in `items`, where the walk keeps the item itself, so running it needs no lookup by a
+// number a component chose. An item marked default-hidden is left out unless `full` (Shift held).
+// `P` is a pointer to the item type (service_ptr_t<menu_tree_item> in host.cpp). Returns true when
+// a cap cut something off.
+template <class P>
+bool mm_flatten(const P& parent, int32_t depth, bool full, std::vector<ctx_row>& out,
+                std::vector<P>& items) {
+    bool cut = false;
+    if (!parent || static_cast<int>(parent->type()) != k_mm_submenu) return cut;
+    const size_t count = static_cast<size_t>(parent->childCount());
+    for (size_t i = 0; i < count; ++i) {
+        if (out.size() >= static_cast<size_t>(k_ctx_rows_max)) return true;
+        P child = parent->childAt(i);
+        if (!child) continue;
+        const int type = static_cast<int>(child->type());
+        if (type != k_mm_submenu && type != k_mm_command && type != k_mm_separator) continue;
+        ctx_row row;
+        row.depth = depth;
+        if (type == k_mm_separator) {
+            row.kind = k_ctx_separator;
+        } else {
+            const uint32_t sdk = static_cast<uint32_t>(child->flags());
+            if ((sdk & k_mm_hidden) && !full) continue;
+            row.flags = mm_flags(sdk);
+            if (type == k_mm_command) {
+                row.kind = k_ctx_command;
+                row.id = static_cast<int32_t>(items.size());
+            } else {
+                row.kind = k_ctx_popup;
+            }
+            const char* name = child->name();
+            if (name) {
+                const size_t n = strlen(name);
+                row.label.assign(name, utf8_cut(name, n, static_cast<size_t>(k_ctx_label_max - 1)));
+            }
+        }
+        if (type == k_mm_command) items.push_back(child);
+        out.push_back(std::move(row));
+        if (type == k_mm_submenu) {
+            if (depth + 1 >= k_ctx_depth_max) cut = true;
+            else if (mm_flatten(child, depth + 1, full, out, items)) cut = true;
+        }
+    }
+    return cut;
+}
+
 // ---- album art (Phase 3 slice 2c, D-021) ------------------------------------------------------
 // Copies of MDP_ART_* so this header builds without mdplay_abi.h; host.cpp static_asserts them.
 inline constexpr int32_t k_art_size_max = 512;

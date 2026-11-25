@@ -353,6 +353,97 @@ static void check_ctx_flatten() {
     CHECK(rows.empty());
 }
 
+// A menu_tree_item stand-in for mm_flatten: the three types, menu_flags, and a count of the calls
+// the walk must not make (childCount of a command or a separator).
+struct test_item {
+    int kind = k_mm_command;
+    const char* label = "command";
+    uint32_t fl = 0;
+    std::vector<test_item*> kids;
+    int kid_calls = 0;
+    int type() { return kind; }
+    size_t childCount() {
+        ++kid_calls;
+        return kids.size();
+    }
+    test_item* childAt(size_t i) { return kids[i]; }
+    const char* name() { return label; }
+    uint32_t flags() { return fl; }
+};
+
+static void check_mm() {
+    CHECK(mm_flags(0) == 0);
+    CHECK(mm_flags(k_mm_checked) == k_ctx_checked);
+    CHECK(mm_flags(k_mm_radio) == (k_ctx_checked | k_ctx_radio));
+    CHECK(mm_flags(k_mm_disabled) == k_ctx_disabled);
+    CHECK(mm_flags(k_mm_hidden) == 0);
+
+    // depth first; a command's id is its index among the commands, kept with the item
+    test_item open, recent, a, sep, hidden, exit;
+    open.label = "Open...";
+    recent.kind = k_mm_submenu;
+    recent.label = "Recent";
+    a.label = "a.flac";
+    a.fl = k_mm_radio;
+    recent.kids = {&a};
+    sep.kind = k_mm_separator;
+    sep.label = "---";
+    hidden.label = "Hidden";
+    hidden.fl = k_mm_hidden;
+    exit.label = "Exit";
+    exit.fl = k_mm_disabled;
+    test_item root;
+    root.kind = k_mm_submenu;
+    root.kids = {&open, nullptr, &recent, &sep, &hidden, &exit};
+    std::vector<ctx_row> rows;
+    std::vector<test_item*> items;
+    CHECK(!mm_flatten(&root, 0, false, rows, items));
+    CHECK(rows.size() == 5);
+    CHECK(rows[0].kind == k_ctx_command && rows[0].id == 0 && rows[0].label == "Open...");
+    CHECK(rows[1].kind == k_ctx_popup && rows[1].id == -1 && rows[1].label == "Recent");
+    CHECK(rows[2].kind == k_ctx_command && rows[2].depth == 1 && rows[2].id == 1);
+    CHECK(rows[2].flags == (k_ctx_checked | k_ctx_radio));
+    CHECK(rows[3].kind == k_ctx_separator && rows[3].label.empty());
+    CHECK(rows[4].label == "Exit" && rows[4].id == 2 && rows[4].flags == k_ctx_disabled);
+    CHECK(items.size() == 3 && items[0] == &open && items[1] == &a && items[2] == &exit);
+    CHECK(open.kid_calls == 0 && sep.kid_calls == 0);
+
+    // Shift's full menu shows the default-hidden command
+    rows.clear();
+    items.clear();
+    CHECK(!mm_flatten(&root, 0, true, rows, items));
+    CHECK(rows.size() == 6 && rows[4].label == "Hidden" && items.size() == 4);
+
+    // the depth cap: a submenu at depth 15 is listed without its children
+    std::vector<test_item> chain(17);
+    for (auto& n : chain) n.kind = k_mm_submenu;
+    for (size_t i = 0; i + 1 < chain.size(); ++i) chain[i].kids = {&chain[i + 1]};
+    test_item top;
+    top.kind = k_mm_submenu;
+    top.kids = {&chain[0]};
+    rows.clear();
+    items.clear();
+    CHECK(mm_flatten(&top, 0, false, rows, items));
+    CHECK(rows.size() == 16 && chain[15].kid_calls == 0);
+
+    // the row cap
+    std::vector<test_item> many(5000);
+    test_item wide;
+    wide.kind = k_mm_submenu;
+    for (auto& n : many) wide.kids.push_back(&n);
+    rows.clear();
+    items.clear();
+    CHECK(mm_flatten(&wide, 0, false, rows, items));
+    CHECK(rows.size() == 4096 && items.size() == 4096);
+
+    // a command or a null pointer has no children
+    rows.clear();
+    items.clear();
+    CHECK(!mm_flatten(&open, 0, false, rows, items));
+    CHECK(!mm_flatten<test_item*>(nullptr, 0, false, rows, items));
+    CHECK(rows.empty() && items.empty());
+}
+
 // The art queue, its results table and the id rule (D-021 §3.1): LIFO order, the drop at 17, a
 // dropped id answering -1, a taken id forgotten, -2 while running, clear, and the int32 wrap.
 static void check_art() {
@@ -426,6 +517,7 @@ int main() {
     check_ctx_select_plan();
     check_ctx_gen();
     check_ctx_flatten();
+    check_mm();
     check_art();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
