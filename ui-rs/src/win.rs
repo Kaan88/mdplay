@@ -357,19 +357,30 @@ fn drag_client_point(hwnd: HWND, pt: POINTL) -> (i32, i32) {
     (p.x, p.y)
 }
 
-/// Sends the window a message about a file drag. A target with no window (the tests') sends
-/// nothing: there is nothing to tell.
+#[cfg(test)]
+thread_local! {
+    /// The messages a target with no window sent, as (message, wParam, lParam): the tests make no
+    /// window, so this is how they see what OLE would have carried to one.
+    static SENT: RefCell<Vec<(u32, isize, isize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Sends the window a message about a file drag. A target with no window (the tests') tells no
+/// window, and notes what it would have said.
 fn send_drag_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
     if hwnd.is_null() {
+        #[cfg(test)]
+        SENT.with(|s| s.borrow_mut().push((msg, wp as isize, lp)));
         return;
     }
     // SAFETY: a window of this thread; the handler reads the two numbers.
     unsafe { SendMessageW(hwnd, msg, wp, lp) };
 }
 
-/// Where a file drag is, in client px, sent to the window so the app (not this) decides.
+/// Where a file drag is, in client px, sent to the window so the app (not this) decides. With no
+/// window (the tests') the point goes as OLE gave it, there being none to convert it for.
 fn send_drag_point(hwnd: HWND, msg: u32, pt: POINTL) {
     if hwnd.is_null() {
+        send_drag_message(hwnd, msg, pt.x as isize as WPARAM, pt.y as isize as LPARAM);
         return;
     }
     let (x, y) = drag_client_point(hwnd, pt);
@@ -519,6 +530,10 @@ unsafe extern "system" fn dt_drag_enter(
         }
         if out != DROPEFFECT_NONE {
             send_drag_point(t.hwnd, WM_DROP_OVER, pt);
+        } else {
+            // A refusal takes back the marker an earlier moment of the drag showed (the source
+            // stopped offering a copy, or the app moved to a state that takes no drop).
+            send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
         }
         S_OK
     })
@@ -544,6 +559,9 @@ unsafe extern "system" fn dt_drag_over(
         }
         if out != DROPEFFECT_NONE {
             send_drag_point(t.hwnd, WM_DROP_OVER, pt);
+        } else {
+            // As at Enter: a refusal leaves no marker behind.
+            send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
         }
         S_OK
     })
@@ -585,11 +603,16 @@ unsafe extern "system" fn dt_drop(
         }
         let names = data_names(data);
         if names.is_empty() {
+            // Nothing was read (the medium was not a file list, or `GetData` failed): the drop
+            // adds nothing, and OLE is told so, whatever Enter and Over promised.
+            if !effect.is_null() {
+                *effect = DROPEFFECT_NONE;
+            }
             send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
-        } else {
-            PENDING_DROP.with(|p| *p.borrow_mut() = Some(names));
-            send_drag_point(t.hwnd, WM_DROP_FILES, pt);
+            return S_OK;
         }
+        PENDING_DROP.with(|p| *p.borrow_mut() = Some(names));
+        send_drag_point(t.hwnd, WM_DROP_FILES, pt);
         S_OK
     })
 }
@@ -3215,9 +3238,15 @@ mod tests {
         Box::into_raw(target) as *mut c_void
     }
 
-    /// How many targets this thread's `Drop` has freed.
+    /// How many targets this thread's `Drop` has freed so far: a test compares it before and
+    /// after what it does, never against an absolute count (another test's thread has its own).
     fn freed() -> usize {
         TARGETS.with(|t| t.get().1)
+    }
+
+    /// The messages a windowless target sent since the last call, as their ids.
+    fn sent() -> Vec<u32> {
+        SENT.with(|s| s.borrow_mut().drain(..).map(|(m, _, _)| m).collect())
     }
 
     fn pt() -> POINTL {
@@ -3260,6 +3289,7 @@ mod tests {
 
     #[test]
     fn the_drop_target_answers_query_interface_and_refuses_what_it_cannot() {
+        let before = freed();
         let t = target();
         let mut out = std::ptr::null_mut();
         // SAFETY: a target made above and identifiers that outlive the calls.
@@ -3301,19 +3331,20 @@ mod tests {
         // The two asks that answered took a reference each; all three go, the last freeing it.
         assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 2);
         assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 1);
-        assert_eq!(freed(), 0, "still held");
+        assert_eq!(freed() - before, 0, "still held");
         assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 0);
-        assert_eq!(freed(), 1, "the last release frees it");
+        assert_eq!(freed() - before, 1, "the last release frees it");
     }
 
     #[test]
     fn the_drop_targets_reference_count_frees_it_at_zero() {
+        let before = freed();
         let t = target();
         assert_eq!(unsafe { (DROP_TARGET_VTBL.add_ref)(t) }, 2);
         assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 1);
-        assert_eq!(freed(), 0);
+        assert_eq!(freed() - before, 0);
         assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 0);
-        assert_eq!(freed(), 1);
+        assert_eq!(freed() - before, 1);
     }
 
     #[test]
@@ -3360,7 +3391,8 @@ mod tests {
         // Copy as before, and nothing is read out of the handle it did not give.
         let mut odd = data(true, 0);
         assert_eq!(enters(t, &mut odd, DROPEFFECT_COPY), DROPEFFECT_COPY);
-        assert_eq!(drops(t, &mut odd, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        // The drop reads nothing, so it says it did nothing, whatever the drag promised.
+        assert_eq!(drops(t, &mut odd, DROPEFFECT_COPY), DROPEFFECT_NONE);
         assert!(PENDING_DROP.with(|p| p.borrow_mut().is_none()));
         unsafe { (DROP_TARGET_VTBL.release)(t) };
         // Nothing released the handle the medium was not a shared one for: the test does, so it
@@ -3371,7 +3403,32 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_that_is_refused_leaves_no_marker_behind() {
+        crate::host::fake::reset();
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        PENDING_DROP.with(|p| *p.borrow_mut() = None);
+        sent();
+        let t = target();
+        let mut files = data(true, TYMED_HGLOBAL as u32);
+        // A drag the app takes: each move asks for the marker, and nothing takes it away.
+        assert_eq!(enters(t, &mut files, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(overs(t, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(sent(), [WM_DROP_OVER, WM_DROP_OVER]);
+        // The app moves on to Layout Editing Mode, which takes no drop: the next move refuses and
+        // takes back the marker the drag had shown.
+        with_app(|a| a.enter_edit());
+        assert_eq!(overs(t, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert_eq!(sent(), [WM_DROP_LEAVE], "the refusal takes the marker away");
+        // A drag with no files is refused at Enter, and leaves no marker either.
+        let mut none = data(false, TYMED_HGLOBAL as u32);
+        assert_eq!(enters(t, &mut none, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert_eq!(sent(), [WM_DROP_LEAVE]);
+        unsafe { (DROP_TARGET_VTBL.release)(t) };
+    }
+
+    #[test]
     fn registering_gives_back_the_reference_it_made() {
+        let before = freed();
         // What `RegisterDragDrop` does: OLE takes a reference of its own and the call succeeds.
         let t = target();
         let register = |_hwnd, p: *mut c_void| {
@@ -3386,14 +3443,14 @@ mod tests {
             "our reference went"
         );
         assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 1);
-        assert_eq!(freed(), 0);
+        assert_eq!(freed() - before, 0);
         // `RevokeDragDrop`'s release is the last, and it frees.
         assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 0);
-        assert_eq!(freed(), 1);
+        assert_eq!(freed() - before, 1);
         // A registration OLE refuses frees the object here.
         let t = target();
         assert!(!offer_target(|_hwnd, _p| E_FAIL, std::ptr::null_mut(), t));
-        assert_eq!(freed(), 2);
+        assert_eq!(freed() - before, 2);
     }
 
     #[test]

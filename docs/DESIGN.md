@@ -790,8 +790,8 @@ of a drag over it until the drop (`WM_DROPFILES`) unless the window is OLE's dro
 S_FALSE and raises this thread's count as much as S_OK does, so `destroy` undoes one count for
 the call), and `RegisterDragDrop` with a hand-written `IDropTarget` in `win.rs`, whose own
 reference goes back once OLE holds one -- those two calls are all that app start gained. The
-target decides nothing. `DragEnter`/`DragOver` ask the data object for `CF_HDROP` (OLE is told
-Copy while it has one) and send the point to the window as `WM_DROP_OVER`; `DragLeave` sends
+target decides nothing but the effect. `DragEnter`/`DragOver` ask the data object for `CF_HDROP`
+and send the point to the window as `WM_DROP_OVER`; `DragLeave` sends
 `WM_DROP_LEAVE`; `Drop` reads the names as `WM_DROPFILES`'s are (strict UTF-16, the medium released
 at once) and sends `WM_DROP_FILES`. All of it is on the thread that owns the window, inside the
 message loop the drag is running: foobar2000's own for a drag from Explorer, a hosted element's
