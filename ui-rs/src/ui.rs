@@ -1859,6 +1859,8 @@ impl App {
             self.dirty = true;
         }
         self.row_drag_cancel();
+        // A file drag's marker goes with a lost capture too (D-051).
+        self.files_drag_leave();
         self.pls_cancel();
         self.pls_right = None;
         self.pls_middle = None;

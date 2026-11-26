@@ -2,7 +2,8 @@
 //! past a few pixels drags the selection; a marker shows where it would land and the release asks
 //! foobar2000 to move it there, as one undo step. Near the view's top or bottom edge the view
 //! scrolls, on the window's one-shot frame timer and only while a drag is held there. Files
-//! dropped from Explorer go into the playlist where they are dropped.
+//! dragged from Explorer show the same marker while they are over the view (D-051) and go into
+//! the playlist where they are dropped: both ask `files_insert_at`, so they cannot disagree.
 
 use super::*;
 use std::time::Instant;
@@ -202,19 +203,65 @@ impl App {
         self.row_drag_mark();
     }
 
+    /// Where files dropped at a physical point would go in the view, and the row edge the marker
+    /// is drawn on (D-051): only with the point inside the playlist, as `row_drop_at` is.
+    /// Elsewhere a drop adds them at the end.
+    fn files_insert_at(&self, px: i32, py: i32) -> Option<playlist::Insert> {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.playlist_rect()
+            .filter(|r| r.contains(x, y))
+            .and_then(|r| self.playlist.insert_at(r, y))
+    }
+
+    /// Whether a file drop would be refused here: the Look dialog and the command palette have
+    /// every input while open, and Layout Editing Mode edits the panes, not the playlist. The
+    /// drop target asks it too, so OLE is told nothing may be copied (D-051).
+    pub(crate) fn files_blocked(&self) -> bool {
+        self.look_form.is_some() || self.palette.is_some() || self.editing
+    }
+
+    /// Files dragged from Explorer are over the window at a physical point (D-051): the marker
+    /// shows where the drop would insert them, as a row drag's does. False when nothing would be
+    /// added, and so no marker is shown.
+    pub fn files_drag_over(&mut self, px: i32, py: i32) -> bool {
+        if self.files_blocked() {
+            return false;
+        }
+        let at = self.files_insert_at(px, py);
+        if self.playlist.set_insert(at) {
+            self.dirty = true;
+        }
+        at.is_some()
+    }
+
+    /// Where the marker is drawn, if anywhere: a row drag's or a file drag's (the tests' and the
+    /// shots').
+    #[cfg(test)]
+    pub fn insert_marker(&self) -> Option<playlist::Insert> {
+        self.playlist.insert()
+    }
+
+    /// The file drag left the window, or its source cancelled it: the marker goes.
+    pub fn files_drag_leave(&mut self) {
+        if self.playlist.set_insert(None) {
+            self.dirty = true;
+        }
+    }
+
     /// Files or folders dropped from Explorer at a physical point: added where they are dropped
     /// in the playlist view, or at its end anywhere else. False when there is nothing to add.
     pub fn files_dropped(&mut self, paths: Vec<String>, px: i32, py: i32) -> bool {
-        // The Look dialog and the command palette have every input while open, and Layout
-        // Editing Mode edits the panes, not the playlist: a drop on any adds nothing.
-        if paths.is_empty() || self.look_form.is_some() || self.palette.is_some() || self.editing {
+        // The drop ends any file drag over the window: its marker goes, shown or not.
+        let shown = self.playlist.set_insert(None);
+        if paths.is_empty() || self.files_blocked() {
+            if shown {
+                self.dirty = true;
+            }
             return false;
         }
-        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        // The same insert the marker was shown for, so the two cannot disagree.
         let to = self
-            .playlist_rect()
-            .filter(|r| r.contains(x, y))
-            .and_then(|r| self.playlist.insert_at(r, y))
+            .files_insert_at(px, py)
             // Off the playlist: the end, whatever the view last read (the shim clamps).
             .map_or(usize::MAX, |ins| ins.to);
         self.pending.push(Action::PlAdd(paths, to));

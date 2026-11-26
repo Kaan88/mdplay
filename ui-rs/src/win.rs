@@ -11,15 +11,21 @@ use mdshared_ui::gfx::Rgb;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::time::Instant;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINTL, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Ole::{
+    CF_HDROP, OleInitialize, OleUninitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::HDROP;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::core::{GUID, HRESULT};
 
 use crate::HookProc;
 
@@ -42,6 +48,33 @@ const MENU_DELAY_MIN: u32 = 10;
 const ANIM_ID: usize = 3;
 /// A frame from the frame clock (D-043): posted by its thread, one at a time.
 const WM_FRAME: u32 = WM_APP + 0x31;
+/// A file drag's point over the window (D-051): `wParam` and `lParam` are client px.
+const WM_DROP_OVER: u32 = WM_APP + 0x32;
+/// The file drag left the window or was cancelled (D-051).
+const WM_DROP_LEAVE: u32 = WM_APP + 0x33;
+/// Files were dropped at the point in `wParam`/`lParam`; their names wait in `PENDING_DROP`.
+const WM_DROP_FILES: u32 = WM_APP + 0x34;
+/// What OLE is told a file drag may do here, and what it is told when it may do nothing.
+const DROPEFFECT_COPY: u32 = 1;
+const DROPEFFECT_NONE: u32 = 0;
+const S_OK: HRESULT = 0;
+const E_FAIL: HRESULT = 0x8000_4005u32 as i32;
+const E_NOINTERFACE: HRESULT = 0x8000_4002u32 as i32;
+const E_POINTER: HRESULT = 0x8000_4003u32 as i32;
+const E_INVALIDARG: HRESULT = 0x8007_0057u32 as i32;
+/// `IUnknown`'s and `IDropTarget`'s identifiers, which windows-sys does not name.
+const IID_IUNKNOWN: GUID = GUID {
+    data1: 0,
+    data2: 0,
+    data3: 0,
+    data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46],
+};
+const IID_IDROPTARGET: GUID = GUID {
+    data1: 0x122,
+    data2: 0,
+    data3: 0,
+    data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46],
+};
 /// A frame due within this long (a 60 Hz period and a half) is paced by the frame clock; a later
 /// one by a one-shot timer, as the clock would only wake to wait: a long track's bar, a step every
 /// 50 ms or more, wakes for its steps alone. The timer's 15.6 ms tick is half a pixel's slip.
@@ -126,6 +159,11 @@ thread_local! {
     /// The last key down was used, by mdplay or by foobar2000's shortcuts: the character it
     /// types is not a letter of type-to-find.
     static KEY_TAKEN: Cell<bool> = const { Cell::new(false) };
+    /// Whether mdplay initialized OLE itself, so only then is it uninitialized: foobar2000's own
+    /// call answers S_FALSE and its count is not ours to undo (D-051).
+    static OLE_OWNED: Cell<bool> = const { Cell::new(false) };
+    /// The names of a drop, read by the drop target and taken by `WM_DROP_FILES` (D-051).
+    static PENDING_DROP: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
 /// What `WM_NCHITTEST` answers while mdplay draws the title bar: Windows' own answer for the
@@ -210,14 +248,13 @@ fn autohide_inset(mut r: RECT, edges: [bool; 4]) -> RECT {
     r
 }
 
-/// The files and folders of a `WM_DROPFILES` and the client point they were dropped at. A name
-/// that is not valid UTF-16 is left out rather than mangled into another path.
+/// The names of a `WM_DROPFILES` or of an OLE drop's `CF_HDROP`: a name that is not valid UTF-16
+/// is left out rather than mangled into another path.
 ///
 /// # Safety
-/// `hdrop` is the message's own handle, not yet passed to `DragFinish`.
-unsafe fn read_drop(hdrop: windows_sys::Win32::UI::Shell::HDROP) -> (Vec<String>, i32, i32) {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::Shell::{DragQueryFileW, DragQueryPoint};
+/// `hdrop` is the message's or the medium's own handle, not yet released.
+unsafe fn drop_names(hdrop: HDROP) -> Vec<String> {
+    use windows_sys::Win32::UI::Shell::DragQueryFileW;
     let mut paths = Vec::new();
     unsafe {
         let n = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
@@ -232,10 +269,431 @@ unsafe fn read_drop(hdrop: windows_sys::Win32::UI::Shell::HDROP) -> (Vec<String>
                 paths.push(s);
             }
         }
-        let mut pt = POINT { x: 0, y: 0 };
-        DragQueryPoint(hdrop, &mut pt);
-        (paths, pt.x, pt.y)
     }
+    paths
+}
+
+/// The files and folders of a `WM_DROPFILES` and the client point they were dropped at.
+///
+/// # Safety
+/// `hdrop` is the message's own handle, not yet passed to `DragFinish`.
+unsafe fn read_drop(hdrop: HDROP) -> (Vec<String>, i32, i32) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::Shell::DragQueryPoint;
+    let mut pt = POINT { x: 0, y: 0 };
+    let paths = unsafe {
+        let paths = drop_names(hdrop);
+        DragQueryPoint(hdrop, &mut pt);
+        paths
+    };
+    (paths, pt.x, pt.y)
+}
+
+// ---- the file drag's drop target (D-051) ----
+
+/// What a drop needs of an `IDataObject`'s table: its first six entries, in `IUnknown`'s and
+/// `IDataObject`'s order. The entries not called are read as addresses alone.
+#[repr(C)]
+struct DataObjectVtbl {
+    query_interface: usize,
+    add_ref: usize,
+    release: usize,
+    get_data: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> HRESULT,
+    get_data_here: usize,
+    query_get_data: unsafe extern "system" fn(*mut c_void, *const FORMATETC) -> HRESULT,
+}
+
+/// The `CF_HDROP` format a file drag carries, as a data object is asked for it.
+fn hdrop_format() -> FORMATETC {
+    FORMATETC {
+        cfFormat: CF_HDROP,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL as u32,
+    }
+}
+
+/// Whether a drag's data object carries files.
+///
+/// # Safety
+/// `data` is OLE's own `IDataObject` pointer for the calls that pass one.
+unsafe fn has_files(data: *mut c_void) -> bool {
+    if data.is_null() {
+        return false;
+    }
+    let fmt = hdrop_format();
+    let vtbl = unsafe { &*(*(data as *mut *const DataObjectVtbl)) };
+    unsafe { (vtbl.query_get_data)(data, &fmt) == S_OK }
+}
+
+/// The names a drag's data object carries, read as `WM_DROPFILES`'s are; the medium is released
+/// before this returns, so the handle it gave is gone with it.
+///
+/// # Safety
+/// `data` is OLE's own `IDataObject` pointer for the calls that pass one.
+unsafe fn data_names(data: *mut c_void) -> Vec<String> {
+    if data.is_null() {
+        return Vec::new();
+    }
+    let fmt = hdrop_format();
+    let mut med: STGMEDIUM = unsafe { std::mem::zeroed() };
+    let vtbl = unsafe { &*(*(data as *mut *const DataObjectVtbl)) };
+    if unsafe { (vtbl.get_data)(data, &fmt, &mut med) } != S_OK {
+        return Vec::new();
+    }
+    // A medium that is not a shared handle is no file list: it is given back unanswered, and
+    // `u` is never read for it.
+    if med.tymed != TYMED_HGLOBAL as u32 {
+        unsafe { ReleaseStgMedium(&mut med) };
+        return Vec::new();
+    }
+    let names = unsafe { drop_names(med.u.hGlobal as HDROP) };
+    unsafe { ReleaseStgMedium(&mut med) };
+    names
+}
+
+/// The point of an OLE drag, which is in screen pixels, in the window's own.
+fn drag_client_point(hwnd: HWND, pt: POINTL) -> (i32, i32) {
+    let mut p = windows_sys::Win32::Foundation::POINT { x: pt.x, y: pt.y };
+    // SAFETY: a window of this thread and a point of this stack.
+    unsafe { ScreenToClient(hwnd, &mut p) };
+    (p.x, p.y)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The messages a target with no window sent, as (message, wParam, lParam): the tests make no
+    /// window, so this is how they see what OLE would have carried to one.
+    static SENT: RefCell<Vec<(u32, isize, isize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Sends the window a message about a file drag. A target with no window (the tests') tells no
+/// window, and notes what it would have said.
+fn send_drag_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
+    if hwnd.is_null() {
+        #[cfg(test)]
+        SENT.with(|s| s.borrow_mut().push((msg, wp as isize, lp)));
+        return;
+    }
+    // SAFETY: a window of this thread; the handler reads the two numbers.
+    unsafe { SendMessageW(hwnd, msg, wp, lp) };
+}
+
+/// Where a file drag is, in client px, sent to the window so the app (not this) decides. With no
+/// window (the tests') the point goes as OLE gave it, there being none to convert it for.
+fn send_drag_point(hwnd: HWND, msg: u32, pt: POINTL) {
+    if hwnd.is_null() {
+        send_drag_message(hwnd, msg, pt.x as isize as WPARAM, pt.y as isize as LPARAM);
+        return;
+    }
+    let (x, y) = drag_client_point(hwnd, pt);
+    send_drag_message(hwnd, msg, x as isize as WPARAM, y as isize as LPARAM);
+}
+
+/// What a drag over the window may do: Copy only when it carries files, its source offers a copy
+/// (`*pdwEffect` says what the source allows) and the app would take the drop. Everything else,
+/// including the Look dialog, the palette and Layout Editing Mode, which refuse a drop, is None.
+fn drop_effect(files: bool, allowed: u32, blocked: bool) -> u32 {
+    if files && allowed & DROPEFFECT_COPY != 0 && !blocked {
+        DROPEFFECT_COPY
+    } else {
+        DROPEFFECT_NONE
+    }
+}
+
+/// Whether the app would refuse a drop now; with no app there is nothing to drop into.
+fn drag_blocked() -> bool {
+    with_app(|a| a.files_blocked()).unwrap_or(true)
+}
+
+/// OLE's drop target for mdplay's window (D-051): the only thing Windows tells a drag over the
+/// window before it is dropped. It decides nothing: each call becomes a message to the window, on
+/// this thread, so the app's own code (`files_drag_over`, `files_drag_leave`, `files_dropped`)
+/// answers with the same insert the drop uses. It holds its reference count and whether the drag
+/// carries files, and nothing else.
+#[repr(C)]
+struct DropTarget {
+    vtbl: *const DropTargetVtbl,
+    refs: std::sync::atomic::AtomicU32,
+    files: std::sync::atomic::AtomicBool,
+    hwnd: HWND,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The drop targets made and freed in this thread, as (made, freed): the tests make no window,
+    /// so this is how they see the last `Release` free the object.
+    static TARGETS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+impl Drop for DropTarget {
+    fn drop(&mut self) {
+        TARGETS.with(|t| {
+            let (made, freed) = t.get();
+            t.set((made, freed + 1));
+        });
+    }
+}
+
+#[repr(C)]
+struct DropTargetVtbl {
+    query_interface:
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    drag_enter:
+        unsafe extern "system" fn(*mut c_void, *mut c_void, u32, POINTL, *mut u32) -> HRESULT,
+    drag_over: unsafe extern "system" fn(*mut c_void, u32, POINTL, *mut u32) -> HRESULT,
+    drag_leave: unsafe extern "system" fn(*mut c_void) -> HRESULT,
+    drop: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, POINTL, *mut u32) -> HRESULT,
+}
+
+/// Runs one of OLE's calls so that no panic reaches ole32 (D-007): a call that would unwind
+/// fails instead.
+fn guarded<R>(fallback: R, f: impl FnOnce() -> R) -> R {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(_) => {
+            host::log("mdplay: panic in the drop target");
+            fallback
+        }
+    }
+}
+
+/// Whether two identifiers are the same one; `GUID` has none of its own here.
+fn same_guid(a: &GUID, b: &GUID) -> bool {
+    a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
+}
+
+unsafe extern "system" fn dt_query_interface(
+    me: *mut c_void,
+    iid: *const GUID,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    guarded(E_FAIL, || unsafe {
+        if out.is_null() {
+            return E_POINTER;
+        }
+        *out = std::ptr::null_mut();
+        if iid.is_null() {
+            return E_INVALIDARG;
+        }
+        let id = *iid;
+        if same_guid(&id, &IID_IUNKNOWN) || same_guid(&id, &IID_IDROPTARGET) {
+            *out = me;
+            dt_add_ref(me);
+            S_OK
+        } else {
+            E_NOINTERFACE
+        }
+    })
+}
+
+unsafe extern "system" fn dt_add_ref(me: *mut c_void) -> u32 {
+    guarded(1, || unsafe {
+        let t = &*(me as *const DropTarget);
+        t.refs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    })
+}
+
+unsafe extern "system" fn dt_release(me: *mut c_void) -> u32 {
+    guarded(0, || unsafe {
+        let t = &*(me as *const DropTarget);
+        let left = t
+            .refs
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
+            .saturating_sub(1);
+        if left == 0 {
+            drop(Box::from_raw(me as *mut DropTarget));
+        }
+        left
+    })
+}
+
+unsafe extern "system" fn dt_drag_enter(
+    me: *mut c_void,
+    data: *mut c_void,
+    _keys: u32,
+    pt: POINTL,
+    effect: *mut u32,
+) -> HRESULT {
+    guarded(E_FAIL, || unsafe {
+        let t = &*(me as *const DropTarget);
+        let files = has_files(data);
+        t.files.store(files, std::sync::atomic::Ordering::Relaxed);
+        let allowed = if effect.is_null() {
+            DROPEFFECT_NONE
+        } else {
+            *effect
+        };
+        let out = drop_effect(files, allowed, drag_blocked());
+        if !effect.is_null() {
+            *effect = out;
+        }
+        if out != DROPEFFECT_NONE {
+            send_drag_point(t.hwnd, WM_DROP_OVER, pt);
+        } else {
+            // A refusal takes back the marker an earlier moment of the drag showed (the source
+            // stopped offering a copy, or the app moved to a state that takes no drop).
+            send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
+        }
+        S_OK
+    })
+}
+
+unsafe extern "system" fn dt_drag_over(
+    me: *mut c_void,
+    _keys: u32,
+    pt: POINTL,
+    effect: *mut u32,
+) -> HRESULT {
+    guarded(E_FAIL, || unsafe {
+        let t = &*(me as *const DropTarget);
+        let files = t.files.load(std::sync::atomic::Ordering::Relaxed);
+        let allowed = if effect.is_null() {
+            DROPEFFECT_NONE
+        } else {
+            *effect
+        };
+        let out = drop_effect(files, allowed, drag_blocked());
+        if !effect.is_null() {
+            *effect = out;
+        }
+        if out != DROPEFFECT_NONE {
+            send_drag_point(t.hwnd, WM_DROP_OVER, pt);
+        } else {
+            // As at Enter: a refusal leaves no marker behind.
+            send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
+        }
+        S_OK
+    })
+}
+
+unsafe extern "system" fn dt_drag_leave(me: *mut c_void) -> HRESULT {
+    guarded(E_FAIL, || unsafe {
+        let t = &*(me as *const DropTarget);
+        t.files.store(false, std::sync::atomic::Ordering::Relaxed);
+        send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
+        S_OK
+    })
+}
+
+unsafe extern "system" fn dt_drop(
+    me: *mut c_void,
+    data: *mut c_void,
+    _keys: u32,
+    pt: POINTL,
+    effect: *mut u32,
+) -> HRESULT {
+    guarded(E_FAIL, || unsafe {
+        let t = &*(me as *const DropTarget);
+        let files = t.files.swap(false, std::sync::atomic::Ordering::Relaxed);
+        let allowed = if effect.is_null() {
+            DROPEFFECT_NONE
+        } else {
+            *effect
+        };
+        let out = drop_effect(files, allowed, drag_blocked());
+        if !effect.is_null() {
+            *effect = out;
+        }
+        if out == DROPEFFECT_NONE {
+            // Nothing to add: the marker a drag over the window still shows goes, and the data
+            // object is not asked for names it would not be given.
+            send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
+            return S_OK;
+        }
+        let names = data_names(data);
+        if names.is_empty() {
+            // Nothing was read (the medium was not a file list, or `GetData` failed): the drop
+            // adds nothing, and OLE is told so, whatever Enter and Over promised.
+            if !effect.is_null() {
+                *effect = DROPEFFECT_NONE;
+            }
+            send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
+            return S_OK;
+        }
+        PENDING_DROP.with(|p| *p.borrow_mut() = Some(names));
+        send_drag_point(t.hwnd, WM_DROP_FILES, pt);
+        S_OK
+    })
+}
+
+static DROP_TARGET_VTBL: DropTargetVtbl = DropTargetVtbl {
+    query_interface: dt_query_interface,
+    add_ref: dt_add_ref,
+    release: dt_release,
+    drag_enter: dt_drag_enter,
+    drag_over: dt_drag_over,
+    drag_leave: dt_drag_leave,
+    drop: dt_drop,
+};
+
+/// Whether an `OleInitialize` answer raised this thread's OLE count: S_OK and S_FALSE both did
+/// (S_FALSE means it was already initialized here, by foobar2000 or by an earlier mdplay window),
+/// and each call that raised it must be balanced by one `OleUninitialize`. Only a failure
+/// (`RPC_E_CHANGED_MODE`, say) raised nothing.
+fn ole_counted(hr: HRESULT) -> bool {
+    hr >= 0
+}
+
+/// Initializes OLE for the window, remembering that the count it raised is mdplay's to undo.
+/// `init` is `OleInitialize` (a fake in the tests, which must not touch the real OLE state).
+fn ole_begin(init: impl FnOnce() -> HRESULT) -> bool {
+    let hr = init();
+    if ole_counted(hr) {
+        OLE_OWNED.set(true);
+        true
+    } else {
+        host::log(&format!(
+            "mdplay: OLE not initialized on this thread (0x{hr:08x}): no marker while files are dragged"
+        ));
+        false
+    }
+}
+
+/// Hands `target` to OLE for `hwnd`. On success OLE holds a reference of its own and the one made
+/// here is given back, so `RevokeDragDrop`'s release is the one that frees the object; on failure
+/// the object is freed here. `register` is `RegisterDragDrop` (a fake in the tests, which need no
+/// window). Returns whether the window is a drop target now.
+fn offer_target(
+    register: impl FnOnce(HWND, *mut c_void) -> HRESULT,
+    hwnd: HWND,
+    target: *mut c_void,
+) -> bool {
+    let hr = register(hwnd, target);
+    if hr < 0 {
+        host::log(&format!(
+            "mdplay: no file drag target (RegisterDragDrop 0x{hr:08x})"
+        ));
+        // SAFETY: made here, and OLE did not keep it.
+        unsafe { drop(Box::from_raw(target as *mut DropTarget)) };
+        return false;
+    }
+    // SAFETY: the object is alive, held by OLE from here on.
+    unsafe { dt_release(target) };
+    true
+}
+
+/// Makes the window OLE's drop target, so a file drag is seen while it is over the window and not
+/// only when it is dropped (D-051). Best effort: OLE may not be initializable on this thread, and
+/// then a drag shows no marker while `WM_DROPFILES` still adds what is dropped.
+fn register_drop_target(hwnd: HWND) {
+    // SAFETY: OLE's own count for this thread, undone by `destroy`.
+    if !ole_begin(|| unsafe { OleInitialize(std::ptr::null()) }) {
+        return;
+    }
+    let target = Box::new(DropTarget {
+        vtbl: &DROP_TARGET_VTBL,
+        refs: std::sync::atomic::AtomicU32::new(1),
+        files: std::sync::atomic::AtomicBool::new(false),
+        hwnd,
+    });
+    let p = Box::into_raw(target) as *mut c_void;
+    // SAFETY: a window of this thread; OLE keeps a reference until `RevokeDragDrop`.
+    offer_target(|h, t| unsafe { RegisterDragDrop(h, t) }, hwnd, p);
 }
 
 /// The edges of `hwnd`'s monitor that have an auto-hide taskbar: left, top, right, bottom.
@@ -1006,8 +1464,10 @@ pub fn create(hook: Option<HookProc>) -> isize {
         // the window inactive, and so must the backdrop.
         FOCUS.set(Some(GetForegroundWindow() == hwnd));
         start_clock(hwnd);
-        // Files and folders dragged from Explorer come as WM_DROPFILES (D-036).
+        // Files and folders dragged from Explorer come as WM_DROPFILES (D-036), and while they
+        // are over the window its drop target shows where they would land (D-051).
         windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
+        register_drop_target(hwnd);
         sync_window();
         hwnd as isize
     }
@@ -1063,6 +1523,12 @@ pub fn destroy() {
             TIMER_ON.set(false);
             DWELL_ARMED.set(None);
             stop_clock();
+            // The file drag's target goes, and the OLE count mdplay raised with it (D-051):
+            // one `OleUninitialize` for the one `OleInitialize` that answered S_OK or S_FALSE.
+            RevokeDragDrop(hwnd as HWND);
+            if OLE_OWNED.take() {
+                OleUninitialize();
+            }
             HWND_MAIN.set(0);
             DestroyWindow(hwnd as HWND);
         }
@@ -1807,6 +2273,31 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // SAFETY: the message's handle, released just after.
             let (paths, x, y) = unsafe { read_drop(hdrop) };
             unsafe { windows_sys::Win32::UI::Shell::DragFinish(hdrop) };
+            with_app(|a| a.files_dropped(paths, x, y));
+            run_actions();
+            sync_window();
+            Some(0)
+        }
+        // A file drag over the window (D-051): the marker where the drop would insert, the same
+        // one a row drag shows, and the same answer the drop uses.
+        WM_DROP_OVER => {
+            let (x, y) = (wp as isize as i32, lp as i32);
+            with_app(|a| a.files_drag_over(x, y));
+            sync_window();
+            Some(0)
+        }
+        // The drag left, or its source cancelled it (Escape is the source's): the marker goes.
+        WM_DROP_LEAVE => {
+            with_app(|a| a.files_drag_leave());
+            sync_window();
+            Some(0)
+        }
+        // A file drag's drop: the target read its names just before this message.
+        WM_DROP_FILES => {
+            let (x, y) = (wp as isize as i32, lp as i32);
+            let paths = PENDING_DROP
+                .with(|p| p.borrow_mut().take())
+                .unwrap_or_default();
             with_app(|a| a.files_dropped(paths, x, y));
             run_actions();
             sync_window();
@@ -2701,6 +3192,372 @@ mod tests {
             Some("x.mp3".into())
         );
         assert_eq!(crate::host::fake::with(|h| h.pl.len()), 13);
+    }
+
+    #[test]
+    fn a_file_drag_over_the_rows_sets_the_marker_the_drop_uses_and_leaves_it_clean() {
+        crate::host::fake::reset();
+        crate::host::fake::with(|h| {
+            h.pl = (0..10).map(|i| format!("Item {i}")).collect();
+            h.pl_selected = vec![false; 10];
+        });
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        with_app(|a| a.refresh());
+        let r = with_app(|a| a.playlist_rect())
+            .flatten()
+            .expect("a playlist");
+        // The lower half of the third row: after item 2.
+        let (x, y) = (
+            (r.x + 40.0) as i32,
+            (r.y + 2.0 * playlist_row() + 15.0) as i32,
+        );
+        assert_eq!(
+            handle(std::ptr::null_mut(), WM_DROP_OVER, x as WPARAM, y as LPARAM),
+            Some(0)
+        );
+        let shown = with_app(|a| a.insert_marker()).flatten().expect("a marker");
+        assert_eq!(shown, crate::playlist::Insert { to: 3, line: 3 });
+        // The drop takes the marker away and adds where the marker showed it would.
+        PENDING_DROP.with(|p| *p.borrow_mut() = Some(vec!["C:\\f.flac".into()]));
+        assert_eq!(
+            handle(
+                std::ptr::null_mut(),
+                WM_DROP_FILES,
+                x as WPARAM,
+                y as LPARAM
+            ),
+            Some(0)
+        );
+        assert_eq!(with_app(|a| a.insert_marker()).flatten(), None);
+        let calls = crate::host::fake::with(|h| h.calls.clone());
+        assert!(
+            calls.contains(&format!("pl_add 1 {}: C:\\f.flac", shown.to)),
+            "{calls:?}"
+        );
+        // A drag that leaves the window without dropping takes the marker with it.
+        handle(std::ptr::null_mut(), WM_DROP_OVER, x as WPARAM, y as LPARAM);
+        assert!(with_app(|a| a.insert_marker()).flatten().is_some());
+        assert_eq!(handle(std::ptr::null_mut(), WM_DROP_LEAVE, 0, 0), Some(0));
+        assert_eq!(with_app(|a| a.insert_marker()).flatten(), None);
+    }
+
+    // ---- the drop target itself, with no window and a fake data object ----
+
+    /// A fake `IDataObject` offering `CF_HDROP` when `files`; `GetData` hands over a medium of
+    /// `tymed`, a shared handle of the names when that is a `CF_HDROP`'s own kind.
+    #[repr(C)]
+    struct FakeData {
+        vtbl: *const DataObjectVtbl,
+        files: bool,
+        tymed: u32,
+        names: Vec<Vec<u16>>,
+        /// The handle this object handed over, kept so a test frees one nothing released.
+        handed: Cell<*mut c_void>,
+    }
+
+    unsafe extern "system" fn fake_get_data(
+        me: *mut c_void,
+        fmt: *const FORMATETC,
+        out: *mut STGMEDIUM,
+    ) -> HRESULT {
+        unsafe {
+            let d = &*(me as *const FakeData);
+            if fmt.is_null() || out.is_null() || d.names.is_empty() || (*fmt).cfFormat != CF_HDROP {
+                return E_FAIL;
+            }
+            out.write(std::mem::zeroed());
+            (*out).tymed = d.tymed;
+            if !d.names.is_empty() {
+                let h = drop_handle(&d.names, 0, 0);
+                d.handed.set(h);
+                (*out).u.hGlobal = h;
+            }
+            S_OK
+        }
+    }
+
+    unsafe extern "system" fn fake_query_get_data(
+        me: *mut c_void,
+        fmt: *const FORMATETC,
+    ) -> HRESULT {
+        unsafe {
+            let d = &*(me as *const FakeData);
+            if d.files && !fmt.is_null() && (*fmt).cfFormat == CF_HDROP {
+                S_OK
+            } else {
+                E_FAIL
+            }
+        }
+    }
+
+    static FAKE_DATA_VTBL: DataObjectVtbl = DataObjectVtbl {
+        query_interface: 0,
+        add_ref: 0,
+        release: 0,
+        get_data: fake_get_data,
+        get_data_here: 0,
+        query_get_data: fake_query_get_data,
+    };
+
+    /// A data object of `files` names, their medium of `tymed`.
+    fn data(files: bool, tymed: u32) -> FakeData {
+        FakeData {
+            vtbl: &FAKE_DATA_VTBL,
+            files,
+            tymed,
+            names: if files {
+                vec![vec![b'C' as u16, b':' as u16, b'\\' as u16, b'f' as u16]]
+            } else {
+                Vec::new()
+            },
+            handed: Cell::new(std::ptr::null_mut()),
+        }
+    }
+
+    /// A drop target with no window, as `register_drop_target` makes one, counted as made.
+    fn target() -> *mut c_void {
+        TARGETS.with(|t| {
+            let (made, freed) = t.get();
+            t.set((made + 1, freed));
+        });
+        let target = Box::new(DropTarget {
+            vtbl: &DROP_TARGET_VTBL,
+            refs: std::sync::atomic::AtomicU32::new(1),
+            files: std::sync::atomic::AtomicBool::new(false),
+            hwnd: std::ptr::null_mut(),
+        });
+        Box::into_raw(target) as *mut c_void
+    }
+
+    /// How many targets this thread's `Drop` has freed so far: a test compares it before and
+    /// after what it does, never against an absolute count (another test's thread has its own).
+    fn freed() -> usize {
+        TARGETS.with(|t| t.get().1)
+    }
+
+    /// The messages a windowless target sent since the last call, as their ids.
+    fn sent() -> Vec<u32> {
+        SENT.with(|s| s.borrow_mut().drain(..).map(|(m, _, _)| m).collect())
+    }
+
+    fn pt() -> POINTL {
+        POINTL { x: 0, y: 0 }
+    }
+
+    /// `DragEnter`, with the effect the source allows going in and the answer coming out.
+    fn enters(t: *mut c_void, d: &mut FakeData, allowed: u32) -> u32 {
+        let mut effect = allowed;
+        let hr = unsafe {
+            (DROP_TARGET_VTBL.drag_enter)(
+                t,
+                d as *mut FakeData as *mut c_void,
+                1,
+                pt(),
+                &mut effect,
+            )
+        };
+        assert_eq!(hr, S_OK);
+        effect
+    }
+
+    /// `DragOver`, as [`enters`] is.
+    fn overs(t: *mut c_void, allowed: u32) -> u32 {
+        let mut effect = allowed;
+        let hr = unsafe { (DROP_TARGET_VTBL.drag_over)(t, 1, pt(), &mut effect) };
+        assert_eq!(hr, S_OK);
+        effect
+    }
+
+    /// `Drop`, as [`enters`] is.
+    fn drops(t: *mut c_void, d: &mut FakeData, allowed: u32) -> u32 {
+        let mut effect = allowed;
+        let hr = unsafe {
+            (DROP_TARGET_VTBL.drop)(t, d as *mut FakeData as *mut c_void, 1, pt(), &mut effect)
+        };
+        assert_eq!(hr, S_OK);
+        effect
+    }
+
+    #[test]
+    fn the_drop_target_answers_query_interface_and_refuses_what_it_cannot() {
+        let before = freed();
+        let t = target();
+        let mut out = std::ptr::null_mut();
+        // SAFETY: a target made above and identifiers that outlive the calls.
+        unsafe {
+            assert_eq!(
+                (DROP_TARGET_VTBL.query_interface)(t, std::ptr::null(), &mut out),
+                E_INVALIDARG,
+                "no identifier at all"
+            );
+            assert!(out.is_null());
+            assert_eq!(
+                (DROP_TARGET_VTBL.query_interface)(t, &IID_IUNKNOWN, std::ptr::null_mut()),
+                E_POINTER,
+                "nowhere to put the answer"
+            );
+            assert_eq!(
+                (DROP_TARGET_VTBL.query_interface)(t, &IID_IUNKNOWN, &mut out),
+                S_OK
+            );
+            assert_eq!(out, t);
+            assert_eq!(
+                (DROP_TARGET_VTBL.query_interface)(t, &IID_IDROPTARGET, &mut out),
+                S_OK
+            );
+            assert_eq!(out, t);
+            let other = GUID {
+                data1: 0x4242,
+                data2: 0,
+                data3: 0,
+                data4: [0; 8],
+            };
+            out = t;
+            assert_eq!(
+                (DROP_TARGET_VTBL.query_interface)(t, &other, &mut out),
+                E_NOINTERFACE
+            );
+            assert!(out.is_null(), "a refused identifier leaves nothing behind");
+        }
+        // The two asks that answered took a reference each; all three go, the last freeing it.
+        assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 2);
+        assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 1);
+        assert_eq!(freed() - before, 0, "still held");
+        assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 0);
+        assert_eq!(freed() - before, 1, "the last release frees it");
+    }
+
+    #[test]
+    fn the_drop_targets_reference_count_frees_it_at_zero() {
+        let before = freed();
+        let t = target();
+        assert_eq!(unsafe { (DROP_TARGET_VTBL.add_ref)(t) }, 2);
+        assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 1);
+        assert_eq!(freed() - before, 0);
+        assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 0);
+        assert_eq!(freed() - before, 1);
+    }
+
+    #[test]
+    fn a_drag_is_a_copy_only_when_it_carries_files_the_source_allows_and_the_app_takes() {
+        crate::host::fake::reset();
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        PENDING_DROP.with(|p| *p.borrow_mut() = None);
+        let t = target();
+        let mut files = data(true, TYMED_HGLOBAL as u32);
+        let mut none = data(false, TYMED_HGLOBAL as u32);
+        // Files the source lets us copy, and an app that takes them: Copy at every step.
+        assert_eq!(enters(t, &mut files, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(overs(t, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(drops(t, &mut files, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        PENDING_DROP.with(|p| *p.borrow_mut() = None);
+        // A drag with no files on offer: nothing.
+        assert_eq!(enters(t, &mut none, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert_eq!(overs(t, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        // A source that does not offer a copy (a move only, say): nothing, at every step.
+        assert_eq!(enters(t, &mut files, 0), DROPEFFECT_NONE);
+        assert_eq!(overs(t, 0), DROPEFFECT_NONE);
+        assert_eq!(drops(t, &mut files, 0), DROPEFFECT_NONE);
+        // Layout Editing Mode edits the panes, not the playlist, and a drop there adds nothing.
+        with_app(|a| a.enter_edit());
+        assert_eq!(enters(t, &mut files, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert_eq!(overs(t, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert_eq!(drops(t, &mut files, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        APP.with(|a| *a.borrow_mut() = None);
+        // No app at all: nothing to drop into.
+        assert_eq!(enters(t, &mut files, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert_eq!(overs(t, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert_eq!(drops(t, &mut files, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert!(PENDING_DROP.with(|p| p.borrow_mut().is_none()));
+        unsafe { (DROP_TARGET_VTBL.release)(t) };
+    }
+
+    #[test]
+    fn a_medium_that_is_not_a_shared_handle_carries_no_names() {
+        crate::host::fake::reset();
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        PENDING_DROP.with(|p| *p.borrow_mut() = None);
+        let t = target();
+        // The source says it has files but hands over a medium of another kind: the effect is
+        // Copy as before, and nothing is read out of the handle it did not give.
+        let mut odd = data(true, 0);
+        assert_eq!(enters(t, &mut odd, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        // The drop reads nothing, so it says it did nothing, whatever the drag promised.
+        assert_eq!(drops(t, &mut odd, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert!(PENDING_DROP.with(|p| p.borrow_mut().is_none()));
+        unsafe { (DROP_TARGET_VTBL.release)(t) };
+        // Nothing released the handle the medium was not a shared one for: the test does, so it
+        // leaks nothing.
+        let h = odd.handed.get();
+        assert!(!h.is_null(), "the medium did carry a handle");
+        unsafe { windows_sys::Win32::Foundation::GlobalFree(h) };
+    }
+
+    #[test]
+    fn a_drag_that_is_refused_leaves_no_marker_behind() {
+        crate::host::fake::reset();
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        PENDING_DROP.with(|p| *p.borrow_mut() = None);
+        sent();
+        let t = target();
+        let mut files = data(true, TYMED_HGLOBAL as u32);
+        // A drag the app takes: each move asks for the marker, and nothing takes it away.
+        assert_eq!(enters(t, &mut files, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(overs(t, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(sent(), [WM_DROP_OVER, WM_DROP_OVER]);
+        // The app moves on to Layout Editing Mode, which takes no drop: the next move refuses and
+        // takes back the marker the drag had shown.
+        with_app(|a| a.enter_edit());
+        assert_eq!(overs(t, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert_eq!(sent(), [WM_DROP_LEAVE], "the refusal takes the marker away");
+        // A drag with no files is refused at Enter, and leaves no marker either.
+        let mut none = data(false, TYMED_HGLOBAL as u32);
+        assert_eq!(enters(t, &mut none, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert_eq!(sent(), [WM_DROP_LEAVE]);
+        unsafe { (DROP_TARGET_VTBL.release)(t) };
+    }
+
+    #[test]
+    fn registering_gives_back_the_reference_it_made() {
+        let before = freed();
+        // What `RegisterDragDrop` does: OLE takes a reference of its own and the call succeeds.
+        let t = target();
+        let register = |_hwnd, p: *mut c_void| {
+            unsafe { (DROP_TARGET_VTBL.add_ref)(p) };
+            S_OK
+        };
+        assert!(offer_target(register, std::ptr::null_mut(), t));
+        // Only OLE's reference is left: ours went, so one release here is not the last.
+        assert_eq!(
+            unsafe { (DROP_TARGET_VTBL.add_ref)(t) },
+            2,
+            "our reference went"
+        );
+        assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 1);
+        assert_eq!(freed() - before, 0);
+        // `RevokeDragDrop`'s release is the last, and it frees.
+        assert_eq!(unsafe { (DROP_TARGET_VTBL.release)(t) }, 0);
+        assert_eq!(freed() - before, 1);
+        // A registration OLE refuses frees the object here.
+        let t = target();
+        assert!(!offer_target(|_hwnd, _p| E_FAIL, std::ptr::null_mut(), t));
+        assert_eq!(freed() - before, 2);
+    }
+
+    #[test]
+    fn an_ole_initialization_that_answers_s_false_is_mdplays_to_undo_too() {
+        OLE_OWNED.set(false);
+        assert!(ole_begin(|| S_OK));
+        assert!(OLE_OWNED.get(), "S_OK raised the count");
+        OLE_OWNED.set(false);
+        // S_FALSE means it was already initialized on this thread, by foobar2000: the call still
+        // raised the count, so this thread owes it one `OleUninitialize`.
+        assert!(ole_begin(|| 1));
+        assert!(OLE_OWNED.get(), "S_FALSE is a call of ours to balance");
+        OLE_OWNED.set(false);
+        // RPC_E_CHANGED_MODE: a failure, which raised nothing.
+        assert!(!ole_begin(|| 0x8001_0106u32 as i32));
+        assert!(!OLE_OWNED.get(), "a failure raised nothing");
     }
 
     fn playlist_row() -> f32 {

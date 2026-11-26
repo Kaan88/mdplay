@@ -23,6 +23,10 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    # The file drag's data object and its medium (D-051).
+    "Win32_System_Com",
+    # OLE's drop target, so a file drag is seen while it is over the window (D-051).
+    "Win32_System_Ole",
     "Win32_System_LibraryLoader",
     # GlobalAlloc, for the tests' dropped files only; mdshared-ui turns it on already (D-036).
     "Win32_System_Memory",

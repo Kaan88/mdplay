@@ -1009,6 +1009,8 @@ impl Playlist {
         p.fill(r, pal.page);
         if self.count == 0 {
             p.text_center(Face::Ui, 13.0, r, EMPTY, pal.muted);
+            // A file drag over an empty playlist still shows where its files would land (D-051).
+            self.paint_insert(p, r, 0.0, 0.0, skin);
             return;
         }
         // Widths are measured in the Painter's units: a new scale measures them again.
@@ -1051,27 +1053,8 @@ impl Playlist {
                 self.paint_cover(p, r, &map, g, skin);
             }
         }
-        // A row drag's drop marker: a 2 px accent line with rounded ends, as the prototype's
-        // accent lines, across the selection band (right of the covers), on the row edge the
-        // selection would land at, held inside the view.
-        if let Some(ins) = self.insert {
-            let y = r.y + ins.line as f32 * ROW_H - self.scroll;
-            let y = y.clamp(r.y + 1.0, r.bottom() - 1.0) - 1.0;
-            // Under the selection band exactly: the columns, or the rounded rows' box.
-            let cells = Rect::new(r.x + art_col, y, (r.w - art_col).max(0.0), 2.0);
-            let band = if skin.rows == Rows::Rounded {
-                rounded_box(cells, gutter)
-            } else {
-                cells
-            };
-            let w = (band.w - 2.0 * MARK_INSET).max(2.0);
-            let x = band.x + MARK_INSET;
-            // Solid between half-tone end pixels: a rounded end at this size, kept full strength
-            // (a 2 px rounded box would be antialiased to a dimmer line).
-            p.fill(Rect::new(x + 1.0, y, w - 2.0, 2.0), pal.accent);
-            p.fill_a(Rect::new(x, y, 1.0, 2.0), pal.accent, 0.5);
-            p.fill_a(Rect::new(x + w - 1.0, y, 1.0, 2.0), pal.accent, 0.5);
-        }
+        // A drag's drop marker: a row's, or files dragged over from Explorer (D-036, D-051).
+        self.paint_insert(p, r, art_col, gutter, skin);
         p.restore(clip);
         if let Some((track, thumb)) = bar {
             // Full scrollbars show the track and the wide thumb at rest too.
@@ -1079,6 +1062,33 @@ impl Playlist {
             // A thin thumb widens as it is taken and narrows after (L4).
             scroll::draw_scrollbar_animated(p, pal, anim, "playlist-scroll", track, thumb, active);
         }
+    }
+
+    /// The drop marker (D-036, D-051): a 2 px accent line with rounded ends, as the prototype's
+    /// accent lines, across the selection band (right of the covers), on the row edge a drop
+    /// would land at, held inside the view. `art_col` is the cover column's width and `gutter`
+    /// the scrollbar's, both 0 where there is none.
+    fn paint_insert(&self, p: &mut Painter, r: Rect, art_col: f32, gutter: f32, skin: &Skin) {
+        let Some(ins) = self.insert else {
+            return;
+        };
+        let pal = &skin.pal;
+        let y = r.y + ins.line as f32 * ROW_H - self.scroll;
+        let y = y.clamp(r.y + 1.0, r.bottom() - 1.0) - 1.0;
+        // Under the selection band exactly: the columns, or the rounded rows' box.
+        let cells = Rect::new(r.x + art_col, y, (r.w - art_col).max(0.0), 2.0);
+        let band = if skin.rows == Rows::Rounded {
+            rounded_box(cells, gutter)
+        } else {
+            cells
+        };
+        let w = (band.w - 2.0 * MARK_INSET).max(2.0);
+        let x = band.x + MARK_INSET;
+        // Solid between half-tone end pixels: a rounded end at this size, kept full strength
+        // (a 2 px rounded box would be antialiased to a dimmer line).
+        p.fill(Rect::new(x + 1.0, y, w - 2.0, 2.0), pal.accent);
+        p.fill_a(Rect::new(x, y, 1.0, 2.0), pal.accent, 0.5);
+        p.fill_a(Rect::new(x + w - 1.0, y, 1.0, 2.0), pal.accent, 0.5);
     }
 
     /// Group `g`'s cover, fitted inside [`ART_SIZE`] and centred in its square, clipped to the list
