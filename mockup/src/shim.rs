@@ -499,9 +499,20 @@ pub unsafe extern "C" fn mdp_host_pl_group_text(
     n as i32
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32) -> i32 {
+pub unsafe extern "C" fn mdp_host_pl_selection(
+    first: i32,
+    buf: *mut u8,
+    cap: i32,
+    selected: *mut u8,
+) -> i32 {
     with(|s| {
         let first = usize::try_from(first).unwrap_or(0);
+        if !selected.is_null() {
+            let focused_selected = s.selected.get(s.focus as usize) == Some(&true);
+            let singleton =
+                focused_selected && s.selected.iter().filter(|&&on| on).take(2).count() == 1;
+            unsafe { selected.write(u8::from(singleton)) };
+        }
         for i in 0..usize::try_from(cap).unwrap_or(0) {
             let on = s.selected.get(first + i).copied().unwrap_or(false);
             unsafe { buf.add(i).write(u8::from(on)) };

@@ -121,6 +121,7 @@ pub struct Playlist {
     prev_playing: Option<usize>,
     /// One selection flag per item from `sel_first`, read for the items on screen.
     sel_first: usize,
+    singleton: bool,
     sel: Vec<bool>,
     /// The rows: which is a header and which an item. Used only while built for `count` items.
     map: RowMap,
@@ -158,6 +159,7 @@ impl Default for Playlist {
             playing: None,
             prev_playing: None,
             sel_first: 0,
+            singleton: false,
             sel: Vec::new(),
             map: RowMap::default(),
             groups_stale: true,
@@ -213,6 +215,7 @@ impl Playlist {
         let playing = index(host::pl_playing(), count);
         // The host has had its say: a click's own selection is done.
         self.overlay = None;
+        self.singleton = false;
         let mut changed = (count, focus, playing) != (self.count, self.focus, self.playing);
         // The item that played before the one read now, whatever came between: a stop leaves the
         // one that was playing (A, stop, B still answers for A's row), and so does the next track
@@ -282,7 +285,8 @@ impl Playlist {
             self.sel.clear();
         } else {
             match host::pl_selection(items.start, items.len()) {
-                Some((total, sel)) => {
+                Some((total, sel, singleton)) => {
+                    self.singleton = singleton;
                     if total != self.count {
                         self.count = total;
                         self.groups_stale = true;
@@ -644,6 +648,13 @@ impl Playlist {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn scroll(&self) -> f32 {
         self.scroll
+    }
+
+    pub fn is_sole_selection(&self, item: usize) -> bool {
+        match self.overlay {
+            Some((first, count, _)) => first == item && count == 1,
+            None => self.singleton && self.focus == Some(item),
+        }
     }
 
     pub fn is_selected(&self, item: usize) -> bool {

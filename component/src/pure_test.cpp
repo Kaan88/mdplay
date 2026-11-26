@@ -11,8 +11,22 @@
 #include <limits>
 #include "pure.h"
 #include <cstdio>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+namespace console {
+    static bool fail_report = false;
+    static int reports = 0;
+
+    inline void complain(const char*, const std::exception&) {
+        ++reports;
+        if (fail_report) throw std::runtime_error("console failed");
+    }
+}
+
+#include "shim_guards.h"
 
 static int g_failed = 0;
 
@@ -227,6 +241,93 @@ static void check_ctx_select_plan() {
     CHECK(ctx_select_plan(5, INT32_MAX, 10, false) == ctx_sel_ignore);
     CHECK(ctx_select_plan(9, INT32_MAX, 10, false) == ctx_sel_ignore);
     CHECK(ctx_select_plan(INT32_MAX, INT32_MAX, 10, false) == ctx_sel_ignore);
+}
+
+static void check_range_focus() {
+    // a focus inside the range is kept, at either end too
+    CHECK(range_focus(10, 3, 11) == 11);
+    CHECK(range_focus(10, 3, 10) == 10);
+    CHECK(range_focus(10, 3, 12) == 12);
+    // one outside it, on either side, or none at all, takes the first item
+    CHECK(range_focus(10, 3, 13) == 10);
+    CHECK(range_focus(10, 3, 9) == 10);
+    CHECK(range_focus(10, 3, -1) == 10);
+    CHECK(range_focus(0, 1, INT32_MAX) == 0);
+    CHECK(range_focus(0, 1, 0) == 0);
+}
+
+static void check_range_stays_in_the_playlist_it_started_in() {
+    constexpr size_t no_playlist = std::numeric_limits<size_t>::max();
+    struct fake_playlist {
+        size_t active = 0;
+        int active_reads = 0;
+        std::vector<size_t> counts, selections, focuses, scrolls;
+        std::pair<size_t, size_t> selected_range{};
+        size_t focused = 0, scrolled = 0;
+
+        size_t get_active_playlist() { ++active_reads; return active; }
+        size_t playlist_get_item_count(size_t pl) {
+            counts.push_back(pl);
+            return pl == 0 ? 12 : 1; // The chosen item is not even valid in B.
+        }
+        void playlist_set_selection(size_t pl, bool, std::pair<size_t, size_t> range) {
+            selections.push_back(pl);
+            selected_range = range;
+            active = 1; // A synchronous callback switches A to B.
+        }
+        void playlist_set_focus_item(size_t pl, size_t item) { focuses.push_back(pl); focused = item; }
+        void playlist_ensure_visible(size_t pl, size_t item) { scrolls.push_back(pl); scrolled = item; }
+    } pm;
+    const auto range = [](size_t first, size_t len) { return std::pair{first, len}; };
+    select_playlist_range(pm, no_playlist, 9, 9, 11, true, range);
+    CHECK(pm.active == 1);
+    CHECK(pm.active_reads == 1);
+    CHECK(pm.counts == std::vector<size_t>{0});
+    CHECK(pm.selections == std::vector<size_t>{0});
+    CHECK(pm.focuses == std::vector<size_t>{0});
+    CHECK(pm.scrolls == std::vector<size_t>{0});
+    CHECK(pm.selected_range.first == 9 && pm.selected_range.second == 3);
+    CHECK(pm.focused == 11 && pm.scrolled == 11);
+
+    pm = {};
+    select_playlist_range(pm, no_playlist, 9, 1, 9, true, range);
+    CHECK(pm.selections == std::vector<size_t>{0});
+    CHECK(pm.selected_range.first == 9 && pm.selected_range.second == 1);
+    CHECK(pm.focused == 9 && pm.scrolled == 9);
+
+    pm = {};
+    select_playlist_range(pm, no_playlist, 12, 1, 12, true, range);
+    CHECK(pm.counts == std::vector<size_t>{0});
+    CHECK(pm.selections.empty() && pm.focuses.empty() && pm.scrolls.empty());
+    pm = {};
+    pm.active = no_playlist;
+    select_playlist_range(pm, no_playlist, 0, 1, 0, true, range);
+    CHECK(pm.counts.empty());
+    CHECK(pm.selections.empty() && pm.focuses.empty() && pm.scrolls.empty());
+}
+
+static int failing_value_entry() { MDP_TRY
+    throw std::runtime_error("setter failed");
+MDP_CATCH(-1)
+}
+
+static void failing_void_entry() { MDP_TRY
+    throw std::runtime_error("setter failed");
+MDP_CATCH_VOID
+}
+
+static void check_throwing_console_does_not_escape_shim_guards() {
+    for (bool fail_report : {false, true}) {
+        console::reports = 0;
+        console::fail_report = fail_report;
+        bool value_fell_back = false;
+        bool void_returned = false;
+        try { value_fell_back = failing_value_entry() == -1; } catch (...) {}
+        try { failing_void_entry(); void_returned = true; } catch (...) {}
+        CHECK(value_fell_back);
+        CHECK(void_returned);
+        CHECK(console::reports == 2);
+    }
 }
 
 static bool order_is(const std::vector<uint8_t>& sel, size_t to, std::vector<size_t> want) {
@@ -722,6 +823,9 @@ int main() {
     check_group_fsm();
     check_ctx_flags();
     check_ctx_select_plan();
+    check_range_focus();
+    check_range_stays_in_the_playlist_it_started_in();
+    check_throwing_console_does_not_escape_shim_guards();
     check_ctx_gen();
     check_move_order();
     check_ctx_flatten();

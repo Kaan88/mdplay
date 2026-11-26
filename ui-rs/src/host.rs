@@ -32,7 +32,7 @@ unsafe extern "C" {
     fn mdp_host_pl_groups(script: *const c_char, starts: *mut i32, cap: i32) -> i32;
     fn mdp_host_pl_group_text(index: i32, script: *const c_char, buf: *mut c_char, cap: i32)
     -> i32;
-    fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32) -> i32;
+    fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32, selected: *mut u8) -> i32;
     fn mdp_host_pl_select(index: i32);
     // Select a range and focus one item of it (D-052).
     fn mdp_host_pl_select_range(first: i32, count: i32, focus: i32);
@@ -557,13 +557,18 @@ pub fn pl_group_text(index: usize, script: &CStr) -> Option<String> {
 /// One byte per item, 1 selected / 0 not, for `count` items from `first`, with the active
 /// playlist's item count the shim reports after the read. `None` when the shim could not read it:
 /// the caller keeps what it had, so a failure cannot be mistaken for an empty playlist.
-pub fn pl_selection(first: usize, count: usize) -> Option<(usize, Vec<bool>)> {
+pub fn pl_selection(first: usize, count: usize) -> Option<(usize, Vec<bool>, bool)> {
     let mut buf = vec![0u8; count];
     let first = i32::try_from(first).ok()?;
     let cap = i32::try_from(count).ok()?;
-    let n = unsafe { mdp_host_pl_selection(first, buf.as_mut_ptr(), cap) };
+    let mut selected = 0;
+    let n = unsafe { mdp_host_pl_selection(first, buf.as_mut_ptr(), cap, &mut selected) };
     let total = usize::try_from(n).ok()?;
-    Some((total, buf.into_iter().map(|b| b != 0).collect()))
+    Some((
+        total,
+        buf.into_iter().map(|b| b != 0).collect(),
+        selected == 1,
+    ))
 }
 /// Selects item `index` alone, focuses it and makes foobar2000 show it.
 pub fn pl_select(index: usize) {
@@ -1267,7 +1272,12 @@ pub mod fake {
         }
         n as i32
     }
-    pub unsafe fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32) -> i32 {
+    pub unsafe fn mdp_host_pl_selection(
+        first: i32,
+        buf: *mut u8,
+        cap: i32,
+        selected: *mut u8,
+    ) -> i32 {
         with(|h| {
             let first = usize::try_from(first).unwrap_or(0);
             let cap = usize::try_from(cap).unwrap_or(0);
@@ -1277,6 +1287,10 @@ pub mod fake {
             if h.pl_sel_fails {
                 return -1;
             }
+            let focused_selected = h.pl_selected.get(h.pl_focus as usize) == Some(&true);
+            let singleton =
+                focused_selected && h.pl_selected.iter().filter(|&&s| s).take(2).count() == 1;
+            unsafe { selected.write(u8::from(singleton)) };
             for i in 0..cap {
                 let on = h.pl_selected.get(first + i).copied().unwrap_or(false);
                 // SAFETY: the caller passes a writable buffer of `cap` bytes.
@@ -1297,7 +1311,8 @@ pub mod fake {
             for (i, s) in h.pl_selected.iter_mut().enumerate() {
                 *s = i as i32 >= first && (i as i32) < first + cnt;
             }
-            h.pl_focus = if focus >= 0 && focus < n {
+            // As the shim: a focus outside the range takes its first item.
+            h.pl_focus = if focus >= first && focus < first + cnt {
                 focus
             } else {
                 first

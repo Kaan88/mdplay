@@ -115,11 +115,13 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, int32_t cap);
 int32_t mdp_host_pl_group_text(int32_t index, const char* script, char* buf, int32_t cap);
 // One byte per item, 1 selected / 0 not, for up to `cap` items from `first`; returns the active
 // playlist's item count (-1 on failure). The view reads only the window it shows.
-int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap);
+// `selected` optionally receives 1 if the focused row is the playlist's sole selection, else 0.
+int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap, uint8_t* selected);
 // Selects item `index` alone, focuses it and makes foobar2000 show it; plays it.
 void    mdp_host_pl_select(int32_t index);
-// Make the items `first .. first + count - 1` the whole selection and focus `focus` (one of them,
-// or `first` when it is outside), in one call: Shift with the list keys and a Shift click (D-052).
+// Make the items `first .. first + count - 1` the whole selection and focus one of them, in one
+// call: Shift with the list keys and a Shift click (D-052). `focus` is used when it is inside that
+// range and `first` when it is not.
 void    mdp_host_pl_select_range(int32_t first, int32_t count, int32_t focus);
 void    mdp_host_pl_play(int32_t index);
 

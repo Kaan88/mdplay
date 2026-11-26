@@ -6,15 +6,12 @@
 #include "mdplay_abi.h"
 #include "pure.h"
 #include "dui.h"
+#include "shim_guards.h"
 #include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
-
-#define MDP_TRY try {
-#define MDP_CATCH(dflt) } catch (std::exception const& e) { console::complain("mdplay", e); return dflt; } catch (...) { return dflt; }
-#define MDP_CATCH_VOID } catch (std::exception const& e) { console::complain("mdplay", e); } catch (...) {}
 
 // {3E0A7C61-58B2-4D94-A6F3-1C9D2B7E4A05}
 static const GUID guid_cfg_dui = { 0x3e0a7c61, 0x58b2, 0x4d94, { 0xa6, 0xf3, 0x1c, 0x9d, 0x2b, 0x7e, 0x4a, 0x05 } };
@@ -184,7 +181,7 @@ static void cfg_save(dui_child& c) {
 		const std::vector<uint8_t> bytes = dui_cfgs_write(g_cfgs);
 		g_cfg_dui.set(bytes.data(), bytes.size());
 	} catch (std::exception const& e) {
-		console::complain("mdplay", e);
+		mdplay_report_exception(e);
 	} catch (...) {
 	}
 }
@@ -266,7 +263,7 @@ int32_t mdp_host_dui_create(uint32_t handle, const char* text) { MDP_TRY
 			inst = elem->instantiate(g_parent, cfg, child->ui_element_instance_callback_get_ptr());
 		} catch (std::exception const& e) {
 			// A saved configuration the element no longer reads: it starts from its default.
-			console::complain("mdplay", e);
+			mdplay_report_exception(e);
 			inst.release();
 		}
 	}
@@ -275,7 +272,7 @@ int32_t mdp_host_dui_create(uint32_t handle, const char* text) { MDP_TRY
 			inst = elem->instantiate(g_parent, elem->get_default_configuration(),
 			                         child->ui_element_instance_callback_get_ptr());
 		} catch (std::exception const& e) {
-			console::complain("mdplay", e);
+			mdplay_report_exception(e);
 			inst.release();
 		}
 	}

@@ -1065,31 +1065,40 @@ fn sync_timer() {
 
 /// The event kinds that are latched, in the order they are delivered: the playlist first, since
 /// it re-reads everything the others do.
-const LATCHED: [i32; 5] = [
-    host::EV_PLAYLIST,
-    host::EV_GROUPS,
-    host::EV_SELECTION,
-    host::EV_ART,
+const LATCHED: [(i32, f64); 6] = [
+    (host::EV_PLAYLIST, 0.0),
+    (host::EV_GROUPS, 0.0),
+    (host::EV_SELECTION, 0.0),
+    // Keep both callbacks if they arrived: the selection change can end a drag, then the focus
+    // change has the final say on the anchor, regardless of the order they were latched in.
+    (host::EV_SELECTION, host::EV_SELECTION_FOCUS),
+    (host::EV_ART, 0.0),
     // The playlists are read again only after their event (D-037).
-    host::EV_PLAYLISTS,
+    (host::EV_PLAYLISTS, 0.0),
 ];
 
-/// Remembers an event the app could not take now. Kinds outside `LATCHED` are dropped: every
-/// other event only asks for a re-read, which the next refresh does anyway.
-fn latch(kind: i32) {
-    if let Some(k) = LATCHED.iter().position(|l| *l == kind) {
+/// Remembers an event the app could not take now. Selection focus has its own slot; other values
+/// are coalesced as before (in particular, a deferred playlist change counts as structural).
+/// Kinds outside `LATCHED` only ask for a re-read, which the next refresh does anyway.
+fn latch(kind: i32, value: f64) {
+    let value = if kind == host::EV_SELECTION && value == host::EV_SELECTION_FOCUS {
+        value
+    } else {
+        0.0
+    };
+    if let Some(k) = LATCHED.iter().position(|l| *l == (kind, value)) {
         PENDING_EVENTS.set(PENDING_EVENTS.get() | 1 << k);
     }
 }
 
-/// The latched kinds, each once, in `LATCHED` order; the latch is empty afterwards.
-fn take_latched() -> Vec<i32> {
+/// The latched events, each once, in `LATCHED` order; the latch is empty afterwards.
+fn take_latched() -> Vec<(i32, f64)> {
     let bits = PENDING_EVENTS.replace(0);
     LATCHED
         .iter()
         .enumerate()
         .filter(|(k, _)| bits & 1 << k != 0)
-        .map(|(_, kind)| *kind)
+        .map(|(_, event)| *event)
         .collect()
 }
 
@@ -1126,19 +1135,24 @@ fn pass_key(dialog: bool, vk: u32, mods: crate::ui::Mods) -> Passed {
 }
 
 /// Delivers the events that arrived while the app was borrowed; still borrowed (or no app),
-/// they stay latched for the next turn. A latched event has lost its value, so a latched playlist
-/// change counts as a structural one.
+/// they stay latched for the next turn.
 fn deliver_latched() {
-    let kinds = take_latched();
-    if !kinds.is_empty()
+    deliver_latched_with(App::event);
+}
+
+fn deliver_latched_with(mut dispatch: impl FnMut(&mut App, i32, f64)) {
+    let events = take_latched();
+    if !events.is_empty()
         && with_app(|a| {
-            for k in &kinds {
-                a.event(*k, 0.0);
+            for &(kind, value) in &events {
+                dispatch(a, kind, value);
             }
         })
         .is_none()
     {
-        kinds.iter().for_each(|k| latch(*k));
+        for (kind, value) in events {
+            latch(kind, value);
+        }
     }
 }
 
@@ -1601,7 +1615,7 @@ pub fn event(kind: i32, value: f64) {
     // content change is the one that also throws away the formatted rows; the value tells an
     // item-info change from a structural one, which decides whether the menu stays open (D-020).
     if with_app(|a| a.event(kind, value)).is_none() {
-        latch(kind);
+        latch(kind, value);
     }
     sync_window();
 }
@@ -2600,18 +2614,21 @@ mod tests {
     #[test]
     fn an_event_the_app_could_not_take_is_delivered_on_the_next_turn() {
         take_latched();
-        latch(host::EV_GROUPS);
-        latch(host::EV_PLAYLIST);
-        latch(host::EV_GROUPS);
+        latch(host::EV_GROUPS, 0.0);
+        latch(host::EV_PLAYLIST, 0.0);
+        latch(host::EV_GROUPS, 0.0);
         // Not a latched kind: a re-read the next refresh does anyway.
-        latch(5);
-        assert_eq!(take_latched(), [host::EV_PLAYLIST, host::EV_GROUPS]);
+        latch(5, 0.0);
+        assert_eq!(
+            take_latched(),
+            [(host::EV_PLAYLIST, 0.0), (host::EV_GROUPS, 0.0)]
+        );
         assert!(take_latched().is_empty(), "delivered once");
-        latch(host::EV_SELECTION);
-        assert_eq!(take_latched(), [host::EV_SELECTION]);
+        latch(host::EV_SELECTION, 0.0);
+        assert_eq!(take_latched(), [(host::EV_SELECTION, 0.0)]);
         // The playlists are read again only after their own event (D-037): it is kept too.
-        latch(host::EV_PLAYLISTS);
-        assert_eq!(take_latched(), [host::EV_PLAYLISTS]);
+        latch(host::EV_PLAYLISTS, 0.0);
+        assert_eq!(take_latched(), [(host::EV_PLAYLISTS, 0.0)]);
     }
 
     #[test]
@@ -3756,6 +3773,81 @@ mod tests {
         assert!(groups_asked() > 0, "the latched EV_GROUPS was delivered");
         assert!(take_latched().is_empty(), "and the latch is empty");
         APP.with(|a| *a.borrow_mut() = None);
+    }
+
+    #[test]
+    fn a_latched_external_focus_restarts_shift_at_the_new_item() {
+        use crate::host::fake;
+        use crate::ui::Mods;
+
+        for callbacks in [
+            &[host::EV_SELECTION_FOCUS][..],
+            &[0.0, host::EV_SELECTION_FOCUS],
+            &[host::EV_SELECTION_FOCUS, 0.0],
+        ] {
+            take_latched();
+            install_app();
+            let shift = Mods {
+                shift: true,
+                ..Mods::NONE
+            };
+            let down = VK_DOWN as u32;
+            with_app(|a| {
+                let r = a.playlist_rect().expect("the playlist");
+                let x = (r.x + 40.0) as i32;
+                // The album header is row zero, so item 2 is row three.
+                let y = (r.y + 3.5 * crate::playlist::ROW_H) as i32;
+                a.mouse_down_mods(x, y, Mods::NONE);
+                a.mouse_up(x, y);
+                a.apply_actions();
+                for _ in 0..3 {
+                    assert!(a.key_down(down, shift));
+                    a.apply_actions();
+                }
+            });
+            let selected = || {
+                fake::with(|h| {
+                    h.pl_selected
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &s)| s.then_some(i))
+                        .collect::<Vec<_>>()
+                })
+            };
+            assert_eq!(selected(), [2, 3, 4, 5]);
+            assert_eq!(fake::with(|h| h.pl_focus), 5);
+            APP.with(|a| {
+                let _held = a.borrow_mut();
+                fake::with(|h| h.pl_focus = 10);
+                for &value in callbacks {
+                    event(host::EV_SELECTION, value);
+                }
+                deliver_latched(); // Still borrowed: the focus value must survive relatching.
+            });
+            let mut replayed = Vec::new();
+            deliver_latched_with(|a, kind, value| {
+                replayed.push((kind, value));
+                a.event(kind, value);
+            });
+            let expected = if callbacks.len() == 1 {
+                &[(host::EV_SELECTION, host::EV_SELECTION_FOCUS)][..]
+            } else {
+                &[
+                    (host::EV_SELECTION, 0.0),
+                    (host::EV_SELECTION, host::EV_SELECTION_FOCUS),
+                ]
+            };
+            assert_eq!(replayed, expected, "replayed callbacks: {callbacks:?}");
+            assert!(take_latched().is_empty());
+            assert_eq!(selected(), [2, 3, 4, 5], "only the host focus moved");
+            with_app(|a| {
+                assert!(a.key_down(down, shift));
+                a.apply_actions();
+            });
+            assert_eq!(selected(), [10, 11], "callbacks: {callbacks:?}");
+            assert_eq!(fake::with(|h| h.pl_focus), 11);
+            APP.with(|a| *a.borrow_mut() = None);
+        }
     }
 
     #[test]

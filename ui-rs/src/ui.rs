@@ -638,6 +638,9 @@ pub struct App {
     /// The item Shift extends the selection from: the one last clicked, right-clicked or moved to
     /// without Shift (D-052).
     sel_anchor: Option<usize>,
+    /// The item mdplay last asked foobar2000 to focus, so a selection change it did not cause is
+    /// told from the reply to its own (D-052).
+    md_focus: Option<usize>,
     /// The item the last new-track event was about: the same item announced again (Repeat (track))
     /// is no new track, while a read that already saw it is no reason to skip the follow (D-050).
     last_followed: Option<usize>,
@@ -761,6 +764,7 @@ impl App {
             playlist_keys: false,
             show_playing_pending: false,
             sel_anchor: None,
+            md_focus: None,
             last_followed: None,
             menu: None,
             ctx: None,
@@ -1176,6 +1180,7 @@ impl App {
                     self.last_followed = None;
                     // The items moved: the anchor names another item now (D-052).
                     self.sel_anchor = None;
+                    self.md_focus = None;
                 }
             }
             // A stopped player's next track is a new start, not the same one announced again.
@@ -1199,6 +1204,17 @@ impl App {
             self.sync_playlists();
         } else {
             self.refresh();
+        }
+        // foobar2000 moved the focus itself — its own cursor-follows, a shortcut, the playlists
+        // manager — so Shift starts from where it put it: the anchor goes. The reply to mdplay's
+        // own change arrives with the item mdplay asked for and keeps it (D-052). Only the focus
+        // callback is weighed: foobar2000 reports mdplay's own range as a selection change first,
+        // heard while the focus is still the old item, then the focus change.
+        if kind == host::EV_SELECTION
+            && value == host::EV_SELECTION_FOCUS
+            && self.playlist.focus() != self.md_focus
+        {
+            self.sel_anchor = None;
         }
         if art_dirty {
             self.dirty = true;
@@ -2198,6 +2214,9 @@ impl App {
                         && !self.playlist.on_scrollbar(r, x, y)
                         && let Some(item) = self.playlist.row_at(r, x, y)
                     {
+                        // The user has taken hold of the view, as a press on a row does: a
+                        // playing row asked for earlier is not wanted (D-050).
+                        self.cancel_show_playing();
                         let anchor = self
                             .sel_anchor
                             .or_else(|| self.playlist.focus())
@@ -2288,6 +2307,7 @@ impl App {
     fn select_row(&mut self, row: usize) {
         self.playlist.mark_selected(row);
         self.sel_anchor = Some(row);
+        self.md_focus = Some(row);
         self.pending.push(Action::PlSelect(row));
         self.dirty = true;
     }
@@ -2299,6 +2319,11 @@ impl App {
         let first = anchor.min(target);
         let count = anchor.max(target) - first + 1;
         self.playlist.mark_range(first, count, target);
+        // The anchor stays for the next Shift key. Storing it matters when there was none to
+        // begin with (the focus stood in for it, after a playlist change say): without it, every
+        // further Shift key would extend from the focus and slide the range along.
+        self.sel_anchor = Some(anchor);
+        self.md_focus = Some(target);
         self.pending.push(Action::PlRange(first, count, target));
         self.dirty = true;
     }
@@ -2658,7 +2683,10 @@ impl App {
             }
             _ => return false,
         };
-        let moved = self.playlist.focus() != Some(target);
+        let already_selected = !shift
+            && self.sel_anchor == Some(target)
+            && self.playlist.focus() == Some(target)
+            && self.playlist.is_sole_selection(target);
         if shift {
             // The anchor is the item last reached without Shift, or the focus when there is none
             // yet (the keyboard's first Shift key after a playlist switch, say).
@@ -2667,19 +2695,16 @@ impl App {
                 .or_else(|| self.playlist.focus())
                 .unwrap_or(target);
             self.select_span(anchor, target);
-        } else if moved {
+        } else if !already_selected {
+            // Even at an end, a bare key collapses the selection and makes this item its anchor.
             self.select_row(target);
         }
-        // Whatever queued an action is read back by its own refresh; only a key that queued
-        // nothing reads the rows it brought into view here.
-        let queued_to_host = moved || shift;
+        // Both selection actions refresh after the host call, including rows brought into view.
         let paged = matches!(vk, VK_PRIOR | VK_NEXT) && self.playlist.scroll_by(page_rows, r);
         if self.playlist.reveal(r) || paged {
             self.cancel_show_playing();
             self.dirty = true;
-            // A key that only scrolls back to the focus queues nothing, so no refresh follows:
-            // read the selection for the rows it brought into view here.
-            if !queued_to_host {
+            if already_selected {
                 self.reload_playlist();
             }
         }
@@ -2815,6 +2840,7 @@ impl App {
                     self.playlist.mark_selected(i);
                 }
                 self.sel_anchor = Some(i);
+                self.md_focus = Some(i);
                 self.pending.push(Action::PlCtxSelect(i, 1));
             }
             Some(playlist::rows::Row::Header(g)) => {
@@ -2822,6 +2848,7 @@ impl App {
                 // first item then (D-052).
                 if let Some((start, len)) = self.playlist.group_range(g) {
                     self.sel_anchor = Some(start);
+                    self.md_focus = Some(start);
                     self.pending.push(Action::PlCtxSelect(start, len));
                 }
             }

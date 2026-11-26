@@ -5,8 +5,8 @@
 //
 // Nothing here may throw, underflow or read outside the data it is given (rule 10): every bound is
 // checked before it is used, and the only byte arithmetic is index arithmetic over the caller's
-// sizes. The one exception is `ctx_flatten`, which allocates and calls the node type's methods
-// (component code when `N` is `contextmenu_node`); it is only called inside `MDP_TRY`.
+// sizes. `ctx_flatten` and `select_playlist_range` can call SDK methods, so the shim runs them
+// inside `MDP_TRY`.
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -172,6 +172,33 @@ inline ctx_sel ctx_select_plan(int32_t first, int32_t count, size_t n, bool all_
     const size_t f = static_cast<size_t>(first), c = static_cast<size_t>(count);
     if (f >= n || c > n - f) return ctx_sel_ignore;
     return all_selected ? ctx_sel_keep : ctx_sel_replace;
+}
+
+// The item mdp_host_pl_select_range focuses for the range of `count` items from `first` (both in
+// the playlist, `count` > 0): `focus` when it is one of them, else `first`, so the focus is always
+// one of the selection (D-052).
+inline size_t range_focus(size_t first, size_t count, int32_t focus) {
+    if (focus < 0) return first;
+    const size_t f = static_cast<size_t>(focus);
+    return f >= first && f - first < count ? f : first;
+}
+
+// Keep the same playlist for bounds, selection, focus and scroll: a setter can call back into
+// foobar2000 and switch the active playlist before it returns.
+template<class Playlist, class All, class MakeRange>
+void select_playlist_range(Playlist& pm, size_t no_playlist, int32_t first, int32_t count,
+                           int32_t focus, const All& all, MakeRange make_range) {
+    if (first < 0 || count <= 0) return;
+    const size_t pl = pm.get_active_playlist();
+    if (pl == no_playlist) return;
+    const size_t n = pm.playlist_get_item_count(pl);
+    const size_t start = static_cast<size_t>(first);
+    if (start >= n) return;
+    const size_t len = std::min(static_cast<size_t>(count), n - start);
+    const size_t f = range_focus(start, len, focus);
+    pm.playlist_set_selection(pl, all, make_range(start, len));
+    pm.playlist_set_focus_item(pl, f);
+    pm.playlist_ensure_visible(pl, f);
 }
 
 // The permutation mdp_host_pl_move_selection hands playlist_reorder_items (order[new] = old): the

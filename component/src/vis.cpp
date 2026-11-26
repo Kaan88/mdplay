@@ -6,10 +6,7 @@
 #include "pure.h"
 #include "vis.h"
 #include "timing.h"
-
-#define MDP_TRY try {
-#define MDP_CATCH(dflt) } catch (std::exception const& e) { console::complain("mdplay", e); return dflt; } catch (...) { return dflt; }
-#define MDP_CATCH_VOID } catch (std::exception const& e) { console::complain("mdplay", e); } catch (...) {}
+#include "shim_guards.h"
 
 static visualisation_stream::ptr g_vis;
 // The first read of each stream is written to the timing log (MDPLAY_LOG_TIMING), so a testbed run

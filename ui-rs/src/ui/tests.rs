@@ -1355,7 +1355,9 @@ fn the_keys_follow_the_focus_off_screen_and_stop_at_both_ends() {
     click(&mut a, x as f32, y as f32);
     apply(&mut a);
     assert!(a.key_down(VK_UP, Mods::NONE), "consumed");
-    assert!(queued(&a).is_empty(), "the first row is already focused");
+    assert!(queued(&a).is_empty(), "already the sole selection");
+    assert_eq!(a.playlist.focus(), Some(0), "the first row stays focused");
+    apply(&mut a);
     assert!(a.key_down(0x23, Mods::NONE)); // End
     apply(&mut a);
     assert!(
@@ -1364,7 +1366,7 @@ fn the_keys_follow_the_focus_off_screen_and_stop_at_both_ends() {
     );
     assert_eq!(a.playlist.focus(), Some(99));
     assert!(a.key_down(VK_DOWN, Mods::NONE));
-    assert!(queued(&a).is_empty(), "the last row is the end");
+    assert!(queued(&a).is_empty(), "already the sole selection");
     assert_eq!(a.playlist.focus(), Some(99));
 }
 
@@ -1489,7 +1491,7 @@ fn a_ctrl_or_alt_list_key_is_left_to_foobar2000() {
 }
 
 #[test]
-fn a_key_that_only_scrolls_back_to_the_focus_reads_the_selection_there() {
+fn a_key_that_scrolls_back_to_unchanged_focus_reads_the_selection_there() {
     let mut a = app();
     fake_playlist(100);
     a.refresh();
@@ -1500,10 +1502,12 @@ fn a_key_that_only_scrolls_back_to_the_focus_reads_the_selection_there() {
     // Scroll far from the focused first row with the wheel, which reads only that window.
     a.wheel(x, y, -30.0);
     assert!(a.playlist.scroll() > playlist::ROW_H * 5.0);
-    // Up on the first row moves no focus and queues nothing; it only scrolls back.
+    // Up scrolls back to the sole selected and anchored row without selecting it again.
     assert!(a.key_down(VK_UP, Mods::NONE));
     assert!(queued(&a).is_empty());
+    assert_eq!(a.playlist.focus(), Some(0));
     assert_eq!(a.playlist.scroll(), 0.0);
+    apply(&mut a);
     assert!(
         a.playlist.is_selected(0),
         "the selection of the rows it came back to was read"
@@ -2311,10 +2315,7 @@ fn the_list_keys_step_over_the_pad_rows_of_a_short_album() {
     assert!(a.key_down(VK_UP, Mods::NONE));
     assert_eq!(a.playlist.focus(), Some(0));
     // The selection the keys made is the host's own: one item, the new focus, and never a pad.
-    assert_eq!(
-        actions(&mut a),
-        vec!["PlSelect(1)".to_string(), "PlSelect(0)".to_string()]
-    );
+    assert_eq!(actions(&mut a), ["PlSelect(1)", "PlSelect(0)"]);
 }
 
 #[test]
@@ -5074,11 +5075,12 @@ fn page_keys_stop_at_both_ends_and_an_empty_playlist_takes_none() {
     click(&mut a, x as f32, y as f32);
     apply(&mut a);
     assert_eq!(a.playlist.focus(), Some(0));
-    // PageUp on the first row moves nothing and asks for nothing.
+    // PageUp on the already selected first row moves neither the focus nor the view.
     assert!(a.key_down(VK_PRIOR, Mods::NONE));
     assert!(queued(&a).is_empty());
     assert_eq!(a.playlist.focus(), Some(0));
     assert_eq!(a.playlist.scroll(), 0.0);
+    apply(&mut a);
     // End takes the view to the last item; PageDown there has nothing to move.
     assert!(a.key_down(0x23, Mods::NONE));
     apply(&mut a);
@@ -5089,6 +5091,7 @@ fn page_keys_stop_at_both_ends_and_an_empty_playlist_takes_none() {
     assert!(queued(&a).is_empty(), "the last item is the end");
     assert_eq!(a.playlist.focus(), Some(59));
     assert_eq!(a.playlist.scroll(), end, "the view stays at the end");
+    apply(&mut a);
     // And a page back up lands on an item with its row in view.
     assert!(a.key_down(VK_PRIOR, Mods::NONE));
     let back = a.playlist.focus().expect("an item");
@@ -5853,6 +5856,391 @@ fn shift_click_then_shift_down_extend_from_the_same_anchor() {
     apply(&mut a);
     assert_eq!(selected_items(), (4..=9).collect::<Vec<_>>());
     assert_eq!(focused(), 9);
+}
+
+/// A Shift click at logical coordinates, delivered in pixels as the window would.
+fn shift_click(a: &mut App, x: f32, y: f32) {
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_move(px, py, false);
+    a.mouse_down_mods(
+        px,
+        py,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    );
+    a.mouse_up(px, py);
+}
+
+#[test]
+fn a_shift_range_keeps_the_anchor_after_a_playlist_change() {
+    // The anchor is dropped by a structural change, so the first Shift key after it takes the
+    // focus as its anchor — and that one must be kept, or every further key extends from the focus
+    // and the range slides along two items at a time (D-052).
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 10);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(a.playlist.focus(), Some(10));
+    a.event(host::EV_PLAYLIST, 0.0);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(VK_DOWN, shift));
+    apply(&mut a);
+    assert_eq!(
+        selected_items(),
+        [10, 11],
+        "the first key starts at the focus"
+    );
+    assert!(a.key_down(VK_DOWN, shift));
+    apply(&mut a);
+    assert_eq!(
+        selected_items(),
+        [10, 11, 12],
+        "the second goes on from there"
+    );
+    assert_eq!(focused(), 12);
+    assert_eq!(
+        calls_of("pl_select_range"),
+        ["pl_select_range 10 2 11", "pl_select_range 10 3 12"]
+    );
+}
+
+#[test]
+fn repeated_end_does_not_reselect_the_only_selected_row() {
+    let mut a = app();
+    fake_playlist(100);
+    a.refresh();
+    let (x, y) = row_point(&a, 2);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert!(a.key_down(VK_END, Mods::NONE));
+    apply(&mut a);
+    assert_eq!(selected_items(), [99]);
+    assert!(a.key_down(VK_END, Mods::NONE));
+    assert!(queued(&a).is_empty(), "an unchanged End queues nothing");
+
+    fake::with(|h| h.pl_selected[2] = true);
+    a.event(host::EV_SELECTION, 0.0);
+    assert!(a.key_down(VK_END, Mods::NONE));
+    assert_eq!(
+        queued(&a),
+        ["PlSelect(99)"],
+        "an off-screen row is selected"
+    );
+}
+
+#[test]
+fn bare_navigation_at_either_end_collapses_the_range_and_reanchors() {
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    for (extend, bare, edge, inward, expected) in [
+        (VK_END, VK_END, 29, VK_UP, [28, 29]),
+        (VK_END, VK_DOWN, 29, VK_UP, [28, 29]),
+        (VK_END, VK_NEXT, 29, VK_UP, [28, 29]),
+        (VK_HOME, VK_HOME, 0, VK_DOWN, [0, 1]),
+        (VK_HOME, VK_UP, 0, VK_DOWN, [0, 1]),
+        (VK_HOME, VK_PRIOR, 0, VK_DOWN, [0, 1]),
+    ] {
+        let mut a = app();
+        fake_playlist(30);
+        a.refresh();
+        let (x, y) = row_point(&a, 2);
+        click(&mut a, x as f32, y as f32);
+        apply(&mut a);
+        assert!(a.key_down(extend, shift));
+        apply(&mut a);
+        assert_eq!(focused(), edge);
+        assert!(selected_items().len() > 1);
+
+        assert!(a.key_down(bare, Mods::NONE));
+        apply(&mut a);
+        assert_eq!(selected_items(), [edge as usize], "bare key {bare:#x}");
+        assert_eq!(focused(), edge);
+
+        assert!(a.key_down(inward, shift));
+        apply(&mut a);
+        assert_eq!(selected_items(), expected, "after bare key {bare:#x}");
+    }
+}
+
+#[test]
+fn a_shift_click_keeps_the_anchor_after_a_playlist_change() {
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 4);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    a.event(host::EV_PLAYLIST, 0.0);
+    let (x, y) = row_point(&a, 8);
+    shift_click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(selected_items(), (4..=8).collect::<Vec<_>>());
+    let (x, y) = row_point(&a, 10);
+    shift_click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(
+        selected_items(),
+        (4..=10).collect::<Vec<_>>(),
+        "the second Shift click extends from the same anchor"
+    );
+    assert_eq!(focused(), 10);
+}
+
+#[test]
+fn a_shift_click_drops_a_playing_row_asked_for() {
+    // A Shift click is a press like any other: the user has taken hold of the view, so a playing
+    // row asked for while the groups were building is not shown when they land (D-050, D-052).
+    let mut a = app();
+    fake_albums(10, 20);
+    fake::with(|h| {
+        h.pl_groups_pending = true;
+        h.pl_playing = 150;
+    });
+    a.refresh();
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(a.show_playing_pending, "waiting on the groups");
+    let (x, y) = row_point(&a, 2);
+    shift_click(&mut a, x as f32, y as f32);
+    assert!(!a.show_playing_pending, "a Shift click drops the request");
+    // The groups landing answer nothing: the playing row is not centred (the view may move for the
+    // focus the rows are re-read around, as any group change does, so it is the centring that says
+    // the request was answered, not the scroll).
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    let r = playlist_area(&a);
+    let centred = a
+        .playlist
+        .item_rect(r, 150)
+        .is_some_and(|row| (row.cy() - r.cy()).abs() <= 1.0);
+    assert!(!centred, "the playing row was never centred");
+}
+
+#[test]
+fn a_focus_moved_by_foobar2000_drops_the_anchor() {
+    // foobar2000 put the focus somewhere mdplay did not ask (its cursor-follows, a shortcut): Shift
+    // starts from that item, as Default UI's playlist does, not from the one clicked before.
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 2);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(a.playlist.focus(), Some(2));
+    fake::with(|h| {
+        h.pl_selected.iter_mut().for_each(|s| *s = false);
+        h.pl_selected[10] = true;
+        h.pl_focus = 10;
+    });
+    // foobar2000 tells a focus it moved with its focus callback, as it tells mdplay's own.
+    a.event(host::EV_SELECTION, host::EV_SELECTION_FOCUS);
+    assert_eq!(a.playlist.focus(), Some(10));
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(VK_DOWN, shift));
+    assert_eq!(
+        queued(&a),
+        ["PlRange(10, 2, 11)"],
+        "the range starts at foobar2000's focus, not at item 2"
+    );
+    apply(&mut a);
+    assert_eq!(selected_items(), [10, 11]);
+}
+
+#[test]
+fn an_ev_selection_that_answers_mdplays_own_change_keeps_the_anchor() {
+    // The same event, as the reply to mdplay's own change: the focus is the item mdplay asked for,
+    // so Shift goes on from the anchor, which the reply must not take away. The anchor and the
+    // focus are different items here (a click at 2, then Shift+click at 8), or the focus could
+    // stand in for the anchor and the test would prove nothing.
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 2);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    let (x, y) = row_point(&a, 8);
+    shift_click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(a.playlist.focus(), Some(8));
+    assert_eq!(selected_items(), (2..=8).collect::<Vec<_>>());
+    // foobar2000's reply to exactly what mdplay asked for.
+    a.event(host::EV_SELECTION, 0.0);
+    a.event(host::EV_SELECTION, host::EV_SELECTION_FOCUS);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(VK_DOWN, shift));
+    apply(&mut a);
+    assert_eq!(
+        selected_items(),
+        (2..=9).collect::<Vec<_>>(),
+        "kept from the click's anchor, not restarted at the focus"
+    );
+    assert_eq!(focused(), 9);
+}
+
+/// Runs the queued selection changes as foobar2000 tells them: inside the host call, the
+/// selection change first — while the focus is still the old item — and the focus change after
+/// it, each heard by the app at once (the window's actions run with the app unborrowed).
+fn apply_as_foobar2000_tells_it(a: &mut App) {
+    for act in std::mem::take(&mut a.pending) {
+        let (first, count, focus) = match act {
+            Action::PlSelect(i) => (i, 1, i),
+            Action::PlRange(f, n, i) => (f, n, i),
+            other => panic!("not a selection change: {other:?}"),
+        };
+        fake::with(|h| {
+            for (i, s) in h.pl_selected.iter_mut().enumerate() {
+                *s = i >= first && i < first + count;
+            }
+        });
+        a.event(host::EV_SELECTION, 0.0);
+        fake::with(|h| h.pl_focus = focus as i32);
+        a.event(host::EV_SELECTION, host::EV_SELECTION_FOCUS);
+    }
+}
+
+#[test]
+fn the_selection_change_heard_before_its_focus_change_keeps_the_anchor() {
+    // foobar2000 reports mdplay's own range in two callbacks, the selection before the focus. The
+    // first comes while the focus is still the old item, which is no move of foobar2000's own: the
+    // anchor stays, and the range grows, 10-11 then 10-12, rather than sliding to 11-12 (D-052).
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 10);
+    click(&mut a, x as f32, y as f32);
+    apply_as_foobar2000_tells_it(&mut a);
+    a.event(host::EV_PLAYLIST, 0.0);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(VK_DOWN, shift));
+    apply_as_foobar2000_tells_it(&mut a);
+    assert_eq!(selected_items(), [10, 11]);
+    assert!(a.key_down(VK_DOWN, shift));
+    assert_eq!(queued(&a), ["PlRange(10, 3, 12)"], "the range grows");
+    apply_as_foobar2000_tells_it(&mut a);
+    assert_eq!(selected_items(), [10, 11, 12]);
+    assert_eq!(focused(), 12);
+}
+
+#[test]
+fn a_shift_range_is_drawn_before_the_host_confirms_it() {
+    // Between the key and foobar2000's reply the rows show the range the key made, not the one item
+    // the host still holds (D-052).
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 2);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    a.key_down(VK_DOWN, shift);
+    a.key_down(VK_DOWN, shift);
+    // Nothing applied: the overlay is the range.
+    assert!(
+        !a.playlist.is_selected(1),
+        "nothing above the anchor is selected"
+    );
+    for i in 2..=4 {
+        assert!(a.playlist.is_selected(i), "item {i} is in the range");
+    }
+    assert!(
+        !a.playlist.is_selected(5),
+        "nothing below the focus is selected"
+    );
+    assert_eq!(a.playlist.focus(), Some(4));
+}
+
+#[test]
+fn a_structural_playlist_change_drops_the_anchor() {
+    // Items moved (a removal above it, an insert, a sort): the item the anchor named is another
+    // one now, so the next Shift key starts from the focus (D-052).
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 3);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    fake::with(|h| {
+        h.pl_selected.iter_mut().for_each(|s| *s = false);
+        h.pl_selected[10] = true;
+        h.pl_focus = 10;
+    });
+    a.event(host::EV_PLAYLIST, 0.0);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(VK_DOWN, shift));
+    assert_eq!(
+        queued(&a),
+        ["PlRange(10, 2, 11)"],
+        "not the range from item 3 the anchor would have given"
+    );
+}
+
+#[test]
+fn a_right_press_on_an_item_sets_the_anchor() {
+    // A click anchors item 1; the right press on item 3 makes its own selection, so the anchor is
+    // item 3 and Shift extends from there, not from item 1.
+    let mut a = menu_app(50);
+    let (x, y) = row_point(&a, 1);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    let (x, y) = row_point(&a, 3);
+    a.right_down(x, y);
+    apply(&mut a);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(VK_DOWN, shift));
+    assert_eq!(queued(&a), ["PlRange(3, 2, 4)"], "not from item 1");
+    apply(&mut a);
+    assert_eq!(selected_items(), [3, 4]);
+}
+
+#[test]
+fn a_right_press_on_a_header_sets_its_album_s_first_item_as_the_anchor() {
+    let mut a = app();
+    grouped_playlist(60, 10);
+    fake::fake_menu();
+    a.refresh();
+    // A click anchors item 1; a right press on album 1's header — row 11, items 10..20 — selects
+    // that album and anchors on its first item, so Shift hugs the album and goes on from there.
+    let (x, y) = row_point(&a, 1);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    let (x, y) = row_point(&a, 11);
+    a.right_down(x, y);
+    apply(&mut a);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(VK_END, shift));
+    assert_eq!(queued(&a), ["PlRange(10, 50, 59)"], "not from item 1");
+    apply(&mut a);
+    assert_eq!(selected_items(), (10..=59).collect::<Vec<_>>());
 }
 
 #[test]

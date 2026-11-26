@@ -5,6 +5,7 @@
 #include "timing.h"
 #include "dui.h"
 #include "vis.h"
+#include "shim_guards.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -31,12 +32,6 @@ static cfg_string g_cfg_layout(guid_cfg_layout, "");
 // {FA187AF8-0C9C-422D-9D6A-A0F7006B0ACC}
 static const GUID guid_cfg_look = { 0xfa187af8, 0x0c9c, 0x422d, { 0x9d, 0x6a, 0xa0, 0xf7, 0x00, 0x6b, 0x0a, 0xcc } };
 static cfg_string g_cfg_look(guid_cfg_look, "");
-
-// No C++ exception may cross the extern "C" boundary into Rust: each entry point catches, reports to
-// the foobar2000 console and returns a safe default.
-#define MDP_TRY try {
-#define MDP_CATCH(dflt) } catch (std::exception const& e) { console::complain("mdplay", e); return dflt; } catch (...) { return dflt; }
-#define MDP_CATCH_VOID } catch (std::exception const& e) { console::complain("mdplay", e); } catch (...) {}
 
 // pure.h carries its own copies of the two row limits so it builds without the ABI header; this is
 // where the two are held together.
@@ -628,7 +623,7 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, int32_t cap) {
 		}
 		return -2;
 	} catch (std::exception const& e) {
-		console::complain("mdplay", e);
+		mdplay_report_exception(e);
 		groups_fail();
 		return -1;
 	} catch (...) {
@@ -658,41 +653,31 @@ int32_t mdp_host_pl_group_text(int32_t index, const char* script, char* buf, int
 	return (int32_t)k;
 MDP_CATCH(-1)
 }
-int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap) { MDP_TRY
+int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap, uint8_t* selected) { MDP_TRY
 	if (!buf || cap <= 0 || first < 0) return -1;
 	auto pm = playlist_manager::get();
-	if (!has_active_playlist()) return 0;
-	t_size n = pm->activeplaylist_get_item_count();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size) return 0;
+	t_size n = pm->playlist_get_item_count(pl);
+	if (selected) {
+		const t_size focus = pm->playlist_get_focus_item(pl);
+		*selected = focus < n && pm->playlist_is_item_selected(pl, focus)
+			&& pm->playlist_get_selection_count(pl, 2) == 1;
+	}
 	for (int32_t i = 0; i < cap; i++) {
 		t_size item = (t_size)first + (t_size)i;
-		buf[i] = item < n && pm->activeplaylist_is_item_selected(item) ? 1 : 0;
+		buf[i] = item < n && pm->playlist_is_item_selected(pl, item) ? 1 : 0;
 	}
 	return (int32_t)n;
 MDP_CATCH(-1)
 }
 void mdp_host_pl_select(int32_t index) { MDP_TRY
-	if (index < 0 || !has_active_playlist()) return;
-	auto pm = playlist_manager::get();
-	if ((t_size)index >= pm->activeplaylist_get_item_count()) return;
-	// One selection, as a click makes: the old selection goes, then this item is the only one.
-	pm->activeplaylist_clear_selection();
-	pm->activeplaylist_set_selection_single((t_size)index, true);
-	pm->activeplaylist_set_focus_item((t_size)index);
-	pm->activeplaylist_ensure_visible((t_size)index);
+	mdp_host_pl_select_range(index, 1, index);
 MDP_CATCH_VOID
 }
 void mdp_host_pl_select_range(int32_t first, int32_t count, int32_t focus) { MDP_TRY
-	if (first < 0 || count <= 0 || !has_active_playlist()) return;
-	auto pm = playlist_manager::get();
-	const t_size n = pm->activeplaylist_get_item_count();
-	if ((t_size)first >= n) return;
-	const t_size cnt = std::min((t_size)count, n - (t_size)first);
-	// One call for the whole range, as a right press selects an album (D-020); the focus is the end
-	// Shift moved to, which foobar2000 is asked to show as the bare keys ask it to.
-	pm->activeplaylist_set_selection(bit_array_true(), bit_array_range((t_size)first, cnt));
-	const t_size f = focus >= 0 && (t_size)focus < n ? (t_size)focus : (t_size)first;
-	pm->activeplaylist_set_focus_item(f);
-	pm->activeplaylist_ensure_visible(f);
+	select_playlist_range(*playlist_manager::get(), pfc::infinite_size, first, count, focus,
+		bit_array_true(), [](size_t start, size_t len) { return bit_array_range(start, len); });
 MDP_CATCH_VOID
 }
 void mdp_host_pl_play(int32_t index) { MDP_TRY
@@ -749,7 +734,7 @@ int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to) { MD
 				pm->playlist_ensure_visible(pl, first);
 			}
 		} catch (std::exception const& e) {
-			console::complain("mdplay", e);
+			mdplay_report_exception(e);
 		} catch (...) {
 		}
 	});
@@ -1444,7 +1429,7 @@ namespace {
 				mdp_ui_event(MDP_EV_PLAYLISTS, 0);
 				mdp_ui_event(MDP_EV_PLAYLIST, 0);
 			} catch (std::exception const& e) {
-				console::complain("mdplay", e);
+				mdplay_report_exception(e);
 				m_order.reset();
 				m_playlist.reset();
 				m_playlists.reset();
