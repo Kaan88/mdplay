@@ -1713,9 +1713,15 @@ always or never, or a report that the follow moves a view the user was reading.
 
 ## D-051. A file drag over the playlist shows where it would land
 
-**2026-11-26.** D-036 left "no marker while files are dragged over" open: `WM_DROPFILES` arrives
-only at the drop, and Windows tells a window nothing of a drag before it unless the window is OLE's
-drop target.
+**2026-11-26.** This decision **replaces** the part of D-036 that decided against OLE there — "no
+marker while files are dragged over ... and an OLE drop target was not worth its weight here (and
+Wine's OLE drag is weaker)". The rest of D-036 stands: `DragAcceptFiles`/`WM_DROPFILES` and the add
+it makes to foobar2000's own `process_locations_async` are untouched. The weight is worth it now
+because the marker must know of the drag *before* the drop, which `WM_DROPFILES` cannot say: the
+object is about 10 KB of `win.rs` and two calls at create (`OleInitialize`, `RegisterDragDrop`),
+measured inside the run-to-run noise (below). Wine: `WM_DROPFILES` stays the fallback — a failed
+`OleInitialize` or `RegisterDragDrop` leaves the old behaviour, with a console line — and Wine's OLE
+drag is to be checked in the deferred Wine phase (D-019).
 
 - **What:** the window is OLE's drop target — a hand-written `IDropTarget` in `win.rs` (no new
   dependency; `windows-sys` gains two features), registered at create and revoked at destroy. The
@@ -1728,7 +1734,7 @@ drop target.
   `files_insert_at` is the one position — `files_drag_over` shows it, `files_dropped` drops at it —
   and the marker is the row drag's `Insert`, drawn by `paint_insert`, on an empty playlist too.
   While it is there the view is held: a new track does not scroll the rows out from under the
-  pointer and a Show now playing waits (D-050).
+  pointer and a Show now playing is dropped (D-050).
 - **How:** `OleInitialize` raises this thread's count for S_OK and S_FALSE alike, so `OLE_OWNED` is
   set for any answer that is not a failure and destroy undoes one count; `RegisterDragDrop` takes a
   reference of its own and mdplay gives its own back, so `RevokeDragDrop`'s release is the last and
@@ -1743,13 +1749,19 @@ drop target.
   0.87–2.20 ms. The budgets hold: start under 50 ms, under 15 MiB added, no idle CPU growth.
 - Tests: five file-drag tests through the app (`ui/rowdrag_tests.rs`: the marker over a row, a
   header and below the rows, over an empty playlist, taken away on a leave or a drop, and a drop
-  landing where it showed) and five of the target alone in `win.rs` over a fake `IDataObject` (a
-  refusal leaving no marker, a `Drop` that read nothing answering NONE, the reference count freeing
-  it once), plus D-050's hold over a marker. Shots `playlist-drop-marker`, `-end`, `-empty`, `-150`,
-  `-light`, 0.87–2.20 ms; 851 tests, 148 shots, the DLL 4288 KB.
+  landing where it showed) and eight of the target alone in `win.rs` over a fake `IDataObject`: what
+  it answers `QueryInterface`, a drag taken only when it carries files the source offers and the app
+  takes, the marker a drag over the rows sets and the drop that uses it, a medium that is not a
+  shared handle carrying no names, a refusal leaving no marker, the reference count freeing it once,
+  `RegisterDragDrop`'s own reference given back, and an `OleInitialize` that answered S_FALSE undone
+  at destroy. Plus D-050's hold over a marker. Shots
+  `playlist-drop-marker`, `-end`, `-empty`, `-150`, `-light`, 0.87–2.20 ms; 851 tests, 148 shots,
+  the DLL 4288 KB.
 - **Seen in the testbed:** OLE's own properties `OleDropTargetInterface` and `OleEndPointID` on
   mdplay's window, so the registration succeeded there. Not seen: a real drag from Explorer over
   it, by eye, and the marker under one.
 
-Would overturn it: OLE failing to initialize on foobar2000's thread in real use, or rows dragged out
-of mdplay making this a wider drag interface.
+Would overturn it: OLE failing to initialize on foobar2000's thread in real use, Wine's OLE drag
+proving too weak for the marker in the deferred Wine phase (D-019) — its `WM_DROPFILES` fallback
+would then be all a Wine user gets — or rows dragged out of mdplay making this a wider drag
+interface.

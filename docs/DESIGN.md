@@ -115,9 +115,10 @@ three answer otherwise:
 
 `pl_group_text(index, script, buf, cap)` formats the group script for one item exactly as the key
 is formatted (static info, no playlist or playback fields), so a header reads as its key. Events
-from the shim are `MDP_EV_PLAYLIST` (8), `MDP_EV_SELECTION` (9), `MDP_EV_GROUPS` (10), `MDP_EV_ART`
-(11) and `MDP_EV_TRACK_INFO` (14, the playing item's own info or stream title, which is no new
-track);
+from the shim are `MDP_EV_NEW_TRACK` (1), `MDP_EV_STOP` (2), `MDP_EV_PAUSE` (3), `MDP_EV_SEEK` (4),
+`MDP_EV_TIME` (5), `MDP_EV_VOLUME` (6), `MDP_EV_ORDER` (7), `MDP_EV_PLAYLIST` (8), `MDP_EV_SELECTION`
+(9), `MDP_EV_GROUPS` (10), `MDP_EV_ART` (11), `MDP_EV_PLAYLISTS` (12), `MDP_EV_DUI_ACTIVATE` (13) and
+`MDP_EV_TRACK_INFO` (14, the playing item's own info or stream title, which is no new track);
 `MDP_EV_GROUPS` is raised from an `fb2k::inMainThread` callback, never inside another `mdp_host_*`
 call. `playlist/tests.rs` reads `mdplay_abi.h` with `include_str!` and fails if its event numbers
 and its two limits differ from `host.rs`'s constants.

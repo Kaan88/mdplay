@@ -156,11 +156,13 @@ without art asked once, and a scale change asking at the new size.
 
 There are 5 in `ui-rs/src/ui/rowdrag_tests.rs` for a file drag (D-051): files over a row, a header
 (and below the rows), and over an empty playlist each showing the marker where the drop would insert
-them, the marker taken away on a leave or a drop, and a drop landing where its marker showed. And 5
+them, the marker taken away on a leave or a drop, and a drop landing where its marker showed. And 8
 more of the drop target alone in `win.rs` over a fake `IDataObject`: what it answers
-`QueryInterface`, a drag taken only when it carries files the source offers and the app takes, a
-refusal leaving no marker, the marker a drag over the rows sets (and the drop using it), and the
-reference count freeing the target once.
+`QueryInterface`, a drag taken only when it carries files the source offers and the app takes, the
+marker a drag over the rows sets and the drop that uses it, a medium that is not a shared handle
+carrying no names, a refusal leaving no marker, the reference count freeing the target once,
+`RegisterDragDrop`'s own reference given back, and an `OleInitialize` that answered `S_FALSE` undone
+at destroy.
 
 There are 17 in `ui-rs/src/art/tests.rs`: a colour, a wide and a one-channel JPEG and an RGBA PNG
 decoded and fitted, a truncated JPEG and a WebP refused, a JPEG over the pixel bound refused from
