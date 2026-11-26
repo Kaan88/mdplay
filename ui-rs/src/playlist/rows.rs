@@ -165,6 +165,52 @@ impl RowMap {
         self.starts.get(g).copied()
     }
 
+    /// The item row nearest `row` looking down (or up, `down` false) first, and the other way when
+    /// nothing is that way: a header or a pad row is stepped over, as a key steps over a header, so
+    /// a page key always lands on an item (D-050). None for a row past the end or no items.
+    pub fn nearest_item(&self, row: usize, down: bool) -> Option<usize> {
+        let last = self.rows().checked_sub(1)?;
+        if row > last {
+            return None;
+        }
+        let scan = |down: bool| {
+            let mut r = row;
+            loop {
+                if let Row::Item(i) = self.row(r)? {
+                    return Some(i);
+                }
+                let next = if down {
+                    (r + 1).min(last)
+                } else {
+                    r.saturating_sub(1)
+                };
+                if next == r {
+                    return None;
+                }
+                r = next;
+            }
+        };
+        scan(down).or_else(|| scan(!down))
+    }
+
+    /// The item a page key lands on from item `at`: the row of `at` moved `rows` rows down (or up,
+    /// `down` false), held inside the playlist, then the nearest item row that way. This is what
+    /// makes a page a page of rows — the headers and the pads between albums take rows too — and
+    /// not a page of items (D-050). None when `at` is no item.
+    pub fn page_item(&self, at: usize, rows: usize, down: bool) -> Option<usize> {
+        if at >= self.count {
+            return None;
+        }
+        let last = self.rows().checked_sub(1)?;
+        let from = self.row_of(at).min(last);
+        let to = if down {
+            from.saturating_add(rows).min(last)
+        } else {
+            from.saturating_sub(rows)
+        };
+        self.nearest_item(to, down)
+    }
+
     /// The items the map was built for.
     pub fn count(&self) -> usize {
         self.count

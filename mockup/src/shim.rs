@@ -686,6 +686,12 @@ pub unsafe extern "C" fn mdp_host_cfg_set(value: *const c_char) {
     let v = unsafe { text_of(value) }.unwrap_or_default();
     with(|s| s.cfg = v);
 }
+/// foobar2000's "cursor follows playback" (D-050): the mockup has no Preferences, so it is off
+/// unless the environment asks for it (`MDPLAY_CURSOR_FOLLOWS=1`), which is how it is seen by eye.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_cfg_cursor_follows() -> i32 {
+    i32::from(std::env::var_os("MDPLAY_CURSOR_FOLLOWS").is_some_and(|v| v == "1"))
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_layout_get(buf: *mut c_char, cap: i32) -> i32 {
     let v = with(|s| s.layout.clone());

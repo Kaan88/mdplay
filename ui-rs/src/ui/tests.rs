@@ -5005,3 +5005,605 @@ fn a_seek_made_by_dragging_runs_on_from_where_it_was_dropped() {
     a.moving.clock.advance_ms(1000);
     assert!((a.shown_position(now_of(&a)) - (dropped + 1.0)).abs() < 1e-6);
 }
+
+// ---- a page of rows, and the playing row (D-050) ----
+
+#[test]
+fn page_keys_move_the_view_a_page_of_rows_and_land_on_an_item() {
+    // Sixty tracks in six albums of ten: a header takes a row too, so rows are not items.
+    let mut a = app();
+    grouped_playlist(60, 10);
+    a.refresh();
+    let r = playlist_area(&a);
+    let page = playlist::page(r);
+    // Row 0 is album 0's header; row 1 is item 0.
+    let (x, y) = row_point(&a, 1);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(a.playlist.focus(), Some(0));
+    let top = a.playlist.item_rect(r, 0).expect("item 0's row").y;
+    assert!(a.key_down(0x22, Mods::NONE)); // PageDown
+    let target = a.playlist.focus().expect("a focused item");
+    assert!(target > 0);
+    assert_eq!(queued(&a), [format!("PlSelect({target})")]);
+    // A page of rows, not a page of items: the headers in between moved the rows too.
+    assert_eq!(
+        a.playlist.scroll(),
+        page as f32 * playlist::ROW_H,
+        "the view scrolled a page of rows"
+    );
+    // The focused row kept its place on screen, so the list moved a page under it.
+    let now = a.playlist.item_rect(r, target).expect("the new row");
+    assert!(
+        (now.y - top).abs() <= playlist::ROW_H,
+        "{} against {top}",
+        now.y
+    );
+    // PageUp takes it back, up a page of rows and to the same item.
+    assert!(a.key_down(0x21, Mods::NONE));
+    assert_eq!(a.playlist.focus(), Some(0));
+    assert_eq!(a.playlist.scroll(), 0.0);
+}
+
+#[test]
+fn page_keys_stop_at_both_ends_and_an_empty_playlist_takes_none() {
+    let mut a = app();
+    fake_playlist(0);
+    a.refresh();
+    assert!(!a.key_down(0x22, Mods::NONE), "no playlist, no page");
+    assert!(!a.key_down(0x21, Mods::NONE));
+
+    let mut a = app();
+    grouped_playlist(60, 10);
+    a.refresh();
+    // The keys are the view's once it has been clicked, as they always are; row 1 is item 0.
+    let (x, y) = row_point(&a, 1);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(a.playlist.focus(), Some(0));
+    // PageUp on the first row moves nothing and asks for nothing.
+    assert!(a.key_down(0x21, Mods::NONE));
+    assert!(queued(&a).is_empty());
+    assert_eq!(a.playlist.focus(), Some(0));
+    assert_eq!(a.playlist.scroll(), 0.0);
+    // End takes the view to the last item; PageDown there has nothing to move.
+    assert!(a.key_down(0x23, Mods::NONE));
+    apply(&mut a);
+    assert_eq!(a.playlist.focus(), Some(59));
+    let end = a.playlist.scroll();
+    assert!(end > 0.0);
+    assert!(a.key_down(0x22, Mods::NONE));
+    assert!(queued(&a).is_empty(), "the last item is the end");
+    assert_eq!(a.playlist.focus(), Some(59));
+    assert_eq!(a.playlist.scroll(), end, "the view stays at the end");
+    // And a page back up lands on an item with its row in view.
+    assert!(a.key_down(0x21, Mods::NONE));
+    let back = a.playlist.focus().expect("an item");
+    assert!(back < 59);
+    assert_eq!(queued(&a), [format!("PlSelect({back})")]);
+    assert!(a.playlist.item_rect(playlist_area(&a), back).is_some());
+}
+
+/// A page shorter than one album still moves by its rows: a five-row view inside an album of ten.
+#[test]
+fn a_page_shorter_than_an_album_moves_inside_it() {
+    let mut a = app();
+    grouped_playlist(20, 10);
+    a.refresh();
+    let rows = a.playlist.page_item(0, 5, true);
+    // Item 0 is in album 0 (rows 1..11): five rows down from row 1 is row 6, item 5.
+    assert_eq!(rows, Some(5), "still inside the first album");
+    // And five rows up from item 5 is item 0.
+    assert_eq!(a.playlist.page_item(5, 5, false), Some(0));
+    // The header of the second album (row 11) is stepped over, down to item 10 and up to item 9.
+    assert_eq!(a.playlist.page_item(9, 2, true), Some(10));
+    assert_eq!(a.playlist.page_item(10, 1, false), Some(9));
+}
+
+#[test]
+fn shift_with_a_page_key_moves_nothing_at_all() {
+    // mdplay's list keys take a bare key only; a modified one goes to foobar2000's shortcut
+    // manager, which binds no default shortcut to Shift+PageDown or Shift+PageUp, so the key moves
+    // no focus, selects nothing and queues nothing. Default UI's playlist extends the selection
+    // for it; mdplay does not, and this test records that it does not (D-050 leaves it open).
+    let mut a = app();
+    grouped_playlist(60, 10);
+    a.refresh();
+    let (x, y) = row_point(&a, 1);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    let shift = Mods {
+        shift: true,
+        ctrl: false,
+        alt: false,
+    };
+    for vk in [0x21, 0x22, VK_UP, VK_DOWN] {
+        assert!(!a.key_down(vk, shift), "{vk:#x} is not mdplay's");
+    }
+    assert!(queued(&a).is_empty(), "nothing selected, nothing asked");
+    assert_eq!(a.playlist.focus(), Some(0), "the focus stood still");
+    assert_eq!(a.playlist.scroll(), 0.0, "and so did the view");
+    // The bare key, on the other hand, is the list's own and moves the page.
+    assert!(a.key_down(0x22, Mods::NONE));
+    assert!(a.playlist.focus().is_some_and(|f| f > 0));
+}
+
+#[test]
+fn a_new_track_follows_its_row_when_the_one_before_was_on_screen() {
+    let mut a = app();
+    fake_playlist(200);
+    fake::with(|h| h.pl_playing = 3);
+    a.refresh();
+    let r = playlist_area(&a);
+    assert!(a.playlist.item_rect(r, 3).is_some(), "3 is on screen");
+    fake::with(|h| h.pl_playing = 120);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(a.playlist.scroll() > 0.0, "the view followed it");
+    assert!(
+        a.playlist.item_rect(r, 120).is_some(),
+        "the row that plays is whole on screen"
+    );
+    // The next track keeps its row at the edge of the view: one more row scrolled.
+    let was = a.playlist.scroll();
+    fake::with(|h| h.pl_playing = 121);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert_eq!(a.playlist.scroll(), was + playlist::ROW_H, "one row on");
+    assert!(a.playlist.item_rect(r, 121).is_some());
+    // A track whose row is already whole, one row above, moves nothing at all.
+    let was = a.playlist.scroll();
+    fake::with(|h| h.pl_playing = 120);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert_eq!(a.playlist.scroll(), was, "a row in view keeps the view");
+}
+
+#[test]
+fn a_new_track_does_not_scroll_a_row_nobody_was_watching() {
+    let mut a = app();
+    fake_playlist(200);
+    // Playing far below the view, and off screen: the next track leaves the view alone.
+    fake::with(|h| h.pl_playing = 150);
+    a.refresh();
+    assert_eq!(a.playlist.scroll(), 0.0);
+    fake::with(|h| h.pl_playing = 151);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert_eq!(
+        a.playlist.scroll(),
+        0.0,
+        "the row before it was not on screen"
+    );
+    // A switch of the active playlist is not a track change: it never scrolls.
+    fake::with(|h| h.pl_playing = 5);
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert_eq!(
+        a.playlist.scroll(),
+        0.0,
+        "another playlist is not a new track"
+    );
+    // foobar2000's "cursor follows playback" asks for it anyway.
+    fake::with(|h| h.cursor_follows = true);
+    fake::with(|h| h.pl_playing = 160);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(a.playlist.scroll() > 0.0, "the setting was on");
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 160).is_some(),
+        "and the row is in view"
+    );
+}
+
+#[test]
+fn show_now_playing_activates_the_playing_playlist_and_centres_its_row() {
+    let mut a = app();
+    fake_playlist(200);
+    fake::fake_playlists(3);
+    fake::with(|h| {
+        h.pls_active = 0;
+        h.pls_playing = 2;
+        h.pl_playing = 120;
+    });
+    a.refresh();
+    assert_eq!(a.playlist.scroll(), 0.0);
+    a.show_now_playing();
+    apply(&mut a);
+    assert_eq!(
+        calls_of("pls_activate"),
+        ["pls_activate 2"],
+        "the playlist that plays became the active one"
+    );
+    assert_eq!(fake::with(|h| h.pls_active), 2);
+    let r = playlist_area(&a);
+    let row = a.playlist.item_rect(r, 120).expect("the playing row");
+    assert!(
+        (row.cy() - r.cy()).abs() <= playlist::ROW_H,
+        "the row is centred when it was off screen: {} in {}",
+        row.cy(),
+        r.cy()
+    );
+}
+
+#[test]
+fn show_now_playing_leaves_a_visible_row_and_an_idle_player_alone() {
+    // Nothing playing: no playlist is made active and nothing scrolls.
+    let mut a = app();
+    fake_playlist(200);
+    fake::fake_playlists(3);
+    fake::with(|h| {
+        h.pls_active = 0;
+        h.pls_playing = -1;
+        h.pl_playing = -1;
+    });
+    a.refresh();
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(calls_of("pls_activate").is_empty());
+    assert_eq!(a.playlist.scroll(), 0.0);
+    // Playing in the active playlist, its row on screen: the view stays where it is.
+    fake::with(|h| {
+        h.pls_active = 1;
+        h.pls_playing = 1;
+        h.pl_playing = 4;
+    });
+    a.refresh();
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(
+        calls_of("pls_activate").is_empty(),
+        "already the active one"
+    );
+    assert_eq!(a.playlist.scroll(), 0.0, "a row in view keeps the view");
+    assert!(a.playlist.item_rect(playlist_area(&a), 4).is_some());
+}
+
+#[test]
+fn an_info_change_of_the_playing_track_is_no_new_track() {
+    let mut a = app();
+    fake_playlist(200);
+    fake::with(|h| {
+        h.pl_playing = 3;
+        // Even with the setting on, an item that did not change must not move the view.
+        h.cursor_follows = true;
+    });
+    a.refresh();
+    assert!(a.playlist.item_rect(playlist_area(&a), 3).is_some());
+    // Its own new track: it is where the row would be followed from, and it is already whole in
+    // view, so nothing moves.
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert_eq!(a.playlist.scroll(), 0.0);
+    // The user scrolls away from the playing row.
+    let (px, py) = {
+        let r = playlist_area(&a);
+        ((r.x + 40.0) as i32, (r.y + 40.0) as i32)
+    };
+    a.wheel(px, py, -100.0);
+    let away = a.playlist.scroll();
+    assert!(away > 0.0);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 3).is_none(),
+        "3 is off screen now"
+    );
+    // A tag write, the play count, a stream's title: its own event, and no new track (D-050).
+    a.event(host::EV_TRACK_INFO, 0.0);
+    assert_eq!(a.playlist.scroll(), away, "an info change moves nothing");
+    // Repeat (track) announces the same item as a new track again: the last new track was about
+    // it, so it is no new track and the view stays where the user put it.
+    fake::with(|h| h.pl_focus = 3);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert_eq!(a.playlist.scroll(), away, "the repeat of 3 moves nothing");
+    // A tag write arrives as an EV_PLAYLIST with the info-only value: the item is the same, so the
+    // repeat is still no new track after it (D-050).
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert_eq!(
+        a.playlist.scroll(),
+        away,
+        "an info-only playlist change keeps the item"
+    );
+    // A real change of the item follows, as it always does with the setting on.
+    fake::with(|h| h.pl_playing = 150);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 150).is_some(),
+        "the row that plays is whole in view"
+    );
+}
+
+#[test]
+fn a_read_that_already_saw_the_new_item_still_follows_it() {
+    let mut a = app();
+    fake_playlist(200);
+    fake::with(|h| h.pl_playing = 3);
+    a.refresh();
+    assert!(a.playlist.item_rect(playlist_area(&a), 3).is_some());
+    // The track changes and foobar2000's cursor-follows moves the focus to it first: that event's
+    // own read has already seen item 120 when the new-track event arrives, and the view must still
+    // follow it (D-050).
+    fake::with(|h| {
+        h.pl_playing = 120;
+        h.pl_focus = 120;
+    });
+    a.event(host::EV_SELECTION, host::EV_SELECTION_FOCUS);
+    assert_eq!(a.playlist.scroll(), 0.0, "a selection event moves no view");
+    assert!(a.playlist.item_rect(playlist_area(&a), 120).is_none());
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 120).is_some(),
+        "the row that plays is whole in view"
+    );
+}
+
+#[test]
+fn the_cursor_follows_setting_scrolls_a_row_the_user_never_saw() {
+    let mut a = app();
+    fake_playlist(200);
+    fake::with(|h| {
+        h.pl_playing = 150;
+        h.cursor_follows = false;
+    });
+    a.refresh();
+    assert!(a.playlist.item_rect(playlist_area(&a), 150).is_none());
+    // Off, and the row before it was never on screen: the view stays where the user put it.
+    fake::with(|h| h.pl_playing = 151);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert_eq!(a.playlist.scroll(), 0.0, "nothing was on screen to follow");
+    // On: the setting asks for it whatever the user last saw (D-050).
+    fake::with(|h| {
+        h.cursor_follows = true;
+        h.pl_playing = 152;
+    });
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(a.playlist.scroll() > 0.0, "the setting asked for it");
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 152).is_some(),
+        "and the row is whole in view"
+    );
+}
+
+#[test]
+fn a_new_track_moves_no_view_the_user_is_holding() {
+    let mut a = app();
+    fake_playlist(200);
+    // Each case needs the row before the new one on screen, or nothing would follow at all.
+    let new_track = |a: &mut App, item: i32| {
+        fake::with(|h| h.pl_playing = 5);
+        a.refresh();
+        fake::with(|h| h.pl_playing = item);
+        a.event(host::EV_NEW_TRACK, 0.0);
+    };
+    // A thumb held on the scrollbar (D-050).
+    fake::with(|h| h.pl_playing = 3);
+    a.refresh();
+    let r = playlist_area(&a);
+    let (bx, by) = ((r.right() - 4.0) as i32, (r.y + 5.0) as i32);
+    a.mouse_move(bx, by, false);
+    a.mouse_down(bx, by);
+    assert!(a.playlist.is_dragging());
+    new_track(&mut a, 120);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 120).is_none(),
+        "the thumb was held"
+    );
+    a.mouse_up(bx, by);
+    // A row dragged.
+    let (x, y) = row_point(&a, 2);
+    a.mouse_move(x, y, false);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 40, y + 40, true);
+    assert!(a.row_dragging(), "the row is held");
+    new_track(&mut a, 120);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 120).is_none(),
+        "the row was held"
+    );
+    a.mouse_up(x + 40, y + 40);
+    assert!(!a.row_dragging());
+    // A name being typed.
+    fake::fake_playlists(2);
+    a.event(host::EV_PLAYLISTS, 0.0);
+    a.start_rename(0, true);
+    assert!(a.rename.is_some(), "a tab's name is being edited");
+    new_track(&mut a, 120);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 120).is_none(),
+        "a name was being typed"
+    );
+    a.rename_cancel();
+    // Layout Editing Mode.
+    a.enter_edit();
+    assert!(a.editing);
+    new_track(&mut a, 120);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 120).is_none(),
+        "the layout was being edited"
+    );
+    // Free of all four, the next new track is followed: the hold was what stopped the others.
+    a.toggle_edit();
+    assert!(!a.editing);
+    new_track(&mut a, 140);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 140).is_some(),
+        "with nothing held the view follows"
+    );
+}
+
+#[test]
+fn a_playing_row_asked_for_while_the_groups_build_is_shown_when_they_land() {
+    let mut a = app();
+    fake_albums(10, 20);
+    fake::with(|h| {
+        h.pl_groups_pending = true;
+        h.pl_playing = 150;
+    });
+    a.refresh();
+    assert!(a.playlist.groups_pending(), "the build is still running");
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(a.playlist.groups_pending(), "and it still is");
+    assert!(a.playlist.scroll() > 0.0, "the flat row was centred");
+    // The build lands: the request is answered again on the map that stays (D-050).
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert!(!a.playlist.groups_pending());
+    let r = playlist_area(&a);
+    let row = a
+        .playlist
+        .item_rect(r, 150)
+        .expect("the playing row is whole in view once the groups arrived");
+    assert!(
+        (row.cy() - r.cy()).abs() <= 1.0,
+        "centred on the rows that stay, not on the flat ones: {} in {}",
+        row.cy(),
+        r.cy()
+    );
+    // Asked for again while a build runs, then the user scrolls to the top: the groups landing put
+    // nothing back, because the user's own scroll cancelled the request.
+    fake::with(|h| {
+        h.pl_groups_pending = true;
+        h.pl_playing = 60;
+    });
+    a.event(host::EV_PLAYLIST, 0.0);
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(a.playlist.groups_pending(), "a second build is running");
+    let r = playlist_area(&a);
+    let (px, py) = ((r.x + 40.0) as i32, (r.y + 40.0) as i32);
+    a.wheel(px, py, 100.0);
+    assert_eq!(a.playlist.scroll(), 0.0, "the user went to the top");
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 60).is_none(),
+        "the user's view stands"
+    );
+    // A press on a row drops a pending request: the user has taken hold of the view.
+    fake::with(|h| {
+        h.pl_groups_pending = true;
+        h.pl_playing = 100;
+    });
+    a.event(host::EV_PLAYLIST, 0.0);
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(
+        a.show_playing_pending,
+        "a third request is waiting for the groups"
+    );
+    let (x, y) = row_point(&a, 2);
+    a.mouse_move(x, y, false);
+    a.mouse_down(x, y);
+    assert!(!a.show_playing_pending, "a press on a row drops it");
+    a.mouse_up(x, y);
+    // Asked for again under a row drag: a request while the user holds the view moves nothing and
+    // is dropped at once, not answered under the user's hands (D-050).
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(a.show_playing_pending, "waiting on the second build");
+    let (x, y) = row_point(&a, 2);
+    a.mouse_move(x, y, false);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 40, y + 40, true);
+    assert!(a.row_dragging());
+    let held = a.playlist.scroll();
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(!a.show_playing_pending, "dropped at once under the drag");
+    assert_eq!(a.playlist.scroll(), held, "and the view did not move");
+    // The groups landing afterwards answer nothing either: the request is gone.
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert!(!a.show_playing_pending);
+    a.mouse_up(x + 40, y + 40);
+}
+
+#[test]
+fn a_different_track_on_the_old_index_is_followed_after_a_removal() {
+    let mut a = app();
+    fake_playlist(200);
+    fake::with(|h| {
+        h.pl_playing = 3;
+        h.cursor_follows = true;
+    });
+    a.refresh();
+    a.event(host::EV_NEW_TRACK, 0.0);
+    // The user scrolls away, then an item above the playing row is removed and playback moves on:
+    // the next track lands on the very index that played last, and it is another track (D-050).
+    let (px, py) = {
+        let r = playlist_area(&a);
+        ((r.x + 40.0) as i32, (r.y + 40.0) as i32)
+    };
+    a.wheel(px, py, -100.0);
+    fake::with(|h| {
+        h.pl.remove(0);
+        h.pl_selected.pop();
+        h.pl_playing = 3;
+    });
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 3).is_none(),
+        "the index is off screen"
+    );
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 3).is_some(),
+        "a different track on the old index is followed"
+    );
+}
+
+#[test]
+fn stop_then_play_of_the_same_item_is_followed_again() {
+    let mut a = app();
+    fake_playlist(200);
+    fake::with(|h| {
+        h.pl_playing = 3;
+        h.cursor_follows = true;
+    });
+    a.refresh();
+    a.event(host::EV_NEW_TRACK, 0.0);
+    let (px, py) = {
+        let r = playlist_area(&a);
+        ((r.x + 40.0) as i32, (r.y + 40.0) as i32)
+    };
+    a.wheel(px, py, -100.0);
+    // Stopped, then the same item played again: a new start, not the same track announced twice,
+    // so it is followed (D-050).
+    fake::with(|h| h.pl_playing = -1);
+    a.event(host::EV_STOP, 0.0);
+    fake::with(|h| h.pl_playing = 3);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 3).is_some(),
+        "played again, followed again"
+    );
+}
+
+#[test]
+fn show_now_playing_switches_no_playlist_while_the_view_is_held() {
+    let mut a = app();
+    fake_playlist(200);
+    fake::fake_playlists(3);
+    a.event(host::EV_PLAYLISTS, 0.0);
+    fake::with(|h| {
+        h.pls_active = 0;
+        h.pls_playing = 2;
+        h.pl_playing = 120;
+    });
+    a.refresh();
+    assert_eq!(a.playlist.scroll(), 0.0);
+    // A row is held: the request is dropped before any playlist is switched (D-050).
+    let (x, y) = row_point(&a, 2);
+    a.mouse_move(x, y, false);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 40, y + 40, true);
+    assert!(a.row_dragging());
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(
+        calls_of("pls_activate").is_empty(),
+        "no playlist was switched"
+    );
+    assert_eq!(fake::with(|h| h.pls_active), 0, "still the one it was");
+    assert_eq!(a.playlist.scroll(), 0.0, "and nothing moved");
+    // Released, the same request switches it and shows the row, as it should.
+    a.mouse_up(x + 40, y + 40);
+    a.show_now_playing();
+    apply(&mut a);
+    assert_eq!(calls_of("pls_activate"), ["pls_activate 2"]);
+    assert!(a.playlist.item_rect(playlist_area(&a), 120).is_some());
+}

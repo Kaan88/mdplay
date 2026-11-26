@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 141] = [
+const NAMES: [&str; 143] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -39,6 +39,8 @@ const NAMES: [&str; 141] = [
     "playlist-grouped-scrolled",
     "playlist-grouped-narrow",
     "playlist-grouped-150",
+    "playlist-page-down",
+    "playlist-now-playing",
     "playlist-art",
     "playlist-art-scrolled",
     "playlist-art-pending",
@@ -846,6 +848,33 @@ fn the_shots_render_and_each_state_looks_different() {
     grouped_playlist(&[14, 15, 16], 15, 12);
     let mut a = new_app(1650, 1050, 1.5);
     shot("playlist-grouped-150", &mut a);
+
+    // A page key in the grouped view (D-050): a click takes the keys on item 0, PageDown moves a
+    // page of rows — the headers in between take rows too — and the view scrolls with the focus,
+    // so the row it lands on keeps the place on screen item 0 had.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[], -1, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a
+        .playlist_rect()
+        .expect("the default layout has a playlist");
+    click_at(&mut a, r.x + 40.0, r.y + 1.5 * crate::playlist::ROW_H);
+    a.apply_actions();
+    assert_eq!(a.playlist.focus(), Some(0));
+    assert!(a.key_down(0x22, crate::ui::Mods::NONE)); // PageDown
+    a.apply_actions();
+    assert!(a.playlist.focus().is_some_and(|f| f > 0));
+    shot("playlist-page-down", &mut a);
+
+    // Showing the playing row (D-050): item 40 plays below the view, so `show_now_playing` brings
+    // its row to the middle of the view, its album's header above it.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[], -1, 40);
+    let mut a = new_app(1100, 700, 1.0);
+    assert_eq!(a.playlist.scroll(), 0.0);
+    a.show_now_playing();
+    a.apply_actions();
+    shot("playlist-now-playing", &mut a);
 
     // The covers (D-021): a full album, a one-track one and a three-track one padded, an album with
     // no art (a blank column), a wide cover letterboxed in its square, a transparent PNG, a playing

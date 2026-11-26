@@ -116,6 +116,9 @@ pub struct Playlist {
     /// The focused item, and the one that is playing; both from foobar2000.
     focus: Option<usize>,
     playing: Option<usize>,
+    /// The item that was playing before the last read: whether its row was on screen is what lets
+    /// a new track's row follow it, as Default UI does (D-050).
+    prev_playing: Option<usize>,
     /// One selection flag per item from `sel_first`, read for the items on screen.
     sel_first: usize,
     sel: Vec<bool>,
@@ -123,6 +126,9 @@ pub struct Playlist {
     map: RowMap,
     /// The groups must be asked for again on the next load that has a view.
     groups_stale: bool,
+    /// The last group answer was "not ready yet": the rows drawn are the flat ones or a map built
+    /// for another state, so a row is not where it will be (D-050).
+    groups_pending: bool,
     /// Header texts already formatted, by the group's first item.
     heads: HashMap<usize, String>,
     /// Cells already formatted, one per text column, by item index.
@@ -149,10 +155,12 @@ impl Default for Playlist {
             count: 0,
             focus: None,
             playing: None,
+            prev_playing: None,
             sel_first: 0,
             sel: Vec::new(),
             map: RowMap::default(),
             groups_stale: true,
+            groups_pending: false,
             heads: HashMap::new(),
             text: HashMap::new(),
             wscale: Cell::new(f32::NAN),
@@ -205,6 +213,14 @@ impl Playlist {
         // The host has had its say: a click's own selection is done.
         self.overlay = None;
         let mut changed = (count, focus, playing) != (self.count, self.focus, self.playing);
+        // The item that played before the one read now, whatever came between: a stop leaves the
+        // one that was playing (A, stop, B still answers for A's row), and so does the next track
+        // (D-050). Nothing is recorded until something has played.
+        if playing != self.playing
+            && let Some(old) = self.playing
+        {
+            self.prev_playing = Some(old);
+        }
         self.count = count;
         self.focus = focus;
         self.playing = playing;
@@ -233,7 +249,11 @@ impl Playlist {
             } else {
                 0
             };
-            let new = match host::pl_groups(GROUP) {
+            let answer = host::pl_groups(GROUP);
+            // A build still running means the rows drawn are not the ones that will be: a row
+            // asked to be shown now would land elsewhere when they arrive (D-050).
+            self.groups_pending = matches!(answer, Groups::Pending);
+            let new = match answer {
                 Groups::Ready(starts) => RowMap::grouped(self.count, starts, min_rows)
                     .unwrap_or_else(|| RowMap::flat(self.count)),
                 // The headers already drawn stay while the item count is the same (re-formatted
@@ -588,6 +608,12 @@ impl Playlist {
         self.playing
     }
 
+    /// Whether the rows drawn are waiting for a group build off the main thread: the map in hand is
+    /// the flat one or the one before, so nothing should be centred on it yet (D-050).
+    pub fn groups_pending(&self) -> bool {
+        self.groups_pending
+    }
+
     /// The first item of the playing item's album, in a grouped view.
     fn playing_start(&self) -> Option<usize> {
         let i = self.playing?;
@@ -805,6 +831,79 @@ impl Playlist {
             if (want - self.scroll).abs() > 0.01 {
                 self.scroll = want;
                 changed = true;
+            }
+        }
+        let (first, shown) = self.window(rect);
+        if self.format(first, shown) {
+            changed = true;
+        }
+        changed
+    }
+
+    /// The item a page key lands on from item `at`: a page of rows, not of items, headers and pads
+    /// included, and always an item (D-050). None when there is no such item.
+    pub fn page_item(&self, at: usize, rows: usize, down: bool) -> Option<usize> {
+        self.map().page_item(at, rows, down)
+    }
+
+    /// Whether the row of the item that played *before* the playing one now drawn is whole on
+    /// screen: the test a new track's scroll is decided by (D-050). A read that already saw the
+    /// new track still answers for the row the user was watching.
+    pub fn was_playing_visible(&self, rect: Rect) -> bool {
+        self.prev_playing
+            .is_some_and(|p| self.item_rect(rect, p).is_some())
+    }
+
+    /// Scrolls the least that brings the playing row whole, as a key's move does: the row that
+    /// follows a new track, when the one before it was on screen (D-050). Returns whether anything
+    /// drawn changed; nothing when nothing plays.
+    pub fn reveal_playing(&mut self, rect: Rect) -> bool {
+        match self.playing {
+            Some(p) => self.show_item(rect, p, false, false),
+            None => false,
+        }
+    }
+
+    /// Scrolls the playing row to the middle of the view when it was not whole on screen, and
+    /// leaves the view as it is when it was: what showing the playing item does (D-050).
+    pub fn show_playing(&mut self, rect: Rect) -> bool {
+        match self.playing {
+            Some(p) => self.show_item(rect, p, true, false),
+            None => false,
+        }
+    }
+
+    /// Centres the playing row whatever the view holds: what a request answered again once the
+    /// groups arrived does, since the row it was centred on has moved by the headers (D-050).
+    pub fn centre_playing(&mut self, rect: Rect) -> bool {
+        match self.playing {
+            Some(p) => self.show_item(rect, p, true, true),
+            None => false,
+        }
+    }
+
+    /// Scrolls item `item`'s row into a view of `rect`, whole: in the middle when `centre` and it
+    /// was not there already (or `force`), else the least scroll that brings it in. The rows the
+    /// scroll brought into view are formatted. Returns whether anything drawn changed.
+    fn show_item(&mut self, rect: Rect, item: usize, centre: bool, force: bool) -> bool {
+        let mut changed = false;
+        let map = self.map();
+        if item < self.count && rect.h > 0.0 {
+            let top = map.row_of(item) as f32 * ROW_H;
+            let bottom = top + ROW_H;
+            if force || top < self.scroll || bottom > self.scroll + rect.h {
+                let want = if centre {
+                    top - ((rect.h - ROW_H) / 2.0).max(0.0)
+                } else if top < self.scroll {
+                    top
+                } else {
+                    bottom - rect.h
+                };
+                let want = want.clamp(0.0, max_scroll(map.rows(), rect));
+                if (want - self.scroll).abs() > 0.01 {
+                    self.scroll = want;
+                    changed = true;
+                }
             }
         }
         let (first, shown) = self.window(rect);

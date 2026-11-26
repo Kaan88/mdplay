@@ -80,7 +80,7 @@ pub unsafe extern "C" fn mdp_ui_override_status(text: *const c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mdp_ui_show_now_playing() {
-    // No tray popup in Phase 1.
+    guard("show_now_playing", win::show_now_playing)
 }
 
 #[unsafe(no_mangle)]

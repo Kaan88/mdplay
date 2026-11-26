@@ -118,6 +118,9 @@ pub enum Action {
     Frame(bool),
     /// Ask for a look file and open it, or (`true`) save the look to one (D-042).
     LookFile(bool),
+    /// Show what plays (D-050): the playlist it plays from becomes the active one and its playing
+    /// row is brought into view.
+    ShowNowPlaying,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -626,6 +629,12 @@ pub struct App {
     /// Whether the list keys go to the playlist: set by clicking or scrolling it, so a key press
     /// elsewhere keeps going to foobar2000's own shortcuts.
     playlist_keys: bool,
+    /// A playing row asked for (show now playing) while the groups were still building: shown again
+    /// when they land, and dropped by any scroll of the user's in between (D-050).
+    show_playing_pending: bool,
+    /// The item the last new-track event was about: the same item announced again (Repeat (track))
+    /// is no new track, while a read that already saw it is no reason to skip the follow (D-050).
+    last_followed: Option<usize>,
     menu: Option<Menu<Choice>>,
     /// The playlist's right-click menu, when one is open (D-020); at most one of `menu` and
     /// `ctx` is open.
@@ -744,6 +753,8 @@ impl App {
             hover_tab: None,
             playlist: Playlist::default(),
             playlist_keys: false,
+            show_playing_pending: false,
+            last_followed: None,
             menu: None,
             ctx: None,
             ctx_gen: 0,
@@ -919,6 +930,49 @@ impl App {
         // the rows now under the pointer, where the release will drop.
         self.row_drag_mark();
         changed
+    }
+
+    /// foobar2000 asked to show what plays (the ABI's `show_now_playing`, D-050): the playlist it
+    /// plays from becomes the active one, then its playing row comes into view. The host calls go
+    /// through the queue, with the app unborrowed, as every other one does.
+    pub fn show_now_playing(&mut self) {
+        self.pending.push(Action::ShowNowPlaying);
+    }
+
+    /// Brings the playing row of the playlist read now into view: centred when it was off-screen,
+    /// and the view left alone when it was there. What the queued action calls once the playing
+    /// playlist is the active one (D-050).
+    pub fn show_playing_row(&mut self) {
+        self.show_playing_now(false);
+    }
+
+    /// Shows the playing row: `force` centres it even when it is already whole in view, which is
+    /// what the request answered again once the groups landed needs (the row it was centred on
+    /// moved under it). A big playlist whose groups are still being built draws flat rows, so the
+    /// request is kept and answered again on EV_GROUPS (D-050).
+    fn show_playing_now(&mut self, force: bool) {
+        // A drag, a name being typed or Layout Editing Mode means the user is holding the view: the
+        // request is dropped rather than answered under their hands (D-050).
+        if self.view_held() {
+            self.show_playing_pending = false;
+            return;
+        }
+        // The item playing may have moved since the last read, or the playlist that plays may have
+        // just become the active one: read it first, then show it.
+        if self.reload_playlist() {
+            self.dirty = true;
+        }
+        if let Some(r) = self.playlist_rect() {
+            let shown = if force {
+                self.playlist.centre_playing(r)
+            } else {
+                self.playlist.show_playing(r)
+            };
+            if shown {
+                self.dirty = true;
+            }
+        }
+        self.show_playing_pending = self.playlist.groups_pending();
     }
 
     /// The command transport button `i` sends: one Play/Pause pauses while playing, else plays
@@ -1105,11 +1159,23 @@ impl App {
             _ => {}
         }
         match kind {
-            host::EV_PLAYLIST => self.playlist.invalidate(),
-            // Selection and focus moved; the rows on screen are re-read, not re-formatted.
-            host::EV_SELECTION => {}
+            host::EV_PLAYLIST => {
+                self.playlist.invalidate();
+                // The items changed, or another playlist became active: a different track can land
+                // on the index that played last (an item removed above it, an insert, a sort), so
+                // the "same item as the last new track" idea ends here (D-050). An info-only change
+                // (value 1) moves no item and keeps it.
+                if value != host::EV_PLAYLIST_INFO {
+                    self.last_followed = None;
+                }
+            }
+            // A stopped player's next track is a new start, not the same one announced again.
+            host::EV_STOP => self.last_followed = None,
             // A build off the main thread finished: the groups are read, the cells are kept.
             host::EV_GROUPS => self.playlist.groups_changed(),
+            // Selection and focus moved, or the playing item's own info changed (a tag write, the
+            // play count, a stream's title): the rows on screen are re-read, not re-formatted.
+            host::EV_SELECTION | host::EV_TRACK_INFO => {}
             // Art jobs finished: install what is ready. Nothing is asked for here; a lost event
             // costs one load, not a thumbnail (D-021 §4.4).
             host::EV_ART => art_dirty = self.playlist.art_finished(self.playlist_rect()),
@@ -1128,6 +1194,52 @@ impl App {
         if art_dirty {
             self.dirty = true;
         }
+        // The groups a big playlist's view was waiting for have landed: a playing row asked for
+        // while they were building is shown again, now that its row is where it will stay. A
+        // scroll of the user's in between dropped the request, and a view the user is holding now
+        // is left alone (`show_playing_now` checks both) (D-050).
+        if kind == host::EV_GROUPS && self.show_playing_pending {
+            self.show_playing_now(true);
+        }
+        // A new track brings its row into view when the row that played before it was on screen,
+        // or when foobar2000's own "cursor follows playback" asks for it; a track the user chose
+        // already has its row under the pointer, a view nobody was watching stays put, and so does
+        // a view the user is holding (a drag, a rename, Layout Editing Mode) (D-050). The item is
+        // compared with the one the last new track was about — not with the last read, since an
+        // event between the two (a focus moved by cursor-follows, a stop) has already read the new
+        // item — so Repeat (track), which announces the same item again, never scrolls.
+        if kind == host::EV_NEW_TRACK {
+            let playing = self.playlist.playing();
+            if playing.is_some()
+                && playing != self.last_followed
+                && !self.view_held()
+                && let Some(r) = self.playlist_rect()
+                && (self.playlist.was_playing_visible(r) || host::cursor_follows())
+                && self.playlist.reveal_playing(r)
+            {
+                self.dirty = true;
+            }
+            if playing.is_some() {
+                self.last_followed = playing;
+            }
+        }
+    }
+
+    /// Whether the user is holding the view in a way a new track must not move, and a show-now-
+    /// playing request must not answer: a row or a tab drag, the scrollbar's thumb, a name being
+    /// typed, or Layout Editing Mode (D-050).
+    pub fn view_held(&self) -> bool {
+        self.row_dragging()
+            || self.pls_dragging()
+            || self.playlist.is_dragging()
+            || self.rename.is_some()
+            || self.editing
+    }
+
+    /// The user moved the view: a playing row asked for while the groups were building is not
+    /// wanted any more, wherever the user's eye went instead (D-050).
+    fn cancel_show_playing(&mut self) {
+        self.show_playing_pending = false;
     }
 
     // ---- painting ----
@@ -1875,6 +1987,7 @@ impl App {
             if let Some(r) = self.playlist_rect()
                 && self.playlist.drag_to(r, y)
             {
+                self.cancel_show_playing();
                 self.reload_playlist();
                 self.dirty = true;
             }
@@ -2069,9 +2182,11 @@ impl App {
                     match self.playlist.press(r, x, y) {
                         Some(row) => self.row_press(row, x, y),
                         // A press on the scrollbar moved the view even if no drag follows: the
-                        // rows that came in are read now, not on the next event. A press on a
-                        // group header selects nothing (and still gives the view the keys).
+                        // rows that came in are read now, not on the next event, and a playing
+                        // row asked for earlier is no longer wanted (D-050). A press on a group
+                        // header selects nothing (and still gives the view the keys).
                         None => {
+                            self.cancel_show_playing();
                             self.reload_playlist();
                         }
                     }
@@ -2342,7 +2457,9 @@ impl App {
         } else if let Some(r) = self.playlist_rect()
             && r.contains(x, y)
         {
-            // The wheel scrolls the rows; a notch moves three of them.
+            // The wheel scrolls the rows; a notch moves three of them. A playing row asked for
+            // while the groups were building is not wanted once the user scrolls (D-050).
+            self.cancel_show_playing();
             if self.playlist.scroll_by(-notches * playlist::WHEEL_ROWS, r) {
                 self.playlist_keys = true;
                 self.reload_playlist();
@@ -2474,11 +2591,19 @@ impl App {
         let last = self.playlist.count() - 1;
         let at = self.playlist.focus().unwrap_or(0);
         let page = playlist::page(r);
+        // A page key moves the view by a page of rows, not of items (the headers and the pads
+        // between albums take rows too) and lands on an item; the view scrolls with the focus, so
+        // the focused row keeps its place on screen and the list moves a page under it (D-050).
+        let page_rows = if vk == VK_PRIOR {
+            -(page as f32)
+        } else {
+            page as f32
+        };
         let target = match vk {
             VK_UP => at.saturating_sub(1),
             VK_DOWN => (at + 1).min(last),
-            VK_PRIOR => at.saturating_sub(page),
-            VK_NEXT => (at + page).min(last),
+            VK_PRIOR => self.playlist.page_item(at, page, false).unwrap_or(at),
+            VK_NEXT => self.playlist.page_item(at, page, true).unwrap_or(at),
             VK_HOME => 0,
             VK_END => last,
             VK_RETURN => {
@@ -2492,7 +2617,9 @@ impl App {
         if moved {
             self.select_row(target);
         }
-        if self.playlist.reveal(r) {
+        let paged = matches!(vk, VK_PRIOR | VK_NEXT) && self.playlist.scroll_by(page_rows, r);
+        if self.playlist.reveal(r) || paged {
+            self.cancel_show_playing();
             self.dirty = true;
             // A key that only scrolls back to the focus queues nothing, so no refresh follows:
             // read the selection for the rows it brought into view here.
@@ -2856,6 +2983,23 @@ impl App {
                     }
                     Action::PlsSend(i) => {
                         host::pls_send(*i);
+                    }
+                    Action::ShowNowPlaying => {
+                        // A drag, a rename or Layout Editing Mode holds the view: no playlist is
+                        // switched under the user's hands and nothing is shown (D-050).
+                        if self.view_held() {
+                            continue;
+                        }
+                        // The playlist that plays becomes the active one, then its playing row is
+                        // shown. In the tests the fake keeps one playlist's items whatever is
+                        // active, so the row shown is the same one (D-050).
+                        let (_, active, playing) = host::pls_read();
+                        if let Some(p) = playing
+                            && active != Some(p)
+                        {
+                            host::pls_activate(p);
+                        }
+                        self.show_playing_row();
                     }
                     Action::CtxOpen {
                         x,

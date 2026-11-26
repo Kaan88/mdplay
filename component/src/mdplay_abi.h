@@ -19,7 +19,7 @@ void    mdp_ui_activate(void);
 void    mdp_ui_hide(void);
 int32_t mdp_ui_is_visible(void);
 void    mdp_ui_override_status(const char* text);           // NULL reverts
-void    mdp_ui_show_now_playing(void);
+void    mdp_ui_show_now_playing(void);                      // the playing playlist made active, its row shown (D-050)
 // Called by the shim ON ITS WORKER THREAD (not the main thread): decode `len` bytes of a picture
 // and fit it inside size x size into `out` (cap >= size*size*4), RGBA straight alpha, packed rows.
 // Returns 1 and sets *w, *h; 0 for no art. Thread-safe: no globals, no host calls, no window.
@@ -48,6 +48,9 @@ enum mdp_event {
                             // any of them. value unused (0)
     MDP_EV_DUI_ACTIVATE = 13, // a hosted element asked to be shown (D-039): value is its handle.
                               // Sent from foobar2000's main loop, never inside an mdp_host call
+    MDP_EV_TRACK_INFO = 14, // the playing item's info changed (a tag or statistics write, a stream
+                            // title): re-read what is drawn; the item itself is the same one, so
+                            // nothing follows it (D-050). value unused (0)
 };
 // MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
 #define MDP_EV_SELECTION_FOCUS 1
@@ -320,6 +323,11 @@ int32_t mdp_host_key(uint32_t vk);                          // 1 if a foobar2000
 
 int32_t mdp_host_cfg_get(char* buf, int32_t cap);           // persisted window placement string
 void    mdp_host_cfg_set(const char* value);
+// foobar2000's own "cursor follows playback" preference (standard_config_objects::
+// bool_cursor_follows_playback, off unless the user turned it on): 1 on, 0 off. The playlist view
+// keeps the playing row in sight on a new track when this is on, and only when the row that was
+// playing was visible otherwise (D-050).
+int32_t mdp_host_cfg_cursor_follows(void);
 
 // ---- the layout text (Phase 2 slice 2, D-015): its own cfg_var, not the placement above --------
 int32_t mdp_host_layout_get(char* buf, int32_t cap);        // the stored tree, "" when none

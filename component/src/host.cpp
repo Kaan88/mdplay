@@ -1270,6 +1270,13 @@ MDP_CATCH(-1)
 }
 void mdp_host_cfg_set(const char* v) { MDP_TRY g_cfg_placement.set(v ? v : ""); MDP_CATCH_VOID
 }
+int32_t mdp_host_cfg_cursor_follows(void) { MDP_TRY
+	// foobar2000's own preference (Preferences > Playback), the one Default UI's playlist obeys:
+	// off unless the user turned it on.
+	return config_object::g_get_data_bool_simple(
+		standard_config_objects::bool_cursor_follows_playback, false) ? 1 : 0;
+MDP_CATCH(0)
+}
 int32_t mdp_host_layout_get(char* buf, int32_t cap) { MDP_TRY
 	pfc::string8 v = g_cfg_layout.get();
 	return copy_out(v.c_str(), v.length(), buf, cap);
@@ -1327,9 +1334,11 @@ namespace {
 		void on_playback_stop(play_control::t_stop_reason r) override { mdp_ui_event(MDP_EV_STOP, (double)r); }
 		void on_playback_seek(double t) override { mdp_ui_event(MDP_EV_SEEK, t); }
 		void on_playback_pause(bool p) override { mdp_ui_event(MDP_EV_PAUSE, p ? 1 : 0); }
-		void on_playback_edited(metadb_handle_ptr) override { mdp_ui_event(MDP_EV_NEW_TRACK, 0); }
+		// The same item, its info or its stream title changed (a tag write, the play count, a
+		// radio stream's title): the rows are re-read, and nothing treats it as a new track (D-050).
+		void on_playback_edited(metadb_handle_ptr) override { mdp_ui_event(MDP_EV_TRACK_INFO, 0); }
 		void on_playback_dynamic_info(const file_info&) override {}
-		void on_playback_dynamic_info_track(const file_info&) override { mdp_ui_event(MDP_EV_NEW_TRACK, 0); }
+		void on_playback_dynamic_info_track(const file_info&) override { mdp_ui_event(MDP_EV_TRACK_INFO, 0); }
 		void on_playback_time(double t) override { mdp_ui_event(MDP_EV_TIME, t); }
 		void on_volume_change(float v) override { mdp_ui_event(MDP_EV_VOLUME, v); }
 	};

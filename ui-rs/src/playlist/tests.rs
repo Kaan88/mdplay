@@ -1002,6 +1002,8 @@ fn abi_constants_match_the_header() {
         format!("MDP_PLS_NO_ADD={},", host::PLS_NO_ADD),
         // The hosted elements' event and limits (D-039).
         format!("MDP_EV_DUI_ACTIVATE={},", host::EV_DUI_ACTIVATE),
+        // A track's own info changing, which is no new track (D-050).
+        format!("MDP_EV_TRACK_INFO={},", host::EV_TRACK_INFO),
         format!("#defineMDP_DUI_MAX{}", host::DUI_MAX),
         format!("#defineMDP_DUI_NAME_MAX{}", host::DUI_NAME_MAX),
         // The playlist event's value 1 is the info-only change the menu stays open for.
@@ -1696,4 +1698,152 @@ fn the_prototypes_focus_frame_is_softer_and_left_off_a_selected_row() {
     let px = paint_skin(&pl, &skin);
     let fill = rgb_at(&px, 40, (0.5 * ROW_H) as usize);
     assert_eq!(rgb_at(&px, 40, 1), fill, "no frame on a selected row");
+}
+
+// ---- pages of rows, and the playing row (D-050) ----
+
+#[test]
+fn a_page_lands_on_an_item_stepping_over_headers_and_pads() {
+    // Albums of four items in a view with covers: a header, four items and a pad row each, so
+    // rows 0..6, 6..12, 12..18 and 18..24 hold items 0..4, 4..8, 8..12 and 12..16.
+    let map = RowMap::grouped(16, vec![0, 4, 8, 12], ART_ROWS).expect("the groups");
+    assert_eq!(map.rows(), 24);
+    assert_eq!(map.row(5), Some(Row::Pad(0)));
+    assert_eq!(map.row(6), Some(Row::Header(1)));
+    // A pad row looks down to the next album's first item and up to its own album's last one.
+    assert_eq!(map.nearest_item(5, true), Some(4));
+    assert_eq!(map.nearest_item(5, false), Some(3));
+    // A header does the same: down to its own album, up to the one before.
+    assert_eq!(map.nearest_item(6, true), Some(4));
+    assert_eq!(map.nearest_item(6, false), Some(3));
+    // The last pad row has nothing after it: the last item.
+    assert_eq!(map.nearest_item(23, true), Some(15));
+    assert_eq!(map.nearest_item(23, false), Some(15));
+    // An item row is itself, whichever way the search looks.
+    assert_eq!(map.nearest_item(7, true), Some(4));
+    assert_eq!(map.nearest_item(7, false), Some(4));
+    assert_eq!(map.nearest_item(9, true), Some(6));
+    // Past the end there is nothing.
+    assert_eq!(map.nearest_item(24, true), None);
+    // A flat map: row r is item r, the last row included.
+    let flat = RowMap::flat(4);
+    assert_eq!(flat.page_item(0, 3, true), Some(3));
+    assert_eq!(flat.page_item(3, 3, false), Some(0));
+    assert_eq!(flat.page_item(4, 1, true), None, "no such item");
+    // Nothing to land on: an empty map.
+    assert_eq!(RowMap::flat(0).nearest_item(0, true), None);
+}
+
+#[test]
+fn a_page_is_a_page_of_rows_not_of_items() {
+    // Albums of ten in a view with covers: a header and ten items each, eleven rows a group.
+    items(30);
+    group_keys(10);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    assert_eq!(
+        pl.rows(),
+        33,
+        "three headers, no pads (ten rows fill ART_ROWS)"
+    );
+    // Item 3 is row 4. Six rows down is row 10, an item of the same album: item 9.
+    assert_eq!(pl.page_item(3, 6, true), Some(9));
+    // Ten rows down is row 14: album 1's third item (its header is row 11), item 12.
+    assert_eq!(pl.page_item(3, 10, true), Some(12), "row 14");
+    // One row down from item 9 (row 10) is album 1's header (row 11): the item under it.
+    assert_eq!(pl.page_item(9, 1, true), Some(10));
+    // And one row up from item 10 (row 12) is that header again: the album's last item instead.
+    assert_eq!(pl.page_item(10, 1, false), Some(9));
+    // A page from the first item stops at the first item, and one from the last at the last.
+    assert_eq!(pl.page_item(0, 40, false), Some(0));
+    assert_eq!(pl.page_item(29, 40, true), Some(29));
+    // A page longer than the rows there are lands on the last item, whatever its album's pads.
+    assert_eq!(pl.page_item(0, 1_000, true), Some(29));
+}
+
+#[test]
+fn a_new_track_s_row_follows_only_when_the_one_before_was_on_screen() {
+    // A hundred items, the view forty rows tall: items 0 to 18 are whole on screen.
+    items(100);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    // Nothing was playing: no row of one was on screen, and nothing follows.
+    assert!(!pl.was_playing_visible(rect()));
+    assert!(!pl.reveal_playing(rect()));
+    fake::with(|h| h.pl_playing = 3);
+    pl.load(Some(rect()));
+    assert!(!pl.was_playing_visible(rect()), "nothing played before it");
+    // Item 3 played and its row is on screen; a new track at item 60 is not: the view follows it,
+    // the least that brings the row whole.
+    fake::with(|h| h.pl_playing = 60);
+    pl.load(Some(rect()));
+    assert!(pl.was_playing_visible(rect()), "3 was on screen");
+    assert!(pl.reveal_playing(rect()));
+    assert_eq!(
+        pl.scroll(),
+        61.0 * ROW_H - rect().h,
+        "the least scroll that brings it in"
+    );
+    assert!(pl.item_rect(rect(), 60).is_some(), "the row plays in view");
+    // The user scrolls back to the top: item 60 is off screen when the next track starts, so the
+    // row that played is one nobody was watching — the caller leaves the view alone then.
+    pl.scroll_by(-1_000.0, rect());
+    fake::with(|h| h.pl_playing = 61);
+    pl.load(Some(rect()));
+    assert!(!pl.was_playing_visible(rect()), "60 is off screen now");
+    // A new track whose row is already whole asks for no scroll at all.
+    fake::with(|h| h.pl_playing = 2);
+    pl.load(Some(rect()));
+    assert!(
+        !pl.was_playing_visible(rect()),
+        "61's row was not on screen either"
+    );
+    pl.reveal_playing(rect());
+    assert_eq!(pl.scroll(), 0.0, "a row on screen keeps the view");
+    // A stop between the two tracks does not lose the row that was playing: A, stop, B still
+    // answers for A's row, which is the one the user was watching.
+    let mut stop = Playlist::default();
+    fake::with(|h| h.pl_playing = 3);
+    stop.load(Some(rect()));
+    assert!(!stop.was_playing_visible(rect()), "nothing played before 3");
+    fake::with(|h| h.pl_playing = -1);
+    stop.load(Some(rect()));
+    assert!(stop.was_playing_visible(rect()), "a stop keeps 3's row");
+    fake::with(|h| h.pl_playing = 60);
+    stop.load(Some(rect()));
+    assert!(
+        stop.was_playing_visible(rect()),
+        "and B tests it, not the stop"
+    );
+    assert!(stop.reveal_playing(rect()), "so B follows it");
+}
+
+#[test]
+fn showing_the_playing_row_centres_it_only_when_it_was_off_screen() {
+    items(100);
+    let mut pl = Playlist::default();
+    fake::with(|h| h.pl_playing = 2);
+    pl.load(Some(rect()));
+    assert!(!pl.show_playing(rect()), "a row on screen keeps the view");
+    assert_eq!(pl.scroll(), 0.0);
+    // Off the bottom: the row lands in the middle of the view, not at its edge.
+    fake::with(|h| h.pl_playing = 40);
+    pl.load(Some(rect()));
+    assert!(pl.show_playing(rect()));
+    assert_eq!(
+        pl.scroll(),
+        40.0 * ROW_H - (rect().h - ROW_H) / 2.0,
+        "centred"
+    );
+    assert!(pl.item_rect(rect(), 40).is_some());
+    // Above the view: centred again.
+    fake::with(|h| h.pl_playing = 1);
+    pl.load(Some(rect()));
+    assert!(pl.show_playing(rect()));
+    assert_eq!(pl.scroll(), 0.0, "the first rows cannot be centred");
+    // The rows the scroll brought in are read, so they are never drawn blank.
+    let (first, shown) = visible_rows(rect(), pl.scroll());
+    for row in first..first + shown {
+        assert!(!pl.title(row).is_empty(), "row {row} is blank");
+    }
 }

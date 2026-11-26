@@ -34,8 +34,10 @@ pub(super) struct RowDrag {
 
 impl App {
     /// A press on item `item` at a logical point: it is selected now, unless it already is; then
-    /// the release selects it alone, if no drag came between.
+    /// the release selects it alone, if no drag came between. A playing row asked for earlier is
+    /// no longer wanted: the user has taken hold of the view (D-050).
     pub(super) fn row_press(&mut self, item: usize, x: f32, y: f32) {
+        self.cancel_show_playing();
         let defer = self.playlist.is_selected(item);
         if !defer {
             self.select_row(item);

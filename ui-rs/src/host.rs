@@ -73,6 +73,8 @@ unsafe extern "C" {
     fn mdp_host_key(vk: u32) -> i32;
     fn mdp_host_cfg_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_cfg_set(value: *const c_char);
+    // foobar2000's "cursor follows playback" preference (D-050).
+    fn mdp_host_cfg_cursor_follows() -> i32;
     // The layout text (D-015), its own cfg_var, separate from the placement above.
     fn mdp_host_layout_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_layout_set(value: *const c_char);
@@ -129,7 +131,7 @@ pub const CMD_PREFERENCES: i32 = 0;
 pub const CMD_EXIT: i32 = 1;
 pub const CMD_SWITCH_DEFAULT_UI: i32 = 2;
 
-/// A new track started (or the playing one's info changed).
+/// A new track started.
 pub const EV_NEW_TRACK: i32 = 1;
 /// Playback stopped.
 pub const EV_STOP: i32 = 2;
@@ -162,6 +164,9 @@ pub const PLS_NO_REMOVE: u32 = 2;
 pub const PLS_NO_ADD: u32 = 4;
 /// A hosted element asked to be shown (D-039); the value is its handle.
 pub const EV_DUI_ACTIVATE: i32 = 13;
+/// The playing item's info or stream title changed: the item is the same one, so what is drawn is
+/// re-read and nothing follows it (D-050).
+pub const EV_TRACK_INFO: i32 = 14;
 /// Elements the shim lists at most, `MDP_DUI_MAX`.
 pub const DUI_MAX: usize = 256;
 /// Bytes an element's name or group may take, its NUL included, `MDP_DUI_NAME_MAX`.
@@ -836,6 +841,11 @@ pub fn cfg_set(value: &str) {
     let s = c(value);
     unsafe { mdp_host_cfg_set(s.as_ptr()) }
 }
+/// foobar2000's own "cursor follows playback" preference (D-050): whether the playlist keeps the
+/// playing row in sight as tracks change. Off unless the user turned it on.
+pub fn cursor_follows() -> bool {
+    unsafe { mdp_host_cfg_cursor_follows() != 0 }
+}
 /// The layout text foobar2000 has stored, empty when there is none. Read up to the parser's own
 /// limit, so a tree that was written here reads back whole.
 pub fn layout_get() -> String {
@@ -951,6 +961,8 @@ pub mod fake {
         /// Keys the shortcut manager "handles".
         pub handled_keys: Vec<u32>,
         pub placement: String,
+        /// foobar2000's "cursor follows playback" preference (D-050): off unless a test says so.
+        pub cursor_follows: bool,
         /// The layout text foobar2000 has stored.
         pub layout: String,
         /// The look's text foobar2000 has stored.
@@ -2053,6 +2065,9 @@ pub mod fake {
             .to_string_lossy()
             .into_owned();
         with(|h| h.placement = v);
+    }
+    pub unsafe fn mdp_host_cfg_cursor_follows() -> i32 {
+        with(|h| i32::from(h.cursor_follows))
     }
     pub unsafe fn mdp_host_layout_get(buf: *mut c_char, cap: i32) -> i32 {
         let s = with(|h| h.layout.clone());

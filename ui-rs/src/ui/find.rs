@@ -87,6 +87,8 @@ impl App {
             self.select_row(item);
         }
         if self.playlist.reveal(r) {
+            // The user typed their way somewhere else (D-050).
+            self.cancel_show_playing();
             self.dirty = true;
             if !moved {
                 self.reload_playlist();

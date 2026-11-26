@@ -86,6 +86,10 @@ thread_local! {
     /// Whether the seekbar timer is running (see `sync_timer`).
     static TIMER_ON: Cell<bool> = const { Cell::new(false) };
     static PENDING_STATUS: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+    /// A request to show what plays that arrived while the app was borrowed (D-050): applied by
+    /// `sync_window` on the next turn, so foobar2000 asking from inside mdplay's own handler is
+    /// not lost.
+    static PENDING_SHOW_NOW: Cell<bool> = const { Cell::new(false) };
     /// foobar2000 events that arrived while the app was borrowed, one bit per kind (`latch`);
     /// `sync_window` delivers them on the next turn, so a lost EV_GROUPS cannot leave the view
     /// without its headers until some later change.
@@ -473,6 +477,24 @@ fn run_actions() {
                 Action::PlsSend(i) => {
                     host::pls_send(i);
                 }
+                Action::ShowNowPlaying => {
+                    // A drag, a rename or Layout Editing Mode holds the view: no playlist is
+                    // switched under the user's hands and nothing is shown (D-050).
+                    if with_app(|a| a.view_held()).unwrap_or(false) {
+                        continue;
+                    }
+                    // The playlist that plays becomes the active one (D-050), its events are
+                    // delivered, and then its playing row is brought into view.
+                    let (_, active, playing) = host::pls_read();
+                    if let Some(p) = playing
+                        && active != Some(p)
+                    {
+                        host::pls_activate(p);
+                        deliver_latched();
+                        with_app(|a| a.refresh());
+                    }
+                    with_app(|a| a.show_playing_row());
+                }
                 Action::CtxOpen {
                     x,
                     y,
@@ -824,6 +846,9 @@ fn sync_window() {
         return;
     }
     deliver_latched();
+    // A request to show what plays that arrived while the app was borrowed is applied now; the
+    // action it queues runs just below, in this same turn (D-050).
+    apply_show_now();
     // Something queued outside any handler (a latched event, a resize, a mouse leave) may need the
     // host now, and a close must not wait for the next input message: no queued action waits
     // (D-020). `run_actions` ends here again, and finds nothing pending.
@@ -1074,6 +1099,29 @@ pub fn hide() {
 pub fn is_visible() -> bool {
     let hwnd = HWND_MAIN.get() as HWND;
     !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+}
+
+/// foobar2000 asked for what plays to be shown (D-050): the playlist it plays from becomes the
+/// active one and its playing row comes into view. Latched, so a request that arrives while the
+/// app is borrowed is kept for the next sync; it queues an action, so the host calls it makes run
+/// with the app unborrowed.
+pub fn show_now_playing() {
+    PENDING_SHOW_NOW.set(true);
+    sync_window();
+}
+
+/// Applies a latched request to show what plays, if the app is free: the action it queues runs with
+/// the app unborrowed, as every other one does. False when the app is borrowed and the request stays
+/// latched for the next turn (D-050).
+fn apply_show_now() -> bool {
+    if !PENDING_SHOW_NOW.take() {
+        return true;
+    }
+    if with_app(|a| a.show_now_playing()).is_none() {
+        PENDING_SHOW_NOW.set(true);
+        return false;
+    }
+    true
 }
 
 pub fn set_status_override(text: Option<String>) {
@@ -2106,6 +2154,49 @@ mod tests {
             !focus_wanted(0x3000, me, false),
             "another window's focus is not ours"
         );
+    }
+
+    #[test]
+    fn a_show_now_playing_asked_for_while_the_app_is_borrowed_is_kept_then_applied() {
+        // foobar2000 can ask from inside one of mdplay's own handlers, where the app is borrowed:
+        // the request is latched, survives a turn that could not apply it, and is applied on the
+        // next turn once the app is free (D-050).
+        install_app();
+        crate::host::fake::reset();
+        crate::host::fake::fake_playlists(2);
+        crate::host::fake::with(|h| {
+            h.pl = (0..200).map(|i| format!("Item {i}")).collect();
+            h.pl_selected = vec![false; 200];
+            h.pl_focus = -1;
+            h.pls_active = 0;
+            h.pls_playing = 1;
+            h.pl_playing = 120;
+        });
+        let kept = with_app(|a| {
+            a.refresh();
+            // Borrowed here: a direct call would be dropped, the latch keeps it.
+            show_now_playing();
+            PENDING_SHOW_NOW.get()
+        });
+        assert_eq!(kept, Some(true), "the request is kept while borrowed");
+        // A turn that finds the app borrowed applies nothing and keeps the latch: it must survive
+        // until the app is free, not be dropped on the first attempt.
+        let still = with_app(|_a| apply_show_now());
+        assert_eq!(still, Some(false), "not applied while borrowed");
+        assert!(PENDING_SHOW_NOW.get(), "and kept for the next turn");
+        // Free now: the latch is applied, and the action it queued is waiting to run.
+        assert!(apply_show_now(), "applied once the app is free");
+        assert!(!PENDING_SHOW_NOW.get(), "the latch is empty again");
+        let queued = with_app(|a| {
+            a.pending
+                .iter()
+                .any(|x| matches!(x, Action::ShowNowPlaying))
+        });
+        assert_eq!(queued, Some(true), "show now playing is queued");
+        run_actions();
+        // The action made the playing playlist active: the request reached the app and the host.
+        let calls = crate::host::fake::with(|h| h.calls.clone());
+        assert!(calls.contains(&"pls_activate 1".to_string()), "{calls:?}");
     }
 
     #[test]

@@ -210,7 +210,10 @@ under their headers (one album with no date, one track with a guest artist), wit
 selection of three and the focus; `playlist-grouped-scrolled` the same scrolled 13.5 rows, a header
 mid-view and the top row cut; `playlist-grouped-narrow` at 660x420, the flexible columns at their
 minimum, cells elided and the right columns cut; `playlist-grouped-150` `playlist-grouped` at
-150%. The right-click menu: `playlist-menu` opened by a right click, the row under it selected and Sort
+150%; `playlist-page-down` PageDown from the first row, the focus a page of rows down (the headers
+taken too) and the view scrolled with it; `playlist-now-playing` `show_now_playing` with the
+playing row scrolled out of sight, its row centred under its album's header (D-050). The
+right-click menu: `playlist-menu` opened by a right click, the row under it selected and Sort
 lit with no submenu yet (a check mark, a disabled row, rules, a shortcut hint, arrows, no
 underlines); `playlist-menu-submenu` Utilities and its ReplayGain open, both parents lit;
 `playlist-menu-keyboard` opened by the Menu key at the focused row, the first item lit and the
