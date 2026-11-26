@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 141] = [
+const NAMES: [&str; 146] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -51,6 +51,11 @@ const NAMES: [&str; 141] = [
     "playlist-menu-150",
     "playlist-find",
     "playlist-drag",
+    "playlist-drop-marker",
+    "playlist-drop-marker-end",
+    "playlist-drop-marker-empty",
+    "playlist-drop-marker-150",
+    "playlist-drop-marker-light",
     "playlist-tabs",
     "playlist-tabs-rename",
     "playlist-tabs-menu",
@@ -1026,6 +1031,63 @@ fn the_shots_render_and_each_state_looks_different() {
     assert!(a.pending.is_empty(), "the selection is the drag's");
     assert_eq!(a.playlist.insert().map(|i| i.to), Some(6));
     shot("playlist-drag", &mut a);
+
+    // Files dragged from Explorer over the rows (D-051): the same marker a row drag shows, where
+    // the drop would insert them. Here over the upper half of Nadia Reid's second track, so above
+    // it, and the drop would put them before it.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("a playlist");
+    let row = a.playlist.item_rect(r, 2).expect("item 2 on screen");
+    let (x, y) = (row.x + 300.0, row.y + 5.0);
+    assert!(a.files_drag_over(x as i32, y as i32));
+    assert_eq!(a.insert_marker().map(|i| i.to), Some(2));
+    shot("playlist-drop-marker", &mut a);
+
+    // Below the last row of a flat list: the drop adds at the end, so the marker sits under the
+    // last row.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(10, &[3], 3, 1);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("a playlist");
+    let below = (r.x + 300.0, r.y + 12.0 * crate::playlist::ROW_H);
+    assert!(a.files_drag_over(below.0 as i32, below.1 as i32));
+    assert_eq!(a.insert_marker().map(|i| i.to), Some(10));
+    shot("playlist-drop-marker-end", &mut a);
+
+    // An empty playlist: the marker on its first row, where the first file would go.
+    host(Some((61.0, 245.0, false)));
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("a playlist");
+    assert!(a.files_drag_over((r.x + 300.0) as i32, (r.y + 40.0) as i32));
+    assert!(a.insert_marker().is_some());
+    shot("playlist-drop-marker-empty", &mut a);
+
+    // The same at 150%: the marker is drawn in logical px, so it sits on the row edge the drop
+    // would use there too.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(1650, 1050, 1.5);
+    let r = a.playlist_rect().expect("a playlist");
+    let row = a.playlist.item_rect(r, 2).expect("item 2 on screen");
+    let (x, y) = ((row.x + 300.0) * a.scale, (row.y + 5.0) * a.scale);
+    assert!(a.files_drag_over(x as i32, y as i32));
+    assert_eq!(a.insert_marker().map(|i| i.to), Some(2));
+    shot("playlist-drop-marker-150", &mut a);
+
+    // And in the light look: the accent line on a light page.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(10, &[3], 3, 1);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| l.base.scheme = Scheme::Light);
+    a.paint();
+    let r = a.playlist_rect().expect("a playlist");
+    let row = a.playlist.item_rect(r, 4).expect("item 4 on screen");
+    let (x, y) = (row.x + 300.0, row.y + 5.0);
+    assert!(a.files_drag_over(x as i32, y as i32));
+    assert_eq!(a.insert_marker().map(|i| i.to), Some(4));
+    shot("playlist-drop-marker-light", &mut a);
 
     // The playlists' tab strip over the view (D-037): five playlists, Albums shown, Late night
     // playing (its triangle), the pointer resting on the second tab (its shade).

@@ -407,6 +407,9 @@ impl App {
     fn row_drag_cancel(&mut self) -> bool {
         false
     }
+    /// MOCKUP: a file drag over the view (D-051) is the component's too; the shared `edit.rs`
+    /// drops its marker when Layout Editing Mode is entered.
+    fn files_drag_leave(&mut self) {}
 
     /// The window's places; the shared `edit.rs` asks for them by this name (the component's has a
     /// menu bar in them, the mockup's has none).

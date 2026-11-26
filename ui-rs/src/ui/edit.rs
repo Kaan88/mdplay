@@ -103,6 +103,8 @@ impl App {
         self.menu = None;
         self.pressed = Hit::None;
         self.row_drag_cancel();
+        // A file drag over the view shows no marker while the panes are edited (D-051).
+        self.files_drag_leave();
         self.pls_cancel();
         self.rename_cancel();
         self.editing = true;

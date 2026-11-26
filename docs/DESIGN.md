@@ -784,6 +784,26 @@ with `op_flag_delay_ui`; its completion, inside its own try, finds the playlist 
 it is locked against adds, inserts there (clamped to its length) with an undo backup, the items
 selected and the first focused.
 
+**A file drag over the window** (D-051; the same `ui/rowdrag.rs`). Windows tells a window nothing
+of a drag over it until the drop (`WM_DROPFILES`) unless the window is OLE's drop target, so
+`create` makes it one: `OleInitialize` (foobar2000's own usually did it already, and the count is
+undone at `destroy` only when the S_OK was ours), and `RegisterDragDrop` with a hand-written
+`IDropTarget` in `win.rs` -- those two calls are all that app start gained. The target decides
+nothing. `DragEnter`/`DragOver` ask the data object for `CF_HDROP` (OLE is told Copy while it has
+one) and send the point to the window as `WM_DROP_OVER`; `DragLeave` sends `WM_DROP_LEAVE`; `Drop`
+reads the names as `WM_DROPFILES`'s are (strict UTF-16, the medium released at once) and sends
+`WM_DROP_FILES`. All of it is on foobar2000's thread, inside our own message loop, and each call
+runs under `catch_unwind` (D-007). `files_drag_over` puts `files_insert_at`'s `Insert` into the
+playlist's one marker -- the row drag's, drawn by `paint_moving`'s `paint_insert`, on an empty
+playlist too -- and `files_drag_leave`, a lost capture, entering Layout Editing Mode and
+`files_dropped` take it away; `files_dropped` reads its position from the same `files_insert_at`,
+so the marker and the drop cannot disagree. Nothing runs while no drag is over the window: no
+timer, no polling, and a move that keeps the same row edge asks for no repaint. A repaint is the
+whole frame, as a row drag's marker already is: only the spectrum's pane and the seek bar's row
+have a partial path. Should OLE not initialize on the thread (a multi-threaded apartment), no
+marker is drawn, it is said in foobar2000's console, and `WM_DROPFILES` still adds the drop; both
+are kept.
+
 ## Playlist tabs and the manager
 
 D-037. `playlists.rs` keeps foobar2000's list as last read (`PlaylistInfo`: name, items, locks;

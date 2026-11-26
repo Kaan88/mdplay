@@ -405,6 +405,142 @@ fn files_dropped_on_the_playlist_go_where_they_fell_and_elsewhere_at_the_end() {
 }
 
 #[test]
+fn files_dragged_over_the_rows_show_the_marker_where_they_would_land() {
+    let mut a = drag_app(10);
+    // The upper half of the fourth row: before item 3, the marker on that row's top edge.
+    let (x, y) = at_row(&a, 3, 0.25);
+    assert!(a.files_drag_over(x, y));
+    assert_eq!(a.playlist.insert(), Some(Insert { to: 3, line: 3 }));
+    // The lower half of it: after item 3, on the next row's edge.
+    let (x, y) = at_row(&a, 3, 0.75);
+    assert!(a.files_drag_over(x, y));
+    assert_eq!(a.playlist.insert(), Some(Insert { to: 4, line: 4 }));
+    // A move that keeps the same edge changes nothing and asks for no repaint.
+    a.dirty = false;
+    assert!(a.files_drag_over(x, y + 1));
+    assert!(!a.dirty);
+    // Off the view: no marker, and a drop there adds at the end (D-036's rule kept).
+    assert!(!a.files_drag_over(5, 5));
+    assert_eq!(a.playlist.insert(), None);
+    assert!(a.dirty);
+}
+
+#[test]
+fn files_dragged_over_a_header_land_before_its_album_and_below_the_rows_at_the_end() {
+    fake::reset();
+    let n = 6;
+    fake::with(|h| {
+        h.pl = (0..n).map(|i| format!("Item {i}")).collect();
+        h.pl_selected = vec![false; n];
+        h.pl_keys = Some((0..n).map(|i| format!("Album {}", i / 2)).collect());
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    let v = rect(&a);
+    // The second album's header, wherever the rows put it (a short album is padded below).
+    let header = (0..40)
+        .find(|&r| {
+            a.playlist
+                .row_kind_at(v, v.x + 60.0, v.y + (r as f32 + 0.25) * ROW_H)
+                == Some(Row::Header(1))
+        })
+        .expect("the second album's header");
+    let y = v.y + (header as f32 + 0.25) * ROW_H;
+    assert!(a.files_drag_over((v.x + 60.0) as i32, y as i32));
+    // Before the album's first item, the marker on the header's own top edge.
+    assert_eq!(
+        a.playlist.insert(),
+        Some(Insert {
+            to: 2,
+            line: header
+        })
+    );
+    // Below the last row in a flat playlist: the end, its marker under the last row.
+    let mut a = drag_app(6);
+    let v = rect(&a);
+    assert!(a.files_drag_over((v.x + 60.0) as i32, (v.bottom() - 10.0) as i32));
+    assert_eq!(a.playlist.insert(), Some(Insert { to: 6, line: 6 }));
+}
+
+#[test]
+fn files_dragged_over_an_empty_playlist_show_the_marker_at_its_top() {
+    let mut a = drag_app(0);
+    let v = rect(&a);
+    assert!(a.files_drag_over((v.x + 60.0) as i32, (v.y + 20.0) as i32));
+    assert_eq!(a.playlist.insert(), Some(Insert { to: 0, line: 0 }));
+    // Drawn, not only remembered: the accent line on the empty view's first row.
+    a.paint();
+    assert!(a.skin.pal.accent[1] > 120 && a.skin.pal.page[1] < 40);
+    assert!(
+        px(&a, v.x + 300.0, v.y + 1.5)[1] > 100,
+        "the marker at the top"
+    );
+}
+
+#[test]
+fn the_marker_goes_when_files_leave_or_are_dropped() {
+    let mut a = drag_app(10);
+    let (x, y) = at_row(&a, 4, 0.75);
+    assert!(a.files_drag_over(x, y));
+    // A leave takes it away, and a second leave changes nothing, so it asks for no repaint.
+    a.files_drag_leave();
+    assert_eq!(a.playlist.insert(), None);
+    a.dirty = false;
+    a.files_drag_leave();
+    assert!(!a.dirty);
+    // A lost capture is a cancel: the marker goes with it.
+    assert!(a.files_drag_over(x, y));
+    a.cancel_drag();
+    assert_eq!(a.playlist.insert(), None);
+    // A drop takes it away too.
+    assert!(a.files_drag_over(x, y));
+    assert!(a.files_dropped(vec!["C:\\a.flac".into()], x, y));
+    assert_eq!(a.playlist.insert(), None);
+    // Layout Editing Mode refuses the drop, and shows no marker for it.
+    a.pending.clear();
+    a.enter_edit();
+    assert!(!a.files_drag_over(x, y));
+    assert_eq!(a.playlist.insert(), None);
+    assert!(!a.files_dropped(vec!["C:\\b.flac".into()], x, y));
+    assert!(a.pending.is_empty());
+}
+
+#[test]
+fn a_files_drop_lands_where_its_marker_showed() {
+    let mut a = drag_app(10);
+    let v = rect(&a);
+    let points = [
+        at_row(&a, 0, 0.25),                               // the first row's upper half
+        at_row(&a, 3, 0.75),                               // a row's lower half
+        at_row(&a, 9, 0.25),                               // the last row
+        ((v.x + 60.0) as i32, (v.bottom() - 10.0) as i32), // below the rows: the end
+    ];
+    for (x, y) in points {
+        assert!(a.files_drag_over(x, y), "a marker at {x},{y}");
+        let shown = a.playlist.insert().expect("a marker");
+        a.pending.clear();
+        assert!(a.files_dropped(vec!["C:\\a.flac".into()], x, y));
+        assert_eq!(
+            queued(&a),
+            [format!(r#"PlAdd(["C:\\a.flac"], {})"#, shown.to)],
+            "the drop at {x},{y} goes where the marker showed"
+        );
+    }
+    // An empty playlist: both take 0.
+    let mut a = drag_app(0);
+    let v = rect(&a);
+    assert!(a.files_drag_over((v.x + 60.0) as i32, (v.y + 40.0) as i32));
+    assert_eq!(a.playlist.insert(), Some(Insert { to: 0, line: 0 }));
+    a.pending.clear();
+    assert!(a.files_dropped(
+        vec!["C:\\a.flac".into()],
+        (v.x + 60.0) as i32,
+        (v.y + 40.0) as i32
+    ));
+    assert_eq!(queued(&a), [r#"PlAdd(["C:\\a.flac"], 0)"#]);
+}
+
+#[test]
 fn the_host_move_leaves_the_order_alone_for_a_drop_beside_the_selection() {
     let mut a = drag_app(6);
     // Item 2 dropped in its own lower half or the next one's upper half: nothing changes.
