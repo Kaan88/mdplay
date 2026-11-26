@@ -911,6 +911,7 @@ fn run_actions() {
                 Action::Order(i) => host::order_set(i),
                 Action::Cmd(c) => host::cmd(c),
                 Action::PlSelect(i) => host::pl_select(i),
+                Action::PlRange(f, n, i) => host::pl_select_range(f, n, i),
                 Action::PlPlay(i) => host::pl_play(i),
                 Action::PlCtxSelect(f, n) => host::pl_context_select(f, n),
                 Action::PlMove(to) => {

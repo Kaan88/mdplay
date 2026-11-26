@@ -9,6 +9,10 @@ const VK_RETURN: u32 = 0x0D;
 const VK_F4: u32 = 0x73;
 const VK_UP: u32 = 0x26;
 const VK_DOWN: u32 = 0x28;
+const VK_HOME: u32 = 0x24;
+const VK_END: u32 = 0x23;
+const VK_PRIOR: u32 = 0x21;
+const VK_NEXT: u32 = 0x22;
 
 /// A fresh app over a stopped fake host, 1100x700 at 100%.
 fn app() -> App {
@@ -1319,7 +1323,7 @@ fn the_list_keys_move_the_focus_select_and_play() {
     apply(&mut a);
 
     let page = playlist::page(playlist_area(&a));
-    assert!(a.key_down(0x22, Mods::NONE)); // PageDown
+    assert!(a.key_down(VK_NEXT, Mods::NONE)); // PageDown
     assert_eq!(queued(&a), [format!("PlSelect({})", 3 + page)]);
     apply(&mut a);
     assert_eq!(a.playlist.focus(), Some(3 + page));
@@ -1332,7 +1336,7 @@ fn the_list_keys_move_the_focus_select_and_play() {
     assert_eq!(queued(&a), ["PlSelect(99)"]);
     apply(&mut a);
 
-    assert!(a.key_down(0x21, Mods::NONE)); // PageUp from the end
+    assert!(a.key_down(VK_PRIOR, Mods::NONE)); // PageUp from the end
     assert_eq!(queued(&a), [format!("PlSelect({})", 99 - page)]);
     apply(&mut a);
 
@@ -1445,17 +1449,15 @@ fn a_divider_drag_that_grows_the_playlist_reads_the_rows_it_uncovers() {
 }
 
 #[test]
-fn a_modified_list_key_is_left_to_foobar2000() {
+fn a_ctrl_or_alt_list_key_is_left_to_foobar2000() {
+    // Shift is the list's own and extends the selection (D-052, `shift_down_extends_...`); Ctrl and
+    // Alt stay foobar2000's shortcuts, whatever they are bound to, and so does Shift+Enter.
     let mut a = app();
     fake_playlist(50);
     a.refresh();
     let (x, y) = row_point(&a, 2);
     click(&mut a, x as f32, y as f32);
     apply(&mut a);
-    let shift = Mods {
-        shift: true,
-        ..Mods::NONE
-    };
     let ctrl = Mods {
         ctrl: true,
         ..Mods::NONE
@@ -1464,12 +1466,23 @@ fn a_modified_list_key_is_left_to_foobar2000() {
         alt: true,
         ..Mods::NONE
     };
-    for mods in [shift, ctrl, alt] {
-        for vk in [VK_UP, VK_DOWN, 0x21, 0x22, 0x23, 0x24, VK_RETURN] {
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    for mods in [ctrl, alt] {
+        for vk in [
+            VK_UP, VK_DOWN, VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_RETURN,
+        ] {
             assert!(!a.key_down(vk, mods), "{vk:#x} with {mods:?} is a shortcut");
             assert!(queued(&a).is_empty(), "{vk:#x} with {mods:?} queued");
         }
     }
+    assert!(
+        !a.key_down(VK_RETURN, shift),
+        "Shift+Enter is no play of mdplay's"
+    );
+    assert!(queued(&a).is_empty());
     assert_eq!(a.playlist.focus(), Some(2), "nothing moved");
     // The bare key still belongs to the list.
     assert!(a.key_down(VK_DOWN, Mods::NONE));
@@ -5022,7 +5035,7 @@ fn page_keys_move_the_view_a_page_of_rows_and_land_on_an_item() {
     apply(&mut a);
     assert_eq!(a.playlist.focus(), Some(0));
     let top = a.playlist.item_rect(r, 0).expect("item 0's row").y;
-    assert!(a.key_down(0x22, Mods::NONE)); // PageDown
+    assert!(a.key_down(VK_NEXT, Mods::NONE)); // PageDown
     let target = a.playlist.focus().expect("a focused item");
     assert!(target > 0);
     assert_eq!(queued(&a), [format!("PlSelect({target})")]);
@@ -5040,7 +5053,7 @@ fn page_keys_move_the_view_a_page_of_rows_and_land_on_an_item() {
         now.y
     );
     // PageUp takes it back, up a page of rows and to the same item.
-    assert!(a.key_down(0x21, Mods::NONE));
+    assert!(a.key_down(VK_PRIOR, Mods::NONE));
     assert_eq!(a.playlist.focus(), Some(0));
     assert_eq!(a.playlist.scroll(), 0.0);
 }
@@ -5050,8 +5063,8 @@ fn page_keys_stop_at_both_ends_and_an_empty_playlist_takes_none() {
     let mut a = app();
     fake_playlist(0);
     a.refresh();
-    assert!(!a.key_down(0x22, Mods::NONE), "no playlist, no page");
-    assert!(!a.key_down(0x21, Mods::NONE));
+    assert!(!a.key_down(VK_NEXT, Mods::NONE), "no playlist, no page");
+    assert!(!a.key_down(VK_PRIOR, Mods::NONE));
 
     let mut a = app();
     grouped_playlist(60, 10);
@@ -5062,7 +5075,7 @@ fn page_keys_stop_at_both_ends_and_an_empty_playlist_takes_none() {
     apply(&mut a);
     assert_eq!(a.playlist.focus(), Some(0));
     // PageUp on the first row moves nothing and asks for nothing.
-    assert!(a.key_down(0x21, Mods::NONE));
+    assert!(a.key_down(VK_PRIOR, Mods::NONE));
     assert!(queued(&a).is_empty());
     assert_eq!(a.playlist.focus(), Some(0));
     assert_eq!(a.playlist.scroll(), 0.0);
@@ -5072,12 +5085,12 @@ fn page_keys_stop_at_both_ends_and_an_empty_playlist_takes_none() {
     assert_eq!(a.playlist.focus(), Some(59));
     let end = a.playlist.scroll();
     assert!(end > 0.0);
-    assert!(a.key_down(0x22, Mods::NONE));
+    assert!(a.key_down(VK_NEXT, Mods::NONE));
     assert!(queued(&a).is_empty(), "the last item is the end");
     assert_eq!(a.playlist.focus(), Some(59));
     assert_eq!(a.playlist.scroll(), end, "the view stays at the end");
     // And a page back up lands on an item with its row in view.
-    assert!(a.key_down(0x21, Mods::NONE));
+    assert!(a.key_down(VK_PRIOR, Mods::NONE));
     let back = a.playlist.focus().expect("an item");
     assert!(back < 59);
     assert_eq!(queued(&a), [format!("PlSelect({back})")]);
@@ -5101,31 +5114,42 @@ fn a_page_shorter_than_an_album_moves_inside_it() {
 }
 
 #[test]
-fn shift_with_a_page_key_moves_nothing_at_all() {
-    // mdplay's list keys take a bare key only; a modified one goes to foobar2000's shortcut
-    // manager, which binds no default shortcut to Shift+PageDown or Shift+PageUp, so the key moves
-    // no focus, selects nothing and queues nothing. Default UI's playlist extends the selection
-    // for it; mdplay does not, and this test records that it does not (D-050 leaves it open).
+fn shift_with_a_page_key_extends_the_selection() {
+    // The test this replaces asserted that Shift with a page key moved nothing (the old
+    // behaviour); it now extends the selection from its anchor, as Default UI's playlist does
+    // (D-052). The page is a page of rows, D-050's.
     let mut a = app();
     grouped_playlist(60, 10);
+    fake::with(|h| h.pl_focus = 40);
     a.refresh();
-    let (x, y) = row_point(&a, 1);
-    click(&mut a, x as f32, y as f32);
+    // Scrolled to the end so a late item's own row is in view: the headers mean a row is no item
+    // (D-050).
+    let r = playlist_area(&a);
+    assert!(a.playlist.scroll_by(1000.0, r));
+    a.reload_playlist();
+    let row = a
+        .playlist
+        .item_rect(playlist_area(&a), 50)
+        .expect("item 50 has a row");
+    click(&mut a, row.cx(), row.cy());
     apply(&mut a);
+    assert_eq!(a.playlist.focus(), Some(50));
     let shift = Mods {
         shift: true,
         ctrl: false,
         alt: false,
     };
-    for vk in [0x21, 0x22, VK_UP, VK_DOWN] {
-        assert!(!a.key_down(vk, shift), "{vk:#x} is not mdplay's");
-    }
-    assert!(queued(&a).is_empty(), "nothing selected, nothing asked");
-    assert_eq!(a.playlist.focus(), Some(0), "the focus stood still");
-    assert_eq!(a.playlist.scroll(), 0.0, "and so did the view");
-    // The bare key, on the other hand, is the list's own and moves the page.
-    assert!(a.key_down(0x22, Mods::NONE));
-    assert!(a.playlist.focus().is_some_and(|f| f > 0));
+    assert!(a.key_down(VK_PRIOR, shift), "Shift+PageUp is the list's");
+    let target = a.playlist.focus().expect("the new focus");
+    assert!(target < 50, "{target}");
+    assert_eq!(
+        queued(&a),
+        [format!("PlRange({target}, {}, {target})", 50 - target + 1)],
+        "the range runs up to the anchor, focused at the moved end"
+    );
+    apply(&mut a);
+    assert_eq!(selected_items(), (target..=50).collect::<Vec<_>>());
+    assert_eq!(focused(), target as i32);
 }
 
 #[test]
@@ -5643,4 +5667,211 @@ fn files_dragged_over_the_rows_hold_the_view_as_a_row_drag_does() {
         a.playlist.item_rect(playlist_area(&a), 160).is_some(),
         "followed once the drag is gone"
     );
+}
+
+/// The items the fake host has selected, in order.
+fn selected_items() -> Vec<usize> {
+    fake::with(|h| {
+        h.pl_selected
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| **s)
+            .map(|(i, _)| i)
+            .collect()
+    })
+}
+
+/// The fake host's focus.
+fn focused() -> i32 {
+    fake::with(|h| h.pl_focus)
+}
+
+#[test]
+fn shift_down_extends_the_selection_from_its_anchor() {
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 2);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(selected_items(), [2], "the click anchors on item 2");
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    for n in 1..=3 {
+        assert!(a.key_down(VK_DOWN, shift));
+        apply(&mut a);
+        assert_eq!(
+            selected_items(),
+            (2..=2 + n).collect::<Vec<_>>(),
+            "down {n}"
+        );
+        assert_eq!(focused(), 2 + n as i32, "the focus moved");
+    }
+    // One call for the whole range, with the anchor's end first and the focus at the moved end.
+    assert_eq!(
+        calls_of("pl_select_range"),
+        [
+            "pl_select_range 2 2 3",
+            "pl_select_range 2 3 4",
+            "pl_select_range 2 4 5"
+        ]
+    );
+    // Shift+Up shrinks it back towards the anchor, one item a press.
+    for n in 1..=2 {
+        assert!(a.key_down(VK_UP, shift));
+        apply(&mut a);
+        assert_eq!(selected_items(), (2..=5 - n).collect::<Vec<_>>(), "up {n}");
+        assert_eq!(focused(), 5 - n as i32);
+    }
+    // Back at the anchor's own item, the range is that one item.
+    assert!(a.key_down(VK_UP, shift));
+    apply(&mut a);
+    assert_eq!(selected_items(), [2]);
+    assert_eq!(focused(), 2);
+    // One more carries the focus past the anchor and the range grows the other way: the anchor
+    // stays where it is, as Default UI's list does.
+    assert!(a.key_down(VK_UP, shift));
+    apply(&mut a);
+    assert_eq!(selected_items(), [1, 2]);
+    assert_eq!(focused(), 1);
+}
+
+#[test]
+fn shift_page_down_takes_the_range_across_album_headers() {
+    let mut a = app();
+    grouped_playlist(60, 10);
+    a.refresh();
+    assert!(
+        a.playlist.rows() > a.playlist.count(),
+        "the album headers are in the row map"
+    );
+    let (x, y) = row_point(&a, 1);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(a.playlist.focus(), Some(0));
+    let page = playlist::page(playlist_area(&a));
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(VK_NEXT, shift)); // Shift+PageDown
+    let target = a.playlist.focus().expect("the new focus");
+    assert_eq!(
+        Some(target),
+        a.playlist.page_item(0, page, true),
+        "the focus moves a page of rows, headers counted (D-050)"
+    );
+    apply(&mut a);
+    assert_eq!(selected_items(), (0..=target).collect::<Vec<_>>());
+    assert_eq!(focused(), target as i32);
+    assert!(target > 5, "the range crossed an album header: {target}");
+}
+
+#[test]
+fn shift_home_and_end_take_the_range_to_the_ends() {
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 5);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(a.playlist.focus(), Some(5), "a flat view's row is its item");
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(VK_END, shift));
+    apply(&mut a);
+    assert_eq!(selected_items(), (5..=29).collect::<Vec<_>>());
+    assert_eq!(focused(), 29);
+    assert!(a.key_down(VK_HOME, shift));
+    apply(&mut a);
+    assert_eq!(selected_items(), (0..=5).collect::<Vec<_>>());
+    assert_eq!(focused(), 0);
+}
+
+#[test]
+fn a_bare_key_after_a_shift_range_collapses_it_and_moves_the_anchor() {
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 2);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    for _ in 0..3 {
+        a.key_down(VK_DOWN, shift);
+    }
+    apply(&mut a);
+    assert_eq!(selected_items(), [2, 3, 4, 5]);
+    // A bare key selects its one item and becomes the anchor.
+    assert!(a.key_down(VK_DOWN, Mods::NONE));
+    apply(&mut a);
+    assert_eq!(selected_items(), [6]);
+    assert_eq!(focused(), 6);
+    // Shift now extends from item 6, not from 2.
+    assert!(a.key_down(VK_DOWN, shift));
+    apply(&mut a);
+    assert_eq!(selected_items(), [6, 7]);
+    assert_eq!(focused(), 7);
+}
+
+#[test]
+fn shift_click_then_shift_down_extend_from_the_same_anchor() {
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 4);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    // A Shift click on item 8 selects the range between and focuses what was clicked.
+    let (sx, sy) = row_point(&a, 8);
+    a.mouse_move(sx, sy, false);
+    a.mouse_down_mods(
+        sx,
+        sy,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    );
+    a.mouse_up(sx, sy);
+    apply(&mut a);
+    assert_eq!(selected_items(), (4..=8).collect::<Vec<_>>());
+    assert_eq!(focused(), 8);
+    // And Shift+Down goes on from the same anchor, not from the click's own item.
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert!(a.key_down(VK_DOWN, shift));
+    apply(&mut a);
+    assert_eq!(selected_items(), (4..=9).collect::<Vec<_>>());
+    assert_eq!(focused(), 9);
+}
+
+#[test]
+fn shift_with_the_list_keys_on_an_empty_playlist_does_nothing() {
+    let mut a = app();
+    fake_playlist(0);
+    a.refresh();
+    // The keys are the list's (it was clicked while it had items) and then the playlist empties.
+    a.playlist_keys = true;
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    for vk in [VK_UP, VK_DOWN, VK_PRIOR, VK_NEXT, VK_HOME, VK_END] {
+        assert!(
+            !a.key_down(vk, shift),
+            "{vk:#x} is nobody's without a playlist"
+        );
+    }
+    assert!(queued(&a).is_empty());
+    assert!(calls_of("pl_select_range").is_empty());
 }

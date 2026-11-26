@@ -63,6 +63,9 @@ pub enum Action {
     Cmd(i32),
     /// Select and focus an item of the active playlist.
     PlSelect(usize),
+    /// Make `count` items from `first` the selection and focus one of them: Shift with the list
+    /// keys or a Shift click, one host call for the whole range (D-052).
+    PlRange(usize, usize, usize),
     /// Play an item of the active playlist.
     PlPlay(usize),
     /// Make `count` items from `first` the selection, as a right press does (D-020).
@@ -632,6 +635,9 @@ pub struct App {
     /// A playing row asked for (show now playing) while the groups were still building: shown again
     /// when they land, and dropped by any scroll of the user's in between (D-050).
     show_playing_pending: bool,
+    /// The item Shift extends the selection from: the one last clicked, right-clicked or moved to
+    /// without Shift (D-052).
+    sel_anchor: Option<usize>,
     /// The item the last new-track event was about: the same item announced again (Repeat (track))
     /// is no new track, while a read that already saw it is no reason to skip the follow (D-050).
     last_followed: Option<usize>,
@@ -754,6 +760,7 @@ impl App {
             playlist: Playlist::default(),
             playlist_keys: false,
             show_playing_pending: false,
+            sel_anchor: None,
             last_followed: None,
             menu: None,
             ctx: None,
@@ -1167,6 +1174,8 @@ impl App {
                 // (value 1) moves no item and keeps it.
                 if value != host::EV_PLAYLIST_INFO {
                     self.last_followed = None;
+                    // The items moved: the anchor names another item now (D-052).
+                    self.sel_anchor = None;
                 }
             }
             // A stopped player's next track is a new start, not the same one announced again.
@@ -2183,6 +2192,20 @@ impl App {
             Hit::Playlist => {
                 self.playlist_keys = true;
                 if let Some(r) = self.playlist_rect() {
+                    // A Shift click extends from the anchor as the keys do, and starts no drag
+                    // (D-052). On the scrollbar and on a header it is no row's press: as before.
+                    if mods.shift
+                        && !self.playlist.on_scrollbar(r, x, y)
+                        && let Some(item) = self.playlist.row_at(r, x, y)
+                    {
+                        let anchor = self
+                            .sel_anchor
+                            .or_else(|| self.playlist.focus())
+                            .unwrap_or(item);
+                        self.select_span(anchor, item);
+                        self.pressed = Hit::None;
+                        return;
+                    }
                     match self.playlist.press(r, x, y) {
                         Some(row) => self.row_press(row, x, y),
                         // A press on the scrollbar moved the view even if no drag follows: the
@@ -2260,10 +2283,23 @@ impl App {
         }
     }
 
-    /// Selects one playlist row here and now, and asks foobar2000 to match.
+    /// Selects one playlist row here and now, and asks foobar2000 to match. It becomes the anchor
+    /// Shift extends from (D-052).
     fn select_row(&mut self, row: usize) {
         self.playlist.mark_selected(row);
+        self.sel_anchor = Some(row);
         self.pending.push(Action::PlSelect(row));
+        self.dirty = true;
+    }
+
+    /// Selects the items from `anchor` to `target` (either order) and focuses `target`: what Shift
+    /// with the list keys and a Shift click do, as Default UI's playlist does. One host call for
+    /// the whole range; the anchor stays where it was (D-052).
+    fn select_span(&mut self, anchor: usize, target: usize) {
+        let first = anchor.min(target);
+        let count = anchor.max(target) - first + 1;
+        self.playlist.mark_range(first, count, target);
+        self.pending.push(Action::PlRange(first, count, target));
         self.dirty = true;
     }
 
@@ -2569,16 +2605,20 @@ impl App {
             // The list keys are off while editing; the mode's own keys are consumed here.
             return self.edit_key(vk, mods);
         }
-        if mods != Mods::NONE {
+        // Shift is the list's own: with the arrows, the pages, Home and End it extends the
+        // selection from its anchor, as Default UI's playlist does (D-052). Ctrl and Alt stay
+        // foobar2000's shortcuts, so everything they are bound to is untouched.
+        if mods.ctrl || mods.alt {
             return false;
         }
-        self.list_keys(vk)
+        self.list_keys(vk, mods.shift)
     }
 
     /// The list keys, when the playlist is what the keyboard is pointed at. Arrow, page, Home and
     /// End move the focus and select, Enter plays: all of it through foobar2000's own playlist, so
-    /// its default action runs. Returns whether the key was consumed.
-    fn list_keys(&mut self, vk: u32) -> bool {
+    /// its default action runs. With `shift` the move selects the range from the anchor to the new
+    /// focus instead of the one item (D-052). Returns whether the key was consumed.
+    fn list_keys(&mut self, vk: u32, shift: bool) -> bool {
         const VK_RETURN: u32 = 0x0D;
         const VK_PRIOR: u32 = 0x21;
         const VK_NEXT: u32 = 0x22;
@@ -2610,7 +2650,8 @@ impl App {
             VK_NEXT => self.playlist.page_item(at, page, true).unwrap_or(at),
             VK_HOME => 0,
             VK_END => last,
-            VK_RETURN => {
+            // Shift and Enter play nothing of mdplay's: whatever foobar2000 binds it to runs.
+            VK_RETURN if !shift => {
                 self.pending.push(Action::PlPlay(at));
                 self.dirty = true;
                 return true;
@@ -2618,16 +2659,27 @@ impl App {
             _ => return false,
         };
         let moved = self.playlist.focus() != Some(target);
-        if moved {
+        if shift {
+            // The anchor is the item last reached without Shift, or the focus when there is none
+            // yet (the keyboard's first Shift key after a playlist switch, say).
+            let anchor = self
+                .sel_anchor
+                .or_else(|| self.playlist.focus())
+                .unwrap_or(target);
+            self.select_span(anchor, target);
+        } else if moved {
             self.select_row(target);
         }
+        // Whatever queued an action is read back by its own refresh; only a key that queued
+        // nothing reads the rows it brought into view here.
+        let queued_to_host = moved || shift;
         let paged = matches!(vk, VK_PRIOR | VK_NEXT) && self.playlist.scroll_by(page_rows, r);
         if self.playlist.reveal(r) || paged {
             self.cancel_show_playing();
             self.dirty = true;
             // A key that only scrolls back to the focus queues nothing, so no refresh follows:
             // read the selection for the rows it brought into view here.
-            if !moved {
+            if !queued_to_host {
                 self.reload_playlist();
             }
         }
@@ -2762,11 +2814,14 @@ impl App {
                 if !self.playlist.is_selected(i) {
                     self.playlist.mark_selected(i);
                 }
+                self.sel_anchor = Some(i);
                 self.pending.push(Action::PlCtxSelect(i, 1));
             }
             Some(playlist::rows::Row::Header(g)) => {
-                // A header means its album, as Default UI's list treats it.
+                // A header means its album, as Default UI's list treats it; Shift extends from its
+                // first item then (D-052).
                 if let Some((start, len)) = self.playlist.group_range(g) {
+                    self.sel_anchor = Some(start);
                     self.pending.push(Action::PlCtxSelect(start, len));
                 }
             }
@@ -2964,6 +3019,7 @@ impl App {
             for act in &acts {
                 match act {
                     Action::PlSelect(i) => host::pl_select(*i),
+                    Action::PlRange(f, n, i) => host::pl_select_range(*f, *n, *i),
                     Action::PlPlay(i) => host::pl_play(*i),
                     Action::PlCtxSelect(f, n) => host::pl_context_select(*f, *n),
                     Action::PlMove(to) => {

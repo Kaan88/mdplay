@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 148] = [
+const NAMES: [&str; 149] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -41,6 +41,7 @@ const NAMES: [&str; 148] = [
     "playlist-grouped-150",
     "playlist-page-down",
     "playlist-now-playing",
+    "playlist-shift-range",
     "playlist-art",
     "playlist-art-scrolled",
     "playlist-art-pending",
@@ -880,6 +881,34 @@ fn the_shots_render_and_each_state_looks_different() {
     a.show_now_playing();
     a.apply_actions();
     shot("playlist-now-playing", &mut a);
+
+    // A Shift range (D-052): a click anchors on item 0, and Shift+PageDown moves the focus a page of
+    // rows down — the headers on the way taking rows, D-050 — and selects from the anchor to it.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[], -1, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a
+        .playlist_rect()
+        .expect("the default layout has a playlist");
+    click_at(&mut a, r.x + 40.0, r.y + 1.5 * crate::playlist::ROW_H);
+    a.apply_actions();
+    assert_eq!(a.playlist.focus(), Some(0));
+    assert!(a.key_down(
+        0x22,
+        crate::ui::Mods {
+            shift: true,
+            ctrl: false,
+            alt: false
+        }
+    ));
+    a.apply_actions();
+    let end = a.playlist.focus().expect("the focus moved with the range");
+    assert!(end > 12, "the range crossed an album header: {end}");
+    // Scrolled back to the top so the shot shows the whole range and the header it crosses (the
+    // keys left the view a page down, as the page keys do, D-050); the selection is untouched.
+    assert!(a.playlist.scroll_by(-1000.0, r));
+    a.reload_playlist();
+    shot("playlist-shift-range", &mut a);
 
     // The covers (D-021): a full album, a one-track one and a three-track one padded, an album with
     // no art (a blank column), a wide cover letterboxed in its square, a transparent PNG, a playing

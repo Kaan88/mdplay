@@ -118,6 +118,9 @@ int32_t mdp_host_pl_group_text(int32_t index, const char* script, char* buf, int
 int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap);
 // Selects item `index` alone, focuses it and makes foobar2000 show it; plays it.
 void    mdp_host_pl_select(int32_t index);
+// Make the items `first .. first + count - 1` the whole selection and focus `focus` (one of them,
+// or `first` when it is outside), in one call: Shift with the list keys and a Shift click (D-052).
+void    mdp_host_pl_select_range(int32_t first, int32_t count, int32_t focus);
 void    mdp_host_pl_play(int32_t index);
 
 // ---- dragging in the playlist (Phase 3, D-036) ----------------------------------------------

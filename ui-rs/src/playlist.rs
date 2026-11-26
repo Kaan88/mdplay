@@ -135,9 +135,10 @@ pub struct Playlist {
     text: HashMap<usize, Vec<Cached>>,
     /// The Painter scale the cached widths were measured at.
     wscale: Cell<f32>,
-    /// A selection made here that the host has not confirmed yet: while it is set, that row alone
-    /// is drawn selected and focused, so a click shows at once instead of after the round trip.
-    overlay: Option<usize>,
+    /// A selection made here that the host has not confirmed yet, as (first item, count, focused
+    /// item): a click's one item or Shift's range, drawn as the host's own reply will be, so the
+    /// press or the key shows at once instead of after the round trip (D-052).
+    overlay: Option<(usize, usize, usize)>,
     /// A scrollbar drag in progress: the pointer's distance from the thumb's top.
     drag: Option<f32>,
     /// The drop marker a row drag shows, while one is moving.
@@ -598,9 +599,10 @@ impl Playlist {
         self.count
     }
 
-    /// The focused item as drawn: a click's own selection until the host confirms it.
+    /// The focused item as drawn: a click's or a Shift range's own focus until the host confirms
+    /// it.
     pub fn focus(&self) -> Option<usize> {
-        self.overlay.or(self.focus)
+        self.overlay.map(|o| o.2).or(self.focus)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -645,8 +647,8 @@ impl Playlist {
     }
 
     pub fn is_selected(&self, item: usize) -> bool {
-        if let Some(o) = self.overlay {
-            return o == item;
+        if let Some((first, count, _)) = self.overlay {
+            return item >= first && item - first < count;
         }
         item.checked_sub(self.sel_first)
             .and_then(|k| self.sel.get(k))
@@ -701,8 +703,18 @@ impl Playlist {
     /// Shows `item` as the selected and focused one at once; the caller asks the host to match.
     pub fn mark_selected(&mut self, item: usize) {
         if item < self.count {
-            self.overlay = Some(item);
+            self.overlay = Some((item, 1, item));
             self.focus = Some(item);
+        }
+    }
+
+    /// Shows the items `first..first + count` as selected and `focus` as focused at once; the
+    /// caller asks the host to match. What Shift with the keys and a Shift click draw before
+    /// foobar2000's reply comes back (D-052).
+    pub fn mark_range(&mut self, first: usize, count: usize, focus: usize) {
+        if first < self.count && count > 0 && focus < self.count {
+            self.overlay = Some((first, count, focus));
+            self.focus = Some(focus);
         }
     }
 

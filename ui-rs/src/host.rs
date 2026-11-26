@@ -34,6 +34,8 @@ unsafe extern "C" {
     -> i32;
     fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32) -> i32;
     fn mdp_host_pl_select(index: i32);
+    // Select a range and focus one item of it (D-052).
+    fn mdp_host_pl_select_range(first: i32, count: i32, focus: i32);
     fn mdp_host_pl_play(index: i32);
     fn mdp_host_pl_context_select(first: i32, count: i32);
     fn mdp_host_pl_move_selection(to: i32) -> i32;
@@ -567,6 +569,17 @@ pub fn pl_selection(first: usize, count: usize) -> Option<(usize, Vec<bool>)> {
 pub fn pl_select(index: usize) {
     if let Ok(i) = i32::try_from(index) {
         unsafe { mdp_host_pl_select(i) }
+    }
+}
+/// Makes the items `first..first + count` the whole selection and focuses `focus` (one of them),
+/// in one call: Shift with the list keys and a Shift click (D-052).
+pub fn pl_select_range(first: usize, count: usize, focus: usize) {
+    if let (Ok(f), Ok(n), Ok(i)) = (
+        i32::try_from(first),
+        i32::try_from(count),
+        i32::try_from(focus),
+    ) {
+        unsafe { mdp_host_pl_select_range(f, n, i) }
     }
 }
 /// Plays item `index` through foobar2000's own default action.
@@ -1270,6 +1283,25 @@ pub mod fake {
                 unsafe { buf.add(i).write(u8::from(on)) };
             }
             h.pl.len() as i32
+        })
+    }
+    pub unsafe fn mdp_host_pl_select_range(first: i32, count: i32, focus: i32) {
+        with(|h| {
+            h.calls
+                .push(format!("pl_select_range {first} {count} {focus}"));
+            let n = h.pl.len() as i32;
+            if first < 0 || count <= 0 || first >= n {
+                return;
+            }
+            let cnt = count.min(n - first);
+            for (i, s) in h.pl_selected.iter_mut().enumerate() {
+                *s = i as i32 >= first && (i as i32) < first + cnt;
+            }
+            h.pl_focus = if focus >= 0 && focus < n {
+                focus
+            } else {
+                first
+            };
         })
     }
     pub unsafe fn mdp_host_pl_select(index: i32) {

@@ -523,6 +523,23 @@ pub unsafe extern "C" fn mdp_host_pl_select(index: i32) {
     });
 }
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_pl_select_range(first: i32, count: i32, focus: i32) {
+    with(|s| {
+        let (f, n) = (first.max(0) as usize, count.max(0) as usize);
+        for (i, x) in s.selected.iter_mut().enumerate() {
+            *x = i >= f && i < f + n;
+        }
+        if n > 0 && f < s.selected.len() {
+            s.focus = if focus >= 0 && (focus as usize) < s.selected.len() {
+                focus
+            } else {
+                first
+            };
+        }
+        s.events.push((EV_SELECTION, 0.0));
+    });
+}
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_play(index: i32) {
     if let Ok(i) = usize::try_from(index) {
         play_item(i);

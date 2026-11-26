@@ -681,6 +681,20 @@ void mdp_host_pl_select(int32_t index) { MDP_TRY
 	pm->activeplaylist_ensure_visible((t_size)index);
 MDP_CATCH_VOID
 }
+void mdp_host_pl_select_range(int32_t first, int32_t count, int32_t focus) { MDP_TRY
+	if (first < 0 || count <= 0 || !has_active_playlist()) return;
+	auto pm = playlist_manager::get();
+	const t_size n = pm->activeplaylist_get_item_count();
+	if ((t_size)first >= n) return;
+	const t_size cnt = std::min((t_size)count, n - (t_size)first);
+	// One call for the whole range, as a right press selects an album (D-020); the focus is the end
+	// Shift moved to, which foobar2000 is asked to show as the bare keys ask it to.
+	pm->activeplaylist_set_selection(bit_array_true(), bit_array_range((t_size)first, cnt));
+	const t_size f = focus >= 0 && (t_size)focus < n ? (t_size)focus : (t_size)first;
+	pm->activeplaylist_set_focus_item(f);
+	pm->activeplaylist_ensure_visible(f);
+MDP_CATCH_VOID
+}
 void mdp_host_pl_play(int32_t index) { MDP_TRY
 	if (index < 0 || !has_active_playlist()) return;
 	auto pm = playlist_manager::get();
