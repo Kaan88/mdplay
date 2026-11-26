@@ -773,7 +773,8 @@ impl Playlist {
         std::mem::replace(&mut self.insert, insert) != insert
     }
 
-    #[cfg(test)]
+    /// The drop marker the view shows, if any: a row drag's or a file drag's (D-036, D-051). The
+    /// app asks it whether the user is holding the view (D-050).
     pub fn insert(&self) -> Option<Insert> {
         self.insert
     }

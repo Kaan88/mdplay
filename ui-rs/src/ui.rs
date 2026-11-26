@@ -1227,11 +1227,13 @@ impl App {
 
     /// Whether the user is holding the view in a way a new track must not move, and a show-now-
     /// playing request must not answer: a row or a tab drag, the scrollbar's thumb, a name being
-    /// typed, or Layout Editing Mode (D-050).
+    /// typed, Layout Editing Mode, or files dragged from Explorer over the rows — whose marker
+    /// would move under the pointer with the scroll (D-050, D-051).
     pub fn view_held(&self) -> bool {
         self.row_dragging()
             || self.pls_dragging()
             || self.playlist.is_dragging()
+            || self.playlist.insert().is_some()
             || self.rename.is_some()
             || self.editing
     }

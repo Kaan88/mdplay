@@ -5607,3 +5607,40 @@ fn show_now_playing_switches_no_playlist_while_the_view_is_held() {
     assert_eq!(calls_of("pls_activate"), ["pls_activate 2"]);
     assert!(a.playlist.item_rect(playlist_area(&a), 120).is_some());
 }
+
+#[test]
+fn files_dragged_over_the_rows_hold_the_view_as_a_row_drag_does() {
+    // A file drag's marker would move under the pointer with the scroll, and a show-now-playing
+    // would answer under it, so the view is held while files hover the rows (D-050, D-051).
+    let mut a = app();
+    fake_playlist(200);
+    fake::with(|h| {
+        h.pl_playing = 3;
+        h.cursor_follows = true;
+    });
+    a.refresh();
+    a.event(host::EV_NEW_TRACK, 0.0);
+    let (px, py) = {
+        let r = playlist_area(&a);
+        ((r.x + 40.0) as i32, (r.y + 40.0) as i32)
+    };
+    a.wheel(px, py, -100.0);
+    let away = a.playlist.scroll();
+    assert!(a.files_drag_over(px, py + 200), "the files would land here");
+    assert!(a.view_held());
+    fake::with(|h| h.pl_playing = 150);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert_eq!(a.playlist.scroll(), away, "the marker stays where it is");
+    a.show_now_playing();
+    apply(&mut a);
+    assert_eq!(a.playlist.scroll(), away, "and nothing is shown under it");
+    // The drag leaves: the next track is followed again.
+    a.files_drag_leave();
+    assert!(!a.view_held());
+    fake::with(|h| h.pl_playing = 160);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(
+        a.playlist.item_rect(playlist_area(&a), 160).is_some(),
+        "followed once the drag is gone"
+    );
+}
