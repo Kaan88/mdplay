@@ -88,7 +88,12 @@ playlist is clicked, a scrollbar press reads the rows it jumped to, a resize and
 the rows that came into view, a tab or a layout that newly shows the playlist reads its rows at
 once, the scrollbar drags, an event drops edited titles, `MDP_EV_GROUPS` regroups and keeps the
 cells, a click or a double click on a header selects and plays nothing, Down steps over a header
-onto the next album), the right-click menu in the app (what a right press selects, what the release
+onto the next album, Page Up/Down moving a page of rows and landing on an item with both ends and
+an empty list, a short page inside one album, Shift moving nothing, a new track followed only when
+the row before it was on screen or the preference is on — never for an info change, a repeat, a stop,
+a removal onto the old index, a held view or a file drag's marker — and `show_now_playing`
+activating, centring, switching nothing while held and dropping a request on a scroll), the
+right-click menu in the app (what a right press selects, what the release
 asks for, Shift for the full menu, the menu key at the focused row, a right press elsewhere closing
 and reopening, what closes and releases it: a choice, Esc, a press outside, a playlist or selection
 change, deactivation, a resize or new scale, an older menu's run or close doing nothing), album art in the window (`MDP_EV_ART` installs and
@@ -142,11 +147,20 @@ groups (flat with no map, the old headers kept at the same count, nothing asked 
 the scroll limit counting headers, revealing an album's first item with its header, the top item
 kept and the first header shown when the groups arrive, the selection read for items rather than
 rows, a header never drawn selected, a map built for another count, a cell cut on a character, and
-that `host.rs`'s event numbers and limits match `mdplay_abi.h`; and, for album art, pad rows after
+that `host.rs`'s event numbers and limits match `mdplay_abi.h` (D-050's `MDP_EV_TRACK_INFO` among
+them); and, for album art, pad rows after
 a short album and not a long one, rows and groups across the pads, a press on a pad selecting
 nothing, the column only in a grouped view wide enough for it, a cover drawn below its header and
 cut at the list's top, requests only for albums on screen and at most eight a load, an album
 without art asked once, and a scale change asking at the new size.
+
+There are 5 in `ui-rs/src/ui/rowdrag_tests.rs` for a file drag (D-051): files over a row, a header
+(and below the rows), and over an empty playlist each showing the marker where the drop would insert
+them, the marker taken away on a leave or a drop, and a drop landing where its marker showed. And 5
+more of the drop target alone in `win.rs` over a fake `IDataObject`: what it answers
+`QueryInterface`, a drag taken only when it carries files the source offers and the app takes, a
+refusal leaving no marker, the marker a drag over the rows sets (and the drop using it), and the
+reference count freeing the target once.
 
 There are 17 in `ui-rs/src/art/tests.rs`: a colour, a wide and a one-channel JPEG and an RGBA PNG
 decoded and fitted, a truncated JPEG and a WebP refused, a JPEG over the pixel bound refused from
@@ -186,7 +200,8 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The twenty-eight states, in the order they are rendered: `stopped`, `playing`, `seek-drag`,
+The 148 states, in the order they are rendered (the first of them here, the rest by group below):
+`stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,
 `layout-splitter-drag`, `layout-tabs`, `layout-tab-hover`, `layout-tab-click`, `playlist-empty`,
@@ -224,7 +239,12 @@ three albums at 1100x700, a square cover, a wide one letterboxed and a greyscale
 albums padded so the next header sits below the cover, and the playing mark in the cells;
 `playlist-art-scrolled` the same scrolled so the first cover is cut at the list's top;
 `playlist-art-pending` the covers still loading, the column blank; `playlist-art-150`
-`playlist-art` at 150%. Layout Editing Mode: `layout-edit` the banner, the accent frames, the
+`playlist-art` at 150%. Drag and drop: `playlist-drag` the two selected tracks of Low's album held
+over Nadia Reid's sixth, the marker below it; `playlist-drop-marker` files dragged from Explorer
+over the upper half of a row, the marker above it (D-051); `playlist-drop-marker-end` below the last
+row of a flat list, the marker under it; `playlist-drop-marker-empty` files over an empty playlist,
+the marker at its top; `playlist-drop-marker-150` the first at 150%; `playlist-drop-marker-light`
+the same on Light. Layout Editing Mode: `layout-edit` the banner, the accent frames, the
 chips and the tabs; `layout-edit-menu` the layout menu on the playlist with Split right open;
 `layout-edit-drag` Album art held over the right half of the tab stack, the preview shown;
 `layout-edit-confirm` the reset question in the banner; `layout-edit-150` `layout-edit` at 150%;

@@ -1657,3 +1657,99 @@ the picker covers the rows; shared PR #30 answers it there, and the pin moves to
 
 Would overturn it: shared answering the picker's cursor differently (a handle, a text caret), or a
 row that keeps its caret under the picker on purpose.
+
+## D-050. A page is a page of rows; the playing row is followed and shown
+
+**2026-11-26.** STATE.md's Phase 1 gaps held two the playlist view still owed: Page Up/Down moved a
+page of *items* (the headers and the pads between albums take rows too), and the playing row was
+never scrolled into view while `show_now_playing` did nothing.
+
+- **What:** a page key moves the focus a page of view rows — its row moved by `page` rows, held
+  inside the playlist, a header or pad row stepped over, down first — lands on an item, and the view
+  scrolls the same page, so the focused row keeps its place and the list moves under it. A new track
+  brings its row into view — the least that brings it whole — only when the item itself is new
+  (`last_followed`, cleared by a stop and by a structural `EV_PLAYLIST`: a removal above it, an
+  insert, a sort, a switch), when the row that played before it was whole on screen or foobar2000's
+  own "cursor follows playback" is on, and when the user is not holding the view (a row or tab drag,
+  the scrollbar's thumb, a drop marker, a name being typed, Layout Editing Mode). A tag write is its
+  own event and no new track; Repeat (track) announces the same item and moves nothing.
+  `show_now_playing` makes the playing playlist active — nothing at all while the view is held —
+  then centres the playing row when it was not whole in view; on a playlist whose groups are still
+  building on a worker it keeps the request and answers it again, centred, when they land, and a
+  scroll, a press on a row, a drag or a held view in between drops it.
+- **How:** `RowMap::nearest_item`/`page_item` are pure row arithmetic; `Playlist::page_item,
+  was_playing_visible, reveal_playing, show_playing, centre_playing` sit on them; `App` decides,
+  with `last_followed`, `prev_playing` (the item that last played, kept across a stop) and
+  `show_playing_pending`/`groups_pending`. The shim reports a track's info and stream-title changes
+  as their own event, `MDP_EV_TRACK_INFO` (14), so a tag or statistics write is no new track, and
+  answers the preference through one new entry, `mdp_host_cfg_cursor_follows` (a `config_object`
+  read under `MDP_TRY`, asked once per new track). `mdp_ui_show_now_playing` keeps its
+  `catch_unwind` guard, latches a request that arrives while the app is borrowed (`apply_show_now`)
+  and queues an action, so the host calls run with the app unborrowed. Nothing on the launch path,
+  no timer.
+- **Measured** (`vs-dui.ps1 -Items 20000 -Seconds 20 -Starts 3 -Runs 2`, testbed-p7, at fd043d7,
+  20 000 items cycling 24 silent 240 s tracks): `ui_init` 19.87/18.48/20.43 and 20.24/17.20/16.48 ms
+  warm, 1.2–5.6 above D-049's 14.8/15.3 and within run-to-run noise — nothing this decision adds is
+  on the launch path; the window up 26–58 ms against Default UI's 56–688; private memory +5.3/+5.0
+  MiB stopped, +8.0/+7.7 playing, +7.6/+7.3 paused (D-049 +5.3/+7.3/+7.2); CPU over 20 s stopped
+  16/0 ms, playing 156/125, paused 16/16 against 31, 563/547 and 172/125. No cold first start was
+  captured. The new shots paint in 1.01 ms (`playlist-page-down`) and 1.11 (`playlist-now-playing`),
+  under the 8 ms.
+- Tests: twenty-two new or changed, each probed by reverting its fix — row arithmetic over headers and
+  pads, pages by rows with albums, a short page inside one album, both ends, an empty list, Shift
+  moving nothing, a read that already saw the item, Repeat (track), a tag write, a removal above the
+  playing row, Stop then Play, the preference's own branch, a held view (thumb, row drag, rename,
+  Layout Editing Mode), the groups landing, the file drag's marker, and `show_now_playing`
+  activating, centring, leaving a visible row alone, switching no playlist while held and
+  cancelling on a scroll; and the latch across a borrowed turn. 851 tests; shots
+  `playlist-page-down` and `playlist-now-playing`; the DLL 4288 KB.
+- **Not done:** Shift with the arrows or the pages extends no selection (mdplay's list keys take a
+  bare key only and foobar2000 binds none); the shim's `MDP_EV_TRACK_INFO` has no test of its own
+  (`pure_test` reaches no `play_callback`). Not seen: foobar2000 itself — the preference's effect
+  and Default UI's own rule were not watched.
+
+Would overturn it: Default UI proving to page differently at an edge, the owner wanting the follow
+always or never, or a report that the follow moves a view the user was reading.
+
+## D-051. A file drag over the playlist shows where it would land
+
+**2026-11-26.** D-036 left "no marker while files are dragged over" open: `WM_DROPFILES` arrives
+only at the drop, and Windows tells a window nothing of a drag before it unless the window is OLE's
+drop target.
+
+- **What:** the window is OLE's drop target — a hand-written `IDropTarget` in `win.rs` (no new
+  dependency; `windows-sys` gains two features), registered at create and revoked at destroy. The
+  target decides only the effect: `DragEnter`/`DragOver` answer Copy only when the data object
+  offers `CF_HDROP`, the source offers a copy and the app would take the drop (the Look dialog, the
+  palette and Layout Editing Mode refuse it), and send the point as `WM_DROP_OVER`; a refusal
+  answers NONE and sends `WM_DROP_LEAVE` too, so a marker an earlier move showed does not outlive
+  it. `DragLeave` sends `WM_DROP_LEAVE`; `Drop` reads the names from a `TYMED_HGLOBAL` medium only
+  and sends `WM_DROP_FILES`, and answers NONE when it read none, whatever Enter promised.
+  `files_insert_at` is the one position — `files_drag_over` shows it, `files_dropped` drops at it —
+  and the marker is the row drag's `Insert`, drawn by `paint_insert`, on an empty playlist too.
+  While it is there the view is held: a new track does not scroll the rows out from under the
+  pointer and a Show now playing waits (D-050).
+- **How:** `OleInitialize` raises this thread's count for S_OK and S_FALSE alike, so `OLE_OWNED` is
+  set for any answer that is not a failure and destroy undoes one count; `RegisterDragDrop` takes a
+  reference of its own and mdplay gives its own back, so `RevokeDragDrop`'s release is the last and
+  frees the object. All of it on the thread that owns the window, inside the loop the drag runs,
+  each call under `catch_unwind` (D-007). Fallback: OLE not initializable means no marker, a
+  console line, and `WM_DROPFILES` still adds the drop.
+- **Measured** (the same runs): `ui_init` 19.87/18.48/20.43 and 20.24/17.20/16.48 ms, 1.2–5.6 above
+  D-049's 14.8/15.3 — the two calls `create` gained (`OleInitialize`, `RegisterDragDrop`) inside the
+  run-to-run noise; the window up 26–58 ms against Default UI's 56–688; private memory +5.3/+5.0 MiB
+  stopped, +8.0/+7.7 playing, +7.6/+7.3 paused; CPU over 20 s 16/0 ms stopped, 156/125 playing,
+  16/16 paused against 31, 563/547 and 172/125; minimized not sampled. The marker's shots paint in
+  0.87–2.20 ms. The budgets hold: start under 50 ms, under 15 MiB added, no idle CPU growth.
+- Tests: five file-drag tests through the app (`ui/rowdrag_tests.rs`: the marker over a row, a
+  header and below the rows, over an empty playlist, taken away on a leave or a drop, and a drop
+  landing where it showed) and five of the target alone in `win.rs` over a fake `IDataObject` (a
+  refusal leaving no marker, a `Drop` that read nothing answering NONE, the reference count freeing
+  it once), plus D-050's hold over a marker. Shots `playlist-drop-marker`, `-end`, `-empty`, `-150`,
+  `-light`, 0.87–2.20 ms; 851 tests, 148 shots, the DLL 4288 KB.
+- **Seen in the testbed:** OLE's own properties `OleDropTargetInterface` and `OleEndPointID` on
+  mdplay's window, so the registration succeeded there. Not seen: a real drag from Explorer over
+  it, by eye, and the marker under one.
+
+Would overturn it: OLE failing to initialize on foobar2000's thread in real use, or rows dragged out
+of mdplay making this a wider drag interface.

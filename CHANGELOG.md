@@ -149,8 +149,16 @@ No version has been released yet: rename this section when the first one is, and
   second; a step draws only the bar's row.
 - The first frame 15 to 20 ms sooner: the system fonts are looked up on a short-lived worker
   thread while foobar2000 finishes starting, instead of by the first paint.
-- 792 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws a hundred and thirty-five interface states to PNG without a
+- Page Up and Page Down move a page of rows in the playlist, not of items: the album headers take
+  rows too, and the focus always lands on a track, keeping its place on screen as the list moves.
+- The playing row follows playback where it is expected: when the track changes and the row that
+  was playing was on screen, or when foobar2000's own "cursor follows playback" is on; never for a
+  tag write, a repeat of the same track, a stop or a playlist change, and never while a drag is
+  held. Show now playing makes the playing playlist the active one and centres its row.
+- A marker where files dragged from Explorer would be added to the playlist, on an empty list too:
+  the window is now OLE's drop target, so it sees the drag before the drop.
+- 851 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws 148 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

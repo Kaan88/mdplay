@@ -81,13 +81,14 @@ through `mdplay_timing` (`timing.h`) as `mdplay timing: ui_init X ms`, to the co
 
 `component/src/mdplay_abi.h` is the contract: a comment on each direction, and a trailing comment on
 most declarations. In short, Rust exports `mdp_ui_init(hook, flags) -> HWND`, `mdp_ui_shutdown`, `mdp_ui_activate`, `mdp_ui_hide`,
-`mdp_ui_is_visible`, `mdp_ui_override_status(text|NULL)`, `mdp_ui_show_now_playing` (does nothing
-yet) and `mdp_ui_event(kind, value)`. The shim exports `mdp_host_pb_command`, `pb_state`
+`mdp_ui_is_visible`, `mdp_ui_override_status(text|NULL)`, `mdp_ui_show_now_playing` (the playing
+playlist made active, its row shown, D-050) and `mdp_ui_event(kind, value)`. The shim exports `mdp_host_pb_command`, `pb_state`
 (bit 0 playing, bit 1 paused, bit 2 seekable), `pb_position`, `pb_length`, `pb_seek`,
 `volume_get/set` (dB, -100 to 0), `order_count/name/get/set`, `format_playing(script, buf, cap)`
 (-1 when nothing plays), `cmd` (preferences, exit, switch to Default UI), `key(vk)` (foobar2000's
 keyboard shortcuts through `keyboard_shortcut_manager::on_keydown_auto`), `cfg_get/cfg_set` (the
-saved placement), `layout_get/layout_set` (the saved layout tree, its own `cfg_string`, D-015),
+saved placement), `cfg_cursor_follows` (foobar2000's own "cursor follows playback", D-050),
+`layout_get/layout_set` (the saved layout tree, its own `cfg_string`, D-015),
 `log` (the console) and `shutdown`, plus the active playlist's `pl_count`, `pl_focus`,
 `pl_playing`, `pl_format_row`, `pl_groups`, `pl_group_text`, `pl_selection(first, buf, cap)` (one
 byte per item, for the window the view shows) and the actions `pl_select(item)` and `pl_play(item)`, the
@@ -114,7 +115,9 @@ three answer otherwise:
 
 `pl_group_text(index, script, buf, cap)` formats the group script for one item exactly as the key
 is formatted (static info, no playlist or playback fields), so a header reads as its key. Events
-from the shim are `MDP_EV_PLAYLIST` (8), `MDP_EV_SELECTION` (9) and `MDP_EV_GROUPS` (10);
+from the shim are `MDP_EV_PLAYLIST` (8), `MDP_EV_SELECTION` (9), `MDP_EV_GROUPS` (10), `MDP_EV_ART`
+(11) and `MDP_EV_TRACK_INFO` (14, the playing item's own info or stream title, which is no new
+track);
 `MDP_EV_GROUPS` is raised from an `fb2k::inMainThread` callback, never inside another `mdp_host_*`
 call. `playlist/tests.rs` reads `mdplay_abi.h` with `include_str!` and fails if its event numbers
 and its two limits differ from `host.rs`'s constants.
@@ -691,6 +694,23 @@ and focus. `App::resize` (a new size or DPI), `App::set_layout` and a tab that c
 re-read at once, because each of them can bring a different window of rows into view or show the
 playlist where it was not shown.
 
+**The playing row, followed and shown** (D-050; `ui.rs`, `playlist.rs`). A new track brings its row
+into view only where the user would expect it. `MDP_EV_NEW_TRACK` alone counts (an info change is
+its own event, `MDP_EV_TRACK_INFO`), the item must differ from `last_followed` — the item the last
+new-track event was about, cleared by `MDP_EV_STOP` and by a structural `MDP_EV_PLAYLIST`, so a
+repeat of the item, a restart, a removal above it or a playlist switch are each answered right — the
+app must not be holding the view (`view_held`: a row or tab drag, the scrollbar's thumb, a drop
+marker, a name being typed, Layout Editing Mode), and either the row that played before was whole on
+screen (`prev_playing`, kept across a stop) or foobar2000's own "cursor follows playback"
+(`mdp_host_cfg_cursor_follows`) is on. `reveal_playing` scrolls the least that brings the row whole,
+as a key's move does. `show_now_playing` queues `Action::ShowNowPlaying`: the playing playlist
+becomes the active one — nothing at all while the view is held — then `show_playing_row` re-reads
+and centres the row (`centre_playing`) when it was not whole in view, leaving the view as it was
+when it was; a playlist whose groups are still building on a worker keeps the request
+(`show_playing_pending`) and answers it again, centred, on `MDP_EV_GROUPS`, while any scroll, a
+press on a row or a held view drops it. The request is latched in `win.rs` (`PENDING_SHOW_NOW`,
+`apply_show_now`), so one that arrives while the app is borrowed is applied on the next turn.
+
 **Drawing.** Rows are `ROW_H` = 22 logical px. An item row: the playing row is filled with
 `PLAYING` and marked with an `ACCENT` triangle in the Playing column, selected rows are tinted with
 `ACCENT` at 16%, and the focused row carries a one-device-pixel `ACCENT` frame drawn inside the row
@@ -716,16 +736,21 @@ jumps to the pointer off it) and the drag follows the pointer through
 `scroll::offset_for_thumb`; a press that jumps the view reads the rows it jumped to there and then,
 so a scrollbar click with no drag leaves no blank rows. Both scroll paths clamp at the ends and ask
 for no repaint at them.
-Arrow keys, Page Up/Down, Home and End move the focus by one item, a page of items or to the ends
-(headers are never focused, so Down steps over a header onto the next album), select it and scroll
-it whole into view, with the header above it when it is its album's first item (when the view is
-too short for both, the item wins); Enter plays the focused item. With headers in the window a page
-of items spans more than a screen of rows. The list keys go to the playlist only
-after it has been clicked or scrolled (or after any press inside it); a press anywhere else gives
-them back to foobar2000's shortcut manager. Only a bare key is a list key: with Shift, Ctrl or Alt
-held (read with `GetKeyState`; `WM_SYSKEYDOWN` counts as Alt) it is left to the shortcut manager.
-A key that only scrolls back to the focus reads the selection of the rows it brings in, as a divider
-drag that resizes the playlist does. A press on a divider still wins over the element
+Arrow keys, Page Up/Down, Home and End move the focus by one item, a page of view rows or to the
+ends (headers are never focused, so Down steps over a header onto the next album), select it and
+scroll it whole into view, with the header above it when it is its album's first item (when the view
+is too short for both, the item wins); Enter plays the focused item. A page key (D-050) moves the
+focus a page of *rows*, not of items: `RowMap::page_item` takes the focus's row, adds or subtracts
+`page` rows (the headers and the pads between albums counted, held inside the playlist) and steps
+over a header or a pad row to the item nearest that way, so the focus always lands on an item; the
+view then scrolls the same page, so the focused row keeps its place on screen and the list moves a
+page under it, and at the ends `reveal` brings the row in and the movement is shorter than a page.
+The list keys go to the playlist only after it has been clicked or scrolled (or after any press
+inside it); a press anywhere else gives them back to foobar2000's shortcut manager. Only a bare key
+is a list key: with Shift, Ctrl or Alt held (read with `GetKeyState`; `WM_SYSKEYDOWN` counts as Alt)
+it is left to the shortcut manager, and Shift with the arrows or the pages extends no selection
+(D-050). A key that only scrolls back to the focus reads the selection of the rows it brings in, as
+a divider drag that resizes the playlist does. A press on a divider still wins over the element
 inside its 5 px grab band, so a splitter next to the playlist can be taken hold of.
 
 **Events while the app is borrowed.** `win::event` reaches the app through `with_app`, which does
@@ -798,11 +823,15 @@ message loop the drag is running: foobar2000's own for a drag from Explorer, a h
 when the drag started there, or a popup's. Each call runs under `catch_unwind` (D-007). OLE is
 told Copy only when the data object offers `CF_HDROP`, the source allows a copy, and the app would
 take the drop (the Look dialog, the palette and Layout Editing Mode refuse it), so the pointer's
-cursor and the marker agree. `files_drag_over` puts `files_insert_at`'s `Insert` into the
-playlist's one marker -- the row drag's, drawn by `paint_moving`'s `paint_insert`, on an empty
-playlist too -- and `files_drag_leave`, a lost capture, entering Layout Editing Mode and
-`files_dropped` take it away; `files_dropped` reads its position from the same `files_insert_at`,
-so the marker and the drop cannot disagree. Nothing runs while no drag is over the window: no
+cursor and the marker agree; an Enter or Over that answers `DROPEFFECT_NONE` sends the leave too, so
+a marker an earlier moment of the drag showed never outlives a refusal, and a `Drop` that read no
+names answers NONE and leaves, whatever Enter promised. `files_drag_over` puts `files_insert_at`'s
+`Insert` into the playlist's one marker -- the row drag's, drawn by `paint_moving`'s
+`paint_insert`, on an empty playlist too -- and `files_drag_leave`, a lost capture, entering Layout
+Editing Mode and `files_dropped` take it away; `files_dropped` reads its position from the same
+`files_insert_at`, so the marker and the drop cannot disagree. While the marker is there the view is
+held for D-050's sake: `view_held` counts it, so a new track does not scroll the rows out from under
+the pointer and a Show now playing is dropped until the drag is gone. Nothing runs while no drag is over the window: no
 timer, no polling, and a move that keeps the same row edge asks for no repaint. A repaint is the
 whole frame, as a row drag's marker already is: only the spectrum's pane and the seek bar's row
 have a partial path. Should OLE not initialize on the thread (a multi-threaded apartment), no
