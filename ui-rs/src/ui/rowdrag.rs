@@ -212,8 +212,9 @@ impl App {
     }
 
     /// Whether a file drop would be refused here: the Look dialog and the command palette have
-    /// every input while open, and Layout Editing Mode edits the panes, not the playlist.
-    fn files_blocked(&self) -> bool {
+    /// every input while open, and Layout Editing Mode edits the panes, not the playlist. The
+    /// drop target asks it too, so OLE is told nothing may be copied (D-051).
+    pub(crate) fn files_blocked(&self) -> bool {
         self.look_form.is_some() || self.palette.is_some() || self.editing
     }
 

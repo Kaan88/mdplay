@@ -786,14 +786,19 @@ selected and the first focused.
 
 **A file drag over the window** (D-051; the same `ui/rowdrag.rs`). Windows tells a window nothing
 of a drag over it until the drop (`WM_DROPFILES`) unless the window is OLE's drop target, so
-`create` makes it one: `OleInitialize` (foobar2000's own usually did it already, and the count is
-undone at `destroy` only when the S_OK was ours), and `RegisterDragDrop` with a hand-written
-`IDropTarget` in `win.rs` -- those two calls are all that app start gained. The target decides
-nothing. `DragEnter`/`DragOver` ask the data object for `CF_HDROP` (OLE is told Copy while it has
-one) and send the point to the window as `WM_DROP_OVER`; `DragLeave` sends `WM_DROP_LEAVE`; `Drop`
-reads the names as `WM_DROPFILES`'s are (strict UTF-16, the medium released at once) and sends
-`WM_DROP_FILES`. All of it is on foobar2000's thread, inside our own message loop, and each call
-runs under `catch_unwind` (D-007). `files_drag_over` puts `files_insert_at`'s `Insert` into the
+`create` makes it one: `OleInitialize` (foobar2000's own usually did it already, which answers
+S_FALSE and raises this thread's count as much as S_OK does, so `destroy` undoes one count for
+the call), and `RegisterDragDrop` with a hand-written `IDropTarget` in `win.rs`, whose own
+reference goes back once OLE holds one -- those two calls are all that app start gained. The
+target decides nothing. `DragEnter`/`DragOver` ask the data object for `CF_HDROP` (OLE is told
+Copy while it has one) and send the point to the window as `WM_DROP_OVER`; `DragLeave` sends
+`WM_DROP_LEAVE`; `Drop` reads the names as `WM_DROPFILES`'s are (strict UTF-16, the medium released
+at once) and sends `WM_DROP_FILES`. All of it is on the thread that owns the window, inside the
+message loop the drag is running: foobar2000's own for a drag from Explorer, a hosted element's
+when the drag started there, or a popup's. Each call runs under `catch_unwind` (D-007). OLE is
+told Copy only when the data object offers `CF_HDROP`, the source allows a copy, and the app would
+take the drop (the Look dialog, the palette and Layout Editing Mode refuse it), so the pointer's
+cursor and the marker agree. `files_drag_over` puts `files_insert_at`'s `Insert` into the
 playlist's one marker -- the row drag's, drawn by `paint_moving`'s `paint_insert`, on an empty
 playlist too -- and `files_drag_leave`, a lost capture, entering Layout Editing Mode and
 `files_dropped` take it away; `files_dropped` reads its position from the same `files_insert_at`,

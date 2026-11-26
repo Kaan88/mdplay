@@ -496,9 +496,13 @@ fn the_marker_goes_when_files_leave_or_are_dropped() {
     assert!(a.files_drag_over(x, y));
     assert!(a.files_dropped(vec!["C:\\a.flac".into()], x, y));
     assert_eq!(a.playlist.insert(), None);
-    // Layout Editing Mode refuses the drop, and shows no marker for it.
-    a.pending.clear();
+    // Entering Layout Editing Mode takes the marker a drag had shown.
+    assert!(a.files_drag_over(x, y));
+    assert!(a.playlist.insert().is_some(), "a marker to lose");
     a.enter_edit();
+    assert_eq!(a.playlist.insert(), None, "the mode drops the marker");
+    // And the mode refuses the drop, showing no marker for it.
+    a.pending.clear();
     assert!(!a.files_drag_over(x, y));
     assert_eq!(a.playlist.insert(), None);
     assert!(!a.files_dropped(vec!["C:\\b.flac".into()], x, y));
