@@ -2172,3 +2172,21 @@ fn the_single_tab_choice_is_saved_only_when_it_is_not_the_default_and_read_back(
         assert!(View::parse(&t).hide_single_tab, "{other:?}");
     }
 }
+
+#[test]
+fn an_unknown_single_tab_value_is_kept_as_it_came_until_the_choice_is_made_here() {
+    use view::View;
+    let t = "mdplay-view 1\ngroup album\nsingle-tab sideways\n";
+    let mut v = View::parse(t);
+    assert!(v.hide_single_tab, "read as the default meanwhile");
+    assert!(
+        v.to_text().contains("single-tab sideways"),
+        "written back as it came: {}",
+        v.to_text()
+    );
+    // Chosen here: the choice replaces it.
+    v.set_hide_single_tab(false);
+    assert!(v.to_text().contains("single-tab show"), "{}", v.to_text());
+    v.set_hide_single_tab(true);
+    assert!(!v.to_text().contains("single-tab"), "{}", v.to_text());
+}

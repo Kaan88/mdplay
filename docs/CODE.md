@@ -294,7 +294,10 @@ Playback's Order submenu, Shuffle (tracks) with the radio dot beside Stop after 
 under its cell (700x500); `focus-ring-playlists` the ring on the active playlist tab after Tab;
 `focus-ring-stack` Tab again and Right, Spectrum chosen and ringed; `tip-head` Artist/album cut by
 the column header in a 300 px window, whole under it; `tip-status` the playing track's line cut by the
-playlist's total in a 500 px window, whole above the status bar. `order-open` shows the dot too.
+playlist's total in a 500 px window, whole above the status bar. `seek-tip` the seek bar's time
+under the pointer at a third of a playing track, in the tip's bubble under the bar (D-131);
+`playlist-single-tab` the tab strip over the one playlist, with the layout menu's "Hide tabs with
+one playlist" unchecked (D-132). `order-open` shows the dot too.
 `playlist-grouped` shows the column empty (its albums have no art), and
 `playlist-grouped-narrow` has none (too narrow for it and the columns).
 

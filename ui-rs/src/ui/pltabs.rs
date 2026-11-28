@@ -195,7 +195,7 @@ impl App {
         if self.view.hide_single_tab == on {
             return;
         }
-        self.view.hide_single_tab = on;
+        self.view.set_hide_single_tab(on);
         host::view_set(&self.view.to_text());
         let strip = self.playlists.strip_shown();
         self.playlists.set_hide_single(on);

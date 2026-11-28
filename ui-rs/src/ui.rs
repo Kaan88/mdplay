@@ -784,6 +784,9 @@ pub struct App {
     /// The bubble drawn, fading in and out by the look's motion (D-130): a control's tip or the
     /// seek bar's time under the pointer.
     tip_fade: mdshared_ui::anim::Transient<tip::TipDrawn>,
+    /// The seek bar's time is hidden as a tip is (a key, the wheel, a resize, a new track, the
+    /// window losing the focus, a drag lost) until the pointer next moves over the bar (D-133).
+    seek_tip_quiet: bool,
 }
 
 impl App {
@@ -825,6 +828,7 @@ impl App {
             popup_at_key: false,
             tip_drawn: None,
             tip_fade: mdshared_ui::anim::Transient::new(),
+            seek_tip_quiet: false,
             playlist: Playlist::default(),
             playlist_keys: false,
             show_playing_pending: false,
@@ -1507,6 +1511,7 @@ impl App {
             .unwrap_or_else(|| self.shown_position(seek_at));
         // The bubble this frame: the seek bar's time under the pointer, else a control's tip.
         let tip_want = self.tip_want(&lay);
+        let popup = self.popup_open();
         let status = self.status_text().to_string();
         let status_right = self.status_right(lay.order.w > 0.0);
         let (w, h) = (self.w, self.h);
@@ -2008,7 +2013,11 @@ impl App {
             // A saved layout's name field's edit menu (D-070).
             f.input.draw_menu(&mut p, &skin.menu_pal, window);
         }
-        // A tooltip over everything (D-064); it never shows with a popup or dialog open.
+        // A tooltip over everything (D-064); it never shows with a popup or dialog open, and one
+        // still fading out goes at once when one opens (D-133).
+        if popup {
+            self.tip_fade.clear();
+        }
         self.tip_drawn = tip::paint_tip(
             &mut p,
             anim,
@@ -2137,6 +2146,10 @@ impl App {
         if self.head_press.take().is_some() {
             self.dirty = true;
         }
+        // A seek drag lost takes its time with it until the pointer moves over the bar (D-133).
+        if self.seek_drag.is_some() {
+            self.seek_tip_quiet = true;
+        }
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -2216,6 +2229,9 @@ impl App {
         // Always the real last place, so `cursor` answers on the next WM_SETCURSOR whether or not
         // the Look dialog is open.
         self.last_pointer = (x, y);
+        // Quieted before this move, not by it (a drag this move abandons stays quiet until the
+        // next one, D-133).
+        let was_quiet = self.seek_tip_quiet;
         // A move without the left button means a left button-up was missed. While a right press is
         // waiting for its release there is no left press to abandon, and the jitter between the two
         // messages must not cancel the menu the release asks for (D-020).
@@ -2270,6 +2286,7 @@ impl App {
         if self.seek_drag.is_some() {
             self.seek_glide = None;
             self.seek_drag = self.seek_pos_at(&lay, x);
+            self.seek_tip_quiet &= !was_quiet;
             self.dirty = true;
             return;
         }
@@ -2314,9 +2331,13 @@ impl App {
             self.hover_tab = tab;
             self.dirty = true;
         }
-        // The seek bar's time under the pointer follows it along the bar (D-131).
-        if h == Hit::Seek && self.seek_tip_on() {
-            self.dirty = true;
+        // The seek bar's time under the pointer follows it along the bar (D-131): a paint only
+        // when what it says or where it stands changes (D-133).
+        if h == Hit::Seek {
+            self.seek_tip_quiet &= !was_quiet;
+            if self.seek_tip_moved(&lay) {
+                self.dirty = true;
+            }
         }
     }
 

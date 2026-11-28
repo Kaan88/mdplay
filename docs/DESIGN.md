@@ -1526,6 +1526,11 @@ wants (`tip_want`: the seek bar's time, D-131, else the tip that shows) goes int
 at Fluent, scaled by the speed; Off shows and hides it in one paint), D-130. Its frames are the
 animator's, so a timer runs only while it fades. It keeps the bounds drawn (`tip_drawn`, the
 presence bounds), which `popup_cuts` cuts out of the hosted elements while the bubble is alive;
-`vis_alone` and `seek_alone` are false while one is drawn or shows (`tip_over_window`). The name and
+`seek_alone` is false while one is drawn or shows (`tip_over_window`), `vis_alone` only while one
+lies over the spectrum's pane (`tip_over_pane`), D-133. With a popup or the Look dialog open a
+bubble still fading out is dropped (`Transient::clear`). `tip_hide` also quiets the seek bar's time
+(`seek_tip_quiet`), as does `cancel_drag` dropping a seek drag, until the next pointer move over
+the bar; a move along the bar repaints only when the time or its place changes
+(`seek_tip_moved`), and the hosted elements' cuts are sent only when they change (`Hosted::sync`). The name and
 room each paint uses are shared with the tip (`pltabs::tab_label`, `list_label`,
 `stack_tab_label`), so a tip shows exactly when the text is cut.

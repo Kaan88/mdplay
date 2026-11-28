@@ -822,3 +822,58 @@ fn turning_the_backdrop_on_with_nothing_hosted_asks_the_shim_nothing() {
     a.sync_frost(&mut Dwm(true));
     assert!(dui_calls().is_empty());
 }
+
+#[test]
+fn the_seek_time_recuts_a_hosted_element_only_when_its_place_changes() {
+    // The seek bar's time moves with the pointer (D-131); over a hosted element its window is cut
+    // where the bubble is, and only again when the bubble moves (D-133).
+    let mut a = hosting(peak_layout());
+    fake::play(61.0, 245.0, false);
+    a.refresh();
+    a.paint();
+    a.dui_sync();
+    let solved = a.lay.solve(a.main_rect());
+    let mut want = Vec::new();
+    dui::wants(a.lay.root(), &solved, &mut want);
+    let pane = want
+        .iter()
+        .find(|w| w.shown)
+        .expect("the peak meter is hosted")
+        .rect;
+    let seek = a.geom().seek;
+    let track = seek.inset(6.0);
+    // Along the bar until the bubble lies over the element.
+    let mut x = track.x;
+    loop {
+        a.mouse_move(x as i32, seek.cy() as i32, false);
+        a.paint();
+        a.dui_sync();
+        let t = a.tip_drawn.expect("the seek time");
+        if t.x < pane.right() && pane.x < t.right() && t.y < pane.bottom() && pane.y < t.bottom() {
+            break;
+        }
+        x += 10.0;
+        assert!(
+            x < track.right(),
+            "the bubble never meets the element: {pane:?}"
+        );
+    }
+    assert!(a.popup_cuts().contains(&a.tip_drawn.expect("drawn")));
+    dui_calls();
+    // The same place again: no paint, no recut.
+    a.mouse_move(x as i32, seek.cy() as i32, false);
+    assert!(!a.dirty, "nothing changed");
+    a.paint();
+    a.dui_sync();
+    assert!(
+        dui_calls().is_empty(),
+        "the element's region is left as it is"
+    );
+    // Another place: one recut.
+    a.mouse_move((x + 7.0) as i32, seek.cy() as i32, false);
+    a.paint();
+    a.dui_sync();
+    let calls = dui_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].starts_with("dui_place"), "{calls:?}");
+}

@@ -76,6 +76,11 @@ impl App {
             self.dirty = true;
         }
         self.tip.hide();
+        // The seek bar's time too, until the pointer moves over the bar again (D-133).
+        if !self.seek_tip_quiet && self.tip_fade.current().is_some() {
+            self.dirty = true;
+        }
+        self.seek_tip_quiet = true;
     }
 
     /// A press (any button): the tip goes, and the control pressed shows none until the
@@ -267,7 +272,12 @@ impl App {
     /// on the bar's track, so the bubble follows the pointer under the bar (above it at the
     /// window's foot), as the shared `seek::hover_tip` places one.
     fn seek_tip(&self, lay: &Lay) -> Option<TipDrawn> {
-        if !self.seek_tip_on() || self.popup_open() || self.editing || self.vol_drag {
+        if !self.seek_tip_on()
+            || self.seek_tip_quiet
+            || self.popup_open()
+            || self.editing
+            || self.vol_drag
+        {
             return None;
         }
         if lay.seek.w <= 0.0 || lay.seek.h <= 0.0 {
@@ -297,6 +307,18 @@ impl App {
         })
     }
 
+    /// Whether the seek bar's time a paint would draw now differs from the one drawn: a pointer
+    /// moving along the bar repaints only when the time or its place changes (D-133).
+    pub(super) fn seek_tip_moved(&self, lay: &Lay) -> bool {
+        let drawn = self.tip_fade.current();
+        match self.seek_tip(lay) {
+            Some(t) => drawn != Some(&t),
+            // None to draw: a paint only to let a seek time drawn go (a control's tip drawn is
+            // the tooltip's own to change).
+            None => drawn.is_some() && self.tip.shown().is_none(),
+        }
+    }
+
     /// The bubble this frame wants: the seek bar's time, else the tip that shows.
     pub(super) fn tip_want(&self, lay: &Lay) -> Option<TipDrawn> {
         self.seek_tip(lay).or_else(|| {
@@ -311,6 +333,18 @@ impl App {
     /// would draw over it (D-064).
     pub(super) fn tip_over_window(&self) -> bool {
         self.tip_drawn.is_some() || self.tip.shown().is_some()
+    }
+
+    /// Whether a bubble drawn or about to be lies over `pane`: a frame of that pane alone would
+    /// draw over it. One about to be drawn whose place is not known yet counts as over it; one
+    /// drawn beside the pane leaves the pane's frames its own (D-133).
+    pub(super) fn tip_over_pane(&self, pane: Option<Rect>) -> bool {
+        match (self.tip_drawn, pane) {
+            (Some(t), Some(p)) => {
+                t.x < p.right() && p.x < t.right() && t.y < p.bottom() && p.y < t.bottom()
+            }
+            _ => self.tip_over_window(),
+        }
     }
 
     /// The tip shown at the last full paint, as the hosted elements' cuts take it.

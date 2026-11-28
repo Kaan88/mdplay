@@ -2563,3 +2563,36 @@ so an older text reads back the same and anything else is the default. The rows 
 strip and are read again when it comes or goes. Would change it: the owner wanting the strip shown
 over one playlist by default (the brief said "default off"; it would flip `View::default` and
 `Playlists::new`, and change every one-playlist shot), or the choice in the tabs' own menu as well.
+
+## D-133. The fade and the seek bar's time, after review: quiet, cheap and under popups
+
+**2026-11-29.** Amends D-130 and D-131 (an Opus review of 03c5b5a); both stand otherwise.
+
+- **The spectrum's frames stay its own beside a bubble.** D-130 made every spectrum frame a
+  whole-window paint while any bubble was drawn, so the seek bar's time (D-131) held the window at
+  the spectrum's rate. Now only a bubble whose drawn bounds meet the spectrum's pane (or one about
+  to be drawn, place not yet known) does (`tip_over_pane`). Measured with the fake host at
+  1100x700, scale 1, release: a frame of the pane alone 0.13 ms median (p95 0.22), the whole
+  window 0.94 ms (p95 1.33). The seek bar's own steps under a bubble stay whole paints at least
+  `WHOLE_STEP` apart (D-064), unchanged.
+- **D-064's hide rules hold for the seek time.** What hides a tip (a key, the wheel, a resize,
+  foobar2000's structural events such as a new track, the window losing the focus) and a seek drag
+  lost (`cancel_drag`) quiet the seek bar's time until the pointer next moves over the bar (or the
+  drag); a drag abandoned by a move with the button up is quiet until the move after it.
+- **A move along the bar paints only when the time or its place changes** (`seek_tip_moved`), so
+  nothing is painted for moves where no time shows (Layout Editing Mode, say). The
+  hosted elements' cuts were already sent only when they change (`Hosted::sync` compares what it
+  placed); a bubble that moves over an element still recuts it once per move that moves it. Checked
+  with the fake host's calls, not in a testbed.
+- **A bubble still fading out goes at once when a popup or the Look dialog opens**, rather than
+  fade over it (it is drawn last).
+- **Known, kept:** while a bubble fades over a hosted element, the element's window is cut at the
+  bubble's full bounds from the first frame, so the hole (mdplay's own pixels under it) shows
+  before the bubble has faded in, and after it has faded out until its last frame: 83 ms each
+  way. The same as the menu ghost (D-039). A cut that grows with the presence would let the
+  element's window cover the bubble instead; not worth it at 83 ms.
+- `single-tab` (D-132): a value this version does not know is kept and written back as it came,
+  read as the default, until the choice is made here, as an unknown `group` value is.
+
+Would change it: the hole seen and disliked by the owner; a frame time where a whole paint under a
+bubble beside the pane costs more than D-049 allows.
