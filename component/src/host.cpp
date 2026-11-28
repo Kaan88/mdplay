@@ -57,6 +57,9 @@ static_assert(k_ctx_depth_max == MDP_CTX_DEPTH_MAX, "pure.h and mdplay_abi.h dis
 static_assert(k_ctx_label_max == MDP_CTX_LABEL_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_ctx_command == MDP_CTX_COMMAND && k_ctx_popup == MDP_CTX_POPUP && k_ctx_separator == MDP_CTX_SEPARATOR,
 	"pure.h and mdplay_abi.h disagree");
+static_assert(k_pls_no_rename == MDP_PLS_NO_RENAME && k_pls_no_remove == MDP_PLS_NO_REMOVE &&
+	k_pls_no_add == MDP_PLS_NO_ADD && k_pls_locked == MDP_PLS_LOCKED, "pure.h and mdplay_abi.h disagree");
+static_assert(k_pls_recycled_max == MDP_PLS_RECYCLED_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_art_size_max == MDP_ART_SIZE_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_art_bytes_max == MDP_ART_BYTES_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_art_queue_max == MDP_ART_QUEUE_MAX, "pure.h and mdplay_abi.h disagree");
@@ -951,12 +954,10 @@ MDP_CATCH(-1)
 }
 uint32_t mdp_host_pls_locks(int32_t i) { MDP_TRY
 	if (!pls_valid(i)) return 0;
-	const t_uint32 mask = playlist_manager::get()->playlist_lock_get_filter_mask((t_size)i);
-	uint32_t out = 0;
-	if (mask & playlist_lock::filter_rename) out |= MDP_PLS_NO_RENAME;
-	if (mask & playlist_lock::filter_remove_playlist) out |= MDP_PLS_NO_REMOVE;
-	if (mask & playlist_lock::filter_add) out |= MDP_PLS_NO_ADD;
-	return out;
+	auto pm = playlist_manager::get();
+	const t_uint32 mask = pm->playlist_lock_get_filter_mask((t_size)i);
+	return pls_lock_bits(pm->playlist_lock_is_present((t_size)i), (mask & playlist_lock::filter_rename) != 0,
+		(mask & playlist_lock::filter_remove_playlist) != 0, (mask & playlist_lock::filter_add) != 0);
 MDP_CATCH(0)
 }
 void mdp_host_pls_activate(int32_t i) { MDP_TRY
@@ -1016,6 +1017,62 @@ int32_t mdp_host_pls_send(int32_t target) { MDP_TRY
 MDP_CATCH(-1)
 }
 
+int32_t mdp_host_pls_lock_name(int32_t i, char* buf, int32_t cap) { MDP_TRY
+	if (!buf || cap <= 0 || !pls_valid(i)) return -1;
+	pfc::string8 name;
+	if (!playlist_manager::get()->playlist_lock_query_name((t_size)i, name)) return -1;
+	return copy_out(name.c_str(), utf8_cut(name.c_str(), name.length(), (size_t)(cap - 1)), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_lock_show(int32_t i) { MDP_TRY
+	if (!pls_valid(i)) return 0;
+	return playlist_manager::get()->playlist_lock_show_ui((t_size)i) ? 1 : 0;
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_recycled_count(void) { MDP_TRY
+	return pls_recycled_listed(playlist_manager_v3::get()->recycler_get_count());
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_recycled(int32_t i, uint32_t* id, char* buf, int32_t cap) { MDP_TRY
+	if (!id || !buf || cap <= 0 || i < 0) return -1;
+	auto pm = playlist_manager_v3::get();
+	if (i >= pls_recycled_listed(pm->recycler_get_count())) return -1;
+	pfc::string8 name;
+	pm->recycler_get_name((t_size)i, name);
+	*id = pm->recycler_get_id((t_size)i);
+	return copy_out(name.c_str(), utf8_cut(name.c_str(), name.length(), (size_t)(cap - 1)), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_restore(uint32_t id) { MDP_TRY
+	auto pm = playlist_manager_v3::get();
+	// By id, not by place: a removal between the menu's read and the click moves the places.
+	const t_size at = pm->recycler_find_by_id(id);
+	if (at == pfc::infinite_size) return 0;
+	pm->recycler_restore(at);
+	return 1;
+MDP_CATCH(0)
+}
+void mdp_host_pls_recycled_clear(void) { MDP_TRY
+	playlist_manager_v3::get()->recycler_purge(bit_array_true());
+MDP_CATCH_VOID
+}
+int32_t mdp_host_pls_save(int32_t i) { MDP_TRY
+	if (!pls_valid(i)) return 0;
+	metadb_handle_list items;
+	playlist_manager::get()->playlist_get_all_items((t_size)i, items);
+	if (items.get_count() == 0) return 0;
+	return standard_commands::context_save_playlist(items, contextmenu_item::caller_playlist_manager) ? 1 : 0;
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_save_all(void) { MDP_TRY
+	return standard_commands::main_save_all_playlists() ? 1 : 0;
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_load(void) { MDP_TRY
+	return standard_commands::main_load_playlist() ? 1 : 0;
+MDP_CATCH(0)
+}
+
 void mdp_host_pl_context_select(int32_t first, int32_t count) { MDP_TRY
 	// With no active playlist the count is 0, which only the clear plan acts on, and the clear does
 	// nothing without a playlist: exactly "nothing changes".
@@ -1048,6 +1105,30 @@ void mdp_host_pl_context_select(int32_t first, int32_t count) { MDP_TRY
 	}
 MDP_CATCH_VOID
 }
+static unsigned ctx_flags(int32_t view) {
+	return contextmenu_manager::flag_show_shortcuts |
+		(view == MDP_CTX_FULL ? contextmenu_manager::flag_view_full : contextmenu_manager::flag_view_reduced);
+}
+// Flattens a built context menu and keeps it under the current generation: the row count, 0 when
+// it has none (nothing kept). Throws on the SDK's errors, so its caller's guard leaves nothing kept.
+static int32_t ctx_keep(service_ptr_t<contextmenu_manager> m, std::chrono::steady_clock::time_point t0,
+	const char* what, uint32_t* gen) {
+	contextmenu_node* root = m->get_root();
+	if (!root || static_cast<int>(root->get_type()) != k_sdk_group) return 0;
+	std::vector<ctx_row> rows;
+	const bool cut = ctx_flatten(root, 0, rows);
+	if (rows.empty()) return 0;
+	if (cut) console::info("mdplay: the menu was cut at its row or depth limit");
+	{
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		mdplay_timing("mdplay timing: %s %zu rows %.2f ms", what, rows.size(), ms);
+	}
+	// Only here, so anything thrown on the way leaves nothing kept.
+	g_ctx = m;
+	g_ctx_rows = std::move(rows);
+	*gen = g_ctx_gen;
+	return (int32_t)g_ctx_rows.size();
+}
 int32_t mdp_host_ctx_build(int32_t view, uint32_t* gen) { MDP_TRY
 	if (!gen) return -1;
 	*gen = 0;
@@ -1058,23 +1139,25 @@ int32_t mdp_host_ctx_build(int32_t view, uint32_t* gen) { MDP_TRY
 	if (!has_active_playlist()) return 0;
 	const auto t0 = std::chrono::steady_clock::now();
 	auto m = contextmenu_manager::g_create();
-	m->init_context_playlist(contextmenu_manager::flag_show_shortcuts |
-		(view == MDP_CTX_FULL ? contextmenu_manager::flag_view_full : contextmenu_manager::flag_view_reduced));
-	contextmenu_node* root = m->get_root();
-	if (!root || static_cast<int>(root->get_type()) != k_sdk_group) return 0;
-	std::vector<ctx_row> rows;
-	const bool cut = ctx_flatten(root, 0, rows);
-	if (rows.empty()) return 0;
-	if (cut) console::info("mdplay: the menu was cut at its row or depth limit");
-	{
-		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-		mdplay_timing("mdplay timing: ctx_build %zu rows %.2f ms", rows.size(), ms);
-	}
-	// Only here, so anything thrown on the way leaves nothing kept.
-	g_ctx = m;
-	g_ctx_rows = std::move(rows);
-	*gen = g_ctx_gen;
-	return (int32_t)g_ctx_rows.size();
+	m->init_context_playlist(ctx_flags(view));
+	return ctx_keep(m, t0, "ctx_build", gen);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_ctx_build(int32_t i, int32_t view, uint32_t* gen) { MDP_TRY
+	if (!gen) return -1;
+	*gen = 0;
+	ctx_release();
+	g_ctx_gen = ctx_gen_next(g_ctx_gen);
+	if (!pls_valid(i)) return 0;
+	const auto t0 = std::chrono::steady_clock::now();
+	metadb_handle_list items;
+	playlist_manager::get()->playlist_get_all_items((t_size)i, items);
+	if (items.get_count() == 0) return 0;
+	// What Default UI's tabs and playlist manager ask for (D-080): the playlist's items with the
+	// manager as the caller, so a component's items for a playlist (foo_librespot's Detach) show.
+	auto m = contextmenu_manager::g_create();
+	m->init_context_ex(items, ctx_flags(view), contextmenu_item::caller_playlist_manager);
+	return ctx_keep(m, t0, "pls_ctx_build", gen);
 MDP_CATCH(-1)
 }
 int32_t mdp_host_mm_count(void) { MDP_TRY

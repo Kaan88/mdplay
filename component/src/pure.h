@@ -265,6 +265,24 @@ inline bool ctx_gen_ok(bool held, uint32_t cur, uint32_t gen) {
     return held && gen != 0 && gen == cur;
 }
 
+// A playlist's lock as the UI reads it (D-037, D-080): what it refuses, and whether a lock is on it
+// at all. Copies of MDP_PLS_*; host.cpp static_asserts them.
+inline constexpr uint32_t k_pls_no_rename = 1, k_pls_no_remove = 2, k_pls_no_add = 4, k_pls_locked = 8;
+inline uint32_t pls_lock_bits(bool present, bool rename, bool remove, bool add) {
+    uint32_t out = 0;
+    if (rename) out |= k_pls_no_rename;
+    if (remove) out |= k_pls_no_remove;
+    if (add) out |= k_pls_no_add;
+    // A lock that filters nothing is still a lock: the mark and its menu row show it.
+    if (present || out) out |= k_pls_locked;
+    return out;
+}
+// How many removed playlists the menu lists, of `n` foobar2000 keeps.
+inline constexpr uint32_t k_pls_recycled_max = 64;
+inline int32_t pls_recycled_listed(size_t n) {
+    return n > k_pls_recycled_max ? (int32_t)k_pls_recycled_max : (int32_t)n;
+}
+
 // The depth-first walk: the children of `parent` are appended at `depth`, a popup followed by its
 // own children at depth + 1. Every guard below is one the SDK's own win32_build_menu has (a null
 // child, a negative command id), plus the unknown-type skip and the two caps. A row's label is cut

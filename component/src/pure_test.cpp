@@ -371,6 +371,19 @@ static bool order_is(const std::vector<uint8_t>& sel, size_t to, std::vector<siz
     return move_order(sel.data(), sel.size(), to, got.data()) && got == want;
 }
 
+static void check_pls_lock_bits() {
+    CHECK(pls_lock_bits(false, false, false, false) == 0);
+    // A lock that refuses nothing the UI asks about is still marked.
+    CHECK(pls_lock_bits(true, false, false, false) == k_pls_locked);
+    CHECK(pls_lock_bits(true, true, false, true) == (k_pls_no_rename | k_pls_no_add | k_pls_locked));
+    CHECK(pls_lock_bits(true, true, true, true) == 15u);
+    // A filter answered while no lock is reported present still marks the playlist.
+    CHECK(pls_lock_bits(false, false, false, true) == (k_pls_no_add | k_pls_locked));
+    CHECK(pls_recycled_listed(0) == 0 && pls_recycled_listed(3) == 3);
+    CHECK(pls_recycled_listed(64) == 64 && pls_recycled_listed(65) == 64);
+    CHECK(pls_recycled_listed((size_t)-1) == 64);
+}
+
 static void check_move_order() {
     // One item down and up; the drop index counts in the list as it is before the move.
     CHECK(order_is({1, 0, 0, 0}, 3, {1, 2, 0, 3}));
@@ -1074,6 +1087,7 @@ int main() {
     check_throwing_console_does_not_escape_shim_guards();
     check_ctx_gen();
     check_move_order();
+    check_pls_lock_bits();
     check_ctx_flatten();
     check_mm();
     check_mm_all();

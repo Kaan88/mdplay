@@ -16,6 +16,15 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Changed
 
+- The playlist tabs' and the playlist manager's right-click menu is Default UI's (D-080):
+  Rename, Remove and Add new playlist, Move left and right, Save all playlists..., Save
+  playlist..., Load playlist..., Restore (removed playlists, Clear history), Lock reordering, and
+  the playlist's contents menu with foobar2000's and other components' commands for it. A
+  playlist a component has locked shows a padlock on its tab and row, and its menu a checked
+  row naming the lock that opens the lock's own settings. Lock reordering stops tabs and
+  manager rows being dragged, and is saved with the layout.
+- foobar2000's Console and Properties are not put in the default layout; they can still be
+  added from the layout menu (D-081).
 - The status bar shows the active playlist's count and total time, or the selection's when
   at least two items are selected. It marks locked playlists, Stop after current and a
   non-default playback order not visible in the toolbar. Look > Status bar saves which

@@ -2,12 +2,10 @@
 
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
-`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Updated 2026-11-28: `main` includes D-057 (Phase 6 hosting),
+`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Updated 2026-11-29: `main` includes D-057 (Phase 6 hosting),
 D-074/D-075 (status bar) and D-058 to D-060 (column header, sorting, grouping presets);
 `mdplay-layouts` adds D-070 to D-072 (saved layouts, a layout file, hidden panes, locked dividers);
-`mdplay-menus` adds D-062 to D-066 (menus, tooltips, tabs by keyboard) merged with all of it. `mdplay-panes` adds D-076 to D-079 (the Album art and Now playing panes, the art column's setting, covers re-read).
-
-Shared `main` 01d2213 is pinned.
+`mdplay-menus` adds D-062 to D-066 (menus, tooltips, tabs by keyboard) merged with all of it. `mdplay-panes` adds D-076 to D-079 (the Album art and Now playing panes, the art column's setting, covers re-read). `mdplay-tabmenu` adds D-080 and D-081 (the playlists' menu as Default UI's; Console and Properties not hosted by default). Shared `main` 01d2213 is pinned.
 
 ## Branches
 
@@ -17,7 +15,7 @@ D-035 to D-051 (below), each committed once an Opus review passed it, then pushe
 The Shift ranges (aa08da4, 660a48c; D-052) and PR #4's pin to 48eedb8
 are merged; D-053 sits on both. `ui-rs` and `mockup/` pin shared `main` at 01d2213 (D-053). No local `[patch]`;
 CI does not build `mockup/`: check it by hand. `main` includes D-055 and D-056 as well as D-057.
-D-058 to D-060 are on `mdplay-playlist`, merged with that `main`. `mdplay-layouts` adds D-070 to D-072 (511fdb9, a242f06, e56a675, fd290aa). D-062 to D-066 on `mdplay-menus`. D-076 to D-079 on `mdplay-panes` (ecc39ce, 926bff7), merged with that `main`.
+D-058 to D-060 are on `mdplay-playlist`, merged with that `main`. `mdplay-layouts` adds D-070 to D-072 (511fdb9, a242f06, e56a675, fd290aa). D-080/D-081 on `mdplay-tabmenu` (from 96e7af9), not committed. D-062 to D-066 on `mdplay-menus`. D-076 to D-079 on `mdplay-panes` (ecc39ce, 926bff7), merged with that `main`.
 
 ## What is built
 
@@ -79,12 +77,14 @@ Look saves segments and script. Small scopes do not wait on large sums; failed s
 **Menus** (D-062, D-063): toolbar menus close on deactivation; radio items have a dot. **Tips**
 (D-064): buttons, ☰, a cut tab, row, header name, cell or status text, one one-shot timer only
 while one waits. **Tabs by keyboard** (D-065): Tab, arrows, Ctrl+Tab, a ring after a key. **The Album art and Now playing panes** (D-076 to D-079, `ui/panes.rs`): drawn by mdplay (`.art`, `.np`), text read on events, covers from the art worker at each pane's size (none kept for a hidden pane, none asked for a stream); the pane's track and the art column (Hidden, 64, 88, 128) from the layout menu, saved in the look; covers re-read on a new track and on activation after 5 s away; small covers scaled up.
+**The playlists' menu** (D-080, `ui/pltabs.rs`): Default UI's rows for a tab, the strip and a manager row (Move, Save, Load, Restore, Lock reordering as the layout's `(order-locked)`), the playlist's contents menu built by the shim with `caller_playlist_manager` (other components' playlist commands), a padlock and a `Locked: <name>` row for a component's lock.
 **Not built yet:** column widths and order on the header, a column editor (D-058), a header click
-selecting its album, collapsing, rows dragged out, a tray icon, native `console` and `properties` panes (blank cards; foobar2000's can be hosted, D-039).
-**Tests: 1096**, the shot runner (221 states), the shim's `pure_test`. **Releases**: never run (D-013).
+selecting its album, collapsing, rows dragged out, a tray icon, native `console` and `properties` panes (blank cards; foobar2000's can be hosted, D-039, not by default, D-081); the manager's Cut/Copy/Paste of playlists (D-080).
+**Tests: 1109**, the shot runner (226 states), the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
 
+D-080/D-081: fmt, clippy, 1109 tests (each new behaviour probed by reverting its fix), `pure_test`, 226 shots (5 new, looked at), `build.ps1`, `check_dll.ps1`, `mockup/` (269); in the testbed (posted, off-screen, 2 to 3 playlists): the tab menu, its contents (46 rows, Play only for a one-item playlist, as Default UI), Move right, Add new, Remove, Restore and its return, Lock reordering checked and stopping a drag, a drag after it is off. Default UI's menus read on a hidden desktop. **Not verified (D-080):** Save playlist..., Save all, Load (modal dialogs not opened in a test), a component's lock (none in the testbed: the padlock, the `Locked:` row, `show_ui`), the manager's menu in foobar2000, what Default UI shows for a locked playlist, the layout's `(order-locked)` across a restart.
 D-062 to D-066 merged with D-055 to D-075: fmt, clippy, 1063 tests (each fix probed by reverting
 it), 208 shots, `build.ps1`, `test-shim.ps1`, `mockup/`, Tab in the testbed with 3 playlists. D-076 to D-079 merged with all of it: fmt, clippy, 1096 tests (two new for the merge, probed), 221 shots, `build.ps1`, `test-shim.ps1`, `mockup/`; before the merge 939 tests (each fix probed), both panes in the testbed (generated covers 88 to 3000 px), activation timed, `vs-dui.ps1` and `measure.ps1` (below); after the merge no testbed run. **Not verified (D-076 to D-079):** the art pane's own menu in foobar2000, a stream, a cover changed on disk by hand, 150% there.
 D-058 to D-060 (merged with D-057/D-074/D-075): fmt, clippy, the tests and `pure_test` (each new behaviour probed by reverting its fix before the merge), 190 shots, `build.ps1`, `check_dll.ps1`, `mockup/`. Testbed before the merge (posted, off-screen): the header, Title sorted both ways, Album and Directory from the header's menu, kept across a restart, made-up `http://127.0.0.1:9/` streams (never played) headerless; `//` unquoted cut in a script, quoted not; an identity reorder answers true.

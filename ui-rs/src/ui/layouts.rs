@@ -254,7 +254,7 @@ impl App {
 
     /// A change of the tree's options: in the mode an undo step like any edit, outside it saved
     /// as it is (D-071, D-072).
-    fn change_options(&mut self, change: impl FnOnce(&mut Layout) -> bool) {
+    pub(super) fn change_options(&mut self, change: impl FnOnce(&mut Layout) -> bool) {
         if self.editing {
             self.apply_edit(change);
             return;

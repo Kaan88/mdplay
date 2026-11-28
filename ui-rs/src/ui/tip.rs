@@ -157,8 +157,9 @@ impl App {
             TipKey::PlsTab(i) => {
                 let strip = self.pls_strip_rect()?;
                 let r = self.playlists.tab_rect(strip, i);
-                let name = self.playlists.get(i)?.name.clone();
-                let (_, room) = pltabs::tab_label(r, self.playlists.playing() == Some(i));
+                let info = self.playlists.get(i)?;
+                let (name, locked) = (info.name.clone(), info.locks & host::PLS_LOCKED != 0);
+                let (_, room) = pltabs::tab_label(r, self.playlists.playing() == Some(i), locked);
                 let clipped = r.x < strip.x - 0.5 || r.right() > strip.right() + 0.5;
                 (clipped || self.text_w(Face::Ui, 12.0, &name) > room).then_some(Over {
                     key,
@@ -171,8 +172,9 @@ impl App {
                 let r = self.playlists.row_rect(view, i);
                 let info = self.playlists.get(i)?;
                 let (name, count) = (info.name.clone(), info.items.to_string());
+                let locked = info.locks & host::PLS_LOCKED != 0;
                 let cw = self.text_w(Face::Ui, 12.0, &count);
-                let (_, room) = pltabs::list_label(r, cw);
+                let (_, room) = pltabs::list_label(r, cw, locked);
                 (self.text_w(Face::Ui, 13.0, &name) > room).then_some(Over {
                     key,
                     text: name,

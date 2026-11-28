@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 221] = [
+const NAMES: [&str; 226] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -90,12 +90,17 @@ const NAMES: [&str; 221] = [
     "playlist-tabs-rename",
     "playlist-tabs-rename-edit-menu",
     "playlist-tabs-menu",
+    "playlist-tabs-menu-contents",
+    "playlist-tabs-menu-restore",
+    "playlist-tabs-locked",
+    "playlist-tabs-menu-locked",
     "playlist-tabs-move",
     "playlist-tabs-drop",
     "playlist-tabs-many",
     "playlist-tabs-cards",
     "playlists-manager",
     "playlists-manager-move",
+    "playlists-manager-menu",
     "layout-edit",
     "layout-edit-menu",
     "layout-edit-menu-group",
@@ -686,6 +691,29 @@ const PLAYLISTS: [&str; 5] = [
     "Radio",
     "New Playlist",
 ];
+
+/// Playlist `i`'s contents menu as foobar2000 builds it for the tabs (D-080): the core's rows and
+/// a component's in Utilities.
+fn pls_contents(i: usize) {
+    use crate::host::{CTX_COMMAND as C, CTX_POPUP as P, CTX_SEPARATOR as S};
+    fake::with(|h| {
+        h.pls_ctx.insert(
+            i,
+            vec![
+                (C, 0, 0, 1, "Add to playback queue".into()),
+                (C, 0, 0, 2, "Play".into()),
+                (C, 0, 0, 3, "Open containing folder".into()),
+                (P, 0, 0, -1, "Utilities".into()),
+                (C, 1, 0, 4, "Save as playlist...".into()),
+                (C, 1, 0, 5, "Detach from Spotify".into()),
+                (P, 0, 0, -1, "ReplayGain".into()),
+                (C, 1, 0, 6, "Scan per-file track gain".into()),
+                (S, 0, 0, -1, String::new()),
+                (C, 0, 0, 7, "Properties".into()),
+            ],
+        );
+    });
+}
 
 /// The layout with the playlist manager where the album art is (D-037).
 const MANAGER_LAYOUT: &str = "(mdplay-layout 1 (split h 0.25 150 0.75 240 (slot playlists) \
@@ -1769,13 +1797,98 @@ fn render_every_shot() {
     assert!(a.rename_menu_open());
     shot("playlist-tabs-rename-edit-menu", &mut a);
 
-    // The tabs' menu, from a right click on the third tab.
+    // The tabs' menu, from a right click on the third tab: Default UI's rows in its order, and
+    // last the playlist's contents menu foobar2000 builds (D-080).
     let mut a = tabs_app(0);
+    pls_contents(2);
     let t = tab_of(&a, 2);
     right_click_at(&mut a, t.cx(), t.cy(), false);
     assert!(a.popup_open());
     a.paint();
     shot("playlist-tabs-menu", &mut a);
+
+    // Its contents open, and Utilities in it: a component's row (foo_librespot's Detach from
+    // Spotify) lit among the core's.
+    let rows = cascade(&a).menu(0).expect("the top level").items.len();
+    let contents = cascade(&a)
+        .menu(0)
+        .expect("the top level")
+        .row_rect(rows - 1);
+    click_actions(&mut a, contents.cx(), contents.cy());
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "the contents opened");
+    let utilities = cascade(&a).menu(1).expect("the contents").row_rect(3);
+    click_actions(&mut a, utilities.cx(), utilities.cy());
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 3, "Utilities opened");
+    let detach = cascade(&a).menu(2).expect("Utilities").row_rect(1);
+    hover_at(&mut a, detach.cx(), detach.cy());
+    shot("playlist-tabs-menu-contents", &mut a);
+
+    // Two removed playlists under Restore, with Clear history; Lock reordering on, its check.
+    let mut a = tabs_app(0);
+    fake::with(|h| {
+        h.pls_recycled = ["Old mix", "Road trip"]
+            .iter()
+            .enumerate()
+            .map(|(k, n)| {
+                (
+                    k as u32 + 1,
+                    host::PlaylistInfo {
+                        name: n.to_string(),
+                        items: 20,
+                        locks: 0,
+                    },
+                )
+            })
+            .collect();
+    });
+    let mut locked = a.lay.clone();
+    locked.set_order_locked(true);
+    a.set_layout(locked);
+    a.refresh();
+    a.paint();
+    let t = tab_of(&a, 1);
+    right_click_at(&mut a, t.cx(), t.cy(), false);
+    a.paint();
+    let level = cascade(&a).menu(0).expect("the top level");
+    let restore = level
+        .items
+        .iter()
+        .position(|i| i.label == "R&estore")
+        .unwrap_or_else(|| {
+            panic!(
+                "{:?}",
+                level.items.iter().map(|i| &i.label).collect::<Vec<_>>()
+            )
+        });
+    let r = level.row_rect(restore);
+    click_actions(&mut a, r.cx(), r.cy());
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "Restore opened");
+    let first = cascade(&a).menu(1).expect("Restore").row_rect(0);
+    hover_at(&mut a, first.cx(), first.cy());
+    shot("playlist-tabs-menu-restore", &mut a);
+
+    // Radio locked by a component (Synced with Spotify): the padlock at its tab's end.
+    let lock_radio = || {
+        fake::with(|h| {
+            h.pls[3].locks = host::PLS_LOCKED | host::PLS_NO_ADD | host::PLS_NO_RENAME;
+            h.pls_lock_names.insert(3, "Synced with Spotify".into());
+        });
+    };
+    let mut a = tabs_app(0);
+    lock_radio();
+    a.event(host::EV_PLAYLISTS, 0.0);
+    a.paint();
+    shot("playlist-tabs-locked", &mut a);
+
+    // Its menu: Rename greyed by the lock, and the lock's own row, checked.
+    pls_contents(3);
+    let t = tab_of(&a, 3);
+    right_click_at(&mut a, t.cx(), t.cy(), false);
+    a.paint();
+    shot("playlist-tabs-menu-locked", &mut a);
 
     // The first tab taken along the strip: the accent line where it would go, before Radio.
     let mut a = tabs_app(0);
@@ -1855,6 +1968,23 @@ fn render_every_shot() {
     assert_eq!(a.pls_view().gap, Some((false, 4)));
     a.pending.clear();
     shot("playlists-manager-move", &mut a);
+
+    // The manager's menu on New Playlist, Radio's row locked (its padlock before the count):
+    // Default UI's manager rows, Lock reordering and the playlist's Contents (D-080).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(&PLAYLISTS, 1, 2);
+    fake::with(|h| h.pls[3].locks = host::PLS_LOCKED | host::PLS_NO_ADD);
+    pls_contents(4);
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(Layout::parse(MANAGER_LAYOUT).expect("the format"));
+    a.refresh();
+    a.paint();
+    let v = a.pls_list_rect().expect("the manager");
+    let row = a.playlists.row_rect(v, 4);
+    right_click_at(&mut a, row.cx(), row.cy(), false);
+    a.paint();
+    shot("playlists-manager-menu", &mut a);
 
     // Layout Editing Mode: the default layout with the banner, a frame round every pane, a name
     // chip on each plain slot and the stack's own tabs.

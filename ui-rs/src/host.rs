@@ -63,6 +63,17 @@ unsafe extern "C" {
     fn mdp_host_pls_remove(i: i32) -> i32;
     fn mdp_host_pls_move(from: i32, to: i32) -> i32;
     fn mdp_host_pls_send(target: i32) -> i32;
+    // The playlists' menu (D-080).
+    fn mdp_host_pls_ctx_build(i: i32, view: i32, generation: *mut u32) -> i32;
+    fn mdp_host_pls_lock_name(i: i32, buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_pls_lock_show(i: i32) -> i32;
+    fn mdp_host_pls_recycled_count() -> i32;
+    fn mdp_host_pls_recycled(i: i32, id: *mut u32, buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_pls_restore(id: u32) -> i32;
+    fn mdp_host_pls_recycled_clear();
+    fn mdp_host_pls_save(i: i32) -> i32;
+    fn mdp_host_pls_save_all() -> i32;
+    fn mdp_host_pls_load() -> i32;
     fn mdp_host_ctx_build(view: i32, generation: *mut u32) -> i32;
     fn mdp_host_ctx_row(
         i: i32,
@@ -185,6 +196,10 @@ pub const EV_PLAYLISTS: i32 = 12;
 pub const PLS_NO_RENAME: u32 = 1;
 pub const PLS_NO_REMOVE: u32 = 2;
 pub const PLS_NO_ADD: u32 = 4;
+/// A component's lock is on the playlist, whatever it refuses (D-080).
+pub const PLS_LOCKED: u32 = 8;
+/// Removed playlists the menu lists at most, `MDP_PLS_RECYCLED_MAX`.
+pub const PLS_RECYCLED_MAX: usize = 64;
 /// A hosted element asked to be shown (D-039); the value is its handle.
 pub const EV_DUI_ACTIVATE: i32 = 13;
 /// The playing item's info or stream title changed: the item is the same one, so what is drawn is
@@ -775,6 +790,70 @@ pub fn pls_send(target: usize) -> bool {
     i32::try_from(target).is_ok_and(|t| unsafe { mdp_host_pls_send(t) } == 1)
 }
 
+/// What the playlists' menu shows beyond mdplay's own rows (D-080), read when it opens.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlsMenuData {
+    /// "<name> contents": foobar2000's menu for the playlist's items, kept by the shim under its
+    /// generation; `None` for no playlist, an empty one, or a build that failed.
+    pub contents: Option<(u32, Vec<CtxRow>)>,
+    /// The name of the lock on the playlist, if one is on it.
+    pub lock: Option<String>,
+    /// The removed playlists foobar2000 keeps to restore: id and name.
+    pub recycled: Vec<(u32, String)>,
+}
+
+/// Reads what the playlists' menu for playlist `target` (none: the empty part) shows. Builds the
+/// contents menu, which runs other components' code: never with the app borrowed.
+pub fn pls_menu_read(target: Option<usize>) -> PlsMenuData {
+    let target = target.and_then(|i| i32::try_from(i).ok());
+    let contents = target.and_then(|i| {
+        let mut generation: u32 = 0;
+        let n = unsafe { mdp_host_pls_ctx_build(i, CTX_REDUCED, &mut generation) };
+        read_kept(n, generation).filter(|(g, rows)| *g != 0 && !rows.is_empty())
+    });
+    let lock = target.and_then(|i| read(|b, cap| unsafe { mdp_host_pls_lock_name(i, b, cap) }));
+    let n = usize::try_from(unsafe { mdp_host_pls_recycled_count() })
+        .unwrap_or(0)
+        .min(PLS_RECYCLED_MAX);
+    let mut recycled = Vec::with_capacity(n);
+    for i in 0..n as i32 {
+        let mut id: u32 = 0;
+        match read(|b, cap| unsafe { mdp_host_pls_recycled(i, &mut id, b, cap) }) {
+            Some(name) => recycled.push((id, name)),
+            None => break,
+        }
+    }
+    PlsMenuData {
+        contents,
+        lock,
+        recycled,
+    }
+}
+/// Asks the lock on playlist `i` to show its own interface; true when it did.
+pub fn pls_lock_show(i: usize) -> bool {
+    i32::try_from(i).is_ok_and(|i| unsafe { mdp_host_pls_lock_show(i) } == 1)
+}
+/// Restores the removed playlist with foobar2000's id `id`; true when one was restored.
+pub fn pls_restore(id: u32) -> bool {
+    unsafe { mdp_host_pls_restore(id) == 1 }
+}
+/// Forgets every removed playlist.
+pub fn pls_recycled_clear() {
+    unsafe { mdp_host_pls_recycled_clear() }
+}
+/// Saves playlist `i` to a file through foobar2000's dialog; true when the command ran.
+pub fn pls_save(i: usize) -> bool {
+    i32::try_from(i).is_ok_and(|i| unsafe { mdp_host_pls_save(i) } == 1)
+}
+/// foobar2000's Save all playlists...; true when the command ran.
+pub fn pls_save_all() -> bool {
+    unsafe { mdp_host_pls_save_all() == 1 }
+}
+/// foobar2000's Load playlist...; true when the command ran.
+pub fn pls_load() -> bool {
+    unsafe { mdp_host_pls_load() == 1 }
+}
+
 /// The selection a right-click makes in the active playlist: `count` items from `first`, or
 /// nothing for `count` 0 (D-020, as Default UI's list does). Values over `i32::MAX` are not called.
 pub fn pl_context_select(first: usize, count: usize) {
@@ -1182,6 +1261,13 @@ pub mod fake {
         pub pls: Vec<PlaylistInfo>,
         pub pls_active: i32,
         pub pls_playing: i32,
+        /// Each playlist's contents menu (D-080), as `ctx_rows` holds a menu; a playlist with no
+        /// entry, or no items, has none. `pls_ctx_build` copies it into `ctx_rows`.
+        pub pls_ctx: HashMap<usize, Vec<FakeRow>>,
+        /// The locks' names, by playlist.
+        pub pls_lock_names: HashMap<usize, String>,
+        /// The removed playlists foobar2000 keeps: id and the playlist as it was.
+        pub pls_recycled: Vec<(u32, PlaylistInfo)>,
         /// The UI elements foobar2000 offers (D-039): GUID text, name, group.
         pub dui: Vec<(String, String, String)>,
         /// GUIDs whose element fails when made (-1).
@@ -1806,7 +1892,10 @@ pub mod fake {
             if h.pls.len() == 1 || h.pls[k].locks & PLS_NO_REMOVE != 0 {
                 return 0;
             }
-            h.pls.remove(k);
+            // Kept to restore, as foobar2000's recycler keeps it, the newest first.
+            let gone = h.pls.remove(k);
+            let id = h.pls_recycled.iter().map(|(id, _)| *id).max().unwrap_or(0) + 1;
+            h.pls_recycled.insert(0, (id, gone));
             let last = h.pls.len() as i32 - 1;
             let after = |x: i32| match x {
                 x if x == i => -2,
@@ -1867,6 +1956,92 @@ pub mod fake {
             h.pls[t].items += k;
             1
         })
+    }
+
+    pub unsafe fn mdp_host_pls_ctx_build(i: i32, view: i32, generation: *mut u32) -> i32 {
+        let rows = with(|h| {
+            h.calls.push(format!("pls_ctx_build {i} {view}"));
+            pls_at(h, i)
+                .filter(|&k| h.pls[k].items > 0)
+                .and_then(|k| h.pls_ctx.get(&k).cloned())
+                .unwrap_or_default()
+        });
+        with(|h| h.ctx_rows = rows);
+        // The rest is the playlist menu's build: a new generation, the slot released and refilled.
+        let n = unsafe { mdp_host_ctx_build(view, generation) };
+        with(|h| {
+            if h.calls.last().is_some_and(|c| c.starts_with("ctx_build")) {
+                h.calls.pop();
+            }
+        });
+        n
+    }
+    pub unsafe fn mdp_host_pls_lock_name(i: i32, buf: *mut c_char, cap: i32) -> i32 {
+        let name = with(|h| pls_at(h, i).and_then(|k| h.pls_lock_names.get(&k).cloned()));
+        match name {
+            Some(n) => put(&n, buf, cap),
+            None => -1,
+        }
+    }
+    pub unsafe fn mdp_host_pls_lock_show(i: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pls_lock_show {i}"));
+            i32::from(pls_at(h, i).is_some_and(|k| h.pls_lock_names.contains_key(&k)))
+        })
+    }
+    /// Not capped as the shim's is (`pure.h`'s `pls_recycled_listed`, tested by `pure_test`): the
+    /// wrapper's own cap is what a long list here tests.
+    pub unsafe fn mdp_host_pls_recycled_count() -> i32 {
+        with(|h| h.pls_recycled.len() as i32)
+    }
+    pub unsafe fn mdp_host_pls_recycled(i: i32, id: *mut u32, buf: *mut c_char, cap: i32) -> i32 {
+        let entry = with(|h| {
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| h.pls_recycled.get(i).cloned())
+        });
+        let Some((k, p)) = entry else {
+            return -1;
+        };
+        if id.is_null() {
+            return -1;
+        }
+        // SAFETY: the wrapper passes room for one id.
+        unsafe { id.write(k) };
+        put(&p.name, buf, cap)
+    }
+    /// As foobar2000 2.26's recycler did in the testbed: the playlist comes back at the end, and
+    /// the active one stays.
+    pub unsafe fn mdp_host_pls_restore(id: u32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pls_restore {id}"));
+            let Some(at) = h.pls_recycled.iter().position(|(k, _)| *k == id) else {
+                return 0;
+            };
+            let (_, p) = h.pls_recycled.remove(at);
+            h.pls.push(p);
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pls_recycled_clear() {
+        with(|h| {
+            h.calls.push("pls_recycled_clear".to_string());
+            h.pls_recycled.clear();
+        })
+    }
+    pub unsafe fn mdp_host_pls_save(i: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pls_save {i}"));
+            i32::from(pls_at(h, i).is_some_and(|k| h.pls[k].items > 0))
+        })
+    }
+    pub unsafe fn mdp_host_pls_save_all() -> i32 {
+        with(|h| h.calls.push("pls_save_all".to_string()));
+        1
+    }
+    pub unsafe fn mdp_host_pls_load() -> i32 {
+        with(|h| h.calls.push("pls_load".to_string()));
+        1
     }
 
     /// An add the fake finishes at once: each path's file name becomes an item's title, inserted

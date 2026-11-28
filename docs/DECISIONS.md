@@ -2514,3 +2514,52 @@ activation re-reads); both stand otherwise. From an Opus review of ecc39ce.
 
 Would change it: the owner wanting covers re-read on every activation; a cheaper way to know a
 file changed (its time stamp read by the shim) if a re-read after 5 s away proves too costly.
+
+## D-080. The playlists' right-click menu is Default UI's, its contents menu built by foobar2000
+
+**2026-11-29.** Replaces D-037's menu clause ("New playlist, Rename, Remove, each greyed as the
+locks say"); D-037 stands otherwise. The owner: "Can't lock a playlist from native tabs."
+
+- **What Default UI has**, read from foobar2000 2.26.3's own menus in a testbed (`docs/DESIGN.md`,
+  Playlist tabs and the manager): a tab's Rename playlist, Remove playlist, Add new playlist;
+  Move left, Move right; Save all playlists..., Save playlist..., Load playlist..., Restore ▸;
+  Lock reordering; `"<name>" contents` ▸. A manager row's Activate, Rename, Remove, Create new;
+  Cut, Copy, Paste; Restore ▸; Contents ▸. The contents menu is foobar2000's context menu over all
+  the playlist's items with `caller_playlist_manager`: the core's commands and every other
+  component's that answers that caller (foo_librespot's Detach from Spotify is one).
+- **There is no playlist lock to toggle in foobar2000 or Default UI.** A lock is a component's
+  `playlist_lock` (an autoplaylist's, foo_librespot's sync); its component offers and removes it
+  through its own commands, which reach a playlist's menu through the contents menu, mdplay's now
+  as Default UI's. Default UI's one "lock" row is Lock reordering, which stops tabs being dragged.
+  So the owner's report is answered by both: whichever lock was meant, it is now in mdplay's menu.
+- **mdplay's menu** has those rows in that order and with the same access keys, built by mdplay
+  and drawn by its cascade (as D-020 does for the track menu); the contents menu is built by the
+  shim into the menu slot D-020 keeps, when the menu opens, never before. Rename, Remove and New
+  keep their behaviour; their order and names are now Default UI's.
+- **A locked playlist shows it twice:** a padlock at the end of its tab and before its manager
+  row's count (whatever the lock refuses), and, in its menu, a checked row `Locked: <the lock's
+  name>` that opens the lock's own interface. Chosen over a check alone because the tab shows it
+  without opening anything; the check row is where the lock can be reached.
+- **Lock reordering** is a layout option, `(order-locked)` (layout text version 2, as D-072's
+  `(locked)`), one setting for the tabs and the manager rows, offered in both menus (Default UI
+  has it on the tabs only). A press still activates; nothing is dragged.
+- **Left out:** the manager's Cut, Copy and Paste of whole playlists (foobar2000 has no SDK call
+  for its playlist clipboard; mdplay would need a format of its own).
+- **Cost:** nothing at rest or at start. Opening the menu builds the contents menu once: 46 rows in
+  11.5 ms the first time in a testbed's foobar2000 (12 items), 7.4 ms the second, then 0.32 to
+  0.41 ms; one string read per removed playlist (64 at most) and the lock's name. The DLL is about
+  34 KB larger than the main checkout's (not a clean baseline). No new dependency.
+
+Would change it: the owner wanting mdplay to lock playlists itself (a `playlist_lock` of its own,
+kept across restarts), the playlists' Cut/Copy/Paste, or Lock reordering per view.
+
+## D-081. foobar2000's Console and Properties are not hosted by default
+
+**2026-11-29.** The owner: "don't duplicate console and properties for now." Narrows D-039's
+"Would overturn it" (the stock Console and Properties in place of mdplay's placeholders); D-039
+stands. The default layout keeps its `console` slot as mdplay's placeholder, and no Properties
+pane; foobar2000's Console and Properties elements are put in a layout only by the user, through
+the layout menu as any hosted element (D-039). mdplay does not build its own Console or
+Properties for now either.
+
+Would change it: the owner asking for either, stock or mdplay's own.

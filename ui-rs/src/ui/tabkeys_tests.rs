@@ -318,6 +318,7 @@ fn ctrl_tab_with_the_playlists_menu_open_only_closes_it() {
     };
     a.right_down(x, y);
     a.right_up(x, y, false);
+    a.apply_actions();
     assert!(a.ctx.is_some(), "the playlists' menu opened");
     key(&mut a, VK_TAB, CTRL);
     assert!(a.ctx.is_none());

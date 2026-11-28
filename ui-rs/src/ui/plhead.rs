@@ -149,7 +149,7 @@ impl App {
         };
         self.menu = None;
         self.bar_menu = None;
-        self.pls_menu = None;
+        self.forget_pls_menu();
         self.tool_menu = None;
         self.pane_menu = false;
         self.ctx = Some(cascade);

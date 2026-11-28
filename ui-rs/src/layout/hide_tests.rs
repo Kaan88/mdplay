@@ -249,3 +249,32 @@ fn the_largest_tree_hidden_and_locked_still_fits_the_text_limit() {
     assert!(text.len() <= MAX_TEXT, "{} bytes", text.len());
     assert_eq!(Layout::parse(&text), Some(l));
 }
+
+#[test]
+fn lock_reordering_is_an_option_of_its_own_written_and_read_back() {
+    let d = Layout::default_layout();
+    let mut l = d.clone();
+    assert!(l.set_order_locked(true));
+    assert!(!l.set_order_locked(true), "already so");
+    let text = l.to_text();
+    assert!(
+        text.starts_with("(mdplay-layout 2\n  (order-locked)\n"),
+        "{text}"
+    );
+    let back = layout(&text);
+    assert!(back.order_locked() && !back.locked());
+    assert_eq!(back.to_text(), text);
+    // With the dividers' lock: both, each once.
+    assert!(l.set_locked(true));
+    let both = layout(&l.to_text());
+    assert!(both.order_locked() && both.locked());
+    assert!(Layout::parse("(mdplay-layout 2 (order-locked) (order-locked) (slot a))").is_none());
+    assert!(Layout::parse("(mdplay-layout 2 (order-locked x) (slot a))").is_none());
+    // An edit of the tree keeps it.
+    let mut next = Layout::parse(THREE).expect("three");
+    next.keep_options(&l);
+    assert!(next.order_locked());
+    // Off: the text is version 1 again, byte for byte.
+    assert!(l.set_order_locked(false) && l.set_locked(false));
+    assert_eq!(l.to_text(), d.to_text());
+}

@@ -75,9 +75,11 @@ fn double(a: &mut App, (x, y): (i32, i32)) {
     a.mouse_up(x, y);
 }
 
+/// A right click, and the host's part of the menu it asks for (D-080).
 fn right(a: &mut App, (x, y): (i32, i32)) {
     a.right_down(x, y);
     a.right_up(x, y, false);
+    a.apply_actions();
 }
 
 /// Presses at `from`, moves past the threshold and to `to`, and lets go there.
@@ -652,20 +654,21 @@ fn the_tabs_menu_makes_renames_and_removes_playlists() {
         !fake::with(|h| h.calls.iter().any(|c| c.starts_with("ctx"))),
         "nothing of it is the shim's"
     );
-    let labels: Vec<String> = a
-        .ctx
-        .as_ref()
-        .map(|c| {
-            c.menu(0)
-                .expect("a level")
-                .items
-                .iter()
-                .map(|i| i.label.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    // The menu gives each its access key.
-    assert_eq!(labels, ["&New playlist", "&Rename", "R&emove"]);
+    // Default UI's tab menu, in its order, each with the access key it has there (D-080).
+    assert_eq!(
+        top_labels(&a),
+        [
+            "&Rename playlist",
+            "Remove &playlist",
+            "&Add new playlist",
+            "&Move left",
+            "M&ove right",
+            "&Save all playlists...",
+            "Sa&ve playlist...",
+            "&Load playlist...",
+            "Lo&ck reordering"
+        ]
+    );
     // New: after the playlist it was opened on.
     a.choose_context(1);
     assert_eq!(queued(&a), ["PlsCreate(2)"]);
@@ -721,11 +724,26 @@ fn the_menu_on_the_empty_strip_or_a_locked_playlist_offers_only_what_can_be_done
         let p0 = tab(&a, 0);
         right(&mut a, p0);
     }
-    assert_eq!(enabled(&a), [true, false, false]);
+    // Rename, Remove, Add new; Move left (the first), Move right; Save all, Save, Load; Lock
+    // reordering (D-080).
+    assert_eq!(
+        enabled(&a),
+        [false, false, true, false, true, true, true, true, true]
+    );
     a.close_context();
+    // The empty part: nothing names a playlist, so only what needs none (Default UI's).
     let s = strip(&a);
     right(&mut a, ((s.right() - 20.0) as i32, s.cy() as i32));
-    assert_eq!(enabled(&a), [true, false, false]);
+    assert_eq!(
+        top_labels(&a),
+        [
+            "&Add new playlist",
+            "&Save all playlists...",
+            "&Load playlist...",
+            "Lock &reordering"
+        ]
+    );
+    assert_eq!(enabled(&a), [true, true, true, true]);
     // New from the empty strip goes at the end.
     a.choose_context(1);
     assert_eq!(queued(&a), [format!("PlsCreate({})", usize::MAX)]);
@@ -1009,6 +1027,15 @@ fn a_double_click_inside_the_tabs_menu_is_the_menus() {
     );
 }
 
+/// The open menu's top level, as it reads.
+fn top_labels(a: &App) -> Vec<String> {
+    a.ctx
+        .as_ref()
+        .and_then(|c| c.menu(0))
+        .map(|m| m.items.iter().map(|i| i.label.clone()).collect())
+        .unwrap_or_default()
+}
+
 /// The open menu's first row.
 fn cascade_row(a: &App) -> Rect {
     a.ctx
@@ -1126,6 +1153,7 @@ fn the_tabs_menu_and_the_middle_click_survive_a_jitter_between_press_and_release
     a.right_down(x, y);
     a.mouse_move(x + 1, y, false);
     a.right_up(x + 1, y, false);
+    a.apply_actions();
     assert!(a.popup_open(), "the menu opened");
     a.close_context();
     a.pending.clear();

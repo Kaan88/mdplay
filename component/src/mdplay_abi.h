@@ -171,6 +171,7 @@ enum mdp_pls_lock {
     MDP_PLS_NO_RENAME = 1,  // locked against a rename
     MDP_PLS_NO_REMOVE = 2,  // locked against removal
     MDP_PLS_NO_ADD    = 4,  // locked against adding items
+    MDP_PLS_LOCKED    = 8,  // a component's playlist_lock is on it, whatever it filters (D-080)
 };
 int32_t  mdp_host_pls_count(void);                          // playlists, 0 if none
 int32_t  mdp_host_pls_active(void);                         // the active one, -1 when none
@@ -199,6 +200,46 @@ int32_t  mdp_host_pls_move(int32_t from, int32_t to);
 // playlist is left as it is. 1 added; 0 nothing to add (no active playlist, nothing selected,
 // `target` the active one or out of range); -1 refused (locked against adds, a failure).
 int32_t  mdp_host_pls_send(int32_t target);
+
+// ---- the playlists' right-click menu (D-080) ------------------------------------------------
+// What Default UI's tabs and playlist manager offer beyond rename, remove and new, for mdplay to
+// draw: the playlist's contents menu, its lock, the removed playlists, saving and loading.
+#define MDP_PLS_RECYCLED_MAX 64  // removed playlists listed at most
+
+// The context menu of every item of playlist `i`, as Default UI's tabs and manager build it
+// ("<name> contents": contextmenu_manager::init_context_ex with caller_playlist_manager, so other
+// components' items for a playlist are in it), into the kept slot, rows and generation of
+// mdp_host_ctx_build, releasing whatever was kept; read with mdp_host_ctx_row, run with
+// mdp_host_ctx_run, closed with mdp_host_ctx_close. `view` as there. The row count; 0 for none (no
+// such playlist, no items, no rows): nothing is kept; -1 on failure or a NULL `gen`. Runs other
+// components' code.
+int32_t mdp_host_pls_ctx_build(int32_t i, int32_t view, uint32_t* gen);
+// The name of the lock on playlist `i` (playlist_lock::get_lock_name), cut at a UTF-8 boundary to
+// cap - 1 bytes and NUL-terminated: the bytes without the NUL, or -1 (no lock, no such playlist,
+// NULL buf, cap <= 0). Runs the lock's code.
+int32_t mdp_host_pls_lock_name(int32_t i, char* buf, int32_t cap);
+// Asks the lock on playlist `i` to show its own interface (playlist_lock::show_ui). 1 when it says
+// it did, 0 otherwise. Runs the lock's code, which may be modal.
+int32_t mdp_host_pls_lock_show(int32_t i);
+// The removed playlists foobar2000 keeps (playlist_manager_v3's recycler), in its order, at most
+// MDP_PLS_RECYCLED_MAX.
+int32_t mdp_host_pls_recycled_count(void);
+// Removed playlist `i`: its id (foobar2000's, kept while the entry is) and its name, cut and
+// NUL-terminated as above; the bytes without the NUL, or -1 (no such entry, a NULL pointer, cap <= 0).
+int32_t mdp_host_pls_recycled(int32_t i, uint32_t* id, char* buf, int32_t cap);
+// Restores the removed playlist whose id is `id`, as Default UI's Restore does. 1 when one was
+// restored, 0 when no entry has that id (any more).
+int32_t mdp_host_pls_restore(uint32_t id);
+// Forgets every removed playlist (Default UI's Restore > Clear history).
+void    mdp_host_pls_recycled_clear(void);
+// Saves playlist `i`'s items to a playlist file through foobar2000's own dialog (the context
+// command "Save as playlist..." over them). 1 when the command ran, 0 for an empty or no playlist.
+// Modal.
+int32_t mdp_host_pls_save(int32_t i);
+// foobar2000's own File > Save all playlists... and File > Load playlist... 1 when the command ran.
+// Modal.
+int32_t mdp_host_pls_save_all(void);
+int32_t mdp_host_pls_load(void);
 
 // ---- the playlist's right-click menu (Phase 3 slice 2b, D-020) ------------------------------
 // Built from contextmenu_manager for the active playlist's selection and drawn by mdplay. The shim

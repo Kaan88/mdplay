@@ -94,6 +94,24 @@ pub enum Action {
     PlsMove(usize, usize),
     /// Copy the active playlist's selection to the end of another playlist.
     PlsSend(usize),
+    /// Read what the playlists' menu shows for a playlist (none: the empty part), in the strip
+    /// or the manager, and open it at a logical point (D-080).
+    PlsMenu {
+        target: Option<usize>,
+        strip: bool,
+        x: f32,
+        y: f32,
+    },
+    /// Save a playlist to a file, foobar2000's dialog (D-080).
+    PlsSave(usize),
+    /// foobar2000's Save all playlists... and Load playlist... (D-080).
+    PlsSaveAll,
+    PlsLoad,
+    /// Restore the removed playlist with foobar2000's id, or forget them all (D-080).
+    PlsRestore(u32),
+    PlsRecycledClear,
+    /// Show the interface of the lock on a playlist (D-080).
+    PlsLockShow(usize),
     /// Build the playlist's menu and show it at a logical point: the full one when `full`, opened
     /// by the keyboard when `keyboard`.
     CtxOpen {
@@ -727,8 +745,8 @@ pub struct App {
     /// A playlist's name being edited in place.
     rename: Option<pltabs::Rename>,
     /// The open `ctx` is the playlists' own menu: the playlist it was opened on (none for the
-    /// empty part) and whether in the strip. Nothing of it is the shim's to release.
-    pls_menu: Option<(Option<usize>, bool)>,
+    /// empty part), whether in the strip, and the contents menu the shim keeps for it (D-080).
+    pls_menu: Option<pltabs::PlsMenu>,
     /// Counts the playlists' menus opened, so each one comes in as a new menu.
     pls_menu_gen: u32,
     /// A right press on the strip or the manager, for its release.
@@ -3335,9 +3353,17 @@ impl App {
 
     /// Closes the menu and releases the one the shim keeps.
     pub fn close_context(&mut self) {
-        // The playlists' and the toolbar's own menus: nothing of them is the shim's.
-        if self.pls_menu.take().is_some()
-            || self.tool_menu.take().is_some()
+        // The playlists' menu: only its contents part is the shim's (D-080).
+        if let Some(m) = self.pls_menu.take() {
+            self.release_pls_menu(&m);
+            if self.ctx.take().is_some() {
+                self.dirty = true;
+            }
+            self.right_armed = false;
+            return;
+        }
+        // The toolbar's own menus: nothing of them is the shim's.
+        if self.tool_menu.take().is_some()
             || std::mem::take(&mut self.pane_menu)
             || self.head_menu.take().is_some()
         {
@@ -3473,6 +3499,34 @@ impl App {
                     }
                     Action::PlsSend(i) => {
                         host::pls_send(*i);
+                    }
+                    Action::PlsMenu {
+                        target,
+                        strip,
+                        x,
+                        y,
+                    } => {
+                        let data = host::pls_menu_read(*target);
+                        let generation = data.contents.as_ref().map_or(0, |c| c.0);
+                        if !self.show_pls_menu(*target, *strip, *x, *y, data) && generation != 0 {
+                            host::ctx_close(generation);
+                        }
+                    }
+                    Action::PlsSave(i) => {
+                        host::pls_save(*i);
+                    }
+                    Action::PlsSaveAll => {
+                        host::pls_save_all();
+                    }
+                    Action::PlsLoad => {
+                        host::pls_load();
+                    }
+                    Action::PlsRestore(id) => {
+                        host::pls_restore(*id);
+                    }
+                    Action::PlsRecycledClear => host::pls_recycled_clear(),
+                    Action::PlsLockShow(i) => {
+                        host::pls_lock_show(*i);
                     }
                     Action::ShowNowPlaying => {
                         // A drag, a rename or Layout Editing Mode holds the view: no playlist is
