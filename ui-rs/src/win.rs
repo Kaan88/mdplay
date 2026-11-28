@@ -130,7 +130,7 @@ thread_local! {
     /// foobar2000 events that arrived while the app was borrowed, one bit per kind (`latch`);
     /// `sync_window` delivers them on the next turn, so a lost EV_GROUPS cannot leave the view
     /// without its headers until some later change.
-    static PENDING_EVENTS: Cell<u8> = const { Cell::new(0) };
+    static PENDING_EVENTS: Cell<LatchBits> = const { Cell::new(0) };
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The cursor last put on the window, so a mouse move only calls SetCursor when it changed.
     static LAST_CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
@@ -1001,6 +1001,16 @@ fn run_actions() {
                 Action::PlAdd(paths, to) => {
                     host::pl_add_paths(&paths, to);
                 }
+                Action::PlSelectMod(..)
+                | Action::PlRemove(_)
+                | Action::PlCopy(_)
+                | Action::PlPaste
+                | Action::PlUndo(_) => {
+                    // The host call runs with the app unborrowed: its events come from inside it.
+                    if let Some((kind, answer)) = crate::ui::run_edit(&act) {
+                        with_app(|a| a.edit_done(kind, answer));
+                    }
+                }
                 Action::PlSort(col, desc) => {
                     // The order is `run_sort`'s, the one the tests run too (D-058).
                     let answer = crate::ui::run_sort(col, desc, deliver_latched, host::pl_sort);
@@ -1050,8 +1060,19 @@ fn run_actions() {
                     // sync_window would otherwise deliver it after the menu opened and close it.
                     deliver_latched();
                     if let Some((generation, rows)) = host::ctx_build(full)
-                        && !with_app(|a| a.show_context_menu(generation, rows, x, y, keyboard))
-                            .unwrap_or(false)
+                        // Read with the app free: the clipboard can pump sent messages, which
+                        // reach the window procedure (D-087).
+                        && let can_paste = host::pl_can_paste()
+                        && !with_app(|a| {
+                            a.show_context_menu(
+                                generation,
+                                crate::ui::with_own_rows(rows, can_paste),
+                                x,
+                                y,
+                                keyboard,
+                            )
+                        })
+                        .unwrap_or(false)
                     {
                         host::ctx_close(generation);
                     }
@@ -1152,7 +1173,11 @@ fn sync_timer() {
 
 /// The event kinds that are latched, in the order they are delivered: the playlist first, since
 /// it re-reads everything the others do.
-const LATCHED: [(i32, f64); 8] = [
+/// The latch's bits, one per entry of `LATCHED`, in `PENDING_EVENTS`.
+type LatchBits = u16;
+const _: () = assert!(LATCHED.len() <= LatchBits::BITS as usize);
+
+const LATCHED: [(i32, f64); 9] = [
     (host::EV_PLAYLIST, 0.0),
     (host::EV_GROUPS, 0.0),
     (host::EV_SELECTION, 0.0),
@@ -1164,6 +1189,8 @@ const LATCHED: [(i32, f64); 8] = [
     (host::EV_PLAYLISTS, 0.0),
     (host::EV_STATUS_TOTAL, 0.0),
     (host::EV_STATUS_FLAGS, 0.0),
+    // The queue's marks are read again only after its event (D-085).
+    (host::EV_QUEUE, 0.0),
 ];
 
 /// Remembers an event the app could not take now. Selection focus has its own slot; other values
@@ -1217,10 +1244,19 @@ fn pass_key(dialog: bool, vk: u32, mods: crate::ui::Mods) -> Passed {
     }
     if with_app(|a| a.key_unclaimed(vk, mods)).unwrap_or(false) {
         // Held, its repeats would reach what it opened (and Ctrl+Shift+P closes the palette).
-        SWALLOW.set(Some(vk));
+        // Only then: a held Delete or Ctrl+Z repeats as Default UI's list does (D-085).
+        if with_app(opened_a_popup).unwrap_or(false) {
+            SWALLOW.set(Some(vk));
+        }
         return Passed::Own;
     }
     Passed::Nobody
+}
+
+/// Whether a key of mdplay's own opened something its repeats would reach: the palette, asked for
+/// or open, or another popup.
+fn opened_a_popup(a: &mut App) -> bool {
+    a.palette_open() || a.popup_open() || a.pending.iter().any(|x| matches!(x, Action::PaletteOpen))
 }
 
 /// Delivers the events that arrived while the app was borrowed; still borrowed (or no app),
@@ -3594,6 +3630,77 @@ mod tests {
             let w = a.2 - a.0;
             mdshared_ui::frost::key_out(key, b, w, (0, 0, w, a.3 - a.1));
         }
+    }
+
+    thread_local! {
+        /// What the fake's clipboard read saw of the app: free (true) or borrowed (false).
+        static CLIP_READ_FREE: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    fn note_clip_read() {
+        CLIP_READ_FREE.set(Some(APP.with(|a| a.try_borrow_mut().is_ok())));
+    }
+
+    #[test]
+    fn the_clipboard_is_read_for_the_menu_with_the_app_free() {
+        take_latched();
+        install_app();
+        crate::host::fake::fake_menu();
+        crate::host::fake::with(|h| {
+            h.clip = vec!["X".into()];
+            h.on_can_paste = Some(note_clip_read);
+        });
+        CLIP_READ_FREE.set(None);
+        with_app(|a| {
+            a.pending.push(Action::CtxOpen {
+                x: 40.0,
+                y: 40.0,
+                full: false,
+                keyboard: false,
+            })
+        });
+        run_actions();
+        assert_eq!(CLIP_READ_FREE.get(), Some(true), "read outside with_app");
+        assert!(with_app(|a| a.popup_open()).unwrap_or(false));
+        APP.with(|a| *a.borrow_mut() = None);
+    }
+
+    #[test]
+    fn every_latched_kind_is_kept_and_delivered_once() {
+        take_latched();
+        // Each alone comes back alone: a bit past the latch's width would wrap onto another's.
+        for &(kind, value) in LATCHED.iter() {
+            latch(kind, value);
+            assert_eq!(take_latched(), [(kind, value)], "its own bit");
+        }
+        for &(kind, value) in LATCHED.iter() {
+            latch(kind, value);
+        }
+        assert_eq!(take_latched(), LATCHED, "each kind once");
+        assert!(take_latched().is_empty());
+    }
+
+    #[test]
+    fn a_held_editing_key_repeats_and_the_palettes_key_does_not() {
+        install_app();
+        with_app(|a| {
+            a.mouse_down(500, 200);
+            a.mouse_up(500, 200);
+        });
+        run_actions();
+        SWALLOW.set(None);
+        assert_eq!(pass_key(false, 0x2E, crate::ui::Mods::NONE), Passed::Own);
+        assert_eq!(SWALLOW.get(), None, "Delete's repeats remove again");
+        with_app(|a| a.pending.clear());
+        crate::host::fake::fake_main_menus();
+        assert_eq!(pass_key(false, 0x50, CTRL_SHIFT), Passed::Own);
+        assert_eq!(
+            SWALLOW.get(),
+            Some(0x50),
+            "the palette's opener is held off"
+        );
+        SWALLOW.set(None);
+        APP.with(|a| *a.borrow_mut() = None);
     }
 
     fn install_app() {
