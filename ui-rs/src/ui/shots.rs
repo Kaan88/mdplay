@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 221] = [
+const NAMES: [&str; 222] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -224,6 +224,7 @@ const NAMES: [&str; 221] = [
     "playlist-art-hidden",
     "playlist-art-large",
     "menubar-radio",
+    "menubar-radio-none",
     "tip-button",
     "tip-tab",
     "tip-stack-tab",
@@ -783,31 +784,41 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
 
     // foobar2000's Playback menu with its Order submenu open (D-063): Stop after current checked
     // (a toggle: the check), the orders radio items (one of several: the dot), Shuffle chosen.
-    bar_host();
-    fake::with(|h| {
-        use crate::host::{CTX_CHECKED as C, CTX_COMMAND, CTX_POPUP, CTX_RADIO as R};
-        h.mm_menus[3] = vec![
-            (CTX_COMMAND, 0, 0, 0, "Play".into()),
-            (CTX_COMMAND, 0, 0, 1, "Stop".into()),
-            (CTX_COMMAND, 0, C, 2, "Stop after current".into()),
-            (CTX_POPUP, 0, 0, -1, "Order".into()),
-            (CTX_COMMAND, 1, R, 3, "Default".into()),
-            (CTX_COMMAND, 1, R, 4, "Repeat (playlist)".into()),
-            (CTX_COMMAND, 1, R | C, 5, "Shuffle (tracks)".into()),
-            (CTX_COMMAND, 1, R, 6, "Random".into()),
-        ];
-    });
-    let mut a = bar_app(MenuBar::Row, 1100, 700, 1.0);
-    let r = title_at(&a, 3);
-    click_at(&mut a, r.cx(), r.cy());
-    a.apply_actions();
-    a.paint();
-    let row = cascade(&a).menu(0).expect("Playback").row_rect(3);
-    a.mouse_move(row.cx() as i32, row.cy() as i32, false);
-    a.dwell_elapsed();
-    a.paint();
-    assert_eq!(cascade(&a).levels(), 2, "Order opened");
-    shot("menubar-radio", &mut a);
+    // Then the same with no order chosen: a radio group with nothing chosen keeps no mark column
+    // (D-090), as Layouts after a divider drag.
+    for (chosen, name) in [(true, "menubar-radio"), (false, "menubar-radio-none")] {
+        bar_host();
+        fake::with(|h| {
+            use crate::host::{CTX_CHECKED as C, CTX_COMMAND, CTX_POPUP, CTX_RADIO as R};
+            h.mm_menus[3] = vec![
+                (CTX_COMMAND, 0, 0, 0, "Play".into()),
+                (CTX_COMMAND, 0, 0, 1, "Stop".into()),
+                (CTX_COMMAND, 0, C, 2, "Stop after current".into()),
+                (CTX_POPUP, 0, 0, -1, "Order".into()),
+                (CTX_COMMAND, 1, R, 3, "Default".into()),
+                (CTX_COMMAND, 1, R, 4, "Repeat (playlist)".into()),
+                (
+                    CTX_COMMAND,
+                    1,
+                    if chosen { R | C } else { R },
+                    5,
+                    "Shuffle (tracks)".into(),
+                ),
+                (CTX_COMMAND, 1, R, 6, "Random".into()),
+            ];
+        });
+        let mut a = bar_app(MenuBar::Row, 1100, 700, 1.0);
+        let r = title_at(&a, 3);
+        click_at(&mut a, r.cx(), r.cy());
+        a.apply_actions();
+        a.paint();
+        let row = cascade(&a).menu(0).expect("Playback").row_rect(3);
+        a.mouse_move(row.cx() as i32, row.cy() as i32, false);
+        a.dwell_elapsed();
+        a.paint();
+        assert_eq!(cascade(&a).levels(), 2, "Order opened");
+        shot(name, &mut a);
+    }
 
     // Tooltips (D-064), each after the pointer rested the wait on what has one.
     let rest = |a: &mut App, x: f32, y: f32| {

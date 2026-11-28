@@ -830,12 +830,14 @@ fn items_of(level: &Level) -> Vec<MarkedItem<usize>> {
         .map(|n| escape_access(&n.label))
         .collect();
     let labels = auto_access(&escaped);
+    let dots = radio_rows(&level.nodes);
     level
         .nodes
         .iter()
         .zip(labels)
+        .zip(dots)
         .enumerate()
-        .map(|(i, (node, label))| {
+        .map(|(i, ((node, label), radio))| {
             // A popup with nothing under it cannot be opened: it is shown disabled.
             let empty = matches!(&node.kind, Entry::Sub(sub) if sub.nodes.is_empty());
             let mut item = Item::new(i, label).enabled(node.enabled && !empty);
@@ -851,9 +853,32 @@ fn items_of(level: &Level) -> Vec<MarkedItem<usize>> {
                 Entry::Command(_) => node.hint.clone(),
                 Entry::Sub(_) => ARROW_HINT.to_string(),
             };
-            marked(item, node.radio)
+            marked(item, radio)
         })
         .collect()
+}
+
+/// Which rows of a level carry the toolkit's radio mark: a radio row whose group has a chosen
+/// row. A group is a run of radio rows, ended by a rule or a row that is not one. The toolkit
+/// keeps the check column for any radio row, chosen or not; a group with nothing chosen (Layouts
+/// after a divider drag, a size not in the list) reserves no column, as before D-090.
+fn radio_rows(nodes: &[Node]) -> Vec<bool> {
+    let mut out = vec![false; nodes.len()];
+    let mut i = 0;
+    while i < nodes.len() {
+        if !nodes[i].radio {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < nodes.len() && nodes[end].radio && !nodes[end].sep_before {
+            end += 1;
+        }
+        let chosen = nodes[i..end].iter().any(|n| n.checked);
+        out[i..end].fill(chosen);
+        i = end;
+    }
+    out
 }
 
 /// One menu, made the one way every level is made and rebuilt: it reads access keys, draws their

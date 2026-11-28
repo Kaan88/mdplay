@@ -2542,7 +2542,14 @@ rule, a radio item shows a dot and not a check, stands.
   row's kind (`Menu::is_radio`). The toolbar's order dropdown is `Item::radio` through
   `Menu::new_marked`. The dot is drawn by the toolkit in the accent, in the check column, the
   check's place; `RADIO_DOT` and `ctxmenu::radio` are gone. `mockup/`'s fork of `ctxmenu.rs`
-  follows.
+  follows, and its order dropdown too.
+- **A group with nothing chosen:** the toolkit keeps the check column for every radio row, chosen
+  or not, so a radio group with no chosen row (Layouts after a divider drag, an art size not in
+  the list) would gain an empty column. `ctxmenu::radio_rows` makes a row radio only when its
+  group (a run of radio rows ended by a rule or a row that is not one) has a chosen row; such a
+  group is plain rows and reserves no column, as before. Tests
+  `a_radio_group_with_nothing_chosen_keeps_no_mark_column` and `a_rule_ends_a_radio_group` (both
+  fail with every radio row marked); shots `menubar-radio` and `menubar-radio-none`.
 - **Opt-ins in the range, and which mdplay takes:** `Form::picker_focus` and the radio marks
   (`Item::radio`, `MarkedItem`, `Menu::new_marked`, `Menu::is_radio`, `MarkedNode`,
   `Cascade::new_marked`): taken. The palette's card shadow that skips what the card covers
@@ -2555,7 +2562,9 @@ rule, a radio item shows a dot and not a check, stands.
   `the_order_dropdown_lists_the_orders_dots_the_active_one_and_sends_the_chosen_index`,
   `the_banner_saves_the_layout_under_a_name_typed`,
   `the_panes_and_lock_dividers_are_toggles_with_a_check_not_a_dot`. New:
-  `a_radio_row_keeps_its_dot_when_the_level_is_flipped_at_the_window_edge`. The picker's tests
+  `a_radio_row_keeps_its_dot_when_the_level_is_flipped_at_the_window_edge`, and
+  `space_on_apply_with_the_same_hex_chooses_custom_and_writes_once` (fails when Space never
+  counts as Apply). The picker's tests
   are unchanged and pass through the toolkit. Probed by reverting: Space applying from any stop
   fails `reopening_after_an_outside_press_does_not_turn_cancel_into_apply`; blinking on any stop
   fails two blink tests; a radio row made a check fails the radio and order tests; a rebuild

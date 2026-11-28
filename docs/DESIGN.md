@@ -1181,8 +1181,10 @@ dropped. A tab in a name splits it into the label and its shortcut hint. Access 
 foobar2000's `win32_auto_mnemonics` over the `&`-escaped labels of each level. `Cascade` holds one
 mdshared `Menu<usize>` per open level: the top level hangs from the pointer and flips left or up
 once if the window's edge pushes it; a radio row is the toolkit's radio item (`ctxmenu::marked`,
-`Menu::new_marked`): chosen, a dot in the accent in the check column, not the check (D-063, D-090),
-and a rebuilt level keeps each row's kind of mark; a submenu lines its first row up with its parent row on the
+`Menu::new_marked`): chosen, a dot in the accent in the check column, not the check (D-063, D-090);
+only a group (a run of radio rows a rule or another row ends) with a chosen row is made radio,
+since the toolkit keeps the check column for any radio row, so a group with nothing chosen
+reserves no column (`ctxmenu::radio_rows`); and a rebuilt level keeps each row's kind of mark; a submenu lines its first row up with its parent row on the
 parent's right, or on its left when there is no room; the side is decided once, so a repaint
 neither moves nor rebuilds a level and a scrolled level keeps its scroll. A popup row draws a right
 arrow; an empty popup is disabled. The pointer lights rows in the deepest level under it; resting

@@ -5457,6 +5457,33 @@ fn applying_the_same_hex_still_chooses_custom_but_an_unchanged_outside_press_doe
 }
 
 #[test]
+fn space_on_apply_with_the_same_hex_chooses_custom_and_writes_once() {
+    // As a click on Apply (the test above): Space on Apply applies, even with the hex unchanged,
+    // and the look is written once (D-090: the form says Apply has the keyboard).
+    use mdshared_ui::appearance::AccentFrom;
+    use mdshared_ui::colour_picker::PickerFocus;
+    const VK_TAB: u32 = 0x09;
+    const VK_SPACE: u32 = 0x20;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    open_custom_picker(&mut a);
+    for _ in 0..3 {
+        assert!(a.key_down(VK_TAB, Mods::NONE));
+    }
+    assert_eq!(
+        a.look_form.as_ref().expect("open").picker_focus(),
+        Some(PickerFocus::Apply),
+        "three Tabs reach Apply"
+    );
+    assert_eq!(look_writes(), 0);
+    assert!(a.key_down(VK_SPACE, Mods::NONE));
+    assert!(!a.look_colour_open(), "Space on Apply closes the picker");
+    assert_eq!(saved_accent(), AccentFrom::Custom(a.look.custom));
+    assert_eq!(look_writes(), 1);
+}
+
+#[test]
 fn returning_to_the_opening_colour_commits_on_enter_but_not_on_cancel() {
     use mdshared_ui::appearance::AccentFrom;
     for key in [VK_ESCAPE, VK_RETURN] {

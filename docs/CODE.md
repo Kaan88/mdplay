@@ -287,8 +287,10 @@ element): `dui-editing` Layout Editing Mode over a layout with a Peak meter and 
 named while its element is hidden; `dui-missing` a slot whose element is not installed and one
 that could not be made; `dui-edit-menu` the layout menu's Replace with open on Playback
 visualisation, foobar2000's elements grouped as foobar2000 groups them.
-Menus, tooltips and the tabs by keyboard (D-063 to D-065), nine states: `menubar-radio`
+Menus, tooltips and the tabs by keyboard (D-063 to D-065), ten states: `menubar-radio`
 Playback's Order submenu, Shuffle (tracks) with the radio dot beside Stop after current's check;
+`menubar-radio-none` the same with no order chosen, its labels at the plain lead, no mark column
+(D-090);
 `tip-button` the Next button's tip; `tip-tab` a playlist's cut name whole under its tab;
 `tip-stack-tab` Now playing whole under its tab in a narrow stack; `tip-cell` a cut title whole
 under its cell (700x500); `focus-ring-playlists` the ring on the active playlist tab after Tab;

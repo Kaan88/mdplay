@@ -186,8 +186,70 @@ fn flags_make_disabled_and_checked_items() {
     assert!(menu.items[1].checkable, "and the menu keeps room for it");
     assert!(
         !menu.items[0].checkable,
-        "an unchecked one reserves nothing"
+        "an unchecked toggle is not checkable: it shows no mark in the column the checked one keeps"
     );
+}
+
+#[test]
+fn a_radio_group_with_nothing_chosen_keeps_no_mark_column() {
+    // Layouts after a divider drag, or an art size not in the list: one of several, none chosen.
+    // The toolkit keeps the check column for any radio row, so such a group is made of plain
+    // rows and the menu reserves no column, as before D-090.
+    // Labels long enough that the menu is wider than its least width, so the column shows.
+    let mut rows: Vec<CtxRow> = [
+        "Small, about a third of the row's height",
+        "Medium, about half of the row's height",
+        "Large, the whole of the row's height",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, l)| cmd(0, i as u32, l))
+    .collect();
+    for r in &mut rows {
+        r.radio = true;
+    }
+    let none = laid(&rows, 10.0, 10.0, false);
+    let menu = none.menu(0).expect("the top level");
+    assert!(
+        (0..3).all(|i| !menu.is_radio(i) && !menu.items[i].checkable),
+        "no row reserves the mark column"
+    );
+    let narrow = menu.rect().w;
+    rows[1].checked = true;
+    let one = laid(&rows, 10.0, 10.0, false);
+    let menu = one.menu(0).expect("the top level");
+    assert!(
+        (0..3).all(|i| menu.is_radio(i)),
+        "the chosen group is radio"
+    );
+    assert!(menu.items[1].checked && !menu.items[0].checked);
+    assert!(
+        menu.rect().w > narrow,
+        "the column is kept once one is chosen"
+    );
+}
+
+#[test]
+fn a_rule_ends_a_radio_group() {
+    // Two groups in one level: only the one with a chosen row carries the radio mark.
+    let mut rows = vec![
+        cmd(0, 0, "A"),
+        cmd(0, 1, "B"),
+        sep(0),
+        cmd(0, 2, "C"),
+        cmd(0, 3, "D"),
+    ];
+    for r in &mut rows {
+        r.radio = true;
+    }
+    rows[4].checked = true;
+    let c = laid(&rows, 10.0, 10.0, false);
+    let menu = c.menu(0).expect("the top level");
+    assert!(
+        !menu.is_radio(0) && !menu.is_radio(1),
+        "nothing chosen above the rule"
+    );
+    assert!(menu.is_radio(2) && menu.is_radio(3), "one chosen below it");
 }
 
 #[test]
