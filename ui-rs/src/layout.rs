@@ -246,6 +246,7 @@ impl Layout {
         if hide == self.is_hidden(element) || !self.holds(element) {
             return false;
         }
+        let before = self.hidden.clone();
         if hide {
             if self.shown_elements().len() <= 1 {
                 return false;
@@ -255,6 +256,12 @@ impl Layout {
             self.hidden.retain(|h| h != element);
         }
         self.refresh();
+        // A text longer than `parse` reads would not come back: refused, as it was.
+        if self.to_text().len() > MAX_TEXT {
+            self.hidden = before;
+            self.refresh();
+            return false;
+        }
         true
     }
 
@@ -282,6 +289,10 @@ impl Layout {
             return false;
         }
         self.locked = on;
+        if self.to_text().len() > MAX_TEXT {
+            self.locked = !on;
+            return false;
+        }
         true
     }
 
@@ -314,6 +325,20 @@ impl Layout {
     pub fn set_active_shown(&mut self, path: &[usize], index: usize) -> bool {
         if self.shown.is_none() {
             return self.set_active(path, index);
+        }
+        // The drawn active tab may stand for a hidden active one: choosing it changes nothing.
+        let mut drawn = self.root();
+        for &v in path {
+            match drawn {
+                Node::Split(s) => match s.children.get(v) {
+                    Some(c) => drawn = c,
+                    None => return false,
+                },
+                _ => return false,
+            }
+        }
+        if matches!(drawn, Node::Tabs(t) if t.active == index) {
+            return false;
         }
         let Some((full, Some(i))) = self.to_full(path, Some(index)) else {
             return false;

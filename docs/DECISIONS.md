@@ -1939,7 +1939,13 @@ is hidden). Divider drags and tab clicks on the drawn tree map back onto the who
 (`set_boundary_shown`, `set_active_shown`); edits still work on the whole tree and keep the hidden
 ids it still holds. The last pane shown cannot be hidden; an edit that would leave only hidden panes
 shows them all. Out of Layout Editing Mode a toggle is saved as it is; in the mode it is an undo
-step. Hidden panes stay hidden while editing (shown again from the same menu).
+step. Hidden panes stay hidden while editing (shown again from the same menu). A hidden pane
+that hosts a Default UI element (D-039) is no longer in the drawn tree, so the element is
+destroyed (after its configuration is saved, as for a removed pane) and made again from that
+configuration when the pane is shown; an element in a stack's inactive tab that is not hidden is
+kept as before. A layout text of version 2 (anything hidden or locked) is refused by a build from
+before D-070, which then draws the shipped layout: going back to an older mdplay loses the layout,
+not foobar2000's configuration of it.
 
 Why: the gap analysis's row 10, Default UI's show and hide; a list keeps `Slot` unchanged and the
 paths of the drawn tree mappable child by child.

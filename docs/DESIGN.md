@@ -585,7 +585,13 @@ hosted elements, the spectrum, the backdrop, the chips) sees the drawn tree. A d
 tab click arrive with drawn paths: `set_boundary_shown` moves the two drawn neighbours' fractions in
 the whole split (a hidden child between keeps its own), `set_active_shown` counts only shown tabs.
 `set_hidden` refuses the last pane shown; when an edit leaves only hidden panes the list is cleared.
-`split_mut` writes the whole tree and does not prune again: only tests use it now.
+`split_mut` writes the whole tree and does not prune again: only tests use it now. A hosted Default UI element in a hidden pane is not in the drawn tree, so
+`dui_sync` destroys it after saving its configuration and makes it again when the pane shows; one
+in an inactive tab that is not hidden is kept. `set_active_shown` refuses the drawn active tab
+even when the whole tree's active one is hidden (nothing is written for a click that changes
+nothing drawn); `set_hidden` and `set_locked` refuse a change whose text would pass `MAX_TEXT`
+(the node and id limits keep the largest tree under it). Builds before D-070 refuse a version 2
+text and draw the shipped layout.
 
 **Locked dividers** (D-072). `locked` is part of the text. `App::splitter_at` and the press's grab
 test answer nothing while it is set and the mode is off, so no hover, no cursor and no drag.
@@ -712,7 +718,10 @@ is recorded as one undo step, the tree installed and saved. The list is written
 (`mdp_host_layout_presets_set`) only after a save, a rename or a delete. Export and Import queue
 `Action::LayoutFile`; win.rs's `layout_file` shows the shim's common item dialog with no borrow of
 the app, writes `export_layout_text` or reads `layout::read_file` (64 KiB, UTF-8) and hands it to
-`import_layout`, and puts what failed in the banner's note. Entering or leaving the mode drops the
+`import_layout`, and puts what failed in the banner's note: a dialog that failed
+(`layout_file_dialog` answers `Err` for the shim's -1 or a path too long, `Ok(None)` for a cancel,
+which says nothing), a file that could not be read, a write that failed. A reset asked for while a
+saved layout's question is open drops that question first, so the banner asks one thing. Entering or leaving the mode drops the
 question and the note.
 
 ## The playlist view

@@ -919,17 +919,21 @@ pub fn layout_presets_set(value: &str) {
     unsafe { mdp_host_layout_presets_set(s.as_ptr()) }
 }
 /// Asks for a layout file to import, or (`save`) a path to export one to (D-070), in Windows'
-/// common item dialog: the path, or None when the dialog was cancelled or failed, or the path was
-/// longer than mdplay reads. Modal: it runs a message loop, so it is called with no borrow of the
-/// app.
-pub fn layout_file_dialog(save: bool) -> Option<String> {
+/// common item dialog: `Ok(Some(path))`, `Ok(None)` when the dialog was cancelled, `Err(())` when
+/// it failed (the shim's -1) or the path was longer than mdplay reads. Modal: it runs a message
+/// loop, so it is called with no borrow of the app.
+pub fn layout_file_dialog(save: bool) -> Result<Option<String>, ()> {
     let mut full = false;
     let path = read_cap(MAX_PATH_TEXT + 1, |b, cap| {
         let n = unsafe { mdp_host_layout_file_dialog(i32::from(save), b, cap) };
         full = n >= cap - 1;
         n
-    })?;
-    (!path.is_empty() && !full).then_some(path)
+    })
+    .ok_or(())?;
+    if full {
+        return Err(());
+    }
+    Ok((!path.is_empty()).then_some(path))
 }
 pub fn log(text: &str) {
     let s = c(text);
@@ -1020,6 +1024,8 @@ pub mod fake {
         pub layout_presets: String,
         /// The path the layout file dialog answers with; empty: cancelled.
         pub layout_file: String,
+        /// The layout file dialog fails (the shim's -1).
+        pub layout_file_fails: bool,
         /// foobar2000's playlists (D-037), with the active one and the playing one (-1 for none).
         /// The active playlist's items are `pl` all the same: the fake does not swap them.
         pub pls: Vec<PlaylistInfo>,
@@ -2204,10 +2210,13 @@ pub mod fake {
         });
     }
     pub unsafe fn mdp_host_layout_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32 {
-        let s = with(|h| {
+        let (s, fails) = with(|h| {
             h.calls.push(format!("layout file dialog {save}"));
-            h.layout_file.clone()
+            (h.layout_file.clone(), h.layout_file_fails)
         });
+        if fails {
+            return -1;
+        }
         let b = s.as_bytes();
         let n = b.len().min((cap.max(1) - 1) as usize);
         // SAFETY: the caller passes a writable buffer of `cap` bytes.

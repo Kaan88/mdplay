@@ -234,13 +234,13 @@ impl App {
             .map(|(k, ..)| k)
     }
 
-    fn run_banner(&mut self, b: BannerBtn) {
+    pub(super) fn run_banner(&mut self, b: BannerBtn) {
         match b {
             BannerBtn::Layouts => self.open_layouts_menu(),
             BannerBtn::Accept => self.layouts_accept(),
             BannerBtn::Undo => self.edit_undo(),
             BannerBtn::Redo => self.edit_redo(),
-            BannerBtn::Reset => self.confirm_reset = true,
+            BannerBtn::Reset => self.ask_reset(),
             BannerBtn::Done => {
                 self.leave_edit();
                 return;
@@ -255,6 +255,13 @@ impl App {
             }
         }
         self.dirty = true;
+    }
+
+    /// Asks whether to reset in the banner: a saved layout's question open there goes first
+    /// (D-070), so the banner asks one thing.
+    fn ask_reset(&mut self) {
+        self.layouts_cancel();
+        self.confirm_reset = true;
     }
 
     // ---- the edits ----
@@ -330,7 +337,7 @@ impl App {
             }
             CMD_UNDO => self.edit_undo(),
             CMD_REDO => self.edit_redo(),
-            CMD_RESET => self.confirm_reset = true,
+            CMD_RESET => self.ask_reset(),
             CMD_DONE => self.leave_edit(),
             CMD_PASTE_LEFT | CMD_PASTE_RIGHT | CMD_PASTE_ABOVE | CMD_PASTE_BELOW
             | CMD_PASTE_TAB => {

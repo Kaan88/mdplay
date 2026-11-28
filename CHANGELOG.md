@@ -174,7 +174,7 @@ No version has been released yet: rename this section when the first one is, and
   is refused and nothing changes.
 - Panes in the main menu: hide or show a pane without editing the layout, remembered across a
   restart, and Lock dividers, which stops the dividers moving outside Layout Editing Mode.
-- 942 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+- 947 unit tests over a fake foobar2000 host, a separate test program for the shim's own
   arithmetic, a shot runner that draws 163 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.

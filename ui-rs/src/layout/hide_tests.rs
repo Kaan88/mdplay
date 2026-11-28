@@ -198,3 +198,54 @@ fn an_edit_that_leaves_only_hidden_panes_shows_them_all() {
     assert!(l.hidden().is_empty());
     assert_eq!(l.shown_elements(), ["a"]);
 }
+
+#[test]
+fn choosing_the_drawn_tab_that_stands_for_a_hidden_active_one_changes_nothing() {
+    // Active y is hidden: x is drawn active. Choosing x is no change, and nothing is written.
+    let mut l = layout("(mdplay-layout 1 (tabs 1 (slot x) (slot y) (slot z)))");
+    assert!(l.set_hidden("y", true));
+    let before = l.to_text();
+    assert!(!l.set_active_shown(&[], 0));
+    assert_eq!(l.to_text(), before);
+    assert!(l.set_active_shown(&[], 1), "z is a change");
+}
+
+/// The longest text the limits allow: 22 splits nested in each other's first child, each with a
+/// slot beside it, and the deepest split full of slots, every id 64 characters, every number
+/// written long; everything but one slot hidden, and locked.
+#[test]
+fn the_largest_tree_hidden_and_locked_still_fits_the_text_limit() {
+    let id = |i: usize| format!("{i:0>64}");
+    let num = "1.0000001e-30 3.4028233e37";
+    let mut s = String::new();
+    let mut n = 0;
+    for _ in 0..22 {
+        s.push_str(&format!("(split h {num} {num} "));
+    }
+    // 22 splits, their 22 slots and the deepest split: the rest of the nodes are its slots, at
+    // depth 24.
+    let deep = MAX_NODES - 22 * 2 - 1;
+    s.push_str("(split v");
+    for _ in 0..deep {
+        s.push(' ');
+        s.push_str(num);
+    }
+    for _ in 0..deep {
+        s.push_str(&format!(" (slot {})", id(n)));
+        n += 1;
+    }
+    s.push(')');
+    for _ in 0..22 {
+        s.push_str(&format!(" (slot {}))", id(n)));
+        n += 1;
+    }
+    let mut l = Layout::parse(&format!("(mdplay-layout 1 {s})")).expect("within the limits");
+    let all = l.elements();
+    assert!(l.set_locked(true));
+    for e in &all[1..] {
+        assert!(l.set_hidden(e, true), "{e}");
+    }
+    let text = l.to_text();
+    assert!(text.len() <= MAX_TEXT, "{} bytes", text.len());
+    assert_eq!(Layout::parse(&text), Some(l));
+}

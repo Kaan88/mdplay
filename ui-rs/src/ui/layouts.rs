@@ -293,6 +293,23 @@ impl App {
         }
     }
 
+    /// The layout file's dialog failed (the shim's -1, or a path too long): said in the banner.
+    pub fn layout_dialog_failed(&mut self, save: bool) {
+        self.note(if save {
+            "The file dialog failed: nothing was exported."
+        } else {
+            "The file dialog failed: nothing was changed."
+        });
+    }
+
+    /// A file picked for import could not be read as text: said in the banner.
+    pub fn layout_file_unreadable(&mut self, file: &str) {
+        self.note(&format!(
+            "{file} could not be read as a layout (unreadable, over 64 KiB or not UTF-8): \
+             nothing was changed."
+        ));
+    }
+
     /// The text an export writes: the layout as it is stored (D-014's format).
     pub fn export_layout_text(&self) -> String {
         self.lay.to_text()

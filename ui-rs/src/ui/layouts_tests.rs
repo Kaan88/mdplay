@@ -511,20 +511,129 @@ fn a_file_that_is_not_a_layout_is_refused_plainly_and_changes_nothing() {
 }
 
 #[test]
-fn the_layout_file_dialog_gives_the_path_or_none_when_cancelled_or_too_long() {
+fn the_layout_file_dialog_tells_a_path_a_cancel_and_a_failure_apart() {
     fake::reset();
-    assert_eq!(host::layout_file_dialog(false), None, "cancelled");
+    assert_eq!(host::layout_file_dialog(false), Ok(None), "cancelled");
     fake::with(|h| h.layout_file = "C:/layouts/wide.mdlayout".into());
     assert_eq!(
-        host::layout_file_dialog(true).as_deref(),
-        Some("C:/layouts/wide.mdlayout")
+        host::layout_file_dialog(true),
+        Ok(Some("C:/layouts/wide.mdlayout".to_string()))
     );
     assert!(
         fake::with(|h| h.calls.clone()).contains(&"layout file dialog 1".to_string()),
         "asked for an export"
     );
     fake::with(|h| h.layout_file = "x".repeat(32767 * 3 + 1));
-    assert_eq!(host::layout_file_dialog(false), None, "longer than a path");
+    assert_eq!(
+        host::layout_file_dialog(false),
+        Err(()),
+        "longer than a path"
+    );
+    fake::with(|h| {
+        h.layout_file = "C:/a.mdlayout".into();
+        h.layout_file_fails = true;
+    });
+    assert_eq!(host::layout_file_dialog(false), Err(()), "the shim's -1");
+}
+
+#[test]
+fn a_failed_dialog_and_an_unreadable_file_are_said_in_the_banner_in_one_plain_line() {
+    let mut a = edit_app();
+    a.layout_dialog_failed(false);
+    assert_eq!(
+        a.layouts_line().as_deref(),
+        Some("The file dialog failed: nothing was changed.")
+    );
+    a.layout_dialog_failed(true);
+    assert_eq!(
+        a.layouts_line().as_deref(),
+        Some("The file dialog failed: nothing was exported.")
+    );
+    a.layout_file_unreadable("big.mdlayout");
+    let line = a.layouts_line().expect("a note");
+    assert_eq!(
+        line,
+        "big.mdlayout could not be read as a layout (unreadable, over 64 KiB or not UTF-8): \
+         nothing was changed."
+    );
+    assert!(!line.contains("  "), "no run of spaces: {line:?}");
+}
+
+#[test]
+fn a_reset_asked_while_a_saved_layout_question_is_open_drops_that_question() {
+    for via_menu in [false, true] {
+        let mut a = edit_app();
+        a.lays
+            .presets
+            .save("Old", &Layout::default_layout())
+            .unwrap();
+        open_layouts(&mut a);
+        pick_label(&mut a, "Save as...");
+        assert!(a.lays.ask.is_some() && a.lays.field.is_some());
+        if via_menu {
+            a.edit_command("playlist", edit::CMD_RESET);
+        } else {
+            a.run_banner(BannerBtn::Reset);
+        }
+        assert!(a.confirm_reset);
+        assert!(
+            a.lays.ask.is_none() && a.lays.field.is_none(),
+            "one question at a time"
+        );
+        assert_eq!(a.layouts_accept_label(), None);
+        let labels: Vec<&str> = a.banner_buttons().iter().map(|b| b.2).collect();
+        assert_eq!(labels, ["Reset", "Cancel"], "the reset's own buttons");
+    }
+}
+
+/// a | b | c: the divider between a and c (b hidden) dragged with the mouse.
+#[test]
+fn a_divider_beside_a_hidden_pane_is_dragged_in_the_window_and_the_hidden_share_is_kept() {
+    let mut a = app();
+    a.set_layout(
+        Layout::parse(
+            "(mdplay-layout 1 (split h 0.2 0 0.3 0 0.5 0 (slot album-art) (slot console) \
+             (slot playlist)))",
+        )
+        .expect("a layout"),
+    );
+    let mut l = a.lay.clone();
+    assert!(l.set_hidden("console", true));
+    a.set_layout(l);
+    a.paint();
+    layout_writes();
+    let main = a.main_rect();
+    let sp = a.lay.solve(main).splitters();
+    assert_eq!(sp.len(), 1, "one drawn divider");
+    let (x, y) = (sp[0].rect.x as i32, sp[0].rect.cy() as i32);
+    a.mouse_move(x, y, false);
+    a.mouse_down(x, y);
+    a.mouse_move(x + 100, y, true);
+    a.mouse_up(x + 100, y);
+    let art = a.lay.element_rect(main, "album-art").expect("the art").w;
+    let pl = a
+        .lay
+        .element_rect(main, "playlist")
+        .expect("the playlist")
+        .w;
+    let avail = main.w - a.lay.gap();
+    assert!(
+        (art - (avail * 0.2 / 0.7 + 100.0)).abs() < 1.5,
+        "the art grew by 100: {art}"
+    );
+    assert!(
+        (art + pl - avail).abs() < 0.5,
+        "the two fill the area: {art} + {pl}"
+    );
+    let Node::Split(s) = a.lay.full() else {
+        panic!("a split");
+    };
+    assert!(
+        (s.sizes[1] - 0.3).abs() < 1e-6,
+        "the hidden one's fraction is kept"
+    );
+    assert!((s.sizes[0] + s.sizes[2] - 0.7).abs() < 1e-5);
+    assert_eq!(layout_writes().len(), 1, "saved once, at the release");
 }
 
 #[test]

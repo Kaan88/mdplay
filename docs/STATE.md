@@ -69,11 +69,11 @@ box has shared's edit menu. **A picked or typed custom colour is the accent** (D
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
 album, collapsing, an art column setting, rows dragged out of mdplay, keyboard access to the tabs.
-**Tests: 942**, the shot runner (163 states), the shim's `pure_test`. **Releases**: never run (D-013).
+**Tests: 947**, the shot runner (163 states), the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
 
-D-070–72: fmt, clippy, 942 tests (34 new, fixes probed), 163 shots (8 new, looked at), `build.ps1`,
+D-070–72 and the review fixes: fmt, clippy, 947 tests (39 new, fixes probed), 163 shots (8 new, looked at), `build.ps1`,
 `mockup/` (250), `vs-dui.ps1`. **Not run in foobar2000:** the dialog, export, import, presets, Panes.
 D-055: 908 tests probed, 155 shots, `build.ps1`, `mockup/`; not in foobar2000; the owner kept
 the band. D-054: 883 tests. D-053: 880 tests probed, 150 shots, `pure_test`, `check_dll.ps1`,

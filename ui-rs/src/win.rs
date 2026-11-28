@@ -904,8 +904,13 @@ fn layout_file(save: bool) {
     if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
         unsafe { ReleaseCapture() };
     }
-    let Some(path) = host::layout_file_dialog(save) else {
-        return;
+    let path = match host::layout_file_dialog(save) {
+        Ok(Some(path)) => path,
+        Ok(None) => return,
+        Err(()) => {
+            with_app(|a| a.layout_dialog_failed(save));
+            return;
+        }
     };
     let path = std::path::PathBuf::from(path);
     let file = path
@@ -928,10 +933,7 @@ fn layout_file(save: bool) {
                 with_app(|a| a.import_layout(&text));
             }
             None => {
-                let note = format!(
-                    "{file} could not be read as a layout (unreadable, over 64 KiB or not                      UTF-8): nothing was changed."
-                );
-                with_app(|a| a.note(&note));
+                with_app(|a| a.layout_file_unreadable(&file));
             }
         }
     }
