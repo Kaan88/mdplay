@@ -2514,3 +2514,107 @@ activation re-reads); both stand otherwise. From an Opus review of ecc39ce.
 
 Would change it: the owner wanting covers re-read on every activation; a cheaper way to know a
 file changed (its time stamp read by the shim) if a re-read after 5 s away proves too costly.
+
+## D-085. The playlist's editing keys: foobar2000's shortcuts first, then Default UI's own
+
+**2026-11-29.** Gap analysis batch A, goals 1 and 3. Checked first in the testbed (foobar2000
+2.26, a fresh profile, mdplay at 96e7af9): foobar2000's default keyboard shortcuts bind none of
+the playlist's editing keys. The menus mdplay draws show each command's shortcut, and Edit >
+Undo, Redo, Select all, Selection > Remove and Crop, and the playlist menu's Add to playback queue,
+Copy, Copy name and Collect (the last three in the Shift menu) show none (File's Ctrl+O, Ctrl+U,
+Ctrl+N, Ctrl+S, Ctrl+P and Edit's Ctrl+F do). A posted bare Delete removed nothing. The Ctrl chords
+could not be posted (the shortcut manager reads `GetKeyState`), so what Ctrl+Z, Y, A, X, C, V and Q
+did is read from those menus: nothing. Default UI's own list does these itself (libPPUI's
+`CListControlWithSelection::OnKeyDown`: Delete, Ctrl+A), and its playlist menu, read off a Default
+UI instance on a hidden desktop, starts Play / Remove, Crop, Sort... / Cut Ctrl+X, Copy Ctrl+C.
+
+- **What:** with the list keys (the playlist pressed), no popup open at the key and nothing held
+  (a row or tab drag, a rename, Layout Editing Mode), a bare Delete removes the selection; Ctrl+X
+  cuts, Ctrl+C copies, Ctrl+V pastes, Ctrl+A selects all (the focus stays), Ctrl+Z and Ctrl+Y undo
+  and redo. Each only after foobar2000's shortcut manager passed on the key, so a shortcut the user
+  binds to one of them runs instead. Ctrl+Q is not bound: neither Default UI nor foobar2000 binds it.
+- **Through foobar2000:** removal is `playlist_undo_backup` and `playlist_remove_selection` (one
+  undo step); undo and redo are the playlist's own; Select all is one selection call. The clipboard
+  is foobar2000's own data object (`ole_interaction::create_dataobject` of the selected handles,
+  `OleSetClipboard`), what Default UI's and Columns UI's Copy put there, so items go between
+  playlists, other UIs and Explorer; it is not flushed (no file is read for it). A cut checks the
+  lock first, copies, then removes as one undo step. A paste reads `OleGetClipboard` through
+  `ole_interaction::check_dataobject` and `process_dropped_files_async` (foobar2000's own format
+  at once, files in the background with its progress dialog) and inserts **after the focused item**
+  (at the end with none), selected, the first focused, one undo step, into the playlist that was
+  active (by GUID) if it still takes adds: Columns UI's `paste_at_focused_item`; Default UI's own
+  paste could not be checked without touching the owner's clipboard.
+- **A lock:** a removal, a crop or a cut on a playlist locked against removing items, a paste on one
+  locked against adding, is refused before anything changes (no undo step) and the status bar says
+  so ("This playlist is locked: foobar2000 does not let items be removed." / "...added.") until the
+  next press or structural change, as a refused sort does (D-058). A clipboard foobar2000 could not
+  set says "The items could not be put on the clipboard." No beep.
+- **The latch:** `MDP_EV_QUEUE` (D-088) is the ninth latched event kind; the latch's bits were a
+  `u8`, so it became a `u16` (the existing test caught the overflow).
+- **Measured** (D-085 to D-088 together, `vs-dui.ps1 -Items 20000 -Seconds 20 -Starts 3 -Runs 2`,
+  one testbed, the build before then after): `ui_init` 13.50–15.47 ms before, 14.42–21.46 after,
+  with Default UI's window slower in the second pair too (46–80 against 52–87 ms); nothing is added
+  to the launch path. Private memory stopped 15.5–15.9 / 15.4–15.8 MiB; CPU over 20 s stopped 0/0
+  against 16/0 ms, paused 16/16 against 31/0, playing 109/63 against 156/156 (Default UI 359–719).
+  Nothing here runs without a key, a press, a queue event or a playlist event.
+
+Why: D-008 (foobar2000 removes, keeps the undo and owns the clipboard format), the owner's
+Default UI habits, and rule 1 (nothing runs without a key).
+
+Would overturn it: foobar2000 binding these keys by default (then its shortcuts already win), the
+owner wanting mdplay's keys before user shortcuts, or Default UI's paste position proving to be
+before the focus.
+
+## D-086. Ctrl and Shift clicks, and an album header's click, as Default UI's list does
+
+**2026-11-29.** Batch A, goals 2 and 4. Replaces the "a press on a header selects nothing" of D-016's
+view (DESIGN, "Input") and of STATE's "not built" list.
+
+- **What:** Ctrl+click toggles one item's selection and moves the focus and the anchor (D-052) to
+  it; Ctrl+Shift+click adds the range from the anchor to it, the anchor kept; neither starts a row
+  drag (libPPUI's `OnButtonDown`: Ctrl starts a selection rectangle, not a drag). A press on an
+  album's header makes the album the selection, with Shift adds it, with Ctrl toggles it (selected
+  when none of it is, else cleared); its first item is focused and becomes the anchor. A plain
+  double click on a header plays its first item (foobar2000's default action); with Shift or Ctrl
+  it only selects, as an item's Shift double click (D-052). A header press starts no drag (a drag
+  of an album from its header is the queued "rows dragged out" work's, which owns `ui/rowdrag.rs`).
+- **How:** one new call, `mdp_host_pl_select_mod(first, count, mode, focus)` (Replace, Add,
+  Toggle; a negative focus leaves the focus), `select_playlist_mode` in `pure.h`. The view draws
+  the change before the host answers through its overlay, which can now draw a range on or off
+  over the selection as read.
+
+Why: the owner's Default UI habits; libPPUI's list is the reference, foobar2000 owns the selection.
+
+Would overturn it: the owner wanting a header press to start a drag, or Ctrl+drag selection
+rectangles (libPPUI has them; mdplay has no rubber band).
+
+## D-087. Default UI's own rows at the top of the playlist's menu
+
+**2026-11-29.** Batch A, goal 3's menu. Amends D-020 ("foobar2000's menu, drawn by mdplay"): above
+the rows foobar2000's `contextmenu_manager` builds, mdplay puts Default UI's own: Play; Remove,
+Crop; Cut Ctrl+X, Copy Ctrl+C, and Paste Ctrl+V while the clipboard holds items foobar2000 can read
+(checked once per opening, `mdp_host_pl_can_paste`); rules between. Default UI's Sort... (a dialog
+of its own) is left out. Their ids sit above any the shim answers (`0xFFFF_FF00` and up); choosing
+one lets the shim's menu go and runs the edit of D-085. When foobar2000 builds no menu, none is
+shown, as before.
+
+Why: Default UI's menu, read off a Default UI instance in the testbed on a hidden desktop, starts
+with exactly these (Paste was absent there because the clipboard held no items).
+
+Would overturn it: the owner not wanting them, or a Default UI version that drops them.
+
+## D-088. Queue marks: the place in foobar2000's playback queue, read on its event
+
+**2026-11-29.** Batch A, goal 5. A queued item of the active playlist shows its place in
+foobar2000's playback queue (1 is next) in the Playing column, in the accent, semibold 11 px; an
+item queued twice shows its first place; the playing row keeps the playing mark. The shim
+registers a `playback_queue_callback` that raises `MDP_EV_QUEUE`; the view reads the queue's
+entries in the active playlist (`mdp_host_pl_queue`, `queue_marks` in `pure.h`) on that event and
+on a structural playlist change (indexes move, another playlist is active), never on a paint, a
+load or a timer.
+
+Why: rule 1 (no polling) and D-008 (the queue is foobar2000's). The Playing column is the one
+Default UI's `%queue_index%` users put it in, and it is empty on every row but one.
+
+Would overturn it: a column model with custom columns (`%queue_indexes%` there instead), or the
+owner wanting all of an item's places.

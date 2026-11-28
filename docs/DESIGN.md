@@ -886,9 +886,9 @@ playlist says "The active playlist is empty." centred in `MUTED`.
 next `load` clears) and asks foobar2000 to match through `pl_select`, which clears the old
 selection, selects that item, focuses it and makes foobar2000 show it; a double-click
 (`WM_LBUTTONDBLCLK`) also sends `pl_play`, foobar2000's own default action for that item, unless
-the pointer is on the scrollbar, which scrolls and plays nothing. A press or double click on a
-header row selects and plays nothing (`row_at` answers the *item* at a point, none on a header) but
-still gives the playlist the list keys. The wheel
+the pointer is on the scrollbar, which scrolls and plays nothing. A press on a header row selects
+its album (`header_at`; Shift adds it, Ctrl toggles it) and a double click plays its first item
+(D-086, below); `row_at` still answers the *item* at a point, none on a header. The wheel
 moves three rows a notch; a press on the scrollbar grabs the thumb where it was taken hold of (or
 jumps to the pointer off it) and the drag follows the pointer through
 `scroll::offset_for_thumb`; a press that jumps the view reads the rows it jumped to there and then,
@@ -905,7 +905,8 @@ view then scrolls the same page, so the focused row keeps its place on screen an
 page under it, and at the ends `reveal` brings the row in and the movement is shorter than a page.
 The list keys go to the playlist only after it has been clicked or scrolled (or after any press
 inside it); a press anywhere else gives them back to foobar2000's shortcut manager. Ctrl and
-Alt chords are left to the shortcut manager. Shift with arrows, pages, Home/End or a click
+Alt chords go to the shortcut manager first; the editing ones it leaves alone are mdplay's
+(D-085, below). Shift with arrows, pages, Home/End or a click
 extends the inclusive range from `sel_anchor` to the new focus (D-052); a Shift double-click
 also selects without playing. `select_span` draws that range immediately and queues one
 `Action::PlRange`. Structural changes or a focus move from foobar2000 drop the anchor, not a
@@ -921,9 +922,54 @@ bit per kind, and `sync_window`, which every event and every run of actions ends
 through `deliver_latched`, playlist first, each once; still borrowed, they stay latched for the next
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
-Not part of this slice: a column title bar, resizing, sorting and an editor (and so a stored column
-model), clicking a header to select its album, collapsing groups and playlist tabs; the playing
-row is not scrolled into view on its own.
+Not part of this slice: resizing columns and a column editor (and so a stored column model), and
+collapsing groups.
+
+**Editing** (D-085 to D-088; `ui/pledit.rs`, the shim's `mdp_host_pl_select_mod`, `_remove`,
+`_copy`, `_can_paste`, `_paste`, `_undo`, `_queue`). *Keys:* win.rs sends a key `key_down` first
+(the list keys, popups), then foobar2000's shortcuts (`mdp_host_key`), then `key_unclaimed`, which
+asks `edit_keys`: with the list keys, no popup open at the key (`popup_at_key`), no row or tab
+drag, rename or Layout Editing Mode, a bare Delete queues `PlRemove(false)`, Ctrl+X `PlCopy(true)`,
+Ctrl+C `PlCopy(false)`, Ctrl+V `PlPaste`, Ctrl+Z/Y `PlUndo`, Ctrl+A `PlSelectMod(0, n, Add, None)`.
+A shortcut the user bound to one of them wins. `run_edit` is the one place both runners (win.rs's
+`run_actions`, the tests' `apply_actions`) make the host call; `edit_done` turns a refusal into the
+status bar note a refused sort uses (`sort_note`: locked against removing or adding, the
+clipboard not set), cleared by the next press or structural playlist change. *In the shim:*
+removal and crop take `playlist_undo_backup` then `playlist_remove_selection`, after
+`remove_plan` (nothing selected, or a crop of everything: nothing; `filter_remove`: -1 before
+any undo step). Copy is `ole_interaction::create_dataobject` of the selected handles and
+`OleSetClipboard` (no flush: the data object stays foobar2000's, as Default UI's and Columns UI's);
+cut checks the lock first, then copies, then removes as one undo step. `can_paste` and `paste` read
+`OleGetClipboard` and `ole_interaction::check_dataobject`; the paste goes through
+`playlist_incoming_item_filter_v2::process_dropped_files_async` with the same completion as a file
+drop (`insert_notify`, shared with `mdp_host_pl_add_paths`): found again by the playlist's GUID,
+refused if locked against adds, one undo step, selected, the first focused, inserted at
+`paste_at` (after the focus, the end without one). Undo and redo are
+`activeplaylist_undo_restore`/`redo_restore`.
+*Mouse:* in `mouse_down_mods`, a Ctrl press on an item goes to `ctrl_press` before the Shift
+path: alone it toggles the item (`SelMode::Toggle`) and moves the focus and the anchor there;
+with Shift it adds the range from the anchor (`SelMode::Add`), the anchor kept; neither starts a
+row drag. A press on a header (`Playlist::header_at`, not on the scrollbar) goes to
+`header_press`: the album replaces the selection (`Replace`), is added with Shift, toggled with
+Ctrl; its first item is focused and becomes the anchor. A plain double click on a header plays its
+first item (`header_double_click`). `mdp_host_pl_select_mod` is `select_playlist_mode` in `pure.h`:
+one active playlist read, the range clamped, Toggle selecting the range when none of it is
+selected and clearing it otherwise (libPPUI's `ToggleRangeSelection`), the focus set and shown, or
+left for a negative focus. The view draws the change at once through its overlay, now an
+`Overlay { first, count, focus, keep, on }`: `keep` false is the range as the whole selection (a
+click, Shift), true the range drawn `on` or off over the selection as read (Ctrl, Shift on a
+header, Select all); `is_sole_selection` answers false for a kept overlay. *Menu:*
+`with_own_rows` puts Default UI's own rows above foobar2000's in the playlist's menu, in both
+runners' `CtxOpen`: Play; Remove, Crop; Cut Ctrl+X, Copy Ctrl+C, Paste Ctrl+V (only while
+`can_paste`); rules between (folded into `sep_before`). Their ids are `0xFFFF_FF00` and up, above
+any id the shim answers; `choose_context` sends one of them to `own_command`, lets the shim's
+menu go (`CtxClose`) and queues the edit. No rows when foobar2000 built none. *Queue:* the shim's
+`playback_queue_callback` raises `MDP_EV_QUEUE` (latched like the others; the latch is a `u16` now
+that it has nine kinds); `read_queue` (on that event and on a structural `MDP_EV_PLAYLIST`, never
+on a paint, a load or a timer) asks `mdp_host_pl_queue` for the queue's entries in the active
+playlist (`queue_marks` in `pure.h`) and keeps each item's first place
+(`Playlist::set_queue`); `paint_item` draws the place plus one in the accent, semibold 11, centred
+in the Playing column's span, unless the item is playing.
 
 **Type-to-find** (D-035; `ui/find.rs`, `Playlist::find`). win.rs's `WM_CHAR` goes through
 `typed`: `App::char_in` (popups, the menu bar, the Look dialog) first, then, if the key's

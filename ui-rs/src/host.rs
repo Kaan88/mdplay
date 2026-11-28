@@ -48,6 +48,14 @@ unsafe extern "C" {
     fn mdp_host_pl_play(index: i32);
     fn mdp_host_pl_context_select(first: i32, count: i32);
     fn mdp_host_pl_move_selection(to: i32) -> i32;
+    // Editing the playlist (D-085).
+    fn mdp_host_pl_select_mod(first: i32, count: i32, mode: i32, focus: i32);
+    fn mdp_host_pl_remove(crop: i32) -> i32;
+    fn mdp_host_pl_copy(cut: i32) -> i32;
+    fn mdp_host_pl_can_paste() -> i32;
+    fn mdp_host_pl_paste() -> i32;
+    fn mdp_host_pl_undo(redo: i32) -> i32;
+    fn mdp_host_pl_queue(items: *mut i32, places: *mut i32, cap: i32) -> i32;
     // Sort the active playlist by a column's script (D-058).
     fn mdp_host_pl_sort(script: *const c_char, descending: i32) -> i32;
     fn mdp_host_pl_add_paths(paths: *const c_char, count: i32, to: i32) -> i32;
@@ -192,6 +200,8 @@ pub const EV_DUI_ACTIVATE: i32 = 13;
 pub const EV_TRACK_INFO: i32 = 14;
 pub const EV_STATUS_TOTAL: i32 = 15;
 pub const EV_STATUS_FLAGS: i32 = 16;
+/// foobar2000's playback queue changed: the queue marks are read again (D-085).
+pub const EV_QUEUE: i32 = 17;
 /// Elements the shim lists at most, `MDP_DUI_MAX`.
 pub const DUI_MAX: usize = 256;
 /// Bytes an element's name or group may take, its NUL included, `MDP_DUI_NAME_MAX`.
@@ -701,6 +711,105 @@ pub fn pl_move_selection(to: usize) -> bool {
     i32::try_from(to).is_ok_and(|t| unsafe { mdp_host_pl_move_selection(t) } == 1)
 }
 
+/// How `pl_select_mod` changes the selection (`mdp_sel_mode`, D-085).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelMode {
+    /// The range becomes the whole selection.
+    Replace = 0,
+    /// The range is selected, the rest kept: Ctrl+Shift+click, Shift on a header, Select all.
+    Add = 1,
+    /// The range is selected when none of it is, else cleared; the rest kept: Ctrl+click.
+    Toggle = 2,
+}
+
+/// Changes the selection of `count` items from `first` by `mode` and focuses `focus` (one of
+/// them; `None` leaves the focus where it is), as Default UI's list does with Ctrl and Shift
+/// (D-085). One host call.
+pub fn pl_select_mod(first: usize, count: usize, mode: SelMode, focus: Option<usize>) {
+    let focus = focus.map_or(Some(-1), |f| i32::try_from(f).ok());
+    if let (Ok(f), Some(i)) = (i32::try_from(first), focus) {
+        let n = i32::try_from(count).unwrap_or(i32::MAX);
+        unsafe { mdp_host_pl_select_mod(f, n, mode as i32, i) }
+    }
+}
+
+/// What an edit of the playlist came to (D-085).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edited {
+    /// Done (or, for a paste, started).
+    Done,
+    /// Nothing to do: nothing selected, nothing readable on the clipboard.
+    Nothing,
+    /// The playlist is locked against it: nothing changed.
+    Locked,
+    /// foobar2000 could not do it (the clipboard could not be set).
+    Failed,
+}
+
+fn edited(code: i32) -> Edited {
+    match code {
+        1 => Edited::Done,
+        0 => Edited::Nothing,
+        -1 => Edited::Locked,
+        _ => Edited::Failed,
+    }
+}
+
+/// Removes the active playlist's selection (`crop`: everything else), one undo step (D-085).
+pub fn pl_remove(crop: bool) -> Edited {
+    edited(unsafe { mdp_host_pl_remove(i32::from(crop)) })
+}
+
+/// Copies the selection to the clipboard in foobar2000's item format; `cut` removes it after, one
+/// undo step (D-085).
+pub fn pl_copy(cut: bool) -> Edited {
+    edited(unsafe { mdp_host_pl_copy(i32::from(cut)) })
+}
+
+/// Whether the clipboard holds something foobar2000 can paste as items.
+pub fn pl_can_paste() -> bool {
+    unsafe { mdp_host_pl_can_paste() == 1 }
+}
+
+/// Pastes the clipboard's items after the focused item, one undo step (D-085).
+pub fn pl_paste() -> Edited {
+    edited(unsafe { mdp_host_pl_paste() })
+}
+
+/// The active playlist's undo, or redo; true when a step was restored.
+pub fn pl_undo(redo: bool) -> bool {
+    unsafe { mdp_host_pl_undo(i32::from(redo)) == 1 }
+}
+
+/// The playback queue's entries in the active playlist: (item, place in the queue, 0 next), in
+/// queue order (D-085). The count is asked first, then that many read.
+pub fn pl_queue() -> Vec<(usize, usize)> {
+    let n = unsafe { mdp_host_pl_queue(std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+    let Ok(n) = usize::try_from(n) else {
+        return Vec::new();
+    };
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut items: Vec<i32> = Vec::new();
+    let mut places: Vec<i32> = Vec::new();
+    // The count is outside data: a wild one is refused rather than allowed to abort the process.
+    if items.try_reserve_exact(n).is_err() || places.try_reserve_exact(n).is_err() {
+        return Vec::new();
+    }
+    items.resize(n, -1);
+    places.resize(n, -1);
+    let cap = i32::try_from(n).unwrap_or(i32::MAX);
+    let got = unsafe { mdp_host_pl_queue(items.as_mut_ptr(), places.as_mut_ptr(), cap) };
+    let got = usize::try_from(got).unwrap_or(0).min(n);
+    items
+        .into_iter()
+        .zip(places)
+        .take(got)
+        .filter_map(|(i, p)| Some((usize::try_from(i).ok()?, usize::try_from(p).ok()?)))
+        .collect()
+}
+
 /// Hands foobar2000 dropped files or folders to add to the active playlist before item `to`; it
 /// reads them in the background and inserts them when done (D-036). A path with a NUL in it cannot
 /// be passed and is left out. True when the add was started.
@@ -1193,6 +1302,52 @@ pub mod fake {
         pub vis: Option<(Vec<f32>, [f32; 2], u32)>,
         /// Everything the UI asked of the host, as readable strings.
         pub calls: Vec<String>,
+        /// The active playlist is locked against removing and adding items (D-085).
+        pub pl_locked: bool,
+        /// What the fake clipboard holds: the copied items' titles (D-085). Never the system's.
+        pub clip: Vec<String>,
+        /// The playback queue's entries in the active playlist: (item, place) (D-085).
+        pub queue: Vec<(i32, i32)>,
+    }
+
+    impl Host {
+        /// The shim's removal: 0 nothing selected (or a crop of everything), -1 locked, else the
+        /// selected items (or the others) go and the focus stays at its index, held in the list.
+        fn pl_remove(&mut self, crop: bool) -> i32 {
+            let n = self.pl.len();
+            self.pl_selected.resize(n, false);
+            let picked = self.pl_selected.iter().filter(|s| **s).count();
+            if picked == 0 || (crop && picked >= n) {
+                return 0;
+            }
+            if self.pl_locked {
+                return -1;
+            }
+            let keep: Vec<bool> = self.pl_selected.iter().map(|s| *s == crop).collect();
+            fn filter<T: Clone>(v: &mut Vec<T>, keep: &[bool]) {
+                if v.len() == keep.len() {
+                    *v = v
+                        .iter()
+                        .zip(keep)
+                        .filter(|(_, k)| **k)
+                        .map(|(x, _)| x.clone())
+                        .collect();
+                }
+            }
+            filter(&mut self.pl, &keep);
+            filter(&mut self.pl_selected, &keep);
+            for col in self.pl_cols.values_mut() {
+                filter(col, &keep);
+            }
+            if let Some(keys) = self.pl_keys.as_mut() {
+                filter(keys, &keep);
+            }
+            let left = self.pl.len() as i32;
+            if self.pl_focus >= left {
+                self.pl_focus = left - 1;
+            }
+            1
+        }
     }
 
     /// A stopped player with three playback orders and an empty active playlist.
@@ -2100,6 +2255,122 @@ pub mod fake {
             h.art_pending = false;
             h.art_drop = false;
         });
+    }
+    /// `mdp_host_pl_select_mod` as the shim's `select_playlist_mode` (D-085).
+    pub unsafe fn mdp_host_pl_select_mod(first: i32, count: i32, mode: i32, focus: i32) {
+        with(|h| {
+            h.calls
+                .push(format!("pl_select_mod {first} {count} {mode} {focus}"));
+            let n = h.pl.len() as i64;
+            if first < 0 || count <= 0 || !(0..=2).contains(&mode) || i64::from(first) >= n {
+                return;
+            }
+            h.pl_selected.resize(h.pl.len(), false);
+            let (s, e) = (
+                first as usize,
+                (i64::from(first) + i64::from(count)).min(n) as usize,
+            );
+            match mode {
+                0 => {
+                    for (i, v) in h.pl_selected.iter_mut().enumerate() {
+                        *v = i >= s && i < e;
+                    }
+                }
+                1 => h.pl_selected[s..e].iter_mut().for_each(|v| *v = true),
+                _ => {
+                    let on = !h.pl_selected[s..e].iter().any(|v| *v);
+                    h.pl_selected[s..e].iter_mut().for_each(|v| *v = on);
+                }
+            }
+            if focus >= 0 {
+                h.pl_focus = if (focus as usize) >= s && (focus as usize) < e {
+                    focus
+                } else {
+                    first
+                };
+            }
+        })
+    }
+    /// The shim's removal over the fake playlist: `pl_locked` refuses, nothing selected is nothing.
+    pub unsafe fn mdp_host_pl_remove(crop: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_remove {crop}"));
+            h.pl_remove(crop != 0)
+        })
+    }
+    pub unsafe fn mdp_host_pl_copy(cut: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_copy {cut}"));
+            h.pl_selected.resize(h.pl.len(), false);
+            let picked: Vec<String> =
+                h.pl.iter()
+                    .zip(&h.pl_selected)
+                    .filter(|(_, s)| **s)
+                    .map(|(t, _)| t.clone())
+                    .collect();
+            if picked.is_empty() {
+                return 0;
+            }
+            if cut != 0 && h.pl_locked {
+                return -1;
+            }
+            h.clip = picked;
+            if cut != 0 {
+                h.pl_remove(false);
+            }
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pl_can_paste() -> i32 {
+        with(|h| {
+            h.calls.push("pl_can_paste".into());
+            i32::from(!h.clip.is_empty())
+        })
+    }
+    /// Inserts the fake clipboard after the focus (the end without one), selected, the first
+    /// focused, as the shim's paste does once foobar2000 has read it.
+    pub unsafe fn mdp_host_pl_paste() -> i32 {
+        with(|h| {
+            h.calls.push("pl_paste".into());
+            if h.pl_locked {
+                return -1;
+            }
+            if h.clip.is_empty() {
+                return 0;
+            }
+            let n = h.pl.len();
+            let at = usize::try_from(h.pl_focus).map_or(n, |f| if f < n { f + 1 } else { n });
+            h.pl_selected.resize(n, false);
+            h.pl_selected.iter_mut().for_each(|s| *s = false);
+            let clip = h.clip.clone();
+            for (k, t) in clip.iter().enumerate() {
+                h.pl.insert(at + k, t.clone());
+                h.pl_selected.insert(at + k, true);
+            }
+            h.pl_focus = at as i32;
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pl_undo(redo: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_undo {redo}"));
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pl_queue(items: *mut i32, places: *mut i32, cap: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_queue {cap}"));
+            if !items.is_null() && !places.is_null() {
+                for (k, (i, p)) in h.queue.iter().take(cap.max(0) as usize).enumerate() {
+                    // SAFETY: the wrapper passes `cap` slots in each array.
+                    unsafe {
+                        *items.add(k) = *i;
+                        *places.add(k) = *p;
+                    }
+                }
+            }
+            h.queue.len() as i32
+        })
     }
     pub unsafe fn mdp_host_key(vk: u32) -> i32 {
         with(|h| {

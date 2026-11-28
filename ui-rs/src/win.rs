@@ -130,7 +130,7 @@ thread_local! {
     /// foobar2000 events that arrived while the app was borrowed, one bit per kind (`latch`);
     /// `sync_window` delivers them on the next turn, so a lost EV_GROUPS cannot leave the view
     /// without its headers until some later change.
-    static PENDING_EVENTS: Cell<u8> = const { Cell::new(0) };
+    static PENDING_EVENTS: Cell<u16> = const { Cell::new(0) };
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The cursor last put on the window, so a mouse move only calls SetCursor when it changed.
     static LAST_CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
@@ -1001,6 +1001,16 @@ fn run_actions() {
                 Action::PlAdd(paths, to) => {
                     host::pl_add_paths(&paths, to);
                 }
+                Action::PlSelectMod(..)
+                | Action::PlRemove(_)
+                | Action::PlCopy(_)
+                | Action::PlPaste
+                | Action::PlUndo(_) => {
+                    // The host call runs with the app unborrowed: its events come from inside it.
+                    if let Some((kind, answer)) = crate::ui::run_edit(&act) {
+                        with_app(|a| a.edit_done(kind, answer));
+                    }
+                }
                 Action::PlSort(col, desc) => {
                     // The order is `run_sort`'s, the one the tests run too (D-058).
                     let answer = crate::ui::run_sort(col, desc, deliver_latched, host::pl_sort);
@@ -1050,8 +1060,16 @@ fn run_actions() {
                     // sync_window would otherwise deliver it after the menu opened and close it.
                     deliver_latched();
                     if let Some((generation, rows)) = host::ctx_build(full)
-                        && !with_app(|a| a.show_context_menu(generation, rows, x, y, keyboard))
-                            .unwrap_or(false)
+                        && !with_app(|a| {
+                            a.show_context_menu(
+                                generation,
+                                crate::ui::with_own_rows(rows, host::pl_can_paste()),
+                                x,
+                                y,
+                                keyboard,
+                            )
+                        })
+                        .unwrap_or(false)
                     {
                         host::ctx_close(generation);
                     }
@@ -1152,7 +1170,7 @@ fn sync_timer() {
 
 /// The event kinds that are latched, in the order they are delivered: the playlist first, since
 /// it re-reads everything the others do.
-const LATCHED: [(i32, f64); 8] = [
+const LATCHED: [(i32, f64); 9] = [
     (host::EV_PLAYLIST, 0.0),
     (host::EV_GROUPS, 0.0),
     (host::EV_SELECTION, 0.0),
@@ -1164,6 +1182,8 @@ const LATCHED: [(i32, f64); 8] = [
     (host::EV_PLAYLISTS, 0.0),
     (host::EV_STATUS_TOTAL, 0.0),
     (host::EV_STATUS_FLAGS, 0.0),
+    // The queue's marks are read again only after its event (D-085).
+    (host::EV_QUEUE, 0.0),
 ];
 
 /// Remembers an event the app could not take now. Selection focus has its own slot; other values

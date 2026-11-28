@@ -1721,15 +1721,21 @@ fn the_groups_event_regroups_and_keeps_the_formatted_cells() {
     assert!(calls_of("pl_gtext").is_empty(), "and the headers");
 }
 
+/// Replaced by D-085: a header's click selects its album (it selected nothing before), and the
+/// view still takes the list keys from it.
 #[test]
-fn a_click_on_a_group_header_selects_nothing_and_takes_the_list_keys() {
+fn a_click_on_a_group_header_selects_its_album_and_takes_the_list_keys() {
     let mut a = app();
     grouped_playlist(30, 10);
     a.refresh();
     let (x, y) = row_point(&a, 0);
     click(&mut a, x as f32, y as f32);
-    assert!(queued(&a).is_empty(), "a header is not an item");
-    assert_eq!(a.playlist.focus(), None);
+    assert_eq!(queued(&a), ["PlSelectMod(0, 10, Replace, Some(0))"]);
+    assert_eq!(
+        a.playlist.focus(),
+        Some(0),
+        "its first item focused at once"
+    );
     assert!(a.key_down(VK_DOWN, Mods::NONE), "the view has the keys");
 }
 
@@ -1768,15 +1774,21 @@ fn down_steps_over_a_header_onto_the_next_album() {
     );
 }
 
+/// Replaced by D-085: a header's double click selects its album and plays its first item (it did
+/// nothing before).
 #[test]
-fn a_double_click_on_a_header_plays_nothing() {
+fn a_double_click_on_a_header_plays_its_first_item() {
     let mut a = app();
     grouped_playlist(30, 10);
     a.refresh();
     let (x, y) = row_point(&a, 11);
     a.mouse_move(x, y, false);
     a.double_click(x, y);
-    assert!(queued(&a).is_empty(), "nothing selected, nothing played");
+    assert_eq!(
+        queued(&a),
+        ["PlSelectMod(10, 10, Replace, Some(10))", "PlPlay(10)"],
+        "album 1 selected, its first item played"
+    );
 }
 
 // ---- the playlist's right-click menu (D-020) ----
@@ -2014,13 +2026,13 @@ fn choosing_an_item_closes_the_menu_and_queues_only_the_run() {
     a.paint();
     let generation = a.ctx_gen;
     // Play is the first row of the fixture.
-    // Remove is the second row of the fixture.
+    // Remove is the second row of the fixture, under mdplay's own rows (D-085).
     let r = a
         .ctx
         .as_ref()
         .and_then(|c| c.menu(0))
         .expect("the top level")
-        .row_rect(1);
+        .row_rect(pledit::OWN_ROWS + 1);
     a.mouse_move(r.cx() as i32, r.cy() as i32, false);
     a.mouse_down(r.cx() as i32, r.cy() as i32);
     a.mouse_up(r.cx() as i32, r.cy() as i32);
@@ -2197,7 +2209,7 @@ fn nothing_is_pending_while_a_menu_rests_open() {
         .as_ref()
         .and_then(|c| c.menu(0))
         .expect("the top level")
-        .row_rect(3);
+        .row_rect(pledit::OWN_ROWS + 3);
     a.mouse_move(r.cx() as i32, r.cy() as i32, false);
     assert!(a.dwell_key().is_some());
     assert!(a.pending.is_empty(), "a rest costs the host nothing");

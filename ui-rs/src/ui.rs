@@ -28,6 +28,7 @@ mod frost;
 mod layouts;
 mod motion;
 mod panes;
+mod pledit;
 mod plhead;
 mod pltabs;
 mod rowdrag;
@@ -41,6 +42,7 @@ pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
 use mdshared_ui::chrome::WinButton;
 use motion::{MenuKey, Moving};
+pub use pledit::{run_edit, with_own_rows};
 pub use plhead::run_sort;
 
 pub const STATUS_PLAYING: &str = crate::look::DEFAULT_STATUS_SCRIPT;
@@ -78,6 +80,17 @@ pub enum Action {
     PlCtxSelect(usize, usize),
     /// Move the selection to before an item (the item count: the end), as a drop does (D-036).
     PlMove(usize),
+    /// Change the selection of `count` items from `first` as Ctrl, Shift or a header press does,
+    /// focusing an item of them or leaving the focus (D-085).
+    PlSelectMod(usize, usize, host::SelMode, Option<usize>),
+    /// Remove the selection (true: crop to it), one undo step (D-085).
+    PlRemove(bool),
+    /// Copy the selection to the clipboard in foobar2000's item format (true: cut) (D-085).
+    PlCopy(bool),
+    /// Paste the clipboard's items after the focused item (D-085).
+    PlPaste,
+    /// The playlist's undo (true: redo) (D-085).
+    PlUndo(bool),
     /// Sort the active playlist by a column, descending when true: a click on its header (D-058).
     PlSort(usize, bool),
     /// Add dropped files or folders before an item (D-036).
@@ -1346,6 +1359,9 @@ impl App {
                     // The items moved: the anchor names another item now (D-052).
                     self.sel_anchor = None;
                     self.md_focus = None;
+                    // The queue's items are named by index, and another playlist has other
+                    // queued items (D-085).
+                    self.read_queue();
                 }
             }
             // A stopped player's next track is a new start, not the same one announced again.
@@ -1363,6 +1379,8 @@ impl App {
             }
             // A new track's cover is read again, the same file's too (D-077).
             host::EV_NEW_TRACK => self.panes_new_track(),
+            // foobar2000's playback queue changed: its marks are read again (D-085).
+            host::EV_QUEUE => self.read_queue(),
             _ => {}
         }
         // The time's own event moves the position and the status bar, as the tick does. The
@@ -2476,8 +2494,24 @@ impl App {
             Hit::Playlist => {
                 self.playlist_keys = true;
                 if let Some(r) = self.playlist_rect() {
+                    // A Ctrl click toggles its row, and with Shift adds the range from the anchor;
+                    // neither starts a drag (D-085).
+                    if mods.ctrl
+                        && !self.playlist.on_scrollbar(r, x, y)
+                        && let Some(item) = self.playlist.row_at(r, x, y)
+                    {
+                        self.ctrl_press(item, mods.shift);
+                        self.pressed = Hit::None;
+                        return;
+                    }
+                    // A press on an album's header selects the album (Shift adds it, Ctrl
+                    // toggles it) (D-085).
+                    if let Some((first, count)) = self.playlist.header_at(r, x, y) {
+                        self.header_press(first, count, mods);
+                        return;
+                    }
                     // A Shift click extends from the anchor as the keys do, and starts no drag
-                    // (D-052). On the scrollbar and on a header it is no row's press: as before.
+                    // (D-052). On the scrollbar it is no row's press: as before.
                     if mods.shift
                         && !self.playlist.on_scrollbar(r, x, y)
                         && let Some(item) = self.playlist.row_at(r, x, y)
@@ -2497,8 +2531,8 @@ impl App {
                         Some(row) => self.row_press(row, x, y),
                         // A press on the scrollbar moved the view even if no drag follows: the
                         // rows that came in are read now, not on the next event, and a playing
-                        // row asked for earlier is no longer wanted (D-050). A press on a group
-                        // header selects nothing (and still gives the view the keys).
+                        // row asked for earlier is no longer wanted (D-050). A header was taken
+                        // above (D-085).
                         None => {
                             self.cancel_show_playing();
                             self.reload_playlist();
@@ -2565,6 +2599,14 @@ impl App {
         };
         // The scrollbar is not a row: a double click on it scrolls, it does not play.
         if self.playlist.on_scrollbar(r, x, y) {
+            return;
+        }
+        // A header's double click plays its album's first item; with Shift or Ctrl it only
+        // selected, as an item's Shift double click does (D-052, D-085).
+        if !mods.shift && !mods.ctrl && self.header_double_click(r, x, y) {
+            return;
+        }
+        if mods.ctrl {
             return;
         }
         if let Some(row) = self.playlist.row_at(r, x, y) {
@@ -3382,6 +3424,17 @@ impl App {
             self.run_head_menu(col, id);
             return;
         }
+        // Default UI's own rows at the top of the playlist's menu: mdplay's actions, and the menu
+        // foobar2000 built is let go (D-085).
+        if self.bar_menu.is_none()
+            && let Some(act) = self.own_command(id)
+        {
+            self.ctx = None;
+            self.pending.push(Action::CtxClose(self.ctx_gen));
+            self.pending.push(act);
+            self.dirty = true;
+            return;
+        }
         self.ctx = None;
         if self.bar_menu.take().is_some() {
             self.bar.shown = false;
@@ -3436,6 +3489,22 @@ impl App {
                     }
                     Action::PlAdd(paths, to) => {
                         host::pl_add_paths(paths, *to);
+                    }
+                    Action::PlSelectMod(..)
+                    | Action::PlRemove(_)
+                    | Action::PlCopy(_)
+                    | Action::PlPaste
+                    | Action::PlUndo(_) => {
+                        let len = host::pl_count();
+                        let answer = pledit::run_edit(act);
+                        // foobar2000 reports a change of the items from inside the call; the fake
+                        // does not, so it is delivered here as win.rs would deliver it.
+                        if host::pl_count() != len || matches!(act, Action::PlUndo(_)) {
+                            self.event(host::EV_PLAYLIST, 0.0);
+                        }
+                        if let Some((kind, answer)) = answer {
+                            self.edit_done(kind, answer);
+                        }
                     }
                     Action::PlSort(col, desc) => {
                         // foobar2000 reports the reorder from inside the sort, where the app is
@@ -3498,7 +3567,13 @@ impl App {
                         keyboard,
                     } => {
                         if let Some((generation, rows)) = host::ctx_build(*full)
-                            && !self.show_context_menu(generation, rows, *x, *y, *keyboard)
+                            && !self.show_context_menu(
+                                generation,
+                                pledit::with_own_rows(rows, host::pl_can_paste()),
+                                *x,
+                                *y,
+                                *keyboard,
+                            )
                         {
                             host::ctx_close(generation);
                         }

@@ -273,7 +273,7 @@ fn a_submenu_slides_in_from_beside_its_row() {
         .as_ref()
         .and_then(|c| c.menu(0))
         .expect("top")
-        .row_rect(3);
+        .row_rect(super::pledit::OWN_ROWS + 3);
     a.mouse_move(row.cx() as i32, row.cy() as i32, false);
     a.dwell_elapsed();
     a.paint();
@@ -521,7 +521,7 @@ fn a_cascade_closing_at_once_fades_only_its_top_level() {
         .as_ref()
         .and_then(|c| c.menu(0))
         .expect("top")
-        .row_rect(3);
+        .row_rect(super::pledit::OWN_ROWS + 3);
     a.mouse_move(row.cx() as i32, row.cy() as i32, false);
     a.dwell_elapsed();
     a.paint();

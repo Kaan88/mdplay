@@ -53,6 +53,8 @@ enum mdp_event {
                             // nothing follows it (D-050). value unused (0)
     MDP_EV_STATUS_TOTAL = 15, // a worker completed: read the current count and duration again
     MDP_EV_STATUS_FLAGS = 16, // Stop after current configuration changed
+    MDP_EV_QUEUE = 17,      // foobar2000's playback queue changed (playback_queue_callback): read
+                            // the queue marks again (D-085). value unused (0)
 };
 // MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
 #define MDP_EV_SELECTION_FOCUS 1
@@ -147,6 +149,42 @@ void    mdp_host_pl_play(int32_t index);
 // taken before it stays, and restores the same order); -2 failed (a NULL or empty script, one that
 // does not compile, an exception).
 int32_t mdp_host_pl_sort(const char* script, int32_t descending);
+
+// ---- editing the playlist (D-085) --------------------------------------------------------------
+// Changes the selection of items `first .. first + count - 1` (clamped to the playlist's end) as
+// Default UI's list does with Ctrl and Shift: MDP_SEL_REPLACE makes the range the whole selection,
+// MDP_SEL_ADD selects it and keeps the rest, MDP_SEL_TOGGLE selects it when none of it is selected
+// and clears it otherwise, keeping the rest. Then `focus` gets the focus (the range's first item
+// when `focus` is outside it), or the focus stays where it is when `focus` < 0. An out-of-range
+// `first`, a nonpositive `count`, an unknown mode or no active playlist: nothing changes.
+enum mdp_sel_mode { MDP_SEL_REPLACE = 0, MDP_SEL_ADD = 1, MDP_SEL_TOGGLE = 2 };
+void    mdp_host_pl_select_mod(int32_t first, int32_t count, int32_t mode, int32_t focus);
+// Removes the active playlist's selection (crop != 0: everything but the selection) as one undo
+// step. 1 removed; 0 nothing to remove (no active playlist, nothing selected, a crop of everything);
+// -1 refused: the playlist is locked against removing items (checked first: no undo step).
+int32_t mdp_host_pl_remove(int32_t crop);
+// Puts the active playlist's selection on the Windows clipboard in foobar2000's own item format
+// (ole_interaction::create_dataobject: it pastes into other playlists, other UIs and Explorer);
+// with `cut` != 0 the selection is then removed as one undo step. 1 done; 0 nothing selected (or
+// no active playlist); -1 a cut refused because the playlist is locked against removing items
+// (checked first: nothing copied); -2 the clipboard could not be set.
+int32_t mdp_host_pl_copy(int32_t cut);
+// 1 when the clipboard holds something foobar2000 can read as items (its own format, files,
+// locations), else 0. Opens the clipboard; called when the playlist's menu is built.
+int32_t mdp_host_pl_can_paste(void);
+// Pastes what the clipboard holds into the active playlist after its focused item (at the end
+// when nothing is focused), as Columns UI does. foobar2000 reads it (at once for its own format,
+// in the background for files, with its own progress dialog); the items then go in as one undo
+// step, selected, the first focused, if that playlist is still there and takes adds. 1 started;
+// 0 nothing to paste (no active playlist, nothing readable on the clipboard); -1 refused: the
+// playlist is locked against adding items.
+int32_t mdp_host_pl_paste(void);
+// The active playlist's undo (redo != 0: redo), foobar2000's own. 1 when a step was restored.
+int32_t mdp_host_pl_undo(int32_t redo);
+// The playback queue's entries that are items of the active playlist, in queue order: each one's
+// item into `items` and its place in the queue (0 is next) into `places`, the first `cap` of them
+// (`cap` <= 0 or NULL arrays: the count only). Returns how many there are; 0 for none or failure.
+int32_t mdp_host_pl_queue(int32_t* items, int32_t* places, int32_t cap);
 
 // ---- dragging in the playlist (Phase 3, D-036) ----------------------------------------------
 // Moves the active playlist's selection, in its order, to before item `to` as the list is now
