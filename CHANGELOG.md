@@ -16,6 +16,11 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Changed
 
+- The status bar shows the active playlist's count and total time, or the selection's when
+  at least two items are selected. It marks locked playlists, Stop after current and a
+  non-default playback order not visible in the toolbar. Look > Status bar saves which
+  segments to show and the playing-track title format (D-074).
+
 - The Look colour picker previews a draft (D-056). Apply or Enter chooses Custom even if the
   colour is unchanged. An outside click applies only a changed draft opened from a valid hex;
   incomplete hex text is preserved. Cancel or Escape discards the draft.

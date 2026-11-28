@@ -414,6 +414,15 @@ impl App {
                 if changed {
                     host::look_set(&self.look.to_text());
                     self.apply_look();
+                    if matches!(
+                        id,
+                        crate::look::ID_STATUS_TRACK
+                            | crate::look::ID_STATUS_SUMMARY
+                            | crate::look::ID_STATUS_MARKS
+                            | crate::look::ID_STATUS_FORMAT
+                    ) {
+                        self.status_settings_changed();
+                    }
                 }
                 self.dirty = true;
             }
@@ -453,6 +462,7 @@ impl App {
         self.look = look;
         host::look_set(&self.look.to_text());
         self.apply_look();
+        self.status_settings_changed();
         self.look_close_text_menu();
         self.look_held = false;
         self.reset_picker_input();

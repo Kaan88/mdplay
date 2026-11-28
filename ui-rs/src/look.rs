@@ -19,6 +19,52 @@ use mdshared_ui::theme::Palette;
 pub const MAX_TEXT: usize = 4096;
 const NAME: &str = "mdplay-look";
 const VERSION: u32 = 1;
+pub const DEFAULT_STATUS_SCRIPT: &str =
+    "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
+pub const STATUS_TRACK: u8 = 1;
+pub const STATUS_SUMMARY: u8 = 2;
+pub const STATUS_MARKS: u8 = 4;
+const STATUS_ALL: u8 = STATUS_TRACK | STATUS_SUMMARY | STATUS_MARKS;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusLook {
+    shown: u8,
+    pub script: String,
+}
+
+impl Default for StatusLook {
+    fn default() -> Self {
+        Self {
+            shown: STATUS_ALL,
+            script: DEFAULT_STATUS_SCRIPT.into(),
+        }
+    }
+}
+
+impl StatusLook {
+    pub fn shows(&self, segment: u8) -> bool {
+        self.shown & segment != 0
+    }
+
+    fn show(&mut self, segment: u8, on: bool) {
+        if on {
+            self.shown |= segment;
+        } else {
+            self.shown &= !segment;
+        }
+    }
+
+    fn script(&mut self, value: &str) {
+        // Title formatting is a single line. Limit the escaped value to the look format's
+        // allowance (each ASCII byte can at most double when escaped).
+        let value = cut(value.lines().next().unwrap_or_default().trim(), 512);
+        self.script = if value.is_empty() || value.contains('\0') {
+            DEFAULT_STATUS_SCRIPT.into()
+        } else {
+            value.into()
+        };
+    }
+}
 /// The room a menu separator takes: the prototype's 1 px line with 5 px either side.
 pub const MENU_SEPARATOR: f32 = 11.0;
 /// The size of a menu label: the prototype's 13 px, as the rows and the order field have it.
@@ -116,6 +162,7 @@ pub struct Look {
     pub playlist_frost: u8,
     /// The toolbar's items, in order (D-045).
     pub toolbar: theme::ToolList,
+    pub status: StatusLook,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Colours a look file sets over the scheme's (`colour.page #202020`), in [`COLOURS`]'
@@ -153,6 +200,7 @@ impl Default for Look {
             pane_frost: DEFAULT_PANE_FROST,
             playlist_frost: DEFAULT_PANE_FROST,
             toolbar: theme::ToolList::DEFAULT,
+            status: StatusLook::default(),
             custom: theme::ACCENT,
             colours: Vec::new(),
             extra: Vec::new(),
@@ -211,6 +259,12 @@ impl Look {
         pairs.push(("pane-frost".into(), self.pane_frost.to_string()));
         pairs.push(("playlist-frost".into(), self.playlist_frost.to_string()));
         pairs.push(("toolbar".into(), toolbar_text(&self.toolbar)));
+        if self.status.shown != STATUS_ALL {
+            pairs.push(("status-segments".into(), self.status.shown.to_string()));
+        }
+        if self.status.script != DEFAULT_STATUS_SCRIPT {
+            pairs.push(("status-format".into(), self.status.script.clone()));
+        }
         pairs.push(("custom".into(), hex(self.custom)));
         for (name, c) in &self.colours {
             pairs.push((format!("{COLOUR_KEY}{name}"), hex(*c)));
@@ -267,6 +321,12 @@ impl Look {
                 Err(_) => return true,
             },
             "toolbar" => self.toolbar = parse_toolbar(value),
+            "status-segments" => {
+                if let Ok(shown @ 0..=STATUS_ALL) = value.parse() {
+                    self.status.shown = shown;
+                }
+            }
+            "status-format" => self.status.script(value),
             "playlist-frost" => match value.parse::<u8>() {
                 Ok(n) => self.playlist_frost = n.min(100),
                 Err(_) => return true,
@@ -510,6 +570,10 @@ impl Look {
             (ID_SUBMENU_DELAY, Value::Number(n)) => {
                 self.base.submenu_delay_ms = (*n).clamp(0, MAX_SUBMENU_DELAY as i32) as u32;
             }
+            (ID_STATUS_TRACK, Value::Bool(b)) => self.status.show(STATUS_TRACK, *b),
+            (ID_STATUS_SUMMARY, Value::Bool(b)) => self.status.show(STATUS_SUMMARY, *b),
+            (ID_STATUS_MARKS, Value::Bool(b)) => self.status.show(STATUS_MARKS, *b),
+            (ID_STATUS_FORMAT, Value::Text(t)) => self.status.script(t),
             _ => return false,
         }
         self.base = self.base.sane();
@@ -725,6 +789,10 @@ pub(crate) const ID_OPEN_FILE: u32 = 20;
 pub(crate) const ID_SAVE_FILE: u32 = 21;
 pub(crate) const ID_PANE_FROST: u32 = 22;
 pub(crate) const ID_PLAYLIST_FROST: u32 = 23;
+pub(crate) const ID_STATUS_TRACK: u32 = 24;
+pub(crate) const ID_STATUS_SUMMARY: u32 = 25;
+pub(crate) const ID_STATUS_MARKS: u32 = 26;
+pub(crate) const ID_STATUS_FORMAT: u32 = 27;
 
 /// The number rows whose value is dragged left and right (D-047): every `Row::number` the
 /// dialog builds. The form opts each id in with `Form::make_draggable` after it is built.
@@ -894,6 +962,29 @@ pub fn form(look: &Look) -> Form {
             &["Thin", "Full"],
             SCROLLS.iter().position(|s| *s == look.scroll).unwrap_or(0),
         ),
+        Row::header("Status bar"),
+        Row::toggle(
+            ID_STATUS_TRACK,
+            "Playing track",
+            look.status.shows(STATUS_TRACK),
+        ),
+        Row::toggle(
+            ID_STATUS_SUMMARY,
+            "Playlist or selection",
+            look.status.shows(STATUS_SUMMARY),
+        ),
+        Row::toggle(
+            ID_STATUS_MARKS,
+            "Status indicators",
+            look.status.shows(STATUS_MARKS),
+        )
+        .help("Playlist lock, Stop after current and playback order when off the toolbar."),
+        Row::text(
+            ID_STATUS_FORMAT,
+            "Playing track format",
+            look.status.script.clone(),
+        )
+        .help("foobar2000 title formatting. Clear to use the default."),
         Row::header("Look file"),
         Row::action(ID_OPEN_FILE, "Open a look file", "Open..."),
         Row::action(ID_SAVE_FILE, "Save this look to a file", "Save..."),

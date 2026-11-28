@@ -1227,10 +1227,27 @@ D-040. `spectrum.rs` (pure: the bands, the levels and their motion, the drawing)
 
 ## The status bar
 
-Left-aligned muted text. While playing, the title-format
-`%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]`
-formatted by foobar2000; "Playback stopped." otherwise. foobar2000 can override it (menu hints:
-`override_statusbar_text`), and the override wins until it reverts. The window title is
+D-074. The left segment is foobar2000's title formatting (the default remains
+`%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]`),
+or “Playback stopped.” The host's playback time, seek and track events update it, not mdplay's
+seekbar timer. The right segment counts and totals the selection when at least two items are
+selected, otherwise the active playlist; unknown lengths do not add to the total. While a sum is
+pending, only the count is shown. It also shows a lock and Stop after current when set, and the
+non-default playback order only if the toolbar is not displaying it. A foobar2000 menu hint
+(`override_statusbar_text`) replaces both sides until it reverts. On narrow bars the right side
+gets space first, within a cap that leaves room for the track text.
+
+Look > Status bar stores three switches (playing track, playlist/selection and indicators) and
+the single-line title-format script with the look. Clearing the script restores the default;
+if foobar2000 cannot run a custom script, the default is tried. The Look field uses the shared
+form's existing text input, menu and caret routes.
+
+The shim caches two totals for the active playlist. Item changes and playlist switches invalidate
+both; a selection change invalidates only the selected total. The current scope's handle snapshot
+is read on the main thread, and sums over 256 items run on a single below-normal worker. Changes
+invalidate its version before notifying the UI; a late result cannot overwrite a newer scope.
+Paint only reads the cached text and the toolbar geometry, never playlist handles. Lock events
+use `MDP_EV_PLAYLISTS`; Stop after current uses the SDK config notification. The window title is
 "`[%artist% - ]%title% [mdplay]`" while a track plays or is paused, and "mdplay" when stopped or when
 the title is empty.
 

@@ -6,6 +6,7 @@
 #include "dui.h"
 #include "vis.h"
 #include "shim_guards.h"
+#include "status_totals.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -473,6 +474,104 @@ MDP_CATCH(-1)
 static bool has_active_playlist() {
 	auto pm = playlist_manager::get();
 	return pm->get_active_playlist() != pfc::infinite_size;
+}
+
+// D-074. Snapshot only the scope the bar will show. Playlist order changes don't affect the
+// sum, and a selection change never discards the cached whole-playlist sum.
+static status_totals g_status_totals;
+static t_size g_status_playlist = pfc::infinite_size;
+static t_size g_status_count = 0;
+static std::shared_ptr<abort_callback_impl> g_status_work;
+
+static void status_invalidate(bool content) {
+	g_status_totals.invalidate(content);
+	if (content && g_status_work) g_status_work->abort();
+}
+
+static double status_sum(metadb_handle_list_cref items, abort_callback& abort) {
+	double sum = 0;
+	for (t_size i = 0, n = items.get_count(); i < n; ++i) {
+		if (i % 4096 == 0) abort.check();
+		const auto& item = items[i];
+		if (item.is_valid()) sum = status_duration(sum, item->get_length());
+	}
+	return sum;
+}
+
+int32_t mdp_host_status_total(int32_t* count, double* seconds) { MDP_TRY
+	if (!count || !seconds) return -1;
+	auto pm = playlist_manager::get();
+	const auto pl = pm->get_active_playlist();
+	const auto n = pl == pfc::infinite_size ? 0 : pm->playlist_get_item_count(pl);
+	if (pl != g_status_playlist || n != g_status_count) {
+		status_invalidate(true);
+		g_status_playlist = pl;
+		g_status_count = n;
+	}
+	if (pl == pfc::infinite_size) return -1;
+	const auto started = std::chrono::steady_clock::now();
+	const auto sel = pm->playlist_get_selected_count(pl, bit_array_true());
+	const bool selected = status_uses_selection(sel);
+	const auto wanted = selected ? sel : n;
+	*count = static_cast<int32_t>(std::min<t_size>(wanted, INT32_MAX));
+	auto& cached = g_status_totals.for_scope(selected);
+	*seconds = cached.ready ? cached.seconds : -1;
+	if (cached.ready || g_status_work) return selected ? 1 : 0;
+
+	auto items = std::make_shared<metadb_handle_list>();
+	if (selected) pm->playlist_get_selected_items(pl, *items);
+	else pm->playlist_get_all_items(pl, *items);
+	if (status_sums_inline(wanted)) {
+		abort_callback_dummy abort;
+		*seconds = status_sum(*items, abort);
+		g_status_totals.finish(selected, cached.version, *seconds);
+	} else {
+		const auto version = cached.version;
+		auto work = std::make_shared<abort_callback_impl>();
+		g_status_work = work;
+		try {
+			fb2k::splitTask(pfc::thread::argWinPriority(THREAD_PRIORITY_BELOW_NORMAL),
+				[items, work, selected, version] {
+					double result = -1;
+					const auto t0 = std::chrono::steady_clock::now();
+					try { result = status_sum(*items, *work); } catch (...) {}
+					const auto ms = std::chrono::duration<double, std::milli>(
+						std::chrono::steady_clock::now() - t0).count();
+					const auto size = items->get_count();
+					try {
+						fb2k::inMainThread([work, selected, version, result, size, ms] {
+							try {
+								if (g_status_work != work) return;
+								g_status_work.reset();
+								if (g_status_totals.finish(selected, version, result)) {
+									mdplay_timing("mdplay timing: status sum %zu items %.2f ms (worker)", size, ms);
+								}
+								mdp_ui_event(MDP_EV_STATUS_TOTAL, 0);
+							} catch (...) {}
+						});
+					} catch (...) {}
+				});
+		} catch (...) {
+			g_status_work.reset();
+			g_status_totals.finish(selected, version, -1);
+			throw;
+		}
+		const auto ms = std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now() - started).count();
+		mdplay_timing("mdplay timing: status snapshot %zu items %.2f ms (main thread)", wanted, ms);
+	}
+	return selected ? 1 : 0;
+MDP_CATCH(-1)
+}
+
+uint32_t mdp_host_status_flags(void) { MDP_TRY
+	auto pm = playlist_manager::get();
+	const auto pl = pm->get_active_playlist();
+	const bool locked = pl != pfc::infinite_size && pm->playlist_lock_is_present(pl);
+	const bool stop = config_object::g_get_data_bool_simple(
+		standard_config_objects::bool_playlist_stop_after_current, false);
+	return (locked ? 1u : 0u) | (stop ? 2u : 0u);
+MDP_CATCH(0)
 }
 
 // Whether the groups still describe the active playlist as it is now: the state is ready or building
@@ -1305,6 +1404,8 @@ void mdp_host_shutdown(void) { MDP_TRY
 	// A posted completion then finds a newer generation and does nothing, and a running build is
 	// aborted so foobar2000's shutdown does not wait on it.
 	groups_invalidate(false);
+	status_invalidate(true);
+	g_status_work.reset();
 	// No art job outlives the window: a running one is aborted and its result dropped.
 	mdp_host_art_cancel_all();
 	// The menu's manager is released here too (a release is main-thread only), so no path leaves a
@@ -1342,6 +1443,18 @@ namespace {
 		void on_volume_change(float v) override { mdp_ui_event(MDP_EV_VOLUME, v); }
 	};
 	static play_callback_static_factory_t<mdplay_play_callback> g_pcb;
+
+	class mdplay_status_config : public config_object_notify {
+	public:
+		t_size get_watched_object_count() override { return 1; }
+		GUID get_watched_object(t_size) override {
+			return standard_config_objects::bool_playlist_stop_after_current;
+		}
+		void on_watched_object_changed(const service_ptr_t<config_object>&) override {
+			mdp_ui_event(MDP_EV_STATUS_FLAGS, 0);
+		}
+	};
+	static service_factory_single_t<mdplay_status_config> g_status_config;
 }
 
 // The playback order can be changed elsewhere (Playback menu, another component). There is no UI
@@ -1370,16 +1483,17 @@ namespace {
 			flag_on_items_added | flag_on_items_reordered | flag_on_items_removed |
 			flag_on_items_modified | flag_on_items_replaced |
 			flag_on_items_selection_change | flag_on_item_focus_change | flag_on_playlist_switch) {}
-		void on_items_added(t_size, metadb_handle_list_cref, const bit_array&) override { groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
+		void on_items_added(t_size, metadb_handle_list_cref, const bit_array&) override { status_invalidate(true); groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
 		void on_items_reordered(const t_size*, t_size) override { groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
-		void on_items_removed(const bit_array&, t_size, t_size) override { groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
-		void on_items_modified(const bit_array&) override { groups_invalidate(true); mdp_ui_event(MDP_EV_PLAYLIST, 1); }
+		void on_items_removed(const bit_array&, t_size, t_size) override { status_invalidate(true); groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
+		void on_items_modified(const bit_array&) override { status_invalidate(true); groups_invalidate(true); mdp_ui_event(MDP_EV_PLAYLIST, 1); }
 		void on_items_replaced(const bit_array&, const pfc::list_base_const_t<playlist_callback::t_on_items_replaced_entry>&) override {
+			status_invalidate(true);
 			groups_invalidate(false);
 			mdp_ui_event(MDP_EV_PLAYLIST, 0);
 		}
-		void on_playlist_switch() override { groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
-		void on_items_selection_change(const bit_array&, const bit_array&) override { mdp_ui_event(MDP_EV_SELECTION, 0); }
+		void on_playlist_switch() override { status_invalidate(true); groups_invalidate(false); mdp_ui_event(MDP_EV_PLAYLIST, 0); }
+		void on_items_selection_change(const bit_array&, const bit_array&) override { status_invalidate(false); mdp_ui_event(MDP_EV_SELECTION, 0); }
 		void on_item_focus_change(t_size, t_size) override { mdp_ui_event(MDP_EV_SELECTION, MDP_EV_SELECTION_FOCUS); }
 	};
 

@@ -1945,3 +1945,30 @@ ranges already on `main` (`aa08da4`, `660a48c`), plus the review's double-click 
 
 Would overturn it: a different selection policy requested by the owner or needed for parity
 with Default UI.
+
+## D-074. Status segments come from events, and large duration totals do not run on the UI thread
+
+**2026-11-28.** Extends the fixed playback line, without changing the window title, playlist
+view or the grouping index (D-018). The status bar shows the same playback script by default,
+and to its right the count and duration of two or more selected items, otherwise the playlist.
+Missing or invalid durations do not contribute. A pending calculation displays its new count
+without the old duration. A playlist lock and Stop after current get text marks; non-default
+playback order gets one only if it is not already in the toolbar. foobar2000's menu hint still
+replaces the whole bar while active.
+
+Look saves the playback, summary and indicator switches and a bounded, single-line foobar2000
+title-format script. Empty means the default and a script foobar cannot evaluate falls back to
+it. Older looks keep all three segments on. The track is updated by playback events, including
+foobar2000's time event, never by adding a timer.
+
+The SDK supplies the count and a handle snapshot for the visible scope. The shim remembers only
+the whole-playlist and selected totals, versioned separately, so selecting does not discard the
+whole total. Up to 256 items are summed on the change event; larger sums go to a single
+below-normal worker, with a main-thread completion event. A stale result cannot overwrite a
+newer scope or version; the completion asks for the current total if it changed meanwhile. The
+status bar's paint and existing seek timer neither scan nor ask the host for lengths.
+Lock changes use the existing playlist-list event; Stop after current uses the SDK
+configuration notification.
+
+Would overturn it: an owner preference for other defaults or an SDK bulk duration facility
+that can answer faster without adding work to the paint path.

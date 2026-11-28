@@ -80,6 +80,7 @@
     <ClInclude Include="src\stdafx.h" />
     <ClInclude Include="src\mdplay_abi.h" />
     <ClInclude Include="src\shim_guards.h" />
+    <ClInclude Include="src\status_totals.h" />
     <ClInclude Include="src\dui.h" />
     <ClInclude Include="src\vis.h" />
   </ItemGroup>

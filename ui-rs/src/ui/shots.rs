@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 160] = [
+const NAMES: [&str; 174] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -19,6 +19,20 @@ const NAMES: [&str; 160] = [
     "order-open",
     "menu-open",
     "status-override",
+    "status-playlist",
+    "status-selection",
+    "status-pending",
+    "status-indicators",
+    "status-custom",
+    "status-hidden",
+    "look-status-settings",
+    "status-playlist-light",
+    "status-selection-light",
+    "status-pending-light",
+    "status-indicators-light",
+    "status-custom-light",
+    "status-hidden-light",
+    "look-status-settings-light",
     "narrow",
     "scale-150",
     "long-title-hour",
@@ -681,6 +695,90 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     a.set_status_override(Some("Open the Preferences dialog".into()));
     shot("status-override", &mut a);
+
+    // Status: fallback to the whole playlist, a multiple selection, a pending large summary,
+    // marks without the order field, a custom script alone, a hidden bar and the Look controls.
+    for (scheme, names) in [
+        (
+            mdshared_ui::appearance::Scheme::Dark,
+            [
+                "status-playlist",
+                "status-selection",
+                "status-pending",
+                "status-indicators",
+                "status-custom",
+                "status-hidden",
+                "look-status-settings",
+            ],
+        ),
+        (
+            mdshared_ui::appearance::Scheme::Light,
+            [
+                "status-playlist-light",
+                "status-selection-light",
+                "status-pending-light",
+                "status-indicators-light",
+                "status-custom-light",
+                "status-hidden-light",
+                "look-status-settings-light",
+            ],
+        ),
+    ] {
+        use crate::{
+            look::*,
+            theme::{ToolItem, ToolList},
+        };
+        use mdshared_ui::settings::Value;
+        host(Some((61.0, 245.0, false)));
+        active_playlist(4, &[0], 0, 0);
+        fake::with(|h| h.status_lengths = Some(vec![180.0, 185.0, 396.0, 39.0]));
+        let mut a = new_app(1100, 700, 1.0);
+        set_look(&mut a, |l| l.base.scheme = scheme);
+        shot(names[0], &mut a);
+        fake::with(|h| h.pl_selected = vec![true, true, true, false]);
+        a.event(host::EV_SELECTION, 0.0);
+        shot(names[1], &mut a);
+        fake::with(|h| h.status_pending = true);
+        a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+        shot(names[2], &mut a);
+        fake::with(|h| {
+            h.status_pending = false;
+            h.status_flags = 3;
+            h.order = 2;
+        });
+        set_look(&mut a, |l| {
+            l.toolbar = ToolList::new(
+                ToolItem::ALL
+                    .into_iter()
+                    .filter(|&item| item != ToolItem::Order),
+            );
+        });
+        a.event(host::EV_STATUS_FLAGS, 0.0);
+        a.event(host::EV_STATUS_TOTAL, 0.0);
+        a.refresh();
+        shot(names[3], &mut a);
+        let script = "%artist% — %title%";
+        fake::with(|h| {
+            h.status_formats
+                .insert(script.into(), Some("Artist — Song".into()))
+        });
+        for (id, value) in [
+            (ID_STATUS_FORMAT, Value::Text(script.into())),
+            (ID_STATUS_SUMMARY, Value::Bool(false)),
+            (ID_STATUS_MARKS, Value::Bool(false)),
+        ] {
+            a.look.set(id, &value);
+        }
+        a.status_settings_changed();
+        shot(names[4], &mut a);
+        a.look.set(ID_STATUS_TRACK, &Value::Bool(false));
+        a.status_settings_changed();
+        shot(names[5], &mut a);
+        a.open_look();
+        a.paint();
+        assert!(a.look_form.as_mut().unwrap().focus_row(ID_STATUS_FORMAT));
+        shot(names[6], &mut a);
+    }
 
     // The narrowest window.
     host(Some((61.0, 245.0, false)));

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include "pure.h"
+#include "status_totals.h"
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -816,7 +817,29 @@ static void check_dui_cfgs() {
     CHECK(dui_cfgs_parse(w.data(), w.size(), back) && back.size() == 1 && back[0].guid == b);
 }
 
+static void check_status_totals() {
+    status_totals totals;
+    const auto playlist = totals.all.version;
+    const auto selection = totals.selected.version;
+    CHECK(totals.finish(false, playlist, 100.0));
+    totals.invalidate(false);
+    CHECK(totals.all.ready && totals.all.seconds == 100.0);
+    CHECK(!totals.finish(true, selection, 89.0));
+    CHECK(!totals.selected.ready);
+    CHECK(totals.finish(true, totals.selected.version, 70.0));
+    totals.invalidate(true);
+    CHECK(!totals.all.ready && !totals.selected.ready);
+    CHECK(!totals.finish(false, playlist, 100.0));
+    CHECK(status_duration(7.0, 4.0) == 11.0);
+    CHECK(status_duration(7.0, -1.0) == 7.0);
+    CHECK(status_duration(7.0, std::numeric_limits<double>::infinity()) == 7.0);
+    CHECK(status_duration(7.0, std::numeric_limits<double>::quiet_NaN()) == 7.0);
+    CHECK(!status_uses_selection(0) && !status_uses_selection(1) && status_uses_selection(2));
+    CHECK(status_sums_inline(256) && !status_sums_inline(257) && !status_sums_inline(20000));
+}
+
 int main() {
+    check_status_totals();
     check_utf8_cut();
     check_pack_row();
     check_group_starts();

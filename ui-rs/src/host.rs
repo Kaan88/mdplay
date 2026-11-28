@@ -19,6 +19,8 @@ unsafe extern "C" {
     fn mdp_host_order_get() -> i32;
     fn mdp_host_order_set(index: i32);
     fn mdp_host_format_playing(script: *const c_char, buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_status_total(count: *mut i32, seconds: *mut f64) -> i32;
+    fn mdp_host_status_flags() -> u32;
     fn mdp_host_pl_count() -> i32;
     fn mdp_host_pl_focus() -> i32;
     fn mdp_host_pl_playing() -> i32;
@@ -169,6 +171,8 @@ pub const EV_DUI_ACTIVATE: i32 = 13;
 /// The playing item's info or stream title changed: the item is the same one, so what is drawn is
 /// re-read and nothing follows it (D-050).
 pub const EV_TRACK_INFO: i32 = 14;
+pub const EV_STATUS_TOTAL: i32 = 15;
+pub const EV_STATUS_FLAGS: i32 = 16;
 /// Elements the shim lists at most, `MDP_DUI_MAX`.
 pub const DUI_MAX: usize = 256;
 /// Bytes an element's name or group may take, its NUL included, `MDP_DUI_NAME_MAX`.
@@ -464,6 +468,31 @@ pub fn order_set(index: i32) {
 pub fn format_playing(script: &str) -> Option<String> {
     let s = c(script);
     read(|b, cap| unsafe { mdp_host_format_playing(s.as_ptr(), b, cap) })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatusTotal {
+    pub count: u32,
+    pub selected: bool,
+    pub seconds: Option<f64>,
+}
+
+pub fn status_total() -> Option<StatusTotal> {
+    let (mut count, mut seconds) = (0, -1.0);
+    let scope = unsafe { mdp_host_status_total(&mut count, &mut seconds) };
+    Some(StatusTotal {
+        count: u32::try_from(count).ok()?,
+        selected: match scope {
+            0 => false,
+            1 => true,
+            _ => return None,
+        },
+        seconds: (seconds.is_finite() && seconds >= 0.0).then_some(seconds),
+    })
+}
+
+pub fn status_flags() -> u32 {
+    unsafe { mdp_host_status_flags() }
 }
 /// The active playlist's item count.
 pub fn pl_count() -> i32 {
@@ -930,6 +959,12 @@ pub mod fake {
         pub order: i32,
         /// What `format_playing` answers for the status script and for the title script.
         pub status_text: String,
+        pub status_formats: HashMap<String, Option<String>>,
+        pub status_format_reads: usize,
+        pub status_lengths: Option<Vec<f64>>,
+        pub status_pending: bool,
+        pub status_reads: usize,
+        pub status_flags: u32,
         pub title_text: String,
         /// The active playlist: one already-formatted title per item, and its selection, focus and
         /// playing item. A `pl_*` call records itself in `calls`.
@@ -1106,13 +1141,48 @@ pub mod fake {
             .into_owned();
         let (playing, text) = with(|h| {
             let t = if script == crate::ui::STATUS_PLAYING {
+                h.status_format_reads += 1;
                 h.status_text.clone()
+            } else if let Some(text) = h.status_formats.get(&script) {
+                h.status_format_reads += 1;
+                let Some(text) = text.clone() else {
+                    return (false, String::new());
+                };
+                text
             } else {
                 h.title_text.clone()
             };
             (h.state & 1 != 0, t)
         });
         if playing { put(&text, buf, cap) } else { -1 }
+    }
+    pub unsafe fn mdp_host_status_total(count: *mut i32, seconds: *mut f64) -> i32 {
+        with(|h| {
+            h.status_reads += 1;
+            let Some(lengths) = &h.status_lengths else {
+                return -1;
+            };
+            let is_selected = |i: usize| h.pl_selected.get(i).copied().unwrap_or(false);
+            let selected = (0..lengths.len()).filter(|&i| is_selected(i)).count();
+            let mut sum = 0.0;
+            for (i, &len) in lengths.iter().enumerate() {
+                if (selected <= 1 || is_selected(i)) && len > 0.0 && len.is_finite() {
+                    sum += len;
+                }
+            }
+            unsafe {
+                *count = if selected > 1 {
+                    selected
+                } else {
+                    lengths.len()
+                } as i32;
+                *seconds = if h.status_pending { -1.0 } else { sum };
+            }
+            i32::from(selected > 1)
+        })
+    }
+    pub unsafe fn mdp_host_status_flags() -> u32 {
+        with(|h| h.status_flags)
     }
     pub unsafe fn mdp_host_cmd(cmd: i32) {
         with(|h| h.calls.push(format!("cmd {cmd}")));

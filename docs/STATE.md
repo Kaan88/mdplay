@@ -3,7 +3,7 @@
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
 `docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-28, through D-055 (edit chips)
-and D-056 (text fields and colour confirmation), with shared `main` 01d2213 pinned.
+and D-056 (text fields and colour confirmation); `mdplay-status` adds D-074. Shared `main` 01d2213 is pinned.
 
 ## Branches
 
@@ -63,18 +63,18 @@ Explorer lands where the marker shows and holds the view.
 **Shared text fields** (D-053, D-056): click runs survive capture release and edge scroll
 keeps its frame with playback; edit menus, I-beams and focus-only system caret blink. **The
 Look picker** reopens on the square; an outside press saves a changed draft only for a valid opening hex.
-
+**Status bar** (D-074): event-driven track text, playlist or selection total and indicators; Look saves the segments and script.
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
 album, collapsing, an art column setting, rows dragged out of mdplay, keyboard access to the tabs.
-**Checks:** 935 UI tests, 160 shot states and the shim's `pure_test`. **Releases**: never run (D-013).
+**Checks:** 942 UI tests, 174 shot states and the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
 Merged D-055/D-056: fmt, clippy, 935 UI and 236 mockup tests, hover reversion probes, both builds and shim. Shots: 145 unchanged, 10 edit views changed, five added; warm edit paint 1.10/1.04 ms, at 150% 2.46/2.20 ms.
 Merged testbed: edit strip and posted Look open/close; 0 ms stopped CPU in 15 s, 13.3 MiB private, one `ui_init` 34.15 ms. The testbed process bound UDP 1900 and 55950; no TCP listener seen.
 D-055 before merge: 908 tests and reversion probes, 155 shots, `build.ps1`, `mockup/` (234 tests); the owner kept the band. D-054: 883 tests, reversion probes and build.
-D-056 before merge: 909 tests and reversion probes, 155 unchanged shots, shim and both builds. Posted Cancel (including a late Space) preserved Album art and outside dismissal preserved `#12`.
-D-056 warm paint before/after: palette blink 1.95/3.43 ms, Look picker at 150% 6.73/7.29 ms; live caret, hosted cursor and clipboard not tested.
-D-056 15 s CPU before/after (ms): stopped 0/0, paused 16/16, stopped/minimized 16/0; stopped private 13.4/13.7 MiB; `ui_init` 13.13/11.71 ms (one start each).
+D-074: fmt, clippy, 942 tests, Rust/shim reversion probes and DLL/shim checks; 14 Dark/Light shots inspected (status paint 0.91–1.35 ms). Posted input verified playlist/selection, Stop after current, and a custom script and switch across a restart. Live lock not verified.
+D-074 D-049-style 20,000-item run: snapshot 0.43 ms main, duration 1.45 ms worker. Before/after: `ui_init` 17.51–21.92/15.23–32.38 ms (three starts), stopped private 15.7/15.3 MiB (Default UI 10.4/10.3).
+D-074 20 s CPU before/after (ms): stopped 0/0, playing 156/172, paused 0/0; Default UI 0/16, 750/391, 500/344. Neither copy ran the UPnP output component.
 D-053 (2026-11-28, Rust 1.99.1): fmt, clippy, 880 tests (the ten new probed by reverting their
 fixes), 150 shots (149 as at 48eedb8 byte for byte; all differ from 95bbf87's by shared's hinting),
 `pure_test`, `build.ps1`, `check_dll.ps1`, `mockup/` builds, `vs-dui.ps1` (below). **Not verified:**
