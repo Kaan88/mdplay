@@ -2562,3 +2562,112 @@ output's buffer.
 
 Would change it: a foobar2000 version that applies ReplayGain elsewhere, or a stream whose range
 is shorter than a frame of the display (then a read timer while the main thread is busy).
+
+## D-141. The visualizer: mdplay's own analysis of the audio heard, in place of the Spectrum's
+
+**2026-11-29.** The owner's plan (`visualizer_pro`, the page they ran in foo_webview2, made
+native) and their answers to it. Replaces D-040's data (foobar2000's own 2048-point spectrum and
+its peaks) and, once the pane draws from it (D-145), D-040's bands; D-040's motion, the pane's
+look and its rules for when it runs stand.
+
+- **One analysis, many views.** `ui-rs/src/vispro/` is pure: an engine fed the samples heard, in
+  order, that keeps the spectrum's bands, the spectrogram's columns, the channels' peaks and a
+  loudness meter. The views (bars, spectrogram, the loudness column) draw from what it keeps,
+  behind one trait, so another view is a new drawing, not a new analysis.
+- **Two sources, chosen in the pane's settings** (the owner's answer 1): after the DSP chain,
+  foobar2000's visualisation stream read by timestamp (D-140), the default, which needs nothing of
+  the owner; before the DSP chain, a pass-through DSP of mdplay's own ("mdplay tap") that the owner
+  adds first in their chain themselves. mdplay never edits the chain. Without the tap in the
+  chain the pane reads after DSP and says so.
+- **Loudness before ReplayGain** (answer 2): the track's ReplayGain scale (D-140: applied before
+  the chain, a plain gain) is divided out of what either source gives. After the DSP chain that
+  is exact only for a chain that is linear (none, an equalizer at a fixed gain); a limiter or a
+  compressor in the chain makes it approximate. Before the chain it is exact.
+- **It replaces the Spectrum pane** (answer 3): the `spectrum` element stays, so saved layouts
+  keep working, today's look is its default style, and the loudness column takes the place of
+  the L and R peak meters (which stay as a setting).
+- **The display's own rate** (answer 4), with a cap as a setting.
+- **Dropped** (answer 5): radial, centered, waveform, the page's "hiresTI DR", its bass cut, its
+  themes and presets, its HUD and track text, its popup window and the page's workarounds for the
+  WebView host (activity hash, seam matching, overlap guessing).
+- **Its own FFT, no new dependency.** A real radix-2 FFT in f32 (`vispro/fft.rs`, about 150
+  lines, tested against a direct transform from 16 to 8192 points and by Parseval). `realfft`
+  with `rustfft` would add about eight crates to `Cargo.lock` and 200 to 400 KB to the DLL for two
+  to four times the speed; not asked for unless the measured cost says so.
+
+Would change it: the owner wanting the after-DSP view only (then the tap is dropped), or the
+cost while playing measured past what they accept.
+
+## D-142. A band's level is its power: a tone reads its dBFS in any band, noise per octave flat
+
+**2026-11-29.** The page took the mean power of a band's bins, which read a tone up to 19 dB low
+in a wide band, and took 5.5 dB off the bass to make it look right; foobar2000's spectrum (D-040)
+was each band's loudest bin.
+
+- **Band power**: a band's bins' powers summed (the band's first and last bin by the share of
+  them inside it) and divided by the Hann window's noise bandwidth (1.5 bins). Each bin's power
+  is (2|X|/Σw)², so a sine reads its peak in dBFS wherever it falls, on a bin or between two (to
+  0.1 dB at 0, -20 and -60 dBFS, 50 Hz to 19 kHz, at 44.1 to 192 kHz: tested), and pink noise
+  reads flat across bands of equal width in octaves (±1 dB, tested), white noise rising 3 dB an
+  octave (a tilt of -3 dB an octave makes it flat; the tilt is a setting, 0 by default). No bass
+  cut.
+- **A band narrower than the window's main lobe is widened** to four bins about its middle, so a
+  tone in it still reads whole. The price: broadband noise in such a band reads high by
+  10·log10(4 / its width in bins), up to about 7.6 dB in the lowest of 48 bars from 30 Hz at 8192
+  points (tested), and neighbours that narrow share their bins (pairs or more of equal height),
+  as D-040's did. A finer bass needs a longer transform: a setting (up to 16384 points at 48 kHz,
+  doubled with the rate), at its cost.
+- **The transform follows the rate**: the size at 48 kHz (8192 by default) is doubled at 88.2 and
+  96 kHz and again at 176.4 and 192, so a bin stays 5.4 to 5.9 Hz wide; 32768 at most.
+- **Every channel's own transform**, their powers averaged (Stereo), so content in antiphase
+  stays (the page's "sum" was the middle and lost it); Left, Right, Mid ((L+R)/2) and Side
+  ((L−R)/2) are settings, the last two from the same two transforms.
+- **Analyses come at a rate of their own**, by the samples (60 a second by default, a setting),
+  not by the display: an 8192-point window sees 170 ms, so analysing at 240 Hz would compute
+  nearly the same spectrum four times. The bars move every frame by time (D-040's motion).
+- **Measured** (`engine::tests::an_analysis_is_timed`, release, this machine, pink noise at
+  48 kHz stereo): 252 µs an analysis with the meter at 4096 points, 319 at 8192, 297 with 600
+  spectrogram rows, 453 at 16384; the meter alone 10.9 ms for a second of audio. At 100 analyses
+  a second and 8192 points that is 3.2% of a core on the worker; at 60, about 2.4%.
+
+Would change it: the owner preferring the loudest bin's look (a setting could bring it back), or
+a cost the owner does not accept (a faster FFT, D-141).
+
+## D-143. Loudness after BS.1770-4 and EBU R 128, with what is and is not checked
+
+**2026-11-29.** The page's meter was close; the native one fixes what the audit found.
+
+- **K weighting** from the analytic form at any rate, stage 2's numerator 1, −2, 1 as the
+  standard's table (the page divided it by a0: 0.043 dB low); at 48 kHz the coefficients are the
+  table's to 1e-9 (tested). At 997 Hz the filter gains 0.691 dB within 0.005 at 44.1 and 48 kHz
+  and within 0.03 at 96 and 192 (the constant was made for the 48 kHz filter).
+- **Channel weights from the channel mask**: 1.41 for the surrounds, the LFE left out, 1 for the
+  rest (the page weighed every channel 1).
+- **Windows by 10 ms sub-blocks**, gating blocks every 100 ms with 75% overlap; integrated and LRA
+  from fixed histograms (0.1 and 0.05 LU), not lists that grow for as long as the stream plays.
+- **True peak** by a polyphase interpolator of the standard's kind, 4x up to 88.2 kHz, 2x to
+  176.4, none above; its taps are designed here (a windowed sinc, 24 a phase, Kaiser β = 7), not
+  the standard's example table, which this was written without. Each phase passes up to 0.4 of
+  the rate within 0.5 dB and never gains (tested); the page's Catmull-Rom read an fs/4 sine 1.07
+  dB low.
+- **Readouts are the measured values**; only the bars are eased. M max, S max, the track's true
+  peak, PSR (the last 3 s' true peak less S) and DR14 (TT's definition: a sine reads 0, not the
+  plan's 3.0, which took the usual RMS) are kept. The page's "hiresTI DR" is dropped (D-141).
+- **What is checked, and how**: signals synthesised as EBU Tech 3341 and 3342 describe theirs,
+  the expected values worked out from each signal with BS.1770's arithmetic; they agree with the
+  documents' figures as far as this author remembers them, and the documents were not at hand.
+  Tech 3341 cases 1 and 2 (a stereo sine at -23 and -33 dBFS: M, S and I within 0.1), 3, 4 and 5
+  (the gates: -23.0 within 0.1), 9 (S held at -23 through alternating levels), 12 (M likewise);
+  true peak by sines whose peaks fall between samples at fs/4, fs/6, fs/8 and 997 Hz, at 44.1,
+  48, 96 and 192 kHz, within +0.2/−0.4 dB (each fades in over 20 ms: a sine that starts at full
+  height is a step, which rings over it); Tech 3342 cases 1 to 4 (LRA 10, 5, 20 and 15 within 1
+  LU). **Not covered**: Tech 3341 cases 7 and 8 and Tech 3342 cases 5 and 6 (real programme,
+  which cannot be synthesised), Tech 3341 case 6 (its 5.0 levels were not established; a 5.0
+  and a 5.1 signal of levels chosen here are checked against the weights instead), and cases
+  10, 11, 13 and 14 (maximum S and M of varying signals).
+- **What a figure covers**: everything from the start of a track, every sample once (D-144). A
+  seek, a gap in what was read or a track picked up after its first half second marks the
+  track's figures partial; a new track starts them again.
+
+Would change it: the documents' own values differing from these (then the test is corrected to
+them), or the owner wanting the page's hiresTI DR back.
