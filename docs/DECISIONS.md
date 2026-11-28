@@ -2514,3 +2514,51 @@ activation re-reads); both stand otherwise. From an Opus review of ecc39ce.
 
 Would change it: the owner wanting covers re-read on every activation; a cheaper way to know a
 file changed (its time stamp read by the shim) if a re-read after 5 s away proves too costly.
+
+## D-140. Where foobar2000's audio can be read: the facts the visualizer is built on
+
+**2026-11-29.** Phase 0 of the visualizer (`docs/PLAN.md`, Phase 4's Visualizer item). The SDK
+does not say where `visualisation_stream` reads the audio, nor where ReplayGain is applied, so
+they were measured in a testbed (foobar2000 2.26, x64) with a probe build of the shim that was
+never committed: two DSPs of its own put in the testbed's chain, A first (it passed the audio
+on and logged its input) and B last (it multiplied by 1e-7 and doubled the sample rate by
+repeating each sample, so the output was -140 dBFS, silent), ReplayGain set to track mode with
+"apply gain" and a -6 dB preamp for files without ReplayGain info, the volume at -100 dB, and a
+44.1 kHz stereo sine at 0.00998 (-40 dBFS) with no ReplayGain tags.
+
+- **The visualisation stream is after the whole DSP chain and before the volume.** It read peak
+  4.986e-10 at 88 200 Hz: A's input times B's 1e-7 at B's doubled rate, and the -100 dB volume
+  not in it. So foobar2000's stream shows the audio a DSP has changed (an equalizer, a
+  resampler, a limiter), and never the volume.
+- **ReplayGain is applied before the DSP chain.** A's input peaked at 0.004986, the file's
+  0.009979 times 0.4996 (-6.0 dB), the preamp. A DSP first in the chain sees the audio after
+  ReplayGain. The scale is `t_replaygain_config::query_scale` of the track and the core's
+  settings (`replaygain_manager`), a plain gain, so it can be divided out exactly.
+- **The stream's clock is the playing position.** `get_absolute_time` read within 10 ms of
+  `playback_get_position` throughout; it starts at 0 on a playback start and on a seek (a seek to
+  12 s read 0.198 at position 12.0), so after a seek it is the position less the seek target.
+- **Its range.** Audio is there from at least 3 s before "now" (5 s is refused; asking
+  `request_backlog(10)` changed nothing) to at least 1 s after it (2 s refused): what the output
+  has buffered. A read of a length gives the nearest whole number of samples, and two reads of
+  consecutive times are the samples of one read of both, sample for sample (2316 of 2316 equal),
+  so reading by sample-exact times from the last read's end loses and repeats nothing.
+- **A read is cheap:** 0.64 µs for 16.7 ms of audio (1000 reads in 0.64 ms), `get_absolute_time`
+  0.03 µs, `playback_get_position` 0.05 µs.
+- **`audio_sample` is a double** on x64 (`audio_math.h`, `sizeof` 8 in the probe).
+- **A DSP runs ahead of what is heard** by the output's buffer: A had processed 0.9 to 3.3 s more
+  than the position (the testbed's buffer). `flush()` is called on a seek, and the samples after
+  it start at the seek target. A playback start or a new track does not flush; a new track is
+  seen as a change of `get_cur_file`.
+
+Not checked: a gapless change between two tracks (the probe's two-track run played another
+item); a stream (radio); output buffers longer than the testbed's; foobar2000 versions other
+than 2.26.
+
+What follows from it (D-141): the after-DSP source is the stream, read by timestamp; the
+before-DSP source is a DSP of mdplay's own the owner puts first in the chain, which sees the
+audio after ReplayGain, so it divides the track's ReplayGain scale out (the owner wants loudness
+before ReplayGain), and which must hold what it copies until the position reaches it, up to the
+output's buffer.
+
+Would change it: a foobar2000 version that applies ReplayGain elsewhere, or a stream whose range
+is shorter than a frame of the display (then a read timer while the main thread is busy).
