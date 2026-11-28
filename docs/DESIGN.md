@@ -310,16 +310,18 @@ prototype.
   to its minimum or break the text click run. Real captured moves still reach the form.
   The Custom accent row uses `show_as_colour_with_confirmation` (D-056). The picker previews
   the draft in its own swatch and hex field. A primary press outside is consumed and saves a
-  changed draft, including when the opening row held incomplete hex (D-075). In that case
-  mdplay restores the original row text if the draft still matches the opening grey.
+  changed draft, including when the opening row held incomplete hex (D-075). A draft still
+  at the colour the picker opened on (the grey fallback for incomplete hex) changes nothing:
+  the toolkit's own rule since 1fe58d6 (D-090), so mdplay no longer restores the row itself.
   Cancel and Escape discard the draft without writing. Apply or Enter picks Custom even
   when the hex is unchanged. Applied or directly typed valid colours choose Custom in
   `look_outcome` (`set_accent` also updates the Accent row); `Look::set` itself still keeps
   the chosen accent. Leave is not forwarded to the
-  open picker, so a held square or strip cannot jump to an edge. The form exposes the picker's
-  layout but not its focused part, so the host follows its five confirmation focus stops for
-  the hex caret and the unchanged-colour Apply case. The press, release and key routes share
-  one transition handler that resets the tracked focus on both open and close.
+  open picker, so a held square or strip cannot jump to an edge. Which stop has the keyboard
+  is the form's answer, `Form::picker_focus` (D-090): the hex caret blinks only on `Hex`, and
+  Space counts as an explicit Apply only on `Apply`. The press, release and key routes share
+  one transition handler; a press held on Apply (for the unchanged-colour Apply case) does
+  not outlive an open or a close.
 - **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
   (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
   foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
@@ -494,7 +496,7 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
 - **Buttons:** Play is "unpause if paused, else start". Stop and Pause are dimmed while stopped. Play
   is tinted while playing, Pause while paused (two buttons only).
 - **Playback order:** a dropdown of foobar2000's playback orders (`order_names`), opened as a popup
-  menu; the active one has the radio dot (`ctxmenu::radio`, D-063). Its fill is the bar halfway to the page (`Skin.field_fill`),
+  menu; the active one has the toolkit's radio dot (`Item::radio`, `Menu::new_marked`, D-063, D-090). Its fill is the bar halfway to the page (`Skin.field_fill`),
   its line the bar a sixth toward the text (`look::field_line`), its foot on a light scheme 30%
   further toward the text: drawn from the bar, it fits every theme and is part glass under the
   backdrop (D-045). Choosing sends `Action::Order(i)`. `refresh` re-reads the list only
@@ -1178,8 +1180,9 @@ command or separator); separators become a rule on the next item, and edge or do
 dropped. A tab in a name splits it into the label and its shortcut hint. Access keys follow
 foobar2000's `win32_auto_mnemonics` over the `&`-escaped labels of each level. `Cascade` holds one
 mdshared `Menu<usize>` per open level: the top level hangs from the pointer and flips left or up
-once if the window's edge pushes it; a radio-checked row shows `RADIO_DOT` as its icon, not the
-check (D-063, the shared menu has no radio mark); a submenu lines its first row up with its parent row on the
+once if the window's edge pushes it; a radio row is the toolkit's radio item (`ctxmenu::marked`,
+`Menu::new_marked`): chosen, a dot in the accent in the check column, not the check (D-063, D-090),
+and a rebuilt level keeps each row's kind of mark; a submenu lines its first row up with its parent row on the
 parent's right, or on its left when there is no room; the side is decided once, so a repaint
 neither moves nor rebuilds a level and a scrolled level keeps its scroll. A popup row draws a right
 arrow; an empty popup is disabled. The pointer lights rows in the deepest level under it; resting

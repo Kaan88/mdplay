@@ -16,6 +16,11 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Changed
 
+- A chosen radio item in mdplay's menus (the playback order, Group by, the saved layouts, the
+  panes' choices, foobar2000's own radio rows) shows the shared toolkit's radio mark: a dot in
+  the accent colour in the check column, where it showed a muted dot in the icons' column
+  (D-090). The command palette at 150% paints in about 4 ms, inside the 8 ms frame budget (it
+  took about 8 ms), from the toolkit's card shadow fix.
 - The status bar shows the active playlist's count and total time, or the selection's when
   at least two items are selected. It marks locked playlists, Stop after current and a
   non-default playback order not visible in the toolbar. Look > Status bar saves which

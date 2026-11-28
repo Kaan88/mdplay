@@ -9,7 +9,7 @@
 use crate::host::{CTX_DEPTH_MAX, CtxKind, CtxRow};
 use mdshared_ui::gfx::{Painter, Rect};
 use mdshared_ui::glyph;
-use mdshared_ui::menu::{Item, Menu, escape_access, parse_access, row_span};
+use mdshared_ui::menu::{Item, MarkedItem, Menu, escape_access, parse_access, row_span};
 use mdshared_ui::theme::Palette;
 
 /// Two spaces of room on the right of a popup row, where the arrow is drawn: the shared menu
@@ -353,7 +353,14 @@ impl Cascade {
         let Some(o) = self.open.get_mut(k) else {
             return;
         };
-        let items = std::mem::take(&mut o.menu.items);
+        // The rows keep their kind of mark, as ui-rs's (D-090).
+        let radios: Vec<bool> = (0..o.menu.items.len())
+            .map(|i| o.menu.is_radio(i))
+            .collect();
+        let items = std::mem::take(&mut o.menu.items)
+            .into_iter()
+            .zip(radios)
+            .map(|(item, radio)| marked(item, radio));
         let hover = o.menu.hover;
         let mut menu = make(items, x, y, right, above, cues);
         menu.hover = hover;
@@ -723,12 +730,19 @@ impl Cascade {
     }
 }
 
-/// The dot a chosen radio item shows, as ui-rs's `ctxmenu::RADIO_DOT` (D-063).
-const RADIO_DOT: &str = "M5.2 8a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0-5.6 0zM6.5 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM7.5 8a.5 .5 0 1 0 1 0a.5 .5 0 1 0-1 0z";
+/// `item` with the toolkit's radio mark when `radio`, as ui-rs's `ctxmenu::marked` (D-090).
+fn marked<T>(item: Item<T>, radio: bool) -> MarkedItem<T> {
+    if radio {
+        let on = item.checked;
+        item.radio(on)
+    } else {
+        item.into()
+    }
+}
 
 /// The items of one level as the shared menu takes them: the id is the node index, the label
 /// carries its access key, a popup reserves the arrow's room in its hint column.
-fn items_of(level: &Level) -> Vec<Item<usize>> {
+fn items_of(level: &Level) -> Vec<MarkedItem<usize>> {
     let escaped: Vec<String> = level
         .nodes
         .iter()
@@ -744,9 +758,7 @@ fn items_of(level: &Level) -> Vec<Item<usize>> {
             // A popup with nothing under it cannot be opened: it is shown disabled.
             let empty = matches!(&node.kind, Entry::Sub(sub) if sub.nodes.is_empty());
             let mut item = Item::new(i, label).enabled(node.enabled && !empty);
-            if node.checked && node.radio {
-                item = item.icon(RADIO_DOT);
-            } else if node.checked {
+            if node.checked {
                 item = item.checked(true);
             }
             if node.sep_before {
@@ -758,7 +770,7 @@ fn items_of(level: &Level) -> Vec<Item<usize>> {
                 Entry::Command(_) => node.hint.clone(),
                 Entry::Sub(_) => ARROW_HINT.to_string(),
             };
-            item
+            marked(item, node.radio)
         })
         .collect()
 }
@@ -766,7 +778,7 @@ fn items_of(level: &Level) -> Vec<Item<usize>> {
 /// One menu, made the one way every level is made and rebuilt: it reads access keys, draws their
 /// underlines only when `cues`, and stands on its anchor when `above`.
 fn make(
-    items: Vec<Item<usize>>,
+    items: impl IntoIterator<Item = MarkedItem<usize>>,
     x: f32,
     y: f32,
     right: bool,
@@ -774,7 +786,7 @@ fn make(
     cues: bool,
 ) -> Menu<usize> {
     // MOCKUP: every level in the style's look (mockup/src/style.rs).
-    let mut menu = Menu::new(items, x, y, right)
+    let mut menu = Menu::new_marked(items, x, y, right)
         .access_keys(true)
         .with_look(crate::style::menu_look());
     menu.set_access_visible(cues);

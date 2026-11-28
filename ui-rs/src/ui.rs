@@ -15,7 +15,7 @@ use mdshared_text::Bitmap;
 use mdshared_ui::anim::{self, Motion};
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, Shade, mix};
 use mdshared_ui::glyph;
-use mdshared_ui::menu::{self, Entrance as MenuEntrance, Item, Menu};
+use mdshared_ui::menu::{self, Entrance as MenuEntrance, Item, MarkedItem, Menu};
 use mdshared_ui::theme::Palette;
 
 mod bar;
@@ -604,7 +604,6 @@ pub struct App {
     look_form: Option<mdshared_ui::settings::Form>,
     /// A primary press routed to the form, not its host-owned edit menu.
     look_held: bool,
-    look_picker_focus: lookform::PickerFocus,
     look_apply_held: bool,
     look_text_menu: Option<lookform::TextMenu>,
     caret: text_caret::Blink,
@@ -795,7 +794,6 @@ impl App {
             look: crate::look::Look::load(),
             look_form: None,
             look_held: false,
-            look_picker_focus: Default::default(),
             look_apply_held: false,
             look_text_menu: None,
             caret: Default::default(),
@@ -3612,11 +3610,9 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, n)| {
-                // One order of several: a dot, not a check (D-063).
-                ctxmenu::radio(
-                    Item::new(Choice::Order(i as i32), n.clone()),
-                    i as i32 == self.st.order_active,
-                )
+                // One order of several: the toolkit's radio dot, not a check (D-063, D-090).
+                Item::new(Choice::Order(i as i32), n.clone())
+                    .radio(i as i32 == self.st.order_active)
             })
             .collect();
         self.menu = Some(self.toolbar_menu(items, lay.order, false));
@@ -3632,17 +3628,23 @@ impl App {
             Item::new(Choice::Panes, "Panes"),
             Item::new(Choice::Exit, "Exit").sep().icon(glyph::POWER),
         ];
+        let items = items.into_iter().map(Into::into).collect();
         self.menu = Some(self.toolbar_menu(items, lay.menu, true));
     }
 
     /// A menu a toolbar control opens: flush under it when menus are joined (it is then drawn as
     /// the menu's tab), else 4 px below it, at its left or (`right`) its right edge.
-    fn toolbar_menu(&self, items: Vec<Item<Choice>>, control: Rect, right: bool) -> Menu<Choice> {
+    fn toolbar_menu(
+        &self,
+        items: Vec<MarkedItem<Choice>>,
+        control: Rect,
+        right: bool,
+    ) -> Menu<Choice> {
         let x = if right { control.right() } else { control.x };
         let menu = if self.skin.joined {
-            Menu::new(items, x, control.bottom(), right).around(control)
+            Menu::new_marked(items, x, control.bottom(), right).around(control)
         } else {
-            Menu::new(items, x, control.bottom() + 4.0, right)
+            Menu::new_marked(items, x, control.bottom() + 4.0, right)
         };
         menu.with_look(self.skin.menu)
     }

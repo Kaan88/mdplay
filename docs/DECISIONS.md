@@ -2514,3 +2514,71 @@ activation re-reads); both stand otherwise. From an Opus review of ecc39ce.
 
 Would change it: the owner wanting covers re-read on every activation; a cheaper way to know a
 file changed (its time stamp read by the shim) if a re-read after 5 s away proves too costly.
+
+## D-090. Shared moved to 1fe58d6: the picker's focus and outside press, and the menus' radio mark, are the toolkit's
+
+**2026-11-29.** Moves the pin from 01d2213 (D-053) to 1fe58d6 (shared PR #88, its `main`), the
+way D-049 moved it to 95bbf87. **Replaces** the host's mirror of the picker's focus stops and its
+grey-fallback restore (D-056's "Blink" paragraph and D-075's "keeps its text" mechanism; the
+behaviour of both stands), and **replaces D-063's mechanism** (the dot as the item's icon); D-063's
+rule, a radio item shows a dot and not a check, stands.
+
+- **The pin:** `ui-rs` and `mockup/` move to 1fe58d6870485f71e969d47f60e77c8606ebc405; each
+  `Cargo.lock` changes only the three `mdshared-*` revs, no new crate. 01d2213..1fe58d6 deprecates
+  nothing mdplay calls: clippy at the new pin gave no warning before any change here.
+- **The picker's focus:** `Form::picker_focus()` says which stop has the keyboard. The hex caret
+  blinks only on `Some(PickerFocus::Hex)` (`text_caret.rs`), and Space counts as an explicit Apply
+  only on `Some(PickerFocus::Apply)`, read before the key. mdplay's own `PickerFocus`, its Tab
+  order, its press hit-testing and the Hex set on the edit menu are gone. The press held on Apply
+  (`look_apply_held`, so that applying the same hex still chooses Custom, D-056) stays mdplay's:
+  the toolkit reports no change when the hex is the same, and that rule is mdplay's.
+- **The outside press:** the toolkit now applies, on an outside press, only a colour other than
+  the one the picker opened on (the grey fallback for text that is no colour). That is D-075's
+  rule exactly: a draft changed from incomplete text like `#12` is saved, a draft still grey (or
+  brought back to grey) keeps the text, and a row that held a colour behaves as before. So
+  `PICKER_FALLBACK` and the restore in `look_press` are gone; nothing of mdplay's sits on top.
+- **The radio mark:** `ctxmenu::marked` gives a radio row as the toolkit's `Item::radio(checked)`,
+  levels are made with `Menu::new_marked`, and a level rebuilt at the window's edge keeps each
+  row's kind (`Menu::is_radio`). The toolbar's order dropdown is `Item::radio` through
+  `Menu::new_marked`. The dot is drawn by the toolkit in the accent, in the check column, the
+  check's place; `RADIO_DOT` and `ctxmenu::radio` are gone. `mockup/`'s fork of `ctxmenu.rs`
+  follows.
+- **Opt-ins in the range, and which mdplay takes:** `Form::picker_focus` and the radio marks
+  (`Item::radio`, `MarkedItem`, `Menu::new_marked`, `Menu::is_radio`, `MarkedNode`,
+  `Cascade::new_marked`): taken. The palette's card shadow that skips what the card covers
+  (08d9f03): taken with the pin, no call. Not taken: `edit_menu_bounds` (mdplay repaints the
+  window, not damage rectangles), `controls` (buttons, framed field, check boxes, radio groups,
+  chips, display), `Bubble::tip_wrapped`, `fixed_fonts` / `Gfx::with_fonts`, the parts and runs
+  filing, the single-instance and AppImage fixes: nothing mdplay draws or does needs them yet.
+- **Tests:** the four that read `RADIO_DOT` now read `Menu::is_radio` with `checked` (the dot) and
+  `!is_radio` with `checked` (the check): `a_checked_radio_item_shows_the_dot_not_the_check`,
+  `the_order_dropdown_lists_the_orders_dots_the_active_one_and_sends_the_chosen_index`,
+  `the_banner_saves_the_layout_under_a_name_typed`,
+  `the_panes_and_lock_dividers_are_toggles_with_a_check_not_a_dot`. New:
+  `a_radio_row_keeps_its_dot_when_the_level_is_flipped_at_the_window_edge`. The picker's tests
+  are unchanged and pass through the toolkit. Probed by reverting: Space applying from any stop
+  fails `reopening_after_an_outside_press_does_not_turn_cancel_into_apply`; blinking on any stop
+  fails two blink tests; a radio row made a check fails the radio and order tests; a rebuild
+  that drops the kind fails the new test. The outside-press rule is now the toolkit's, tested
+  there (`an_outside_press_on_an_untouched_picker_of_incomplete_text_changes_nothing`) and here
+  by `outside_dismissal_preserves_unparsable_custom_text_when_the_fallback_is_unchanged`, which
+  failed at 01d2213 without mdplay's restore (D-075). 1097 tests, fmt and clippy clean.
+- **Shots:** 207 of 221 byte-identical with `main` at 01d2213. The 14 that changed differ only in
+  an 8x8 px box, the dot: `order-open`, `look-order-light`, `backdrop-order-light`,
+  `backdrop-menu`, `motion-closing`, `motion-drop`, `motion-unfold`, `look-menus-apart` (the
+  order dropdown), `menubar-radio` (foobar2000's Playback > Order), `layouts-menu` (the saved
+  layout shown), `layout-edit-menu-group` and `playlist-head-menu` (Group by), `panes-art-menu`
+  and `panes-column-menu` (the panes' choices). The picker's shots and `palette-150` are
+  byte-identical (the shadow fix changes no pixel).
+- **Measured.** `palette-150` warm paint 8.47 and 8.07 ms at 01d2213, 3.68 and 4.24 ms at
+  1fe58d6 (two alternating runs each, release, no LTO tests build): inside the 8 ms budget, which
+  closes D-038's open item. `look-colour-150` 6.70 to 7.11 ms against 6.71 to 6.81. The testbed
+  (`vs-dui.ps1`'s mdplay side only, on its hidden desktop, 20 000 items, three starts, 20 s a
+  state; the Default UI side was not run, at the coordinator's instruction): `ui_init` 13.8,
+  12.4, 15.1 ms (D-049: 53.8 cold, 14.8, 15.3); the window up after 37, 26, 27 ms (D-049: 75, 43,
+  43); private memory 13.2 MiB stopped (D-049: 15.9), 21.0 playing (22.6), 20.9 paused (22.5);
+  CPU over 20 s stopped 0 ms (16), playing 63 (156), paused 47 (0). No same-session run at the old
+  pin. The DLL 4970 KB.
+
+Would change it: the toolkit's radio mark or picker answering differently; the owner wanting
+the dot muted or in the icons' column again.

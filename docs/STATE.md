@@ -7,7 +7,7 @@ D-074/D-075 (status bar) and D-058 to D-060 (column header, sorting, grouping pr
 `mdplay-layouts` adds D-070 to D-072 (saved layouts, a layout file, hidden panes, locked dividers);
 `mdplay-menus` adds D-062 to D-066 (menus, tooltips, tabs by keyboard) merged with all of it. `mdplay-panes` adds D-076 to D-079 (the Album art and Now playing panes, the art column's setting, covers re-read).
 
-Shared `main` 01d2213 is pinned.
+`main` pins shared 01d2213; `mdplay-pin` moves `ui-rs` and `mockup/` to shared `main` 1fe58d6 (D-090).
 
 ## Branches
 
@@ -63,7 +63,7 @@ measured to 100 000 items.
 the old one was in sight or "cursor follows playback" is on. **A file drag's marker** (D-051).
 **Shared text fields** (D-053, D-056): click runs survive capture release and edge scroll
 keeps its frame with playback; edit menus, I-beams and focus-only system caret blink. **The
-Look picker** reopens on the square; an outside press saves a changed draft even from incomplete hex (D-075).
+Look picker** reopens on the square; an outside press saves a changed draft even from incomplete hex (D-075); on `mdplay-pin` its focus and that rule are the toolkit's (`Form::picker_focus`, D-090).
 **Phase 6, Spotify** (D-057): foo_librespot's own Spotify element, hosted as any other, unchanged;
 under Mica or Acrylic every hosted element's window is a layered child at full opacity (they showed
 the backdrop through before); foobar2000's `ui_config_manager` is answered by mdplay
@@ -76,14 +76,15 @@ their own `cfg_string`; ☰ > Panes hides a pane (layout text version 2) and loc
 Look saves segments and script. Small scopes do not wait on large sums; failed sums are retryable.
 **The column header** (D-058): names over their cells; a click sorts through foobar2000 (`mdp_host_pl_sort`, one undo step, a second click descending, an arrow until the items change; a locked playlist refused by a status bar note that holds the bar until the next press). **Grouping presets** (D-059) from the header's menu and the layout menu, in their own `cfg_string`. **Blank keys** (D-060): streams and untagged runs get no header, no pads; no `?` in Track no.
 
-**Menus** (D-062, D-063): toolbar menus close on deactivation; radio items have a dot. **Tips**
+**Menus** (D-062, D-063): toolbar menus close on deactivation; radio items have a dot (on `mdplay-pin` the toolkit's, in the accent in the check column, D-090). **Tips**
 (D-064): buttons, ☰, a cut tab, row, header name, cell or status text, one one-shot timer only
 while one waits. **Tabs by keyboard** (D-065): Tab, arrows, Ctrl+Tab, a ring after a key. **The Album art and Now playing panes** (D-076 to D-079, `ui/panes.rs`): drawn by mdplay (`.art`, `.np`), text read on events, covers from the art worker at each pane's size (none kept for a hidden pane, none asked for a stream); the pane's track and the art column (Hidden, 64, 88, 128) from the layout menu, saved in the look; covers re-read on a new track and on activation after 5 s away; small covers scaled up.
 **Not built yet:** column widths and order on the header, a column editor (D-058), a header click
 selecting its album, collapsing, rows dragged out, a tray icon, native `console` and `properties` panes (blank cards; foobar2000's can be hosted, D-039).
-**Tests: 1096**, the shot runner (221 states), the shim's `pure_test`. **Releases**: never run (D-013).
+**Tests: 1096** (1097 on `mdplay-pin`), the shot runner (221 states), the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
+D-090 (`mdplay-pin`): fmt, clippy, 1097 tests (each replaced workaround probed by reverting), 221 shots (207 byte-identical, 14 differ only by the dot), `build.ps1`, `mockup/` built, `vs-dui.ps1`'s mdplay side only; not run: `test-shim.ps1`, the dot and picker in foobar2000, the Default UI side.
 
 D-062 to D-066 merged with D-055 to D-075: fmt, clippy, 1063 tests (each fix probed by reverting
 it), 208 shots, `build.ps1`, `test-shim.ps1`, `mockup/`, Tab in the testbed with 3 playlists. D-076 to D-079 merged with all of it: fmt, clippy, 1096 tests (two new for the merge, probed), 221 shots, `build.ps1`, `test-shim.ps1`, `mockup/`; before the merge 939 tests (each fix probed), both panes in the testbed (generated covers 88 to 3000 px), activation timed, `vs-dui.ps1` and `measure.ps1` (below); after the merge no testbed run. **Not verified (D-076 to D-079):** the art pane's own menu in foobar2000, a stream, a cover changed on disk by hand, 150% there.
@@ -134,15 +135,15 @@ Not verified:
   frame. **Motion left for later** (D-031): menu rows' hover fade, the bar row growing, the old pane fading, the scrollbar, the dialog's entrance. **The
   look file has no fonts** (D-042). **Still open in shared** (D-049): an IME's composition while the
   colour picker is open, and the hover it keeps while it opens.
-- **The menu stays inside mdplay's window**. **The radio dot is the menu's icon** (muted, in the
-  icons' column beside a check; requested of the toolkit, D-063). **The palette at 150% is over the frame budget** (D-038; a
-  one-line shared fix awaits the owner). **Rows cannot be dragged out**; **testbed captures lag**.
+- **The menu stays inside mdplay's window**. **The radio dot is the menu's icon** on `main` (muted,
+  in the icons' column; `mdplay-pin` takes the toolkit's mark, D-090). **The palette at 150% is over
+  the frame budget** on `main` (D-038; 3.7–4.2 ms at 1fe58d6, D-090). **Rows cannot be dragged out**; **testbed captures lag**.
 - **A change between the first load and `on_init` that keeps the item count** is not seen by the groups until the next change; **a build whose completion could not be posted** stays pending (D-018). **Type-to-find with no match** formats every item once per needle: about 100 ms at 100 000 items, scaled from 20 000 (D-046). **A real drag from Explorer** is not verified (D-051); **`MDP_EV_TRACK_INFO` has no test of its own**.
 - **Core dialogs** are real windows. **Saved layouts are snapshots**, in the banner only; **hidden panes stay hidden while editing** (D-070, D-071). **No tray icon**: `hide` minimizes (D-066); **no tips** on the order field, the seek bar or the caption buttons (D-064); **`foo_ui_std.dll` cannot be removed** (2.26.3).
 
 ## Next
 
-1. **The owner looks** at the panes and the art column (D-076 to D-079: `panes-*`, `playlist-art-hidden`, `-large`), D-062 to D-066 (tips, the radio dot, the focus ring), D-070 to D-072 (`layouts-*`, `panes-menu`, `pane-hidden*`), D-058 to D-060 (the header, sorting, grouping, streams), D-057 (hosted elements under Acrylic and Mica, in Light and Dark, the
+1. **The owner looks** at the panes and the art column (D-076 to D-079: `panes-*`, `playlist-art-hidden`, `-large`), D-062 to D-066 (tips, the radio dot, the focus ring), D-090 (the accent dot: `order-open`, `menubar-radio`, `layouts-menu`), D-070 to D-072 (`layouts-*`, `panes-menu`, `pane-hidden*`), D-058 to D-060 (the header, sorting, grouping, streams), D-057 (hosted elements under Acrylic and Mica, in Light and Dark, the
    Spotify panel), D-056 (colour confirmation, field menus, I-beam and blink), D-053, D-050, D-051,
    D-043, D-041, D-042, D-044, D-045 and D-047.
 2. The layout gaps the owner's `theme.fth` showed (PLAN.md Phase 2: split in a tab, several of one hosted element, element settings in the layout, tab names, an empty element), before the column model; Wine deferred: `defer/wine-phase8` (its D-047 to be renumbered).

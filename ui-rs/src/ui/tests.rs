@@ -273,11 +273,16 @@ fn the_order_dropdown_lists_the_orders_dots_the_active_one_and_sends_the_chosen_
     click(&mut a, x, y);
     assert_eq!(a.menu_kind(), Some(MenuKind::Order));
     let m = a.menu.as_ref().unwrap();
-    // One order of several: the active one has the radio dot, and no item a check (D-063).
+    // One order of several: the active one has the radio dot, and no item a check (D-063): the
+    // toolkit's radio mark, a radio row chosen (D-090).
     let labels: Vec<_> = m
         .items
         .iter()
-        .map(|i| (i.label.as_str(), i.icon == ctxmenu::RADIO_DOT, i.checked))
+        .enumerate()
+        .map(|(k, i)| {
+            let radio = m.is_radio(k);
+            (i.label.as_str(), radio && i.checked, !radio && i.checked)
+        })
         .collect();
     assert_eq!(
         labels,

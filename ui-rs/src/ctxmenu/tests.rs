@@ -200,13 +200,35 @@ fn a_checked_radio_item_shows_the_dot_not_the_check() {
     on.radio = true;
     let c = laid(&[off, on], 10.0, 10.0, false);
     let menu = c.menu(0).expect("the top level");
-    assert!(!menu.items[1].checked, "no check mark");
-    assert_eq!(menu.items[1].icon, crate::ctxmenu::RADIO_DOT, "the dot");
+    // The toolkit's radio mark (D-090): a radio row, chosen, draws the dot, not the check.
+    assert!(menu.is_radio(1), "the dot, not the check");
+    assert!(menu.items[1].checked, "chosen");
+    assert!(menu.items[1].icon.is_empty(), "no icon of mdplay's own");
+    assert!(menu.is_radio(0), "an unchosen one of the group");
+    assert!(!menu.items[0].checked, "shows nothing");
+    assert!(menu.items[0].icon.is_empty());
+}
+
+#[test]
+fn a_radio_row_keeps_its_dot_when_the_level_is_flipped_at_the_window_edge() {
+    // Near the window's corner the level is made again on the pointer's other side; its rows
+    // keep their kind of mark: the chosen order stays a radio dot, not a check (D-090).
+    let mut rows: Vec<CtxRow> = (0..12)
+        .map(|i| cmd(0, i, &format!("Command {i}")))
+        .collect();
+    rows[3].checked = true;
+    rows[3].radio = true;
+    rows[5].checked = true;
+    let mut c = Cascade::new(tree(&rows).expect("a tree"), 795.0, 597.0, false).expect("a menu");
+    lay(&mut c, area());
+    let menu = c.menu(0).expect("the top level");
+    assert!(menu.rect().right() <= 795.5, "the level was flipped");
+    assert!(menu.is_radio(3) && menu.items[3].checked, "the dot");
     assert!(
-        menu.items[0].icon.is_empty(),
-        "an unchosen one shows nothing"
+        !menu.is_radio(5) && menu.items[5].checked,
+        "a toggle keeps its check"
     );
-    assert!(!menu.items[0].checked);
+    assert!((0..12).filter(|&i| i != 3).all(|i| !menu.is_radio(i)));
 }
 
 #[test]
