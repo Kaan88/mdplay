@@ -140,6 +140,17 @@ component's commands, Spotify via foo_librespot.
       and the layout menu, kept in their own configuration key (D-059); no header band over streams
       and untagged files, no `?` in Track no (D-060)
 - [ ] Column widths dragged on the header, column order (not needed now; D-058 says what it takes)
+- [ ] From Default UI and Columns UI (2026-11-29, the owner's pick of what is useful):
+  - [ ] Rows dragged out: to Explorer, other programs and other playlist windows (`DoDragDrop`)
+  - [ ] Subgroups: a second header level (artist, then album; a disc header inside an album)
+  - [ ] The group header's text as a title-format script of the owner's, beside the presets
+  - [ ] A rating column set by a click (through the installed play-count component's commands)
+  - [ ] Playlist tabs reordered by a drag; check a middle click closes and a double click on the
+        empty strip makes a new playlist
+  - [ ] The tab strip hidden when there is one playlist (Default UI's option)
+  - [ ] Album art: a double click opens foobar2000's viewer; front, back and disc art cycled
+  - [ ] The window title from foobar2000's own title format setting (check, then fix)
+  - [ ] The seek bar: a tooltip with the time under the pointer; check the wheel on the volume
 
 ### The look (D-024), before the rest of Phase 3
 The owner's look from `mockup/html`, as a setting with their choice as the default. In order:
