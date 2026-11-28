@@ -1863,21 +1863,22 @@ left out of D-053. The shared pin stays at 01d2213.
 
 - **Confirmation:** the picker previews the draft in its own swatch and hex field. Apply or
   Enter keeps it and makes the accent Custom. Cancel or Escape discards it without rewriting
-  the previous colour or accent. A primary press outside applies a changed draft and is
-  consumed, matching the toolkit's `colour_picker` example. Explicitly applying the same hex
-  still chooses Custom; an unchanged outside press does nothing. Direct hex edits still take
-  D-054's path.
+   the previous colour or accent. A primary press outside is consumed and applies a changed
+   draft only if the opening text was a colour. With incomplete text, it preserves the row
+   and requires explicit confirmation of any replacement. Explicitly applying the same hex
+   still chooses Custom; an unchanged outside press does nothing. Direct hex edits still take
+   D-054's path.
 - **Text editing:** rename uses the whole `FieldInput`; the Look form supplies the text actions
   for the Custom accent row and the picker hex, and mdplay hosts their toolkit `Cascade`.
   Cut, Copy, Paste and Select all go to the field, with Escape and an outside press closing just
-  its menu. All four fields request the system I-beam over text; other controls keep their
-  previous cursors.
+   its menu. Shift+F10 or the Menu key also opens the palette query's menu. All four fields
+   request the system I-beam over text; the frame and hosted children keep their own cursors.
 - **Blink:** the system half-period drives a separate shared blink cycle on the existing
   one-shot frame scheduler. No deadline while no visible field has keyboard focus, a menu
   has it, the window is hidden/minimized, or system blinking is disabled. The plain form
-  exposes the picker's geometry but not its focused part, so the host follows the five
-  confirmation focus stops.
-- **Verification:** 897 tests; 155 shots, 145 of the original 150 byte-identical. The four
+   exposes the picker's geometry but not its focused part, so the host follows the five
+   confirmation focus stops and resets to the square at each open and close.
+- **Initial verification:** 897 tests; 155 shots, 145 of the original 150 byte-identical. The four
   existing open-picker shots show the buttons and keep the previous accent during a preview.
   `palette-edit-menu` has an empty clipboard fixture and no caret while the menu has the
   keys. The fixture redirects Win32 clipboard calls in the test executable only; the pinned

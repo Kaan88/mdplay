@@ -70,8 +70,7 @@ impl App {
         self.look_form = Some(crate::look::form(&self.look));
         self.look_held = false;
         self.look_text_menu = None;
-        self.look_picker_focus = PickerFocus::Square;
-        self.look_apply_held = false;
+        self.reset_picker_input();
         self.dirty = true;
     }
 
@@ -111,20 +110,31 @@ impl App {
         let Some(f) = &mut self.look_form else {
             return;
         };
-        let picker = f.picker_confirmation_layout();
+        let open_row = f.colour_open();
+        let inside = f.picker_rect().contains(x, y);
+        // The toolkit can treat the fallback grey as a change when the row isn't a colour.
+        // With invalid opening text, require explicit confirmation and keep the row as typed.
+        let restore = open_row
+            .filter(|&id| !inside && f.colour(id).is_none())
+            .and_then(|id| f.value(id).map(|value| (id, value)));
         self.look_apply_held = false;
-        if let Some(layout) = &picker
-            && f.picker_rect().contains(x, y)
-        {
+        if inside && let Some(layout) = &f.picker_confirmation_layout() {
             self.look_picker_focus = self.look_picker_focus.press(layout, x, y);
             self.look_apply_held =
                 layout.apply.w > 0.0 && layout.apply.h > 0.0 && layout.apply.contains(x, y);
         }
-        let out = f.pointer_press((x, y), key_mods(mods), clicks, now, &mut self.gfx, scale);
-        self.closing_click =
-            matches!(out, Outcome::Closed) || (picker.is_some() && f.colour_open().is_none());
+        let mut out = f.pointer_press((x, y), key_mods(mods), clicks, now, &mut self.gfx, scale);
+        let picker_closed = open_row.is_some() && f.colour_open().is_none();
+        if picker_closed
+            && let Some((id, value)) = restore
+            && matches!(out, Outcome::Changed { id: changed, .. } if changed == id)
+        {
+            f.set_value(id, value);
+            out = Outcome::Redraw;
+        }
+        self.closing_click = matches!(out, Outcome::Closed) || picker_closed;
         self.look_held = !self.closing_click;
-        self.look_outcome(out);
+        self.look_picker_outcome(open_row.is_some(), out, false);
     }
 
     /// When a text drag held past a field's end scrolls next (a frame, D-043); none while
@@ -179,15 +189,12 @@ impl App {
         let Some(f) = &mut self.look_form else {
             return;
         };
+        let was_open = f.colour_open().is_some();
         let apply = std::mem::take(&mut self.look_apply_held)
             && f.picker_confirmation_layout()
                 .is_some_and(|l| l.apply.contains(x, y));
         let out = f.pointer_release((x, y), now, &mut self.gfx);
-        if f.colour_open().is_some() {
-            self.look_outcome(out);
-        } else {
-            self.look_picker_closed(out, apply);
-        }
+        self.look_picker_outcome(was_open, out, apply);
     }
 
     pub(super) fn look_wheel(&mut self, x: f32, y: f32, notches: f32) {
@@ -250,11 +257,7 @@ impl App {
             self.look_picker_focus = self.look_picker_focus.tab(mods.shift);
         }
         let out = f.key(&name, key_mods(mods), None);
-        if was_picker && f.colour_open().is_none() {
-            self.look_picker_closed(out, apply);
-        } else {
-            self.look_outcome(out);
-        }
+        self.look_picker_outcome(was_picker, out, apply);
         true
     }
 
@@ -352,12 +355,21 @@ impl App {
         }
     }
 
-    /// The toolkit only reports a changed hex. Explicitly applying the existing hex still
-    /// chooses it as the accent; an unchanged outside dismissal is a no-op.
-    fn look_picker_closed(&mut self, out: Outcome, explicit_apply: bool) {
+    fn reset_picker_input(&mut self) {
         self.look_picker_focus = PickerFocus::Square;
         self.look_apply_held = false;
-        if explicit_apply
+    }
+
+    /// Press, release and key can open or close the picker. Start each session at Square
+    /// and leave no previous focus behind. Explicit Apply also chooses the same hex.
+    fn look_picker_outcome(&mut self, was_open: bool, out: Outcome, explicit_apply: bool) {
+        let open = self.look_colour_open();
+        if was_open != open {
+            self.reset_picker_input();
+        }
+        if was_open
+            && !open
+            && explicit_apply
             && matches!(out, Outcome::Redraw)
             && let Some(value @ Value::Text(_)) = self
                 .look_form
@@ -401,6 +413,7 @@ impl App {
             Outcome::Closed => {
                 self.look_form = None;
                 self.look_held = false;
+                self.reset_picker_input();
                 self.look_close_text_menu();
                 self.dirty = true;
             }
@@ -434,8 +447,7 @@ impl App {
         self.apply_look();
         self.look_close_text_menu();
         self.look_held = false;
-        self.look_picker_focus = PickerFocus::Square;
-        self.look_apply_held = false;
+        self.reset_picker_input();
         if let Some(f) = &mut self.look_form {
             f.set_rows(crate::look::form(&self.look).rows().to_vec());
         }

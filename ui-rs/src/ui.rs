@@ -2798,7 +2798,7 @@ impl App {
     }
 
     pub fn text_fields_open(&self) -> bool {
-        self.look_form.is_some() || self.palette.is_some() || self.rename.is_some()
+        self.look_open() || self.palette_open() || self.rename_open()
     }
 
     pub fn text_focus_lost(&mut self) {

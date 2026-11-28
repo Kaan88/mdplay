@@ -17,10 +17,13 @@ No version has been released yet: rename this section when the first one is, and
 ### Changed
 
 - The Look colour picker previews a draft (D-056). Apply or Enter chooses Custom even if the
-  colour is unchanged. An outside click applies only a changed draft; Cancel or Escape discards it.
+  colour is unchanged. An outside click applies only a changed draft opened from a valid hex;
+  incomplete hex text is preserved. Cancel or Escape discards the draft.
+  Reopening the picker starts on the colour square without a stray caret blink.
 - Playlist rename and the Look dialog's hex fields now have Cut, Copy, Paste and Select all.
   Those fields and the command palette show an I-beam and blink the caret at the system rate
-  only while focused for editing.
+  only while focused for editing. Shift+F10 and the Menu key open the palette's edit menu.
+  Keyboard actions no longer replace the cursor over the window frame or a hosted element.
 - Double and triple clicks in Look survive normal Windows capture release and window-leave
   notifications. Edge scrolling keeps its next frame while the spectrum plays.
   Shift-double-click extends the playlist range without playing (D-052); plain double-click

@@ -150,6 +150,19 @@ impl App {
     /// A key while the palette is open. The palette holds the keyboard; only Alt chords it has no
     /// use for (Alt+F4) are left to the system. Ctrl+Shift+P again closes it.
     pub(super) fn palette_key(&mut self, vk: u32, mods: Mods) -> bool {
+        const VK_APPS: u32 = 0x5D;
+        // The toolkit only exposes Shift+F10 for opening the query's menu at the caret.
+        let (vk, mods) = if vk == VK_APPS && !mods.ctrl && !mods.alt {
+            (
+                bar::VK_F10,
+                Mods {
+                    shift: true,
+                    ..mods
+                },
+            )
+        } else {
+            (vk, mods)
+        };
         let name = if mods.ctrl && (0x41..=0x5A).contains(&vk) {
             Some(KeyName::Char(char::from(vk as u8).to_ascii_lowercase()))
         } else {

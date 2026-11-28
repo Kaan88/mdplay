@@ -10,8 +10,9 @@ use mdshared_ui::chrome::WinButton;
 use mdshared_ui::gfx::Rgb;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use std::time::Instant;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINTL, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
@@ -741,18 +742,25 @@ fn leave_stays(over: bool, code: u32) -> bool {
     over && (code == HTCLIENT || nc_move_feeds(code))
 }
 
+/// The hit only for this HWND, not a child or another window covering it.
+fn pointer_hit(hwnd: HWND) -> Option<(POINT, u32)> {
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        if hwnd.is_null() || GetCursorPos(&mut pt) == 0 || WindowFromPoint(pt) != hwnd {
+            return None;
+        }
+        let lp = ((pt.y as u16 as u32) << 16 | pt.x as u16 as u32) as i32 as isize;
+        Some((pt, SendMessageW(hwnd, WM_NCHITTEST, 0, lp) as u32))
+    }
+}
+
 /// After a leave: the pointer still over the window's client or title row is a move there (see
 /// `leave_stays`), anything else the pointer leaving.
 fn after_leave(hwnd: HWND) {
-    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-    let over = unsafe { GetCursorPos(&mut pt) } != 0 && unsafe { WindowFromPoint(pt) } == hwnd;
-    let code = if over {
-        let lp = ((pt.y as u16 as u32) << 16 | pt.x as u16 as u32) as i32 as isize;
-        unsafe { SendMessageW(hwnd, WM_NCHITTEST, 0, lp) as u32 }
-    } else {
-        HTNOWHERE
-    };
-    if leave_stays(over && CUSTOM_FRAME.get(), code) {
+    if !offscreen()
+        && let Some((mut pt, code)) = pointer_hit(hwnd)
+        && leave_stays(CUSTOM_FRAME.get(), code)
+    {
         unsafe { ScreenToClient(hwnd, &mut pt) };
         with_app(|a| a.mouse_move(pt.x, pt.y, false));
     } else {
@@ -811,7 +819,14 @@ fn alt<R>(f: impl FnOnce(&mut AltKeys) -> R) -> R {
 /// activation, never takes the foreground and neither reads nor writes the saved placement, so
 /// automated runs cannot disturb the person using the machine.
 fn offscreen() -> bool {
-    std::env::var_os("MDPLAY_TEST_OFFSCREEN").is_some_and(|v| v != "0" && !v.is_empty())
+    static OFFSCREEN: OnceLock<bool> = OnceLock::new();
+    cached_offscreen(&OFFSCREEN, || {
+        std::env::var_os("MDPLAY_TEST_OFFSCREEN").is_some_and(|v| v != "0" && !v.is_empty())
+    })
+}
+
+fn cached_offscreen(cache: &OnceLock<bool>, read: impl FnOnce() -> bool) -> bool {
+    *cache.get_or_init(read)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -851,16 +866,26 @@ fn mouse_mods(wp: WPARAM) -> crate::ui::Mods {
 
 /// Keeps the cursor in step with the app. `WM_SETCURSOR` arrives before the `WM_MOUSEMOVE` that
 /// changes a hover, so the move that changes it sets the cursor too instead of showing the
-/// previous one until the next message.
-fn sync_cursor() {
+/// previous one until the next message. A key can change it even with the pointer elsewhere.
+fn sync_cursor(hwnd: HWND) {
     if offscreen() {
         return;
     }
-    if let Some(c) = with_app(|a| a.cursor())
-        && LAST_CURSOR.get() != c
+    if let Some(wanted) = with_app(|a| a.cursor())
+        && let Some(c) = cursor_change(LAST_CURSOR.get(), wanted, || {
+            pointer_hit(hwnd).map(|(_, code)| code)
+        })
     {
         set_cursor(c);
     }
+}
+
+fn cursor_change(
+    current: Cursor,
+    wanted: Cursor,
+    hit: impl FnOnce() -> Option<u32>,
+) -> Option<Cursor> {
+    (current != wanted && hit() == Some(HTCLIENT)).then_some(wanted)
 }
 
 /// A look file opened or saved (D-042): the dialog is modal and runs a message loop, so it is
@@ -1753,6 +1778,17 @@ fn cursor_is_ours(wp: usize, lp: isize, hwnd: usize) -> bool {
     wp == hwnd && (lp as usize & 0xffff) as u32 == HTCLIENT
 }
 
+/// Windows also sends Shift+F10 as a system key, even without Alt. In a text field that
+/// chord belongs to the edit menu, but a genuinely held Alt remains a system chord.
+fn message_key_mods(msg: u32, vk: u32, mut mods: crate::ui::Mods) -> crate::ui::Mods {
+    mods.alt = mods.alt
+        || (msg == WM_SYSKEYDOWN
+            && !(vk == u32::from(VK_F10)
+                && mods.shift
+                && with_app(|a| a.text_fields_open()).unwrap_or(false)));
+    mods
+}
+
 /// Whether a press on mdplay's own client area must take the keyboard back: after a press in a
 /// hosted element (D-039) the focus stays in its window (`inside`: one of mdplay's children), and
 /// the window being active already, nothing else moves it. No focus at all is left alone: a press
@@ -2135,13 +2171,13 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 )
             });
             run_actions();
-            sync_cursor();
+            sync_cursor(hwnd);
             Some(0)
         }
         WM_MOUSELEAVE => {
             TRACKING.set(false);
             after_leave(hwnd);
-            sync_cursor();
+            sync_cursor(hwnd);
             sync_window();
             Some(0)
         }
@@ -2171,7 +2207,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             with_app(|a| a.mouse_up(lo_i16(lp), hi_i16(lp)));
             unsafe { ReleaseCapture() };
             run_actions();
-            sync_cursor();
+            sync_cursor(hwnd);
             Some(0)
         }
         // A right press: the selection it makes, and the release asks for the menu. No capture: a
@@ -2181,7 +2217,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             alt(AltKeys::other_input);
             with_app(|a| a.right_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
-            sync_cursor();
+            sync_cursor(hwnd);
             Some(0)
         }
         // The middle button removes the playlist it clicks (D-037). No capture: it acts on its
@@ -2191,7 +2227,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             alt(AltKeys::other_input);
             with_app(|a| a.middle_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
-            sync_cursor();
+            sync_cursor(hwnd);
             Some(0)
         }
         WM_MBUTTONUP => {
@@ -2256,7 +2292,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_KEYUP | WM_SYSKEYUP => {
             let vk = wp as u32;
-            if SWALLOW.get() == Some(vk) {
+            // TranslateMessage posts Space's WM_CHAR; a key-up already in the queue can come
+            // first. Keep the guard for Space until the next fresh key-down.
+            if vk != u32::from(VK_SPACE) && SWALLOW.get() == Some(vk) {
                 SWALLOW.set(None);
             }
             // The release of a system key mdplay or foobar2000 consumed (F10 above all, whose
@@ -2291,8 +2329,6 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 None
             }
         }
-        // A popup closes when the window stops being the place the pointer acts on, and the frame
-        // taking the press does the same; the default handling still runs.
         WM_KILLFOCUS => {
             if let Some((disarm, dirty)) = with_app(|a| {
                 a.text_focus_lost();
@@ -2316,6 +2352,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             sync_window();
             None
         }
+        // A popup closes when the window stops being the place the pointer acts on, and the frame
+        // taking the press does the same; the default handling still runs.
         WM_ACTIVATE => {
             // Heard by the app at the sync below (or the next one, if it is borrowed now).
             let active = (wp as u32 & 0xffff) != WA_INACTIVE;
@@ -2375,7 +2413,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             if lp != hwnd as isize {
                 TEST_DOWN.set(false);
                 with_app(|a| a.cancel_drag());
-                sync_cursor();
+                sync_cursor(hwnd);
                 sync_window();
             }
             None
@@ -2420,14 +2458,15 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // Alt alone so far, or another key with it (which makes its release no tap); Ctrl
             // with it is AltGr or a Ctrl+Alt chord, never a tap.
             alt(|k| k.down(vk, repeat, held(VK_CONTROL)));
-            let shift = held(VK_SHIFT);
-            let owns_edit = || with_app(|a| a.look_open() || a.rename_open()).unwrap_or(false);
-            let mods = crate::ui::Mods {
-                shift,
-                ctrl: held(VK_CONTROL),
-                alt: held(VK_MENU)
-                    || (msg == WM_SYSKEYDOWN && !(vk == u32::from(VK_F10) && shift && owns_edit())),
-            };
+            let mods = message_key_mods(
+                msg,
+                vk,
+                crate::ui::Mods {
+                    shift: held(VK_SHIFT),
+                    ctrl: held(VK_CONTROL),
+                    alt: held(VK_MENU),
+                },
+            );
             let open = with_app(|a| a.popup_open()).unwrap_or(false);
             let depth = with_app(|a| a.text_popup_depth()).unwrap_or(0);
             // The Look dialog and the command palette hold the keyboard: none of their keys is
@@ -2444,7 +2483,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             if consumed {
                 run_actions();
-                sync_cursor();
+                sync_cursor(hwnd);
                 return Some(0);
             }
             sync_window(); // the popup may just have been closed by a key we pass through
@@ -2722,6 +2761,79 @@ mod tests {
             !focus_wanted(0x3000, me, false),
             "another window's focus is not ours"
         );
+    }
+
+    #[test]
+    fn cursor_sync_only_applies_changes_over_our_client_hit() {
+        let change = |hit| cursor_change(Cursor::Text, Cursor::Arrow, || hit);
+        assert_eq!(change(Some(HTCLIENT)), Some(Cursor::Arrow));
+        assert_eq!(change(Some(HTCAPTION)), None);
+        assert_eq!(change(Some(HTMAXBUTTON)), None);
+        assert_eq!(change(None), None, "a child or another window");
+        assert_eq!(
+            cursor_change(Cursor::Arrow, Cursor::Arrow, || panic!("no hit needed")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_offscreen_setting_is_read_once_even_when_disabled() {
+        for enabled in [false, true] {
+            let cache = OnceLock::new();
+            assert_eq!(cached_offscreen(&cache, || enabled), enabled);
+            assert_eq!(cached_offscreen(&cache, || !enabled), enabled);
+        }
+    }
+
+    #[test]
+    fn the_palette_edit_menu_accepts_system_shift_f10_and_the_apps_key() {
+        use crate::ui::Mods;
+        let f10 = u32::from(VK_F10);
+        let shift = Mods {
+            shift: true,
+            ..Mods::NONE
+        };
+        APP.with(|a| *a.borrow_mut() = None);
+        assert!(message_key_mods(WM_SYSKEYDOWN, f10, shift).alt);
+        install_app();
+        crate::host::fake::fake_main_menus();
+        assert_eq!(
+            with_app(|a| {
+                assert!(a.key_unclaimed(
+                    0x50,
+                    Mods {
+                        ctrl: true,
+                        ..shift
+                    }
+                ));
+                a.apply_actions();
+                a.paint();
+                a.palette_open()
+            }),
+            Some(true)
+        );
+        let held_alt = Mods { alt: true, ..shift };
+        assert!(message_key_mods(WM_SYSKEYDOWN, f10, held_alt).alt);
+        for (msg, vk, held) in [
+            (WM_SYSKEYDOWN, f10, shift),
+            (WM_KEYDOWN, u32::from(VK_APPS), Mods::NONE),
+        ] {
+            crate::test_clipboard::clear();
+            let probes = crate::test_clipboard::probes();
+            let mods = message_key_mods(msg, vk, held);
+            with_app(|a| {
+                assert!(a.key_down(vk, mods), "{msg:#x}/{vk:#x} was not consumed");
+                assert_eq!(
+                    crate::test_clipboard::probes(),
+                    probes + 1,
+                    "{msg:#x}/{vk:#x} did not open the edit menu"
+                );
+                assert!(a.key_down(u32::from(VK_ESCAPE), Mods::NONE));
+                assert!(a.palette_open(), "Escape closed only the edit menu");
+            })
+            .unwrap();
+        }
+        APP.with(|a| *a.borrow_mut() = None);
     }
 
     #[test]
@@ -3136,8 +3248,19 @@ mod tests {
         let space = usize::from(b' ');
         SWALLOW.set(Some(u32::from(VK_SPACE)));
         assert_eq!(handle(null, WM_CHAR, space, 0), Some(0));
+        handle(null, WM_KEYUP, VK_SPACE.into(), 0);
+        assert_eq!(
+            handle(null, WM_CHAR, space, 0),
+            Some(0),
+            "the translated Space can arrive after key-up"
+        );
+        handle(null, WM_KEYDOWN, VK_SPACE.into(), 0);
+        assert_eq!(
+            handle(null, WM_CHAR, space, 0),
+            None,
+            "a fresh press must not keep swallowing Space"
+        );
         SWALLOW.set(None);
-        assert_eq!(handle(null, WM_CHAR, space, 0), None);
     }
 
     /// An app over the fake host with a grouped playlist, installed where `with_app` finds it.

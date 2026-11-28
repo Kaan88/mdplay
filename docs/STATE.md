@@ -62,17 +62,17 @@ marker a file drag shows** (D-051, D-036's gap): the window is OLE's drop target
 Explorer lands where the marker shows and holds the view.
 **Shared text fields** (D-053, D-056): click runs survive capture release and edge scroll
 keeps its frame with playback; edit menus, I-beams and focus-only system caret blink. **The
-Look picker** stages changes; Apply, Enter or a changed outside press selects Custom.
+Look picker** reopens on the square; an outside press saves a changed draft only for a valid opening hex.
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
 album, collapsing, an art column setting, rows dragged out of mdplay, keyboard access to the tabs.
-**Tests: 903**, the shot runner (155 states), the shim's `pure_test`. **Releases**: never run (D-013).
+**Tests: 909**, the shot runner (155 states), the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
-Review: 903 tests, 155 identical shots, reversion probes, shim and both builds passed.
-Posted triple-click then typing replaced both Look hex fields off-screen. Live caret, cursor and system clipboard not tested.
-15 s CPU before/after (ms): stopped 0/31, paused 62/0, stopped/minimized 31/16; stopped private 13.3/13.2 MiB.
-One `ui_init`: 10.95/19.50 ms, not cold-start; warm `look-colour-150`: 10.75/6.80 ms. D-056 records the earlier picker checks.
+D-056 review: 909 tests, reversion probes, shim and both builds passed; all 155 shots unchanged.
+Warm full bitmap paint: palette blink `1.95/3.43 ms`, Look picker at 150% `6.73/7.29 ms`, before/after.
+Posted Cancel (including a late Space) preserved Album art, and outside dismissal preserved `#12`. No live caret, hosted cursor or system clipboard checks.
+15 s CPU before/after (ms): stopped 0/0, paused 16/16, stopped/minimized 16/0; stopped private 13.4/13.7 MiB; one `ui_init` 13.13/11.71 ms (not cold start).
 D-053 (2026-11-28, Rust 1.99.1): fmt, clippy, 880 tests (the ten new probed by reverting their
 fixes), 150 shots (149 as at 48eedb8 byte for byte; all differ from 95bbf87's by shared's hinting),
 `pure_test`, `build.ps1`, `check_dll.ps1`, `mockup/` builds, `vs-dui.ps1` (below). **Not verified:**

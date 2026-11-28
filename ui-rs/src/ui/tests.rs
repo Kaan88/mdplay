@@ -4146,6 +4146,95 @@ fn picked_preview(a: &mut App) -> Rgb {
 }
 
 #[test]
+fn reopening_after_an_outside_press_does_not_blink_in_the_picker_hex_field() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.caret_period_for_test(Some(std::time::Duration::from_millis(500)));
+    a.paint();
+    open_custom_picker(&mut a);
+    let hex = confirmation(&a).picker.hex;
+    click(&mut a, hex.cx(), hex.cy());
+    a.paint();
+    assert!(a.next_frame().is_some(), "the hex field really was focused");
+
+    click(&mut a, 4.0, 4.0);
+    assert!(!a.look_colour_open());
+    open_custom_picker(&mut a);
+    a.paint();
+    assert_eq!(a.next_frame(), None, "a new picker starts on its square");
+}
+
+#[test]
+fn reopening_after_an_outside_press_does_not_turn_cancel_into_apply() {
+    const TAB: u32 = 0x09;
+    const SPACE: u32 = 0x20;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    open_custom_picker(&mut a);
+    for _ in 0..4 {
+        assert!(a.key_down(TAB, Mods::NONE));
+    }
+    click(&mut a, 4.0, 4.0);
+    assert!(!a.look_colour_open());
+    assert!(a.key_down(VK_F4, Mods::NONE), "reopen by keyboard");
+    assert!(a.look_colour_open());
+    for _ in 0..4 {
+        assert!(a.key_down(TAB, Mods::NONE));
+    }
+    assert!(a.key_down(SPACE, Mods::NONE));
+    assert!(!a.look_colour_open(), "Space activated Cancel");
+    assert_eq!(saved_accent(), mdshared_ui::appearance::AccentFrom::Cover);
+    assert_eq!(look_writes(), 0, "Cancel must not save Custom");
+}
+
+#[test]
+fn outside_dismissal_preserves_unparsable_custom_text_and_the_saved_accent() {
+    use mdshared_ui::appearance::AccentFrom;
+    use mdshared_ui::settings::Value;
+    for change_draft in [false, true] {
+        let mut a = app();
+        a.choose(Choice::Look);
+        a.paint();
+        let before = a.look.custom;
+        let (x, _, y) = custom_field_points(&a);
+        click(&mut a, x + 5.0, y);
+        assert!(a.key_down(
+            u32::from(b'A'),
+            Mods {
+                ctrl: true,
+                ..Mods::NONE
+            }
+        ));
+        for ch in "#12".chars() {
+            assert!(a.char_in(ch));
+        }
+        assert!(a.key_down(VK_F4, Mods::NONE));
+        assert_eq!(picked_preview(&mut a), [128; 3], "the fallback draft");
+        if change_draft {
+            let square = confirmation(&a).picker.square;
+            click(&mut a, square.cx(), square.cy());
+            assert_ne!(picked_preview(&mut a), [128; 3]);
+        }
+        click(&mut a, 4.0, 4.0);
+        assert!(!a.look_colour_open());
+        assert_eq!(a.look.custom, before);
+        assert_eq!(saved_accent(), AccentFrom::Cover);
+        assert_eq!(look_writes(), 0);
+        assert_eq!(
+            a.look_form.as_ref().unwrap().value(crate::look::ID_CUSTOM),
+            Some(Value::Text("#12".into())),
+            "the user's incomplete text is still editable"
+        );
+
+        assert!(a.key_down(VK_F4, Mods::NONE));
+        assert!(a.key_down(VK_RETURN, Mods::NONE));
+        assert_eq!(saved_accent(), AccentFrom::Custom([128; 3]));
+        assert_eq!(look_writes(), 1, "explicit approval is still honoured");
+    }
+}
+
+#[test]
 fn shift_click_in_the_custom_accent_field_extends_the_selection() {
     use mdshared_ui::settings::Value;
     const VK_DELETE: u32 = 0x2E;

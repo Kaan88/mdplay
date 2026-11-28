@@ -301,14 +301,17 @@ prototype.
   window leave during a held press is not forwarded as a far-off move: it would jump a number
   to its minimum or break the text click run. Real captured moves still reach the form.
   The Custom accent row uses `show_as_colour_with_confirmation` (D-056). The picker previews
-  the draft in its own swatch and hex field. Apply, Enter or a primary press outside the picker
-  commits a changed colour; the outside press is consumed. Cancel and Escape discard the
-  draft without writing. Apply or Enter still picks Custom when the hex is unchanged. Applied or
-  directly typed valid colours choose Custom in `look_outcome` (`set_accent` also updates the
-  Accent row); `Look::set` itself still keeps the chosen accent. Leave is not forwarded to the
+  the draft in its own swatch and hex field. A primary press outside is consumed and saves a
+  changed draft only if the opening row held a valid hex. Otherwise mdplay restores the
+  original row text and drops the change that the toolkit reports against its grey fallback.
+  Cancel and Escape discard the draft without writing. Apply or Enter picks Custom even
+  when the hex is unchanged. Applied or directly typed valid colours choose Custom in
+  `look_outcome` (`set_accent` also updates the Accent row); `Look::set` itself still keeps
+  the chosen accent. Leave is not forwarded to the
   open picker, so a held square or strip cannot jump to an edge. The form exposes the picker's
   layout but not its focused part, so the host follows its five confirmation focus stops for
-  the hex caret and the unchanged-colour Apply case.
+  the hex caret and the unchanged-colour Apply case. The press, release and key routes share
+  one transition handler that resets the tracked focus on both open and close.
 - **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
   (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
   foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
@@ -1077,8 +1080,9 @@ key no popup used to nothing while a dialog holds the keyboard, then to `host::k
 calls `show_palette` (neither copy builds while one is open), which keeps the generation in `PaletteOpen` (or the caller releases it
 when there is no command). `App`'s input entry points hand everything to the palette while it
 is open, after the Look dialog, on the palette's shared pointer route (D-053): `palette_key`
-(named keys and Ctrl+letters to `Palette::key_with_menu`, so an open edit menu takes them first
-and Shift+F10 opens it; an unused key closes the palette when it is the opener, and an unnamed
+(named keys and Ctrl+letters to `Palette::key_with_menu`, so an open edit menu takes them first.
+Shift+F10 and the Menu key open it at the caret; Windows' system Shift+F10 without Alt is
+routed as an edit key. An unused key closes the palette when it is the opener, and an unnamed
 key or chord is held unless Alt is down), `palette_char` (`key_with_menu` with the text),
 `palette_pointer` (`pointer_motion`), `palette_press`/`palette_release` (`pointer_press` with
 the press's modifiers and `clicks` for the card, `pointer_release`: the query box counts its own
@@ -1220,16 +1224,22 @@ the held flag before capture changes, preserving the click sequence. Real focus 
 the widgets even between clicks. mdplay has its own
 window loop, so the toolkit host's `Event::PressLost` does not reach it; these messages stand for
 it. The shared text fields' drags held past a field's end step on the frame clock (D-043), each
-asking for a frame only while held there. In test mode, a posted click
-sets a flag so that the button-less move Windows sends on `SetCapture` counts as held.
+asking for a frame only while held there. In test mode (read once per process), a posted press
+sets a flag so the button-less move Windows sends on `SetCapture` counts as held.
+An input-driven cursor update asks Windows for the current hit only if the requested cursor
+changed; it sets the cursor only on mdplay's own `HTCLIENT`, not over the frame or a hosted child.
+If Space closes a popup, its translated character is suppressed even when it arrives after
+key-up, so it cannot edit the field that just regained the keyboard.
 
 The caret (`ui/text_caret.rs`, D-056) takes the system half-period from the toolkit and uses its
 `Animator::blink` independently of the look's motion speed. Its deadline joins the frame clock
 only while a visible text field has the keyboard; no new timer is added. Typing, a caret move
 or a focus change starts it visible. Disabled system blinking shows a steady caret without a
 deadline. Keyboard focus is distinct from activation (a hosted child can own it); Windows
-disarms the caret when focus goes or the window is hidden or minimized. The off-screen testbed
-never takes keyboard focus; the unit tests drive the phase with a manual clock.
+disarms the caret when focus goes or the window is hidden or minimized. A blink marks the full
+bitmap dirty; a field-only path would have to restore or redraw that field's background and
+respect clipping and overlays before blitting its bounds. The off-screen testbed never takes
+keyboard focus; the unit tests drive the phase with a manual clock.
 
 Keyboard: an open popup consumes only Esc (close), Up and Down (step), Enter (choose) and the bare
 modifier keys; any other key (Alt+F4, a shortcut) closes the popup and passes through to
