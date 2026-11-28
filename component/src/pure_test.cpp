@@ -837,6 +837,58 @@ static void check_opaque_decide() {
     CHECK(opaque_decide(false, false, false, false, false) == op::none);
 }
 
+// A listener for cfg_listeners: notes each call; may remove or add another while it is called.
+struct cfg_probe {
+    int id;
+    std::vector<int>* log;
+    cfg_listeners<cfg_probe>* reg;
+    cfg_probe* remove_on_call = nullptr;
+    cfg_probe* add_on_call = nullptr;
+};
+
+static void check_cfg_listeners() {
+    std::vector<int> log;
+    cfg_listeners<cfg_probe> reg;
+    cfg_probe a{1, &log, &reg}, b{2, &log, &reg}, c{3, &log, &reg}, d{4, &log, &reg};
+    reg.add(&a);
+    reg.add(&b);
+    reg.add(&a);          // once only
+    reg.add(nullptr);     // never
+    reg.add(&c);
+    CHECK(reg.list.size() == 3);
+    auto call = [](cfg_probe* p) {
+        p->log->push_back(p->id);
+        if (p->remove_on_call) p->reg->remove(p->remove_on_call);
+        if (p->add_on_call) p->reg->add(p->add_on_call);
+    };
+    reg.each(call);
+    CHECK((log == std::vector<int>{1, 2, 3}));
+    // A removes C during the cycle: C is not called; A adds D: D waits for the next cycle.
+    log.clear();
+    a.remove_on_call = &c;
+    a.add_on_call = &d;
+    reg.each(call);
+    CHECK((log == std::vector<int>{1, 2}));
+    a.remove_on_call = nullptr;
+    a.add_on_call = nullptr;
+    log.clear();
+    reg.each(call);
+    CHECK((log == std::vector<int>{1, 2, 4}));
+    reg.remove(&b);
+    reg.remove(&b);       // absent: nothing
+    CHECK(!reg.has(&b) && reg.list.size() == 2);
+}
+
+static void check_theme_cycle() {
+    using s = cfg_step;
+    CHECK((theme_cycle(true, true) == std::vector<cfg_step>{s::listeners_fonts, s::elements_fonts,
+        s::listeners_colors, s::elements_colors, s::drop_old_fonts}));
+    CHECK((theme_cycle(true, false) == std::vector<cfg_step>{s::listeners_colors, s::elements_colors}));
+    CHECK((theme_cycle(false, true) == std::vector<cfg_step>{s::listeners_fonts, s::elements_fonts,
+        s::drop_old_fonts}));
+    CHECK(theme_cycle(false, false).empty());
+}
+
 int main() {
     check_utf8_cut();
     check_pack_row();
@@ -858,6 +910,8 @@ int main() {
     check_mm_order();
     check_art();
     check_opaque_decide();
+    check_cfg_listeners();
+    check_theme_cycle();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

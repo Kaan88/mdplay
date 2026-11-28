@@ -128,49 +128,61 @@ static HFONT theme_font(const GUID& what) {
 	return g_font;
 }
 
+// Before mdplay has told its font: Windows' own message font, made once and kept for the process
+// (a handle given out is never deleted under its holder).
+static HFONT system_font() {
+	static HFONT f = nullptr;
+	if (!f) {
+		NONCLIENTMETRICSW m = {};
+		m.cbSize = sizeof(m);
+		if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(m), &m, 0)) f = CreateFontIndirectW(&m.lfMessageFont);
+		if (!f) f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+	}
+	return f;
+}
+
 // ---- foobar2000's UI configuration, answered by mdplay (D-057) ---------------------------------
 // The active user interface's config manager (user_interface_v3) is what foobar2000 answers every
 // `ui_config_manager` query with: an element's own dark mode hooks (fb2k::coreDarkMode, created
 // "auto"), its scrollbars, edit boxes and buttons, and core dialogs then follow mdplay's scheme and
 // font, not the system's. Before mdplay has told its theme, nothing is answered (the defaults).
-static std::vector<ui_config_callback*> g_cfg_callbacks;
+// On the heap and never freed: foobar2000 may unregister after mdplay's shutdown, and nothing of it
+// is left to static destruction (host.cpp's rule).
+static cfg_listeners<ui_config_callback>& listeners() {
+	static auto* l = new cfg_listeners<ui_config_callback>();
+	return *l;
+}
 
 namespace {
 	class mdplay_config_manager : public ui_config_manager {
 	public:
-		void add_callback(ui_config_callback* cb) override {
-			if (cb && std::find(g_cfg_callbacks.begin(), g_cfg_callbacks.end(), cb) == g_cfg_callbacks.end())
-				g_cfg_callbacks.push_back(cb);
-		}
-		void remove_callback(ui_config_callback* cb) override {
-			g_cfg_callbacks.erase(std::remove(g_cfg_callbacks.begin(), g_cfg_callbacks.end(), cb),
-			                      g_cfg_callbacks.end());
-		}
+		void add_callback(ui_config_callback* cb) override { listeners().add(cb); }
+		void remove_callback(ui_config_callback* cb) override { listeners().remove(cb); }
 		bool query_color(const GUID& what, t_ui_color& out) override { return theme_color(what, out); }
 		t_ui_font query_font(const GUID& what) override {
 			HFONT f = theme_font(what);
-			return f ? f : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+			return f ? f : system_font();
 		}
 	};
 }
 
+// mdplay's reference, let go in mdplay_dui_shutdown so none is left to static destruction.
+static ui_config_manager::ptr g_mgr;
+
 ui_config_manager::ptr mdplay_config_manager_get() {
-	static ui_config_manager::ptr g_mgr;
 	if (!g_mgr.is_valid()) g_mgr = fb2k::service_new<mdplay_config_manager>();
 	return g_mgr;
 }
 
-// Each registered callback told, on a copy: one may register or unregister from inside.
+// Each registered listener told (pure.h's cfg_listeners: one may register or unregister from inside).
 static void cfg_callbacks_notify(bool colors, bool fonts) {
-	const std::vector<ui_config_callback*> all = g_cfg_callbacks;
-	for (ui_config_callback* cb : all) {
-		if (std::find(g_cfg_callbacks.begin(), g_cfg_callbacks.end(), cb) == g_cfg_callbacks.end()) continue;
+	listeners().each([&](ui_config_callback* cb) {
 		try {
 			if (fonts) cb->ui_fonts_changed();
 			if (colors) cb->ui_colors_changed();
 		} catch (...) {
 		}
-	}
+	});
 }
 
 // ---- the instances ----------------------------------------------------------------------------
@@ -478,21 +490,25 @@ void mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32
 	const bool font = !g_theme_set || t.px != g_theme.px;
 	g_theme = t;
 	g_theme_set = true;
+	// The old fonts stay valid until everyone has heard of the new ones (pure.h's theme_cycle).
+	HFONT old = nullptr, old_mono = nullptr;
 	if (font) {
-		// The old fonts stay valid until every element has been told of the new ones.
-		HFONT old = g_font, old_mono = g_font_mono;
+		old = g_font;
+		old_mono = g_font_mono;
 		g_font = make_font(t.px, L"Segoe UI");
 		g_font_mono = make_font(t.px, L"Consolas");
-		// foobar2000's own listeners first (an element's dark mode hooks among them, which set its
-		// controls' colours back to their theme's), then the elements, whose colours win.
-		cfg_callbacks_notify(false, true);
-		notify_all(ui_element_notify_font_changed);
-		if (old) DeleteObject(old);
-		if (old_mono) DeleteObject(old_mono);
 	}
-	if (colors) {
-		cfg_callbacks_notify(true, false);
-		notify_all(ui_element_notify_colors_changed);
+	for (cfg_step step : theme_cycle(colors, font)) {
+		switch (step) {
+		case cfg_step::listeners_fonts: cfg_callbacks_notify(false, true); break;
+		case cfg_step::elements_fonts: notify_all(ui_element_notify_font_changed); break;
+		case cfg_step::listeners_colors: cfg_callbacks_notify(true, false); break;
+		case cfg_step::elements_colors: notify_all(ui_element_notify_colors_changed); break;
+		case cfg_step::drop_old_fonts:
+			if (old) DeleteObject(old);
+			if (old_mono) DeleteObject(old_mono);
+			break;
+		}
 	}
 MDP_CATCH_VOID
 }
@@ -530,10 +546,10 @@ MDP_CATCH_VOID
 void mdplay_dui_shutdown() {
 	try {
 		mdp_host_dui_destroy_all();
-		if (g_font) DeleteObject(g_font);
-		if (g_font_mono) DeleteObject(g_font_mono);
-		g_font = g_font_mono = nullptr;
-		g_theme_set = false;
+		// The theme and its fonts stay as they are: foobar2000 (core dialogs, its listeners) may
+		// still hold the fonts it was given, and no change cycle runs after this. They go with the
+		// process. Only mdplay's reference to its config manager is let go.
+		g_mgr.release();
 		g_opaque = false;
 		g_parent = nullptr;
 		g_catalog.clear();

@@ -18,7 +18,7 @@ D-056 is taken on another branch; D-057 is on `mdplay-spotify` (3680b49, its rev
 ## What is built
 
 **Phases 1 and 2** (D-011, D-014, D-015). `foo_ui_mdplay.dll` (x64, static CRT) registers a
-`user_interface_v2`: one Win32 window painted into a software bitmap and blitted with
+`user_interface_v3` (D-057): one Win32 window painted into a software bitmap and blitted with
 `SetDIBitsToDevice`; toolbar, seekbar, status bar, title, placement, DPI; a 200 ms timer only while
 a visible window plays; every call crosses the C ABI in `mdplay_abi.h`; the layout tree
 (`layout.rs`, pure) in its own `cfg_string`.
@@ -71,11 +71,11 @@ the keyboard gets it back on activation.
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
 album, collapsing, an art column setting, rows dragged out of mdplay, keyboard access to the tabs.
-**Tests: 913**, the shot runner (155 states), the shim's `pure_test`. **Releases**: never run (D-013).
+**Tests: 914**, the shot runner (155 states), the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
 
-D-057: fmt, clippy, 913 tests and `pure_test`'s `opaque_decide` (each fix probed by reverting it),
+D-057: fmt, clippy, 914 tests and `pure_test`'s `opaque_decide`, `cfg_listeners`, `theme_cycle` (each fix probed by reverting it),
 155 shots, `build.ps1`, `check_dll.ps1`; in the testbed (foo_librespot 0.3.1 with its bridge, no
 account, `APPDATA` redirected, foo_webview2 with a page) the Phase 6 checks, a `PrintWindow` survey
 of five elements under Off, Mica, Acrylic and the whole window, the Spotify panel and the Console

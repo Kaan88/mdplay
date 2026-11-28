@@ -829,6 +829,9 @@ impl App {
         app.bar = Bar::new(&host::mm_titles());
         app.resize(w_px, h_px, scale);
         app.refresh();
+        // foobar2000's UI configuration is mdplay's from the start (D-057): a window started
+        // minimized or to the tray paints nothing, and core dialogs ask before any frame.
+        app.send_theme();
         app
     }
 

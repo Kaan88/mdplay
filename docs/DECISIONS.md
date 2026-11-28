@@ -1931,14 +1931,22 @@ and Acrylic and "don't feel like 1st party pieces", and an Opus review of the fi
   hence its scroll bars, edit boxes and buttons, and core dialogs, follow mdplay's scheme rather
   than Windows'. Before, with mdplay on Light and Windows dark, the Spotify panel's Refresh button
   and the Console's scroll bar and buttons stayed dark (before and after captures, both schemes).
-  The theme is now sent whether or not anything is hosted. foobar2000's listeners are told of a
-  change before the elements, or a dark mode hook puts a control back to its theme's colour after
-  the element set mdplay's (seen: the Spotify tree went to 32,32,32 after a scheme change).
+  The theme is sent when the app is made (a start minimized or to the tray paints nothing, and a
+  core dialog asks all the same) and on every change, whether or not anything is hosted; before it,
+  Windows' message font. foobar2000's listeners are told of a change before the elements, or a dark
+  mode hook puts a control back to its theme's colour after the element set mdplay's (seen: the
+  Spotify tree went to 32,32,32 after a scheme change), and the old fonts are deleted only after
+  both (pure.h's `cfg_listeners` and `theme_cycle`, tested in `pure_test`). At shutdown the theme
+  and its fonts are left alive (no cycle runs after it to say they went) and mdplay lets go of its
+  config manager; the listener list is on the heap and never freed, so nothing is left to static
+  destruction.
 - **The keyboard kept across activation.** `DefWindowProc` gives the keyboard to mdplay's own
   window on activation, so a hosted element typed in (the Spotify search box) lost it after
   Alt+Tab. The element's window that had it on deactivation now gets it back, as a dialog does,
   while it is still a shown, enabled window of a hosted element; an activation while minimized
-  keeps it for the restore; an activation by a click gives it back only when the click is on it.
+  keeps it for the restore; an activation by a click gives it back only when the pointer is on it
+  (`GetCursorPos`: inside `WM_ACTIVATE` `GetMessagePos` can be the message before the click, as the
+  activation is sent while Windows is still taking the click from the queue).
   foo_webview2 gets `SetFocus` on what had the keyboard; whether WebView2 needs its own
   `MoveFocus` there is not known (it would need WebView2's API, so it is left).
 - **The colours stay as D-039 gives them** (the page, the text, the accent), and the pane around an

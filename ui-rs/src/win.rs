@@ -2374,12 +2374,13 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             sync_window();
             if active {
+                // A click's activation is sent while Windows is still taking the click from the
+                // queue, so `GetMessagePos` can hold the message before it, not the click: the pointer
+                // as it is now is where the click is (read, never moved).
                 let click = ((wp as u32 & 0xffff) == WA_CLICKACTIVE).then(|| {
-                    let pos = unsafe { GetMessagePos() };
-                    (
-                        (pos & 0xffff) as u16 as i16 as i32,
-                        (pos >> 16) as u16 as i16 as i32,
-                    )
+                    let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                    unsafe { GetCursorPos(&mut p) };
+                    (p.x, p.y)
                 });
                 let mut kept = CHILD_FOCUS.get();
                 let back = kept.activated((wp >> 16) & 0xffff != 0, click, &WinFocusEnv);

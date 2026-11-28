@@ -21,7 +21,7 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 
 | File | What it holds |
 |---|---|
-| `component/src/ui.cpp` | the `user_interface_v2` service |
+| `component/src/ui.cpp` | the `user_interface_v3` service (D-057) |
 | `component/src/host.cpp` | SDK wrappers behind the C ABI, the callbacks, the album groups |
 | `component/src/mdplay_abi.h` | the C ABI, both directions |
 | `component/src/pure.h` | the shim's SDK-free arithmetic: UTF-8 cut, row packing, key hash, group starts, the group state machine |
@@ -44,7 +44,7 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 
 ## The shim
 
-`ui.cpp` is a `user_interface_v2` with a fixed GUID. `init` calls `mdp_ui_init` and throws if the
+`ui.cpp` is a `user_interface_v3` with a fixed GUID; its `get_config_manager` answers foobar2000's UI configuration from `dui.cpp` (D-057). `init` calls `mdp_ui_init` and throws if the
 window could not be made; `shutdown` calls `mdp_ui_shutdown` and then `mdp_host_shutdown` (releases
 the cached compiled title-format scripts). `activate`, `hide`, `is_visible`, the status bar override
 and `show_now_playing` forward to Rust. `query_capability` answers no to everything.
@@ -1182,18 +1182,22 @@ surface.
 `WM_SIZE` only feed: `deactivated` keeps the focus window when it is one of mdplay's children;
 `activated` gives it back (`SetFocus`, `DefWindowProc` skipped) unless the activation came
 minimized (kept for `restored`, from `WM_SIZE` while active), came by a click that is not on it
-(`WA_CLICKACTIVE`, the click from `GetMessagePos`), or the window is no longer a shown, enabled
+(`WA_CLICKACTIVE`, the pointer from `GetCursorPos`: `GetMessagePos` there can be the message before the click), or the window is no longer a shown, enabled
 window of a hosted element (`mdp_host_dui_owns`).
 
 **foobar2000's UI configuration** (D-057). The shim's user interface is a `user_interface_v3`, and
 its `get_config_manager` answers foobar2000's `ui_config_manager` from the same theme the element
 callbacks answer from (`theme_color`, `theme_font`): colours, dark mode, Segoe UI and Consolas at
-13 px times the scale. foobar2000 hands that to everything that asks, so an element's own dark
-mode hooks (`fb2k::coreDarkMode`, auto), its scroll bars, edit boxes and buttons, and core dialogs
-follow mdplay's scheme. Its callbacks are told of a change before the elements are
-(`cfg_callbacks_notify`, the old fonts still alive): a dark mode hook puts a control back to its
-theme's colours, and the element's own colours must come after it. The theme is sent from `dui_sync` whether or
-not a slot is hosted; before the first frame nothing is answered (foobar2000's defaults).
+13 px times the scale; before a theme, no colour and Windows' message font (`system_font`, made once
+and kept). foobar2000 hands that to everything that asks, so an element's own dark mode hooks
+(`fb2k::coreDarkMode`, auto), its scroll bars, edit boxes and buttons, and core dialogs follow
+mdplay's scheme. Its listeners live in pure.h's `cfg_listeners` (once each; a cycle runs over a copy
+and skips one removed meanwhile), on the heap and never freed; a change runs pure.h's `theme_cycle`:
+listeners before elements (a dark mode hook puts a control back to its theme's colours, and the
+element's own must come after it), fonts before colours, the old fonts deleted last. The theme is
+sent when the app is made (`App::new`, `send_theme`) and from every `dui_sync` on a change, hosted
+slot or not. At shutdown mdplay lets go of its config manager's reference (`g_mgr`) and leaves the
+theme and its fonts alive: foobar2000 may still hold them, and no cycle runs after.
 
 foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
 `c8a54f61-2b7d-4e93-910c-5a6e24f83bd7`); nothing in mdplay names it.

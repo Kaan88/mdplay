@@ -685,3 +685,39 @@ inline opaque_op opaque_decide(bool want, bool marked, bool same, bool layered, 
     if (same && layered && mine) return opaque_op::clear;
     return opaque_op::forget;
 }
+
+// The listeners of foobar2000's UI configuration that mdplay answers (D-057): each registered once,
+// in the order they came. `each` calls f on the listeners registered when a cycle starts, in that
+// order, skipping one removed meanwhile (by an earlier listener of the same cycle); one added during
+// the cycle waits for the next. Nothing here calls a listener but `f`.
+template <typename T> struct cfg_listeners {
+    std::vector<T*> list;
+    void add(T* cb) {
+        if (cb && !has(cb)) list.push_back(cb);
+    }
+    void remove(T* cb) { list.erase(std::remove(list.begin(), list.end(), cb), list.end()); }
+    bool has(T* cb) const { return std::find(list.begin(), list.end(), cb) != list.end(); }
+    template <typename F> void each(F f) {
+        const std::vector<T*> all = list;
+        for (T* cb : all)
+            if (has(cb)) f(cb);
+    }
+};
+
+// The steps of a theme change, in order: foobar2000's listeners before the elements (a dark mode
+// hook puts a control back to its theme's colours, and the element's own must come after it), fonts
+// before colours, and the old fonts let go only once everyone has heard of the new ones.
+enum class cfg_step { listeners_fonts, elements_fonts, listeners_colors, elements_colors, drop_old_fonts };
+inline std::vector<cfg_step> theme_cycle(bool colors, bool fonts) {
+    std::vector<cfg_step> out;
+    if (fonts) {
+        out.push_back(cfg_step::listeners_fonts);
+        out.push_back(cfg_step::elements_fonts);
+    }
+    if (colors) {
+        out.push_back(cfg_step::listeners_colors);
+        out.push_back(cfg_step::elements_colors);
+    }
+    if (fonts) out.push_back(cfg_step::drop_old_fonts);
+    return out;
+}

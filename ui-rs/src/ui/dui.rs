@@ -329,8 +329,7 @@ impl super::App {
         // The theme first, hosted slot or not: foobar2000 answers its UI configuration (its dark
         // mode, colours and fonts, for every element and core dialog) from it (D-057). One
         // comparison when nothing changed.
-        let theme = self.dui_theme();
-        self.dui.set_theme(theme);
+        self.send_theme();
         // No hosted slot and nothing held: nothing more to do, not even a solve.
         if !self.dui.any() && !has_slot(self.lay.root()) {
             return;
@@ -396,6 +395,13 @@ impl super::App {
             v.push(open.palette.rect().inset(-PALETTE_SHADOW));
         }
         v
+    }
+
+    /// Tells the shim the theme when it changed: one comparison otherwise. foobar2000 answers its
+    /// UI configuration from it whatever the layout holds (D-057).
+    pub(super) fn send_theme(&mut self) {
+        let theme = self.dui_theme();
+        self.dui.set_theme(theme);
     }
 
     fn dui_theme(&self) -> Theme {

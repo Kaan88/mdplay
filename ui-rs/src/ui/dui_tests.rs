@@ -364,6 +364,17 @@ fn an_app_with_no_hosted_slot_asks_the_shim_nothing() {
 }
 
 #[test]
+fn the_theme_is_told_when_the_app_is_made_before_any_frame() {
+    // A start minimized or to the tray paints nothing, and foobar2000's dialogs ask its UI
+    // configuration all the same (D-057).
+    fake::reset();
+    let _a = App::new(1.0, 1100, 700);
+    let calls = dui_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].starts_with("dui_theme "), "{calls:?}");
+}
+
+#[test]
 fn layout_editing_and_the_look_dialog_hide_the_elements_and_the_panes_name_them() {
     let mut l = Layout::default_layout();
     assert!(l.replace("album-art", &slot(PEAK)));
