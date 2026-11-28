@@ -707,3 +707,66 @@ fn the_layout_menus_command_reaches_an_element_past_the_two_hundred_and_fifty_si
     a.edit_command("playlist", element_cmd(KIND_TAB, CATALOG.len() + 256));
     assert_eq!(a.lay, before);
 }
+
+/// A window system that shows a backdrop and takes it, or refuses it.
+struct Dwm(bool);
+
+impl mdshared_ui::frost::System for Dwm {
+    fn available(&mut self) -> bool {
+        true
+    }
+    fn set(&mut self, b: mdshared_app::backdrop::Backdrop) -> bool {
+        self.0 || b == mdshared_app::backdrop::Backdrop::Off
+    }
+}
+
+#[test]
+fn with_a_backdrop_on_the_window_the_elements_are_made_opaque_before_they_are_made_or_placed() {
+    use mdshared_app::backdrop::Backdrop;
+    fake::reset();
+    offer();
+    let mut a = App::new(1.0, 1100, 700);
+    a.look.backdrop = Backdrop::Acrylic;
+    a.apply_look();
+    // Not focused: the backdrop is set on the window though it does not show, and DWM already
+    // honours every pixel's alpha (the grey panes of the testbed).
+    a.sync_frost(&mut Dwm(true));
+    assert!(a.alpha_window());
+    a.set_layout(console_layout());
+    a.paint();
+    a.dui_sync();
+    let calls = dui_calls();
+    let opaque = calls.iter().position(|c| c == "dui_opaque 1");
+    let create = calls.iter().position(|c| c.starts_with("dui_create"));
+    assert!(opaque.is_some() && create.is_some(), "{calls:?}");
+    assert!(
+        opaque < create,
+        "opaque before the element exists: {calls:?}"
+    );
+    // Asked once: a frame that changes nothing says nothing.
+    a.paint();
+    a.dui_sync();
+    assert!(!dui_calls().iter().any(|c| c.starts_with("dui_opaque")));
+
+    // Off: the style mdplay added is taken away.
+    a.look.backdrop = Backdrop::Off;
+    a.apply_look();
+    a.sync_frost(&mut Dwm(true));
+    assert!(!a.alpha_window());
+    a.paint();
+    a.dui_sync();
+    assert!(dui_calls().contains(&"dui_opaque 0".to_string()));
+}
+
+#[test]
+fn a_backdrop_the_system_refuses_leaves_the_elements_as_they_are() {
+    use mdshared_app::backdrop::Backdrop;
+    let mut a = hosting(console_layout());
+    a.look.backdrop = Backdrop::Mica;
+    a.apply_look();
+    a.sync_frost(&mut Dwm(false));
+    assert!(!a.alpha_window());
+    a.paint();
+    a.dui_sync();
+    assert!(!dui_calls().contains(&"dui_opaque 1".to_string()));
+}

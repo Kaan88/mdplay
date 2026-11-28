@@ -1163,6 +1163,22 @@ take the focus back (`take_focus`); the shim's `focus_back` gives it to mdplay's
 element holding it is hidden or destroyed, and `request_activation` is refused in Layout Editing
 Mode.
 
+**Under a backdrop, and across activation** (D-057). `App::sync_frost` wraps the window system in
+`Seen`, which notes what `Frost::sync` last set (Off when refused), and keeps it as
+`alpha_window`: true while a backdrop is set on the window, focused or not. `dui_sync` passes it to
+`Hosted::set_opaque` before any create or place, which calls `mdp_host_dui_opaque` only on a
+change. The shim (`opaque_apply`) gives each instance's window `WS_EX_LAYERED` with
+`SetLayeredWindowAttributes(0, 255, LWA_ALPHA)` (a window already layered is left as it was and
+not marked), on every live instance at the change and on each new one in `mdp_host_dui_create`;
+off, it clears the style it set and redraws a shown window with its children. `win.rs`'s
+`WM_ACTIVATE` keeps, on deactivation, the window that had the keyboard when it is one of mdplay's
+children (`focus_to_keep`, in `CHILD_FOCUS`), and on activation gives it back with `SetFocus` and
+skips `DefWindowProc` when it is still a shown child and the window is not minimized
+(`focus_restores`); otherwise Windows' default gives the keyboard to mdplay's window.
+
+foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
+`c8a54f61-2b7d-4e93-910c-5a6e24f83bd7`); nothing in mdplay names it.
+
 ## The spectrum and peak meter
 
 D-040. `spectrum.rs` (pure: the bands, the levels and their motion, the drawing) and `ui/vis.rs`

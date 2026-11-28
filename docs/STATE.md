@@ -2,8 +2,8 @@
 
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
-`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-28, through D-055 (Layout
-Editing Mode's solid chips in a band of their own), with shared `main` 01d2213 pinned.
+`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-28, through D-057 (Phase 6:
+Spotify hosted; hosted elements opaque under a backdrop), with shared `main` 01d2213 pinned.
 
 ## Branches
 
@@ -12,7 +12,8 @@ view), the releases machinery, Layout Editing Mode, the look's steps L1 to L7 (D
 D-035 to D-051 (below), each committed once an Opus review passed it, then pushed (the goal).
 The Shift ranges (aa08da4, 660a48c, cited as D-052, no entry yet) and PR #4's pin to 48eedb8
 are merged; D-053 sits on both. `ui-rs` and `mockup/` pin shared `main` at 01d2213 (D-053). No local `[patch]`; CI does
-not build `mockup/`: check it by hand. An older clone must not be pushed. D-055 is on `mdplay-edit-chips`.
+not build `mockup/`: check it by hand. An older clone must not be pushed. D-055 is on `mdplay-edit-chips`;
+D-056 is taken on another branch; D-057 is on `mdplay-spotify` (uncommitted when written).
 
 ## What is built
 
@@ -62,23 +63,25 @@ marker a file drag shows** (D-051, D-036's gap): the window is OLE's drop target
 Explorer lands where the marker shows and holds the view.
 **Shared fields' pointer route** (D-053): drag, edge scroll, triple click, `cancel`; the palette's
 box has shared's edit menu. **A picked or typed custom colour is the accent** (D-054).
+**Phase 6, Spotify** (D-057): foo_librespot's own Spotify element, hosted as any other, unchanged;
+under Mica or Acrylic every hosted element's window is a layered child at full opacity (they showed
+the backdrop through before); an element with the keyboard gets it back on activation.
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
 album, collapsing, an art column setting, rows dragged out of mdplay, keyboard access to the tabs.
-**Tests: 908**, the shot runner (155 states), the shim's `pure_test`. **Releases**: never run (D-013).
+**Tests: 911**, the shot runner (155 states), the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
 
-D-055 (with the review's fixes): fmt, clippy, 908 tests (each fix probed by reverting it), 155
-shots, `build.ps1`, `mockup/` (234 tests); not run in foobar2000. The owner kept the band (2026-11-28). D-054: 883 tests (three new, probed), `build.ps1`.
-D-053 (2026-11-28, Rust 1.99.1): fmt, clippy, 880 tests (the ten new probed by reverting their
-fixes), 150 shots (149 as at 48eedb8 byte for byte; all differ from 95bbf87's by shared's hinting),
-`pure_test`, `build.ps1`, `check_dll.ps1`, `mockup/` builds, `vs-dui.ps1` (below). **Not verified:**
-D-053's input in foobar2000 (no posted drag, triple click or right press), the edit menu's clipboard
-items, the text change by eye beyond one magnified crop. D-050/D-051: 851 tests probed, OLE's
-properties on the window in the testbed. D-043 to D-049: 816 tests, the toolbar's menus and CPU in
-the testbed, keying off-screen, the Console kept across a restart, Acrylic's flicker gone by the
-owner. **Rule 7 breaches:** a posted maximize (L6), `/runcmd` (tabs).
+D-057: fmt, clippy, 911 tests (the opaque ones probed by reverting the fix), 155 shots, `build.ps1`,
+`test-shim.ps1`, `check_dll.ps1`; in the testbed (foo_librespot 0.3.1 with its bridge, no account,
+`APPDATA` redirected, foo_webview2 with a page) the Phase 6 checks and a `PrintWindow` survey of
+five elements under Off, Mica, Acrylic and the whole window, before and after. Not: by eye on a
+desktop, a real Alt+Tab, a resize by hand, foo_librespot 0.4.0 or signed in, Wine, the budgets.
+D-055: 908 tests probed, 155 shots, `build.ps1`, `mockup/`; not in foobar2000; the owner kept the
+band. D-054: 883 tests. D-053 (Rust 1.99.1): 880 tests probed, 150 shots, `vs-dui.ps1`; not its
+input in foobar2000, the clipboard items. D-050/D-051: 851 tests, OLE in the testbed. D-043 to
+D-049: 816 tests, CPU in the testbed. **Rule 7 breaches:** a posted maximize (L6), `/runcmd` (tabs).
 
 Not verified:
 - **The look beyond Dark and Light** (other schemes and accents), D-026's shadows by script, the
@@ -100,9 +103,7 @@ Not verified:
 - **A real drag from Explorer over the window** and its marker, the page keys, the follow and
   `show_now_playing` by hand (D-050, D-051); **the shim's `MDP_EV_TRACK_INFO`** has no test of its
   own (`pure_test` reaches no `play_callback`); Shift ranges (660a48c): tests only.
-- **Hosted elements**: the Console and foo_webview2 with the owner's visualiser (Windows, D-041),
-  the Spectrum (Wine); a press in one, activation, Cards' insets, frost beside one: tests and shots.
-  **The title bar by hand** (snap flyout, drag, system menu, hover, auto-hide taskbar),
+- **Hosted elements**: a press in one, activation, Cards' insets: tests and shots. **The title bar by hand** (snap flyout, drag, system menu, hover, auto-hide taskbar),
   **`override_statusbar_text`**, **placement restore**, **the look file's dialogs**: unchecked.
 
 ## Budgets (`docs/PLAN.md`)
@@ -119,8 +120,9 @@ Not verified:
 ## Known problems and open items
 
 - **A hosted element's colours are its own reading of ours**: the Console lightens the page it is
-  given for its log box (D-039); one drawn with Direct2D is not frosted. **Two "Console"s, "Spectrum"s**: mdplay's own and foobar2000's elements
-  share names in the layout menu and the tabs (the owner's call, D-039).
+  given for its log box (D-039); every hosted element is opaque under a backdrop (D-057); foo_librespot's
+  edit box and button follow foobar2000's own dark mode, not mdplay's scheme. **Two "Console"s,
+  "Spectrum"s** share names in the layout menu (D-039). **A removed element's slot** reads "Missing element".
 - **foo_webview2 minimizes the testbed window** after start, not via `hide` (D-041). **The
   spectrum's lowest bars pair up** (a bin is 21.5 Hz); minimized, it holds the stream (D-040).
 - **The art column has no setting** (hide, size); **a cover changed on disk shows after a restart**
@@ -137,12 +139,10 @@ Not verified:
   main menu stay open on focus loss.** **The palette at 150% is over the frame budget** (D-038; a
   one-line shared fix awaits the owner). **Rows cannot be dragged out**; **testbed captures lag**.
 - **A change between the first load and `on_init` that keeps the item count** is not seen by the groups until the next change; **a build whose completion could not be posted** stays pending (D-018). **Type-to-find with no match** formats every item once per needle: about 100 ms at 100 000 items, scaled from 20 000 (D-046). **A real drag from Explorer** is not verified (D-051); **`MDP_EV_TRACK_INFO` has no test of its own**.
-- **Tabs are mouse-only**; **the layout is not a file** (D-015); **core dialogs** are real windows.
-  **Phase 1 gaps**: no tooltips; `hide` minimizes; **`foo_ui_std.dll` cannot be removed** (2.26.3).
+- **Tabs are mouse-only**; **the layout is not a file** (D-015); **core dialogs** are real windows. **Phase 1 gaps**: no tooltips; `hide` minimizes; **`foo_ui_std.dll` cannot be removed** (2.26.3).
 
 ## Next
 
 0. **Write D-052** (Shift ranges) after their review; review D-053's input changes.
-1. **The owner looks** at D-054 (a pick sets the accent), D-053 (the crisper text, the palette's edit menu), D-050, D-051, D-043,
-   D-041, D-042, D-044, D-045, D-047 and D-048.
+1. **The owner looks** at D-057 (hosted elements under Acrylic and Mica, the Spotify panel), D-054, D-053, D-050, D-051, D-043, D-041, D-042, D-044, D-045, D-047, D-048.
 2. `theme.fth` waits; Wine deferred: `defer/wine-phase8` (its D-047 to be renumbered).

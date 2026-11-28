@@ -11,7 +11,26 @@
 //! the keyboard. Nothing here runs at rest; with the backdrop Off a sync is one comparison.
 
 use super::*;
+use mdshared_app::backdrop::Backdrop;
 use mdshared_ui::frost::{self, Key, System};
+
+/// The window system as `Frost::sync` sees it, noting what it last set: refused, the window is
+/// left with none (`Frost` then asks for Off).
+struct Seen<'a> {
+    inner: &'a mut dyn System,
+    last: Option<Backdrop>,
+}
+
+impl System for Seen<'_> {
+    fn available(&mut self) -> bool {
+        self.inner.available()
+    }
+    fn set(&mut self, backdrop: Backdrop) -> bool {
+        let took = self.inner.set(backdrop);
+        self.last = Some(if took { backdrop } else { Backdrop::Off });
+        took
+    }
+}
 
 /// A device-px rectangle of the frame: x0, y0, x1, y1.
 pub type Area = (usize, usize, usize, usize);
@@ -60,12 +79,31 @@ impl App {
         if !self.frost.concerns(self.skin.backdrop) {
             return;
         }
+        let mut seen = Seen {
+            inner: sys,
+            last: None,
+        };
         if self
             .frost
-            .sync(self.skin.backdrop, self.focused, &self.skin.pal, sys)
+            .sync(self.skin.backdrop, self.focused, &self.skin.pal, &mut seen)
         {
             self.dirty = true;
         }
+        // What the compositor now has, whether or not the window has the keyboard (D-057).
+        if let Some(b) = seen.last {
+            let on = b != Backdrop::Off;
+            if on != self.alpha_window {
+                self.alpha_window = on;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Whether the compositor honours every pixel's alpha (a backdrop is set on the window,
+    /// shown or not): a hosted element's own window must then be opaque (D-057).
+    #[cfg(test)]
+    pub fn alpha_window(&self) -> bool {
+        self.alpha_window
     }
 
     /// The key and the frosted areas of the last frame, for the window to take out as it copies

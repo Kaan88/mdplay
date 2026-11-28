@@ -1885,3 +1885,57 @@ another move.
 
 Would change it: the owner, looking at it, finding the labels or the band too costly in small panes,
 or the three states hard to tell apart on one of the looks.
+
+## D-057. Hosted elements opaque under a backdrop, their focus kept across activation; Spotify hosted as is
+
+**2026-11-28.** Phase 6 (`docs/PLAN.md`) and the owner's report that hosted elements break under
+Mica and Acrylic. Extends D-039 (hosting) and D-034/D-044 (the backdrop); replaces nothing.
+
+- **Spotify is foo_librespot's own Default UI element, hosted as any other.** Nothing of
+  foo_librespot is changed for mdplay. Checked in the testbed (foo_librespot 0.3.1, the DLL built in
+  its folder, with its bridge, no account): offered as "Spotify" under Media Library Viewers; placed
+  in a tab stack and in a pane of its own; kept across a restart; resized with the window; hidden and
+  named in Layout Editing Mode (its tab is its handle in a stack, its chip in the band in a pane,
+  D-055); removed; with foo_librespot taken out while the layout names it, "This element is not
+  installed" and a "Missing element" tab or chip, no crash. Escape and Enter posted to its search
+  box reach it (cleared, and a search run): foobar2000's loop under mdplay runs no
+  `IsDialogMessage`, so 0.3.1, from before foo_librespot's `WM_GETDLGCODE` fix, already gets them.
+  mdplay answers no `WM_CONTEXTMENU` that is not its own window's, so the panel's Shift+F10 and
+  Apps key stay its own (read in the code; with no account the tree has no item to open a menu on).
+  foo_librespot keeps its credentials in `%APPDATA%\foo_librespot` and talks to one bridge on a
+  fixed pipe, so a testbed run checks that no other bridge or pipe exists and points `APPDATA` and
+  `LOCALAPPDATA` at empty folders: its bridge then started, answered "not logged in" and opened no
+  socket (watched for the whole run); nothing of mdplay's touched the network.
+- **Opaque under a backdrop.** A backdrop makes DWM honour every pixel's alpha in mdplay's window
+  (shared `set_backdrop`: blur-behind with an empty region), child windows' pixels included, and
+  GDI, which nearly every element draws with, leaves alpha 0: the Spotify panel, the Console,
+  Spectrum, Album List and Selection Properties showed the backdrop through their background (a
+  grey slab in the testbed). So while a backdrop is set on the window (taken by the system, whether
+  or not the window has the keyboard, `App::alpha_window`, noted as `Frost::sync` sets it), each
+  hosted element's own window is a layered child at full constant opacity
+  (`WS_EX_LAYERED`, `SetLayeredWindowAttributes(255, LWA_ALPHA)`), which DWM composes from a surface
+  of its own, opaque: the element looks exactly as with the backdrop Off. Set before an element is
+  made or placed in the frame that needs it (`mdp_host_dui_opaque`), taken away again when the
+  backdrop goes; a window that was layered already is left alone. foo_webview2's WebView2 page
+  still renders layered (checked with a page of its own). Its region cut for mdplay's popups works
+  as before. Nothing changes with the backdrop Off, so Wine (no backdrop) is untouched.
+- **The keyboard kept across activation.** `DefWindowProc` gives the keyboard to mdplay's own
+  window on activation, so a hosted element typed in (the Spotify search box) lost it after
+  Alt+Tab. Now the element's window that had it on deactivation gets it back, as a dialog does,
+  while it is still one of mdplay's children and shown, and the window is not activated minimized.
+- **The colours stay as D-039 gives them** (the page, the text, the accent): with the backdrop Off
+  every element surveyed already drew on mdplay's page; the panel framing it stays mdplay's.
+
+Measured: nothing (budgets). Neither change is on the launch path or runs at rest: one comparison a
+frame while a hosted slot is in the layout, one window style per element when the backdrop changes.
+A layered child's surface is DWM's memory, not foobar2000's private bytes; not measured.
+
+Not verified: by eye on a real desktop (the testbed window is off-screen and never focused; the
+captures are `PrintWindow`'s composition, which showed the grey slab before and mdplay's colours
+after); flicker on a resize by hand; the focus kept across a real Alt+Tab (unit-tested; an
+off-screen window never gets the keyboard); foo_librespot 0.4.0 and a signed-in tree; Wine.
+Known: a D2D element shown for the first time after the backdrop was turned off may show stale
+pixels for a moment; a cut for a popup's shadow shows mdplay's pane tone, not the element's.
+
+Would change it: an element that cannot live as a layered child (then that element's window gets a
+plain opaque host window of mdplay's instead), or the owner seeing flicker on a resize.

@@ -118,6 +118,7 @@ unsafe extern "C" {
         font_px: i32,
     );
     fn mdp_host_dui_edit_mode(on: i32);
+    fn mdp_host_dui_opaque(on: i32);
     fn mdp_host_vis_read(bins: *mut f32, cap: i32, peaks: *mut f32, rate: *mut u32) -> i32;
     fn mdp_host_vis_close();
 }
@@ -374,6 +375,11 @@ pub fn dui_theme(text: u32, back: u32, highlight: u32, selection: u32, dark: boo
 
 pub fn dui_edit_mode(on: bool) {
     unsafe { mdp_host_dui_edit_mode(on as i32) }
+}
+
+/// Whether every hosted element's window is made opaque to the compositor (D-057).
+pub fn dui_opaque(on: bool) {
+    unsafe { mdp_host_dui_opaque(on as i32) }
 }
 
 /// How many spectrum bins the shim hands over at most (`MDP_VIS_BINS`): half an FFT of 2048.
@@ -1879,6 +1885,9 @@ pub mod fake {
     }
     pub unsafe fn mdp_host_dui_edit_mode(on: i32) {
         with(|h| h.calls.push(format!("dui_edit {on}")));
+    }
+    pub unsafe fn mdp_host_dui_opaque(on: i32) {
+        with(|h| h.calls.push(format!("dui_opaque {on}")));
     }
     pub unsafe fn mdp_host_vis_read(
         bins: *mut f32,

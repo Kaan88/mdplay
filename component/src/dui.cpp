@@ -118,6 +118,8 @@ public:
 	GUID guid = {};
 	ui_element_instance::ptr inst;
 	bool shown = false;
+	// mdplay made the element's window a layered child (D-057); never set when it was one already.
+	bool layered = false;
 
 	bool query_color(const GUID& what, t_ui_color& out) override {
 		if (!g_theme_set) return false;
@@ -191,6 +193,37 @@ static void cfg_save(dui_child& c) {
 static void focus_back(HWND wnd) {
 	HWND f = GetFocus();
 	if (g_parent && IsWindow(g_parent) && f && (f == wnd || IsChild(wnd, f))) SetFocus(g_parent);
+}
+
+// ---- opaque to the compositor (D-057) ---------------------------------------------------------
+// With a backdrop on mdplay's window DWM honours the alpha of every pixel of it, child windows'
+// included, and GDI, which nearly every element draws with, leaves alpha 0: the element shows the
+// backdrop through its background and text. A layered child at full constant opacity has a surface
+// of its own that DWM composes opaque, so the element is drawn exactly as without a backdrop.
+static bool g_opaque = false;
+
+static void opaque_apply(dui_child& c) {
+	try {
+		if (!c.inst.is_valid()) return;
+		HWND w = c.inst->get_wnd();
+		if (!w || !IsWindow(w)) return;
+		const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+		if (g_opaque && !c.layered && !(ex & WS_EX_LAYERED)) {
+			SetWindowLongPtrW(w, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+			if (SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA)) {
+				c.layered = true;
+			} else {
+				// Refused (a system without layered children): left as it was.
+				SetWindowLongPtrW(w, GWL_EXSTYLE, ex);
+			}
+		} else if (!g_opaque && c.layered) {
+			SetWindowLongPtrW(w, GWL_EXSTYLE, ex & ~(LONG_PTR)WS_EX_LAYERED);
+			c.layered = false;
+			if (IsWindowVisible(w))
+				RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+		}
+	} catch (...) {
+	}
 }
 
 static void child_destroy(std::unique_ptr<dui_child>& c) {
@@ -282,6 +315,7 @@ int32_t mdp_host_dui_create(uint32_t handle, const char* text) { MDP_TRY
 	}
 	child->inst = inst;
 	ShowWindow(inst->get_wnd(), SW_HIDE);
+	opaque_apply(*child);
 	g_children.emplace(handle, std::move(child));
 	return 1;
 MDP_CATCH(-1)
@@ -377,6 +411,14 @@ void mdp_host_dui_edit_mode(int32_t on) { MDP_TRY
 MDP_CATCH_VOID
 }
 
+void mdp_host_dui_opaque(int32_t on) { MDP_TRY
+	const bool v = on != 0;
+	if (v == g_opaque) return;
+	g_opaque = v;
+	for (auto& [h, c] : g_children) opaque_apply(*c);
+MDP_CATCH_VOID
+}
+
 } // extern "C"
 
 void mdplay_dui_shutdown() {
@@ -386,6 +428,7 @@ void mdplay_dui_shutdown() {
 		if (g_font_mono) DeleteObject(g_font_mono);
 		g_font = g_font_mono = nullptr;
 		g_theme_set = false;
+		g_opaque = false;
 		g_parent = nullptr;
 		g_catalog.clear();
 		g_catalog_read = false;

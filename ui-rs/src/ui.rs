@@ -686,6 +686,9 @@ pub struct App {
     /// The backdrop behind the bars: what the compositor was asked for, the key and the
     /// frosted areas of the last frame (shared `frost`, L7).
     frost: mdshared_ui::frost::Frost,
+    /// The compositor honours the alpha of every pixel the window presents: a backdrop was asked
+    /// for and taken, focused or not (D-057). Hosted elements' windows are made opaque meanwhile.
+    alpha_window: bool,
     /// With the whole window frosted: the panes' areas of the last frame, device px.
     frost_panes: Vec<frost::Area>,
     /// With the whole window frosted: the playlist's pane's areas of the last frame, device px.
@@ -796,6 +799,7 @@ impl App {
             maximized: false,
             focused: false,
             frost: Default::default(),
+            alpha_window: false,
             frost_panes: Vec::new(),
             frost_playlist: Vec::new(),
             frost_corner: 0,

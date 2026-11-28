@@ -156,6 +156,9 @@ thread_local! {
     /// A focus change the app has not heard yet: the window was activated before the app
     /// existed, or while it was borrowed. `sync_window` gives it over.
     static FOCUS: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The hosted element's window that had the keyboard when the window was deactivated, given
+    /// it back on activation as a dialog does (D-057); 0 for none.
+    static CHILD_FOCUS: Cell<usize> = const { Cell::new(0) };
     /// The last key down was used, by mdplay or by foobar2000's shortcuts: the character it
     /// types is not a letter of type-to-find.
     static KEY_TAKEN: Cell<bool> = const { Cell::new(false) };
@@ -1759,6 +1762,24 @@ fn take_focus(hwnd: HWND) {
     }
 }
 
+/// The window kept as the one to give the keyboard back to on activation: a hosted element's
+/// (one of mdplay's children) that had it as the window was deactivated; 0 for mdplay's own or
+/// none (D-057).
+fn focus_to_keep(focus: usize, hwnd: usize, inside: bool) -> usize {
+    if focus != 0 && focus != hwnd && inside {
+        focus
+    } else {
+        0
+    }
+}
+
+/// Whether the kept window takes the keyboard on activation, in place of `DefWindowProc` giving
+/// it to mdplay's window: it is still one of mdplay's children and shown (a tab put behind, an
+/// element removed or hidden meanwhile gives it to mdplay), and the window is not minimized.
+fn focus_restores(kept: usize, alive_and_shown: bool, minimized: bool) -> bool {
+    kept != 0 && alive_and_shown && !minimized
+}
+
 /// Where a `WM_CONTEXTMENU` goes that is this window's, and the point in **client** pixels when it
 /// came with one: the message carries screen pixels, so `client_origin` — the client area's
 /// top-left in screen coordinates — is subtracted. A point on the caption or the frame is not the
@@ -2269,11 +2290,29 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             let active = (wp as u32 & 0xffff) != WA_INACTIVE;
             FOCUS.set(Some(active));
             if !active {
+                // The hosted element typing in it keeps the keyboard across Alt+Tab (D-057).
+                let f = unsafe { GetFocus() };
+                CHILD_FOCUS.set(focus_to_keep(
+                    f as usize,
+                    hwnd as usize,
+                    !f.is_null() && unsafe { IsChild(hwnd, f) } != 0,
+                ));
                 alt(AltKeys::other_input);
                 with_app(|a| a.close_popups_on_deactivate());
                 run_actions();
             }
             sync_window();
+            if active {
+                let kept = CHILD_FOCUS.replace(0);
+                let k = kept as HWND;
+                let shown =
+                    kept != 0 && unsafe { IsChild(hwnd, k) != 0 && IsWindowVisible(k) != 0 };
+                if focus_restores(kept, shown, (wp >> 16) & 0xffff != 0) {
+                    unsafe { SetFocus(k) };
+                    // DefWindowProc would give the keyboard to this window instead.
+                    return Some(0);
+                }
+            }
             None
         }
         WM_CANCELMODE | WM_ENTERSIZEMOVE | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN => {
@@ -2663,6 +2702,30 @@ mod tests {
             !focus_wanted(0x3000, me, false),
             "another window's focus is not ours"
         );
+    }
+
+    #[test]
+    fn a_hosted_element_with_the_keyboard_gets_it_back_when_the_window_is_activated_again() {
+        let me = 0x1000usize;
+        let child = 0x2000usize;
+        // Deactivated while the element's search box had the keys: it is kept.
+        assert_eq!(focus_to_keep(child, me, true), child);
+        // mdplay's own window, no focus, or a window that is not one of mdplay's: nothing kept,
+        // so DefWindowProc gives the keyboard to mdplay as before.
+        assert_eq!(focus_to_keep(me, me, false), 0);
+        assert_eq!(focus_to_keep(0, me, false), 0);
+        assert_eq!(focus_to_keep(0x3000, me, false), 0);
+        // Activated again: the kept window takes it while it is still there and shown.
+        assert!(focus_restores(child, true, false));
+        assert!(
+            !focus_restores(child, false, false),
+            "its tab put behind or its slot removed meanwhile"
+        );
+        assert!(
+            !focus_restores(child, true, true),
+            "activated minimized: Windows' default"
+        );
+        assert!(!focus_restores(0, true, false), "nothing kept");
     }
 
     #[test]

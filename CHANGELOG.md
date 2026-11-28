@@ -168,6 +168,11 @@ No version has been released yet: rename this section when the first one is, and
   Text is drawn with its horizontal strokes on whole pixels, which makes it crisper.
 - Picking or typing a custom accent colour in Look... now makes it the accent at once, whatever
   accent was chosen before; Escape in the picker puts the old colour and accent back.
+- Hosted elements (foo_librespot's Spotify panel, the Console, Spectrum, Album List, Selection
+  Properties and the rest) are drawn solid and in mdplay's colours with Mica or Acrylic on: they
+  showed the backdrop through their background and text before. A hosted element that had the
+  keyboard (the Spotify panel's search box, say) gets it back when the window is activated again
+  after Alt+Tab, instead of mdplay's own window taking it.
 - 883 unit tests over a fake foobar2000 host, a separate test program for the shim's own
   arithmetic, a shot runner that draws 150 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
@@ -186,6 +191,9 @@ No version has been released yet: rename this section when the first one is, and
   left of what it shows, and is drawn solid when the pointer is over it.
 - WebView panels run in foo_webview2, hosted like any Default UI element; mdplay's own WebView
   element, once planned, was dropped (D-041).
+- Spotify is foo_librespot's: its Spotify panel is offered under Media Library Viewers in the
+  layout menu and hosted like any Default UI element. With foo_librespot removed, its pane says
+  "This element is not installed" and its tab "Missing element".
 - The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
   yet. Tracks cannot be dragged out of mdplay; a left click on a header does not select its
   album and albums cannot be collapsed; the playing row is not scrolled into view. A cover changed

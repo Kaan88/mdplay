@@ -137,6 +137,7 @@ pub struct Hosted {
     next: u32,
     theme: Option<Theme>,
     edit: Option<bool>,
+    opaque: Option<bool>,
 }
 
 impl Hosted {
@@ -270,6 +271,15 @@ impl Hosted {
         }
     }
 
+    /// Tells the shim whether the elements' windows must be opaque (the compositor honours the
+    /// alpha of mdplay's window, D-057), when that changed.
+    pub fn set_opaque(&mut self, on: bool) {
+        if self.opaque != Some(on) {
+            self.opaque = Some(on);
+            host::dui_opaque(on);
+        }
+    }
+
     /// Tells the shim whether the layout is being edited, when that changed.
     pub fn set_edit_mode(&mut self, on: bool) {
         if self.edit != Some(on) {
@@ -340,6 +350,8 @@ impl super::App {
             self.dirty = true;
         }
         self.dui.set_edit_mode(self.editing);
+        // Before any element is made or placed this frame, so none shows see-through (D-057).
+        self.dui.set_opaque(self.alpha_window);
         let theme = self.dui_theme();
         self.dui.set_theme(theme);
         let cuts = self.popup_cuts();
