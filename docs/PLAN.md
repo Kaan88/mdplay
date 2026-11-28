@@ -99,7 +99,9 @@ component's commands, Spotify via foo_librespot.
 - [x] Splitters (h/v), tab stacks, element slots, drag-resize
 - [x] Tab clicks: the strip chooses the active slot
 - [x] The layout saved in foobar2000's config (cfg_var), read at start, written on a finished change
-- [ ] Export/import of the layout text to a file (not needed now: the cfg_var carries it across a restart)
+- [x] Export/import of the layout text to a file, and saved layouts switched in Layout Editing
+      Mode (D-070)
+- [x] Panes hidden and shown from the main menu, dividers locked (D-071, D-072)
 - [x] Layout Editing Mode: replace, split, add as tab, remove, move by drag, cut and paste,
       undo and redo, reset to the default layout (D-022)
 - [x] Menu bar built from `mainmenu_commands` (all components' items appear), command palette over the same

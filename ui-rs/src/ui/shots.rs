@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 199] = [
+const NAMES: [&str; 208] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -108,6 +108,15 @@ const NAMES: [&str; 199] = [
     "layout-edit-chip-entry",
     "layout-edit-strip",
     "layout-edit-strip-end",
+    "layouts-menu",
+    "layouts-name",
+    "layouts-name-taken",
+    "layouts-name-menu",
+    "layouts-delete",
+    "layouts-import-refused",
+    "panes-menu",
+    "pane-hidden",
+    "pane-hidden-tab",
     "look-light",
     "look-warm",
     "look-cool",
@@ -743,6 +752,212 @@ fn open_menu_left(a: &mut App, item: usize) {
     a.paint();
 }
 
+/// The radio dot, the tooltips and the keyboard's ring (D-063 to D-065), rendered through `shot`.
+fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
+    let bar_host = || {
+        host(Some((61.0, 245.0, false)));
+        art_playlist(&[11, 12], 12, 1);
+        fake::fake_main_menus();
+    };
+    let bar_app = |place: MenuBar, w: u32, h: u32, scale: f32| {
+        let mut a = new_app(w, h, scale);
+        a.reload_playlist();
+        set_look(&mut a, |l| l.menubar = place);
+        a.paint();
+        a
+    };
+    let title_at = |a: &App, i: usize| a.title_rects()[i];
+
+    // foobar2000's Playback menu with its Order submenu open (D-063): Stop after current checked
+    // (a toggle: the check), the orders radio items (one of several: the dot), Shuffle chosen.
+    bar_host();
+    fake::with(|h| {
+        use crate::host::{CTX_CHECKED as C, CTX_COMMAND, CTX_POPUP, CTX_RADIO as R};
+        h.mm_menus[3] = vec![
+            (CTX_COMMAND, 0, 0, 0, "Play".into()),
+            (CTX_COMMAND, 0, 0, 1, "Stop".into()),
+            (CTX_COMMAND, 0, C, 2, "Stop after current".into()),
+            (CTX_POPUP, 0, 0, -1, "Order".into()),
+            (CTX_COMMAND, 1, R, 3, "Default".into()),
+            (CTX_COMMAND, 1, R, 4, "Repeat (playlist)".into()),
+            (CTX_COMMAND, 1, R | C, 5, "Shuffle (tracks)".into()),
+            (CTX_COMMAND, 1, R, 6, "Random".into()),
+        ];
+    });
+    let mut a = bar_app(MenuBar::Row, 1100, 700, 1.0);
+    let r = title_at(&a, 3);
+    click_at(&mut a, r.cx(), r.cy());
+    a.apply_actions();
+    a.paint();
+    let row = cascade(&a).menu(0).expect("Playback").row_rect(3);
+    a.mouse_move(row.cx() as i32, row.cy() as i32, false);
+    a.dwell_elapsed();
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "Order opened");
+    shot("menubar-radio", &mut a);
+
+    // Tooltips (D-064), each after the pointer rested the wait on what has one.
+    let rest = |a: &mut App, x: f32, y: f32| {
+        hover_at(a, x, y);
+        a.moving
+            .clock
+            .advance_ms(mdshared_ui::anim::document::TIP_DELAY.as_millis() as u64);
+        a.tip_due();
+        assert!(a.tip.shown().is_some(), "a tip shows at {x}, {y}");
+        a.paint();
+    };
+    // The Next button's name under it.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    let b = a.geom().buttons[crate::theme::ToolItem::Next as usize];
+    rest(&mut a, b.cx(), b.cy());
+    shot("tip-button", &mut a);
+    // A playlist's name its tab cuts off, whole under the tab.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(
+        &[
+            "Albums",
+            "Everything added in the last month, by date",
+            "Radio",
+        ],
+        0,
+        2,
+    );
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    let t = {
+        let s = a.pls_strip_rect().expect("the strip shows");
+        a.playlists.tab_rect(s, 1)
+    };
+    rest(&mut a, t.cx(), t.cy());
+    shot("tip-tab", &mut a);
+    // A tab stack too narrow for its titles: Now playing whole under its tab.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse(
+            "(mdplay-layout 1 (split h 0.15 100 0.85 200              (tabs 0 (slot now-playing) (slot properties) (slot console)) (slot playlist)))",
+        )
+        .expect("a layout"),
+    );
+    a.paint();
+    let t = {
+        let solved = a.lay.solve(a.main_rect());
+        match &solved.find(&[0]).expect("the stack").kind {
+            crate::layout::SolvedKind::Tabs { tabs, .. } => tabs[0],
+            _ => panic!("a tab stack"),
+        }
+    };
+    rest(&mut a, t.cx(), t.cy());
+    shot("tip-stack-tab", &mut a);
+    // A title its column cuts off in a narrow window, whole under its cell.
+    host(Some((61.0, 245.0, false)));
+    fake::with(|h| {
+        h.pl = vec!["one".into(), "two".into()];
+        h.pl_cols.clear();
+        put_cells(
+            h,
+            [
+                "Artist - Album".into(),
+                "1".into(),
+                "A title far longer than this column can show // Guest Singer".into(),
+                "3:00".into(),
+            ],
+        );
+        put_cells(
+            h,
+            [
+                "Artist - Album".into(),
+                "2".into(),
+                "Short".into(),
+                "4:10".into(),
+            ],
+        );
+        h.pl_selected = vec![false; 2];
+        h.pl_focus = -1;
+        h.pl_playing = -1;
+    });
+    let mut a = new_app(700, 500, 1.0);
+    a.reload_playlist();
+    a.paint();
+    let cell = {
+        let r = a.playlist_rect().expect("the view");
+        let row = a.playlist.item_rect(r, 0).expect("the first row");
+        let spans = crate::playlist::columns::spans(&crate::playlist::columns::COLUMNS, r.x, r.w);
+        Rect::new(spans[3].0, row.y, spans[3].1, row.h)
+    };
+    rest(&mut a, cell.cx(), cell.cy());
+    shot("tip-cell", &mut a);
+
+    // The keyboard on the playlists' strip after Tab (D-065): the ring on the active tab.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(&PLAYLISTS, 1, 2);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    assert!(a.key_unclaimed(0x09, Mods::NONE));
+    a.paint();
+    shot("focus-ring-playlists", &mut a);
+    // Tab again and Right: the stack under the view, its second tab chosen and ringed.
+    assert!(a.key_unclaimed(0x09, Mods::NONE));
+    assert!(a.key_down(0x27, Mods::NONE));
+    a.paint();
+    shot("focus-ring-stack", &mut a);
+
+    // A column name the header cuts (D-058), whole under it: the playlist alone, 300 px wide.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(300, 500, 1.0);
+    a.set_layout(Layout::parse("(mdplay-layout 1 (slot playlist))").expect("a layout"));
+    a.reload_playlist();
+    a.paint();
+    let (head, list) = (
+        a.playlist_head_rect().expect("the header"),
+        a.playlist_rect().expect("the rows"),
+    );
+    let x = (0..300)
+        .map(|x| x as f32)
+        .find(|x| a.playlist.head_column_at(list, *x) == Some(1))
+        .expect("Artist/album")
+        + 2.0;
+    let rest = |a: &mut App, x: f32, y: f32| {
+        hover_at(a, x, y);
+        a.moving
+            .clock
+            .advance_ms(mdshared_ui::anim::document::TIP_DELAY.as_millis() as u64);
+        a.tip_due();
+        assert!(a.tip.shown().is_some(), "a tip shows at {x}, {y}");
+        a.paint();
+    };
+    rest(&mut a, x, head.cy());
+    shot("tip-head", &mut a);
+    // The playing track's line cut short by the playlist's total on the right, whole above the
+    // status bar (no room below it).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    fake::with(|h| {
+        h.status_text = concat!(
+            "FLAC | 900 kbps | 44100 Hz | 1:01 / 4:05 | ",
+            "Nadia Reid - Preservation - Song 3"
+        )
+        .into();
+        // The playlist's total, the right side that cuts the track's line short.
+        h.status_lengths = Some(vec![245.0; 14]);
+    });
+    let mut a = new_app(500, 400, 1.0);
+    a.reload_playlist();
+    a.refresh();
+    a.read_status_summary();
+    a.paint();
+    let bar = a.geom().status;
+    rest(&mut a, bar.x + 60.0, bar.cy());
+    shot("tip-status", &mut a);
+}
+
 /// Paints a state and returns the time of a second, warm paint in milliseconds (the first one
 /// loads the fonts).
 fn render(a: &mut App) -> f64 {
@@ -755,6 +970,19 @@ fn render(a: &mut App) -> f64 {
 
 #[test]
 fn the_shots_render_and_each_state_looks_different() {
+    // One long function of a couple of hundred states, each its own `App` on the stack: it runs on
+    // a thread with room for them, rather than the test harness's 2 MiB default (the fake host
+    // and the clock are per thread, so nothing is shared with the harness's thread).
+    std::thread::Builder::new()
+        .name("shots".into())
+        .stack_size(64 << 20)
+        .spawn(render_every_shot)
+        .expect("a thread for the shots")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn render_every_shot() {
     let out = std::env::var_os("MDPLAY_SHOTS_DIR").map(std::path::PathBuf::from);
     let mut frames: Vec<(&str, Vec<u8>, f64)> = Vec::new();
     let mut shot = |name: &'static str, a: &mut App| {
@@ -1773,6 +2001,113 @@ fn the_shots_render_and_each_state_looks_different() {
     a.enter_edit();
     shot("layout-edit-strip-end", &mut a);
 
+    // Saved layouts (D-070): the banner's Layouts menu with two saved, the second the layout
+    // shown (checked), the pointer on Save as....
+    let saved = |a: &mut App| {
+        let wide = Layout::parse(
+            "(mdplay-layout 1 (split h 0.2 150 0.8 240 (slot album-art) (slot playlist)))",
+        )
+        .expect("the format");
+        a.lays.presets.save("Wide playlist", &wide).expect("room");
+        let shown = a.lay.clone();
+        a.lays.presets.save("Everything", &shown).expect("room");
+    };
+    let layouts_button = |a: &App| {
+        a.banner_buttons()
+            .into_iter()
+            .find(|(b, ..)| *b == BannerBtn::Layouts)
+            .map(|(_, r, ..)| r)
+            .expect("the Layouts button")
+    };
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    saved(&mut a);
+    a.paint();
+    let b = layouts_button(&a);
+    click_actions(&mut a, b.cx(), b.cy());
+    a.paint();
+    let row = a.edit_cascade().menu(0).expect("the menu").row_rect(2);
+    hover_at(&mut a, row.cx(), row.cy());
+    shot("layouts-menu", &mut a);
+
+    // Save as...: the name asked for in the banner, the one to start from selected.
+    a.edit_command("", super::layouts::CMD_SAVE_AS);
+    a.close_edit_menu();
+    a.paint();
+    shot("layouts-name", &mut a);
+
+    // A rename to a name another has: refused in the banner, the field kept.
+    a.layouts_cancel();
+    a.edit_command("", super::edit::element_cmd(super::layouts::KIND_RENAME, 1));
+    a.paint();
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    for ch in "Wide playlist".chars() {
+        a.char_in(ch);
+    }
+    a.key_down(0x0D, Mods::NONE);
+    assert!(a.lays.ask.is_some(), "refused, still asking");
+    shot("layouts-name-taken", &mut a);
+
+    // The name field's edit menu (D-056's wiring): a right press on the field, a lone caret, so
+    // only Paste (the test clipboard is empty: greyed) and Select all could act; Select all lit.
+    let f = a.name_field_rect().expect("the field");
+    a.right_down(f.cx() as i32, f.cy() as i32);
+    a.right_up(f.cx() as i32, f.cy() as i32, false);
+    assert!(a.name_menu_open(), "the field's edit menu");
+    a.key_down(0x28, Mods::NONE);
+    a.key_down(0x28, Mods::NONE);
+    shot("layouts-name-menu", &mut a);
+    a.key_down(0x1B, Mods::NONE);
+
+    // A delete asked first.
+    a.layouts_cancel();
+    a.edit_command("", super::edit::element_cmd(super::layouts::KIND_DELETE, 0));
+    shot("layouts-delete", &mut a);
+
+    // A file that is not a layout, refused plainly.
+    a.layouts_cancel();
+    assert!(!a.import_layout(
+        "scheme light
+"
+    ));
+    shot("layouts-import-refused", &mut a);
+
+    // The main menu's Panes (D-071, D-072), the album art hidden: unchecked, the rest checked.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let mut l = a.lay.clone();
+    assert!(l.set_hidden("album-art", true));
+    a.set_layout(l);
+    a.paint();
+    a.open_panes_menu();
+    a.paint();
+    let row = a.edit_cascade().menu(0).expect("the menu").row_rect(0);
+    hover_at(&mut a, row.cx(), row.cy());
+    shot("panes-menu", &mut a);
+
+    // The same layout with the menu closed: the playlist and the stack take the art's width.
+    a.close_edit_menu();
+    hover_at(&mut a, 600.0, 400.0);
+    shot("pane-hidden", &mut a);
+
+    // The stack's Spectrum hidden: Now playing and Console are its two tabs.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let mut l = a.lay.clone();
+    assert!(l.set_hidden("spectrum", true));
+    a.set_layout(l);
+    shot("pane-hidden-tab", &mut a);
+
     // The look (D-024, D-025). The covers' playlist, its first album playing, in each light scheme:
     // the accent is the playing cover's, made readable on the page.
     use crate::theme::{Depth, Rows, Scrollbars};
@@ -2719,184 +3054,9 @@ fn the_shots_render_and_each_state_looks_different() {
     assert!(a.menu.is_some(), "the order menu opened");
     shot("backdrop-order-light", &mut a);
 
-    // foobar2000's Playback menu with its Order submenu open (D-063): Stop after current checked
-    // (a toggle: the check), the orders radio items (one of several: the dot), Shuffle chosen.
-    bar_host();
-    fake::with(|h| {
-        use crate::host::{CTX_CHECKED as C, CTX_COMMAND, CTX_POPUP, CTX_RADIO as R};
-        h.mm_menus[3] = vec![
-            (CTX_COMMAND, 0, 0, 0, "Play".into()),
-            (CTX_COMMAND, 0, 0, 1, "Stop".into()),
-            (CTX_COMMAND, 0, C, 2, "Stop after current".into()),
-            (CTX_POPUP, 0, 0, -1, "Order".into()),
-            (CTX_COMMAND, 1, R, 3, "Default".into()),
-            (CTX_COMMAND, 1, R, 4, "Repeat (playlist)".into()),
-            (CTX_COMMAND, 1, R | C, 5, "Shuffle (tracks)".into()),
-            (CTX_COMMAND, 1, R, 6, "Random".into()),
-        ];
-    });
-    let mut a = bar_app(MenuBar::Row, 1100, 700, 1.0);
-    let r = title_at(&a, 3);
-    click_at(&mut a, r.cx(), r.cy());
-    a.apply_actions();
-    a.paint();
-    let row = cascade(&a).menu(0).expect("Playback").row_rect(3);
-    a.mouse_move(row.cx() as i32, row.cy() as i32, false);
-    a.dwell_elapsed();
-    a.paint();
-    assert_eq!(cascade(&a).levels(), 2, "Order opened");
-    shot("menubar-radio", &mut a);
-
-    // Tooltips (D-064), each after the pointer rested the wait on what has one.
-    let rest = |a: &mut App, x: f32, y: f32| {
-        hover_at(a, x, y);
-        a.moving
-            .clock
-            .advance_ms(mdshared_ui::anim::document::TIP_DELAY.as_millis() as u64);
-        a.tip_due();
-        assert!(a.tip.shown().is_some(), "a tip shows at {x}, {y}");
-        a.paint();
-    };
-    // The Next button's name under it.
-    host(Some((61.0, 245.0, false)));
-    grouped_playlist(&[13, 14], 14, 12);
-    let mut a = new_app(1100, 700, 1.0);
-    a.paint();
-    let b = a.geom().buttons[crate::theme::ToolItem::Next as usize];
-    rest(&mut a, b.cx(), b.cy());
-    shot("tip-button", &mut a);
-    // A playlist's name its tab cuts off, whole under the tab.
-    host(Some((61.0, 245.0, false)));
-    grouped_playlist(&[13, 14], 14, 12);
-    playlists(
-        &[
-            "Albums",
-            "Everything added in the last month, by date",
-            "Radio",
-        ],
-        0,
-        2,
-    );
-    let mut a = new_app(1100, 700, 1.0);
-    a.paint();
-    let t = {
-        let s = a.pls_strip_rect().expect("the strip shows");
-        a.playlists.tab_rect(s, 1)
-    };
-    rest(&mut a, t.cx(), t.cy());
-    shot("tip-tab", &mut a);
-    // A tab stack too narrow for its titles: Now playing whole under its tab.
-    host(Some((61.0, 245.0, false)));
-    grouped_playlist(&[13, 14], 14, 12);
-    let mut a = new_app(1100, 700, 1.0);
-    a.set_layout(
-        Layout::parse(
-            "(mdplay-layout 1 (split h 0.15 100 0.85 200              (tabs 0 (slot now-playing) (slot properties) (slot console)) (slot playlist)))",
-        )
-        .expect("a layout"),
-    );
-    a.paint();
-    let t = {
-        let solved = a.lay.solve(a.main_rect());
-        match &solved.find(&[0]).expect("the stack").kind {
-            crate::layout::SolvedKind::Tabs { tabs, .. } => tabs[0],
-            _ => panic!("a tab stack"),
-        }
-    };
-    rest(&mut a, t.cx(), t.cy());
-    shot("tip-stack-tab", &mut a);
-    // A title its column cuts off in a narrow window, whole under its cell.
-    host(Some((61.0, 245.0, false)));
-    fake::with(|h| {
-        h.pl = vec!["one".into(), "two".into()];
-        h.pl_cols.clear();
-        put_cells(
-            h,
-            [
-                "Artist - Album".into(),
-                "1".into(),
-                "A title far longer than this column can show // Guest Singer".into(),
-                "3:00".into(),
-            ],
-        );
-        put_cells(
-            h,
-            [
-                "Artist - Album".into(),
-                "2".into(),
-                "Short".into(),
-                "4:10".into(),
-            ],
-        );
-        h.pl_selected = vec![false; 2];
-        h.pl_focus = -1;
-        h.pl_playing = -1;
-    });
-    let mut a = new_app(700, 500, 1.0);
-    a.reload_playlist();
-    a.paint();
-    let cell = {
-        let r = a.playlist_rect().expect("the view");
-        let row = a.playlist.item_rect(r, 0).expect("the first row");
-        let spans = crate::playlist::columns::spans(&crate::playlist::columns::COLUMNS, r.x, r.w);
-        Rect::new(spans[3].0, row.y, spans[3].1, row.h)
-    };
-    rest(&mut a, cell.cx(), cell.cy());
-    shot("tip-cell", &mut a);
-
-    // The keyboard on the playlists' strip after Tab (D-065): the ring on the active tab.
-    host(Some((61.0, 245.0, false)));
-    grouped_playlist(&[13, 14], 14, 12);
-    playlists(&PLAYLISTS, 1, 2);
-    let mut a = new_app(1100, 700, 1.0);
-    a.paint();
-    assert!(a.key_unclaimed(0x09, Mods::NONE));
-    a.paint();
-    shot("focus-ring-playlists", &mut a);
-    // Tab again and Right: the stack under the view, its second tab chosen and ringed.
-    assert!(a.key_unclaimed(0x09, Mods::NONE));
-    assert!(a.key_down(0x27, Mods::NONE));
-    a.paint();
-    shot("focus-ring-stack", &mut a);
-
-    // A column name the header cuts (D-058), whole under it: the playlist alone, 300 px wide.
-    host(Some((61.0, 245.0, false)));
-    grouped_playlist(&[13, 14], 14, 12);
-    let mut a = new_app(300, 500, 1.0);
-    a.set_layout(Layout::parse("(mdplay-layout 1 (slot playlist))").expect("a layout"));
-    a.reload_playlist();
-    a.paint();
-    let (head, list) = (
-        a.playlist_head_rect().expect("the header"),
-        a.playlist_rect().expect("the rows"),
-    );
-    let x = (0..300)
-        .map(|x| x as f32)
-        .find(|x| a.playlist.head_column_at(list, *x) == Some(1))
-        .expect("Artist/album")
-        + 2.0;
-    let rest = |a: &mut App, x: f32, y: f32| {
-        hover_at(a, x, y);
-        a.moving
-            .clock
-            .advance_ms(mdshared_ui::anim::document::TIP_DELAY.as_millis() as u64);
-        a.tip_due();
-        assert!(a.tip.shown().is_some(), "a tip shows at {x}, {y}");
-        a.paint();
-    };
-    rest(&mut a, x, head.cy());
-    shot("tip-head", &mut a);
-    // A menu hint the status bar cuts, whole above it (no room below).
-    host(Some((61.0, 245.0, false)));
-    let mut a = new_app(700, 400, 1.0);
-    a.set_status_override(Some(
-        "Opens the dialog that sets which output device foobar2000 plays to, its buffer length,          the bit depth it sends, whether it fades on pause and seek, and how long each fade takes"
-            .into(),
-    ));
-    a.paint();
-    let bar = a.geom().status;
-    rest(&mut a, bar.x + 60.0, bar.cy());
-    shot("tip-status", &mut a);
+    // The menus', tips' and focus ring's states (D-063 to D-065), in a function of their own: the
+    // runner's frame is large enough already.
+    menu_and_tip_shots(&mut shot);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

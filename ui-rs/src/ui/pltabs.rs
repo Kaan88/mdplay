@@ -385,6 +385,9 @@ impl App {
         if self.rename_hit(x, y).is_none() {
             self.rename_commit();
         }
+        if self.name_middle_press(x, y) {
+            return;
+        }
         self.pls_middle = self.pls_hit(x, y).and_then(PlsHit::index);
     }
 

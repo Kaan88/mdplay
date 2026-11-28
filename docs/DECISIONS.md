@@ -2176,8 +2176,8 @@ Would change it: nothing known; Windows' own menus do the same.
 
 **2026-11-28.** Closes "radio items show a check". foobar2000's rows carry `flag_radiochecked`
 (`MDP_CTX_RADIO`), which `ctxmenu::Node` now keeps (`radio`); a checked radio row, and the active
-playback order in the toolbar's dropdown and the chosen grouping of D-059's Group by menu, show
-`ctxmenu::RADIO_DOT`, a filled dot about 6 px
+playback order in the toolbar's dropdown, the chosen grouping of D-059's Group by menu and the
+saved layout shown in D-070's Layouts menu, show `ctxmenu::RADIO_DOT`, a filled dot about 6 px
 across, instead of the check mark, which stays the mark of a toggle. The shared menu has no radio
 mark (01d2213: `Item` has `checked` and `icon` only), so the dot is the item's icon
 (`ctxmenu::radio`): it is drawn in the icons' colour (muted), not the check's accent, and in a
@@ -2187,7 +2187,10 @@ the brief forbade editing it; a `radio` flag on `menu::Item`, drawn in the mark'
 colour, is the toolkit's to add: requested of the toolkit, 2026-11-28. The existing test
 `flags_make_disabled_and_checked_items` changed its input: its checked row had `radio` set too,
 which now draws the dot; the flag was taken off so it still tests a checked toggle's mark, and
-the radio row has its own test (`a_checked_radio_item_shows_the_dot_not_the_check`).
+the radio row has its own test (`a_checked_radio_item_shows_the_dot_not_the_check`). D-070's
+`the_banner_saves_the_layout_under_a_name_typed` asserted the saved layout's check; it now asserts
+the dot and no check. The main menu's Panes (D-071) and Lock dividers (D-072) are toggles and keep
+the check (`the_panes_and_lock_dividers_are_toggles_with_a_check_not_a_dot`).
 
 Would change it: the toolkit's menu gaining a radio mark; mdplay then uses it.
 
@@ -2201,8 +2204,11 @@ past its strip; a layout tab stack's tab whose title is cut; a column name D-058
 (`Playlist::cut_head_at`); a playlist cell its column cuts (`Playlist::cut_cell_at`, the column
 geometry the header and the rows share); a side of the status bar whose text D-074's segments
 cut (`status::cut_at`, the paint's own split). Each check is the measure and `columns::text_x` or
-split its paint uses. The order field and
-the volume show their text and have none. The wait is the system's hover time
+split its paint uses. The bubble is the toolkit's one line, at most the window's width: a status
+text longer than the window is elided in it too, so a status tip helps where the right side's
+segments cut the left. The order field,
+the volume and the banner's buttons (Layouts included) show their text and have none; the Panes
+menu (a popup) and the banner's name question (Layout Editing Mode) show no tips. The wait is the system's hover time
 (`SPI_GETMOUSEHOVERTIME`, 400 ms where unread), counted from the pointer coming to rest on the
 control (`hover_at`); a neighbour's tip shows at once while one shows; a press (any button) hides
 it and the pressed control shows none until the pointer has left it; a key, the wheel, leaving the
@@ -2272,6 +2278,84 @@ lose it, so `hide` stays `SW_MINIMIZE`, which the SDK allows. A tray icon is a f
 not this fix; the item stops here and stays open in STATE as "no tray icon".
 
 Would change it: the owner asking for a tray icon; `hide` then hides to it when that is on.
+
+## D-070. Saved layouts, and a layout exported to a file and imported from one
+
+**2026-11-28.** Changes D-015's "exporting and importing the text as a file is dropped for now",
+and the part of D-014 that says the format has one version. The store does not change: the layout
+is still its own `cfg_string`, read at start and written on a finished change (D-015). What is new:
+
+- **Saved layouts** (Columns UI's layout presets): named snapshots of the layout text in a second
+  `cfg_string` of their own (GUID `3E9D5A71-2C84-4F1B-B6E0-8A47D19C2F65`, `mdp_host_layout_presets_get`
+  / `_set`), `layout/presets.rs`. The text is `mdplay-layouts 1`, then a `preset <name>` line before
+  each layout text; names are trimmed, 1 to 64 characters, no control character, unique; at most 32.
+  The parser refuses anything else whole, without a path that can panic, and the window starts with
+  none. They are reached in Layout Editing Mode from a **Layouts** button in the banner: each saved
+  layout (checked when the layout shown is exactly it), Save as..., Rename, Delete, Export...,
+  Import..., Panes. Switching to one is one undo step and saves it as the layout; a preset is a
+  snapshot and changes only when it is saved again (Save as with its name, the button then saying
+  Replace). Save as and Rename ask for the name in the banner with the shared field wired whole
+  (`FieldInput`); Delete asks first and cannot be undone. A refusal (a bad name, a name taken, the
+  list full) is said in the banner with the field kept.
+- **The layout file**: Export writes the layout's own text (D-014's format) to a `.mdlayout` file,
+  Import reads one (at most 64 KiB, UTF-8, a byte order mark dropped) and installs it as one undo
+  step. A file that does not read is refused plainly in the banner and nothing changes. The file is
+  picked in Windows' common item dialog (`IFileOpenDialog` / `IFileSaveDialog`,
+  `mdp_host_layout_file_dialog`), modal over foobar2000, shown with no borrow of the app.
+- **Version 2 of the text**: version 1 with options before the tree, `(locked)` and
+  `(hidden id ...)` (D-071, D-072), at least one, each once. A tree without options is still
+  written as version 1, byte for byte as before, so existing texts, undo steps and presets keep
+  their bytes; a version 2 text with no option is refused.
+
+Why: the gap analysis's row 9; a layout to carry to another machine or keep aside is the case D-015
+named as what would bring the file back. Snapshots rather than live presets, so an undo of a switch
+never writes one preset's tree into another. The common item dialog because the brief asked for it;
+the look file (D-042) keeps its older dialog.
+
+Not done: the right-click layout menu has no Layouts submenu (its rows are pinned by existing
+tests and the banner holds it); no switching outside the mode (there is no undo there); a preset
+named after the layout shown is not tracked when the layout then changes (the check goes).
+
+Would change it: the owner wanting presets that follow their edits (Columns UI's way), or switching
+from the main menu.
+
+## D-071. A pane hidden from the main menu, the tree kept
+
+**2026-11-28.** The main menu has **Panes** (after Command palette, so the existing rows keep their
+places): a menu hung from the menu button with one checked row per element of the tree and Lock
+dividers. Unchecking a row hides that pane without editing the tree: the element's id goes in the
+layout's `hidden` list, written in the text (D-070's version 2), so it is remembered across a
+restart and in saved layouts and files. The tree is drawn without it (`Layout::root` is the pruned
+tree, and every solve and walk uses it); a split gives its share to the others and keeps its own
+fraction for when it shows again; a stack shows its other tabs (the first shown when the active one
+is hidden). Divider drags and tab clicks on the drawn tree map back onto the whole one
+(`set_boundary_shown`, `set_active_shown`); edits still work on the whole tree and keep the hidden
+ids it still holds. The last pane shown cannot be hidden; an edit that would leave only hidden panes
+shows them all. Out of Layout Editing Mode a toggle is saved as it is; in the mode it is an undo
+step. Hidden panes stay hidden while editing (shown again from the same menu). A hidden pane
+that hosts a Default UI element (D-039) is no longer in the drawn tree, so the element is
+destroyed (after its configuration is saved, as for a removed pane) and made again from that
+configuration when the pane is shown; an element in a stack's inactive tab that is not hidden is
+kept as before. A layout text of version 2 (anything hidden or locked) is refused by a build from
+before D-070, which then draws the shipped layout: going back to an older mdplay loses the layout,
+not foobar2000's configuration of it.
+
+Why: the gap analysis's row 10, Default UI's show and hide; a list keeps `Slot` unchanged and the
+paths of the drawn tree mappable child by child.
+
+Would change it: the owner wanting hidden panes drawn while editing, or a pane collapsed to its edge
+rather than hidden.
+
+## D-072. Locked dividers
+
+**2026-11-28.** A per-layout option, `(locked)` in the text, toggled by Lock dividers in the Panes
+menu (and in the Layouts menu's Panes). While locked, outside Layout Editing Mode a divider neither
+lights, nor shows a resize cursor, nor moves; in the mode it moves as ever. Nothing is drawn for
+it, so it has no shot.
+
+Why: the gap analysis's row 10 (Columns UI and Default UI lock their splitters).
+
+Would change it: the owner wanting a mark on a locked divider, or a lock per divider.
 
 ## D-074. Status segments come from events, and large duration totals do not run on the UI thread
 

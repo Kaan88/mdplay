@@ -594,6 +594,32 @@ than 64 KiB of text.
 Anything refused leaves the caller to `Layout::parse_or_default`, which returns the shipped
 layout. The format is mdplay's own, not Default UI's `.fth`.
 
+A tree with options is written as **version 2** (D-070): the same, with `(locked)` and
+`(hidden id ...)` lines before the tree, at least one, each once, every hidden id one the tree
+holds. A tree without options is written as version 1, byte for byte as before; version 1 refuses
+the options and version 2 refuses a text without one.
+
+**Hidden panes** (D-071). `Layout` keeps the whole tree (`full`, what the edits change) and the
+ids in `hidden`; `root` is the tree as drawn, the whole one pruned of them (`prune`: a stack keeps
+its shown slots, the active one or else the first; a split its children with anything left, its
+kind kept even with one child, so a drawn path maps onto the whole tree child by child). It is
+cached in `shown` and made again after every change of the tree through `Layout`'s methods (none
+while nothing is hidden). `solve` and `element_rect` use it, so every walk beside a solve (painting,
+hosted elements, the spectrum, the backdrop, the chips) sees the drawn tree. A divider drag and a
+tab click arrive with drawn paths: `set_boundary_shown` moves the two drawn neighbours' fractions in
+the whole split (a hidden child between keeps its own), `set_active_shown` counts only shown tabs.
+`set_hidden` refuses the last pane shown; when an edit leaves only hidden panes the list is cleared.
+`split_mut` writes the whole tree and does not prune again: only tests use it now. A hosted Default UI element in a hidden pane is not in the drawn tree, so
+`dui_sync` destroys it after saving its configuration and makes it again when the pane shows; one
+in an inactive tab that is not hidden is kept. A hidden playlist takes its column header (D-058) with it: the header is laid out from the playlist's drawn rect, so it neither draws nor takes a click. `set_active_shown` refuses the drawn active tab
+even when the whole tree's active one is hidden (nothing is written for a click that changes
+nothing drawn); `set_hidden` and `set_locked` refuse a change whose text would pass `MAX_TEXT`
+(the node and id limits keep the largest tree under it). Builds before D-070 refuse a version 2
+text and draw the shipped layout.
+
+**Locked dividers** (D-072). `locked` is part of the text. `App::splitter_at` and the press's grab
+test answer nothing while it is set and the mode is off, so no hover, no cursor and no drag.
+
 **Saving** (D-015). The text goes to its own `cfg_string` through `mdp_host_layout_set`, read back
 with `mdp_host_layout_get` (up to `layout::MAX_TEXT` bytes, so a tree written here reads back
 whole), and `App::new` installs what was read through `parse_or_default`. Three things write it: the
@@ -693,6 +719,39 @@ menu looks again: `close_edit_menu` (Esc, a click outside, deactivation, a key t
 and `run_edit_menu` after its command, which may have been refused or changed nothing. The divider's own move no longer refreshes: the release does.
 A pointer leave records a place far off, so an undo after it lights nothing; a new scale keeps the
 pointer at its device pixel.
+
+**Saved layouts, the layout file and the panes' menu (`ui/layouts.rs`, D-070 to D-072).** The
+banner's first button, Layouts, opens a `Cascade` of the mode's own (in `edit_menu`, with no
+element) under it: each saved layout, checked when `Presets::matching` the layout shown; Save
+as...; Rename and Delete, a submenu of names each; Export... and Import...; Panes. The main menu's
+Panes opens the panes' level the same way under the menu button, in or out of the mode: a checked
+row per element of the whole tree (the last one shown disabled) and Lock dividers. Out of the mode
+its right press outside closes it and a key it does not take closes it and goes on. The cascade
+escapes an `&` in a name, so it is drawn. Commands share the layout menu's
+numbering: `CMD_SAVE_AS` 0x20 to `CMD_LOCK` 0x23, `KIND_USE` 7, `KIND_RENAME` 8, `KIND_DELETE` 9,
+`KIND_PANE` 10 with an index.
+
+`Layouts` on `App` holds the list (read once in `App::new`), the question (`Ask::Name(None)` to
+save, `Ask::Name(Some(old))` to rename, `Ask::Delete`), its name field (a shared `TextField` with
+`FieldInput` wired as the rename field is (D-056): press, drag, release, a lost press, the deadline,
+keys and characters through the input; a right press on it, Shift+F10 or the menu key opens the
+English Cut/Copy/Paste/Select all menu, drawn last, which takes clicks, keys, typing and the wheel
+first, closes on a press elsewhere, a middle press or the window's deactivation; the I-beam over
+the field, the arrow over the menu; the caret blinks on the shared `text_caret` cycle
+(`Field::Name`) while it has no selection and no menu; drawn after the banner and kept as its
+`FieldArea`) and a note. While a question is asked the banner's line is it (or the
+note, which says why a name was refused), the field sits after the line, and the buttons are
+Save/Replace/Rename/Delete and Cancel; Enter accepts, Escape drops the question. A switch or an
+import goes through `install`: the layout shown already is no change; otherwise the text before
+is recorded as one undo step, the tree installed and saved. The list is written
+(`mdp_host_layout_presets_set`) only after a save, a rename or a delete. Export and Import queue
+`Action::LayoutFile`; win.rs's `layout_file` shows the shim's common item dialog with no borrow of
+the app, writes `export_layout_text` or reads `layout::read_file` (64 KiB, UTF-8) and hands it to
+`import_layout`, and puts what failed in the banner's note: a dialog that failed
+(`layout_file_dialog` answers `Err` for the shim's -1 or a path too long, `Ok(None)` for a cancel,
+which says nothing), a file that could not be read, a write that failed. A reset asked for while a
+saved layout's question is open drops that question first, so the banner asks one thing. Entering or leaving the mode drops the
+question and the note.
 
 ## The playlist view
 

@@ -3290,7 +3290,7 @@ fn chips_on(a: &mut App, bg: Rgb, frames: bool) -> Bitmap {
     let mut view = a.edit_view().expect("editing");
     view.banner = Rect::new(0.0, 0.0, 0.0, 0.0);
     view.buttons.clear();
-    view.text = "";
+    view.text = String::new();
     if !frames {
         view.frames.clear();
     }

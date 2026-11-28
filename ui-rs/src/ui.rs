@@ -25,6 +25,7 @@ mod dui;
 mod edit;
 mod find;
 mod frost;
+mod layouts;
 mod motion;
 mod plhead;
 mod pltabs;
@@ -127,6 +128,8 @@ pub enum Action {
     Frame(bool),
     /// Ask for a look file and open it, or (`true`) save the look to one (D-042).
     LookFile(bool),
+    /// Ask for a layout file and import it, or (`true`) export the layout to one (D-070).
+    LayoutFile(bool),
     /// Show what plays (D-050): the playlist it plays from becomes the active one and its playing
     /// row is brought into view.
     ShowNowPlaying,
@@ -152,6 +155,8 @@ enum Hit {
 enum Choice {
     Order(i32),
     EditLayout,
+    /// The panes shown or hidden, and the dividers' lock (D-071, D-072).
+    Panes,
     Look,
     Palette,
     Preferences,
@@ -685,6 +690,8 @@ pub struct App {
     /// The Playlist chip's measured width while editing: the playlists' tabs start after it.
     edit_playlist_width: f32,
     edit_press: Option<BannerBtn>,
+    /// The saved layouts and what the banner asks of them (D-070).
+    lays: layouts::Layouts,
     status_override: Option<String>,
     status: status::Status,
     pub title: String,
@@ -830,6 +837,7 @@ impl App {
             edit_chip_hover: None,
             edit_playlist_width: 0.0,
             edit_press: None,
+            lays: layouts::Layouts::load(),
             status_override: None,
             status: status::Status::default(),
             title: "mdplay".into(),
@@ -979,8 +987,17 @@ impl App {
         host::layout_set(&self.lay.to_text());
     }
 
+    /// The divider a press or a hover would take: none outside Layout Editing Mode while the
+    /// layout's dividers are locked (D-072).
     fn splitter_at(&self, x: f32, y: f32) -> Option<Splitter> {
+        if self.dividers_locked() {
+            return None;
+        }
         self.lay.solve(self.main_rect()).splitter_at(x, y)
+    }
+
+    fn dividers_locked(&self) -> bool {
+        self.lay.locked() && !self.editing
     }
 
     /// The tab under a point, if any.
@@ -991,7 +1008,8 @@ impl App {
     /// Chooses a tab: the tree's active index moves, the window repaints and the new tree is saved.
     /// A click on the tab that already shows changes nothing and writes nothing.
     fn activate_tab(&mut self, hit: &TabHit) {
-        if self.lay.set_active(&hit.path, hit.index) {
+        // The hit is the drawn tree's: hidden tabs are not counted in it (D-071).
+        if self.lay.set_active_shown(&hit.path, hit.index) {
             self.dirty = true;
             self.hover_tab = Some(hit.clone());
             // The slot that just came to the front may be the playlist, which was not drawn a
@@ -1097,7 +1115,7 @@ impl App {
                 Cursor::Arrow
             };
         }
-        if let Some(cursor) = self.rename_cursor(at) {
+        if let Some(cursor) = self.rename_cursor(at).or_else(|| self.name_cursor(at)) {
             return cursor;
         }
         let dir = self
@@ -1461,6 +1479,7 @@ impl App {
         let edit_view = self.edit_view();
         let pls_view = self.pls_view();
         let rename_at = self.rename_rect();
+        let name_at = self.name_field_rect();
         let main = self.main_rect();
         let titles = self.title_rects();
         let cap_buttons = self.cap_buttons();
@@ -1787,6 +1806,16 @@ impl App {
             let round = if cards { card_radius(&skin) } else { 0.0 };
             edit::paint_edit(&mut p, v, &pal, round, skin.radius.min(skin.menu.radius));
         }
+        // A saved layout's name typed in the banner (D-070).
+        if let (Some(at), Some(f)) = (name_at, self.lays.field.as_mut()) {
+            layouts::paint_name(
+                &mut p,
+                f,
+                at,
+                &skin,
+                caret_on && self.look_form.is_none() && self.palette.is_none(),
+            );
+        }
         if casts {
             cast_shadows(&mut p, &skin, main);
         }
@@ -1936,6 +1965,11 @@ impl App {
             && let Some(r) = &mut self.rename
         {
             r.input.draw_menu(&mut p, &skin.menu_pal, window);
+        } else if self.palette.is_none()
+            && let Some(f) = &mut self.lays.field
+        {
+            // A saved layout's name field's edit menu (D-070).
+            f.input.draw_menu(&mut p, &skin.menu_pal, window);
         }
         // A tooltip over everything (D-064); it never shows with a popup or dialog open.
         self.tip_drawn = App::paint_tip(&mut p, &self.tip, &pal, w, h);
@@ -2039,6 +2073,7 @@ impl App {
         // edit menu closes): the shared fields' own answer to a lost press.
         self.palette_let_go();
         self.rename_let_go();
+        self.name_let_go();
         if self.edit_drag.take().is_some() || self.edit_press.take().is_some() {
             self.dirty = true;
         }
@@ -2148,7 +2183,7 @@ impl App {
             return;
         }
         // A press held in a name being edited drags its selection, wherever the pointer goes.
-        if self.rename_drag_move(x, y) {
+        if self.rename_drag_move(x, y) || self.name_drag_move(x, y) {
             return;
         }
         if self.edit_menu.is_some() {
@@ -2250,6 +2285,9 @@ impl App {
         if self.rename_menu_open() {
             self.rename_drag_move(x, y);
         }
+        if self.name_menu_open() {
+            self.name_drag_move(x, y);
+        }
         if self.edit_hover.take().is_some() {
             self.dirty = true;
         }
@@ -2311,6 +2349,10 @@ impl App {
         if self.rename_press(x, y, mods) {
             return;
         }
+        // A saved layout's name in the banner (D-070): its field, or its open edit menu.
+        if self.name_press(x, y, mods) {
+            return;
+        }
         if self.edit_menu.is_some() {
             self.edit_menu_press(x, y);
             return;
@@ -2335,13 +2377,13 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.editing && self.edit_mouse_down(x, y) {
+        if self.editing && self.edit_mouse_down(x, y, mods) {
             return;
         }
         let lay = self.geom();
         let main = self.main_rect();
         let solved = self.lay.solve(main);
-        let splitter = if main.contains(x, y) {
+        let splitter = if main.contains(x, y) && !self.dividers_locked() {
             solved.splitter_at(x, y)
         } else {
             None
@@ -2551,7 +2593,7 @@ impl App {
             self.palette_release(x, y);
             return;
         }
-        if self.rename_release(x, y) {
+        if self.rename_release(x, y) || self.name_release(x, y) {
             return;
         }
         if self.edit_menu.is_some() {
@@ -2668,11 +2710,11 @@ impl App {
                 Dir::V => c.rect.h,
             })
             .sum();
-        let Some(split) = self.lay.split_mut(&path) else {
-            return;
-        };
-        // a's new extent in px; `b` is whatever the pair leaves.
-        if split.set_boundary(index, pointer - grab - start, avail)
+        // a's new extent in px; `b` is whatever the pair leaves. The path is the drawn tree's:
+        // hidden children between the two keep their fractions (D-071).
+        if self
+            .lay
+            .set_boundary_shown(&path, index, pointer - grab - start, avail)
             && let Some(drag) = self.split_drag.as_mut()
         {
             drag.moved = true;
@@ -2686,7 +2728,7 @@ impl App {
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_hide();
-        if self.rename_menu_wheel(x, y, notches) {
+        if self.rename_menu_wheel(x, y, notches) || self.name_menu_wheel(x, y, notches) {
             return;
         }
         // The field would scroll away from its tab or row: the name typed is kept.
@@ -2777,6 +2819,10 @@ impl App {
             return self.palette_key(vk, mods);
         }
         if self.rename.is_some() && self.rename_key(vk, mods) {
+            return true;
+        }
+        // A saved layout's name or deletion asked for in the banner (D-070), with no menu open.
+        if self.editing && self.edit_menu.is_none() && self.layouts_key(vk, mods) {
             return true;
         }
         if self.edit_menu.is_some() {
@@ -2951,17 +2997,20 @@ impl App {
             || self.look_form.is_some()
             || self.palette.is_some()
             || self.rename_menu_open()
+            || self.name_menu_open()
     }
 
     /// An inner popup can close while the Look dialog still owns the keyboard. Its closing
     /// key must not repeat into the form (or reopen the Apply/Cancel picker).
     pub fn text_popup_depth(&self) -> u8 {
         u8::from(self.look_colour_open())
-            + u8::from(self.look_text_menu.is_some() || self.rename_menu_open())
+            + u8::from(
+                self.look_text_menu.is_some() || self.rename_menu_open() || self.name_menu_open(),
+            )
     }
 
     pub fn text_fields_open(&self) -> bool {
-        self.look_open() || self.palette_open() || self.rename_open()
+        self.look_open() || self.palette_open() || self.rename_open() || self.name_field_open()
     }
 
     pub fn text_focus_lost(&mut self) {
@@ -2972,6 +3021,7 @@ impl App {
             self.dirty |= rename.input.is_dragging();
             self.dirty |= rename.input.cancel();
         }
+        self.name_let_go();
     }
 
     /// How long the pointer rests on a row before its submenu opens: the look's.
@@ -3025,7 +3075,7 @@ impl App {
         self.pls_right = None;
         self.tool_right = None;
         self.head_right = None;
-        if self.rename_right_press(x, y) {
+        if self.rename_right_press(x, y) || self.name_right_press(x, y) {
             return;
         }
         // A press on the order dropdown or the main menu closes it, as it does for mdplay's other
@@ -3036,6 +3086,15 @@ impl App {
         }
         if self.editing {
             self.edit_right_down(x, y);
+            return;
+        }
+        // The main menu's Panes, open out of the mode: a press inside is its, outside closes it.
+        if self.edit_menu.is_some() {
+            let inside = self.edit_menu.as_mut().is_some_and(|(c, _)| c.press(x, y));
+            if !inside {
+                self.close_edit_menu();
+            }
+            self.dirty = true;
             return;
         }
         if self.ctx.is_some() {
@@ -3114,6 +3173,11 @@ impl App {
         if self.editing {
             self.edit_right_up(x, y);
             self.edit_chip_refresh();
+            return;
+        }
+        if self.edit_menu.is_some() {
+            self.right_armed = false;
+            self.edit_menu_release(x, y);
             return;
         }
         let armed = std::mem::replace(&mut self.right_armed, false);
@@ -3432,6 +3496,9 @@ impl App {
         if self.rename.is_some() {
             return self.rename_char(ch);
         }
+        if self.edit_menu.is_none() && self.layouts_char(ch) {
+            return true;
+        }
         if self.edit_menu.is_some() {
             return self.edit_menu_char(ch);
         }
@@ -3464,6 +3531,10 @@ impl App {
         self.pending.push(match c {
             Choice::EditLayout => {
                 self.toggle_edit();
+                return;
+            }
+            Choice::Panes => {
+                self.open_panes_menu();
                 return;
             }
             Choice::Look => {
@@ -3507,6 +3578,7 @@ impl App {
             Item::new(Choice::Preferences, "Preferences..."),
             Item::new(Choice::SwitchDefault, "Switch to Default UI..."),
             Item::new(Choice::Palette, "Command palette...").hint("Ctrl+Shift+P"),
+            Item::new(Choice::Panes, "Panes"),
             Item::new(Choice::Exit, "Exit").sep().icon(glyph::POWER),
         ];
         self.menu = Some(self.toolbar_menu(items, lay.menu, true));

@@ -87,6 +87,10 @@ pub struct EditDrag {
 /// The banner's buttons.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BannerBtn {
+    /// The saved layouts' menu (D-070).
+    Layouts,
+    /// A saved layout's name or deletion asked for: yes.
+    Accept,
     Undo,
     Redo,
     Reset,
@@ -105,7 +109,7 @@ pub enum ChipState {
 /// What `paint` needs of the mode, gathered before the painter borrows the bitmap.
 pub struct EditView {
     pub banner: Rect,
-    pub text: &'static str,
+    pub text: String,
     pub buttons: Vec<(BannerBtn, Rect, &'static str, bool)>,
     pub hover: Option<BannerBtn>,
     pub pressed: Option<BannerBtn>,
@@ -131,6 +135,7 @@ impl App {
             return;
         }
         self.close_context();
+        self.close_edit_menu();
         self.menu = None;
         self.pressed = Hit::None;
         self.row_drag_cancel();
@@ -139,6 +144,7 @@ impl App {
         self.pls_cancel();
         self.rename_cancel();
         self.editing = true;
+        self.layouts_forget();
         self.measure_playlist_chip();
         // The panes of hosted elements show their names while the elements are hidden.
         self.dui.catalog();
@@ -167,6 +173,7 @@ impl App {
         self.edit_hover = None;
         self.edit_chip_hover = None;
         self.confirm_reset = false;
+        self.layouts_forget();
         self.right_armed = false;
         self.clipboard = None;
         self.history.clear();
@@ -204,13 +211,22 @@ impl App {
     /// The banner's buttons, right to left from the edge: rect, label, and whether it acts.
     pub(super) fn banner_buttons(&self) -> Vec<(BannerBtn, Rect, &'static str, bool)> {
         let b = self.banner_rect();
-        let specs: &[(BannerBtn, &'static str, f32, bool)] = if self.confirm_reset {
+        let accept = self.layouts_accept_label();
+        let asked;
+        let specs: &[(BannerBtn, &'static str, f32, bool)] = if let Some(label) = accept {
+            asked = [
+                (BannerBtn::Accept, label, 70.0, true),
+                (BannerBtn::Cancel, "Cancel", 64.0, true),
+            ];
+            &asked
+        } else if self.confirm_reset {
             &[
                 (BannerBtn::ConfirmReset, "Reset", 60.0, true),
                 (BannerBtn::Cancel, "Cancel", 64.0, true),
             ]
         } else {
             &[
+                (BannerBtn::Layouts, "Layouts", 72.0, true),
                 (BannerBtn::Undo, "Undo", 52.0, self.history.can_undo()),
                 (BannerBtn::Redo, "Redo", 52.0, self.history.can_redo()),
                 (BannerBtn::Reset, "Reset...", 74.0, true),
@@ -240,11 +256,13 @@ impl App {
             .map(|(k, ..)| k)
     }
 
-    fn run_banner(&mut self, b: BannerBtn) {
+    pub(super) fn run_banner(&mut self, b: BannerBtn) {
         match b {
+            BannerBtn::Layouts => self.open_layouts_menu(),
+            BannerBtn::Accept => self.layouts_accept(),
             BannerBtn::Undo => self.edit_undo(),
             BannerBtn::Redo => self.edit_redo(),
-            BannerBtn::Reset => self.confirm_reset = true,
+            BannerBtn::Reset => self.ask_reset(),
             BannerBtn::Done => {
                 self.leave_edit();
                 return;
@@ -253,21 +271,32 @@ impl App {
                 self.confirm_reset = false;
                 self.reset_layout();
             }
-            BannerBtn::Cancel => self.confirm_reset = false,
+            BannerBtn::Cancel => {
+                self.confirm_reset = false;
+                self.layouts_cancel();
+            }
         }
         self.dirty = true;
+    }
+
+    /// Asks whether to reset in the banner: a saved layout's question open there goes first
+    /// (D-070), so the banner asks one thing.
+    fn ask_reset(&mut self) {
+        self.layouts_cancel();
+        self.confirm_reset = true;
     }
 
     // ---- the edits ----
 
     /// Applies one tree edit: the text before it goes to the history, the tree is replaced and
     /// saved. False (and nothing recorded, nothing saved) when the edit refused.
-    fn apply_edit(&mut self, edit: impl FnOnce(&mut Layout) -> bool) -> bool {
+    pub(super) fn apply_edit(&mut self, edit: impl FnOnce(&mut Layout) -> bool) -> bool {
         let before = self.lay.to_text();
         let mut next = self.lay.clone();
         if !edit(&mut next) {
             return false;
         }
+        self.lays.note = None;
         self.history.record(before);
         self.set_layout(next);
         self.save_layout();
@@ -287,6 +316,7 @@ impl App {
 
     pub fn edit_undo(&mut self) {
         self.confirm_reset = false;
+        self.lays.note = None;
         let now = self.lay.to_text();
         if let Some(text) = self.history.undo(now)
             && let Some(tree) = Layout::parse(&text)
@@ -299,6 +329,7 @@ impl App {
 
     pub fn edit_redo(&mut self) {
         self.confirm_reset = false;
+        self.lays.note = None;
         let now = self.lay.to_text();
         if let Some(text) = self.history.redo(now)
             && let Some(tree) = Layout::parse(&text)
@@ -311,6 +342,10 @@ impl App {
 
     /// Runs a layout-menu command on `element`'s pane.
     pub fn edit_command(&mut self, element: &str, id: u32) {
+        // The saved layouts', the panes' and the lock's (D-070 to D-072).
+        if self.layouts_command(id) {
+            return;
+        }
         let place = |side| Place::Side(side);
         match id {
             CMD_CUT => {
@@ -331,7 +366,7 @@ impl App {
                     self.set_grouping(*g);
                 }
             }
-            CMD_RESET => self.confirm_reset = true,
+            CMD_RESET => self.ask_reset(),
             CMD_DONE => self.leave_edit(),
             CMD_PASTE_LEFT | CMD_PASTE_RIGHT | CMD_PASTE_ABOVE | CMD_PASTE_BELOW
             | CMD_PASTE_TAB => {
@@ -587,10 +622,11 @@ impl App {
                 self.close_edit_menu();
                 true
             }
-            // Not the menu's key (Ctrl+Z, say): it closes and the mode's own keys see it.
+            // Not the menu's key (Ctrl+Z, say): it closes and the mode's own keys see it. Out of
+            // the mode (the main menu's Panes), it closes and the key goes on.
             Pick::Pass => {
                 self.close_edit_menu();
-                self.edit_key(vk, mods)
+                self.editing && self.edit_key(vk, mods)
             }
             Pick::None | Pick::Changed => {
                 self.dirty = true;
@@ -729,7 +765,7 @@ impl App {
 
     /// A left press while editing. True when the mode took it; false lets the toolbar, the seekbar
     /// or a divider have it, as they always do.
-    pub(super) fn edit_mouse_down(&mut self, x: f32, y: f32) -> bool {
+    pub(super) fn edit_mouse_down(&mut self, x: f32, y: f32, mods: Mods) -> bool {
         match self.hit(x, y) {
             Hit::Button(_)
             | Hit::Order
@@ -743,6 +779,10 @@ impl App {
             Hit::None | Hit::Playlist => {}
         }
         let banner = self.banner_rect();
+        // A saved layout's name being typed takes a press in its field (D-070).
+        if self.name_press(x, y, mods) {
+            return true;
+        }
         if banner.contains(x, y) {
             self.edit_press = self.banner_button_at(x, y);
             self.dirty = true;
@@ -881,10 +921,10 @@ impl App {
             .map(|t| t.preview);
         Some(EditView {
             banner: self.banner_rect(),
-            text: if self.confirm_reset {
-                CONFIRM_TEXT
-            } else {
-                BANNER_TEXT
+            text: match self.layouts_line() {
+                Some(line) => line,
+                None if self.confirm_reset => CONFIRM_TEXT.to_string(),
+                None => BANNER_TEXT.to_string(),
             },
             buttons: self.banner_buttons(),
             hover: self.edit_hover,
@@ -1056,7 +1096,7 @@ pub(super) fn paint_edit(p: &mut Painter, v: &EditView, pal: &Palette, round: f3
         12.0,
         b.x + 12.0,
         b.cy(),
-        v.text,
+        &v.text,
         pal.text,
         (left - b.x - 24.0).max(0.0),
     );

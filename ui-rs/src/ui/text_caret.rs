@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 enum Field {
     Query,
     Rename,
+    /// A saved layout's name in Layout Editing Mode's banner (D-070).
+    Name,
     Look(u32),
     Hex,
 }
@@ -52,6 +54,9 @@ impl App {
         }
         if let Some(open) = &self.palette {
             return (!open.palette.edit_menu_open()).then_some(Field::Query);
+        }
+        if self.rename.is_none() {
+            return self.name_caret_shown().then_some(Field::Name);
         }
         let r = self.rename.as_ref()?;
         let (at, within) = self.rename_rect()?;

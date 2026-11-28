@@ -210,18 +210,24 @@ No version has been released yet: rename this section when the first one is, and
   column shows nothing for them instead of `?`.
 - The Title / track artist column now shows a guest track artist after `//`; foobar2000 had been
   cutting that part of its script off.
+- Saved layouts: in Layout Editing Mode the banner's Layouts button saves the layout under a
+  name, switches to a saved one (one undo step), renames and deletes them, and exports the layout
+  to a `.mdlayout` file or imports one, picked in Windows' file dialog; a file that is not a layout
+  is refused and nothing changes.
+- Panes in the main menu: hide or show a pane without editing the layout, remembered across a
+  restart, and Lock dividers, which stops the dividers moving outside Layout Editing Mode.
 - Tooltips: the toolbar's buttons and ☰ say what they are after the system's hover time, and a
   playlist tab, a manager row, a tab of a tab stack, a column name, a playlist cell or the status
-  bar's text, when cut off, shows
-  it whole, also over a hosted element. A press, a key, the wheel, leaving, or foobar2000
+  bar's text, when cut off, shows it
+  whole, also over a hosted element. A press, a key, the wheel, leaving, or foobar2000
   changing the list hides it.
 - The tabs by keyboard: Tab and Shift+Tab move between the playlist, the playlists' tabs and each
   tab stack, with a focus ring after a key; Left, Right, Home and End switch the tabs there,
   stopping at the ends; Ctrl+Tab and Ctrl+Shift+Tab go round the playlists (or the tabs of the
   strip with the keyboard), unless foobar2000 has those keys as shortcuts. With a menu open, Tab
   only closes it.
-- 1016 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws 199 interface states to PNG without a
+- 1063 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws 208 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
