@@ -1765,3 +1765,62 @@ Would overturn it: OLE failing to initialize on foobar2000's thread in real use,
 proving too weak for the marker in the deferred Wine phase (D-019) — its `WM_DROPFILES` fallback
 would then be all a Wine user gets — or rows dragged out of mdplay making this a wider drag
 interface.
+
+## D-053. The shared fields' whole pointer route; shared moved to 01d2213
+
+**2026-11-28.** This **replaces D-049's pin** (95bbf87; origin's PR #4 had moved it to 48eedb8
+with no entry here). Shared `main` is now 01d2213, 217 commits on. Shared deprecated the
+click-only field routes mdplay used (`TextField::press` and `select_word_at` for the rename,
+`Palette::press` and `pointer_move` for the palette, roadmap L20), so with `-D warnings` the
+move could not be made without taking their replacement. (D-052 is taken by the Shift range in
+the code on `main`, whose entry is still to be written.)
+
+- **What:** the palette's query box, a playlist name being renamed and the Look dialog's text
+  (the Custom accent's row and the open colour picker's hex field) get the shared field's whole
+  mouse: a click places the caret by the shaped text, Shift+click extends, a double click a word
+  and a triple click everything (the field counts its own clicks), a press in the box's padding
+  goes to the nearer end, a drag selects wherever the pointer goes and scrolls the text when held
+  past an end. A right press on the palette's query box opens its edit menu (Cut, Copy, Paste,
+  Select all, drawn by the palette over its card); Escape closes the menu, not the palette; a
+  middle press on the card closes it. A press the window lost lets go of each of them by the
+  widget's own `cancel` instead of a far-off release (mdplay's workaround that shared named).
+- **Not taken:** the rename's edit menu (a right or middle press inside still only places the
+  caret: the input's menu is the toolkit's `Cascade` in the toolkit's look, and mdplay's menus
+  are `ctxmenu`'s; the owner's call), the settings form's edit menu (the host would draw it),
+  the I-beam (mdplay has no text cursor), the colour picker's Apply and Cancel (opt-in; D-048's
+  pick-as-you-go stays), `host::Event::PressLost` (mdplay has its own loop: `WM_CAPTURECHANGED`
+  and a move without the button stand for it, as before).
+- **How:** `PaletteOpen::held` marks a left press of the palette's, so `cancel_drag` (run on
+  every move without the button) calls `Palette::cancel` only then: `cancel` also closes the
+  edit menu, which a plain move must not. The rename keeps a `FieldInput` and the `FieldArea` it
+  was last drawn in; its right or middle press is the input's press between two `cancel`s, so it
+  is no click of a run and leaves nothing held. The Look dialog is on `Form::pointer_press`,
+  `pointer_motion`, `pointer_release` and `cancel`. Every event's time is the frames' clock's
+  (a hand-moved clock in the tests). The edge scroll's deadlines join `moving.next` and step in
+  `frame_due`, as a row drag's do (D-036, D-043): no timer is added, and a field asks for a frame
+  only while a press is held past its end.
+- **Drawn differently:** none of mdplay's 149 shots changed between 48eedb8 and 01d2213; all 149
+  differ from 95bbf87's, by the shared vertical fitting of hinted outlines (shared PR #49, inside
+  PR #4's move): horizontal strokes, the hyphen and the baseline sit on whole pixels, nothing
+  moves sideways. Looked at in `playlist-grouped` magnified; the rest by their pixel counts only.
+  New shot `palette-edit-menu`.
+- **The pin:** `ui-rs` and `mockup/` move to 01d2213d0196c9c8d3259cbc73e92789db4a535a. `Cargo.lock`
+  adds and removes no package (332 both before and after): the three revs, and `mdshared-app`
+  and `mdshared-text` now list `libc` and `skrifa`, already in it. `mockup/` builds. The DLL
+  4644 KB: 4291 at 95bbf87 and 4577 at 48eedb8 (same code, the release build).
+- **Measured** (`vs-dui.ps1 -Items 20000 -Seconds 20 -Starts 3 -Runs 2`, a testbed-p7 of the
+  worktree's own, the final build): `ui_init` 12.15/12.50/12.97 and 13.51/13.09/25.36 ms against
+  D-049's 14.8/15.3 warm (nothing here is on the launch path; the 25.36 is one start); the window
+  up 19–42 ms against Default UI's 46–201; private memory +5.2/+4.9 MiB stopped, +7.1/+7.6
+  playing, +6.9/+7.2 paused (D-049 +5.3/+7.3/+7.2); CPU over 20 s stopped 16/16 ms, playing
+  188/156, paused 16/0 (Default UI 0/0, 1969/2516, 1594/2016). No cold first start captured. The
+  new shot paints in 2.23 ms (`palette-edit-menu`, a build without LTO).
+- Tests: ten new, each probed by reverting its fix: the palette's triple click, its lost press,
+  its edit menu (opened by a right press, kept by a plain move, closed by Escape and by a middle
+  press, not opened elsewhere on the card), its edge scroll on frames; the rename's drag and lost
+  press, its triple click and padding press, its right press (caret only, no drag, no double),
+  its edge scroll; the Look dialog's triple click and edge scroll. One test changed: the rename's
+  double click now presses first at the same place, as Windows sends it. 880 tests, 150 shots.
+
+Would overturn it: the owner wanting the edit menu on the rename or the Look dialog (drawn as
+mdplay's menus are, or the toolkit's), an I-beam, or the picker's Apply and Cancel.

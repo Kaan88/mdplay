@@ -148,6 +148,9 @@ impl App {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         self.seek_frame(now);
         self.row_drag_frame();
+        self.palette_frame(now);
+        self.rename_frame(now);
+        self.look_frame(now);
         if self.moving.anim_busy || self.row_drag.is_some() {
             self.dirty = true;
         }

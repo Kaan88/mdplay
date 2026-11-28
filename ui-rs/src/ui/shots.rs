@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 149] = [
+const NAMES: [&str; 150] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -144,6 +144,7 @@ const NAMES: [&str; 149] = [
     "backdrop-window-menu",
     "palette",
     "palette-query",
+    "palette-edit-menu",
     "palette-light",
     "palette-150",
     "dui-editing",
@@ -2012,6 +2013,15 @@ fn the_shots_render_and_each_state_looks_different() {
     }
     a.paint();
     shot("palette-query", &mut a);
+    // The query box's edit menu, opened by a right press on "play": Cut, Copy, Paste and Select
+    // all, drawn by the shared palette over its card (the shared pointer route).
+    let f = a.palette.as_ref().expect("open").palette.field_rect();
+    let (x, y) = ((f.x + f.w * 0.3) as i32, f.cy() as i32);
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    assert!(a.palette.as_ref().expect("open").palette.edit_menu_open());
+    a.paint();
+    shot("palette-edit-menu", &mut a);
     let mut a = palette(&|l| l.base.scheme = mdshared_ui::appearance::Scheme::Light);
     shot("palette-light", &mut a);
     let mut a = title_bar(1650, 1050, 1.5, &|_| {});

@@ -157,8 +157,13 @@ No version has been released yet: rename this section when the first one is, and
   held. Show now playing makes the playing playlist the active one and centres its row.
 - A marker where files dragged from Explorer would be added to the playlist, on an empty list too:
   the window is now OLE's drop target, so it sees the drag before the drop.
-- 851 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws 148 interface states to PNG without a
+- Fuller mouse editing in the text boxes: the command palette's search, a playlist name being
+  renamed and the Look dialog's text (the custom accent's, and the colour picker's hex) take a
+  drag that scrolls at the ends, a triple click for everything, Shift+click, and a click in the
+  box's margin; a right click in the palette's search offers Cut, Copy, Paste and Select all.
+  Text is drawn with its horizontal strokes on whole pixels, which makes it crisper.
+- 880 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws 150 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

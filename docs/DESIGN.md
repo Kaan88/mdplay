@@ -282,10 +282,17 @@ prototype.
   (`DefWindowProc`), AltGr types, Ctrl with a letter reaches its text field. Its caret does not
   blink (no timer, D-011). It offers only what is drawn, the title bar (L6) and the backdrop
   (L7) included.
-  Its number rows (`look::DRAGGABLE`) are dragged by their value (D-047): the pointer goes to
-  `Form::pointer_with` with the mouse message's Shift and Ctrl, each step a `Changed`; the
-  cursor is `Form::cursor_at` at `last_pointer` (nothing over the open colour picker, D-049); a
-  leave while a value is in hand is not passed
+  The pointer takes the form's opt-in pointer route (D-053): `look_press` is
+  `Form::pointer_press` (the event's time from the frames' clock, `gfx`, the scale),
+  `look_pointer` `pointer_motion`, `look_release` `pointer_release`, so a text row and the open
+  colour picker's hex field place the caret by the shaped text, take Shift and a press in their
+  padding, and count their own clicks (a triple click selects all); a text drag held past a
+  field's end scrolls on frames (`look_next`, `look_frame`). A press the window lost is
+  `Form::cancel` (`look_cancel`, from `cancel_drag`). The form's edit menu is not offered.
+  Its number rows (`look::DRAGGABLE`) are dragged by their value (D-047): a move goes to
+  `pointer_motion` with the mouse message's Shift and Ctrl (`pointer_with` for a number), each
+  step a `Changed`; the cursor is `Form::cursor_at` at `last_pointer` (nothing over the open
+  colour picker, D-049); a leave while a value is in hand is not passed
   on (`look_dragging`), or the far-off point would set the row's minimum.
   The Custom accent row is a colour row (`show_as_colour`, D-048): a swatch and the shared
   picker under it, whose picks come as the row's text; a leave while the picker is open is not
@@ -862,7 +869,15 @@ alone; other events through `refresh`. Input: `pls_mouse_down` (activate, start 
 `middle_down`/`middle_up` (`PlsRemove` on the same playlist), `pls_double_click` (rename, or
 create on the empty part), `pls_wheel`, `pls_right_down`/`pls_right_up` and `open_pls_menu`
 (a `Cascade` in `ctx`, with `pls_menu` naming its target and `MenuKey::Playlists(gen)` its
-entrance), `run_pls_menu`. The rename (`Rename`: the index, the field, its stops and area) takes
+entrance), `run_pls_menu`. The rename (`Rename`: the index, the field, its shared `FieldInput`
+and the `FieldArea` last drawn, D-053) takes a left press anywhere in its box (`rename_press`:
+the caret by the shaped text, Shift, a press in the padding at the nearer end, the input's own
+count of clicks, so a double click selects a word and a triple one the name), a held press's
+moves wherever the pointer is (`rename_drag_move`) and its release (`rename_release`); a drag held
+past an end scrolls on frames (`rename_next`, `rename_frame`), and `cancel_drag` lets go of it
+(`rename_let_go`). A right or middle press inside places the caret and nothing more
+(`rename_press_outside`: the run of clicks broken before and the press let go after); the
+input's edit menu is never opened. The rename takes
 keys and characters before anything but the Look dialog; F10 and Alt chords commit it and go on
 to their usual handlers (`rename_key` returns false, `alt_char` commits too). It commits on a
 press outside, Alt, a right press, the wheel and deactivation, is cancelled by Layout Editing
@@ -1042,12 +1057,21 @@ key no popup used to nothing while a dialog holds the keyboard, then to `host::k
 `PaletteOpen`; `run_actions` delivers latched events, builds with `mm_build_all(false)` and
 calls `show_palette` (neither copy builds while one is open), which keeps the generation in `PaletteOpen` (or the caller releases it
 when there is no command). `App`'s input entry points hand everything to the palette while it
-is open, after the Look dialog: `palette_key` (named keys and Ctrl+letters to `Palette::key`;
-an unused key closes it when it is the opener, and an unnamed key or chord is held unless Alt
-is down), `palette_char`, `palette_pointer`, `palette_press`/`palette_release`,
-`palette_wheel` (100 px a notch); `right_down` and `middle_down` close it outside the card (the
-right press also forgets a right press from before it opened) and `right_up` does nothing
-while it is open; `files_dropped` adds nothing; `closing_click` (the Look dialog's flag, made
+is open, after the Look dialog, on the palette's shared pointer route (D-053): `palette_key`
+(named keys and Ctrl+letters to `Palette::key_with_menu`, so an open edit menu takes them first
+and Shift+F10 opens it; an unused key closes the palette when it is the opener, and an unnamed
+key or chord is held unless Alt is down), `palette_char` (`key_with_menu` with the text),
+`palette_pointer` (`pointer_motion`), `palette_press`/`palette_release` (`pointer_press` with
+the press's modifiers and `clicks` for the card, `pointer_release`: the query box counts its own
+clicks, takes Shift and its padding, and drags), `palette_wheel` (100 px a notch);
+`palette_right_press` (`secondary_press`) opens the query box's edit menu (Cut, Copy, Paste,
+Select all, drawn by `Palette::draw` over the card) and closes the palette outside the card;
+`middle_down` closes the palette outside the card and the edit menu inside it
+(`palette_cancel`); the right press also forgets a right press from before it opened, and
+`right_up` does nothing while it is open. A held left press (`PaletteOpen::held`) is let go
+by `cancel_drag` (`palette_let_go`, `Palette::cancel`), only while held, since a plain move
+must not close the edit menu; the box's drag held past an end scrolls on frames
+(`palette_next`, `palette_frame`); `files_dropped` adds nothing; `closing_click` (the Look dialog's flag, made
 general) eats the rest of a click that closed it or ran a command; `popup_open` counts it, so the menu key, type-to-find and the
 double click do nothing under it; `alt_char` and `alt_tap` leave Alt to the system.
 `palette_outcome` queues `CtxRun` for a chosen command (no `CtxClose` before it, which would
@@ -1168,7 +1192,12 @@ maximized. In test mode nothing is read or written.
 Mouse: capture is set on button-down and released only **after** the button-up has been handled,
 because `ReleaseCapture` sends `WM_CAPTURECHANGED` synchronously, which would cancel the press that
 is about to complete. A drag or press is cancelled on `WM_CAPTURECHANGED` (capture went elsewhere)
-and by any `WM_MOUSEMOVE` without `MK_LBUTTON` (a missed button-up). In test mode, a posted click
+and by any `WM_MOUSEMOVE` without `MK_LBUTTON` (a missed button-up): `cancel_drag`, which gives the
+shared widgets their own answer to a lost press (`Form::cancel`, `Palette::cancel` while the
+palette holds a press, `FieldInput::cancel` while the rename drags; D-053). mdplay has its own
+window loop, so the toolkit host's `Event::PressLost` does not reach it; these messages stand for
+it. The shared text fields' drags held past a field's end step on the frame clock (D-043), each
+asking for a frame only while held there. In test mode, a posted click
 sets a flag so that the button-less move Windows sends on `SetCapture` counts as held.
 
 Keyboard: an open popup consumes only Esc (close), Up and Down (step), Enter (choose) and the bare

@@ -12,10 +12,10 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "48eedb886610709fa7b6732fdeb5c2197de55d31" }
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "48eedb886610709fa7b6732fdeb5c2197de55d31" }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "01d2213d0196c9c8d3259cbc73e92789db4a535a" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "01d2213d0196c9c8d3259cbc73e92789db4a535a" }
 # The backdrop setting's type (L7); already in the lock as mdshared-ui's own dependency.
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "48eedb886610709fa7b6732fdeb5c2197de55d31" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "01d2213d0196c9c8d3259cbc73e92789db4a535a" }
 # Album art: JPEG only (D-021). PNG is the pinned mdshared_text's own decoder. The same pin as
 # mdview uses; see docs/DECISIONS.md.
 zune-jpeg = "=0.5.15"

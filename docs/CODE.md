@@ -33,7 +33,7 @@ The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
 |---|---|
 | Rust | 1.99.1, `x86_64-pc-windows-msvc` (`README.md`, and `RUST_TOOLCHAIN` in `.github/workflows/ci.yml`). There is no `rust-toolchain` file: the installed toolchain is used, and this checkout has 1.99.1. |
 | Rust edition | 2024 (`ui-rs/Cargo.toml`). |
-| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app`, `rev = 95bbf875456cf62ebf1a6ea7e45cce9465f4a0eb` on `Kaan88/markdown-shared-rs`, all at the same commit (D-005): shared `main` after PR #30, the picker's cursor (D-049); `mockup/` pins the same. A local `[patch]` in a repository-root `.cargo/config.toml` (ignored by git) can stand in for an unpushed shared branch while both sides are built; none is in use. |
+| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app`, `rev = 01d2213d0196c9c8d3259cbc73e92789db4a535a` on `Kaan88/markdown-shared-rs`, all at the same commit (D-005): shared `main` of 2026-11-28, with `textfield::FieldInput`, the palette's and the settings forms' pointer routes and `cancel` (D-053); `mockup/` pins the same. A local `[patch]` in a repository-root `.cargo/config.toml` (ignored by git) can stand in for an unpushed shared branch while both sides are built; none is in use. |
 | windows-sys | 0.59, features: Foundation, Dwm, Gdi, LibraryLoader, HiDpi, KeyboardAndMouse, WindowsAndMessaging. |
 | Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
 | Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |
@@ -202,7 +202,7 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The 148 states, in the order they are rendered (the first of them here, the rest by group below):
+The 150 states, in the order they are rendered (the first of them here, the rest by group below):
 `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,
@@ -252,6 +252,9 @@ chips and the tabs; `layout-edit-menu` the layout menu on the playlist with Spli
 `layout-edit-confirm` the reset question in the banner; `layout-edit-150` `layout-edit` at 150%;
 `layout-edit-chip-hover` `layout-edit` with the pointer over the Playlist chip, drawn full while
 the others are faint.
+The command palette (D-038): `palette` open over a playing playlist, `palette-query` narrowed by
+"play", `palette-edit-menu` the query box's edit menu opened by a right press (Cut and Copy greyed
+with nothing selected, D-053), `palette-light`, `palette-150`.
 Hosted elements (D-039; the shots have no foobar2000, so a pane shows what stands in for its
 element): `dui-editing` Layout Editing Mode over a layout with a Peak meter and a Console, each pane
 named while its element is hidden; `dui-missing` a slot whose element is not installed and one

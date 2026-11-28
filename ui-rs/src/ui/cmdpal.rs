@@ -17,6 +17,9 @@ use mdshared_ui::palette::{Entry, Outcome, Palette as CmdPalette};
 pub(super) struct PaletteOpen {
     pub(super) palette: CmdPalette,
     pub(super) generation: u32,
+    /// A left press of the palette's is held (its release not yet seen), so a lost one can be
+    /// let go of (`palette_let_go`).
+    held: bool,
 }
 
 /// Between a command's menus and its name, in its label.
@@ -110,6 +113,7 @@ impl App {
         self.palette = Some(PaletteOpen {
             palette,
             generation,
+            held: false,
         });
         self.dirty = true;
         true
@@ -155,7 +159,12 @@ impl App {
         let Some(open) = self.palette.as_mut() else {
             return false;
         };
-        match open.palette.key(&name, lookform::key_mods(mods), None) {
+        // The query box's edit menu, when open, takes every key first (Escape closes it, not the
+        // palette); Shift+F10 opens it at the caret.
+        match open
+            .palette
+            .key_with_menu(&name, lookform::key_mods(mods), None, &mut self.gfx)
+        {
             Outcome::Unused => {
                 if is_opener(vk, mods) {
                     self.palette_close();
@@ -177,29 +186,46 @@ impl App {
         }
         let s = ch.to_string();
         if let Some(open) = self.palette.as_mut() {
-            let out = open
-                .palette
-                .key(&KeyName::Char(ch), Default::default(), Some(&s));
+            // An open edit menu drops typed text.
+            let out = open.palette.key_with_menu(
+                &KeyName::Char(ch),
+                Default::default(),
+                Some(&s),
+                &mut self.gfx,
+            );
             self.palette_outcome(out);
         }
         true
     }
 
+    /// The pointer moved: the rows' highlight, the query box's drag (wherever the pointer is
+    /// while the button is held) and its open edit menu's rows.
     pub(super) fn palette_pointer(&mut self, x: f32, y: f32) {
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         if self
             .palette
             .as_mut()
-            .is_some_and(|o| o.palette.pointer_move(x, y))
+            .is_some_and(|o| o.palette.pointer_motion((x, y), now, &mut self.gfx))
         {
             self.dirty = true;
         }
     }
 
     /// A left press (`clicks` 2 for a double click): in the card it is the palette's; outside it
-    /// closes the palette and does nothing else.
-    pub(super) fn palette_press(&mut self, x: f32, y: f32, clicks: u8) {
+    /// closes the palette and does nothing else. The query box counts its own clicks (a double
+    /// click selects a word, a triple one everything), takes Shift and a press in its padding,
+    /// and a press held in it is a drag: the shared pointer route.
+    pub(super) fn palette_press(&mut self, x: f32, y: f32, mods: Mods, clicks: u8) {
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         if let Some(open) = self.palette.as_mut() {
-            let out = open.palette.press(x, y, Default::default(), clicks);
+            let out = open.palette.pointer_press(
+                (x, y),
+                lookform::key_mods(mods),
+                clicks,
+                now,
+                &mut self.gfx,
+            );
+            open.held = true;
             // The rest of a click that closed it or ran a command is not the playlist's.
             self.closing_click = matches!(out, Outcome::Closed | Outcome::Chosen(_));
             self.palette_outcome(out);
@@ -207,10 +233,64 @@ impl App {
     }
 
     pub(super) fn palette_release(&mut self, x: f32, y: f32) {
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         if let Some(open) = self.palette.as_mut() {
-            let out = open.palette.release(x, y);
+            open.held = false;
+            let out = open.palette.pointer_release((x, y), now, &mut self.gfx);
             self.closing_click = matches!(out, Outcome::Closed | Outcome::Chosen(_));
             self.palette_outcome(out);
+        }
+    }
+
+    /// A right press while the palette is open: on the query box it opens the box's edit menu
+    /// (Cut, Copy, Paste, Select all), which the palette draws over its card; outside the card
+    /// it closes the palette, as a left press does; elsewhere on the card it does nothing.
+    pub(super) fn palette_right_press(&mut self, x: f32, y: f32) {
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+        if let Some(open) = self.palette.as_mut() {
+            let out = open.palette.secondary_press((x, y), now, &mut self.gfx);
+            self.palette_outcome(out);
+        }
+    }
+
+    /// A left press the window lost (capture taken, a button-up missed): the query box's drag
+    /// ends where it is and a pressed row or thumb chooses nothing. Only while a left press of
+    /// the palette's is held: `cancel_drag` runs on every move without the button, and the
+    /// shared `cancel` also closes the box's edit menu, which a plain move over it must not.
+    pub(super) fn palette_let_go(&mut self) {
+        let Some(open) = self.palette.as_mut() else {
+            return;
+        };
+        if std::mem::take(&mut open.held) && open.palette.cancel() {
+            self.dirty = true;
+        }
+    }
+
+    /// Closes the query box's edit menu (a press of another button on the card), and lets go
+    /// of anything held.
+    pub(super) fn palette_cancel(&mut self) {
+        if let Some(open) = self.palette.as_mut() {
+            open.held = false;
+            if open.palette.cancel() {
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// When the query box's drag, held past an end of the box, scrolls next: a frame (D-043).
+    /// None while nothing is held, so an open palette asks for no frames at rest.
+    pub(super) fn palette_next(&self) -> Option<std::time::Instant> {
+        self.palette.as_ref()?.palette.text_deadline()
+    }
+
+    /// A frame came: the query box's held drag scrolls a step when one is due.
+    pub(super) fn palette_frame(&mut self, now: std::time::Instant) {
+        if self
+            .palette
+            .as_mut()
+            .is_some_and(|o| o.palette.tick_text(now, &mut self.gfx))
+        {
+            self.dirty = true;
         }
     }
 

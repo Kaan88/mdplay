@@ -4186,6 +4186,63 @@ fn shift_click_in_the_custom_accent_field_extends_the_selection() {
 }
 
 #[test]
+fn a_triple_click_in_the_custom_accent_field_selects_all_of_it() {
+    use mdshared_ui::settings::Value;
+    const VK_DELETE: u32 = 0x2E;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (left, _, y) = custom_field_points(&a);
+    let (x, y) = ((left + 10.0) as i32, y as i32);
+    // Windows' order: down, up, the double-click message, up, the third down, up. The form's
+    // pointer route counts the clicks itself; the old press saw the third as a single click.
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.double_click(x, y);
+    a.mouse_up(x, y);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    assert!(a.key_down(VK_DELETE, Mods::NONE), "the dialog had the key");
+    assert_eq!(
+        a.look_form
+            .as_ref()
+            .expect("the dialog is open")
+            .value(crate::look::ID_CUSTOM),
+        Some(Value::Text(String::new())),
+        "the third click selected the whole text"
+    );
+}
+
+#[test]
+fn a_text_drag_held_past_the_custom_accent_fields_end_scrolls_on_frames() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (left, right, y) = custom_field_points(&a);
+    // A text longer than the field, typed at its end: the field scrolls to show the caret.
+    click(&mut a, right, y);
+    for ch in "0123456789".repeat(6).chars() {
+        assert!(a.char_in(ch));
+    }
+    a.paint();
+    assert_eq!(a.next_frame(), None, "the dialog at rest asks for no frame");
+    // A press near the field's left end held out past it scrolls the text back.
+    let (px, py) = ((left + 2.0) as i32, y as i32);
+    a.mouse_move(px, py, false);
+    a.mouse_down(px, py);
+    a.mouse_move_mods(px - 80, py, true, Mods::NONE);
+    a.paint();
+    let due = a.next_frame().expect("a frame for the next step");
+    assert_eq!(Some(due), a.look_next());
+    a.moving.clock.advance_ms(200);
+    a.frame_due();
+    assert!(a.dirty, "the step scrolled the text");
+    a.mouse_up(px - 80, py);
+    a.paint();
+    assert_eq!(a.next_frame(), None, "let go, nothing waits");
+}
+
+#[test]
 fn the_custom_accent_row_is_a_colour() {
     let mut a = app();
     a.choose(Choice::Look);

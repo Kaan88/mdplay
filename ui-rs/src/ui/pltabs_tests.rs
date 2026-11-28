@@ -242,7 +242,7 @@ fn a_press_in_the_field_moves_its_caret_and_stays_an_edit() {
         double(&mut a, p0);
     }
     a.paint();
-    let at = a.rename.as_ref().expect("editing").area;
+    let at = text_area(&a);
     a.pending.clear();
     // The field's left end: the caret goes before the first letter, the selection goes.
     let (x, y) = ((at.x + 1.0) as i32, at.cy() as i32);
@@ -252,10 +252,160 @@ fn a_press_in_the_field_moves_its_caret_and_stays_an_edit() {
     assert!(!r.field.has_selection());
     assert_eq!(r.field.caret(), (0, 0));
     assert!(a.pending.is_empty(), "nothing activated under it");
-    // A double click in it selects the word under it rather than starting over.
+    // A double click in it (its first press, then Windows' double-click message at the same
+    // place) selects the word under it rather than starting over.
     let (x, y) = ((at.x + 8.0) as i32, at.cy() as i32);
+    step(&mut a, 1000);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
     a.double_click(x, y);
     assert!(a.rename.as_ref().expect("editing").field.has_selection());
+}
+
+/// Starts renaming tab 1 by a double click and paints, so the field has been laid out; the
+/// clock then moves on, so the next press starts a run of clicks of its own.
+fn renaming() -> App {
+    let mut a = tabs_app(3);
+    let p0 = tab(&a, 1);
+    double(&mut a, p0);
+    a.paint();
+    a.pending.clear();
+    step(&mut a, 1000);
+    a
+}
+
+fn field(a: &App) -> &TextField {
+    &a.rename.as_ref().expect("editing").field
+}
+
+#[test]
+fn a_drag_in_the_name_selects_and_a_lost_press_lets_it_go() {
+    let mut a = renaming();
+    let at = text_area(&a);
+    let (l, r, y) = (
+        (at.x + 1.0) as i32,
+        (at.right() - 1.0) as i32,
+        at.cy() as i32,
+    );
+    a.mouse_down(l, y);
+    assert!(!field(&a).has_selection(), "the press placed the caret");
+    a.mouse_move(r, y, true);
+    assert!(field(&a).has_selection(), "the drag selected the name");
+    // The button-up was missed: the move back comes without it, and the drag is over.
+    a.mouse_move(l, y, false);
+    assert!(
+        field(&a).has_selection(),
+        "the selection the drag made stays"
+    );
+    assert!(
+        a.rename.is_some() && a.pending.is_empty(),
+        "{:?}",
+        queued(&a)
+    );
+}
+
+#[test]
+fn a_triple_click_selects_the_whole_name_and_a_press_in_the_padding_keeps_the_edit() {
+    let mut a = renaming();
+    let at = text_area(&a);
+    let frame = a
+        .rename
+        .as_ref()
+        .expect("editing")
+        .area
+        .expect("drawn")
+        .frame();
+    let y = at.cy() as i32;
+    // Between the box's edge and its text: the caret goes to the nearer end, the edit goes on.
+    let pad = ((frame.x + at.x) / 2.0) as i32;
+    assert!((pad as f32) < at.x && (pad as f32) > frame.x);
+    a.mouse_down(pad, y);
+    a.mouse_up(pad, y);
+    assert!(a.rename.is_some(), "a press in the box is the field's");
+    assert_eq!(field(&a).caret(), (0, 0));
+    assert!(!field(&a).has_selection());
+    step(&mut a, 1000);
+    let x = (at.x + 8.0) as i32;
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.double_click(x, y);
+    a.mouse_up(x, y);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    type_text(&mut a, "x");
+    assert_eq!(
+        field(&a).text(),
+        "x",
+        "the third click selected all of \"List 1\""
+    );
+}
+
+#[test]
+fn a_right_press_in_the_name_places_the_caret_and_starts_nothing() {
+    let mut a = renaming();
+    let at = text_area(&a);
+    let (l, r, y) = (
+        (at.x + 1.0) as i32,
+        (at.right() - 1.0) as i32,
+        at.cy() as i32,
+    );
+    a.right_down(l, y);
+    assert_eq!(field(&a).caret(), (0, 0), "the caret went to the press");
+    // No drag began: a move with a button down selects nothing.
+    a.mouse_move(r, y, true);
+    assert!(!field(&a).has_selection(), "a right press is no drag");
+    a.right_up(l, y, false);
+    assert!(
+        a.rename.is_some() && !a.popup_open(),
+        "no menu, still editing"
+    );
+    // A left click just before does not make the right press its double click.
+    step(&mut a, 1000);
+    let x = (at.x + 8.0) as i32;
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    assert!(!field(&a).has_selection(), "no word selected");
+}
+
+#[test]
+fn a_drag_held_past_the_names_end_scrolls_it_on_frames_and_nothing_waits_at_rest() {
+    let mut a = renaming();
+    type_text(&mut a, &"a long playlist name ".repeat(4));
+    a.paint();
+    assert_eq!(a.next_frame(), None, "an edit at rest asks for no frame");
+    let at = text_area(&a);
+    let y = at.cy() as i32;
+    // The caret is at the end and the text scrolled to show it; a press held out past the
+    // field's left end scrolls it back, a step per frame.
+    a.mouse_down((at.x + 4.0) as i32, y);
+    a.mouse_move((at.x - 60.0) as i32, y, true);
+    a.paint();
+    let due = a.next_frame().expect("a frame for the next step");
+    assert_eq!(Some(due), a.rename_next());
+    a.moving.clock.advance_ms(200);
+    a.frame_due();
+    assert!(a.dirty, "the step scrolled the name");
+    a.mouse_up((at.x - 60.0) as i32, y);
+    a.paint();
+    assert_eq!(a.next_frame(), None, "let go, nothing waits");
+}
+
+/// The rename field's text area as last drawn.
+fn text_area(a: &App) -> Rect {
+    a.rename
+        .as_ref()
+        .expect("editing")
+        .area
+        .expect("drawn")
+        .text()
+        .area
+}
+
+/// Moves the app's clock on by `ms`, so the next press is no click of the run before it.
+fn step(a: &mut App, ms: u64) {
+    a.moving.clock.advance_ms(ms);
 }
 
 #[test]

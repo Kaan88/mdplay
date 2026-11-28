@@ -531,3 +531,124 @@ fn a_second_request_while_it_is_open_builds_nothing() {
     assert!(fake::with(|h| h.calls.is_empty()), "no build, no close");
     assert_eq!(a.palette.as_ref().expect("open").generation, generation);
 }
+
+// ---- the query box on the shared pointer route ----
+
+/// The query box as last laid out: its left and right ends inside the frame, and its middle
+/// line, in client pixels at scale 1.
+fn query_box(a: &App) -> (i32, i32, i32) {
+    let f = a.palette.as_ref().expect("open").palette.field_rect();
+    ((f.x + 2.0) as i32, (f.right() - 2.0) as i32, f.cy() as i32)
+}
+
+fn query(a: &App) -> String {
+    a.palette
+        .as_ref()
+        .expect("open")
+        .palette
+        .query()
+        .to_string()
+}
+
+fn edit_menu_open(a: &App) -> bool {
+    a.palette.as_ref().expect("open").palette.edit_menu_open()
+}
+
+#[test]
+fn a_triple_click_in_the_query_box_selects_all_of_it() {
+    let mut a = opened();
+    type_text(&mut a, "play next");
+    a.paint();
+    let (_, right, y) = query_box(&a);
+    let x = right - 20;
+    // Windows' order: down, up, the double-click message, up, the third down, up.
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.double_click(x, y);
+    a.mouse_up(x, y);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    type_text(&mut a, "x");
+    assert_eq!(query(&a), "x", "the third click selected the whole query");
+    assert!(a.palette_open());
+}
+
+#[test]
+fn a_press_held_in_the_query_box_is_let_go_when_the_press_is_lost() {
+    let mut a = opened();
+    type_text(&mut a, "abcdef");
+    a.paint();
+    let (left, right, y) = query_box(&a);
+    // A press in the box's padding goes to the start of the text; the drag selects to the end.
+    a.mouse_down(left, y);
+    a.mouse_move(right, y, true);
+    // The button-up was missed: the next move comes without it. The drag ends where it was, so
+    // the move back to the start does not take the selection with it.
+    a.mouse_move(left, y, false);
+    type_text(&mut a, "x");
+    assert_eq!(query(&a), "x", "the selection the drag made was kept");
+}
+
+#[test]
+fn a_right_press_on_the_query_box_opens_its_edit_menu_and_escape_closes_only_the_menu() {
+    let mut a = opened();
+    type_text(&mut a, "play");
+    a.paint();
+    let (_, right, y) = query_box(&a);
+    let x = right - 20;
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    assert!(
+        edit_menu_open(&a),
+        "the box's Cut, Copy, Paste and Select all"
+    );
+    a.paint();
+    // A move over it with no button held leaves it open.
+    a.mouse_move(x + 6, y + 6, false);
+    assert!(edit_menu_open(&a), "a plain move keeps the menu");
+    // Escape is the menu's: the palette stays, with its query.
+    assert!(a.key_down(0x1B, Mods::NONE));
+    assert!(!edit_menu_open(&a), "Escape closed the menu");
+    assert!(a.palette_open(), "and not the palette");
+    assert_eq!(query(&a), "play");
+    // A middle press on the card closes it too, and nothing else.
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    assert!(edit_menu_open(&a));
+    a.middle_down(x, y);
+    assert!(
+        !edit_menu_open(&a),
+        "a press of another button closed the menu"
+    );
+    assert!(a.palette_open());
+    // A right press elsewhere on the card opens no menu.
+    let row = a.palette.as_ref().expect("open").palette.row_rect(0);
+    a.right_down(row.cx() as i32, row.cy() as i32);
+    assert!(!edit_menu_open(&a) && a.palette_open());
+}
+
+#[test]
+fn a_drag_held_past_the_query_boxs_end_asks_for_frames_only_while_held() {
+    let mut a = opened();
+    type_text(&mut a, &"a long command name ".repeat(6));
+    a.paint();
+    assert_eq!(
+        a.next_frame(),
+        None,
+        "an open palette at rest asks for no frame"
+    );
+    let (left, _, y) = query_box(&a);
+    // The caret is at the end, the text scrolled to show it; a press near the box's left end
+    // held out past it scrolls the text back, a step per frame.
+    a.mouse_down(left + 20, y);
+    a.mouse_move(left - 60, y, true);
+    a.paint();
+    let due = a.next_frame().expect("a frame for the next step");
+    assert_eq!(Some(due), a.palette_next());
+    a.moving.clock.advance_ms(200);
+    a.frame_due();
+    assert!(a.dirty, "the step scrolled the text");
+    a.mouse_up(left - 60, y);
+    a.paint();
+    assert_eq!(a.next_frame(), None, "let go, nothing waits");
+}

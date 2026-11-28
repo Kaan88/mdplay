@@ -1810,10 +1810,22 @@ impl App {
             self.vis_rest();
         }
         let seek_next = self.seek_schedule(seek_at);
-        self.moving.next = [anim_next, self.row_drag_next(), vis_next, seek_next]
+        // So do the shared text fields' drags held past a field's end: the palette's query box,
+        // a name being edited and the Look dialog's text, each only while its press is held.
+        let field_next = [self.palette_next(), self.rename_next(), self.look_next()]
             .into_iter()
             .flatten()
             .min();
+        self.moving.next = [
+            anim_next,
+            self.row_drag_next(),
+            vis_next,
+            seek_next,
+            field_next,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         self.dirty = false;
     }
 
@@ -1882,6 +1894,10 @@ impl App {
         // nothing later.
         self.right_armed = false;
         self.look_cancel();
+        // The palette's query box and a name being edited let go of their drag (and the box's
+        // edit menu closes): the shared fields' own answer to a lost press.
+        self.palette_let_go();
+        self.rename_let_go();
         if self.edit_drag.take().is_some() || self.edit_press.take().is_some() {
             self.dirty = true;
         }
@@ -1972,6 +1988,10 @@ impl App {
         }
         if self.palette.is_some() {
             self.palette_pointer(x, y);
+            return;
+        }
+        // A press held in a name being edited drags its selection, wherever the pointer goes.
+        if self.rename_drag_move(x, y) {
             return;
         }
         if self.edit_menu.is_some() {
@@ -2114,12 +2134,12 @@ impl App {
             return;
         }
         if self.palette.is_some() {
-            self.palette_press(x, y, 1);
+            self.palette_press(x, y, mods, 1);
             return;
         }
         // A name being edited takes a press in its field; anywhere else the press keeps the name
         // typed and goes on.
-        if self.rename_press_outside(x, y) {
+        if self.rename_press(x, y, mods) {
             return;
         }
         if self.edit_menu.is_some() {
@@ -2271,11 +2291,12 @@ impl App {
             return;
         }
         if self.palette.is_some() {
-            self.palette_press(px as f32 / self.scale, py as f32 / self.scale, 2);
+            self.palette_press(px as f32 / self.scale, py as f32 / self.scale, mods, 2);
             return;
         }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
-        if self.rename_double(x, y) {
+        // The field counts its own clicks: this second press selects a word there.
+        if self.rename_press(x, y, mods) {
             return;
         }
         self.mouse_down(px, py);
@@ -2350,6 +2371,9 @@ impl App {
         }
         if self.palette.is_some() {
             self.palette_release(x, y);
+            return;
+        }
+        if self.rename_release(x, y) {
             return;
         }
         if self.edit_menu.is_some() {
@@ -2765,16 +2789,15 @@ impl App {
         if self.look_form.is_some() {
             return;
         }
-        // The palette too; a right press outside its card closes it, as a left one does.
+        // The palette too; a right press outside its card closes it, as a left one does, and one
+        // on its query box opens the box's edit menu.
         if self.palette.is_some() {
             // Its release must not act on a press from before the palette opened.
             self.pls_right = None;
             self.tool_right = None;
             self.right_armed = false;
             let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
-            if !self.palette_covers(x, y) {
-                self.palette_close();
-            }
+            self.palette_right_press(x, y);
             return;
         }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);

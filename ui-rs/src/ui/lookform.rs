@@ -23,21 +23,47 @@ impl App {
         self.look_form.is_some()
     }
 
+    /// The pointer moved: a held number's value (its pace following Shift), a text drag in a
+    /// row or in the colour picker's hex field (wherever the pointer is), the hover.
     pub(super) fn look_pointer(&mut self, x: f32, y: f32, mods: Mods) {
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         let Some(f) = &mut self.look_form else {
             return;
         };
-        let out = f.pointer_with(x, y, key_mods(mods));
+        let out = f.pointer_motion((x, y), key_mods(mods), now, &mut self.gfx);
         self.look_outcome(out);
     }
 
+    /// A left press (`clicks` 2 for Windows' double click). On the shared form's pointer route:
+    /// a text row and the colour picker's hex field place the caret by the shaped text, take
+    /// Shift, a press in their padding, and count their own clicks (a double click a word, a
+    /// triple one everything); every other control answers as `press` does.
     pub(super) fn look_press(&mut self, x: f32, y: f32, mods: Mods, clicks: u8) {
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+        let scale = self.scale;
         let Some(f) = &mut self.look_form else {
             return;
         };
-        let out = f.press(x, y, key_mods(mods), clicks);
+        let out = f.pointer_press((x, y), key_mods(mods), clicks, now, &mut self.gfx, scale);
         self.closing_click = matches!(out, Outcome::Closed);
         self.look_outcome(out);
+    }
+
+    /// When a text drag held past a field's end scrolls next (a frame, D-043); none while
+    /// nothing is held.
+    pub(super) fn look_next(&self) -> Option<std::time::Instant> {
+        self.look_form.as_ref()?.text_scroll_deadline()
+    }
+
+    /// A frame came: a text drag held past a field's end scrolls a step when one is due.
+    pub(super) fn look_frame(&mut self, now: std::time::Instant) {
+        if self
+            .look_form
+            .as_mut()
+            .is_some_and(|f| f.tick_text_scroll(now, &mut self.gfx))
+        {
+            self.dirty = true;
+        }
     }
 
     /// Whether the open form has a number value in hand (a drag under way). The form has no
@@ -58,21 +84,23 @@ impl App {
             .is_some_and(|f| f.colour_open().is_some())
     }
 
-    /// A press in the dialog that lost its release (capture lost, a button-up missed): ended off
-    /// every control, so a scrollbar or text drag does not carry on with the button up. A value
-    /// in hand keeps what it was dragged to: the form's release does not read the place.
+    /// A press in the dialog that lost its release (capture lost, a button-up missed): the
+    /// shared form's `cancel`, so a scrollbar or text drag does not carry on with the button up,
+    /// a pressed control does not act and a dropdown's pressed item is not chosen. A value in
+    /// hand keeps what it was dragged to, reported as a release reports it.
     pub(super) fn look_cancel(&mut self) {
         if let Some(f) = &mut self.look_form {
-            let out = f.release(-1.0e6, -1.0e6);
+            let out = f.cancel();
             self.look_outcome(out);
         }
     }
 
     pub(super) fn look_release(&mut self, x: f32, y: f32) {
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         let Some(f) = &mut self.look_form else {
             return;
         };
-        let out = f.release(x, y);
+        let out = f.pointer_release((x, y), now, &mut self.gfx);
         self.look_outcome(out);
     }
 
