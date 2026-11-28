@@ -334,10 +334,16 @@ fn a_triple_click_selects_the_whole_name_and_a_press_in_the_padding_keeps_the_ed
     let x = (at.x + 8.0) as i32;
     a.mouse_down(x, y);
     a.mouse_up(x, y);
+    a.cancel_drag();
+    a.mouse_move(x, y, false);
     a.double_click(x, y);
     a.mouse_up(x, y);
+    a.cancel_drag();
+    a.mouse_move(x, y, false);
+    assert_eq!(field(&a).selected_text(), "List");
     a.mouse_down(x, y);
     a.mouse_up(x, y);
+    a.cancel_drag();
     type_text(&mut a, "x");
     assert_eq!(
         field(&a).text(),
@@ -347,7 +353,7 @@ fn a_triple_click_selects_the_whole_name_and_a_press_in_the_padding_keeps_the_ed
 }
 
 #[test]
-fn a_right_press_in_the_name_places_the_caret_and_starts_nothing() {
+fn a_right_press_in_the_name_places_a_lone_caret_and_opens_only_its_edit_menu() {
     let mut a = renaming();
     let at = text_area(&a);
     let (l, r, y) = (
@@ -355,6 +361,8 @@ fn a_right_press_in_the_name_places_the_caret_and_starts_nothing() {
         (at.right() - 1.0) as i32,
         at.cy() as i32,
     );
+    a.mouse_down(r, y);
+    a.mouse_up(r, y);
     a.right_down(l, y);
     assert_eq!(field(&a).caret(), (0, 0), "the caret went to the press");
     // No drag began: a move with a button down selects nothing.
@@ -362,9 +370,11 @@ fn a_right_press_in_the_name_places_the_caret_and_starts_nothing() {
     assert!(!field(&a).has_selection(), "a right press is no drag");
     a.right_up(l, y, false);
     assert!(
-        a.rename.is_some() && !a.popup_open(),
-        "no menu, still editing"
+        a.rename.is_some() && a.rename_menu_open(),
+        "the field menu, still editing"
     );
+    a.key_down(0x1B, Mods::NONE);
+    assert!(a.rename.is_some() && !a.rename_menu_open());
     // A left click just before does not make the right press its double click.
     step(&mut a, 1000);
     let x = (at.x + 8.0) as i32;
@@ -373,6 +383,103 @@ fn a_right_press_in_the_name_places_the_caret_and_starts_nothing() {
     a.right_down(x, y);
     a.right_up(x, y, false);
     assert!(!field(&a).has_selection(), "no word selected");
+}
+
+#[test]
+fn the_rename_menu_preserves_selection_and_takes_keys_and_clicks_before_the_field() {
+    let mut a = renaming();
+    let at = text_area(&a);
+    let (x, y) = (at.cx() as i32, at.cy() as i32);
+    a.right_down(x, y);
+    assert!(field(&a).has_selection());
+    a.char_in('x');
+    assert_eq!(field(&a).text(), "List 1", "menu takes typed text");
+    a.mouse_down(4, 4);
+    a.mouse_up(4, 4);
+    assert!(
+        a.rename.is_some() && !a.rename_menu_open(),
+        "outside only dismisses"
+    );
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    assert!(!field(&a).has_selection());
+    assert!(a.key_down(
+        0x79,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        }
+    ));
+    assert!(a.rename_menu_open(), "Shift+F10 opens the edit menu");
+    a.key_down(0x23, Mods::NONE); // End highlights Select all.
+    a.key_down(0x0D, Mods::NONE);
+    assert!(
+        field(&a).has_selection(),
+        "Enter runs Select all, not rename commit"
+    );
+    assert!(!a.rename_menu_open());
+    a.key_down(0x5D, Mods::NONE);
+    assert!(a.rename_menu_open(), "the Menu key also opens it");
+    a.close_popups_on_deactivate();
+    assert!(a.rename.is_none());
+}
+
+#[test]
+fn the_rename_field_uses_an_ibeam_but_its_menu_does_not() {
+    let mut a = renaming();
+    let at = text_area(&a);
+    let (x, y) = (at.cx() as i32, at.cy() as i32);
+    a.mouse_move(x, y, false);
+    assert_eq!(a.cursor(), Cursor::Text);
+    a.mouse_move(10, 10, false);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+    a.mouse_move(x, y, false);
+    a.right_down(x, y);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn the_rename_menu_copies_cuts_and_pastes_without_committing() {
+    use mdshared_ui::platform::clipboard_text;
+    crate::test_clipboard::clear();
+    let mut a = renaming();
+    let at = text_area(&a);
+    let (x, y) = (at.cx() as i32, at.cy() as i32);
+    a.right_down(x, y);
+    a.key_down(0x24, Mods::NONE); // Home: Cut
+    a.key_down(0x28, Mods::NONE); // Down: Copy
+    a.key_down(0x0D, Mods::NONE);
+    assert_eq!(clipboard_text().as_deref(), Some("List 1"));
+    assert_eq!(field(&a).text(), "List 1", "Copy keeps the text");
+    a.right_down(x, y);
+    a.key_down(0x24, Mods::NONE);
+    a.key_down(0x0D, Mods::NONE);
+    assert!(field(&a).is_empty(), "Cut removes the selected name");
+    a.right_down(x, y);
+    a.key_down(0x24, Mods::NONE); // Only Paste is enabled
+    a.key_down(0x0D, Mods::NONE);
+    assert_eq!(field(&a).text(), "List 1");
+    assert!(!a.rename_menu_open());
+    crate::test_clipboard::clear();
+}
+
+#[test]
+fn a_caret_in_the_rename_blinks_only_during_an_unselected_visible_edit() {
+    let mut a = renaming();
+    a.caret_period_for_test(Some(std::time::Duration::from_millis(500)));
+    a.paint();
+    assert_eq!(a.caret_next(), None, "a selection has no caret");
+    a.key_down(0x27, Mods::NONE);
+    a.paint();
+    assert!(a.caret_next().is_some());
+    let on = a.bitmap().pixels.clone();
+    a.moving.clock.advance_ms(500);
+    a.frame_due();
+    assert!(a.dirty);
+    a.paint();
+    assert_ne!(a.bitmap().pixels, on, "the rename draws the off phase");
+    a.key_down(0x1B, Mods::NONE);
+    assert_eq!(a.next_frame(), None, "closing the field stops its deadline");
 }
 
 #[test]

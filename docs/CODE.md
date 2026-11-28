@@ -10,7 +10,7 @@ are the ones in `scripts/` and `tests/`; the names and arguments below are their
 
 | Path | What it holds |
 |---|---|
-| `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v2`, `src/host.cpp` the SDK wrappers, callbacks and album groups, `src/mdplay_abi.h` the C ABI, `src/pure.h` the shim's SDK-free arithmetic and `src/pure_test.cpp` its test program (not in the DLL), `src/dui.cpp` and `src/dui.h` the Default UI elements mdplay hosts (catalogue, instances, their saved configurations), `src/vis.cpp` and `src/vis.h` the visualisation stream the spectrum reads, `src/timing.h` the timing sink, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
+| `component/` | The C++ shim (MSVC, foobar2000 SDK). `src/ui.cpp` the `user_interface_v3` (D-057), `src/host.cpp` the SDK wrappers, callbacks and album groups, `src/mdplay_abi.h` the C ABI, `src/pure.h` the shim's SDK-free arithmetic and `src/pure_test.cpp` its test program (not in the DLL), `src/dui.cpp` and `src/dui.h` the Default UI elements mdplay hosts (catalogue, instances, their saved configurations), `src/vis.cpp` and `src/vis.h` the visualisation stream the spectrum reads, `src/timing.h` the timing sink, `foo_ui_mdplay.vcxproj`, `Directory.Build.targets` (static CRT, `/MT`). |
 | `ui-rs/` | The Rust staticlib `mdplay-ui`, its own `[workspace]`. `win.rs` the window and messages, `ui.rs` state, toolbar geometry, painting and input, `layout.rs` the layout tree and its text format with `layout/edit.rs` (the tree edits), `layout/dock.rs` (drop zones and drag handles) and `layout/history.rs` (undo), `playlist.rs` the playlist element with `playlist/columns.rs` (the column model and its geometry), `playlist/rows.rs` (the row map) and `playlist/view.rs` (the grouping presets and their saved text, D-059), `ui/plhead.rs` the column header's sorting and menu with `ui/plhead_tests.rs` (D-058), `ctxmenu.rs` the right-click menu's cascade of levels with `ctxmenu/tests.rs`, `art.rs` album art decoding, fitting and the thumbnail cache with `art/tests.rs`, `ui/edit.rs` Layout Editing Mode in the window, `ui/tests.rs`, `layout/tests.rs`, `layout/edit/tests.rs`, `layout/dock/tests.rs`, `layout/history/tests.rs` and `playlist/tests.rs` the unit tests, `ui/shots.rs` the shot runner, `host.rs` safe wrappers of the C ABI plus a fake host, `lib.rs` the exported `mdp_ui_*` (`mdp_ui_art_decode` the one called off the main thread), `theme.rs` the colours and the `Skin` each paint reads, `look.rs` the saved look and its dialog's rows with `look/tests.rs`, `ui/lookform.rs` the Look dialog in the window, `ui/caption.rs` the title bar mdplay draws with `ui/caption_tests.rs`, `ui/frost.rs` the backdrop behind the bars with `ui/frost_tests.rs`, `ui/find.rs` type-to-find in the playlist with `ui/find_tests.rs`, `ui/rowdrag.rs` dragging rows and dropped files with `ui/rowdrag_tests.rs`, `playlists.rs` foobar2000's playlists and the geometry of their tabs and manager with `playlists/tests.rs`, `ui/pltabs.rs` the tabs and the manager in the window with `ui/pltabs_tests.rs`, `ui/cmdpal.rs` the command palette over the main menu with `ui/cmdpal_tests.rs`, `ui/dui.rs` foobar2000's Default UI elements hosted in the layout's panes with `ui/dui_tests.rs`, `spectrum.rs` the spectrum and peak meter (bands, motion, drawing) with `spectrum/tests.rs`, `ui/vis.rs` when it reads and paints with `ui/vis_tests.rs`, `frameclock.rs` the frame clock's thread with `frameclock/tests.rs`, `ui/seek.rs` the seek bar's run between reads and its row painted alone (D-043). |
 | `scripts/` | `fetch_sdk.ps1`, `build.ps1`, `check_dll.ps1`, `testbed.ps1`, `install.ps1`, `start-testbed.ps1`, `stop-testbed.ps1`, `post.ps1`, `screenshot.ps1`, `testbed-resize.ps1`, `measure.ps1`, `test-wavs.ps1`, `test-shim.ps1`; `seed/config.sqlite` (the profile that selects mdplay). |
 | `tests/` | `shots.ps1`, the shot runner's wrapper. |
@@ -57,6 +57,8 @@ on the first run.
 `build.ps1` runs `fetch_sdk.ps1`, then `cargo build --release` in `ui-rs/`, then MSBuild on
 `component/foo_ui_mdplay.vcxproj` (`/p:Configuration=Release /p:Platform=x64`), then packages
 `dist\foo_ui_mdplay.fb2k-component` with the DLL under `x64\` so an x86 foobar2000 ignores it.
+Cargo and MSBuild use `ui-rs/target` by default. If `CARGO_TARGET_DIR` is set, both use it;
+a relative path is resolved from `ui-rs/`.
 Debug is not offered: a Debug MSBuild configuration would mix `/MTd` with the release Rust lib.
 
 `scripts/check_dll.ps1` runs `dumpbin /dependents` on the DLL, fails if anything imports the C++
@@ -208,7 +210,7 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The 169 states, in the order they are rendered (the first of them here, the rest by group below):
+The 190 states, in the order they are rendered (the first of them here, the rest by group below):
 `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,

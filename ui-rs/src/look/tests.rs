@@ -37,6 +37,58 @@ fn keys_it_does_not_know_survive_a_save() {
 }
 
 #[test]
+fn maximum_status_script_all_colours_and_escaped_extra_keys_fit_a_saved_look() {
+    // Both of these used to fit the unescaped extra-key budget, but together
+    // would leave no room for a maximal script (let alone all the palette keys).
+    let mut look = Look::parse(&format!(
+        "mdplay-look 1\nfuture-one {}\nfuture-two {}\n",
+        "%25".repeat(330),
+        "%25".repeat(650)
+    ));
+    assert_eq!(look.extra, [("future-one".into(), "%".repeat(330))]);
+    look.colours = COLOURS.iter().map(|&name| (name, [31, 71, 131])).collect();
+    for (id, value) in [
+        (ID_RADIUS, 10),
+        (ID_SHADOW, 100),
+        (ID_MENU_ROW, 34),
+        (ID_SUBMENU_DELAY, MAX_SUBMENU_DELAY as i32),
+        (ID_PANE_FROST, 100),
+        (ID_PLAYLIST_FROST, 100),
+    ] {
+        look.set(id, &Value::Number(value));
+    }
+    look.set(ID_STATUS_MARKS, &Value::Bool(false));
+    look.set(ID_STATUS_FORMAT, &Value::Text("%".repeat(513)));
+    let text = look.to_text();
+    assert!(text.len() <= MAX_TEXT, "saved look: {} bytes", text.len());
+    assert_eq!(look.status.script(), "%".repeat(512));
+    assert_eq!(Look::parse(&text), look);
+
+    let dir = std::env::temp_dir().join(format!("mdplay-status-look-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("max.mdlook");
+    std::fs::write(&file, &text).unwrap();
+    let reopened = Look::read_file(&file).and_then(|text| Look::from_file(&text));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(reopened, Some(look));
+}
+
+#[test]
+fn hand_written_status_fields_and_percent_literals_survive_import_and_export() {
+    let script = "%date% %added% | %da | %41 | %0d | ü";
+    let look =
+        Look::from_file(&format!("  mdplay-look 1\r\n  status-format {script}\r\n")).unwrap();
+    assert_eq!(look.status.script(), script);
+    let saved = look.to_text();
+    assert!(saved.contains("status-format %25date%25 %25added%25"));
+    assert_eq!(Look::from_file(&saved), Some(look));
+
+    let normalized = tidy("mdplay-look 1\nstatus-format x%25y%0Az%0Dw%ab\n");
+    let pairs = appearance::parse(&normalized, NAME).unwrap().1;
+    assert_eq!(pairs, [("status-format".into(), "x%y\nz\rw%ab".into())]);
+}
+
+#[test]
 fn bad_values_keep_the_default_and_garbage_never_panics() {
     let text = Look::default()
         .to_text()

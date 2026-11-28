@@ -116,26 +116,33 @@ fn the_arrow_stays_through_the_sorts_own_event_and_goes_with_the_next_change() {
 #[test]
 fn a_locked_playlist_is_not_sorted_and_the_status_bar_says_so_until_the_next_press() {
     let mut a = titled_app(10);
+    // The status bar's own segments (D-074): the playlist's totals on the right.
+    fake::with(|h| h.status_lengths = Some(vec![60.0; 10]));
+    a.event(host::EV_PLAYLIST, 0.0);
+    let before = (a.status_text().to_string(), a.status_right(true));
+    assert!(!before.1.is_empty(), "segments shown");
     fake::with(|h| h.pl_sort_answer = Some(-1));
     let t = head_point(&a, 3);
     click(&mut a, t);
     a.apply_actions();
     assert_eq!(a.playlist.sorted(), None, "no arrow");
     assert_eq!(fake::with(|h| h.pl.first().cloned()), Some("Item 0".into()));
+    // The note takes the whole bar: the segments step aside while it shows.
     assert_eq!(a.status_text(), plhead::LOCKED_NOTE);
-    // The next press anywhere takes the note away.
+    assert_eq!(a.status_right(true), "");
+    // The next press anywhere takes the note away, and the segments come back.
     let r = a.playlist_rect().expect("rows");
     a.mouse_down(r.cx() as i32, r.cy() as i32);
     a.mouse_up(r.cx() as i32, r.cy() as i32);
     a.pending.clear();
-    assert_eq!(a.status_text(), STATUS_STOPPED);
+    assert_eq!((a.status_text().to_string(), a.status_right(true)), before);
     // Nothing to sort and a failure leave no note and no arrow.
     for code in [0, -2] {
         fake::with(|h| h.pl_sort_answer = Some(code));
         click(&mut a, t);
         a.apply_actions();
         assert_eq!(a.playlist.sorted(), None);
-        assert_eq!(a.status_text(), STATUS_STOPPED);
+        assert_eq!((a.status_text().to_string(), a.status_right(true)), before);
     }
 }
 

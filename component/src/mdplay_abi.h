@@ -51,6 +51,8 @@ enum mdp_event {
     MDP_EV_TRACK_INFO = 14, // the playing item's info changed (a tag or statistics write, a stream
                             // title): re-read what is drawn; the item itself is the same one, so
                             // nothing follows it (D-050). value unused (0)
+    MDP_EV_STATUS_TOTAL = 15, // a worker completed: read the current count and duration again
+    MDP_EV_STATUS_FLAGS = 16, // Stop after current configuration changed
 };
 // MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
 #define MDP_EV_SELECTION_FOCUS 1
@@ -73,6 +75,8 @@ void    mdp_host_order_set(int32_t index);
 
 // Formats `script` against the now-playing track (compiled scripts are cached). -1: nothing playing.
 int32_t mdp_host_format_playing(const char* script, char* buf, int32_t cap);
+// As above, but uses the status editor's own draft and fallback cache slots.
+int32_t mdp_host_format_status(const char* script, int32_t fallback, char* buf, int32_t cap);
 
 // ---- the active playlist (the playlist view) -----------------------------------------------
 // Read index by index, so the view asks only for the rows it draws. A playlist item's text is
@@ -80,6 +84,12 @@ int32_t mdp_host_format_playing(const char* script, char* buf, int32_t cap);
 int32_t mdp_host_pl_count(void);                            // items in the active playlist, 0 if none
 int32_t mdp_host_pl_focus(void);                            // the focused item, -1 when none
 int32_t mdp_host_pl_playing(void);                          // the item playing in the active playlist, -1
+// For the status bar, not the paint path: 1 for a selection of two or more, 0 for the whole
+// active playlist, -1 for no active playlist or failure. The count is immediate; seconds is
+// -1 until the total is ready (or on failure). A large total runs on a worker.
+int32_t mdp_host_status_total(int32_t* count, double* seconds);
+// Bit 0: the active playlist has a lock; bit 1: Stop after current is on.
+uint32_t mdp_host_status_flags(void);
 // ---- columns and album groups (Phase 3 slice 2a, D-017, D-018) --------------------------------
 #define MDP_ROW_SCRIPTS_MAX 16      // scripts one mdp_host_pl_format_row call takes at most
 #define MDP_CELL_MAX        1024    // bytes one formatted text may take in a row, its NUL included
@@ -118,11 +128,12 @@ int32_t mdp_host_pl_group_text(int32_t index, const char* script, char* buf, int
 // playlist's item count (-1 on failure). The view reads only the window it shows.
 // `selected` optionally receives 1 if the focused row is the playlist's sole selection, else 0.
 int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap, uint8_t* selected);
-// Selects item `index` alone, focuses it and makes foobar2000 show it; plays it.
+// Selects item `index` alone, focuses it and makes foobar2000 show it.
 void    mdp_host_pl_select(int32_t index);
 // Make the items `first .. first + count - 1` the whole selection and focus one of them, in one
-// call: Shift with the list keys and a Shift click (D-052). `focus` is used when it is inside that
-// range and `first` when it is not.
+// call: Shift with the list keys and a Shift click (D-052). `count` is clamped to the end
+// of the playlist; an out-of-range `first` or a nonpositive `count` does nothing. `focus`
+// is used when it is inside the clamped range and `first` when it is not.
 void    mdp_host_pl_select_range(int32_t first, int32_t count, int32_t focus);
 void    mdp_host_pl_play(int32_t index);
 
@@ -297,6 +308,14 @@ void    mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uin
                            int32_t dark, int32_t font_px);
 // Layout Editing Mode on (1) or off (0): what an element's is_edit_mode_enabled answers.
 void    mdp_host_dui_edit_mode(int32_t on);
+// Whether the elements' windows must be opaque to the compositor (D-057): on (1) while mdplay's
+// window has a backdrop, which makes DWM honour every pixel's alpha, and GDI leaves alpha 0. On,
+// each element's own window is made a layered child at full opacity (live ones now, new ones as
+// they are made); off, the style mdplay added is taken away again.
+void    mdp_host_dui_opaque(int32_t on);
+// 1 when `wnd` is a hosted element's window or one of its descendants, enabled; else 0. What a
+// window kept to give the keyboard back to must still be (D-057).
+int32_t mdp_host_dui_owns(void* wnd);
 
 // ---- the visualisation stream (Phase 4, D-040) ---------------------------------------------
 #define MDP_VIS_FFT     2048           // the FFT size asked for: MDP_VIS_BINS bins

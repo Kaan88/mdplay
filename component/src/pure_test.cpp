@@ -10,6 +10,8 @@
 #include <cmath>
 #include <limits>
 #include "pure.h"
+#include "status_totals.h"
+#include "titleformat_cache.h"
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -850,7 +852,215 @@ static void check_dui_cfgs() {
     CHECK(dui_cfgs_parse(w.data(), w.size(), back) && back.size() == 1 && back[0].guid == b);
 }
 
+struct test_abort {
+    bool stopped = false;
+    void abort() { stopped = true; }
+};
+
+using test_status = status_totals<test_abort>;
+
+static void check_status_totals() {
+    test_status totals;
+    const auto playlist = totals.all.version;
+    const auto selection = totals.selected.version;
+    CHECK(totals.finish(false, playlist, 100.0));
+    totals.invalidate(false);
+    CHECK(totals.all.ready && totals.all.seconds == 100.0);
+    CHECK(!totals.finish(true, selection, 89.0));
+    CHECK(!totals.selected.ready);
+    CHECK(totals.finish(true, totals.selected.version, 70.0));
+    totals.invalidate(true);
+    CHECK(!totals.all.ready && !totals.selected.ready);
+    CHECK(!totals.finish(false, playlist, 100.0));
+    CHECK(status_duration(7.0, 4.0) == 11.0);
+    CHECK(status_duration(7.0, -1.0) == 7.0);
+    CHECK(status_duration(7.0, std::numeric_limits<double>::infinity()) == 7.0);
+    CHECK(status_duration(7.0, std::numeric_limits<double>::quiet_NaN()) == 7.0);
+    CHECK(!status_uses_selection(0) && !status_uses_selection(1) && status_uses_selection(2));
+    CHECK(status_sums_inline(256) && !status_sums_inline(257) && !status_sums_inline(20000));
+}
+
+static void check_status_jobs() {
+    using action = test_status::action;
+    test_status totals;
+    CHECK(totals.request(false, 100000) == action::start);
+    auto lost = totals.start(false);
+    CHECK(totals.request(false, 100000) == action::wait);
+    CHECK(totals.request(true, 3) == action::inline_sum);
+    CHECK(totals.finish(true, totals.selected.version, 720.0));
+    CHECK(totals.request(true, 3) == action::cached);
+    CHECK(totals.request(false, 100000) == action::wait);
+    lost->failed_to_post();
+    CHECK(totals.request(false, 100000) == action::start);
+    auto retry = totals.start(false);
+    CHECK(!totals.complete(lost, 123.0).installed);
+    CHECK(totals.request(false, 100000) == action::wait);
+    const auto failed = totals.complete(retry, -1);
+    CHECK(!failed.installed && !failed.notify);
+    CHECK(!totals.all.ready && totals.request(false, 100000) == action::start);
+    auto other_scope = totals.start(false);
+    totals.invalidate(false);
+    CHECK(totals.request(true, 1000) == action::wait);
+    const auto other_failed = totals.complete(other_scope, -1);
+    CHECK(!other_failed.installed && other_failed.notify);
+    auto cancelled_launch = totals.start(false);
+    totals.abandon(cancelled_launch);
+    CHECK(totals.request(false, 100000) == action::start);
+    auto obsolete = totals.start(false);
+    totals.invalidate(true);
+    CHECK(obsolete->abort.stopped);
+    CHECK(!totals.selected.ready);
+    CHECK(totals.request(true, 1000) == action::wait);
+    const auto stale = totals.complete(obsolete, -1);
+    CHECK(!stale.installed && stale.notify);
+    CHECK(totals.request(true, 1000) == action::start);
+    auto live = totals.start(true);
+    const auto good = totals.complete(live, 42.0);
+    CHECK(good.installed && good.notify);
+    CHECK(totals.selected.ready && totals.selected.seconds == 42.0);
+    CHECK(!totals.finish(false, totals.all.version, std::numeric_limits<double>::quiet_NaN()));
+    auto in_flight = totals.start(false);
+    totals.shutdown();
+    CHECK(in_flight->abort.stopped && !totals.complete(in_flight, 1000.0).notify);
+}
+
+struct test_playlist_base {
+    virtual void on_items_removed(const int&, std::size_t, std::size_t) = 0;
+    virtual void on_playlist_switch() = 0;
+    virtual void on_items_selection_change(const int&, const int&) = 0;
+};
+
+struct test_playlist_events final : status_playlist_events<test_playlist_base, int, std::size_t> {
+    test_status totals;
+    int relay = 0;
+    void status_invalidate(bool content) override { totals.invalidate(content); }
+    void playlist_changed() override {
+        CHECK(!totals.all.ready && !totals.selected.ready);
+        relay = 1;
+    }
+    void selection_changed() override {
+        CHECK(totals.all.ready && !totals.selected.ready);
+        relay = 2;
+    }
+};
+
+static void check_status_playlist_events() {
+    for (int i = 0; i < 3; ++i) {
+        test_playlist_events events;
+        CHECK(events.totals.finish(false, 0, 123));
+        CHECK(events.totals.finish(true, 0, 45));
+        if (i == 0) events.on_playlist_switch();
+        if (i == 1) events.on_items_removed(0, 4, 3);
+        if (i == 2) events.on_items_selection_change(0, 0);
+        CHECK(events.relay == (i == 2 ? 2 : 1));
+        CHECK(events.totals.selected.version == 1);
+        CHECK(events.totals.all.version == (i == 2 ? 0 : 1));
+    }
+}
+
+static void check_status_script_cache_and_flags() {
+    titleformat_cache<int> cache;
+    int compiled = 0;
+    auto compile = [&](const char* text) { ++compiled; return text[0] == '!' ? 0 : compiled; };
+    const auto column = cache.get_shared("%title%", compile);
+    const auto fallback = cache.get_status("default", true, compile);
+    for (int i = 0; i < 300; ++i) {
+        const auto draft = "!" + std::to_string(i);
+        CHECK(cache.get_status(draft.c_str(), false, compile) == 0);
+        CHECK(cache.get_status("default", true, compile) == fallback);
+    }
+    CHECK(compiled == 302);
+    CHECK(cache.get_shared("%title%", compile) == column && compiled == 302);
+    CHECK(cache.get_status("!299", false, compile) == 0 && compiled == 302);
+    struct playback {
+        bool stop = false;
+        bool get_stop_after_current() { return stop; }
+    } pb;
+    CHECK(status_flags(false, &pb) == 0);
+    CHECK(status_flags(true, &pb) == 1);
+    pb.stop = true;
+    CHECK(status_flags(false, &pb) == 2);
+    CHECK(status_flags(true, &pb) == 3);
+}
+
+static void check_opaque_decide() {
+    using op = opaque_op;
+    // Backdrop on: a plain window is made layered; one mdplay made stays; one the element made
+    // plain again (its extended style replaced) is made layered again.
+    CHECK(opaque_decide(true, false, false, false, false) == op::set);
+    CHECK(opaque_decide(true, true, true, true, true) == op::none);
+    CHECK(opaque_decide(true, true, true, false, false) == op::set);
+    // A window layered of its own accord is not touched; a recorded window that is no longer the
+    // element's is forgotten when the new one is layered by itself, and the new one is marked when not.
+    CHECK(opaque_decide(true, false, false, true, false) == op::none);
+    CHECK(opaque_decide(true, true, false, true, false) == op::forget);
+    CHECK(opaque_decide(true, true, false, false, false) == op::set);
+    // Backdrop off: only mdplay's own setting, still as mdplay left it, is taken away.
+    CHECK(opaque_decide(false, true, true, true, true) == op::clear);
+    CHECK(opaque_decide(false, true, true, true, false) == op::forget);   // the element's alpha or key now
+    CHECK(opaque_decide(false, true, true, false, false) == op::forget);  // already plain
+    CHECK(opaque_decide(false, true, false, true, true) == op::forget);   // another window now
+    CHECK(opaque_decide(false, false, false, true, true) == op::none);    // never ours
+    CHECK(opaque_decide(false, false, false, false, false) == op::none);
+}
+
+// A listener for cfg_listeners: notes each call; may remove or add another while it is called.
+struct cfg_probe {
+    int id;
+    std::vector<int>* log;
+    cfg_listeners<cfg_probe>* reg;
+    cfg_probe* remove_on_call = nullptr;
+    cfg_probe* add_on_call = nullptr;
+};
+
+static void check_cfg_listeners() {
+    std::vector<int> log;
+    cfg_listeners<cfg_probe> reg;
+    cfg_probe a{1, &log, &reg}, b{2, &log, &reg}, c{3, &log, &reg}, d{4, &log, &reg};
+    reg.add(&a);
+    reg.add(&b);
+    reg.add(&a);          // once only
+    reg.add(nullptr);     // never
+    reg.add(&c);
+    CHECK(reg.list.size() == 3);
+    auto call = [](cfg_probe* p) {
+        p->log->push_back(p->id);
+        if (p->remove_on_call) p->reg->remove(p->remove_on_call);
+        if (p->add_on_call) p->reg->add(p->add_on_call);
+    };
+    reg.each(call);
+    CHECK((log == std::vector<int>{1, 2, 3}));
+    // A removes C during the cycle: C is not called; A adds D: D waits for the next cycle.
+    log.clear();
+    a.remove_on_call = &c;
+    a.add_on_call = &d;
+    reg.each(call);
+    CHECK((log == std::vector<int>{1, 2}));
+    a.remove_on_call = nullptr;
+    a.add_on_call = nullptr;
+    log.clear();
+    reg.each(call);
+    CHECK((log == std::vector<int>{1, 2, 4}));
+    reg.remove(&b);
+    reg.remove(&b);       // absent: nothing
+    CHECK(!reg.has(&b) && reg.list.size() == 2);
+}
+
+static void check_theme_cycle() {
+    using s = cfg_step;
+    CHECK((theme_cycle(true, true) == std::vector<cfg_step>{s::listeners_fonts, s::elements_fonts,
+        s::listeners_colors, s::elements_colors, s::drop_old_fonts}));
+    CHECK((theme_cycle(true, false) == std::vector<cfg_step>{s::listeners_colors, s::elements_colors}));
+    CHECK((theme_cycle(false, true) == std::vector<cfg_step>{s::listeners_fonts, s::elements_fonts,
+        s::drop_old_fonts}));
+    CHECK(theme_cycle(false, false).empty());
+}
+
 int main() {
+    check_status_totals();
+    check_status_jobs();
+    check_status_playlist_events();
+    check_status_script_cache_and_flags();
     check_utf8_cut();
     check_pack_row();
     check_group_starts();
@@ -872,6 +1082,9 @@ int main() {
     check_vis();
     check_mm_order();
     check_art();
+    check_opaque_decide();
+    check_cfg_listeners();
+    check_theme_cycle();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

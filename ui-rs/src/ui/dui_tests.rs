@@ -353,10 +353,25 @@ fn an_app_with_no_hosted_slot_asks_the_shim_nothing() {
     let mut a = hosting(Layout::default_layout());
     a.paint();
     a.dui_sync();
-    assert!(
-        dui_calls().is_empty(),
-        "no catalog read, no theme, no edit mode"
-    );
+    // The theme alone, once: foobar2000's UI configuration is answered from it whatever the
+    // layout holds (D-057). No catalog read, no edit mode, no element.
+    let calls = dui_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].starts_with("dui_theme "), "{calls:?}");
+    a.paint();
+    a.dui_sync();
+    assert!(dui_calls().is_empty(), "nothing changed: nothing said");
+}
+
+#[test]
+fn the_theme_is_told_when_the_app_is_made_before_any_frame() {
+    // A start minimized or to the tray paints nothing, and foobar2000's dialogs ask its UI
+    // configuration all the same (D-057).
+    fake::reset();
+    let _a = App::new(1.0, 1100, 700);
+    let calls = dui_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].starts_with("dui_theme "), "{calls:?}");
 }
 
 #[test]
@@ -706,4 +721,104 @@ fn the_layout_menus_command_reaches_an_element_past_the_two_hundred_and_fifty_si
     let before = a.lay.clone();
     a.edit_command("playlist", element_cmd(KIND_TAB, CATALOG.len() + 256));
     assert_eq!(a.lay, before);
+}
+
+/// A window system that shows a backdrop and takes it, or refuses it.
+struct Dwm(bool);
+
+impl mdshared_ui::frost::System for Dwm {
+    fn available(&mut self) -> bool {
+        true
+    }
+    fn set(&mut self, b: mdshared_app::backdrop::Backdrop) -> bool {
+        self.0 || b == mdshared_app::backdrop::Backdrop::Off
+    }
+}
+
+#[test]
+fn with_a_backdrop_on_the_window_the_elements_are_made_opaque_before_they_are_made_or_placed() {
+    use mdshared_app::backdrop::Backdrop;
+    fake::reset();
+    offer();
+    let mut a = App::new(1.0, 1100, 700);
+    a.look.backdrop = Backdrop::Acrylic;
+    a.apply_look();
+    // Not focused: the backdrop is set on the window though it does not show, and DWM already
+    // honours every pixel's alpha (the grey panes of the testbed).
+    a.sync_frost(&mut Dwm(true));
+    assert!(a.alpha_window());
+    a.set_layout(console_layout());
+    a.paint();
+    a.dui_sync();
+    let calls = dui_calls();
+    let opaque = calls.iter().position(|c| c == "dui_opaque 1");
+    let create = calls.iter().position(|c| c.starts_with("dui_create"));
+    assert!(opaque.is_some() && create.is_some(), "{calls:?}");
+    assert!(
+        opaque < create,
+        "opaque before the element exists: {calls:?}"
+    );
+    // Asked once: a frame that changes nothing says nothing.
+    a.paint();
+    a.dui_sync();
+    assert!(!dui_calls().iter().any(|c| c.starts_with("dui_opaque")));
+
+    // Off: the style mdplay added is taken away.
+    a.look.backdrop = Backdrop::Off;
+    a.apply_look();
+    a.sync_frost(&mut Dwm(true));
+    assert!(!a.alpha_window());
+    a.paint();
+    a.dui_sync();
+    assert!(dui_calls().contains(&"dui_opaque 0".to_string()));
+}
+
+#[test]
+fn a_backdrop_the_system_refuses_takes_the_opaque_setting_away_again() {
+    use mdshared_app::backdrop::Backdrop;
+    let mut a = hosting(console_layout());
+    // Acrylic taken: the elements are made opaque.
+    a.look.backdrop = Backdrop::Acrylic;
+    a.apply_look();
+    a.sync_frost(&mut Dwm(true));
+    assert!(a.alpha_window());
+    assert!(dui_calls().contains(&"dui_opaque 1".to_string()));
+    // Mica asked for and refused: Frost puts the window back to no backdrop, so the compositor no
+    // longer reads alpha and the elements are made plain again; nothing says opaque meanwhile.
+    a.look.backdrop = Backdrop::Mica;
+    a.apply_look();
+    a.sync_frost(&mut Dwm(false));
+    assert!(!a.alpha_window());
+    a.paint();
+    a.dui_sync();
+    let calls = dui_calls();
+    assert!(calls.contains(&"dui_opaque 0".to_string()), "{calls:?}");
+    assert!(!calls.contains(&"dui_opaque 1".to_string()), "{calls:?}");
+}
+
+#[test]
+fn turning_the_backdrop_on_makes_live_elements_opaque_before_the_next_frame() {
+    use mdshared_app::backdrop::Backdrop;
+    let mut a = hosting(console_layout());
+    dui_calls();
+    a.look.backdrop = Backdrop::Acrylic;
+    a.apply_look();
+    // The sync alone, no paint: the frame drawn next is already composed with the backdrop.
+    a.sync_frost(&mut Dwm(true));
+    assert_eq!(dui_calls(), vec!["dui_opaque 1".to_string()]);
+    a.look.backdrop = Backdrop::Off;
+    a.apply_look();
+    a.sync_frost(&mut Dwm(true));
+    assert_eq!(dui_calls(), vec!["dui_opaque 0".to_string()]);
+}
+
+#[test]
+fn turning_the_backdrop_on_with_nothing_hosted_asks_the_shim_nothing() {
+    use mdshared_app::backdrop::Backdrop;
+    let mut a = hosting(Layout::default_layout());
+    dui_calls();
+    a.look.backdrop = Backdrop::Acrylic;
+    a.apply_look();
+    a.sync_frost(&mut Dwm(true));
+    assert!(dui_calls().is_empty());
 }
