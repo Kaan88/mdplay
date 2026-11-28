@@ -145,7 +145,7 @@ impl App {
             self.vis_close();
         }
         if !self.vis.pending {
-            self.moving.next = [self.vis_next(), self.seek_due].into_iter().flatten().min();
+            self.update_frame_deadline(self.vis_next());
         }
     }
 

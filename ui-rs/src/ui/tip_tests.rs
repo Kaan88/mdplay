@@ -451,3 +451,65 @@ fn the_hover_time_read_again_keeps_a_waiting_tip() {
     wait(&mut a, 100);
     assert_eq!(a.tip_shown(), Some("Stop"), "the new time");
 }
+
+// ---- the column header (D-058) and the status bar's segments (D-074) ----
+
+#[test]
+fn a_column_name_the_header_cuts_shows_whole_and_one_that_fits_has_none() {
+    // The playlist alone in a narrow window: Artist/album at its least width is cut.
+    let mut a = long_cell_app();
+    a.set_layout(Layout::parse("(mdplay-layout 1 (slot playlist))").expect("a layout"));
+    a.resize(300, 500, 1.0);
+    a.reload_playlist();
+    a.paint();
+    let head = a.playlist_head_rect().expect("the column header");
+    let list = a.playlist_rect().expect("the rows");
+    let k = |a: &App, x: f32| a.playlist.head_column_at(list, x);
+    let artist = (list.x..list.right())
+        .step_by_f(1.0)
+        .find(|x| k(&a, *x) == Some(1));
+    let x = artist.expect("Artist/album has a place") + 2.0;
+    at(&mut a, x, head.cy());
+    wait(&mut a, WAIT);
+    assert_eq!(a.tip_shown(), Some("Artist/album"));
+    // Duration fits its 64 px.
+    let dur = (list.x..list.right())
+        .step_by_f(1.0)
+        .find(|x| k(&a, *x) == Some(4));
+    at(&mut a, dur.expect("Duration has a place") + 10.0, head.cy());
+    assert_eq!(a.tip_shown(), None);
+    assert_eq!(a.tip_deadline(), None);
+}
+
+/// Steps through a range of logical px.
+trait StepF {
+    fn step_by_f(self, by: f32) -> Box<dyn Iterator<Item = f32>>;
+}
+
+impl StepF for std::ops::Range<f32> {
+    fn step_by_f(self, by: f32) -> Box<dyn Iterator<Item = f32>> {
+        let (from, to) = (self.start, self.end);
+        Box::new(
+            (0..)
+                .map(move |i| from + i as f32 * by)
+                .take_while(move |x| *x < to),
+        )
+    }
+}
+
+#[test]
+fn a_status_text_the_bar_cuts_shows_whole_and_one_that_fits_has_none() {
+    fake::reset();
+    let mut a = App::new(1.0, 700, 400);
+    a.paint();
+    let bar = a.geom().status;
+    at(&mut a, bar.x + 30.0, bar.cy());
+    assert_eq!(a.tip_deadline(), None, "Playback stopped. fits");
+    let long = "A menu hint long enough that a 700 px window's status bar has to cut it short, \
+                and then some more words after that so it is cut for certain";
+    a.set_status_override(Some(long.into()));
+    a.paint();
+    at(&mut a, bar.x + 40.0, bar.cy());
+    wait(&mut a, WAIT);
+    assert_eq!(a.tip_shown(), Some(long));
+}

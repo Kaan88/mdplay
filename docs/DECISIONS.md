@@ -1886,6 +1886,280 @@ another move.
 Would change it: the owner, looking at it, finding the labels or the band too costly in small panes,
 or the three states hard to tell apart on one of the looks.
 
+## D-056. Confirm the colour, and wire all the text fields
+
+**2026-11-28.** This **replaces D-048 and D-054's picker transaction** and takes the opt-ins
+left out of D-053. The shared pin stays at 01d2213.
+
+- **Confirmation:** the picker previews the draft in its own swatch and hex field. Apply or
+  Enter keeps it and makes the accent Custom. Cancel or Escape discards it without rewriting
+   the previous colour or accent. A primary press outside is consumed and applies a changed
+   draft only if the opening text was a colour. With incomplete text, it preserves the row
+   and requires explicit confirmation of any replacement. Explicitly applying the same hex
+   still chooses Custom; an unchanged outside press does nothing. Direct hex edits still take
+   D-054's path.
+- **Text editing:** rename uses the whole `FieldInput`; the Look form supplies the text actions
+  for the Custom accent row and the picker hex, and mdplay hosts their toolkit `Cascade`.
+  Cut, Copy, Paste and Select all go to the field, with Escape and an outside press closing just
+   its menu. Shift+F10 or the Menu key also opens the palette query's menu. All four fields
+   request the system I-beam over text; the frame and hosted children keep their own cursors.
+- **Blink:** the system half-period drives a separate shared blink cycle on the existing
+  one-shot frame scheduler. No deadline while no visible field has keyboard focus, a menu
+  has it, the window is hidden/minimized, or system blinking is disabled. The plain form
+   exposes the picker's geometry but not its focused part, so the host follows the five
+   confirmation focus stops and resets to the square at each open and close.
+- **Initial verification:** 897 tests; 155 shots, 145 of the original 150 byte-identical. The four
+  existing open-picker shots show the buttons and keep the previous accent during a preview.
+  `palette-edit-menu` has an empty clipboard fixture and no caret while the menu has the
+  keys. The fixture redirects Win32 clipboard calls in the test executable only; the pinned
+  toolkit has no public clipboard injection point. Posted off-screen clicks in foobar2000
+  2.26.3 showed the draft, Cancel preserving Album art and Apply choosing Custom.
+- **Budgets:** `measure.ps1 -Seconds 20` before/after: stopped 0/0 ms CPU, paused 31/16 ms and
+  stopped/minimized 16/0 ms. Private memory stopped 13.2/13.5 MiB. The sampled `ui_init` was
+  7.44/10.56 ms (one start each, not a cold-start comparison); no blink settings are read and
+  no blink animator is allocated at startup. The changed 150% picker painted in 6.86 ms warm.
+
+Would overturn it: the owner wanting an outside press to discard the draft, or shared exposing
+the focus and clipboard hooks so the host no longer needs to supply them.
+
+## D-052. Shift extends the playlist selection from one anchor
+
+**2026-11-28.** Recorded out of number order, after D-053 and D-054. This describes the Shift
+ranges already on `main` (`aa08da4`, `660a48c`), plus the review's double-click correction.
+
+- **What:** Shift with Up/Down, Page Up/Down, Home/End or a click selects the inclusive range
+  from the anchor to the new focus. Page navigation still counts view rows, including album
+  headers. The last ordinary selection/focus move provides the anchor; an absent anchor starts
+  at the current focus. Repeated Shift gestures, mouse and keyboard mixed, keep it. A Shift
+  double-click extends the same range without playing; a plain double-click still plays.
+  Ctrl and Alt list chords stay with foobar2000.
+- **How:** `sel_anchor` survives replies to mdplay's own focus requests (tracked by `md_focus`);
+  foobar2000 moving the focus itself, including a latched focus callback, or a structural
+  playlist change drops it. A bare navigation key can collapse the range even at the same
+  focus. `select_span` updates the visible selection and queues one `Action::PlRange` for
+  `mdp_host_pl_select_range`, not one call per item. The shim resolves the playlist once,
+  clips the range to its end, and uses `first` if `focus` is outside it.
+- **Checks:** range growth, keyboard and mouse sharing the anchor, callback ordering, the
+  double-click path, invalid bounds and the shim's focus fallback; `playlist-shift-range`
+  shows the range. The mockup now follows the same range rules.
+
+Would overturn it: a different selection policy requested by the owner or needed for parity
+with Default UI.
+
+## D-057. Hosted elements opaque under a backdrop and in mdplay's scheme, their focus kept; Spotify hosted as is
+
+**2026-11-28.** Phase 6 (`docs/PLAN.md`), the owner's report that hosted elements break under Mica
+and Acrylic and "don't feel like 1st party pieces", and an Opus review of the first build
+(3680b49). Extends D-039 (hosting) and D-034/D-044 (the backdrop); replaces nothing.
+
+- **Spotify is foo_librespot's own Default UI element, hosted as any other.** Nothing of
+  foo_librespot is changed for mdplay. Checked in the testbed (foo_librespot 0.3.1, the DLL built in
+  its folder, with its bridge, no account): offered as "Spotify" under Media Library Viewers; placed
+  in a tab stack and in a pane of its own; kept across a restart; resized with the window; hidden and
+  named in Layout Editing Mode (its tab is its handle in a stack, its chip in the band in a pane,
+  D-055); removed; with foo_librespot taken out while the layout names it, "This element is not
+  installed" and a "Missing element" tab or chip, no crash. Escape and Enter posted to its search
+  box reach it (cleared, and a search run): foobar2000's loop under mdplay runs no
+  `IsDialogMessage`, so 0.3.1, from before foo_librespot's `WM_GETDLGCODE` fix, already gets them.
+  mdplay answers no `WM_CONTEXTMENU` that is not its own window's, so the panel's Shift+F10 and
+  Apps key stay its own (read in the code; with no account the tree has no item to open a menu on).
+  foo_librespot keeps its credentials in `%APPDATA%oo_librespot` and talks to one bridge on a
+  fixed pipe, so a testbed run checks that no other bridge or pipe exists and points `APPDATA` and
+  `LOCALAPPDATA` at empty folders: its bridge then started, answered "not logged in" and opened no
+  socket (watched for the whole run); nothing of mdplay's touched the network.
+- **Opaque under a backdrop.** A backdrop makes DWM honour every pixel's alpha in mdplay's window
+  (shared `set_backdrop`: blur-behind with an empty region), child windows' pixels included, and
+  GDI, which nearly every element draws with, leaves alpha 0: the Spotify panel, the Console,
+  Spectrum, Album List and Selection Properties showed the backdrop through their background (a
+  grey slab in the testbed). So while a backdrop is set on the window (taken by the system, whether
+  or not the window has the keyboard, `App::alpha_window`, noted as `Frost::sync` sets it), each
+  hosted element's own window is a layered child at full constant opacity (`WS_EX_LAYERED`,
+  `SetLayeredWindowAttributes(255, LWA_ALPHA)`), which DWM composes from a surface of its own,
+  opaque. mdplay keeps the window it changed, not a flag: it acts only on that window while it is
+  the element's, makes it layered again when the element replaced its extended style (one read at
+  each place while opaque), never touches a window layered of the element's own accord, and on Off
+  removes the style only while the layered attributes are still its 255 and `LWA_ALPHA` (pure.h's
+  `opaque_decide`). The setting follows the backdrop in the same sync that changes it, before the
+  frame the compositor shows with it, and a shown element is drawn at once (`RDW_UPDATENOW`) on
+  either change and at every place while opaque, so neither the backdrop nor an unpainted surface
+  shows for a frame. foo_webview2's WebView2 page still renders layered (a page of its own). The cut
+  for mdplay's popups works as before. Nothing changes with the backdrop Off, so Wine is untouched.
+- **foobar2000's UI configuration is mdplay's.** The shim's user interface is a
+  `user_interface_v3`; its config manager answers foobar2000's `ui_config_manager` from the theme
+  mdplay gives the elements (colours, dark mode, Segoe UI and Consolas at 13 px times the scale).
+  foobar2000 hands that to all who ask: an element's own dark mode hooks (`fb2k::coreDarkMode`),
+  hence its scroll bars, edit boxes and buttons, and core dialogs, follow mdplay's scheme rather
+  than Windows'. Before, with mdplay on Light and Windows dark, the Spotify panel's Refresh button
+  and the Console's scroll bar and buttons stayed dark (before and after captures, both schemes).
+  The theme is sent when the app is made (a start minimized or to the tray paints nothing, and a
+  core dialog asks all the same) and on every change, whether or not anything is hosted; before it,
+  Windows' message font. foobar2000's listeners are told of a change before the elements, or a dark
+  mode hook puts a control back to its theme's colour after the element set mdplay's (seen: the
+  Spotify tree went to 32,32,32 after a scheme change), and the old fonts are deleted only after
+  both (pure.h's `cfg_listeners` and `theme_cycle`, tested in `pure_test`). At shutdown the theme
+  and its fonts are left alive (no cycle runs after it to say they went) and mdplay lets go of its
+  config manager; the listener list is on the heap and never freed, so nothing is left to static
+  destruction.
+- **The keyboard kept across activation.** `DefWindowProc` gives the keyboard to mdplay's own
+  window on activation, so a hosted element typed in (the Spotify search box) lost it after
+  Alt+Tab. The element's window that had it on deactivation now gets it back, as a dialog does,
+  while it is still a shown, enabled window of a hosted element; an activation while minimized
+  keeps it for the restore; an activation by a click gives it back only when the pointer is on it
+  (`GetCursorPos`: inside `WM_ACTIVATE` `GetMessagePos` can be the message before the click, as the
+  activation is sent while Windows is still taking the click from the queue).
+  foo_webview2 gets `SetFocus` on what had the keyboard; whether WebView2 needs its own
+  `MoveFocus` there is not known (it would need WebView2's API, so it is left).
+- **The colours stay as D-039 gives them** (the page, the text, the accent), and the pane around an
+  element stays mdplay's: with the backdrop Off every element surveyed drew on mdplay's page.
+
+Measured (testbed, 1900x1000 client, the Spotify panel in a pane and the Console tab shown, four
+other elements hosted in hidden tabs, stopped, 20 s each): foobar2000's private bytes 20.6 MiB Off,
+20.5 Acrylic, 20.5 Off again, 20.6 Acrylic again; CPU 0 ms in each; DWM's private bytes 348, 340,
+350, 351 MiB, its own noise (other windows) larger than any surface of these elements (about
+1.7 MB for the panel, 1.1 for the Console). Not comparable to D-049's figures, which had no hosted
+element; foobar2000's side does not move with the backdrop.
+
+Not verified: by eye on a real desktop (the testbed window is off-screen and never focused; the
+captures are `PrintWindow`'s composition); flicker on a resize by hand; a real Alt+Tab, a restore
+from the taskbar, a click activation (unit-tested only); foo_webview2 and a D3D or OpenGL element
+under Mica and Acrylic on a desktop (left for the owner); core dialogs in mdplay's scheme (opening
+one off-screen is not safe for rule 7); foo_librespot 0.4.0 and a signed-in tree; Wine.
+Known: what still looks foreign is the elements' own: foo_librespot's square-cornered edit box and
+its dark-mode button (a white outline), the Console's buttons, each element's own focus rectangle,
+and the stock Console's lighter log box (D-039). mdplay cannot reach those without changing the
+plugins. A popup's shadow cut-out shows mdplay's pane tone, not the element's. A D2D element shown
+for the first time after the backdrop goes Off may show stale pixels for a moment.
+
+Would change it: an element that cannot live as a layered child (then that element's window gets a
+plain opaque host window of mdplay's instead), the owner seeing flicker on a resize, or foobar2000
+dialogs found wrong in mdplay's scheme.
+
+## D-058. A column header over the playlist; a click sorts the playlist through foobar2000
+
+**2026-11-28.** Phase 3's column title bar and sorting, which D-017 left for later. The owner asked
+for them on their own playlists ("sorting and categories are still missing?").
+
+- **What:** a header row, `HEAD_H` = 24 logical px, across the top of the playlist element under
+  the tab strip (or the edit band), whenever the element has room for it and one row. Each
+  column's name, 12 px in the muted ink, is laid out by the cells' own `columns::spans` and
+  `text_x` (the numbers' names right-aligned), over the cover column's blank place, clear of the
+  scrollbar's band; the playing mark's column has no name, as Default UI's has none. Page fill,
+  a hairline between columns and one under the header, light and dark from the palette. Track no
+  and Duration grow from D-017's 44 and 56 px to 60 and 64, so their names fit whole.
+- **Sorting:** a left press and release on the same column queues `Action::PlSort`, which calls
+  the new `mdp_host_pl_sort(script, descending)`: the column's sort script (`Column::sort`) run
+  through `metadb_handle_list_helper::sort_by_format_get_order` (stable, the direction asked),
+  then `playlist_undo_backup` and `playlist_reorder_items`, one undo step, as Default UI's own
+  column sort. The first click sorts ascending, a click on the column already sorted ascending
+  here sorts descending, and the next ascending again. The sort scripts: Artist/album
+  `[%album artist%] | [%album%] | [%discnumber%] | $num(%tracknumber%,4) | [%title%]` (as shown,
+  then each album in its own order), Track no `[%discnumber%] | $num(%tracknumber%,4)`, Title its
+  display script, Duration `$num(%length_seconds%,8)`; the playing mark does not sort. An order
+  that is the one the playlist has (`is_identity`) changes nothing and leaves no undo step
+  (foobar2000's `playlist_reorder_items` answers true for it, seen in the testbed). A reorder
+  foobar2000 refuses answers -1, as a lock does; the undo step taken before it stays and restores
+  the same order. The sort runs on the main thread, as Default UI's does: at 20 000 items 18.8 ms
+  (Title) to 73.8 ms (Artist/album's longer script), at 100 000 items 75.7–78.2 ms (Title) and
+  195–220 ms (Artist/album); an order already in place still costs its formatting (25–102 ms).
+- **Title / track artist** is `%title%[ '//' %track artist%]`, Default UI's own, quoted: D-017's
+  unquoted `[ // %track artist%]` was cut off as a comment in foobar2000 2.26 (testbed: `%title%[ //
+  %artist%]` gave the title alone, the quoted form `Title // Artist`), so the track artist never
+  showed.
+- **The arrow:** the sorted column's name in the text colour under a small triangle at the middle
+  of its top edge, up for ascending, as Windows' own list headers draw it, so it takes none of the
+  name's width. It is kept by the view and cleared by the next structural
+  `MDP_EV_PLAYLIST` (items added, removed, moved, another playlist), not by an info-only one. The
+  sort's own reorder event comes from inside the call; `ui::run_sort`, which win.rs and the tests
+  both run, delivers what was latched before and during the sort, and only then is the arrow set,
+  so that event does not take it away.
+- **A locked playlist:** the shim checks `playlist_lock::filter_reorder` before anything is
+  formatted and answers -1 with no undo step; mdplay draws no arrow and the status bar says "This
+  playlist is locked: foobar2000 does not let it be sorted." until the next press or structural
+  playlist change. No beep (tests are silent).
+- **The header's menu** (right press and release on it): Sort by <column>, Sort by <column>,
+  descending, and Group by (D-059). mdplay's own menu on `ctx`, as the tabs' and the toolbar's are;
+  it acts on no selection, so a selection or playlist event leaves it open.
+- **Not done:** selection-only sort (not asked for); column widths dragged on the header and column
+  order. They would take a column model with an id per column and a stored width and order (the
+  view text of D-059 is where they would go: `columns <ids>`, `width <id> <px>`), a divider hit and
+  drag on the header with the resize cursor, `columns::spans` taking stored widths over the shipped
+  ones, and the mockup's fork following; no new ABI.
+
+Why: D-008, foobar2000 sorts its own playlist, with its own undo; D-017's fixed model already has
+the names. A header the same height as the tab strip's rhythm, in the chips' size, reads as part of
+the list rather than a second toolbar.
+
+Would overturn it: the owner wanting Default UI's descending-first columns, a sort that keeps the
+selection only, or the header drawn some other way once they have looked at it.
+
+## D-059. Grouping presets, chosen from the header's menu and the layout menu, stored in their own key
+
+**2026-11-28.** Replaces D-018's one fixed group script with a choice; D-018's build (the shim's
+starts, the 2000-item threshold, the worker, the generation counter, `group_fsm`) is unchanged and
+takes whichever script the view asks with.
+
+- **What:** `playlist::view::Grouping`, Default UI's presets: None; Artist / album (the default);
+  Album `[%album%]`; Artist `[%album artist%]`; Directory
+  `$if($strcmp($left(%_path_raw%,4),file),$directory_path(%path%))` (only a local file, whose raw
+  path is `file://` or `file-relative://`, has one; a stream has none). No script holds an
+  unquoted `//`: foobar2000 2.26 reads it as the start of a comment inside a bracket or a
+  function's arguments (not after a space at the top level: `%title% // %artist%` formats whole),
+  and a first `$strstr(%path%,://)` was cut there, so every key formatted empty; checked in the
+  testbed, where `$strstr(%path%,'://')` (quoted) answers and `%path%` is the plain file path. Date `[%date%]`. Artist /
+  album is D-018's `Artist - [date] Album` written so a missing part gives no `?` and no dangling
+  dash: `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']' ]%album%)`.
+  None asks the shim for no groups at all: the flat list, no cover column.
+- **Where it is chosen:** the header's menu (Group by, the one in use checked) and the layout
+  menu on the playlist's pane in Layout Editing Mode (Group by, after Remove). The layout menu's
+  choice is the view's, not the layout's: no undo step is recorded for it.
+- **Stored:** in a new `cfg_string` of its own (`guid_cfg_view`), as the shared settings text
+  `mdplay-view 1` / `group <key>` (`none`, `artist-album`, `album`, `artist`, `directory`,
+  `date`), through the new `mdp_host_view_get` and `mdp_host_view_set`; unknown keys are kept and
+  written back, anything unreadable is the default. Read once in `App::new` before the first load,
+  so a start builds the groups once, by the chosen key. One per mdplay instance (one profile); not
+  per playlist and not in the look, so a look file never carries it.
+- **On a change:** the header texts are dropped (the covers stay, cached by key), the groups are
+  asked for again; the shim sees another script, invalidates and builds, on the worker above 2000
+  items, and the rows are drawn flat until that build's groups arrive (never the old key's headers).
+  Measured at 20 000 items on the worker: Artist / album 17.6–20.8 ms, Album 5.1–7.7, Artist 6.5,
+  Directory 30.1–32.1, Date 4.5–5.1.
+- **The text:** read one byte past its 4096-byte limit, so a longer stored text is refused whole
+  (the default) rather than read cut; a `group` value this version does not know is written back as
+  it came until a grouping is chosen here.
+
+Why: the owner asked for "categories"; Default UI's are presets of one script each, and the build
+D-018 measured already takes a script. A key of its own keeps the view's choices apart from the
+look, the layout and the placement, as those are kept apart from each other (D-015, D-024).
+
+Would overturn it: a grouping per playlist, a script typed by the user (then the menu gains an
+editor and the text a `script` key), or collapsible groups (D-018's own named overturn).
+
+## D-060. A group whose key is empty has no header; the track number column shows nothing when there is none
+
+**2026-11-28.** The owner's radio playlist of internet streams showed an empty header band (a
+header with no text) and `?` in Track no. Of the two ways the brief offered (one header with a
+fallback text, or no header for an empty key) this takes the second.
+
+- **What:** the shim keys an empty formatted text as the blank key 0, exactly and only then
+  (`group_key_value`; a text whose hash is 0 is moved to 1), and answers with the starts one byte
+  per group, 1 where the key is blank (`mdp_host_pl_groups` gained a `uint8_t* blank`). The row map
+  (`RowMap::with_blanks`) draws a blank group with no header row and no pad rows, its items right
+  after the rows before it; a map whose every group is blank is the flat view, so a playlist of
+  streams has no headers and no cover column. A blank group asks for no header text and no cover.
+  The presets' scripts (D-059) put every field in brackets or under `$if`, so an untagged item
+  formats empty rather than `?` and falls into a blank group.
+- **Track no** is `$if(%tracknumber%,[%discnumber%.]%tracknumber%)` (`columns::TRACK`): nothing
+  for an item with no track number, where Default UI's stock `[%discnumber%.]%tracknumber%` shows
+  `?`.
+
+Why: a fallback text ("?", "(no album)", the folder) would put a band over every run of streams
+that says nothing the rows do not; a flat run reads as the radio list it is. Exact emptiness (not
+a hash compared with the empty string's) cannot merge a real album into the blank runs.
+
+Would overturn it: the owner wanting a header over untagged runs after all (then a fallback text,
+`$if2(<key>,<fallback>)`, and `blank` is ignored), or a stream's own info (its station name) wanted
+as its group.
+
 ## D-062. The order dropdown and the ☰ menu close when the window loses activation
 
 **2026-11-28.** Closes STATE's "the order dropdown and main menu stay open on focus loss".
@@ -1902,7 +2176,8 @@ Would change it: nothing known; Windows' own menus do the same.
 
 **2026-11-28.** Closes "radio items show a check". foobar2000's rows carry `flag_radiochecked`
 (`MDP_CTX_RADIO`), which `ctxmenu::Node` now keeps (`radio`); a checked radio row, and the active
-playback order in the toolbar's dropdown, show `ctxmenu::RADIO_DOT`, a filled dot about 6 px
+playback order in the toolbar's dropdown and the chosen grouping of D-059's Group by menu, show
+`ctxmenu::RADIO_DOT`, a filled dot about 6 px
 across, instead of the check mark, which stays the mark of a toggle. The shared menu has no radio
 mark (01d2213: `Item` has `checked` and `icon` only), so the dot is the item's icon
 (`ctxmenu::radio`): it is drawn in the icons' colour (muted), not the check's accent, and in a
@@ -1922,8 +2197,11 @@ Would change it: the toolkit's menu gaining a radio mark; mdplay then uses it.
 and `overlay::Bubble::tip` (the bubble), drawn by mdplay last in the frame; no `tooltips_class32`.
 What has a tip: each toolbar button (its menu name: Stop, Play/Pause or Play, Pause, Previous,
 Next, Random) and ☰ ("Menu"); a playlist tab or manager row whose name is cut, or a tab running
-past its strip; a layout tab stack's tab whose title is cut; a playlist cell its column cuts (the
-same measure and `columns::text_x` the paint uses, `Playlist::cut_cell_at`). The order field and
+past its strip; a layout tab stack's tab whose title is cut; a column name D-058's header cuts
+(`Playlist::cut_head_at`); a playlist cell its column cuts (`Playlist::cut_cell_at`, the column
+geometry the header and the rows share); a side of the status bar whose text D-074's segments
+cut (`status::cut_at`, the paint's own split). Each check is the measure and `columns::text_x` or
+split its paint uses. The order field and
 the volume show their text and have none. The wait is the system's hover time
 (`SPI_GETMOUSEHOVERTIME`, 400 ms where unread), counted from the pointer coming to rest on the
 control (`hover_at`); a neighbour's tip shows at once while one shows; a press (any button) hides
@@ -1976,7 +2254,11 @@ rename; a Tab or Ctrl+Tab pressed with a popup open (☰, the order dropdown, a 
 menu) only closes it (`popup_at_key`, set by `key_down` for the key `key_unclaimed` then sees). A held Tab does not repeat (the key's repeats are swallowed, as for
 every key mdplay takes from `key_unclaimed`).
 
-Would change it: the owner wanting the strips out of the Tab order, or Ctrl+Tab bound to
+D-058's column header is part of the playlist view, not a Tab stop of its own: sorting is a click
+or its menu, and a stop that only sorted would be one more Tab on the way to the stacks. The status
+bar's segments take no keyboard either.
+
+Would change it: the owner wanting the strips out of the Tab order, a keyboard sort, or Ctrl+Tab bound to
 foobar2000's own command; a focus ring on the playlist view itself (it has its focus frame).
 
 ## D-066. `hide` keeps minimizing: hiding to the notification area needs a tray icon mdplay has not
@@ -1990,3 +2272,37 @@ lose it, so `hide` stays `SW_MINIMIZE`, which the SDK allows. A tray icon is a f
 not this fix; the item stops here and stays open in STATE as "no tray icon".
 
 Would change it: the owner asking for a tray icon; `hide` then hides to it when that is on.
+
+## D-074. Status segments come from events, and large duration totals do not run on the UI thread
+
+**2026-11-28.** Extends the fixed playback line, without changing the window title, playlist
+view or the grouping index (D-018). The status bar shows the same playback script by default,
+and to its right the count and duration of two or more selected items, otherwise the playlist.
+Missing or invalid durations do not contribute. A pending calculation displays its new count
+without the old duration. A playlist lock and Stop after current get text marks; non-default
+playback order gets one only if it is not already in the toolbar. foobar2000's menu hint still
+replaces the whole bar while active.
+
+Look saves the playback, summary and indicator switches and a bounded, single-line foobar2000
+title-format script. Empty means the default and a script foobar cannot evaluate falls back to
+it. Older looks keep all three segments on. The track is updated by playback events, including
+foobar2000's time event, never by adding a timer.
+
+The SDK supplies the count and a handle snapshot for the visible scope. The shim remembers only
+the whole-playlist and selected totals, versioned separately, so selecting does not discard the
+whole total. Up to 256 items are summed on the change event; larger sums go to a single
+below-normal worker, with a main-thread completion event. A stale result cannot overwrite a
+newer scope or version; the completion asks for the current total if it changed meanwhile. The
+status bar's paint and existing seek timer neither scan nor ask the host for lengths.
+Lock changes use the existing playlist-list event; Stop after current uses the SDK
+configuration notification.
+
+Would overturn it: an owner preference for other defaults or an SDK bulk duration facility
+that can answer faster without adding work to the paint path.
+
+## D-075. Save a changed picker draft on an outside click, even from incomplete hex
+
+**2026-11-28.** Changes the outside-click rule in D-056 at the owner's request. When the
+Custom row is not a colour, an outside click keeps its text if the draft still matches the
+opening grey. A different draft is saved as Custom, just as it is from a valid opening hex.
+Apply, Enter, Cancel and Escape keep their D-056 behaviour.

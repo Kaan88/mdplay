@@ -120,6 +120,12 @@ component's commands, Spotify via foo_librespot.
   another playlist's tab or manager row (D-037)
 - [x] Right-click menu from `contextmenu_manager` (the playlist's, S2b)
 - [x] Playlist tabs over the view and the `playlists` manager element (D-037)
+- [x] A column header over the view, sorting by a click through foobar2000 (one undo step, a second
+      click descending, refused for a locked playlist) (D-058)
+- [x] Grouping presets (none, artist / album, album, artist, directory, date) from the header's menu
+      and the layout menu, kept in their own configuration key (D-059); no header band over streams
+      and untagged files, no `?` in Track no (D-060)
+- [ ] Column widths dragged on the header, column order (not needed now; D-058 says what it takes)
 
 ### The look (D-024), before the rest of Phase 3
 The owner's look from `mockup/html`, as a setting with their choice as the default. In order:
@@ -155,9 +161,14 @@ Kept as a record of what was dropped, not to be built:
 - ~~Small patch to `visualizer_pro.html` to prefer `Position` when present (still works under foo_webview2)~~
 
 ### 6. Spotify
-- [ ] foo_librespot stays a separate component (already works on x64)
-- [ ] Its planned Spotify tab (library, made-for-you, playlists, search) built as an element mdplay can host,
-      plus the synced "Spotify · <name>" playlists and context submenu, per `Desktop\foobar_plugin\ROADMAP.md`
+- [x] foo_librespot stays a separate component (already works on x64); nothing of it is changed for mdplay
+- [x] Its Spotify tab is foo_librespot's Default UI element (its ROADMAP Phase 3, v0.4.0), hosted by mdplay as
+      any element (D-039, D-057): offered under Media Library Viewers, in a pane or a tab stack, kept across a
+      restart, hidden and named in Layout Editing Mode, a placeholder when foo_librespot is removed; opaque under
+      Mica and Acrylic, its keyboard focus kept across Alt+Tab (D-057). The synced "Spotify · <name>" playlists
+      and the context submenu are foobar2000's playlists and menus, which mdplay already shows. Checked in the
+      testbed with foo_librespot 0.3.1 (the built DLL there) and no Spotify account; the signed-in tree, its
+      item menu by Shift+F10 or the Apps key, and the 0.4.0 build were not tried
 
 ### 7. Polish
 - [x] A look file to share (colours, metrics) beside the Look submenu of D-024 (D-042; fonts

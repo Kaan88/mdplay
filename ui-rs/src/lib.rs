@@ -14,6 +14,8 @@ mod menubar;
 mod playlist;
 mod playlists;
 mod spectrum;
+#[cfg(test)]
+mod test_clipboard;
 mod theme;
 mod ui;
 mod warm;

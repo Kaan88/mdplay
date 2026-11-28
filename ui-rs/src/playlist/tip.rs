@@ -32,20 +32,11 @@ impl Playlist {
         if self.on_scrollbar(rect, x, y) {
             return None;
         }
-        let gutter = if self.bar(rect).is_some() {
-            GUTTER
-        } else {
-            0.0
-        };
-        let art_col = self.art_col(rect);
+        // The geometry the rows and the column header share (D-058).
+        let (art_col, _, spans) = self.column_layout(rect);
         if x < rect.x + art_col {
             return None;
         }
-        let spans = columns::spans(
-            &COLUMNS,
-            rect.x + art_col,
-            (rect.w - art_col - gutter).max(0.0),
-        );
         let cells = self.text.get(&item)?;
         let row_y = rect.y + self.map().row_of(item) as f32 * ROW_H - self.scroll;
         let playing = self.playing == Some(item);
@@ -83,5 +74,31 @@ impl Playlist {
             });
         }
         None
+    }
+
+    /// The column whose name the column header in `head` cuts off at a point (D-058's header over
+    /// the rows of `list`, drawn at `HEAD_TEXT`): its index, its box in the header and its whole
+    /// name. None off the header, on the playing mark's nameless column or a name that fits.
+    pub fn cut_head_at(
+        &self,
+        head: Rect,
+        list: Rect,
+        x: f32,
+        y: f32,
+        measure: &mut dyn FnMut(Face, f32, &str) -> f32,
+    ) -> Option<(usize, Rect, &'static str)> {
+        if !head.contains(x, y) {
+            return None;
+        }
+        let k = self.head_column_at(list, x)?;
+        let col = COLUMNS.get(k)?;
+        if matches!(col.cell, columns::Cell::Playing) {
+            return None;
+        }
+        let (_, _, spans) = self.column_layout(list);
+        let &(sx, sw) = spans.get(k)?;
+        let w = measure(Face::Ui, HEAD_TEXT, col.name);
+        let (_, max) = columns::text_x(col.align, sx, sw, w);
+        (w > max).then_some((k, Rect::new(sx, head.y, sw, head.h), col.name))
     }
 }

@@ -23,6 +23,10 @@ pub(super) enum TipKey {
     PlsRow(usize),
     /// A tab of a layout's tab stack: the stack's path and the tab.
     StackTab(Vec<usize>, usize),
+    /// A side of the status bar whose text is cut: `true` the right (D-074's segments).
+    Status(bool),
+    /// A column's name in the playlist's column header (D-058), by its column.
+    Head(usize),
     /// A playlist cell, by its item: one control per row, so moving from one cut cell to
     /// another of the row shows the other's text at once.
     Cell(usize),
@@ -109,6 +113,14 @@ impl App {
         if let Some(t) = self.tab_at(x, y) {
             return Some(TipKey::StackTab(t.path, t.index));
         }
+        if let Some(col) = self.head_at(x, y) {
+            return col.map(TipKey::Head);
+        }
+        let bar = self.geom().status;
+        if bar.contains(x, y) {
+            // Which side is only known once measured: the right's when it is under the pointer.
+            return Some(TipKey::Status(false));
+        }
         let r = self.playlist_rect()?;
         let item = self.playlist.row_at(r, x, y)?;
         Some(TipKey::Cell(item))
@@ -181,6 +193,32 @@ impl App {
                     key,
                     text: title,
                     anchor: meet(r, strip),
+                })
+            }
+            TipKey::Status(_) => {
+                let bar = lay.status;
+                let left = self.status_text().to_string();
+                let right = self.status_right(lay.order.w > 0.0);
+                let (gfx, bmp, scale) = (&mut self.gfx, &mut self.bmp, self.scale);
+                let mut p = Painter::new(bmp, gfx, scale);
+                let (side, r, text) = status::cut_at(&mut p, bar, &left, &right, x, y)?;
+                Some(Over {
+                    key: TipKey::Status(side),
+                    text,
+                    anchor: r,
+                })
+            }
+            TipKey::Head(_) => {
+                let head = self.playlist_head_rect()?;
+                let list = self.playlist_rect()?;
+                let (gfx, bmp, scale) = (&mut self.gfx, &mut self.bmp, self.scale);
+                let mut p = Painter::new(bmp, gfx, scale);
+                let mut measure = |face: Face, size: f32, s: &str| p.measure(face, size, s);
+                let (k, r, name) = self.playlist.cut_head_at(head, list, x, y, &mut measure)?;
+                Some(Over {
+                    key: TipKey::Head(k),
+                    text: name.to_string(),
+                    anchor: meet(r, head),
                 })
             }
             TipKey::Cell(_) => {

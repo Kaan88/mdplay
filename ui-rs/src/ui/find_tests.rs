@@ -4,7 +4,7 @@ use super::*;
 use crate::host::fake;
 
 const ALBUM: &str = "[%album artist%][ - %album%]";
-const TITLE: &str = "%title%[ // %track artist%]";
+const TITLE: &str = "%title%[ '//' %track artist%]";
 const TRACK: &str = "[%discnumber%.]%tracknumber%";
 
 /// A playlist of `rows` items, each (artist/album, title); track numbers 1 up.

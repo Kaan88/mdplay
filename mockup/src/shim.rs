@@ -179,8 +179,8 @@ impl Shim {
         let (al, tr) = (data::album(it), data::track(it));
         match script {
             "[%album artist%][ - %album%]" => format!("{} - {}", al.artist, al.title),
-            "[%discnumber%.]%tracknumber%" => format!("{:02}", it.track + 1),
-            "%title%[ // %track artist%]" => match tr.artist {
+            "$if(%tracknumber%,[%discnumber%.]%tracknumber%)" => format!("{:02}", it.track + 1),
+            "%title%[ '//' %track artist%]" => match tr.artist {
                 Some(a) => format!("{} // {}", tr.title, a),
                 None => tr.title.to_string(),
             },
@@ -462,6 +462,7 @@ pub unsafe extern "C" fn mdp_host_pl_format_row(
 pub unsafe extern "C" fn mdp_host_pl_groups(
     _script: *const c_char,
     starts: *mut i32,
+    blank: *mut u8,
     cap: i32,
 ) -> i32 {
     let v: Vec<i32> = with(|s| {
@@ -470,12 +471,25 @@ pub unsafe extern "C" fn mdp_host_pl_groups(
             .map(|i| i as i32)
             .collect()
     });
-    if !starts.is_null() && cap > 0 {
+    if cap > 0 {
         for (k, st) in v.iter().take(cap as usize).enumerate() {
-            unsafe { starts.add(k).write(*st) };
+            // Every mockup album is tagged: no blank group (D-058).
+            unsafe {
+                if !starts.is_null() {
+                    starts.add(k).write(*st);
+                }
+                if !blank.is_null() {
+                    blank.add(k).write(0);
+                }
+            }
         }
     }
     v.len() as i32
+}
+/// The mockup does not sort (D-058): its playlist is fixed data. Answers "nothing to sort".
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_pl_sort(_script: *const c_char, _descending: i32) -> i32 {
+    0
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_group_text(
@@ -536,20 +550,55 @@ pub unsafe extern "C" fn mdp_host_pl_select(index: i32) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_select_range(first: i32, count: i32, focus: i32) {
     with(|s| {
-        let (f, n) = (first.max(0) as usize, count.max(0) as usize);
-        for (i, x) in s.selected.iter_mut().enumerate() {
-            *x = i >= f && i < f + n;
+        let (Ok(start), Ok(len)) = (usize::try_from(first), usize::try_from(count)) else {
+            return;
+        };
+        if len == 0 || start >= s.selected.len() {
+            return;
         }
-        if n > 0 && f < s.selected.len() {
-            s.focus = if focus >= 0 && (focus as usize) < s.selected.len() {
-                focus
-            } else {
-                first
-            };
+        let range = start..start + len.min(s.selected.len() - start);
+        for (i, selected) in s.selected.iter_mut().enumerate() {
+            *selected = range.contains(&i);
         }
+        s.focus = if usize::try_from(focus).is_ok_and(|i| range.contains(&i)) {
+            focus
+        } else {
+            first
+        };
         s.events.push((EV_SELECTION, 0.0));
     });
 }
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn a_range_is_clipped_to_the_playlist_and_never_focuses_outside_it() {
+        install();
+        with(|s| s.selected = vec![false; 6]);
+        unsafe { mdp_host_pl_select_range(3, i32::MAX, 2) };
+        with(|s| {
+            assert_eq!(s.selected, [false, false, false, true, true, true]);
+            assert_eq!(s.focus, 3, "out-of-range focus falls back to first");
+        });
+        assert_eq!(take_events(), [(EV_SELECTION, 0.0)]);
+        unsafe { mdp_host_pl_select_range(3, 2, 4) };
+        assert_eq!(with(|s| s.focus), 4, "in-range focus is kept");
+    }
+
+    #[test]
+    fn invalid_ranges_keep_the_selection_and_focus_and_post_no_event() {
+        install();
+        let before = with(|s| (s.selected.clone(), s.focus));
+        for (first, count) in [(before.0.len() as i32, 1), (-1, 2), (0, 0), (0, -1)] {
+            unsafe { mdp_host_pl_select_range(first, count, 0) };
+            assert_eq!(with(|s| (s.selected.clone(), s.focus)), before);
+            assert!(take_events().is_empty());
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_play(index: i32) {
     if let Ok(i) = usize::try_from(index) {
@@ -740,6 +789,17 @@ pub unsafe extern "C" fn mdp_host_look_set(value: *const c_char) {
     let v = unsafe { text_of(value) }.unwrap_or_default();
     with(|s| s.look = v);
 }
+/// The playlist view's choices (D-058): not kept by the mockup, so every run starts grouped.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_view_get(buf: *mut c_char, cap: i32) -> i32 {
+    if buf.is_null() || cap <= 0 {
+        return -1;
+    }
+    unsafe { buf.write(0) };
+    0
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_view_set(_value: *const c_char) {}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_log(text: *const c_char) {
     if let Some(t) = unsafe { text_of(text) } {

@@ -28,6 +28,8 @@ pub struct Node {
     pub hint: String,
     pub enabled: bool,
     pub checked: bool,
+    /// One of a group of choices: it shows a dot, not a check, when `checked` (ui-rs's D-063).
+    pub radio: bool,
     /// A rule is drawn above this item.
     pub sep_before: bool,
     pub kind: Entry,
@@ -95,6 +97,7 @@ pub fn tree(rows: &[CtxRow]) -> Option<Level> {
             hint,
             enabled: row.enabled,
             checked: row.checked,
+            radio: row.radio,
             sep_before: *pending.get(d)?,
             kind: if popup {
                 Entry::Sub(Level::default())
@@ -720,6 +723,9 @@ impl Cascade {
     }
 }
 
+/// The dot a chosen radio item shows, as ui-rs's `ctxmenu::RADIO_DOT` (D-063).
+const RADIO_DOT: &str = "M5.2 8a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0-5.6 0zM6.5 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM7.5 8a.5 .5 0 1 0 1 0a.5 .5 0 1 0-1 0z";
+
 /// The items of one level as the shared menu takes them: the id is the node index, the label
 /// carries its access key, a popup reserves the arrow's room in its hint column.
 fn items_of(level: &Level) -> Vec<Item<usize>> {
@@ -738,7 +744,9 @@ fn items_of(level: &Level) -> Vec<Item<usize>> {
             // A popup with nothing under it cannot be opened: it is shown disabled.
             let empty = matches!(&node.kind, Entry::Sub(sub) if sub.nodes.is_empty());
             let mut item = Item::new(i, label).enabled(node.enabled && !empty);
-            if node.checked {
+            if node.checked && node.radio {
+                item = item.icon(RADIO_DOT);
+            } else if node.checked {
                 item = item.checked(true);
             }
             if node.sep_before {
