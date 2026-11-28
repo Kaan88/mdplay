@@ -157,6 +157,9 @@ thread_local! {
     /// A focus change the app has not heard yet: the window was activated before the app
     /// existed, or while it was borrowed. `sync_window` gives it over.
     static FOCUS: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The hosted element's window that had the keyboard when the window was deactivated, given
+    /// it back on activation as a dialog does (D-057); 0 for none.
+    static CHILD_FOCUS: Cell<KeptFocus> = const { Cell::new(KeptFocus(0)) };
     /// The last key down was used, by mdplay or by foobar2000's shortcuts: the character it
     /// types is not a letter of type-to-find.
     static KEY_TAKEN: Cell<bool> = const { Cell::new(false) };
@@ -1813,6 +1816,82 @@ fn take_focus(hwnd: HWND) {
     }
 }
 
+/// The window kept as the one to give the keyboard back to on activation: a hosted element's
+/// (one of mdplay's children) that had it as the window was deactivated (D-057). `WM_ACTIVATE`
+/// and `WM_SIZE` only feed it what Windows says and do what it answers.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct KeptFocus(usize);
+
+/// What the kept window is checked against when it would get the keyboard back.
+trait FocusEnv {
+    /// Still a shown, enabled window of a hosted element (the shim's `mdp_host_dui_owns`).
+    fn owned(&self, wnd: usize) -> bool;
+    /// The screen point lies on that window.
+    fn over(&self, wnd: usize, point: (i32, i32)) -> bool;
+}
+
+impl KeptFocus {
+    /// The window is deactivated with `focus` having the keyboard: kept when it is one of
+    /// mdplay's children and not mdplay's own window; otherwise nothing is kept.
+    fn deactivated(&mut self, focus: usize, hwnd: usize, inside: bool) {
+        self.0 = if focus != 0 && focus != hwnd && inside {
+            focus
+        } else {
+            0
+        };
+    }
+
+    /// The window is activated: the window to give the keyboard to instead of `DefWindowProc`
+    /// giving it to mdplay's. Activated minimized, the kept one waits for the restore
+    /// (`restored`). By a click (`click` the point), only when the click is on the kept window:
+    /// a click elsewhere is mdplay's or another element's. It must still be a hosted element's.
+    fn activated(
+        &mut self,
+        minimized: bool,
+        click: Option<(i32, i32)>,
+        env: &dyn FocusEnv,
+    ) -> Option<usize> {
+        if self.0 == 0 || minimized {
+            return None;
+        }
+        let kept = std::mem::take(&mut self.0);
+        if click.is_some_and(|p| !env.over(kept, p)) {
+            return None;
+        }
+        env.owned(kept).then_some(kept)
+    }
+
+    /// The window is shown again from minimized (`WM_SIZE`): as an activation, if it is active.
+    fn restored(&mut self, active: bool, env: &dyn FocusEnv) -> Option<usize> {
+        if !active {
+            return None;
+        }
+        self.activated(false, None, env)
+    }
+}
+
+/// The real checks: the shim's list of hosted windows, visibility, and the window's rectangle.
+struct WinFocusEnv;
+
+impl FocusEnv for WinFocusEnv {
+    fn owned(&self, wnd: usize) -> bool {
+        let shown = unsafe { IsWindowVisible(wnd as HWND) != 0 };
+        shown && crate::host::dui_owns(wnd)
+    }
+    fn over(&self, wnd: usize, point: (i32, i32)) -> bool {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if unsafe { GetWindowRect(wnd as HWND, &mut r) } == 0 {
+            return false;
+        }
+        point.0 >= r.left && point.0 < r.right && point.1 >= r.top && point.1 < r.bottom
+    }
+}
+
 /// Where a `WM_CONTEXTMENU` goes that is this window's, and the point in **client** pixels when it
 /// came with one: the message carries screen pixels, so `client_origin` — the client area's
 /// top-left in screen coordinates — is subtracted. A point on the caption or the frame is not the
@@ -2033,6 +2112,17 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             // Minimized or restored: the timer follows (sync_timer).
             sync_window();
+            // Shown again after an activation that came while minimized: the hosted element that
+            // had the keyboard gets it back now (D-057).
+            if wp as u32 != SIZE_MINIMIZED {
+                let mut kept = CHILD_FOCUS.get();
+                let active = unsafe { GetActiveWindow() } == hwnd;
+                let back = kept.restored(active, &WinFocusEnv);
+                CHILD_FOCUS.set(kept);
+                if let Some(w) = back {
+                    unsafe { SetFocus(w as HWND) };
+                }
+            }
             Some(0)
         }
         WM_DPICHANGED => {
@@ -2361,11 +2451,38 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             let active = (wp as u32 & 0xffff) != WA_INACTIVE;
             FOCUS.set(Some(active));
             if !active {
+                // The hosted element typing in it keeps the keyboard across Alt+Tab (D-057).
+                let f = unsafe { GetFocus() };
+                let mut kept = CHILD_FOCUS.get();
+                kept.deactivated(
+                    f as usize,
+                    hwnd as usize,
+                    !f.is_null() && unsafe { IsChild(hwnd, f) } != 0,
+                );
+                CHILD_FOCUS.set(kept);
                 alt(AltKeys::other_input);
                 with_app(|a| a.close_popups_on_deactivate());
                 run_actions();
             }
             sync_window();
+            if active {
+                // A click's activation is sent while Windows is still taking the click from the
+                // queue, so `GetMessagePos` can hold the message before it, not the click: the pointer
+                // as it is now is where the click is (read, never moved).
+                let click = ((wp as u32 & 0xffff) == WA_CLICKACTIVE).then(|| {
+                    let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                    unsafe { GetCursorPos(&mut p) };
+                    (p.x, p.y)
+                });
+                let mut kept = CHILD_FOCUS.get();
+                let back = kept.activated((wp >> 16) & 0xffff != 0, click, &WinFocusEnv);
+                CHILD_FOCUS.set(kept);
+                if let Some(w) = back {
+                    unsafe { SetFocus(w as HWND) };
+                    // DefWindowProc would give the keyboard to this window instead.
+                    return Some(0);
+                }
+            }
             None
         }
         WM_CANCELMODE | WM_ENTERSIZEMOVE | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN => {
@@ -2762,6 +2879,69 @@ mod tests {
         assert!(
             !focus_wanted(0x3000, me, false),
             "another window's focus is not ours"
+        );
+    }
+
+    #[test]
+    fn a_hosted_element_with_the_keyboard_gets_it_back_when_the_window_is_activated_again() {
+        /// Hosted windows that are still there, and the rectangle of each (screen px).
+        struct Env(Vec<(usize, (i32, i32, i32, i32))>);
+        impl FocusEnv for Env {
+            fn owned(&self, wnd: usize) -> bool {
+                self.0.iter().any(|(w, _)| *w == wnd)
+            }
+            fn over(&self, wnd: usize, p: (i32, i32)) -> bool {
+                self.0.iter().any(|(w, (x0, y0, x1, y1))| {
+                    *w == wnd && p.0 >= *x0 && p.0 < *x1 && p.1 >= *y0 && p.1 < *y1
+                })
+            }
+        }
+        let me = 0x1000usize;
+        let child = 0x2000usize;
+        let env = Env(vec![(child, (100, 100, 300, 300))]);
+        let gone = Env(Vec::new());
+        let deactivated = |focus: usize, inside: bool| {
+            let mut k = KeptFocus::default();
+            k.deactivated(focus, me, inside);
+            k
+        };
+
+        // Deactivated while the element's search box had the keys, activated again: it gets them.
+        let mut k = deactivated(child, true);
+        assert_eq!(k.activated(false, None, &env), Some(child));
+        assert_eq!(k, KeptFocus(0), "given back once");
+        // mdplay's own window, no focus, or a window that is not mdplay's: nothing kept, so
+        // DefWindowProc gives the keyboard to mdplay as before.
+        for (f, inside) in [(me, false), (0, false), (0x3000, false)] {
+            assert_eq!(deactivated(f, inside).activated(false, None, &env), None);
+        }
+        // Its slot removed or its tab put behind meanwhile (not a shown, enabled hosted window).
+        assert_eq!(deactivated(child, true).activated(false, None, &gone), None);
+
+        // Activated minimized: kept, and given back when the window is shown again while active.
+        let mut k = deactivated(child, true);
+        assert_eq!(k.activated(true, None, &env), None);
+        assert_eq!(k, KeptFocus(child));
+        assert_eq!(k.restored(false, &env), None, "restored but not active");
+        assert_eq!(k.restored(true, &env), Some(child));
+        assert_eq!(
+            k.restored(true, &env),
+            None,
+            "an ordinary resize later: nothing"
+        );
+
+        // Activated by a click: only a click on the element itself gives it back; a click on
+        // mdplay's own panes leaves the keyboard to mdplay.
+        assert_eq!(
+            deactivated(child, true).activated(false, Some((150, 150)), &env),
+            Some(child)
+        );
+        let mut k = deactivated(child, true);
+        assert_eq!(k.activated(false, Some((50, 50)), &env), None);
+        assert_eq!(
+            k,
+            KeptFocus(0),
+            "the click decided: nothing left to give back"
         );
     }
 

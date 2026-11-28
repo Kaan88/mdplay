@@ -7,7 +7,7 @@
 static const GUID guid_mdplay_ui = { 0x6d0f3a52, 0x7c1e, 0x4b9a, { 0x8e, 0x21, 0x5a, 0x4c, 0x9b, 0x7d, 0x1f, 0x30 } };
 
 namespace {
-	class mdplay_user_interface : public user_interface_v2 {
+	class mdplay_user_interface : public user_interface_v3 {
 	public:
 		const char* get_name() override { return "mdplay"; }
 		GUID get_guid() override { return guid_mdplay_ui; }
@@ -39,6 +39,9 @@ namespace {
 		void revert_statusbar_text() override { mdp_ui_override_status(nullptr); }
 		void show_now_playing() override { mdp_ui_show_now_playing(); }
 		bool query_capability(const GUID&) override { return false; }
+		// foobar2000 answers every ui_config_manager query with this while mdplay is the UI: the
+		// elements' own dark mode hooks, their controls and core dialogs follow mdplay (D-057).
+		ui_config_manager::ptr get_config_manager() override { return mdplay_config_manager_get(); }
 	};
 
 	static user_interface_factory<mdplay_user_interface> g_factory;
