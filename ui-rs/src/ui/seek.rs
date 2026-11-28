@@ -113,6 +113,8 @@ impl App {
     fn seek_over_whole(&self) -> bool {
         self.row_drag.is_some()
             || self.popup_open()
+            // A tooltip may lie over the bar's row (D-064).
+            || self.tip.shown().is_some()
             || self.editing
             || self.hover_split.is_some()
             || self.rename.is_some()

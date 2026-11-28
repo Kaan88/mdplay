@@ -64,6 +64,26 @@ inline uint64_t key_hash(const char* s, size_t n) {
     return h;
 }
 
+// The key a group is told apart by (D-018, D-060): 0 for an empty text, exactly and only then, so a
+// group whose key is empty is known as such without its text; any other text is its key_hash, with
+// the one hash that is 0 moved to 1.
+inline constexpr uint64_t k_blank_key = 0;
+inline uint64_t group_key_value(const char* s, size_t n) {
+    if (!s || n == 0) return k_blank_key;
+    const uint64_t h = key_hash(s, n);
+    return h == k_blank_key ? 1 : h;
+}
+
+// Whether `order` (n entries) is the identity, 0, 1, ..., n - 1: a sort that would change nothing
+// (D-058). NULL with n > 0 is not.
+inline bool is_identity(const size_t* order, size_t n) {
+    if (!order) return n == 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (order[i] != i) return false;
+    }
+    return true;
+}
+
 // The start item of every group: 0, then every i whose key differs from i - 1's. `out` is
 // replaced.
 inline void group_starts(const uint64_t* keys, size_t n, std::vector<int32_t>& out) {
@@ -71,6 +91,19 @@ inline void group_starts(const uint64_t* keys, size_t n, std::vector<int32_t>& o
     if (!keys) return;
     for (size_t i = 0; i < n && i <= static_cast<size_t>(INT32_MAX); ++i) {
         if (i == 0 || keys[i] != keys[i - 1]) out.push_back(static_cast<int32_t>(i));
+    }
+}
+
+// One byte per group of `starts`: 1 when its key (the key of its first item, which every item of
+// the group shares) is the blank key, so the view draws no header for it (D-060); 0 otherwise. A
+// start outside the n keys is 0. `out` is replaced.
+inline void group_blanks(const uint64_t* keys, size_t n, const std::vector<int32_t>& starts,
+                         std::vector<uint8_t>& out) {
+    out.assign(starts.size(), 0);
+    if (!keys) return;
+    for (size_t g = 0; g < starts.size(); ++g) {
+        const int32_t s = starts[g];
+        if (s >= 0 && static_cast<size_t>(s) < n && keys[s] == k_blank_key) out[g] = 1;
     }
 }
 
@@ -665,4 +698,59 @@ inline void vis_peaks(const T* data, size_t frames, unsigned channels, float out
         if (l > out[0]) out[0] = l;
         if (r > out[1]) out[1] = r;
     }
+}
+
+// What to do with a hosted element's window for the compositor (D-057), from what is known now:
+// `want` the backdrop is on; `marked` mdplay recorded a window it made layered; `same` that window
+// is the element's window now; `layered` the window has WS_EX_LAYERED now; `mine` its layered
+// attributes are still mdplay's (alpha 255, LWA_ALPHA alone). Only a window mdplay made layered is
+// ever made plain again, and only while nothing else has changed its layering since; a window that
+// is layered of its own accord is never touched.
+enum class opaque_op { none, set, clear, forget };
+inline opaque_op opaque_decide(bool want, bool marked, bool same, bool layered, bool mine) {
+    if (want) {
+        if (marked && same) return layered ? opaque_op::none : opaque_op::set;
+        // Not ours (a new window, or none recorded): its own layering is left alone.
+        if (layered) return marked ? opaque_op::forget : opaque_op::none;
+        return opaque_op::set;
+    }
+    if (!marked) return opaque_op::none;
+    if (same && layered && mine) return opaque_op::clear;
+    return opaque_op::forget;
+}
+
+// The listeners of foobar2000's UI configuration that mdplay answers (D-057): each registered once,
+// in the order they came. `each` calls f on the listeners registered when a cycle starts, in that
+// order, skipping one removed meanwhile (by an earlier listener of the same cycle); one added during
+// the cycle waits for the next. Nothing here calls a listener but `f`.
+template <typename T> struct cfg_listeners {
+    std::vector<T*> list;
+    void add(T* cb) {
+        if (cb && !has(cb)) list.push_back(cb);
+    }
+    void remove(T* cb) { list.erase(std::remove(list.begin(), list.end(), cb), list.end()); }
+    bool has(T* cb) const { return std::find(list.begin(), list.end(), cb) != list.end(); }
+    template <typename F> void each(F f) {
+        const std::vector<T*> all = list;
+        for (T* cb : all)
+            if (has(cb)) f(cb);
+    }
+};
+
+// The steps of a theme change, in order: foobar2000's listeners before the elements (a dark mode
+// hook puts a control back to its theme's colours, and the element's own must come after it), fonts
+// before colours, and the old fonts let go only once everyone has heard of the new ones.
+enum class cfg_step { listeners_fonts, elements_fonts, listeners_colors, elements_colors, drop_old_fonts };
+inline std::vector<cfg_step> theme_cycle(bool colors, bool fonts) {
+    std::vector<cfg_step> out;
+    if (fonts) {
+        out.push_back(cfg_step::listeners_fonts);
+        out.push_back(cfg_step::elements_fonts);
+    }
+    if (colors) {
+        out.push_back(cfg_step::listeners_colors);
+        out.push_back(cfg_step::elements_colors);
+    }
+    if (fonts) out.push_back(cfg_step::drop_old_fonts);
+    return out;
 }

@@ -40,7 +40,10 @@ if (Test-Path $Dest) {
 New-Item -ItemType Directory -Force $Dest | Out-Null
 Set-Content -Path $marker -Value "created by scripts/testbed.ps1; safe to delete" -Encoding ascii
 Write-Host "Copying program files from $Source -> $Dest (no profile)"
-& robocopy $Source $Dest /E /XD profile /NFL /NDL /NJH /NJS /NP | Out-Null
+# foo_out_upnp.dll (foobar2000's bundled UPnP output) is left out: it searches the network over
+# SSDP (UDP 1900) at start, which makes Windows Firewall prompt for every new testbed path. The
+# testbed starts without it and mdplay does not use it.
+& robocopy $Source $Dest /E /XD profile /XF foo_out_upnp.dll /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
 
 $profile = Join-Path $Dest "profile"

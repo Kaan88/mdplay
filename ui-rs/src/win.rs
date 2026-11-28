@@ -10,8 +10,9 @@ use mdshared_ui::chrome::WinButton;
 use mdshared_ui::gfx::Rgb;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use std::time::Instant;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINTL, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
@@ -46,6 +47,9 @@ const MENU_DELAY_MIN: u32 = 10;
 /// The next frame of something moving (L4): one shot, armed by a paint for the time the animator
 /// asks, and not armed at all while nothing moves (D-011).
 const ANIM_ID: usize = 3;
+/// A tooltip's wait (D-064): one shot, armed only while a tip waits to show; nothing runs while
+/// one shows or none waits.
+const TIP_ID: usize = 4;
 /// A frame from the frame clock (D-043): posted by its thread, one at a time.
 const WM_FRAME: u32 = WM_APP + 0x31;
 /// A file drag's point over the window (D-051): `wParam` and `lParam` are client px.
@@ -87,7 +91,7 @@ const MK_CONTROL_BIT: usize = 0x0008;
 /// Every timer id this window may ever start. A test asserts no other appears (D-011: nothing
 /// polls; there is exactly one shot for the submenu hover).
 #[cfg_attr(not(test), allow(dead_code))]
-const TIMER_IDS: [usize; 3] = [TIMER_ID, DWELL_ID, ANIM_ID];
+const TIMER_IDS: [usize; 4] = [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID];
 
 /// `SetTimer`, and in tests a note of which ids were used, so a timer added elsewhere fails the
 /// watchdog in the tests below.
@@ -143,6 +147,8 @@ thread_local! {
     static ALT: Cell<AltKeys> = Cell::new(AltKeys::default());
     /// The level and row the dwell timer is running for (see `sync_dwell`).
     static DWELL_ARMED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    /// When the tooltip timer is armed for (see `sync_tip`).
+    static TIP_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// mdplay draws the title bar (L6): the caption is taken out of the frame and hit-tested
     /// here. Read before the window exists, so its first frame is already the right one.
     static CUSTOM_FRAME: Cell<bool> = const { Cell::new(false) };
@@ -156,6 +162,9 @@ thread_local! {
     /// A focus change the app has not heard yet: the window was activated before the app
     /// existed, or while it was borrowed. `sync_window` gives it over.
     static FOCUS: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The hosted element's window that had the keyboard when the window was deactivated, given
+    /// it back on activation as a dialog does (D-057); 0 for none.
+    static CHILD_FOCUS: Cell<KeptFocus> = const { Cell::new(KeptFocus(0)) };
     /// The last key down was used, by mdplay or by foobar2000's shortcuts: the character it
     /// types is not a letter of type-to-find.
     static KEY_TAKEN: Cell<bool> = const { Cell::new(false) };
@@ -741,18 +750,25 @@ fn leave_stays(over: bool, code: u32) -> bool {
     over && (code == HTCLIENT || nc_move_feeds(code))
 }
 
+/// The hit only for this HWND, not a child or another window covering it.
+fn pointer_hit(hwnd: HWND) -> Option<(POINT, u32)> {
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        if hwnd.is_null() || GetCursorPos(&mut pt) == 0 || WindowFromPoint(pt) != hwnd {
+            return None;
+        }
+        let lp = ((pt.y as u16 as u32) << 16 | pt.x as u16 as u32) as i32 as isize;
+        Some((pt, SendMessageW(hwnd, WM_NCHITTEST, 0, lp) as u32))
+    }
+}
+
 /// After a leave: the pointer still over the window's client or title row is a move there (see
 /// `leave_stays`), anything else the pointer leaving.
 fn after_leave(hwnd: HWND) {
-    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-    let over = unsafe { GetCursorPos(&mut pt) } != 0 && unsafe { WindowFromPoint(pt) } == hwnd;
-    let code = if over {
-        let lp = ((pt.y as u16 as u32) << 16 | pt.x as u16 as u32) as i32 as isize;
-        unsafe { SendMessageW(hwnd, WM_NCHITTEST, 0, lp) as u32 }
-    } else {
-        HTNOWHERE
-    };
-    if leave_stays(over && CUSTOM_FRAME.get(), code) {
+    if !offscreen()
+        && let Some((mut pt, code)) = pointer_hit(hwnd)
+        && leave_stays(CUSTOM_FRAME.get(), code)
+    {
         unsafe { ScreenToClient(hwnd, &mut pt) };
         with_app(|a| a.mouse_move(pt.x, pt.y, false));
     } else {
@@ -811,7 +827,14 @@ fn alt<R>(f: impl FnOnce(&mut AltKeys) -> R) -> R {
 /// activation, never takes the foreground and neither reads nor writes the saved placement, so
 /// automated runs cannot disturb the person using the machine.
 fn offscreen() -> bool {
-    std::env::var_os("MDPLAY_TEST_OFFSCREEN").is_some_and(|v| v != "0" && !v.is_empty())
+    static OFFSCREEN: OnceLock<bool> = OnceLock::new();
+    cached_offscreen(&OFFSCREEN, || {
+        std::env::var_os("MDPLAY_TEST_OFFSCREEN").is_some_and(|v| v != "0" && !v.is_empty())
+    })
+}
+
+fn cached_offscreen(cache: &OnceLock<bool>, read: impl FnOnce() -> bool) -> bool {
+    *cache.get_or_init(read)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -830,6 +853,7 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 /// Puts `c` on the window now and remembers it.
 fn set_cursor(c: Cursor) {
     let id = match c {
+        Cursor::Text => IDC_IBEAM,
         Cursor::Arrow => IDC_ARROW,
         Cursor::SizeWe => IDC_SIZEWE,
         Cursor::SizeNs => IDC_SIZENS,
@@ -850,13 +874,26 @@ fn mouse_mods(wp: WPARAM) -> crate::ui::Mods {
 
 /// Keeps the cursor in step with the app. `WM_SETCURSOR` arrives before the `WM_MOUSEMOVE` that
 /// changes a hover, so the move that changes it sets the cursor too instead of showing the
-/// previous one until the next message.
-fn sync_cursor() {
-    if let Some(c) = with_app(|a| a.cursor())
-        && LAST_CURSOR.get() != c
+/// previous one until the next message. A key can change it even with the pointer elsewhere.
+fn sync_cursor(hwnd: HWND) {
+    if offscreen() {
+        return;
+    }
+    if let Some(wanted) = with_app(|a| a.cursor())
+        && let Some(c) = cursor_change(LAST_CURSOR.get(), wanted, || {
+            pointer_hit(hwnd).map(|(_, code)| code)
+        })
     {
         set_cursor(c);
     }
+}
+
+fn cursor_change(
+    current: Cursor,
+    wanted: Cursor,
+    hit: impl FnOnce() -> Option<u32>,
+) -> Option<Cursor> {
+    (current != wanted && hit() == Some(HTCLIENT)).then_some(wanted)
 }
 
 /// A look file opened or saved (D-042): the dialog is modal and runs a message loop, so it is
@@ -896,6 +933,50 @@ fn look_file(save: bool) {
     }
 }
 
+/// A layout file imported or exported (D-070): Windows' common item dialog is modal and runs a
+/// message loop, so it is shown with no borrow of the app and with the mouse released. What fails
+/// is said in Layout Editing Mode's banner; the layout is left as it was.
+fn layout_file(save: bool) {
+    let hwnd = HWND_MAIN.get() as HWND;
+    if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
+        unsafe { ReleaseCapture() };
+    }
+    let path = match host::layout_file_dialog(save) {
+        Ok(Some(path)) => path,
+        Ok(None) => return,
+        Err(()) => {
+            with_app(|a| a.layout_dialog_failed(save));
+            return;
+        }
+    };
+    let path = std::path::PathBuf::from(path);
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if save {
+        // The window went while the dialog was up: nothing is written over the file.
+        let Some(text) = with_app(|a| a.export_layout_text()) else {
+            return;
+        };
+        let note = match std::fs::write(&path, text) {
+            Ok(()) => format!("The layout was exported to {file}."),
+            Err(_) => format!("The layout could not be written to {file}: nothing was saved."),
+        };
+        with_app(|a| a.note(&note));
+    } else {
+        match crate::layout::read_file(&path) {
+            Some(text) => {
+                with_app(|a| a.import_layout(&text));
+            }
+            None => {
+                with_app(|a| a.layout_file_unreadable(&file));
+            }
+        }
+    }
+    with_app(|a| a.dirty = true);
+}
+
 /// Runs the host calls the UI queued, outside any borrow of the app, then refreshes.
 fn run_actions() {
     loop {
@@ -919,6 +1000,11 @@ fn run_actions() {
                 }
                 Action::PlAdd(paths, to) => {
                     host::pl_add_paths(&paths, to);
+                }
+                Action::PlSort(col, desc) => {
+                    // The order is `run_sort`'s, the one the tests run too (D-058).
+                    let answer = crate::ui::run_sort(col, desc, deliver_latched, host::pl_sort);
+                    with_app(|a| a.sort_done(col, desc, answer));
                 }
                 Action::PlsActivate(i) => host::pls_activate(i),
                 Action::PlsCreate(at) => {
@@ -1024,6 +1110,7 @@ fn run_actions() {
                     }
                 }
                 Action::LookFile(save) => look_file(save),
+                Action::LayoutFile(save) => layout_file(save),
                 Action::Frame(on) => {
                     CUSTOM_FRAME.set(on);
                     let hwnd = HWND_MAIN.get() as HWND;
@@ -1065,7 +1152,7 @@ fn sync_timer() {
 
 /// The event kinds that are latched, in the order they are delivered: the playlist first, since
 /// it re-reads everything the others do.
-const LATCHED: [(i32, f64); 6] = [
+const LATCHED: [(i32, f64); 8] = [
     (host::EV_PLAYLIST, 0.0),
     (host::EV_GROUPS, 0.0),
     (host::EV_SELECTION, 0.0),
@@ -1075,6 +1162,8 @@ const LATCHED: [(i32, f64); 6] = [
     (host::EV_ART, 0.0),
     // The playlists are read again only after their event (D-037).
     (host::EV_PLAYLISTS, 0.0),
+    (host::EV_STATUS_TOTAL, 0.0),
+    (host::EV_STATUS_FLAGS, 0.0),
 ];
 
 /// Remembers an event the app could not take now. Selection focus has its own slot; other values
@@ -1339,6 +1428,18 @@ fn sync_window() {
     // The backdrop behind the bars follows the look and the focus (L7): one comparison while
     // it is Off.
     deliver_focus();
+    // Activation (used by frost) is not keyboard focus: a hosted child can own the latter.
+    if let Some(disarm) = with_app(|a| {
+        let keyboard = a.text_fields_open()
+            && !offscreen()
+            && is_visible()
+            && unsafe { GetFocus() == hwnd as HWND };
+        a.set_caret_window(keyboard).then(|| a.next_frame())
+    })
+    .flatten()
+    {
+        sync_frame(hwnd as HWND, disarm.filter(|_| is_visible()));
+    }
     with_app(|a| a.sync_frost(&mut mdshared_ui::frost::WindowSystem(Some(hwnd))));
     // Borrowed (re-entrant call): leave the title and repaint to the next sync.
     let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
@@ -1377,6 +1478,68 @@ fn sync_window() {
         }
     }
     sync_dwell();
+    sync_tip();
+}
+
+/// The system's hover time (the Mouse control panel's, `SPI_GETMOUSEHOVERTIME`), which a
+/// tooltip waits before it shows; Windows' default, 400 ms, where it cannot be read.
+fn hover_ms() -> u32 {
+    let mut ms: u32 = 0;
+    // SAFETY: the parameter is a UINT the call writes.
+    let ok =
+        unsafe { SystemParametersInfoW(SPI_GETMOUSEHOVERTIME, 0, (&mut ms as *mut u32).cast(), 0) };
+    if ok != 0 && ms > 0 { ms } else { 400 }
+}
+
+/// How long until a tooltip due at `at` shows, as a timer's milliseconds: at least 1 (one already
+/// due comes at once).
+fn tip_ms(now: Instant, at: Instant) -> u32 {
+    at.saturating_duration_since(now)
+        .as_millis()
+        .clamp(1, u32::MAX as u128) as u32
+}
+
+/// Keeps the tooltip timer in step with the app (D-064): armed for the time a tip waits to show,
+/// moved when the wait starts again (the pointer moved on its control), killed when nothing
+/// waits. A tip that shows, and a pointer at rest over nothing with a tip, arm nothing.
+fn sync_tip() {
+    let hwnd = HWND_MAIN.get();
+    if hwnd == 0 {
+        return;
+    }
+    let Some(want) = with_app(|a| a.tip_deadline()) else {
+        return;
+    };
+    match tip_change(TIP_ARMED.get(), want) {
+        TipOp::Keep => {}
+        TipOp::Arm(at) => {
+            TIP_ARMED.set(Some(at));
+            set_timer(hwnd as HWND, TIP_ID, tip_ms(Instant::now(), at));
+        }
+        TipOp::Kill => {
+            TIP_ARMED.set(None);
+            unsafe { KillTimer(hwnd as HWND, TIP_ID) };
+        }
+    }
+}
+
+/// What the tooltip timer needs: nothing when it is armed for the time wanted (or none is armed
+/// and none wanted), armed (again: `SetTimer` with the same id restarts it) for a new time, killed
+/// when nothing waits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TipOp {
+    Keep,
+    Arm(Instant),
+    Kill,
+}
+
+fn tip_change(armed: Option<Instant>, want: Option<Instant>) -> TipOp {
+    match (armed, want) {
+        (a, w) if a == w => TipOp::Keep,
+        (_, Some(at)) => TipOp::Arm(at),
+        (Some(_), None) => TipOp::Kill,
+        (None, None) => TipOp::Keep,
+    }
 }
 
 /// A typed character: a popup's, the menu bar's or the Look dialog's first; when nothing took
@@ -1474,6 +1637,8 @@ pub fn create(hook: Option<HookProc>) -> isize {
 
         let (w, h) = client_size(hwnd);
         APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
+        // Tooltips wait the system's hover time (D-064).
+        with_app(|a| a.set_tip_delay(hover_ms()));
         // Showing it activated it before the app existed: that WM_ACTIVATE found no app. The
         // foreground window, not the thread's active one: behind a foreground lock Windows draws
         // the window inactive, and so must the backdrop.
@@ -1535,8 +1700,10 @@ pub fn destroy() {
             }
             KillTimer(hwnd as HWND, TIMER_ID);
             KillTimer(hwnd as HWND, DWELL_ID);
+            KillTimer(hwnd as HWND, TIP_ID);
             TIMER_ON.set(false);
             DWELL_ARMED.set(None);
+            TIP_ARMED.set(None);
             stop_clock();
             // The file drag's target goes, and the OLE count mdplay raised with it (D-051):
             // one `OleUninitialize` for the one `OleInitialize` that answered S_OK or S_FALSE.
@@ -1743,6 +1910,17 @@ fn cursor_is_ours(wp: usize, lp: isize, hwnd: usize) -> bool {
     wp == hwnd && (lp as usize & 0xffff) as u32 == HTCLIENT
 }
 
+/// Windows also sends Shift+F10 as a system key, even without Alt. In a text field that
+/// chord belongs to the edit menu, but a genuinely held Alt remains a system chord.
+fn message_key_mods(msg: u32, vk: u32, mut mods: crate::ui::Mods) -> crate::ui::Mods {
+    mods.alt = mods.alt
+        || (msg == WM_SYSKEYDOWN
+            && !(vk == u32::from(VK_F10)
+                && mods.shift
+                && with_app(|a| a.text_fields_open()).unwrap_or(false)));
+    mods
+}
+
 /// Whether a press on mdplay's own client area must take the keyboard back: after a press in a
 /// hosted element (D-039) the focus stays in its window (`inside`: one of mdplay's children), and
 /// the window being active already, nothing else moves it. No focus at all is left alone: a press
@@ -1762,6 +1940,82 @@ fn take_focus(hwnd: HWND) {
         ) {
             SetFocus(hwnd);
         }
+    }
+}
+
+/// The window kept as the one to give the keyboard back to on activation: a hosted element's
+/// (one of mdplay's children) that had it as the window was deactivated (D-057). `WM_ACTIVATE`
+/// and `WM_SIZE` only feed it what Windows says and do what it answers.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct KeptFocus(usize);
+
+/// What the kept window is checked against when it would get the keyboard back.
+trait FocusEnv {
+    /// Still a shown, enabled window of a hosted element (the shim's `mdp_host_dui_owns`).
+    fn owned(&self, wnd: usize) -> bool;
+    /// The screen point lies on that window.
+    fn over(&self, wnd: usize, point: (i32, i32)) -> bool;
+}
+
+impl KeptFocus {
+    /// The window is deactivated with `focus` having the keyboard: kept when it is one of
+    /// mdplay's children and not mdplay's own window; otherwise nothing is kept.
+    fn deactivated(&mut self, focus: usize, hwnd: usize, inside: bool) {
+        self.0 = if focus != 0 && focus != hwnd && inside {
+            focus
+        } else {
+            0
+        };
+    }
+
+    /// The window is activated: the window to give the keyboard to instead of `DefWindowProc`
+    /// giving it to mdplay's. Activated minimized, the kept one waits for the restore
+    /// (`restored`). By a click (`click` the point), only when the click is on the kept window:
+    /// a click elsewhere is mdplay's or another element's. It must still be a hosted element's.
+    fn activated(
+        &mut self,
+        minimized: bool,
+        click: Option<(i32, i32)>,
+        env: &dyn FocusEnv,
+    ) -> Option<usize> {
+        if self.0 == 0 || minimized {
+            return None;
+        }
+        let kept = std::mem::take(&mut self.0);
+        if click.is_some_and(|p| !env.over(kept, p)) {
+            return None;
+        }
+        env.owned(kept).then_some(kept)
+    }
+
+    /// The window is shown again from minimized (`WM_SIZE`): as an activation, if it is active.
+    fn restored(&mut self, active: bool, env: &dyn FocusEnv) -> Option<usize> {
+        if !active {
+            return None;
+        }
+        self.activated(false, None, env)
+    }
+}
+
+/// The real checks: the shim's list of hosted windows, visibility, and the window's rectangle.
+struct WinFocusEnv;
+
+impl FocusEnv for WinFocusEnv {
+    fn owned(&self, wnd: usize) -> bool {
+        let shown = unsafe { IsWindowVisible(wnd as HWND) != 0 };
+        shown && crate::host::dui_owns(wnd)
+    }
+    fn over(&self, wnd: usize, point: (i32, i32)) -> bool {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if unsafe { GetWindowRect(wnd as HWND, &mut r) } == 0 {
+            return false;
+        }
+        point.0 >= r.left && point.0 < r.right && point.1 >= r.top && point.1 < r.bottom
     }
 }
 
@@ -1939,7 +2193,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                         let paint = [r.left, r.top, r.right, r.bottom];
                         blit(hdc, app.bitmap(), cuts.as_deref().unwrap_or(&[]), paint);
                         blit_frosted(hdc, app, paint);
-                        sync_frame(hwnd, app.next_frame());
+                        sync_frame(hwnd, app.next_frame().filter(|_| is_visible()));
                         true
                     } else {
                         false
@@ -1980,8 +2234,22 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     a.resize(w, h, s);
                 });
             }
+            if wp as u32 == SIZE_MINIMIZED {
+                sync_frame(hwnd, None);
+            }
             // Minimized or restored: the timer follows (sync_timer).
             sync_window();
+            // Shown again after an activation that came while minimized: the hosted element that
+            // had the keyboard gets it back now (D-057).
+            if wp as u32 != SIZE_MINIMIZED {
+                let mut kept = CHILD_FOCUS.get();
+                let active = unsafe { GetActiveWindow() } == hwnd;
+                let back = kept.restored(active, &WinFocusEnv);
+                CHILD_FOCUS.set(kept);
+                if let Some(w) = back {
+                    unsafe { SetFocus(w as HWND) };
+                }
+            }
             Some(0)
         }
         WM_DPICHANGED => {
@@ -2009,6 +2277,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             with_app(|a| {
                 a.system_changed();
                 a.read_reduced_motion();
+                a.read_caret_period();
+                // The Mouse control panel's hover time may have changed (D-064).
+                a.set_tip_delay(hover_ms());
             });
             sync_window();
             None
@@ -2075,9 +2346,20 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         // Something is moving: its next frame (one shot; the paint arms the next, if any).
         WM_TIMER if wp == ANIM_ID => {
             unsafe { KillTimer(hwnd, ANIM_ID) };
-            with_app(|a| a.frame_due());
+            if is_visible() {
+                with_app(|a| a.frame_due());
+                sync_window();
+                after_frame(hwnd);
+            }
+            Some(0)
+        }
+        // A tooltip's wait ended (one shot): it shows, or, when the pointer moved on the same
+        // control since, `sync_tip` arms the rest of the wait.
+        WM_TIMER if wp == TIP_ID => {
+            unsafe { KillTimer(hwnd, TIP_ID) };
+            TIP_ARMED.set(None);
+            with_app(|a| a.tip_due());
             sync_window();
-            after_frame(hwnd);
             Some(0)
         }
         // The pointer rested on a row long enough: its submenu opens (one shot, nothing repeats).
@@ -2119,13 +2401,13 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 )
             });
             run_actions();
-            sync_cursor();
+            sync_cursor(hwnd);
             Some(0)
         }
         WM_MOUSELEAVE => {
             TRACKING.set(false);
             after_leave(hwnd);
-            sync_cursor();
+            sync_cursor(hwnd);
             sync_window();
             Some(0)
         }
@@ -2155,7 +2437,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             with_app(|a| a.mouse_up(lo_i16(lp), hi_i16(lp)));
             unsafe { ReleaseCapture() };
             run_actions();
-            sync_cursor();
+            sync_cursor(hwnd);
             Some(0)
         }
         // A right press: the selection it makes, and the release asks for the menu. No capture: a
@@ -2165,6 +2447,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             alt(AltKeys::other_input);
             with_app(|a| a.right_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
+            sync_cursor(hwnd);
             Some(0)
         }
         // The middle button removes the playlist it clicks (D-037). No capture: it acts on its
@@ -2174,6 +2457,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             alt(AltKeys::other_input);
             with_app(|a| a.middle_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
+            sync_cursor(hwnd);
             Some(0)
         }
         WM_MBUTTONUP => {
@@ -2222,6 +2506,11 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         // The typed character, as the layout produced it (a Turkish Q layout's `i` key types `i`
         // and is not VK_I), which is what an access key is matched against.
+        WM_CHAR if wp == usize::from(b' ') && SWALLOW.get() == Some(u32::from(VK_SPACE)) => {
+            // Space chose a menu item or a confirmation button. TranslateMessage must not
+            // also type it into the field that just regained the keyboard.
+            Some(0)
+        }
         WM_CHAR => {
             let consumed = char::from_u32(wp as u32).is_some_and(typed);
             if consumed {
@@ -2233,7 +2522,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_KEYUP | WM_SYSKEYUP => {
             let vk = wp as u32;
-            if SWALLOW.get() == Some(vk) {
+            // TranslateMessage posts Space's WM_CHAR; a key-up already in the queue can come
+            // first. Keep the guard for Space until the next fresh key-down.
+            if vk != u32::from(VK_SPACE) && SWALLOW.get() == Some(vk) {
                 SWALLOW.set(None);
             }
             // The release of a system key mdplay or foobar2000 consumed (F10 above all, whose
@@ -2268,6 +2559,29 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 None
             }
         }
+        WM_KILLFOCUS => {
+            if let Some((disarm, dirty)) = with_app(|a| {
+                a.text_focus_lost();
+                (a.set_caret_window(false).then(|| a.next_frame()), a.dirty)
+            }) {
+                if let Some(next) = disarm {
+                    sync_frame(hwnd, next.filter(|_| is_visible()));
+                }
+                if dirty {
+                    unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+                }
+            }
+            None
+        }
+        WM_SHOWWINDOW if wp == 0 => {
+            with_app(|a| a.set_caret_window(false));
+            sync_frame(hwnd, None);
+            None
+        }
+        WM_SETFOCUS | WM_SHOWWINDOW => {
+            sync_window();
+            None
+        }
         // A popup closes when the window stops being the place the pointer acts on, and the frame
         // taking the press does the same; the default handling still runs.
         WM_ACTIVATE => {
@@ -2275,11 +2589,38 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             let active = (wp as u32 & 0xffff) != WA_INACTIVE;
             FOCUS.set(Some(active));
             if !active {
+                // The hosted element typing in it keeps the keyboard across Alt+Tab (D-057).
+                let f = unsafe { GetFocus() };
+                let mut kept = CHILD_FOCUS.get();
+                kept.deactivated(
+                    f as usize,
+                    hwnd as usize,
+                    !f.is_null() && unsafe { IsChild(hwnd, f) } != 0,
+                );
+                CHILD_FOCUS.set(kept);
                 alt(AltKeys::other_input);
                 with_app(|a| a.close_popups_on_deactivate());
                 run_actions();
             }
             sync_window();
+            if active {
+                // A click's activation is sent while Windows is still taking the click from the
+                // queue, so `GetMessagePos` can hold the message before it, not the click: the pointer
+                // as it is now is where the click is (read, never moved).
+                let click = ((wp as u32 & 0xffff) == WA_CLICKACTIVE).then(|| {
+                    let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                    unsafe { GetCursorPos(&mut p) };
+                    (p.x, p.y)
+                });
+                let mut kept = CHILD_FOCUS.get();
+                let back = kept.activated((wp >> 16) & 0xffff != 0, click, &WinFocusEnv);
+                CHILD_FOCUS.set(kept);
+                if let Some(w) = back {
+                    unsafe { SetFocus(w as HWND) };
+                    // DefWindowProc would give the keyboard to this window instead.
+                    return Some(0);
+                }
+            }
             None
         }
         WM_CANCELMODE | WM_ENTERSIZEMOVE | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN => {
@@ -2329,7 +2670,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             if lp != hwnd as isize {
                 TEST_DOWN.set(false);
                 with_app(|a| a.cancel_drag());
-                sync_cursor();
+                sync_cursor(hwnd);
                 sync_window();
             }
             None
@@ -2338,10 +2679,12 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             unsafe {
                 KillTimer(hwnd, TIMER_ID);
                 KillTimer(hwnd, DWELL_ID);
+                KillTimer(hwnd, TIP_ID);
             }
             stop_clock();
             TIMER_ON.set(false);
             DWELL_ARMED.set(None);
+            TIP_ARMED.set(None);
             HWND_MAIN.set(0);
             None
         }
@@ -2374,17 +2717,24 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // Alt alone so far, or another key with it (which makes its release no tap); Ctrl
             // with it is AltGr or a Ctrl+Alt chord, never a tap.
             alt(|k| k.down(vk, repeat, held(VK_CONTROL)));
-            let mods = crate::ui::Mods {
-                shift: held(VK_SHIFT),
-                ctrl: held(VK_CONTROL),
-                alt: msg == WM_SYSKEYDOWN || held(VK_MENU),
-            };
+            let mods = message_key_mods(
+                msg,
+                vk,
+                crate::ui::Mods {
+                    shift: held(VK_SHIFT),
+                    ctrl: held(VK_CONTROL),
+                    alt: held(VK_MENU),
+                },
+            );
             let open = with_app(|a| a.popup_open()).unwrap_or(false);
+            let depth = with_app(|a| a.text_popup_depth()).unwrap_or(0);
             // The Look dialog and the command palette hold the keyboard: none of their keys is
             // one of foobar2000's shortcuts.
             let dialog = with_app(|a| a.look_open() || a.palette_open()).unwrap_or(false);
             let consumed = with_app(|a| a.key_down(vk, mods)).unwrap_or(false);
-            if open && !with_app(|a| a.popup_open()).unwrap_or(true) {
+            if (open && !with_app(|a| a.popup_open()).unwrap_or(true))
+                || (depth > 0 && with_app(|a| a.text_popup_depth()).is_some_and(|now| now < depth))
+            {
                 SWALLOW.set(Some(vk));
             }
             if msg == WM_SYSKEYDOWN && consumed {
@@ -2392,6 +2742,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             if consumed {
                 run_actions();
+                sync_cursor(hwnd);
                 return Some(0);
             }
             sync_window(); // the popup may just have been closed by a key we pass through
@@ -2672,6 +3023,142 @@ mod tests {
     }
 
     #[test]
+    fn a_hosted_element_with_the_keyboard_gets_it_back_when_the_window_is_activated_again() {
+        /// Hosted windows that are still there, and the rectangle of each (screen px).
+        struct Env(Vec<(usize, (i32, i32, i32, i32))>);
+        impl FocusEnv for Env {
+            fn owned(&self, wnd: usize) -> bool {
+                self.0.iter().any(|(w, _)| *w == wnd)
+            }
+            fn over(&self, wnd: usize, p: (i32, i32)) -> bool {
+                self.0.iter().any(|(w, (x0, y0, x1, y1))| {
+                    *w == wnd && p.0 >= *x0 && p.0 < *x1 && p.1 >= *y0 && p.1 < *y1
+                })
+            }
+        }
+        let me = 0x1000usize;
+        let child = 0x2000usize;
+        let env = Env(vec![(child, (100, 100, 300, 300))]);
+        let gone = Env(Vec::new());
+        let deactivated = |focus: usize, inside: bool| {
+            let mut k = KeptFocus::default();
+            k.deactivated(focus, me, inside);
+            k
+        };
+
+        // Deactivated while the element's search box had the keys, activated again: it gets them.
+        let mut k = deactivated(child, true);
+        assert_eq!(k.activated(false, None, &env), Some(child));
+        assert_eq!(k, KeptFocus(0), "given back once");
+        // mdplay's own window, no focus, or a window that is not mdplay's: nothing kept, so
+        // DefWindowProc gives the keyboard to mdplay as before.
+        for (f, inside) in [(me, false), (0, false), (0x3000, false)] {
+            assert_eq!(deactivated(f, inside).activated(false, None, &env), None);
+        }
+        // Its slot removed or its tab put behind meanwhile (not a shown, enabled hosted window).
+        assert_eq!(deactivated(child, true).activated(false, None, &gone), None);
+
+        // Activated minimized: kept, and given back when the window is shown again while active.
+        let mut k = deactivated(child, true);
+        assert_eq!(k.activated(true, None, &env), None);
+        assert_eq!(k, KeptFocus(child));
+        assert_eq!(k.restored(false, &env), None, "restored but not active");
+        assert_eq!(k.restored(true, &env), Some(child));
+        assert_eq!(
+            k.restored(true, &env),
+            None,
+            "an ordinary resize later: nothing"
+        );
+
+        // Activated by a click: only a click on the element itself gives it back; a click on
+        // mdplay's own panes leaves the keyboard to mdplay.
+        assert_eq!(
+            deactivated(child, true).activated(false, Some((150, 150)), &env),
+            Some(child)
+        );
+        let mut k = deactivated(child, true);
+        assert_eq!(k.activated(false, Some((50, 50)), &env), None);
+        assert_eq!(
+            k,
+            KeptFocus(0),
+            "the click decided: nothing left to give back"
+        );
+    }
+
+    #[test]
+    fn cursor_sync_only_applies_changes_over_our_client_hit() {
+        let change = |hit| cursor_change(Cursor::Text, Cursor::Arrow, || hit);
+        assert_eq!(change(Some(HTCLIENT)), Some(Cursor::Arrow));
+        assert_eq!(change(Some(HTCAPTION)), None);
+        assert_eq!(change(Some(HTMAXBUTTON)), None);
+        assert_eq!(change(None), None, "a child or another window");
+        assert_eq!(
+            cursor_change(Cursor::Arrow, Cursor::Arrow, || panic!("no hit needed")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_offscreen_setting_is_read_once_even_when_disabled() {
+        for enabled in [false, true] {
+            let cache = OnceLock::new();
+            assert_eq!(cached_offscreen(&cache, || enabled), enabled);
+            assert_eq!(cached_offscreen(&cache, || !enabled), enabled);
+        }
+    }
+
+    #[test]
+    fn the_palette_edit_menu_accepts_system_shift_f10_and_the_apps_key() {
+        use crate::ui::Mods;
+        let f10 = u32::from(VK_F10);
+        let shift = Mods {
+            shift: true,
+            ..Mods::NONE
+        };
+        APP.with(|a| *a.borrow_mut() = None);
+        assert!(message_key_mods(WM_SYSKEYDOWN, f10, shift).alt);
+        install_app();
+        crate::host::fake::fake_main_menus();
+        assert_eq!(
+            with_app(|a| {
+                assert!(a.key_unclaimed(
+                    0x50,
+                    Mods {
+                        ctrl: true,
+                        ..shift
+                    }
+                ));
+                a.apply_actions();
+                a.paint();
+                a.palette_open()
+            }),
+            Some(true)
+        );
+        let held_alt = Mods { alt: true, ..shift };
+        assert!(message_key_mods(WM_SYSKEYDOWN, f10, held_alt).alt);
+        for (msg, vk, held) in [
+            (WM_SYSKEYDOWN, f10, shift),
+            (WM_KEYDOWN, u32::from(VK_APPS), Mods::NONE),
+        ] {
+            crate::test_clipboard::clear();
+            let probes = crate::test_clipboard::probes();
+            let mods = message_key_mods(msg, vk, held);
+            with_app(|a| {
+                assert!(a.key_down(vk, mods), "{msg:#x}/{vk:#x} was not consumed");
+                assert_eq!(
+                    crate::test_clipboard::probes(),
+                    probes + 1,
+                    "{msg:#x}/{vk:#x} did not open the edit menu"
+                );
+                assert!(a.key_down(u32::from(VK_ESCAPE), Mods::NONE));
+                assert!(a.palette_open(), "Escape closed only the edit menu");
+            })
+            .unwrap();
+        }
+        APP.with(|a| *a.borrow_mut() = None);
+    }
+
+    #[test]
     fn a_show_now_playing_asked_for_while_the_app_is_borrowed_is_kept_then_applied() {
         // foobar2000 can ask from inside one of mdplay's own handlers, where the app is borrowed:
         // the request is latched, survives a turn that could not apply it, and is applied on the
@@ -2947,11 +3434,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_three_timers_the_window_needs_are_ever_started() {
-        // TIMER_IDS is the whole list: the seekbar's, the submenu hover's and the next frame of
-        // something moving. Reading it here keeps the constant honest if one is added, and every
-        // start goes through `set_timer`.
-        assert_eq!(TIMER_IDS, [TIMER_ID, DWELL_ID, ANIM_ID]);
+    fn only_the_four_timers_the_window_needs_are_ever_started() {
+        // TIMER_IDS is the whole list: the seekbar's, the submenu hover's, the next frame of
+        // something moving and a tooltip's wait (D-064). Reading it here keeps the constant honest
+        // if one is added, and every start goes through `set_timer`.
+        assert_eq!(TIMER_IDS, [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID]);
         let mut ids = TIMER_IDS.to_vec();
         ids.sort_unstable();
         ids.dedup();
@@ -3075,6 +3562,27 @@ mod tests {
         assert!(!swallow_repeat(Some(0x0D), 0x0D, false));
         assert!(!swallow_repeat(Some(0x0D), 0x1B, true), "another key");
         assert!(!swallow_repeat(None, 0x0D, true), "nothing to swallow");
+    }
+
+    #[test]
+    fn space_that_closed_a_text_popup_does_not_also_type_into_the_field() {
+        let null = std::ptr::null_mut();
+        let space = usize::from(b' ');
+        SWALLOW.set(Some(u32::from(VK_SPACE)));
+        assert_eq!(handle(null, WM_CHAR, space, 0), Some(0));
+        handle(null, WM_KEYUP, VK_SPACE.into(), 0);
+        assert_eq!(
+            handle(null, WM_CHAR, space, 0),
+            Some(0),
+            "the translated Space can arrive after key-up"
+        );
+        handle(null, WM_KEYDOWN, VK_SPACE.into(), 0);
+        assert_eq!(
+            handle(null, WM_CHAR, space, 0),
+            None,
+            "a fresh press must not keep swallowing Space"
+        );
+        SWALLOW.set(None);
     }
 
     /// An app over the fake host with a grouped playlist, installed where `with_app` finds it.
@@ -3650,6 +4158,79 @@ mod tests {
         ctrl: true,
         alt: false,
     };
+
+    #[test]
+    fn ctrl_tab_is_foobar2000s_first_and_switches_playlists_only_when_left_alone() {
+        crate::host::fake::reset();
+        crate::host::fake::fake_playlists(3);
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        with_app(|a| a.refresh());
+        let ctrl = crate::ui::Mods {
+            shift: false,
+            ctrl: true,
+            alt: false,
+        };
+        let switched = || {
+            with_app(|a| {
+                a.pending
+                    .iter()
+                    .any(|x| matches!(x, Action::PlsActivate(_)))
+            })
+            .unwrap_or(false)
+        };
+        // Bound in foobar2000's shortcuts: theirs, and no switch (D-065).
+        crate::host::fake::with(|h| h.handled_keys = vec![0x09]);
+        assert_eq!(pass_key(false, 0x09, ctrl), Passed::Shortcut);
+        assert!(!switched());
+        // Left alone: the next playlist.
+        crate::host::fake::with(|h| h.handled_keys.clear());
+        assert_eq!(pass_key(false, 0x09, ctrl), Passed::Own);
+        assert!(switched());
+        SWALLOW.set(None);
+        with_app(|a| a.pending.clear());
+    }
+
+    #[test]
+    fn the_tip_timer_is_armed_for_a_wait_moved_with_it_and_killed_when_none_waits() {
+        let now = Instant::now();
+        let later = now + std::time::Duration::from_millis(400);
+        assert_eq!(
+            tip_change(None, None),
+            TipOp::Keep,
+            "nothing waits: no timer"
+        );
+        assert_eq!(
+            tip_change(None, Some(now)),
+            TipOp::Arm(now),
+            "a tip starts to wait"
+        );
+        assert_eq!(
+            tip_change(Some(now), Some(now)),
+            TipOp::Keep,
+            "the same wait"
+        );
+        assert_eq!(
+            tip_change(Some(now), Some(later)),
+            TipOp::Arm(later),
+            "the wait moved"
+        );
+        assert_eq!(tip_change(Some(later), None), TipOp::Kill, "shown, or gone");
+    }
+
+    #[test]
+    fn a_tooltip_waits_at_least_a_millisecond_and_the_time_left() {
+        let now = Instant::now();
+        assert_eq!(
+            tip_ms(now, now + std::time::Duration::from_millis(400)),
+            400
+        );
+        assert_eq!(tip_ms(now, now), 1, "already due: at once");
+        assert_eq!(
+            tip_ms(now + std::time::Duration::from_millis(5), now),
+            1,
+            "late: at once"
+        );
+    }
 
     #[test]
     fn ctrl_shift_p_is_foobar2000s_first_and_opens_the_palette_only_when_left_alone() {

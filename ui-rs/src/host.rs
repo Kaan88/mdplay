@@ -19,6 +19,14 @@ unsafe extern "C" {
     fn mdp_host_order_get() -> i32;
     fn mdp_host_order_set(index: i32);
     fn mdp_host_format_playing(script: *const c_char, buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_format_status(
+        script: *const c_char,
+        fallback: i32,
+        buf: *mut c_char,
+        cap: i32,
+    ) -> i32;
+    fn mdp_host_status_total(count: *mut i32, seconds: *mut f64) -> i32;
+    fn mdp_host_status_flags() -> u32;
     fn mdp_host_pl_count() -> i32;
     fn mdp_host_pl_focus() -> i32;
     fn mdp_host_pl_playing() -> i32;
@@ -29,7 +37,8 @@ unsafe extern "C" {
         buf: *mut c_char,
         cap: i32,
     ) -> i32;
-    fn mdp_host_pl_groups(script: *const c_char, starts: *mut i32, cap: i32) -> i32;
+    fn mdp_host_pl_groups(script: *const c_char, starts: *mut i32, blank: *mut u8, cap: i32)
+    -> i32;
     fn mdp_host_pl_group_text(index: i32, script: *const c_char, buf: *mut c_char, cap: i32)
     -> i32;
     fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32, selected: *mut u8) -> i32;
@@ -39,6 +48,8 @@ unsafe extern "C" {
     fn mdp_host_pl_play(index: i32);
     fn mdp_host_pl_context_select(first: i32, count: i32);
     fn mdp_host_pl_move_selection(to: i32) -> i32;
+    // Sort the active playlist by a column's script (D-058).
+    fn mdp_host_pl_sort(script: *const c_char, descending: i32) -> i32;
     fn mdp_host_pl_add_paths(paths: *const c_char, count: i32, to: i32) -> i32;
     fn mdp_host_pls_count() -> i32;
     fn mdp_host_pls_active() -> i32;
@@ -84,8 +95,15 @@ unsafe extern "C" {
     // The look's text (D-024), its own cfg_var.
     fn mdp_host_look_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_look_set(value: *const c_char);
+    // The playlist view's own choices (D-059), its own cfg_var.
+    fn mdp_host_view_get(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_view_set(value: *const c_char);
     // A look file's open or save dialog (D-042).
     fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32;
+    // The saved layouts (D-070), their own cfg_var, and a layout file's dialog.
+    fn mdp_host_layout_presets_get(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_layout_presets_set(value: *const c_char);
+    fn mdp_host_layout_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_log(text: *const c_char);
     // Default UI elements hosted in the layout (D-039).
     fn mdp_host_dui_count() -> i32;
@@ -119,6 +137,8 @@ unsafe extern "C" {
         font_px: i32,
     );
     fn mdp_host_dui_edit_mode(on: i32);
+    fn mdp_host_dui_opaque(on: i32);
+    fn mdp_host_dui_owns(wnd: usize) -> i32;
     fn mdp_host_vis_read(bins: *mut f32, cap: i32, peaks: *mut f32, rate: *mut u32) -> i32;
     fn mdp_host_vis_close();
 }
@@ -170,6 +190,8 @@ pub const EV_DUI_ACTIVATE: i32 = 13;
 /// The playing item's info or stream title changed: the item is the same one, so what is drawn is
 /// re-read and nothing follows it (D-050).
 pub const EV_TRACK_INFO: i32 = 14;
+pub const EV_STATUS_TOTAL: i32 = 15;
+pub const EV_STATUS_FLAGS: i32 = 16;
 /// Elements the shim lists at most, `MDP_DUI_MAX`.
 pub const DUI_MAX: usize = 256;
 /// Bytes an element's name or group may take, its NUL included, `MDP_DUI_NAME_MAX`.
@@ -228,8 +250,9 @@ pub struct CtxRow {
 /// The active playlist's album groups, as `pl_groups` found them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Groups {
-    /// The first item of each group, ascending (empty for an empty playlist).
-    Ready(Vec<usize>),
+    /// The first item of each group, ascending (empty for an empty playlist), and for each whether
+    /// its key formatted empty, which the view draws no header for (D-060).
+    Ready(Vec<usize>, Vec<bool>),
     /// Being built off the main thread: `EV_GROUPS` says when to ask again.
     Pending,
     /// No groups: the script does not work, the build failed, or the answer made no sense.
@@ -377,6 +400,16 @@ pub fn dui_edit_mode(on: bool) {
     unsafe { mdp_host_dui_edit_mode(on as i32) }
 }
 
+/// Whether every hosted element's window is made opaque to the compositor (D-057).
+pub fn dui_opaque(on: bool) {
+    unsafe { mdp_host_dui_opaque(on as i32) }
+}
+
+/// Whether `wnd` is a hosted element's window or one of its descendants, and enabled (D-057).
+pub fn dui_owns(wnd: usize) -> bool {
+    unsafe { mdp_host_dui_owns(wnd) != 0 }
+}
+
 /// How many spectrum bins the shim hands over at most (`MDP_VIS_BINS`): half an FFT of 2048.
 pub const VIS_BINS: usize = 1024;
 
@@ -466,6 +499,36 @@ pub fn format_playing(script: &str) -> Option<String> {
     let s = c(script);
     read(|b, cap| unsafe { mdp_host_format_playing(s.as_ptr(), b, cap) })
 }
+
+pub fn format_status(script: &str, fallback: bool) -> Option<String> {
+    let s = c(script);
+    read(|b, cap| unsafe { mdp_host_format_status(s.as_ptr(), i32::from(fallback), b, cap) })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatusTotal {
+    pub count: u32,
+    pub selected: bool,
+    pub seconds: Option<f64>,
+}
+
+pub fn status_total() -> Option<StatusTotal> {
+    let (mut count, mut seconds) = (0, -1.0);
+    let scope = unsafe { mdp_host_status_total(&mut count, &mut seconds) };
+    Some(StatusTotal {
+        count: u32::try_from(count).ok()?,
+        selected: match scope {
+            0 => false,
+            1 => true,
+            _ => return None,
+        },
+        seconds: (seconds.is_finite() && seconds >= 0.0).then_some(seconds),
+    })
+}
+
+pub fn status_flags() -> u32 {
+    unsafe { mdp_host_status_flags() }
+}
 /// The active playlist's item count.
 pub fn pl_count() -> i32 {
     unsafe { mdp_host_pl_count() }
@@ -518,9 +581,17 @@ pub fn split_cells(buf: &[u8], n: i32, count: usize) -> Option<Vec<String>> {
     (cells.len() == count).then_some(cells)
 }
 
-/// The active playlist's album groups by `script` (D-018): asks the count, then the starts.
+/// The active playlist's album groups by `script` (D-018): asks the count, then the starts and
+/// which of them have an empty key (D-060).
 pub fn pl_groups(script: &CStr) -> Groups {
-    let g = unsafe { mdp_host_pl_groups(script.as_ptr(), std::ptr::null_mut(), 0) };
+    let g = unsafe {
+        mdp_host_pl_groups(
+            script.as_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     if g == -2 {
         return Groups::Pending;
     }
@@ -528,23 +599,52 @@ pub fn pl_groups(script: &CStr) -> Groups {
         return Groups::Off;
     };
     if n == 0 {
-        return Groups::Ready(Vec::new());
+        return Groups::Ready(Vec::new(), Vec::new());
     }
     // The count is outside data: a wild one is refused rather than allowed to abort the process.
     let mut starts: Vec<i32> = Vec::new();
-    if starts.try_reserve_exact(n).is_err() {
+    let mut blank: Vec<u8> = Vec::new();
+    if starts.try_reserve_exact(n).is_err() || blank.try_reserve_exact(n).is_err() {
         return Groups::Off;
     }
     starts.resize(n, 0);
-    let again = unsafe { mdp_host_pl_groups(script.as_ptr(), starts.as_mut_ptr(), g) };
+    blank.resize(n, 0);
+    let again =
+        unsafe { mdp_host_pl_groups(script.as_ptr(), starts.as_mut_ptr(), blank.as_mut_ptr(), g) };
     if again != g {
         return Groups::Off;
     }
-    starts
+    match starts
         .into_iter()
         .map(|s| usize::try_from(s).ok())
         .collect::<Option<Vec<usize>>>()
-        .map_or(Groups::Off, Groups::Ready)
+    {
+        Some(starts) => Groups::Ready(starts, blank.into_iter().map(|b| b != 0).collect()),
+        None => Groups::Off,
+    }
+}
+
+/// What sorting the active playlist came to (D-058).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sorted {
+    /// foobar2000 sorted it, as one undo step.
+    Done,
+    /// Nothing to sort: no active playlist, or fewer than two items.
+    Nothing,
+    /// The playlist is locked against reordering: nothing changed.
+    Locked,
+    /// The sort failed.
+    Failed,
+}
+
+/// Sorts the active playlist by `script`, descending when `descending`, as one undo step (D-058).
+pub fn pl_sort(script: &CStr, descending: bool) -> Sorted {
+    match unsafe { mdp_host_pl_sort(script.as_ptr(), i32::from(descending)) } {
+        1 => Sorted::Done,
+        0 => Sorted::Nothing,
+        -1 => Sorted::Locked,
+        _ => Sorted::Failed,
+    }
 }
 
 /// The text the header of the group starting at item `index` shows: its key, formatted by the
@@ -905,6 +1005,19 @@ pub fn look_set(value: &str) {
     let s = c(value);
     unsafe { mdp_host_look_set(s.as_ptr()) }
 }
+/// The playlist view's own choices as foobar2000 has stored them (D-059), empty when none; read up
+/// to one byte past the parser's own limit, so a longer stored text arrives longer than it and is
+/// refused whole rather than read cut.
+pub fn view_get() -> String {
+    read_cap(crate::playlist::view::MAX_TEXT + 2, |b, cap| unsafe {
+        mdp_host_view_get(b, cap)
+    })
+    .unwrap_or_default()
+}
+pub fn view_set(value: &str) {
+    let s = c(value);
+    unsafe { mdp_host_view_set(s.as_ptr()) }
+}
 /// The longest path [`look_file_dialog`] takes, in bytes: Windows' longest, as UTF-8.
 const MAX_PATH_TEXT: usize = 32767 * 3;
 /// Asks for a look file to open, or (`save`) a path to save one to (D-042): the path, or None
@@ -918,6 +1031,35 @@ pub fn look_file_dialog(save: bool) -> Option<String> {
         n
     })?;
     (!path.is_empty() && !full).then_some(path)
+}
+/// The saved layouts' text foobar2000 has stored (D-070), empty when there is none; read up to
+/// the parser's own limit.
+pub fn layout_presets_get() -> String {
+    read_cap(crate::layout::presets::MAX_TEXT + 1, |b, cap| unsafe {
+        mdp_host_layout_presets_get(b, cap)
+    })
+    .unwrap_or_default()
+}
+pub fn layout_presets_set(value: &str) {
+    let s = c(value);
+    unsafe { mdp_host_layout_presets_set(s.as_ptr()) }
+}
+/// Asks for a layout file to import, or (`save`) a path to export one to (D-070), in Windows'
+/// common item dialog: `Ok(Some(path))`, `Ok(None)` when the dialog was cancelled, `Err(())` when
+/// it failed (the shim's -1) or the path was longer than mdplay reads. Modal: it runs a message
+/// loop, so it is called with no borrow of the app.
+pub fn layout_file_dialog(save: bool) -> Result<Option<String>, ()> {
+    let mut full = false;
+    let path = read_cap(MAX_PATH_TEXT + 1, |b, cap| {
+        let n = unsafe { mdp_host_layout_file_dialog(i32::from(save), b, cap) };
+        full = n >= cap - 1;
+        n
+    })
+    .ok_or(())?;
+    if full {
+        return Err(());
+    }
+    Ok((!path.is_empty()).then_some(path))
 }
 pub fn log(text: &str) {
     let s = c(text);
@@ -945,8 +1087,14 @@ pub mod fake {
         pub volume: f32,
         pub orders: Vec<String>,
         pub order: i32,
-        /// What `format_playing` answers for the status script and for the title script.
+        /// What the status formatter answers for today's script.
         pub status_text: String,
+        pub status_formats: HashMap<String, Option<String>>,
+        pub status_format_reads: usize,
+        pub status_lengths: Option<Vec<f64>>,
+        pub status_pending: bool,
+        pub status_reads: usize,
+        pub status_flags: u32,
         pub title_text: String,
         /// The active playlist: one already-formatted title per item, and its selection, focus and
         /// playing item. A `pl_*` call records itself in `calls`.
@@ -960,6 +1108,14 @@ pub mod fake {
         pub pl_cols: HashMap<String, Vec<String>>,
         /// One group key per item; `None` makes `pl_groups` answer -1 (no groups, drawn flat).
         pub pl_keys: Option<Vec<String>>,
+        /// Per group script, one key per item, over `pl_keys` (a grouping preset's own, D-059).
+        pub pl_group_keys: HashMap<String, Vec<String>>,
+        /// What `pl_sort` answers when it does not sort: `Some(-1)` a locked playlist and so on;
+        /// `None` sorts the items by the script's column (`pl_cols`, else `pl`), stably, and
+        /// answers 1.
+        pub pl_sort_answer: Option<i32>,
+        /// The playlist view's stored text (D-059).
+        pub view: String,
         /// Makes `pl_groups` answer -2: the groups are being built.
         pub pl_groups_pending: bool,
         /// Answered by `pl_groups` verbatim, to feed the view maps that make no sense.
@@ -1015,6 +1171,12 @@ pub mod fake {
         pub look: String,
         /// The path the look file dialog answers with; empty: cancelled.
         pub look_file: String,
+        /// The saved layouts' text foobar2000 has stored (D-070).
+        pub layout_presets: String,
+        /// The path the layout file dialog answers with; empty: cancelled.
+        pub layout_file: String,
+        /// The layout file dialog fails (the shim's -1).
+        pub layout_file_fails: bool,
         /// foobar2000's playlists (D-037), with the active one and the playing one (-1 for none).
         /// The active playlist's items are `pl` all the same: the fake does not swap them.
         pub pls: Vec<PlaylistInfo>,
@@ -1145,6 +1307,53 @@ pub mod fake {
         });
         if playing { put(&text, buf, cap) } else { -1 }
     }
+    pub unsafe fn mdp_host_format_status(
+        script: *const c_char,
+        _fallback: i32,
+        buf: *mut c_char,
+        cap: i32,
+    ) -> i32 {
+        let script = unsafe { CStr::from_ptr(script) }.to_string_lossy();
+        let text = with(|h| {
+            h.status_format_reads += 1;
+            if h.state & 1 == 0 {
+                None
+            } else if script == crate::ui::STATUS_PLAYING {
+                Some(h.status_text.clone())
+            } else {
+                h.status_formats.get(script.as_ref()).cloned().flatten()
+            }
+        });
+        text.map_or(-1, |text| put(&text, buf, cap))
+    }
+    pub unsafe fn mdp_host_status_total(count: *mut i32, seconds: *mut f64) -> i32 {
+        with(|h| {
+            h.status_reads += 1;
+            let Some(lengths) = &h.status_lengths else {
+                return -1;
+            };
+            let is_selected = |i: usize| h.pl_selected.get(i).copied().unwrap_or(false);
+            let selected = (0..lengths.len()).filter(|&i| is_selected(i)).count();
+            let mut sum = 0.0;
+            for (i, &len) in lengths.iter().enumerate() {
+                if (selected <= 1 || is_selected(i)) && len > 0.0 && len.is_finite() {
+                    sum += len;
+                }
+            }
+            unsafe {
+                *count = if selected > 1 {
+                    selected
+                } else {
+                    lengths.len()
+                } as i32;
+                *seconds = if h.status_pending { -1.0 } else { sum };
+            }
+            i32::from(selected > 1)
+        })
+    }
+    pub unsafe fn mdp_host_status_flags() -> u32 {
+        with(|h| h.status_flags)
+    }
     pub unsafe fn mdp_host_cmd(cmd: i32) {
         with(|h| h.calls.push(format!("cmd {cmd}")));
     }
@@ -1244,38 +1453,115 @@ pub mod fake {
             .collect();
         pack_row(&texts, buf.cast::<u8>(), cap as usize) as i32
     }
-    pub unsafe fn mdp_host_pl_groups(script: *const c_char, starts: *mut i32, cap: i32) -> i32 {
+    pub unsafe fn mdp_host_pl_groups(
+        script: *const c_char,
+        starts: *mut i32,
+        blank: *mut u8,
+        cap: i32,
+    ) -> i32 {
         with(|h| h.calls.push(format!("pl_groups {cap}")));
         // SAFETY: the wrapper passes a NUL-terminated string.
         let Some(script) = (unsafe { text_of(script) }).filter(|s| !s.is_empty()) else {
             return -1;
         };
-        let answer: Result<Vec<i32>, i32> = with(|h| {
-            h.pl_group_script = script;
+        let answer: Result<Vec<(i32, bool)>, i32> = with(|h| {
+            h.pl_group_script = script.clone();
             if h.pl_groups_pending {
                 return Err(-2);
             }
             if let Some(raw) = &h.pl_groups_raw {
-                return Ok(raw.clone());
+                return Ok(raw.iter().map(|s| (*s, false)).collect());
             }
-            let keys = h.pl_keys.as_ref().ok_or(-1)?;
+            let keys = match h.pl_group_keys.get(&script) {
+                Some(k) => k,
+                None => h.pl_keys.as_ref().ok_or(-1)?,
+            };
             let key = |i: usize| keys.get(i).map_or("", String::as_str);
             Ok((0..h.pl.len())
                 .filter(|i| *i == 0 || key(*i) != key(i - 1))
-                .map(|i| i as i32)
+                .map(|i| (i as i32, key(i).is_empty()))
                 .collect())
         });
         let v = match answer {
             Ok(v) => v,
             Err(code) => return code,
         };
-        if !starts.is_null() && cap > 0 {
-            for (k, s) in v.iter().take(cap as usize).enumerate() {
-                // SAFETY: the caller passes room for `cap` starts.
-                unsafe { starts.add(k).write(*s) };
+        if cap > 0 {
+            for (k, (s, b)) in v.iter().take(cap as usize).enumerate() {
+                // SAFETY: the caller passes room for `cap` starts and, when not NULL, `cap` bytes.
+                unsafe {
+                    if !starts.is_null() {
+                        starts.add(k).write(*s);
+                    }
+                    if !blank.is_null() {
+                        blank.add(k).write(u8::from(*b));
+                    }
+                }
             }
         }
         v.len() as i32
+    }
+    /// The shim's sort over the fake playlist: the items in the order of the script's column
+    /// texts (`pl_cols`, else the item's `pl` entry), stable, every per-item vector following
+    /// them and the focus and the playing item staying on theirs.
+    pub unsafe fn mdp_host_pl_sort(script: *const c_char, descending: i32) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let script = unsafe { text_of(script) }.unwrap_or_default();
+        with(|h| {
+            h.calls.push(format!("pl_sort {script} {descending}"));
+            if let Some(code) = h.pl_sort_answer {
+                return code;
+            }
+            if script.is_empty() {
+                return -2;
+            }
+            let n = h.pl.len();
+            if n < 2 {
+                return 0;
+            }
+            let texts: Vec<String> = (0..n)
+                .map(|i| {
+                    h.pl_cols
+                        .get(&script)
+                        .and_then(|v| v.get(i))
+                        .or_else(|| h.pl.get(i))
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect();
+            let mut order: Vec<usize> = (0..n).collect();
+            if descending != 0 {
+                order.sort_by(|a, b| texts[*b].cmp(&texts[*a]));
+            } else {
+                order.sort_by(|a, b| texts[*a].cmp(&texts[*b]));
+            }
+            fn permute<T: Clone>(v: &mut Vec<T>, order: &[usize]) {
+                if v.len() == order.len() {
+                    *v = order.iter().map(|&i| v[i].clone()).collect();
+                }
+            }
+            permute(&mut h.pl, &order);
+            h.pl_selected.resize(n, false);
+            permute(&mut h.pl_selected, &order);
+            for col in h.pl_cols.values_mut() {
+                permute(col, &order);
+            }
+            if let Some(keys) = h.pl_keys.as_mut() {
+                permute(keys, &order);
+            }
+            for keys in h.pl_group_keys.values_mut() {
+                permute(keys, &order);
+            }
+            let follow = |x: i32| {
+                usize::try_from(x)
+                    .ok()
+                    .and_then(|old| order.iter().position(|&i| i == old))
+                    .map_or(x, |k| k as i32)
+            };
+            h.pl_focus = follow(h.pl_focus);
+            h.pl_playing = follow(h.pl_playing);
+            1
+        })
     }
     pub unsafe fn mdp_host_pl_group_text(
         index: i32,
@@ -1285,12 +1571,19 @@ pub mod fake {
     ) -> i32 {
         with(|h| h.calls.push(format!("pl_gtext {index}")));
         // SAFETY: the wrapper passes a NUL-terminated string.
-        if unsafe { text_of(script) }.is_none() || buf.is_null() || cap <= 0 {
+        let Some(script) = (unsafe { text_of(script) }) else {
+            return -1;
+        };
+        if buf.is_null() || cap <= 0 {
             return -1;
         }
         let key = with(|h| {
             let i = usize::try_from(index).ok().filter(|i| *i < h.pl.len())?;
-            Some(h.pl_keys.as_ref()?.get(i).cloned().unwrap_or_default())
+            let keys = match h.pl_group_keys.get(&script) {
+                Some(k) => k,
+                None => h.pl_keys.as_ref()?,
+            };
+            Some(keys.get(i).cloned().unwrap_or_default())
         });
         let Some(key) = key else {
             return -1;
@@ -1967,6 +2260,12 @@ pub mod fake {
     pub unsafe fn mdp_host_dui_edit_mode(on: i32) {
         with(|h| h.calls.push(format!("dui_edit {on}")));
     }
+    pub unsafe fn mdp_host_dui_opaque(on: i32) {
+        with(|h| h.calls.push(format!("dui_opaque {on}")));
+    }
+    pub unsafe fn mdp_host_dui_owns(_wnd: usize) -> i32 {
+        0
+    }
     pub unsafe fn mdp_host_vis_read(
         bins: *mut f32,
         cap: i32,
@@ -2231,12 +2530,64 @@ pub mod fake {
             h.calls.push(format!("look set {v}"));
         });
     }
+    /// The shim's `copy_out`: cut to `cap - 1` bytes, as foobar2000's stored text is.
+    pub unsafe fn mdp_host_view_get(buf: *mut c_char, cap: i32) -> i32 {
+        let s = with(|h| h.view.clone());
+        if buf.is_null() || cap <= 0 {
+            return -1;
+        }
+        let n = s.len().min(cap as usize - 1);
+        // SAFETY: the caller passes a writable buffer of `cap` bytes, and `n < cap`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(s.as_ptr(), buf.cast::<u8>(), n);
+            buf.cast::<u8>().add(n).write(0);
+        }
+        n as i32
+    }
+    pub unsafe fn mdp_host_view_set(value: *const c_char) {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let v = unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.view = v.clone();
+            h.calls.push(format!("view set {v}"));
+        });
+    }
     pub unsafe fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32 {
         let s = with(|h| {
             h.calls.push(format!("look file dialog {save}"));
             h.look_file.clone()
         });
         // As the shim's `copy_out`: a path too long for the buffer is cut, its length cap - 1.
+        let b = s.as_bytes();
+        let n = b.len().min((cap.max(1) - 1) as usize);
+        // SAFETY: the caller passes a writable buffer of `cap` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), buf.cast::<u8>(), n) };
+        n as i32
+    }
+    pub unsafe fn mdp_host_layout_presets_get(buf: *mut c_char, cap: i32) -> i32 {
+        let s = with(|h| h.layout_presets.clone());
+        put(&s, buf, cap)
+    }
+    pub unsafe fn mdp_host_layout_presets_set(value: *const c_char) {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let v = unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.layout_presets = v.clone();
+            h.calls.push(format!("layout presets set {v}"));
+        });
+    }
+    pub unsafe fn mdp_host_layout_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32 {
+        let (s, fails) = with(|h| {
+            h.calls.push(format!("layout file dialog {save}"));
+            (h.layout_file.clone(), h.layout_file_fails)
+        });
+        if fails {
+            return -1;
+        }
         let b = s.as_bytes();
         let n = b.len().min((cap.max(1) - 1) as usize);
         // SAFETY: the caller passes a writable buffer of `cap` bytes.

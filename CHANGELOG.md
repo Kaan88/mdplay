@@ -14,6 +14,29 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 No version has been released yet: rename this section when the first one is, and start a new empty
 `## Unreleased` above it.
 
+### Changed
+
+- The status bar shows the active playlist's count and total time, or the selection's when
+  at least two items are selected. It marks locked playlists, Stop after current and a
+  non-default playback order not visible in the toolbar. Look > Status bar saves which
+  segments to show and the playing-track title format (D-074). Small selections show their
+  duration without waiting for a pending playlist sum. Hand-written fields like `%date%`
+  survive Look import, and editing the status format leaves compiled column scripts cached.
+
+- The Look colour picker previews a draft (D-056). Apply or Enter chooses Custom even if the
+  colour is unchanged. An outside click applies a changed draft even from incomplete hex;
+  it preserves the incomplete text if the draft still matches the opening grey (D-075).
+  Cancel or Escape discards the draft.
+  Reopening the picker starts on the colour square without a stray caret blink.
+- Playlist rename and the Look dialog's hex fields now have Cut, Copy, Paste and Select all.
+  Those fields and the command palette show an I-beam and blink the caret at the system rate
+  only while focused for editing. Shift+F10 and the Menu key open the palette's edit menu.
+  Keyboard actions no longer replace the cursor over the window frame or a hosted element.
+- Double and triple clicks in Look survive normal Windows capture release and window-leave
+  notifications. Edge scrolling keeps its next frame while the spectrum plays.
+  Shift-double-click extends the playlist range without playing (D-052); plain double-click
+  still plays.
+
 ### Added
 
 - The component itself: `foo_ui_mdplay.dll`, an x64 foobar2000 user interface module, chosen in
@@ -83,10 +106,10 @@ No version has been released yet: rename this section when the first one is, and
 - Look...'s numbers (corners, shadows, menu rows, the panes' backdrop, the submenu delay) drag
   left and right by their value, a step every 4 px, finer with Shift; Escape puts the value back.
 - The custom accent (Look..., Custom accent) has a colour picker: a click on its swatch opens a
-  saturation and value square, a hue strip and a hex field; Enter keeps the pick, Escape undoes it.
+  saturation and value square, a hue strip and a hex field with Apply and Cancel.
 - The Look dialog's colour field shows no caret while the picker is open: the keys are the
   picker's.
-- The look is a setting: ☰ > Look... opens a dialog that changes it live and saves it. Four
+- The look is a setting: ☰ > Look... opens a dialog that applies and saves changes. Four
   themes (Dark, Light, Warm, Cool, the title bar following), the accent from the theme, from
   Windows, from the playing album's cover or a colour of your own, corners, shadows, the bars'
   shadows on the panes, menus joined to the field or button that opens them, the menu rows'
@@ -166,8 +189,6 @@ No version has been released yet: rename this section when the first one is, and
   drag that scrolls at the ends, a triple click for everything, Shift+click, and a click in the
   box's margin; a right click in the palette's search offers Cut, Copy, Paste and Select all.
   Text is drawn with its horizontal strokes on whole pixels, which makes it crisper.
-- Picking or typing a custom accent colour in Look... now makes it the accent at once, whatever
-  accent was chosen before; Escape in the picker puts the old colour and accent back.
 - The Album art and Now playing panes of the default layout are drawn instead of their names: the
   cover of the playing track (or of the selected one while stopped, or always, from the pane's
   right-click menu) with its album and artist; and the playing track's cover, title, artist, album,
@@ -178,10 +199,53 @@ No version has been released yet: rename this section when the first one is, and
   comes back to the front after five seconds or more away; no cover is looked up for a stream; a
   cover smaller than its square is scaled up to fill it. The accent
   from the album art now works with the column hidden too.
-- 939 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws 168 interface states to PNG without a
+- Applying or typing a custom accent colour in Look... makes it the accent, whatever
+  accent was chosen before.
+- Hosted elements (foo_librespot's Spotify panel, the Console, Spectrum, Album List, Selection
+  Properties and the rest) are drawn solid and in mdplay's colours with Mica or Acrylic on: they
+  showed the backdrop through their background and text before. A hosted element that had the
+  keyboard (the Spotify panel's search box, say) gets it back when the window is activated again
+  after Alt+Tab, or restored from the taskbar, instead of mdplay's own window taking it.
+- Hosted elements' scroll bars, edit boxes and buttons, and foobar2000's own dialogs, follow
+  mdplay's Light or Dark rather than Windows' setting: mdplay now answers foobar2000's interface
+  colours, dark mode and fonts.
+- A column header over the playlist, each column's name over its cells. A click on one sorts the
+  playlist by that column through foobar2000, as one undo step, and a second click sorts it the
+  other way; an arrow marks the sorted column until the playlist changes. A locked playlist is not
+  sorted and the status bar says so.
+- Grouping choices: right-click the column header (or the playlist's pane in Layout Editing Mode)
+  and choose Group by: None, Artist / album (as before), Album, Artist, Directory or Date. The
+  choice is kept across restarts.
+- Internet streams and untagged files get no empty header band above them, and the track number
+  column shows nothing for them instead of `?`.
+- The Title / track artist column now shows a guest track artist after `//`; foobar2000 had been
+  cutting that part of its script off.
+- Saved layouts: in Layout Editing Mode the banner's Layouts button saves the layout under a
+  name, switches to a saved one (one undo step), renames and deletes them, and exports the layout
+  to a `.mdlayout` file or imports one, picked in Windows' file dialog; a file that is not a layout
+  is refused and nothing changes.
+- Panes in the main menu: hide or show a pane without editing the layout, remembered across a
+  restart, and Lock dividers, which stops the dividers moving outside Layout Editing Mode.
+- Tooltips: the toolbar's buttons and ☰ say what they are after the system's hover time, and a
+  playlist tab, a manager row, a tab of a tab stack, a column name, a playlist cell or the status
+  bar's text, when cut off, shows it
+  whole, also over a hosted element. A press, a key, the wheel, leaving, or foobar2000
+  changing the list hides it.
+- The tabs by keyboard: Tab and Shift+Tab move between the playlist, the playlists' tabs and each
+  tab stack, with a focus ring after a key; Left, Right, Home and End switch the tabs there,
+  stopping at the ends; Ctrl+Tab and Ctrl+Shift+Tab go round the playlists (or the tabs of the
+  strip with the keyboard), unless foobar2000 has those keys as shortcuts. With a menu open, Tab
+  only closes it.
+- 1096 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws 221 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
+
+### Fixed
+
+- The playback order dropdown and the ☰ menu now close when the window loses the focus.
+- One-of-several menu items (foobar2000's playback orders, the order dropdown) show a dot, not a
+  check mark.
 
 ### Notes
 
@@ -191,13 +255,15 @@ No version has been released yet: rename this section when the first one is, and
   and took mouse and keyboard input, Shift and Ctrl with the list keys included; a resize or move
   from the X side with no window manager did not lay out again. Wine is checked once, over
   everything, before the first release.
-- The layout lives in foobar2000's configuration and is not exported to or imported from a file;
-  tabs are switched with the mouse only. While editing, a pane's name sits faintly over the top
+- The layout lives in foobar2000's configuration and is not exported to or imported from a file. While editing, a pane's name sits faintly over the top
   left of what it shows, and is drawn solid when the pointer is over it.
 - WebView panels run in foo_webview2, hosted like any Default UI element; mdplay's own WebView
   element, once planned, was dropped (D-041).
-- The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
-  yet. Tracks cannot be dragged out of mdplay; a left click on a header does not select its
+- Spotify is foo_librespot's: its Spotify panel is offered under Media Library Viewers in the
+  layout menu and hosted like any Default UI element. With foo_librespot removed, its pane says
+  "This element is not installed" and its tab "Missing element".
+- The playlist's five columns are fixed: they cannot be resized or reordered from the header, and
+  there is no column editor yet. Tracks cannot be dragged out of mdplay; a left click on a header does not select its
   album and albums cannot be collapsed; the playing row is not scrolled into view. A cover changed
   on disk while foobar2000 runs shows after a restart, and the art column has no setting to hide or
   resize it.

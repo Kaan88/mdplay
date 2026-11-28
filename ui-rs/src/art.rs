@@ -109,7 +109,7 @@ pub fn fit(w: u32, h: u32, size: u32) -> (u32, u32) {
 
 /// The size a `w` x `h` picture is drawn at in a `side` x `side` square (logical px): the largest
 /// keeping its aspect, a picture smaller than the square scaled up as a larger one is scaled down
-/// (D-068). (0, 0) for an empty picture or square.
+/// (D-078). (0, 0) for an empty picture or square.
 pub fn contain(w: u32, h: u32, side: f32) -> (f32, f32) {
     if w == 0 || h == 0 || !side.is_finite() || side <= 0.0 {
         return (0.0, 0.0);
@@ -206,10 +206,10 @@ pub struct ArtCache {
     pending: Vec<(u32, String, u32)>,
     /// One buffer the polls reuse, so a load allocates nothing.
     scratch: Vec<u8>,
-    /// Keys held from before a re-read was asked for (D-067): drawn as they are, wanted again.
+    /// Keys held from before a re-read was asked for (D-077): drawn as they are, wanted again.
     stale: HashSet<String>,
     /// RGBA bytes the column needs held at once (its albums on screen at its size), when that is
-    /// more than [`CACHE_BYTES`] (D-069): a large column at 200% does not evict what it draws.
+    /// more than [`CACHE_BYTES`] (D-079): a large column at 200% does not evict what it draws.
     budget: usize,
 }
 
@@ -311,7 +311,7 @@ impl ArtCache {
                 Taken::Done(1) => {
                     let n = w as usize * h as usize * 4;
                     if w > 0 && h > 0 && n <= need {
-                        // A re-read that found the same picture (D-069): nothing to install or
+                        // A re-read that found the same picture (D-079): nothing to install or
                         // repaint.
                         if self.same_art(&key, &self.scratch[..n], size) {
                             self.stale.remove(&key);
@@ -343,7 +343,7 @@ impl ArtCache {
         self.pending.iter().any(|(_, k, _)| k == key)
     }
 
-    /// The bytes the view needs held at once (D-069); the cache keeps at least [`CACHE_BYTES`].
+    /// The bytes the view needs held at once (D-079); the cache keeps at least [`CACHE_BYTES`].
     pub fn set_budget(&mut self, bytes: usize) {
         self.budget = bytes;
     }
@@ -355,7 +355,7 @@ impl ArtCache {
     }
 
     /// Every key held is asked for again the next time it is wanted, and drawn as it is until its
-    /// answer comes (D-067): a cover changed, added or removed on disk shows then.
+    /// answer comes (D-077): a cover changed, added or removed on disk shows then.
     pub fn mark_stale(&mut self) {
         self.stale = self.entries.keys().cloned().collect();
     }

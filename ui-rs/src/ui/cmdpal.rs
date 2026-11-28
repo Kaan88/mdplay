@@ -12,6 +12,7 @@ use super::*;
 use crate::host::{CtxKind, CtxRow};
 use mdshared_ui::keys::KeyName;
 use mdshared_ui::palette::{Entry, Outcome, Palette as CmdPalette};
+use mdshared_ui::textfield::EditLabels;
 
 /// The open palette and the generation of the menus its ids name.
 pub(super) struct PaletteOpen {
@@ -107,6 +108,7 @@ impl App {
             return false;
         }
         let mut palette = CmdPalette::new();
+        palette.set_edit_labels(EditLabels::ENGLISH);
         palette.set_placeholder("Type a command");
         palette.set_entries(list);
         palette.open("");
@@ -151,6 +153,19 @@ impl App {
     /// A key while the palette is open. The palette holds the keyboard; only Alt chords it has no
     /// use for (Alt+F4) are left to the system. Ctrl+Shift+P again closes it.
     pub(super) fn palette_key(&mut self, vk: u32, mods: Mods) -> bool {
+        const VK_APPS: u32 = 0x5D;
+        // The toolkit only exposes Shift+F10 for opening the query's menu at the caret.
+        let (vk, mods) = if vk == VK_APPS && !mods.ctrl && !mods.alt {
+            (
+                bar::VK_F10,
+                Mods {
+                    shift: true,
+                    ..mods
+                },
+            )
+        } else {
+            (vk, mods)
+        };
         let name = if mods.ctrl && (0x41..=0x5A).contains(&vk) {
             Some(KeyName::Char(char::from(vk as u8).to_ascii_lowercase()))
         } else {
@@ -318,6 +333,10 @@ impl App {
     /// the palette. True when it was used. A menu open when it was pressed has already closed
     /// (`key_down` closes one on a key it has no use for); `open_palette` refuses the rest.
     pub fn key_unclaimed(&mut self, vk: u32, mods: Mods) -> bool {
+        // Tab and Ctrl+Tab move between and along the tab strips (D-065).
+        if self.tab_keys_unclaimed(vk, mods) {
+            return true;
+        }
         if !is_opener(vk, mods) {
             return false;
         }

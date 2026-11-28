@@ -43,7 +43,7 @@ mod dui {
         slot.title().to_string()
     }
 }
-/// MOCKUP: the Album art and Now playing panes' settings (D-066) are the real app's: the layout
+/// MOCKUP: the Album art and Now playing panes' settings (D-076) are the real app's: the layout
 /// menu `edit.rs` builds adds no rows for them here and runs none of their commands.
 mod panes {
     pub fn is_pane_cmd(_: u32) -> bool {
@@ -59,6 +59,48 @@ impl App {
     }
 }
 use edit::{BannerBtn, EditDrag};
+
+/// MOCKUP: saved layouts, the layout file and the panes' menu (D-070 to D-072) are the real
+/// `ui/layouts.rs`'s, which needs foobar2000's configuration and its dialog: here the banner asks
+/// nothing, the Layouts button opens nothing and no command is one of theirs.
+mod layouts {
+    #[derive(Default)]
+    pub struct Layouts {
+        pub note: Option<String>,
+    }
+
+    impl super::App {
+        pub(super) fn layouts_forget(&mut self) {}
+        pub(super) fn layouts_accept_label(&self) -> Option<&'static str> {
+            None
+        }
+        pub(super) fn open_layouts_menu(&mut self) {}
+        pub(super) fn layouts_accept(&mut self) {}
+        pub(super) fn layouts_cancel(&mut self) -> bool {
+            false
+        }
+        pub(super) fn layouts_command(&mut self, _id: u32) -> bool {
+            false
+        }
+        pub(super) fn name_press(&mut self, _x: f32, _y: f32, _mods: super::Mods) -> bool {
+            false
+        }
+        pub(super) fn layouts_line(&self) -> Option<String> {
+            self.lays.note.clone()
+        }
+    }
+}
+
+impl App {
+    /// MOCKUP: the layout menu's Group by (D-059) groups the mockup's playlist; nothing is saved
+    /// (the real one is `ui/plhead.rs`'s, which this fork does not take).
+    pub fn set_grouping(&mut self, g: crate::playlist::view::Grouping) {
+        if self.playlist.set_grouping(g) {
+            self.reload_playlist();
+            self.dirty = true;
+        }
+    }
+}
 
 pub const STATUS_PLAYING: &str =
     "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
@@ -400,6 +442,7 @@ pub struct App {
     edit_chip_hover: Option<String>,
     edit_playlist_width: f32,
     edit_press: Option<BannerBtn>,
+    lays: layouts::Layouts,
     status_override: Option<String>,
     status: String,
     pub title: String,
@@ -474,6 +517,7 @@ impl App {
             edit_chip_hover: None,
             edit_playlist_width: 0.0,
             edit_press: None,
+            lays: layouts::Layouts::default(),
             status_override: None,
             status: STATUS_STOPPED.into(),
             title: "mdplay".into(),
@@ -1302,7 +1346,7 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.editing && self.edit_mouse_down(x, y) {
+        if self.editing && self.edit_mouse_down(x, y, Mods::default()) {
             return;
         }
         let lay = layout(self.w, self.h);

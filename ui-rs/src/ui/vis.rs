@@ -145,7 +145,7 @@ impl App {
             self.vis_close();
         }
         if !self.vis.pending {
-            self.moving.next = [self.vis_next(), self.seek_due].into_iter().flatten().min();
+            self.update_frame_deadline(self.vis_next());
         }
     }
 
@@ -177,6 +177,8 @@ impl App {
             && !self.editing
             && self.hover_split.is_none()
             && self.rename.is_none()
+            // A tooltip may lie over the pane: the frame is the whole window's (D-064).
+            && self.tip.shown().is_none()
     }
 
     /// The spectrum's pane alone painted into the frame; the rest of the frame stays as drawn.

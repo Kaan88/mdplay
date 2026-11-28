@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 168] = [
+const NAMES: [&str; 221] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -19,6 +19,20 @@ const NAMES: [&str; 168] = [
     "order-open",
     "menu-open",
     "status-override",
+    "status-playlist",
+    "status-selection",
+    "status-pending",
+    "status-indicators",
+    "status-custom",
+    "status-hidden",
+    "look-status-settings",
+    "status-playlist-light",
+    "status-selection-light",
+    "status-pending-light",
+    "status-indicators-light",
+    "status-custom-light",
+    "status-hidden-light",
+    "look-status-settings-light",
     "narrow",
     "scale-150",
     "long-title-hour",
@@ -42,6 +56,19 @@ const NAMES: [&str; 168] = [
     "playlist-page-down",
     "playlist-now-playing",
     "playlist-shift-range",
+    "playlist-head-light",
+    "playlist-head-150",
+    "playlist-sorted-asc",
+    "playlist-sorted-desc",
+    "playlist-sort-locked",
+    "playlist-head-menu",
+    "playlist-group-none",
+    "playlist-group-album",
+    "playlist-group-artist",
+    "playlist-group-directory",
+    "playlist-group-date",
+    "playlist-streams",
+    "playlist-streams-mixed",
     "playlist-art",
     "playlist-art-scrolled",
     "playlist-art-pending",
@@ -61,6 +88,7 @@ const NAMES: [&str; 168] = [
     "playlist-drop-marker-light",
     "playlist-tabs",
     "playlist-tabs-rename",
+    "playlist-tabs-rename-edit-menu",
     "playlist-tabs-menu",
     "playlist-tabs-move",
     "playlist-tabs-drop",
@@ -70,6 +98,7 @@ const NAMES: [&str; 168] = [
     "playlists-manager-move",
     "layout-edit",
     "layout-edit-menu",
+    "layout-edit-menu-group",
     "layout-edit-drag",
     "layout-edit-confirm",
     "layout-edit-150",
@@ -79,6 +108,15 @@ const NAMES: [&str; 168] = [
     "layout-edit-chip-entry",
     "layout-edit-strip",
     "layout-edit-strip-end",
+    "layouts-menu",
+    "layouts-name",
+    "layouts-name-taken",
+    "layouts-name-menu",
+    "layouts-delete",
+    "layouts-import-refused",
+    "panes-menu",
+    "pane-hidden",
+    "pane-hidden-tab",
     "look-light",
     "look-warm",
     "look-cool",
@@ -95,9 +133,14 @@ const NAMES: [&str; 168] = [
     "look-dialog-150-max",
     "look-dialog-file",
     "look-colour",
+    "look-colour-preview",
+    "look-picker-edit-menu",
     "look-colour-light",
     "look-colour-150",
     "look-colour-not-a-colour",
+    "look-row-edit-menu",
+    "look-colour-outside-saved",
+    "look-colour-outside-saved-light",
     "look-colour-keys",
     "look-file-opened",
     "menu-open-150-max",
@@ -149,6 +192,7 @@ const NAMES: [&str; 168] = [
     "backdrop-window-menu",
     "palette",
     "palette-query",
+    "palette-query-caret-off",
     "palette-edit-menu",
     "palette-light",
     "palette-150",
@@ -179,6 +223,15 @@ const NAMES: [&str; 168] = [
     "panes-column-menu",
     "playlist-art-hidden",
     "playlist-art-large",
+    "menubar-radio",
+    "tip-button",
+    "tip-tab",
+    "tip-stack-tab",
+    "tip-cell",
+    "focus-ring-playlists",
+    "focus-ring-stack",
+    "tip-head",
+    "tip-status",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -324,6 +377,36 @@ fn grouped_playlist(selected: &[usize], focus: i32, playing: i32) {
         }
         let n = h.pl.len();
         h.pl_keys = Some(keys);
+        // The other grouping presets' keys, as foobar2000 would format them (D-058): Grouper's
+        // album has no date, so by date it is a blank group with no header.
+        let preset = |g: crate::playlist::view::Grouping| {
+            g.script()
+                .expect("a grouping")
+                .to_str()
+                .expect("ASCII")
+                .to_string()
+        };
+        use crate::playlist::view::Grouping as G;
+        for (g, f) in [
+            (G::Album, 0usize),
+            (G::Artist, 1),
+            (G::Directory, 2),
+            (G::Date, 3),
+        ] {
+            let keys = ALBUMS
+                .iter()
+                .flat_map(|(artist, date, album)| {
+                    let k = match f {
+                        0 => album.to_string(),
+                        1 => artist.to_string(),
+                        2 => format!("D:\\Music\\{artist}\\{album}"),
+                        _ => date.to_string(),
+                    };
+                    std::iter::repeat_n(k, 10)
+                })
+                .collect();
+            h.pl_group_keys.insert(preset(g), keys);
+        }
         h.pl_selected = vec![false; n];
         for i in selected {
             h.pl_selected[*i] = true;
@@ -331,6 +414,84 @@ fn grouped_playlist(selected: &[usize], focus: i32, playing: i32) {
         h.pl_focus = focus;
         h.pl_playing = playing;
     });
+}
+
+/// A radio playlist of made-up internet streams (D-058): no tags, so every column but the title
+/// formats empty (the track number too, with no `?`), and every group key is empty. `album`
+/// puts a tagged album of four tracks before them.
+fn stream_playlist(album: bool, playing: i32) {
+    const STREAMS: [&str; 8] = [
+        "Example Radio One Web",
+        "Made-up Jazz Lounge HD",
+        "Test Stream Classics",
+        "Sample FM Eighties",
+        "Placeholder Ambient 24/7",
+        "Demo Talk Radio",
+        "Fixture Beats Live",
+        "Generated Folk Hour",
+    ];
+    fake::with(|h| {
+        h.pl.clear();
+        h.pl_cols.clear();
+        let mut keys = Vec::new();
+        if album {
+            for t in 1..=4 {
+                h.pl.push(format!("Nadia Reid - Song {t}"));
+                keys.push("Nadia Reid - [2017] Preservation".to_string());
+                put_cells(
+                    h,
+                    [
+                        "Nadia Reid - Preservation".into(),
+                        format!("{t}"),
+                        format!("Song number {t} of Preservation"),
+                        length(t),
+                    ],
+                );
+            }
+        }
+        for s in STREAMS {
+            h.pl.push(s.to_string());
+            keys.push(String::new());
+            put_cells(h, [String::new(), String::new(), s.into(), String::new()]);
+        }
+        let n = h.pl.len();
+        h.pl_keys = Some(keys);
+        h.pl_selected = vec![false; n];
+        h.pl_focus = -1;
+        h.pl_playing = playing;
+    });
+}
+
+/// The column header's rectangle for column `k` of the app's playlist (D-058).
+fn head_cell(a: &App, k: usize) -> Rect {
+    let head = a.playlist_head_rect().expect("the column header shows");
+    let list = a.playlist_rect().expect("a playlist");
+    let x = (head.x..head.right())
+        .step_by_f32()
+        .find(|x| a.playlist.head_column_at(list, *x) == Some(k))
+        .expect("the column has a header");
+    let end = (x..head.right())
+        .step_by_f32()
+        .find(|x| a.playlist.head_column_at(list, *x) != Some(k))
+        .unwrap_or(head.right());
+    Rect::new(x, head.y, end - x, head.h)
+}
+
+/// Whole logical pixels from a range's start up to its end, for scanning a row of the header.
+trait StepF32 {
+    fn step_by_f32(self) -> std::vec::IntoIter<f32>;
+}
+
+impl StepF32 for std::ops::Range<f32> {
+    fn step_by_f32(self) -> std::vec::IntoIter<f32> {
+        let mut v = Vec::new();
+        let mut x = self.start;
+        while x < self.end {
+            v.push(x);
+            x += 1.0;
+        }
+        v.into_iter()
+    }
 }
 
 /// A grouped playlist whose albums carry covers (D-021): one full album, two short ones that are
@@ -604,6 +765,212 @@ fn open_menu_left(a: &mut App, item: usize) {
     a.paint();
 }
 
+/// The radio dot, the tooltips and the keyboard's ring (D-063 to D-065), rendered through `shot`.
+fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
+    let bar_host = || {
+        host(Some((61.0, 245.0, false)));
+        art_playlist(&[11, 12], 12, 1);
+        fake::fake_main_menus();
+    };
+    let bar_app = |place: MenuBar, w: u32, h: u32, scale: f32| {
+        let mut a = new_app(w, h, scale);
+        a.reload_playlist();
+        set_look(&mut a, |l| l.menubar = place);
+        a.paint();
+        a
+    };
+    let title_at = |a: &App, i: usize| a.title_rects()[i];
+
+    // foobar2000's Playback menu with its Order submenu open (D-063): Stop after current checked
+    // (a toggle: the check), the orders radio items (one of several: the dot), Shuffle chosen.
+    bar_host();
+    fake::with(|h| {
+        use crate::host::{CTX_CHECKED as C, CTX_COMMAND, CTX_POPUP, CTX_RADIO as R};
+        h.mm_menus[3] = vec![
+            (CTX_COMMAND, 0, 0, 0, "Play".into()),
+            (CTX_COMMAND, 0, 0, 1, "Stop".into()),
+            (CTX_COMMAND, 0, C, 2, "Stop after current".into()),
+            (CTX_POPUP, 0, 0, -1, "Order".into()),
+            (CTX_COMMAND, 1, R, 3, "Default".into()),
+            (CTX_COMMAND, 1, R, 4, "Repeat (playlist)".into()),
+            (CTX_COMMAND, 1, R | C, 5, "Shuffle (tracks)".into()),
+            (CTX_COMMAND, 1, R, 6, "Random".into()),
+        ];
+    });
+    let mut a = bar_app(MenuBar::Row, 1100, 700, 1.0);
+    let r = title_at(&a, 3);
+    click_at(&mut a, r.cx(), r.cy());
+    a.apply_actions();
+    a.paint();
+    let row = cascade(&a).menu(0).expect("Playback").row_rect(3);
+    a.mouse_move(row.cx() as i32, row.cy() as i32, false);
+    a.dwell_elapsed();
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "Order opened");
+    shot("menubar-radio", &mut a);
+
+    // Tooltips (D-064), each after the pointer rested the wait on what has one.
+    let rest = |a: &mut App, x: f32, y: f32| {
+        hover_at(a, x, y);
+        a.moving
+            .clock
+            .advance_ms(mdshared_ui::anim::document::TIP_DELAY.as_millis() as u64);
+        a.tip_due();
+        assert!(a.tip.shown().is_some(), "a tip shows at {x}, {y}");
+        a.paint();
+    };
+    // The Next button's name under it.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    let b = a.geom().buttons[crate::theme::ToolItem::Next as usize];
+    rest(&mut a, b.cx(), b.cy());
+    shot("tip-button", &mut a);
+    // A playlist's name its tab cuts off, whole under the tab.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(
+        &[
+            "Albums",
+            "Everything added in the last month, by date",
+            "Radio",
+        ],
+        0,
+        2,
+    );
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    let t = {
+        let s = a.pls_strip_rect().expect("the strip shows");
+        a.playlists.tab_rect(s, 1)
+    };
+    rest(&mut a, t.cx(), t.cy());
+    shot("tip-tab", &mut a);
+    // A tab stack too narrow for its titles: Now playing whole under its tab.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse(
+            "(mdplay-layout 1 (split h 0.15 100 0.85 200              (tabs 0 (slot now-playing) (slot properties) (slot console)) (slot playlist)))",
+        )
+        .expect("a layout"),
+    );
+    a.paint();
+    let t = {
+        let solved = a.lay.solve(a.main_rect());
+        match &solved.find(&[0]).expect("the stack").kind {
+            crate::layout::SolvedKind::Tabs { tabs, .. } => tabs[0],
+            _ => panic!("a tab stack"),
+        }
+    };
+    rest(&mut a, t.cx(), t.cy());
+    shot("tip-stack-tab", &mut a);
+    // A title its column cuts off in a narrow window, whole under its cell.
+    host(Some((61.0, 245.0, false)));
+    fake::with(|h| {
+        h.pl = vec!["one".into(), "two".into()];
+        h.pl_cols.clear();
+        put_cells(
+            h,
+            [
+                "Artist - Album".into(),
+                "1".into(),
+                "A title far longer than this column can show // Guest Singer".into(),
+                "3:00".into(),
+            ],
+        );
+        put_cells(
+            h,
+            [
+                "Artist - Album".into(),
+                "2".into(),
+                "Short".into(),
+                "4:10".into(),
+            ],
+        );
+        h.pl_selected = vec![false; 2];
+        h.pl_focus = -1;
+        h.pl_playing = -1;
+    });
+    let mut a = new_app(700, 500, 1.0);
+    a.reload_playlist();
+    a.paint();
+    let cell = {
+        let r = a.playlist_rect().expect("the view");
+        let row = a.playlist.item_rect(r, 0).expect("the first row");
+        let spans = crate::playlist::columns::spans(&crate::playlist::columns::COLUMNS, r.x, r.w);
+        Rect::new(spans[3].0, row.y, spans[3].1, row.h)
+    };
+    rest(&mut a, cell.cx(), cell.cy());
+    shot("tip-cell", &mut a);
+
+    // The keyboard on the playlists' strip after Tab (D-065): the ring on the active tab.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(&PLAYLISTS, 1, 2);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    assert!(a.key_unclaimed(0x09, Mods::NONE));
+    a.paint();
+    shot("focus-ring-playlists", &mut a);
+    // Tab again and Right: the stack under the view, its second tab chosen and ringed.
+    assert!(a.key_unclaimed(0x09, Mods::NONE));
+    assert!(a.key_down(0x27, Mods::NONE));
+    a.paint();
+    shot("focus-ring-stack", &mut a);
+
+    // A column name the header cuts (D-058), whole under it: the playlist alone, 300 px wide.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(300, 500, 1.0);
+    a.set_layout(Layout::parse("(mdplay-layout 1 (slot playlist))").expect("a layout"));
+    a.reload_playlist();
+    a.paint();
+    let (head, list) = (
+        a.playlist_head_rect().expect("the header"),
+        a.playlist_rect().expect("the rows"),
+    );
+    let x = (0..300)
+        .map(|x| x as f32)
+        .find(|x| a.playlist.head_column_at(list, *x) == Some(1))
+        .expect("Artist/album")
+        + 2.0;
+    let rest = |a: &mut App, x: f32, y: f32| {
+        hover_at(a, x, y);
+        a.moving
+            .clock
+            .advance_ms(mdshared_ui::anim::document::TIP_DELAY.as_millis() as u64);
+        a.tip_due();
+        assert!(a.tip.shown().is_some(), "a tip shows at {x}, {y}");
+        a.paint();
+    };
+    rest(&mut a, x, head.cy());
+    shot("tip-head", &mut a);
+    // The playing track's line cut short by the playlist's total on the right, whole above the
+    // status bar (no room below it).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    fake::with(|h| {
+        h.status_text = concat!(
+            "FLAC | 900 kbps | 44100 Hz | 1:01 / 4:05 | ",
+            "Nadia Reid - Preservation - Song 3"
+        )
+        .into();
+        // The playlist's total, the right side that cuts the track's line short.
+        h.status_lengths = Some(vec![245.0; 14]);
+    });
+    let mut a = new_app(500, 400, 1.0);
+    a.reload_playlist();
+    a.refresh();
+    a.read_status_summary();
+    a.paint();
+    let bar = a.geom().status;
+    rest(&mut a, bar.x + 60.0, bar.cy());
+    shot("tip-status", &mut a);
+}
+
 /// Paints a state and returns the time of a second, warm paint in milliseconds (the first one
 /// loads the fonts).
 fn render(a: &mut App) -> f64 {
@@ -616,6 +983,19 @@ fn render(a: &mut App) -> f64 {
 
 #[test]
 fn the_shots_render_and_each_state_looks_different() {
+    // One long function of a couple of hundred states, each its own `App` on the stack: it runs on
+    // a thread with room for them, rather than the test harness's 2 MiB default (the fake host
+    // and the clock are per thread, so nothing is shared with the harness's thread).
+    std::thread::Builder::new()
+        .name("shots".into())
+        .stack_size(64 << 20)
+        .spawn(render_every_shot)
+        .expect("a thread for the shots")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn render_every_shot() {
     let out = std::env::var_os("MDPLAY_SHOTS_DIR").map(std::path::PathBuf::from);
     let mut frames: Vec<(&str, Vec<u8>, f64)> = Vec::new();
     let mut shot = |name: &'static str, a: &mut App| {
@@ -689,6 +1069,90 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     a.set_status_override(Some("Open the Preferences dialog".into()));
     shot("status-override", &mut a);
+
+    // Status: fallback to the whole playlist, a multiple selection, a pending large summary,
+    // marks without the order field, a custom script alone, a hidden bar and the Look controls.
+    for (scheme, names) in [
+        (
+            mdshared_ui::appearance::Scheme::Dark,
+            [
+                "status-playlist",
+                "status-selection",
+                "status-pending",
+                "status-indicators",
+                "status-custom",
+                "status-hidden",
+                "look-status-settings",
+            ],
+        ),
+        (
+            mdshared_ui::appearance::Scheme::Light,
+            [
+                "status-playlist-light",
+                "status-selection-light",
+                "status-pending-light",
+                "status-indicators-light",
+                "status-custom-light",
+                "status-hidden-light",
+                "look-status-settings-light",
+            ],
+        ),
+    ] {
+        use crate::{
+            look::*,
+            theme::{ToolItem, ToolList},
+        };
+        use mdshared_ui::settings::Value;
+        host(Some((61.0, 245.0, false)));
+        active_playlist(4, &[0], 0, 0);
+        fake::with(|h| h.status_lengths = Some(vec![180.0, 185.0, 396.0, 39.0]));
+        let mut a = new_app(1100, 700, 1.0);
+        set_look(&mut a, |l| l.base.scheme = scheme);
+        shot(names[0], &mut a);
+        fake::with(|h| h.pl_selected = vec![true, true, true, false]);
+        a.event(host::EV_SELECTION, 0.0);
+        shot(names[1], &mut a);
+        fake::with(|h| h.status_pending = true);
+        a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+        shot(names[2], &mut a);
+        fake::with(|h| {
+            h.status_pending = false;
+            h.status_flags = 3;
+            h.order = 2;
+        });
+        set_look(&mut a, |l| {
+            l.toolbar = ToolList::new(
+                ToolItem::ALL
+                    .into_iter()
+                    .filter(|&item| item != ToolItem::Order),
+            );
+        });
+        a.event(host::EV_STATUS_FLAGS, 0.0);
+        a.event(host::EV_STATUS_TOTAL, 0.0);
+        a.refresh();
+        shot(names[3], &mut a);
+        let script = "%artist% — %title%";
+        fake::with(|h| {
+            h.status_formats
+                .insert(script.into(), Some("Artist — Song".into()))
+        });
+        for (id, value) in [
+            (ID_STATUS_FORMAT, Value::Text(script.into())),
+            (ID_STATUS_SUMMARY, Value::Bool(false)),
+            (ID_STATUS_MARKS, Value::Bool(false)),
+        ] {
+            a.look.set(id, &value);
+        }
+        a.status_settings_changed();
+        shot(names[4], &mut a);
+        a.look.set(ID_STATUS_TRACK, &Value::Bool(false));
+        a.status_settings_changed();
+        shot(names[5], &mut a);
+        a.open_look();
+        a.paint();
+        assert!(a.look_form.as_mut().unwrap().focus_row(ID_STATUS_FORMAT));
+        shot(names[6], &mut a);
+    }
 
     // The narrowest window.
     host(Some((61.0, 245.0, false)));
@@ -865,7 +1329,7 @@ fn the_shots_render_and_each_state_looks_different() {
         .expect("the format"),
     );
     let r = a.playlist_rect().expect("the layout has a playlist");
-    assert!(r.w < 24.0 + 44.0 + 56.0 + 2.0 * crate::playlist::columns::FLEX_MIN + 16.0);
+    assert!(r.w < 24.0 + 60.0 + 64.0 + 2.0 * crate::playlist::columns::FLEX_MIN + 16.0);
     shot("playlist-grouped-narrow", &mut a);
 
     // The grouped view at 150%.
@@ -928,6 +1392,97 @@ fn the_shots_render_and_each_state_looks_different() {
     assert!(a.playlist.scroll_by(-1000.0, r));
     a.reload_playlist();
     shot("playlist-shift-range", &mut a);
+
+    // The column header (D-058) on the light scheme: each column's name over its cells, the
+    // numbers' names right-aligned as the numbers are, the cover column's header blank.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| l.base.scheme = Scheme::Light);
+    assert!(a.playlist_head_rect().is_some());
+    shot("playlist-head-light", &mut a);
+
+    // And at 150%, sorted by Track no descending: the arrow at its column's right end.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1650, 1050, 1.5);
+    a.playlist.set_sorted(Some((2, true)));
+    shot("playlist-head-150", &mut a);
+
+    // A click on Title / track artist sorts the playlist by it (D-058): foobar2000's order,
+    // ascending, the arrow up on that column, its name in the text colour.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(40, &[3], 3, 1);
+    let mut a = new_app(1100, 700, 1.0);
+    let t = head_cell(&a, 3);
+    click_actions(&mut a, t.cx(), t.cy());
+    assert_eq!(a.playlist.sorted(), Some((3, false)));
+    shot("playlist-sorted-asc", &mut a);
+    // A second click on it: descending, the arrow down.
+    click_actions(&mut a, t.cx(), t.cy());
+    assert_eq!(a.playlist.sorted(), Some((3, true)));
+    shot("playlist-sorted-desc", &mut a);
+
+    // A locked playlist refuses the sort: no arrow, and the status bar says why.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(40, &[3], 3, 1);
+    fake::with(|h| h.pl_sort_answer = Some(-1));
+    let mut a = new_app(1100, 700, 1.0);
+    let t = head_cell(&a, 3);
+    click_actions(&mut a, t.cx(), t.cy());
+    assert_eq!(a.playlist.sorted(), None);
+    assert_eq!(a.status_text(), plhead::LOCKED_NOTE);
+    shot("playlist-sort-locked", &mut a);
+
+    // The header's right-click menu on Artist/album, its Group by open: the presets, Artist /
+    // album checked.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let t = head_cell(&a, 1);
+    right_click_at(&mut a, t.cx(), t.cy(), false);
+    a.paint();
+    let group = cascade(&a).menu(0).expect("the top level").row_rect(2);
+    click_actions(&mut a, group.cx(), group.cy());
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "Group by opened");
+    let album = cascade(&a).menu(1).expect("Group by").row_rect(2);
+    hover_at(&mut a, album.cx(), album.cy());
+    shot("playlist-head-menu", &mut a);
+
+    // Each grouping preset over the six albums (D-058); Artist / album is `playlist-grouped`.
+    use crate::playlist::view::Grouping;
+    for (g, name) in [
+        (Grouping::None, "playlist-group-none"),
+        (Grouping::Album, "playlist-group-album"),
+        (Grouping::Artist, "playlist-group-artist"),
+        (Grouping::Directory, "playlist-group-directory"),
+        (Grouping::Date, "playlist-group-date"),
+    ] {
+        host(Some((61.0, 245.0, false)));
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        let mut a = new_app(1100, 700, 1.0);
+        a.set_grouping(g);
+        assert_eq!(a.playlist.grouping(), g);
+        shot(name, &mut a);
+    }
+
+    // A radio playlist of streams (D-058): no header band over them, no `?` in the track column,
+    // and no cover column, since no group has a header.
+    host(Some((61.0, 245.0, false)));
+    stream_playlist(false, 2);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("a playlist");
+    assert_eq!(
+        a.playlist.row_kind_at(r, r.x + 40.0, r.y + 2.0),
+        Some(crate::playlist::rows::Row::Item(0))
+    );
+    shot("playlist-streams", &mut a);
+    // An album before the streams: its header and cover column, the streams after it headerless.
+    host(Some((61.0, 245.0, false)));
+    stream_playlist(true, 6);
+    let mut a = new_app(1100, 700, 1.0);
+    shot("playlist-streams-mixed", &mut a);
 
     // The covers (D-021): a full album, a one-track one and a three-track one padded, an album with
     // no art (a blank column), a wide cover letterboxed in its square, a transparent PNG, a playing
@@ -1098,7 +1653,8 @@ fn the_shots_render_and_each_state_looks_different() {
     grouped_playlist(&[13, 14], 14, 12);
     let mut a = new_app(1100, 700, 1.0);
     let r = a.playlist_rect().expect("a playlist");
-    let from = a.playlist.item_rect(r, 14).expect("item 14 on screen");
+    // Item 13, the first of the two: the column header (D-058) leaves item 14 under the edge.
+    let from = a.playlist.item_rect(r, 13).expect("item 13 on screen");
     let to = a.playlist.item_rect(r, 5).expect("item 5 on screen");
     let (x, y) = (from.x + 300.0, from.cy());
     a.mouse_move(x as i32, y as i32, false);
@@ -1200,6 +1756,18 @@ fn the_shots_render_and_each_state_looks_different() {
     a.pending.clear();
     assert!(a.rename.is_some());
     shot("playlist-tabs-rename", &mut a);
+    a.caret_period_for_test(None);
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    let (field, _) = a.rename_rect().expect("the rename field");
+    right_click_at(&mut a, field.cx(), field.cy(), false);
+    assert!(a.rename_menu_open());
+    shot("playlist-tabs-rename-edit-menu", &mut a);
 
     // The tabs' menu, from a right click on the third tab.
     let mut a = tabs_app(0);
@@ -1223,6 +1791,9 @@ fn the_shots_render_and_each_state_looks_different() {
     // line.
     let mut a = tabs_app(0);
     let r = a.playlist_rect().expect("a playlist");
+    // Two rows down, so the column header (D-058) and the strip leave item 13 whole on screen.
+    a.playlist.scroll_by(2.0, r);
+    a.reload_playlist();
     let from = a.playlist.item_rect(r, 13).expect("item 13 on screen");
     let t = tab_of(&a, 3);
     let (x, y) = (from.x + 300.0, from.cy());
@@ -1309,6 +1880,23 @@ fn the_shots_render_and_each_state_looks_different() {
     let props = a.edit_cascade().menu(1).expect("Split right").row_rect(0);
     hover_at(&mut a, props.cx(), props.cy());
     shot("layout-edit-menu", &mut a);
+
+    // The layout menu on the playlist with its Group by open (D-058): the same presets as the
+    // header's menu, Artist / album checked.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    right_click_at(&mut a, r.x + 140.0, r.y + 90.0, false);
+    a.paint();
+    let group = a.edit_cascade().menu(0).expect("the top level").row_rect(9);
+    click_actions(&mut a, group.cx(), group.cy());
+    a.paint();
+    assert_eq!(a.edit_cascade().levels(), 2, "Group by opened");
+    let date = a.edit_cascade().menu(1).expect("Group by").row_rect(5);
+    hover_at(&mut a, date.cx(), date.cy());
+    shot("layout-edit-menu-group", &mut a);
 
     // "Album art" held by its chip over the right half of the tab stack: the preview shows where
     // it would land.
@@ -1425,6 +2013,113 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     a.enter_edit();
     shot("layout-edit-strip-end", &mut a);
+
+    // Saved layouts (D-070): the banner's Layouts menu with two saved, the second the layout
+    // shown (checked), the pointer on Save as....
+    let saved = |a: &mut App| {
+        let wide = Layout::parse(
+            "(mdplay-layout 1 (split h 0.2 150 0.8 240 (slot album-art) (slot playlist)))",
+        )
+        .expect("the format");
+        a.lays.presets.save("Wide playlist", &wide).expect("room");
+        let shown = a.lay.clone();
+        a.lays.presets.save("Everything", &shown).expect("room");
+    };
+    let layouts_button = |a: &App| {
+        a.banner_buttons()
+            .into_iter()
+            .find(|(b, ..)| *b == BannerBtn::Layouts)
+            .map(|(_, r, ..)| r)
+            .expect("the Layouts button")
+    };
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    saved(&mut a);
+    a.paint();
+    let b = layouts_button(&a);
+    click_actions(&mut a, b.cx(), b.cy());
+    a.paint();
+    let row = a.edit_cascade().menu(0).expect("the menu").row_rect(2);
+    hover_at(&mut a, row.cx(), row.cy());
+    shot("layouts-menu", &mut a);
+
+    // Save as...: the name asked for in the banner, the one to start from selected.
+    a.edit_command("", super::layouts::CMD_SAVE_AS);
+    a.close_edit_menu();
+    a.paint();
+    shot("layouts-name", &mut a);
+
+    // A rename to a name another has: refused in the banner, the field kept.
+    a.layouts_cancel();
+    a.edit_command("", super::edit::element_cmd(super::layouts::KIND_RENAME, 1));
+    a.paint();
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    for ch in "Wide playlist".chars() {
+        a.char_in(ch);
+    }
+    a.key_down(0x0D, Mods::NONE);
+    assert!(a.lays.ask.is_some(), "refused, still asking");
+    shot("layouts-name-taken", &mut a);
+
+    // The name field's edit menu (D-056's wiring): a right press on the field, a lone caret, so
+    // only Paste (the test clipboard is empty: greyed) and Select all could act; Select all lit.
+    let f = a.name_field_rect().expect("the field");
+    a.right_down(f.cx() as i32, f.cy() as i32);
+    a.right_up(f.cx() as i32, f.cy() as i32, false);
+    assert!(a.name_menu_open(), "the field's edit menu");
+    a.key_down(0x28, Mods::NONE);
+    a.key_down(0x28, Mods::NONE);
+    shot("layouts-name-menu", &mut a);
+    a.key_down(0x1B, Mods::NONE);
+
+    // A delete asked first.
+    a.layouts_cancel();
+    a.edit_command("", super::edit::element_cmd(super::layouts::KIND_DELETE, 0));
+    shot("layouts-delete", &mut a);
+
+    // A file that is not a layout, refused plainly.
+    a.layouts_cancel();
+    assert!(!a.import_layout(
+        "scheme light
+"
+    ));
+    shot("layouts-import-refused", &mut a);
+
+    // The main menu's Panes (D-071, D-072), the album art hidden: unchecked, the rest checked.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let mut l = a.lay.clone();
+    assert!(l.set_hidden("album-art", true));
+    a.set_layout(l);
+    a.paint();
+    a.open_panes_menu();
+    a.paint();
+    let row = a.edit_cascade().menu(0).expect("the menu").row_rect(0);
+    hover_at(&mut a, row.cx(), row.cy());
+    shot("panes-menu", &mut a);
+
+    // The same layout with the menu closed: the playlist and the stack take the art's width.
+    a.close_edit_menu();
+    hover_at(&mut a, 600.0, 400.0);
+    shot("pane-hidden", &mut a);
+
+    // The stack's Spectrum hidden: Now playing and Console are its two tabs.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let mut l = a.lay.clone();
+    assert!(l.set_hidden("spectrum", true));
+    a.set_layout(l);
+    shot("pane-hidden-tab", &mut a);
 
     // The look (D-024, D-025). The covers' playlist, its first album playing, in each light scheme:
     // the accent is the playing cover's, made readable on the page.
@@ -1564,8 +2259,7 @@ fn the_shots_render_and_each_state_looks_different() {
     a.dirty = true;
     shot("look-dialog-file", &mut a);
 
-    // The custom accent's colour picker open over the window, after a pick, the accent set to
-    // Custom so the window follows it (D-048).
+    // The custom accent's confirming picker, showing the old colour and the draft.
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
     let mut a = new_app(1100, 700, 1.0);
@@ -1575,6 +2269,31 @@ fn the_shots_render_and_each_state_looks_different() {
     a.choose(Choice::Look);
     open_accent_picker(&mut a);
     shot("look-colour", &mut a);
+    let picker = a
+        .look_form
+        .as_ref()
+        .unwrap()
+        .picker_confirmation_layout()
+        .unwrap();
+    click_at(&mut a, picker.picker.square.cx(), picker.picker.square.cy());
+    shot("look-colour-preview", &mut a);
+    a.caret_period_for_test(None);
+    click_at(&mut a, picker.picker.hex.cx(), picker.picker.hex.cy());
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    right_click_at(
+        &mut a,
+        picker.picker.hex.cx(),
+        picker.picker.hex.cy(),
+        false,
+    );
+    assert!(a.look_text_menu.is_some());
+    shot("look-picker-edit-menu", &mut a);
 
     // The same on the light scheme.
     host(Some((61.0, 245.0, false)));
@@ -1619,6 +2338,53 @@ fn the_shots_render_and_each_state_looks_different() {
         "the text is not a colour"
     );
     shot("look-colour-not-a-colour", &mut a);
+    a.caret_period_for_test(None);
+    type_custom_accent(&mut a, "#4fa3a5");
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    let c = a
+        .look_form
+        .as_ref()
+        .unwrap()
+        .control_rect(custom_accent_row(&a));
+    right_click_at(&mut a, c.right() - 20.0, c.cy(), false);
+    assert!(a.look_text_menu.is_some());
+    shot("look-row-edit-menu", &mut a);
+
+    // A picker changed from incomplete text saves its draft on an outside press (D-075).
+    for (scheme, name) in [
+        (Scheme::Dark, "look-colour-outside-saved"),
+        (Scheme::Light, "look-colour-outside-saved-light"),
+    ] {
+        host(Some((61.0, 245.0, false)));
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        let mut a = new_app(1100, 700, 1.0);
+        set_look(&mut a, |l| {
+            l.base.scheme = scheme;
+            l.base.accent = AccentFrom::Custom(l.custom);
+        });
+        let original = a.look.custom;
+        a.choose(Choice::Look);
+        a.paint();
+        type_custom_accent(&mut a, "#12");
+        assert!(a.key_down(0x73, Mods::NONE));
+        let picker = a
+            .look_form
+            .as_ref()
+            .unwrap()
+            .picker_confirmation_layout()
+            .unwrap();
+        click_at(&mut a, picker.picker.square.cx(), picker.picker.square.cy());
+        click_at(&mut a, 4.0, 4.0);
+        assert!(!a.look_colour_open());
+        assert_ne!(a.look.custom, original);
+        shot(name, &mut a);
+    }
 
     // The picker opened from the keyboard, F4 on the focused row, and Tab twice reaching its hex
     // field, where the ring is drawn.
@@ -2089,11 +2855,21 @@ fn the_shots_render_and_each_state_looks_different() {
     }
     a.paint();
     shot("palette-query", &mut a);
+    a.caret_period_for_test(Some(std::time::Duration::from_millis(500)));
+    a.paint();
+    a.moving.clock.advance_ms(500);
+    a.frame_due();
+    shot("palette-query-caret-off", &mut a);
+    a.caret_period_for_test(None);
     // The query box's edit menu, opened by a right press on "play": Cut, Copy, Paste and Select
-    // all, drawn by the shared palette over its card (the shared pointer route).
+    // all, drawn by the shared palette over its card. The test executable's fixed empty
+    // clipboard makes Paste disabled, independently of the desktop.
     let f = a.palette.as_ref().expect("open").palette.field_rect();
     let (x, y) = ((f.x + f.w * 0.3) as i32, f.cy() as i32);
+    crate::test_clipboard::clear();
+    let probes = crate::test_clipboard::probes();
     a.right_down(x, y);
+    assert_eq!(crate::test_clipboard::probes(), probes + 1);
     a.right_up(x, y, false);
     assert!(a.palette.as_ref().expect("open").palette.edit_menu_open());
     a.paint();
@@ -2291,7 +3067,7 @@ fn the_shots_render_and_each_state_looks_different() {
     assert!(a.menu.is_some(), "the order menu opened");
     shot("backdrop-order-light", &mut a);
 
-    // The Album art and Now playing panes (D-066), in a window with room for both: the playing
+    // The Album art and Now playing panes (D-076), in a window with room for both: the playing
     // track's cover and caption at the left, its lines and cover in the Now playing tab.
     let panes_app = |w: u32, h: u32, scale: f32, art: Option<&[u8]>| {
         host(Some((61.0, 245.0, false)));
@@ -2395,7 +3171,7 @@ fn the_shots_render_and_each_state_looks_different() {
     a.mouse_up((row.cx() * a.scale) as i32, (row.cy() * a.scale) as i32);
     a.paint();
     shot("panes-column-menu", &mut a);
-    // The art column hidden, and Large (D-066); its small covers scaled up (D-068).
+    // The art column hidden, and Large (D-076); its small covers scaled up (D-078).
     let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
     a.pane_command(super::panes::CMD_COLUMN_OFF);
     a.reload_playlist();
@@ -2408,6 +3184,9 @@ fn the_shots_render_and_each_state_looks_different() {
     a.event(host::EV_ART, 0.0);
     assert_eq!(a.playlist.art_side(), 128.0);
     shot("playlist-art-large", &mut a);
+    // The menus', tips' and focus ring's states (D-063 to D-065), in a function of their own: the
+    // runner's frame is large enough already.
+    menu_and_tip_shots(&mut shot);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

@@ -1,4 +1,4 @@
-//! The Album art and Now playing panes (D-066): the layout's `album-art` and `now-playing` slots,
+//! The Album art and Now playing panes (D-076): the layout's `album-art` and `now-playing` slots,
 //! drawn by mdplay in the prototype's `.art` and `.np` shapes.
 //!
 //! Both read foobar2000 only on its events: a new track, a stop, a pause, a selection or focus
@@ -7,7 +7,7 @@
 //! nothing here has a timer, so a stopped, paused or hidden window costs nothing. A cover is asked
 //! of the shim's art worker (`mdp_host_art_request_track`, D-021's fetch and decode off the main
 //! thread) when the track changes, when the pane grows past the size it was asked at, and when the
-//! window is activated again, so a cover changed on disk shows then (D-067).
+//! window is activated again, so a cover changed on disk shows then (D-077).
 
 use super::*;
 use crate::ctxmenu::{Entry, Level, Node as MenuNode};
@@ -22,12 +22,12 @@ pub const ART_ELEMENT: &str = "album-art";
 pub const NOW_ELEMENT: &str = "now-playing";
 
 /// A track's identity: its album, a tab, its file. The album part says which covers may stand in
-/// for each other while the next is on its way, and when the accent is read again (D-067).
+/// for each other while the next is on its way, and when the accent is read again (D-077).
 pub(super) const KEY_SCRIPT: &str =
     "$replace([%album artist%]|[%album%],$char(9), )$char(9)%path%|%subsong%";
 const KEY_ROW: &CStr = c"$replace([%album artist%]|[%album%],$char(9), )$char(9)%path%|%subsong%";
 /// How long the window must have been in the background before its activation reads the
-/// covers on screen again (D-069): an Alt+Tab there and back reads nothing.
+/// covers on screen again (D-079): an Alt+Tab there and back reads nothing.
 pub const AWAY_REREAD: std::time::Duration = std::time::Duration::from_secs(5);
 /// The Album art pane's caption: the album, a tab, its artist.
 pub(super) const CAPTION_SCRIPT: &str =
@@ -183,7 +183,7 @@ impl TrackArt {
         self.key = key;
     }
 
-    /// The next `ask` asks again for the track held: a cover changed on disk shows (D-067).
+    /// The next `ask` asks again for the track held: a cover changed on disk shows (D-077).
     /// A job for the track already on its way is that fresh answer, so nothing more is asked.
     pub fn reread(&mut self) {
         let key = self.key.as_deref();
@@ -325,7 +325,7 @@ impl TrackArt {
         }
     }
 
-    /// The accent once the track's answer is in, by its album (D-025, D-067: read again only when
+    /// The accent once the track's answer is in, by its album (D-025, D-077: read again only when
     /// the album changes): the album's key, and the cover's accent (None: no colourful area, or no
     /// cover).
     pub fn accent(&self) -> Option<(&str, Option<Rgb>)> {
@@ -383,10 +383,10 @@ pub struct Panes {
     /// shows.
     art_stale: bool,
     /// The window is minimized or hidden: the time's event reads nothing for a window nobody
-    /// sees (D-069).
+    /// sees (D-079).
     pub window_hidden: bool,
     /// When the window last lost the keyboard: a short trip away re-reads nothing, and the first
-    /// report (the window's creation, with no time away) none either (D-069).
+    /// report (the window's creation, with no time away) none either (D-079).
     away_since: Option<std::time::Instant>,
 }
 
@@ -459,7 +459,7 @@ impl App {
     }
 
     /// Which track the Album art pane shows: the playing one, else the focused one; or the
-    /// focused one always, as the look says (D-066).
+    /// focused one always, as the look says (D-076).
     fn art_subject(&self, playing: bool, focus: bool) -> Option<ArtTrack> {
         match (self.look.art_follows, playing) {
             (ArtFollows::Playing, true) => Some(ArtTrack::Playing),
@@ -546,7 +546,7 @@ impl App {
     /// foobar2000's once-a-second playback time: the Now playing pane's moving lines, only while
     /// it shows, the window can be seen and a track plays (no timer of its own: a stop or pause
     /// sends none). Minimized or hidden, nothing is read and nothing repaints; the lines are read
-    /// when the window shows again (D-069).
+    /// when the window shows again (D-079).
     pub(super) fn panes_time(&mut self) {
         let play = self.st.play;
         if !play.playing || self.pane_rect(NOW_ELEMENT).is_none() {
@@ -621,7 +621,7 @@ impl App {
     }
 
     /// A new track started: its cover is read again even when it is the same file, so a cover
-    /// changed on disk shows with the next play (D-067).
+    /// changed on disk shows with the next play (D-077).
     pub(super) fn panes_new_track(&mut self) {
         self.panes.playing.reread();
         self.panes.now_art.reread();
@@ -629,8 +629,8 @@ impl App {
 
     /// The window gained or lost the keyboard (`WM_ACTIVATE`): the backdrop's focus, and every
     /// cover on screen read again, the panes' and the art column's, so one changed on disk while
-    /// mdplay was in the background shows now (D-067). Not the window's first report (its
-    /// creation), and not after less than [`AWAY_REREAD`] away (D-069).
+    /// mdplay was in the background shows now (D-077). Not the window's first report (its
+    /// creation), and not after less than [`AWAY_REREAD`] away (D-079).
     pub fn focus_changed(&mut self, on: bool) {
         self.focus_changed_at(on, std::time::Instant::now());
     }
@@ -663,7 +663,7 @@ impl App {
         self.panes.accent()
     }
 
-    /// The look's cover column applied to the playlist view (D-066); true when it changed.
+    /// The look's cover column applied to the playlist view (D-076); true when it changed.
     pub(super) fn apply_art_column(&mut self) -> bool {
         let changed = self.playlist.set_art_side(f32::from(self.look.art_column));
         if changed {
@@ -678,13 +678,15 @@ impl App {
     // ---- the menus ----
 
     /// The pane-specific rows of the layout menu for `element`'s pane: the Album art pane's
-    /// track, and the playlist's cover column (D-066). Empty for other panes.
+    /// track, and the playlist's cover column (D-076). Empty for other panes.
     pub(super) fn pane_menu_nodes(&self, element: &str) -> Vec<MenuNode> {
         let cmd = |label: &str, checked: bool, id: u32, sep: bool| MenuNode {
             label: label.to_string(),
             hint: String::new(),
             enabled: true,
             checked,
+            // One of several: the toolkit's radio dot (D-063).
+            radio: true,
             sep_before: sep,
             kind: Entry::Command(id),
         };
@@ -693,6 +695,7 @@ impl App {
             hint: String::new(),
             enabled: true,
             checked: false,
+            radio: false,
             sep_before: sep,
             kind: Entry::Sub(Level { nodes }),
         };
@@ -799,6 +802,8 @@ impl App {
             hint: String::new(),
             enabled: true,
             checked,
+            // One of several: the toolkit's radio dot (D-063).
+            radio: true,
             sep_before: sep,
             kind: Entry::Command(id),
         };
@@ -812,6 +817,7 @@ impl App {
         self.bar_menu = None;
         self.pls_menu = None;
         self.tool_menu = None;
+        self.head_menu = None;
         self.ctx = Some(cascade);
         self.pane_menu_gen = self.pane_menu_gen.wrapping_add(1);
         self.pane_menu = true;
@@ -821,7 +827,7 @@ impl App {
 
 // ---- painting ----
 
-/// The Album art pane: the cover fitted to a square at its top (a small one scaled up, D-068),
+/// The Album art pane: the cover fitted to a square at its top (a small one scaled up, D-078),
 /// rounded and shadowed as the prototype's `.art .big`, the album and its artist under it. With
 /// no cover the square is a plain field with a note; with no track, the note alone and what
 /// would be shown.

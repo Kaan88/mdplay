@@ -99,19 +99,24 @@ fn type_text(a: &mut App, s: &str) {
 
 #[test]
 fn the_strip_shows_over_the_rows_with_two_playlists_or_more() {
+    let head = crate::playlist::HEAD_H;
     let a = tabs_app(1);
     assert_eq!(a.pls_strip_rect(), None);
+    let e = a.playlist_element_rect().expect("a playlist");
+    // The column header and the rows take it all (D-058).
+    assert_eq!(a.playlist_head_rect().map(|h| h.y), Some(e.y));
     assert_eq!(
         a.playlist_rect(),
-        a.playlist_element_rect(),
-        "the rows take it all"
+        Some(Rect::new(e.x, e.y + head, e.w, e.h - head)),
+        "the rows take the rest"
     );
     let a = tabs_app(2);
     let e = a.playlist_element_rect().expect("a playlist");
     let s = strip(&a);
     let r = a.playlist_rect().expect("rows");
     assert_eq!((s.y, s.h), (e.y, TAB_H));
-    assert_eq!((r.y, r.h), (e.y + TAB_H, e.h - TAB_H));
+    assert_eq!(a.playlist_head_rect().map(|h| h.y), Some(e.y + TAB_H));
+    assert_eq!((r.y, r.h), (e.y + TAB_H + head, e.h - TAB_H - head));
 }
 
 #[test]
@@ -128,8 +133,9 @@ fn a_second_playlist_brings_the_strip_and_the_rows_move_under_it() {
     a.mouse_down(x, y);
     a.mouse_up(x, y);
     assert_eq!(queued(&a).first().map(String::as_str), Some("PlSelect(0)"));
-    // And the first row's old place is the strip's now.
-    assert!(a.pls_hit(r.x + 60.0, r0.y + 4.0).is_some());
+    // And the column header's old place, at the element's top, is the strip's now (D-058).
+    let top = a.playlist_element_rect().expect("a playlist").y;
+    assert!(a.pls_hit(r.x + 60.0, top + 4.0).is_some());
 }
 
 #[test]
@@ -328,10 +334,16 @@ fn a_triple_click_selects_the_whole_name_and_a_press_in_the_padding_keeps_the_ed
     let x = (at.x + 8.0) as i32;
     a.mouse_down(x, y);
     a.mouse_up(x, y);
+    a.cancel_drag();
+    a.mouse_move(x, y, false);
     a.double_click(x, y);
     a.mouse_up(x, y);
+    a.cancel_drag();
+    a.mouse_move(x, y, false);
+    assert_eq!(field(&a).selected_text(), "List");
     a.mouse_down(x, y);
     a.mouse_up(x, y);
+    a.cancel_drag();
     type_text(&mut a, "x");
     assert_eq!(
         field(&a).text(),
@@ -341,7 +353,7 @@ fn a_triple_click_selects_the_whole_name_and_a_press_in_the_padding_keeps_the_ed
 }
 
 #[test]
-fn a_right_press_in_the_name_places_the_caret_and_starts_nothing() {
+fn a_right_press_in_the_name_places_a_lone_caret_and_opens_only_its_edit_menu() {
     let mut a = renaming();
     let at = text_area(&a);
     let (l, r, y) = (
@@ -349,6 +361,8 @@ fn a_right_press_in_the_name_places_the_caret_and_starts_nothing() {
         (at.right() - 1.0) as i32,
         at.cy() as i32,
     );
+    a.mouse_down(r, y);
+    a.mouse_up(r, y);
     a.right_down(l, y);
     assert_eq!(field(&a).caret(), (0, 0), "the caret went to the press");
     // No drag began: a move with a button down selects nothing.
@@ -356,9 +370,11 @@ fn a_right_press_in_the_name_places_the_caret_and_starts_nothing() {
     assert!(!field(&a).has_selection(), "a right press is no drag");
     a.right_up(l, y, false);
     assert!(
-        a.rename.is_some() && !a.popup_open(),
-        "no menu, still editing"
+        a.rename.is_some() && a.rename_menu_open(),
+        "the field menu, still editing"
     );
+    a.key_down(0x1B, Mods::NONE);
+    assert!(a.rename.is_some() && !a.rename_menu_open());
     // A left click just before does not make the right press its double click.
     step(&mut a, 1000);
     let x = (at.x + 8.0) as i32;
@@ -367,6 +383,103 @@ fn a_right_press_in_the_name_places_the_caret_and_starts_nothing() {
     a.right_down(x, y);
     a.right_up(x, y, false);
     assert!(!field(&a).has_selection(), "no word selected");
+}
+
+#[test]
+fn the_rename_menu_preserves_selection_and_takes_keys_and_clicks_before_the_field() {
+    let mut a = renaming();
+    let at = text_area(&a);
+    let (x, y) = (at.cx() as i32, at.cy() as i32);
+    a.right_down(x, y);
+    assert!(field(&a).has_selection());
+    a.char_in('x');
+    assert_eq!(field(&a).text(), "List 1", "menu takes typed text");
+    a.mouse_down(4, 4);
+    a.mouse_up(4, 4);
+    assert!(
+        a.rename.is_some() && !a.rename_menu_open(),
+        "outside only dismisses"
+    );
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    assert!(!field(&a).has_selection());
+    assert!(a.key_down(
+        0x79,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        }
+    ));
+    assert!(a.rename_menu_open(), "Shift+F10 opens the edit menu");
+    a.key_down(0x23, Mods::NONE); // End highlights Select all.
+    a.key_down(0x0D, Mods::NONE);
+    assert!(
+        field(&a).has_selection(),
+        "Enter runs Select all, not rename commit"
+    );
+    assert!(!a.rename_menu_open());
+    a.key_down(0x5D, Mods::NONE);
+    assert!(a.rename_menu_open(), "the Menu key also opens it");
+    a.close_popups_on_deactivate();
+    assert!(a.rename.is_none());
+}
+
+#[test]
+fn the_rename_field_uses_an_ibeam_but_its_menu_does_not() {
+    let mut a = renaming();
+    let at = text_area(&a);
+    let (x, y) = (at.cx() as i32, at.cy() as i32);
+    a.mouse_move(x, y, false);
+    assert_eq!(a.cursor(), Cursor::Text);
+    a.mouse_move(10, 10, false);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+    a.mouse_move(x, y, false);
+    a.right_down(x, y);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn the_rename_menu_copies_cuts_and_pastes_without_committing() {
+    use mdshared_ui::platform::clipboard_text;
+    crate::test_clipboard::clear();
+    let mut a = renaming();
+    let at = text_area(&a);
+    let (x, y) = (at.cx() as i32, at.cy() as i32);
+    a.right_down(x, y);
+    a.key_down(0x24, Mods::NONE); // Home: Cut
+    a.key_down(0x28, Mods::NONE); // Down: Copy
+    a.key_down(0x0D, Mods::NONE);
+    assert_eq!(clipboard_text().as_deref(), Some("List 1"));
+    assert_eq!(field(&a).text(), "List 1", "Copy keeps the text");
+    a.right_down(x, y);
+    a.key_down(0x24, Mods::NONE);
+    a.key_down(0x0D, Mods::NONE);
+    assert!(field(&a).is_empty(), "Cut removes the selected name");
+    a.right_down(x, y);
+    a.key_down(0x24, Mods::NONE); // Only Paste is enabled
+    a.key_down(0x0D, Mods::NONE);
+    assert_eq!(field(&a).text(), "List 1");
+    assert!(!a.rename_menu_open());
+    crate::test_clipboard::clear();
+}
+
+#[test]
+fn a_caret_in_the_rename_blinks_only_during_an_unselected_visible_edit() {
+    let mut a = renaming();
+    a.caret_period_for_test(Some(std::time::Duration::from_millis(500)));
+    a.paint();
+    assert_eq!(a.caret_next(), None, "a selection has no caret");
+    a.key_down(0x27, Mods::NONE);
+    a.paint();
+    assert!(a.caret_next().is_some());
+    let on = a.bitmap().pixels.clone();
+    a.moving.clock.advance_ms(500);
+    a.frame_due();
+    assert!(a.dirty);
+    a.paint();
+    assert_ne!(a.bitmap().pixels, on, "the rename draws the off phase");
+    a.key_down(0x1B, Mods::NONE);
+    assert_eq!(a.next_frame(), None, "closing the field stops its deadline");
 }
 
 #[test]
@@ -1136,7 +1249,11 @@ fn the_strip_going_on_its_own_event_reads_the_rows_it_uncovers() {
     assert_eq!(a.playlist.item_rect(r, 0).map(|t| t.y), Some(r.y));
     let (first, n) = crate::playlist::visible_rows(r, a.playlist.scroll());
     let shown: Vec<usize> = (first..first + n).collect();
-    assert!(shown.len() >= 18, "{shown:?}");
+    // Every row the view now has room for, under its column header (D-058).
+    assert!(
+        shown.len() as f32 >= (r.h / ROW_H).floor() && shown.len() >= 17,
+        "{shown:?}"
+    );
     for i in shown {
         assert!(a.playlist.is_selected(i), "item {i} was read");
     }
@@ -1212,8 +1329,10 @@ fn a_strip_that_comes_under_a_row_drag_is_aimed_at_where_the_pointer_is() {
     a.mouse_move(x, y, false);
     a.mouse_down(x, y);
     a.mouse_move(x, y + 10, true);
-    // To where the second tab will be: the rows' top, a tab and a half in.
-    let (tx, ty) = ((r.x + playlists::TAB_W * 1.5) as i32, (r.y + 6.0) as i32);
+    // To where the second tab will be: the element's top, over the column header (D-058), a
+    // tab and a half in.
+    let top = a.playlist_element_rect().expect("a playlist").y;
+    let (tx, ty) = ((r.x + playlists::TAB_W * 1.5) as i32, (top + 6.0) as i32);
     a.mouse_move(tx, ty, true);
     assert!(a.row_dragging());
     // A second playlist made elsewhere: the strip comes under the pointer.

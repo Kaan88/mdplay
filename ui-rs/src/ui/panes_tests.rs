@@ -1,5 +1,5 @@
-//! The Album art and Now playing panes (D-066), the cover re-read (D-067) and small covers
-//! scaled up (D-068), over the fake host.
+//! The Album art and Now playing panes (D-076), the cover re-read (D-077) and small covers
+//! scaled up (D-078), over the fake host.
 
 use super::*;
 use crate::art::fixtures;
@@ -355,7 +355,7 @@ fn a_cover_smaller_than_the_column_fills_its_square() {
     assert_ne!(corner, below, "the picture reaches the square's corner");
 }
 
-// ---- the review's fixes (D-069) ----
+// ---- the review's fixes (D-079) ----
 
 /// A layout with the Album art pane as a tab behind the playlist, Now playing not in it.
 fn art_in_a_tab(a: &mut App) -> Vec<usize> {
@@ -662,4 +662,34 @@ fn an_answer_no_pane_wants_keeps_only_its_accent() {
     assert!(t.take());
     assert!(!t.has_pixels(), "no pixels made for nobody");
     assert!(t.accent().is_some_and(|(_, c)| c.is_some()));
+}
+
+#[test]
+fn a_pane_hidden_from_the_panes_menu_reads_its_track_when_shown_again() {
+    let mut a = playing(Some(fixtures::RGB));
+    let mut hidden = a.lay.clone();
+    assert!(hidden.set_hidden(ART_ELEMENT, true));
+    a.set_layout(hidden);
+    assert!(a.pane_rect(ART_ELEMENT).is_none());
+    fake::with(|h| {
+        h.np_texts
+            .insert(CAPTION_SCRIPT.into(), "Next album\tSomeone".into())
+    });
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert_eq!(a.panes.caption.0, "An album", "not read while hidden");
+    let mut shown = a.lay.clone();
+    assert!(shown.set_hidden(ART_ELEMENT, false));
+    a.set_layout(shown);
+    assert_eq!(a.panes.caption.0, "Next album");
+}
+
+#[test]
+fn the_panes_one_of_several_choices_carry_the_radio_dot() {
+    let a = playing(None);
+    let nodes = a.pane_menu_nodes(ART_ELEMENT);
+    let crate::ctxmenu::Entry::Sub(level) = &nodes[0].kind else {
+        panic!("a submenu");
+    };
+    assert!(level.nodes.iter().all(|n| n.radio));
+    assert!(level.nodes[0].checked && !level.nodes[1].checked);
 }

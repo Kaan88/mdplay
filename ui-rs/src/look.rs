@@ -19,6 +19,61 @@ use mdshared_ui::theme::Palette;
 pub const MAX_TEXT: usize = 4096;
 const NAME: &str = "mdplay-look";
 const VERSION: u32 = 1;
+pub const DEFAULT_STATUS_SCRIPT: &str =
+    "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
+pub const STATUS_TRACK: u8 = 1;
+pub const STATUS_SUMMARY: u8 = 2;
+pub const STATUS_MARKS: u8 = 4;
+const STATUS_ALL: u8 = STATUS_TRACK | STATUS_SUMMARY | STATUS_MARKS;
+const STATUS_SCRIPT_MAX: usize = 512;
+const EXTRA_BYTES: usize = MAX_TEXT / 4;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusLook {
+    shown: u8,
+    script: String,
+}
+
+impl Default for StatusLook {
+    fn default() -> Self {
+        Self {
+            shown: STATUS_ALL,
+            script: DEFAULT_STATUS_SCRIPT.into(),
+        }
+    }
+}
+
+impl StatusLook {
+    pub fn script(&self) -> &str {
+        &self.script
+    }
+
+    pub fn shows(&self, segment: u8) -> bool {
+        self.shown & segment != 0
+    }
+
+    fn show(&mut self, segment: u8, on: bool) {
+        if on {
+            self.shown |= segment;
+        } else {
+            self.shown &= !segment;
+        }
+    }
+
+    fn set_script(&mut self, value: &str) {
+        // '%' becomes "%25": up to three bytes per input byte. Reserve at most 1536
+        // escaped bytes for this single-line script and budget extra keys after escaping too.
+        let value = cut(
+            value.split(['\r', '\n']).next().unwrap_or_default().trim(),
+            STATUS_SCRIPT_MAX,
+        );
+        self.script = if value.is_empty() || value.contains('\0') {
+            DEFAULT_STATUS_SCRIPT.into()
+        } else {
+            value.into()
+        };
+    }
+}
 /// The room a menu separator takes: the prototype's 1 px line with 5 px either side.
 pub const MENU_SEPARATOR: f32 = 11.0;
 /// The size of a menu label: the prototype's 13 px, as the rows and the order field have it.
@@ -116,10 +171,11 @@ pub struct Look {
     pub playlist_frost: u8,
     /// The toolbar's items, in order (D-045).
     pub toolbar: theme::ToolList,
-    /// The playlist's cover column's square, logical px; 0 hides it (D-066).
+    /// The playlist's cover column's square, logical px; 0 hides it (D-076).
     pub art_column: u16,
-    /// Which track the Album art pane shows (D-066).
+    /// Which track the Album art pane shows (D-076).
     pub art_follows: ArtFollows,
+    pub status: StatusLook,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Colours a look file sets over the scheme's (`colour.page #202020`), in [`COLOURS`]'
@@ -159,6 +215,7 @@ impl Default for Look {
             toolbar: theme::ToolList::DEFAULT,
             art_column: ART_COLUMN_DEFAULT,
             art_follows: ArtFollows::Playing,
+            status: StatusLook::default(),
             custom: theme::ACCENT,
             colours: Vec::new(),
             extra: Vec::new(),
@@ -189,12 +246,15 @@ impl Look {
         let text = tidy(cut(text, MAX_TEXT));
         // Any version is read: the keys say what they are, and a later version's own are kept.
         if let Some((_version, pairs)) = appearance::parse(&text, NAME) {
-            // Others' keys are kept as far as a quarter of the text, so a save always fits.
+            // Others' keys are kept as far as a quarter of the *serialized* text.
             let mut kept = 0;
             for (k, v) in look.base.read_all(pairs) {
-                if !look.read_own(&k, &v) && kept + k.len() + v.len() + 2 <= MAX_TEXT / 4 {
-                    kept += k.len() + v.len() + 2;
-                    look.extra.push((k, v));
+                if !look.read_own(&k, &v) {
+                    let size = k.len() + mdshared_app::settings::escape(&v).len() + 2;
+                    if kept + size <= EXTRA_BYTES {
+                        kept += size;
+                        look.extra.push((k, v));
+                    }
                 }
             }
         }
@@ -219,6 +279,12 @@ impl Look {
         pairs.push(("toolbar".into(), toolbar_text(&self.toolbar)));
         pairs.push(("art-column".into(), art_column_text(self.art_column)));
         pairs.push(("art-pane".into(), self.art_follows.name().into()));
+        if self.status.shown != STATUS_ALL {
+            pairs.push(("status-segments".into(), self.status.shown.to_string()));
+        }
+        if self.status.script != DEFAULT_STATUS_SCRIPT {
+            pairs.push(("status-format".into(), self.status.script.clone()));
+        }
         pairs.push(("custom".into(), hex(self.custom)));
         for (name, c) in &self.colours {
             pairs.push((format!("{COLOUR_KEY}{name}"), hex(*c)));
@@ -286,6 +352,12 @@ impl Look {
                 Some(f) => self.art_follows = f,
                 None => return true,
             },
+            "status-segments" => {
+                if let Ok(shown @ 0..=STATUS_ALL) = value.parse() {
+                    self.status.shown = shown;
+                }
+            }
+            "status-format" => self.status.set_script(value),
             "playlist-frost" => match value.parse::<u8>() {
                 Ok(n) => self.playlist_frost = n.min(100),
                 Err(_) => return true,
@@ -529,6 +601,10 @@ impl Look {
             (ID_SUBMENU_DELAY, Value::Number(n)) => {
                 self.base.submenu_delay_ms = (*n).clamp(0, MAX_SUBMENU_DELAY as i32) as u32;
             }
+            (ID_STATUS_TRACK, Value::Bool(b)) => self.status.show(STATUS_TRACK, *b),
+            (ID_STATUS_SUMMARY, Value::Bool(b)) => self.status.show(STATUS_SUMMARY, *b),
+            (ID_STATUS_MARKS, Value::Bool(b)) => self.status.show(STATUS_MARKS, *b),
+            (ID_STATUS_FORMAT, Value::Text(t)) => self.status.set_script(t),
             _ => return false,
         }
         self.base = self.base.sane();
@@ -540,10 +616,37 @@ impl Look {
 /// reads as it was meant. The ends of values are left: each key trims its own, and a key this
 /// version does not know is written back as it came.
 fn tidy(text: &str) -> String {
-    text.lines()
-        .map(|l| l.trim_start().trim_end_matches('\r'))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let line = line.trim_start().trim_end_matches('\r');
+        if let Some(script) = line.strip_prefix("status-format ") {
+            out.push_str("status-format ");
+            protect_status_percents(script, &mut out);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// The shared parser decodes any %xx, including the first bytes of `%date%` and `%added%`.
+/// Shield every percent except the three escapes its UTF-8 string writer actually emits.
+fn protect_status_percents(mut script: &str, out: &mut String) {
+    while let Some((plain, tail)) = script.split_once('%') {
+        out.push_str(plain);
+        if tail.starts_with("25") || tail.starts_with("0A") || tail.starts_with("0D") {
+            out.push('%');
+            out.push_str(&tail[..2]);
+            script = &tail[2..];
+        } else {
+            out.push_str("%25");
+            script = tail;
+        }
+    }
+    out.push_str(script);
 }
 
 /// `text` cut to at most `max` bytes, at a character boundary.
@@ -580,13 +683,13 @@ fn reach_name(r: Reach) -> &'static str {
 /// How much of the bars' backdrop the panes let through with the whole window frosted.
 pub const DEFAULT_PANE_FROST: u8 = 35;
 
-/// The playlist's cover column's square, logical px (D-066): the default, and the smallest and
+/// The playlist's cover column's square, logical px (D-076): the default, and the smallest and
 /// largest a look's text may set. 0 hides the column.
 pub const ART_COLUMN_DEFAULT: u16 = 88;
 pub const ART_COLUMN_MIN: u16 = 32;
 pub const ART_COLUMN_MAX: u16 = 256;
 
-/// Which track the Album art pane shows (D-066): the playing one, else the focused one while
+/// Which track the Album art pane shows (D-076): the playing one, else the focused one while
 /// stopped (Default UI's own default), or the focused one always.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ArtFollows {
@@ -789,6 +892,10 @@ pub(crate) const ID_OPEN_FILE: u32 = 20;
 pub(crate) const ID_SAVE_FILE: u32 = 21;
 pub(crate) const ID_PANE_FROST: u32 = 22;
 pub(crate) const ID_PLAYLIST_FROST: u32 = 23;
+pub(crate) const ID_STATUS_TRACK: u32 = 24;
+pub(crate) const ID_STATUS_SUMMARY: u32 = 25;
+pub(crate) const ID_STATUS_MARKS: u32 = 26;
+pub(crate) const ID_STATUS_FORMAT: u32 = 27;
 
 /// The number rows whose value is dragged left and right (D-047): every `Row::number` the
 /// dialog builds. The form opts each id in with `Form::make_draggable` after it is built.
@@ -958,6 +1065,29 @@ pub fn form(look: &Look) -> Form {
             &["Thin", "Full"],
             SCROLLS.iter().position(|s| *s == look.scroll).unwrap_or(0),
         ),
+        Row::header("Status bar"),
+        Row::toggle(
+            ID_STATUS_TRACK,
+            "Playing track",
+            look.status.shows(STATUS_TRACK),
+        ),
+        Row::toggle(
+            ID_STATUS_SUMMARY,
+            "Playlist or selection",
+            look.status.shows(STATUS_SUMMARY),
+        ),
+        Row::toggle(
+            ID_STATUS_MARKS,
+            "Status indicators",
+            look.status.shows(STATUS_MARKS),
+        )
+        .help("Playlist lock, Stop after current and playback order when off the toolbar."),
+        Row::text(
+            ID_STATUS_FORMAT,
+            "Playing track format",
+            look.status.script.clone(),
+        )
+        .help("foobar2000 title formatting. Clear to use the default."),
         Row::header("Look file"),
         Row::action(ID_OPEN_FILE, "Open a look file", "Open..."),
         Row::action(ID_SAVE_FILE, "Save this look to a file", "Save..."),
@@ -969,7 +1099,7 @@ pub fn form(look: &Look) -> Form {
         f.make_draggable(id);
     }
     // The Custom accent is a colour row with the shared toolkit's picker (D-048).
-    f.show_as_colour(ID_CUSTOM);
+    f.show_as_colour_with_confirmation(ID_CUSTOM);
     f
 }
 

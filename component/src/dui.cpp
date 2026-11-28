@@ -111,6 +111,80 @@ static HFONT make_font(int32_t px, const wchar_t* face) {
 	return CreateFontIndirectW(&lf);
 }
 
+// One answer for an element's colour query, from the element callback or the UI's config manager.
+static bool theme_color(const GUID& what, t_ui_color& out) {
+	if (!g_theme_set) return false;
+	if (what == ui_color_text) out = g_theme.text;
+	else if (what == ui_color_background) out = g_theme.back;
+	else if (what == ui_color_highlight) out = g_theme.highlight;
+	else if (what == ui_color_selection) out = g_theme.selection;
+	else if (what == ui_color_darkmode) out = g_theme.dark ? 0 : 0xFFFFFF;
+	else return false;
+	return true;
+}
+
+static HFONT theme_font(const GUID& what) {
+	if (what == ui_font_console && g_font_mono) return g_font_mono;
+	return g_font;
+}
+
+// Before mdplay has told its font: Windows' own message font, made once and kept for the process
+// (a handle given out is never deleted under its holder).
+static HFONT system_font() {
+	static HFONT f = nullptr;
+	if (!f) {
+		NONCLIENTMETRICSW m = {};
+		m.cbSize = sizeof(m);
+		if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(m), &m, 0)) f = CreateFontIndirectW(&m.lfMessageFont);
+		if (!f) f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+	}
+	return f;
+}
+
+// ---- foobar2000's UI configuration, answered by mdplay (D-057) ---------------------------------
+// The active user interface's config manager (user_interface_v3) is what foobar2000 answers every
+// `ui_config_manager` query with: an element's own dark mode hooks (fb2k::coreDarkMode, created
+// "auto"), its scrollbars, edit boxes and buttons, and core dialogs then follow mdplay's scheme and
+// font, not the system's. Before mdplay has told its theme, nothing is answered (the defaults).
+// On the heap and never freed: foobar2000 may unregister after mdplay's shutdown, and nothing of it
+// is left to static destruction (host.cpp's rule).
+static cfg_listeners<ui_config_callback>& listeners() {
+	static auto* l = new cfg_listeners<ui_config_callback>();
+	return *l;
+}
+
+namespace {
+	class mdplay_config_manager : public ui_config_manager {
+	public:
+		void add_callback(ui_config_callback* cb) override { listeners().add(cb); }
+		void remove_callback(ui_config_callback* cb) override { listeners().remove(cb); }
+		bool query_color(const GUID& what, t_ui_color& out) override { return theme_color(what, out); }
+		t_ui_font query_font(const GUID& what) override {
+			HFONT f = theme_font(what);
+			return f ? f : system_font();
+		}
+	};
+}
+
+// mdplay's reference, let go in mdplay_dui_shutdown so none is left to static destruction.
+static ui_config_manager::ptr g_mgr;
+
+ui_config_manager::ptr mdplay_config_manager_get() {
+	if (!g_mgr.is_valid()) g_mgr = fb2k::service_new<mdplay_config_manager>();
+	return g_mgr;
+}
+
+// Each registered listener told (pure.h's cfg_listeners: one may register or unregister from inside).
+static void cfg_callbacks_notify(bool colors, bool fonts) {
+	listeners().each([&](ui_config_callback* cb) {
+		try {
+			if (fonts) cb->ui_fonts_changed();
+			if (colors) cb->ui_colors_changed();
+		} catch (...) {
+		}
+	});
+}
+
 // ---- the instances ----------------------------------------------------------------------------
 class dui_child : public ui_element_instance_callback_receiver {
 public:
@@ -118,17 +192,11 @@ public:
 	GUID guid = {};
 	ui_element_instance::ptr inst;
 	bool shown = false;
+	// The window mdplay made a layered child (D-057): only that window, and only while it is still
+	// the element's, is ever changed back. Null when mdplay set nothing.
+	HWND layered = nullptr;
 
-	bool query_color(const GUID& what, t_ui_color& out) override {
-		if (!g_theme_set) return false;
-		if (what == ui_color_text) out = g_theme.text;
-		else if (what == ui_color_background) out = g_theme.back;
-		else if (what == ui_color_highlight) out = g_theme.highlight;
-		else if (what == ui_color_selection) out = g_theme.selection;
-		else if (what == ui_color_darkmode) out = g_theme.dark ? 0 : 0xFFFFFF;
-		else return false;
-		return true;
-	}
+	bool query_color(const GUID& what, t_ui_color& out) override { return theme_color(what, out); }
 	bool request_activation(ui_element_instance::ptr) override {
 		// Every element is hidden in Layout Editing Mode: not now. (A tab behind another is not
 		// shown either, and that is what activation is for.)
@@ -139,10 +207,7 @@ public:
 		return true;
 	}
 	bool is_edit_mode_enabled() override { return g_edit_mode; }
-	t_ui_font query_font_ex(const GUID& what) override {
-		if (what == ui_font_console && g_font_mono) return g_font_mono;
-		return g_font;
-	}
+	t_ui_font query_font_ex(const GUID& what) override { return theme_font(what); }
 	bool is_elem_visible(ui_element_instance::ptr) override { return shown; }
 };
 
@@ -191,6 +256,67 @@ static void cfg_save(dui_child& c) {
 static void focus_back(HWND wnd) {
 	HWND f = GetFocus();
 	if (g_parent && IsWindow(g_parent) && f && (f == wnd || IsChild(wnd, f))) SetFocus(g_parent);
+}
+
+// ---- opaque to the compositor (D-057) ---------------------------------------------------------
+// With a backdrop on mdplay's window DWM honours the alpha of every pixel of it, child windows'
+// included, and GDI, which nearly every element draws with, leaves alpha 0: the element shows the
+// backdrop through its background and text. A layered child at full constant opacity has a surface
+// of its own that DWM composes opaque, so the element is drawn exactly as without a backdrop.
+static bool g_opaque = false;
+
+// The element's window drawn again now, its children too, so no frame shows it half made.
+static void redraw_now(HWND w) {
+	RedrawWindow(w, nullptr, nullptr,
+	             RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+// Brings one element's window in line with g_opaque (pure.h's opaque_decide). Returns whether the
+// window changed; `redraw` says whether to draw a shown window again here.
+static bool opaque_apply(dui_child& c, bool redraw) {
+	try {
+		if (!c.inst.is_valid()) return false;
+		HWND w = c.inst->get_wnd();
+		if (!w || !IsWindow(w)) return false;
+		const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+		const bool layered = (ex & WS_EX_LAYERED) != 0;
+		bool mine = false;
+		if (layered && c.layered == w) {
+			COLORREF key = 0;
+			BYTE alpha = 0;
+			DWORD flags = 0;
+			mine = GetLayeredWindowAttributes(w, &key, &alpha, &flags) && alpha == 255 &&
+				flags == LWA_ALPHA;
+		}
+		switch (opaque_decide(g_opaque, c.layered != nullptr, c.layered == w, layered, mine)) {
+		case opaque_op::none:
+			return false;
+		case opaque_op::forget:
+			c.layered = nullptr;
+			return false;
+		case opaque_op::set:
+			c.layered = nullptr;
+			SetWindowLongPtrW(w, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+			if (SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA)) {
+				c.layered = w;
+			} else {
+				// Refused (a system without layered children): left as it was.
+				SetWindowLongPtrW(w, GWL_EXSTYLE, ex);
+				return false;
+			}
+			break;
+		case opaque_op::clear:
+			SetWindowLongPtrW(w, GWL_EXSTYLE, ex & ~(LONG_PTR)WS_EX_LAYERED);
+			c.layered = nullptr;
+			break;
+		}
+		// Either way the window's surface is new: draw it now, not at the next idle paint, so the
+		// frame between shows neither the backdrop nor a stale picture.
+		if (redraw && IsWindowVisible(w)) redraw_now(w);
+		return true;
+	} catch (...) {
+		return false;
+	}
 }
 
 static void child_destroy(std::unique_ptr<dui_child>& c) {
@@ -282,6 +408,7 @@ int32_t mdp_host_dui_create(uint32_t handle, const char* text) { MDP_TRY
 	}
 	child->inst = inst;
 	ShowWindow(inst->get_wnd(), SW_HIDE);
+	opaque_apply(*child, false);
 	g_children.emplace(handle, std::move(child));
 	return 1;
 MDP_CATCH(-1)
@@ -310,12 +437,19 @@ void mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_
 		SetWindowRgn(wnd, nullptr, TRUE);
 	}
 	if (!show) focus_back(wnd);
+	// An element may have replaced its extended style since: made opaque again (one read).
+	if (g_opaque) opaque_apply(c, false);
 	SetWindowPos(wnd, nullptr, x, y, std::max(w, 0), std::max(h, 0),
 	             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
 	             (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
 	// A changed region redraws the window itself only; its own child windows (an edit box, a
 	// button) are drawn again too, or what a popup uncovered stays blank.
-	if (show) RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+	// Opaque (a layered child), drawn at once: its surface is new after a resize, and until the
+	// element paints it DWM would show it black or stale (D-057).
+	if (show) {
+		if (g_opaque) redraw_now(wnd);
+		else RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+	}
 	if (show != c.shown) {
 		c.shown = show;
 		try {
@@ -356,16 +490,26 @@ void mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32
 	const bool font = !g_theme_set || t.px != g_theme.px;
 	g_theme = t;
 	g_theme_set = true;
+	// The old fonts stay valid until everyone has heard of the new ones (pure.h's theme_cycle).
+	HFONT old = nullptr, old_mono = nullptr;
 	if (font) {
-		// The old fonts stay valid until every element has been told of the new ones.
-		HFONT old = g_font, old_mono = g_font_mono;
+		old = g_font;
+		old_mono = g_font_mono;
 		g_font = make_font(t.px, L"Segoe UI");
 		g_font_mono = make_font(t.px, L"Consolas");
-		notify_all(ui_element_notify_font_changed);
-		if (old) DeleteObject(old);
-		if (old_mono) DeleteObject(old_mono);
 	}
-	if (colors) notify_all(ui_element_notify_colors_changed);
+	for (cfg_step step : theme_cycle(colors, font)) {
+		switch (step) {
+		case cfg_step::listeners_fonts: cfg_callbacks_notify(false, true); break;
+		case cfg_step::elements_fonts: notify_all(ui_element_notify_font_changed); break;
+		case cfg_step::listeners_colors: cfg_callbacks_notify(true, false); break;
+		case cfg_step::elements_colors: notify_all(ui_element_notify_colors_changed); break;
+		case cfg_step::drop_old_fonts:
+			if (old) DeleteObject(old);
+			if (old_mono) DeleteObject(old_mono);
+			break;
+		}
+	}
 MDP_CATCH_VOID
 }
 
@@ -377,15 +521,36 @@ void mdp_host_dui_edit_mode(int32_t on) { MDP_TRY
 MDP_CATCH_VOID
 }
 
+int32_t mdp_host_dui_owns(void* p) { MDP_TRY
+	HWND wnd = static_cast<HWND>(p);
+	if (!wnd || !IsWindow(wnd) || !IsWindowEnabled(wnd)) return 0;
+	for (auto& [h, c] : g_children) {
+		if (!c->inst.is_valid()) continue;
+		HWND e = c->inst->get_wnd();
+		if (e && (e == wnd || IsChild(e, wnd))) return 1;
+	}
+	return 0;
+MDP_CATCH(0)
+}
+
+void mdp_host_dui_opaque(int32_t on) { MDP_TRY
+	const bool v = on != 0;
+	if (v == g_opaque) return;
+	g_opaque = v;
+	for (auto& [h, c] : g_children) opaque_apply(*c, true);
+MDP_CATCH_VOID
+}
+
 } // extern "C"
 
 void mdplay_dui_shutdown() {
 	try {
 		mdp_host_dui_destroy_all();
-		if (g_font) DeleteObject(g_font);
-		if (g_font_mono) DeleteObject(g_font_mono);
-		g_font = g_font_mono = nullptr;
-		g_theme_set = false;
+		// The theme and its fonts stay as they are: foobar2000 (core dialogs, its listeners) may
+		// still hold the fonts it was given, and no change cycle runs after this. They go with the
+		// process. Only mdplay's reference to its config manager is let go.
+		g_mgr.release();
+		g_opaque = false;
 		g_parent = nullptr;
 		g_catalog.clear();
 		g_catalog_read = false;

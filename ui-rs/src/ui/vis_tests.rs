@@ -123,6 +123,44 @@ fn silence_is_read_each_frame_and_not_painted_and_the_next_frame_is_still_asked_
 }
 
 #[test]
+fn a_silent_spectrum_tick_preserves_the_earlier_field_scroll_deadline() {
+    let mut a = playing(spectrum_layout());
+    fake::with(|h| h.vis = Some((vec![0.0; 1024], [0.0, 0.0], 44_100)));
+    a.open_look();
+    a.paint();
+    let f = a.look_form.as_ref().unwrap();
+    let i = f
+        .rows()
+        .iter()
+        .position(|r| r.id() == Some(crate::look::ID_CUSTOM))
+        .unwrap();
+    let rect = f.control_rect(i);
+    let (x, y) = ((rect.right() - 12.0) as i32, rect.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    for ch in "0123456789".repeat(6).chars() {
+        a.char_in(ch);
+    }
+    a.paint();
+    let left = (rect.x + 46.0) as i32;
+    a.mouse_down(left, y);
+    a.mouse_move(left - 80, y, true);
+    a.paint();
+    let due = a.look_next().expect("text edge scroll is scheduled");
+
+    // The first spectrum tick is at 1 ms, so its following tick comes a millisecond after
+    // the field's. It doesn't repaint, so it must not replace the field's earlier deadline.
+    frame(&mut a, 1);
+    assert_eq!(calls(), ["vis_read"]);
+    assert!(!a.dirty && !a.vis.pending);
+    assert!(a.vis_next().is_some_and(|at| at > due));
+    assert_eq!(a.next_frame(), Some(due));
+    let wait = due.duration_since(mdshared_ui::anim::Clock::now(&a.moving.clock));
+    frame(&mut a, wait.as_millis() as u64);
+    assert!(a.dirty, "the field scrolled on its own deadline");
+}
+
+#[test]
 fn a_frame_within_half_a_period_of_the_step_is_the_step() {
     // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
     // the frame would change nothing and the next step wait for a timer.

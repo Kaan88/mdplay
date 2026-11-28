@@ -21,7 +21,7 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 
 | File | What it holds |
 |---|---|
-| `component/src/ui.cpp` | the `user_interface_v2` service |
+| `component/src/ui.cpp` | the `user_interface_v3` service (D-057) |
 | `component/src/host.cpp` | SDK wrappers behind the C ABI, the callbacks, the album groups |
 | `component/src/mdplay_abi.h` | the C ABI, both directions |
 | `component/src/pure.h` | the shim's SDK-free arithmetic: UTF-8 cut, row packing, key hash, group starts, the group state machine |
@@ -44,17 +44,20 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 
 ## The shim
 
-`ui.cpp` is a `user_interface_v2` with a fixed GUID. `init` calls `mdp_ui_init` and throws if the
+`ui.cpp` is a `user_interface_v3` with a fixed GUID; its `get_config_manager` answers foobar2000's UI configuration from `dui.cpp` (D-057). `init` calls `mdp_ui_init` and throws if the
 window could not be made; `shutdown` calls `mdp_ui_shutdown` and then `mdp_host_shutdown` (releases
 the cached compiled title-format scripts). `activate`, `hide`, `is_visible`, the status bar override
-and `show_now_playing` forward to Rust. `query_capability` answers no to everything.
+and `show_now_playing` forward to Rust. `hide` minimizes: the SDK allows it, and hiding to the
+notification area needs a tray icon mdplay does not have (D-066). `query_capability` answers no to
+everything.
 
 `host.cpp` holds the wrappers. Every `mdp_host_*` runs under `MDP_TRY`/`MDP_CATCH`: a C++ exception
 is reported with `console::complain` and the function returns a safe default (D-007). Compiled
-title-format scripts are cached in a file-scope map shared by the status bar, the window title, the
-columns and the group key: looked up by `string_view` (no allocation for a hit), a script that does
+title-format scripts for the window title, columns and group key share a file-scope map:
+looked up by `string_view` (no allocation for a hit), a script that does
 not compile kept as a null entry (one compile, not one per row per frame), bounded at 256 entries
-with a wholesale clear as the last resort, and cleared at shutdown. It registers two
+with a wholesale clear as the last resort. The status bar keeps one draft and one fallback
+separately, so editing cannot evict column scripts. All are cleared at shutdown. The shim registers
 callbacks, both forwarding to `mdp_ui_event`: a `play_callback_static` (new track, stop, pause,
 seek, time, volume, dynamic info, edited) and, between `initquit::on_init` and `on_quit`,
 `playlist_callback_single` handlers for the playback order and for the active playlist
@@ -89,6 +92,8 @@ playlist made active, its row shown, D-050) and `mdp_ui_event(kind, value)`. The
 keyboard shortcuts through `keyboard_shortcut_manager::on_keydown_auto`), `cfg_get/cfg_set` (the
 saved placement), `cfg_cursor_follows` (foobar2000's own "cursor follows playback", D-050),
 `layout_get/layout_set` (the saved layout tree, its own `cfg_string`, D-015),
+`view_get/view_set` (the playlist view's grouping, its own `cfg_string`, D-059),
+`pl_sort(script, descending)` (1 sorted, 0 nothing to sort, -1 locked, -2 failed, D-058),
 `log` (the console) and `shutdown`, plus the active playlist's `pl_count`, `pl_focus`,
 `pl_playing`, `pl_format_row`, `pl_groups`, `pl_group_text`, `pl_selection(first, buf, cap)` (one
 byte per item, for the window the view shows) and the actions `pl_select(item)` and `pl_play(item)`, the
@@ -106,11 +111,12 @@ three answer otherwise:
   bytes and to what leaves room for the NULs after it. It returns the bytes written with every NUL
   included, or -1. `host::split_cells` parses the reply and refuses anything that is not exactly
   `count` pieces ending in a NUL, with no path that can panic.
-- `pl_groups(script, starts, cap)` returns the number of album groups and writes the first `cap`
-  start items (a NULL `starts` or `cap` <= 0 asks the count only); 0 for an empty or absent
+- `pl_groups(script, starts, blank, cap)` returns the number of album groups and writes the first
+  `cap` start items and, when `blank` is not NULL, one byte per group, 1 where its key formatted
+  empty (D-060) (a NULL `starts` or `cap` <= 0 asks the count only); 0 for an empty or absent
   playlist, -1 for no groups (no script, one that does not compile, a failed build), and -2 while a
   build runs on the worker, after which `MDP_EV_GROUPS` (10) says to ask again. `host::pl_groups`
-  answers `Groups::Ready(starts)`, `Pending` or `Off`, and `Off` unless its second call (the fill)
+  answers `Groups::Ready(starts, blank)`, `Pending` or `Off`, and `Off` unless its second call (the fill)
   answers the count its first one did.
 
 `pl_group_text(index, script, buf, cap)` formats the group script for one item exactly as the key
@@ -148,10 +154,12 @@ logical px (pixels divided by the scale). `WM_DPICHANGED` applies the suggested 
 `WM_GETMINMAXINFO` enforces a minimum size (660x260 logical). Per-monitor awareness comes from
 foobar2000.exe's manifest. Only 100% has been seen on a real display.
 
-**The timer** (D-011): there is none while stopped, paused or minimized. `sync_timer` (called from
+**The playback timer** (D-011): there is none while stopped, paused or minimized. `sync_timer` (called from
 `sync_window`, which every path ends in) starts a 200 ms timer only when a track plays, is not
 paused, and the window is visible and not minimized; it stops it otherwise. The tick re-reads the
-position; between reads the bar runs on by itself (D-043, "Motion" below).
+position; between reads the bar runs on by itself (D-043, "Motion" below). The window's other
+timers are one-shots: the submenu dwell, the next frame and a tooltip's wait (D-064), each armed
+only while something waits.
 
 **Test mode:** `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with
 `SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow`, and neither reads nor writes the saved
@@ -276,31 +284,42 @@ prototype.
   in mdplay's form style (`look::form_style`: the card's corners are the look's + 2 with the soft
   shadow, the chosen segment a neutral pill, headings in small capitals, the window dimmed at 35% of the classic backdrop), restyled when the look
   changes while it is open.
-  Each change applies and saves at once; Escape, its close button or a click outside shuts it (that
+  Changes apply and save at once except the colour picker's draft. Escape, its close button or a click outside shuts it (that
   click, double click included, goes no further). While it is open it has the pointer, the wheel
-  and every key, so foobar2000's shortcuts wait; F10 and Alt chords go to Windows alone
-  (`DefWindowProc`), AltGr types, Ctrl with a letter reaches its text field. Its caret does not
-  blink (no timer, D-011). It offers only what is drawn, the title bar (L6) and the backdrop
+  and every key, so foobar2000's shortcuts wait; bare F10 and Alt chords go to Windows alone
+  (`DefWindowProc`), AltGr types, and Ctrl with a letter reaches its text field.
+  It offers only what is drawn, the title bar (L6) and the backdrop
   (L7) included.
   The pointer takes the form's opt-in pointer route (D-053): `look_press` is
   `Form::pointer_press` (the event's time from the frames' clock, `gfx`, the scale),
   `look_pointer` `pointer_motion`, `look_release` `pointer_release`, so a text row and the open
   colour picker's hex field place the caret by the shaped text, take Shift and a press in their
   padding, and count their own clicks (a triple click selects all); a text drag held past a
-  field's end scrolls on frames (`look_next`, `look_frame`). A press the window lost is
-  `Form::cancel` (`look_cancel`, from `cancel_drag`). The form's edit menu is not offered.
+  field's end scrolls on frames (`look_next`, `look_frame`). `look_let_go` cancels a held press
+  on capture loss, but leaves the click count alone after a normal release. Losing keyboard
+  focus always calls `look_cancel`. Right-click, Shift+F10 or the Menu key asks
+  `Form::context_menu` for the row's or picker's hex edit actions (D-056). A shared
+  `Cascade` draws them above the form, takes presses and keys first, and dispatches through
+  `Form::apply_context_action`; Escape or an outside press closes only the edit menu.
+  The host supplies the English `EditLabels` on this pin, whose form has no label setter.
   Its number rows (`look::DRAGGABLE`) are dragged by their value (D-047): a move goes to
   `pointer_motion` with the mouse message's Shift and Ctrl (`pointer_with` for a number), each
-  step a `Changed`; the cursor is `Form::cursor_at` at `last_pointer` (nothing over the open
-  colour picker, D-049); a leave while a value is in hand is not passed
-  on (`look_dragging`), or the far-off point would set the row's minimum.
-  The Custom accent row is a colour row (`show_as_colour`, D-048): a swatch and the shared
-  picker under it, whose picks come as the row's text; a leave while the picker is open is not
-  passed on either (`look_colour_open`). A colour given to that row, picked or typed, also makes
-  the accent Custom (`set_accent`, which sets the Accent row with `Form::set_value`, D-054), so
-  the window shows it whatever accent was chosen before; `Look::set` itself still keeps the
-  accent. `look_colour_kept` holds the colour and the accent the picker opened on: when it closes
-  on that colour again (nothing picked, or Escape), the accent goes back too.
+  step a `Changed`; `Form::pointer_cursor_at` at `last_pointer` gives resize over a draggable
+  number and the I-beam over text, including the hex field in the open picker. A positionless
+  window leave during a held press is not forwarded as a far-off move: it would jump a number
+  to its minimum or break the text click run. Real captured moves still reach the form.
+  The Custom accent row uses `show_as_colour_with_confirmation` (D-056). The picker previews
+  the draft in its own swatch and hex field. A primary press outside is consumed and saves a
+  changed draft, including when the opening row held incomplete hex (D-075). In that case
+  mdplay restores the original row text if the draft still matches the opening grey.
+  Cancel and Escape discard the draft without writing. Apply or Enter picks Custom even
+  when the hex is unchanged. Applied or directly typed valid colours choose Custom in
+  `look_outcome` (`set_accent` also updates the Accent row); `Look::set` itself still keeps
+  the chosen accent. Leave is not forwarded to the
+  open picker, so a held square or strip cannot jump to an edge. The form exposes the picker's
+  layout but not its focused part, so the host follows its five confirmation focus stops for
+  the hex caret and the unchanged-colour Apply case. The press, release and key routes share
+  one transition handler that resets the tracked focus on both open and close.
 - **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
   (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
   foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
@@ -366,8 +385,10 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
 `travel` 167 point to point, `page` 250 decelerating) and what menus need between frames.
 
 - **The frame loop.** `paint` begins an animator frame, asks for each moving value by name, and
-  ends the frame, which gives when the next is due (`Moving::next`: the earliest of the animator,
-  the row drag, the spectrum and the seek bar). After the blit win.rs (`sync_frame`,
+  saves its deadline separately. Full paints, partial paints and spectrum ticks that did not
+  repaint all use `update_frame_deadline`: the earliest of the animator, row drag, spectrum,
+  seek bar and shared fields' scroll deadlines. The caret deadline joins at `next_frame`.
+  After the blit win.rs (`sync_frame`,
   `frame_source`) gives a frame due within `CLOCK_WITHIN` (25 ms) to the frame clock and a later
   one to `ANIM_ID` (3), one-shot, clamped to 1..1000 ms; nothing moving, neither runs. A frame only
   marks what changed. A frame that painted nothing (`after_frame`: no update region) asks for the
@@ -473,7 +494,7 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
 - **Buttons:** Play is "unpause if paused, else start". Stop and Pause are dimmed while stopped. Play
   is tinted while playing, Pause while paused (two buttons only).
 - **Playback order:** a dropdown of foobar2000's playback orders (`order_names`), opened as a popup
-  menu; the active one is checked. Its fill is the bar halfway to the page (`Skin.field_fill`),
+  menu; the active one has the radio dot (`ctxmenu::radio`, D-063). Its fill is the bar halfway to the page (`Skin.field_fill`),
   its line the bar a sixth toward the text (`look::field_line`), its foot on a light scheme 30%
   further toward the text: drawn from the bar, it fits every theme and is part glass under the
   backdrop (D-045). Choosing sends `Action::Order(i)`. `refresh` re-reads the list only
@@ -490,6 +511,9 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
   foobar2000 says is seekable, so a non-seekable stream moves nothing.
 - **Menu (≡):** Edit layout, Look... (the look's dialog), Preferences, Switch to Default UI
   (opens Preferences > Display, because the core has no API to set the module), Exit.
+- Both menus close when the window loses activation, as foobar2000's do (D-062).
+- **Tooltips** (`ui/tip.rs`, D-064): each button and ≡ name themselves after the system's hover
+  time; see "Input and capture".
 
 ## The layout tree
 
@@ -498,7 +522,7 @@ The area between the seekbar row and the status bar is mdplay's layout: a tree i
 
 - **`Slot`** — one element, by id (`"playlist"`, `"album-art"`, ...). Until the elements
   themselves exist it draws as a placeholder panel with the element's name (`console` and
-  `properties` still do; `album-art` and `now-playing` are drawn, D-066).
+  `properties` still do; `album-art` and `now-playing` are drawn, D-076).
 - **`Tabs`** — a stack of slots with one `active`; a strip over the active slot. Only slots go in
   a stack; a split inside a tab is not offered.
 - **`Split`** — horizontal or vertical children, each with a fraction of the split's extent and a
@@ -516,7 +540,7 @@ together so the children still fill the area instead of overflowing it. Solving 
 twice gives the same rectangles, so nothing repaints unless the tree or the area changed.
 
 **Drawing.** `App::paint` fills the main area with the tree: a slot draws its element — the playlist
-its rows (next section), the panes theirs (D-066) — and every other element is still a placeholder `BAR` panel with a `LINE`
+its rows (next section), the panes theirs (D-076) — and every other element is still a placeholder `BAR` panel with a `LINE`
 frame and its title centred in `MUTED` (the card's page, with Cards); a tab stack is a 26 px strip (`TAB_H`) over the active slot,
 its tabs at most 120 px wide (`TAB_W`) and shrinking evenly when the strip is narrow, the active one
 filled with `BG` and underlined in `ACCENT`, a tab under the pointer filled with `HOVER` and in
@@ -570,6 +594,32 @@ fraction sum, an element named twice, more than 24 levels of nesting, more than 
 than 64 KiB of text.
 Anything refused leaves the caller to `Layout::parse_or_default`, which returns the shipped
 layout. The format is mdplay's own, not Default UI's `.fth`.
+
+A tree with options is written as **version 2** (D-070): the same, with `(locked)` and
+`(hidden id ...)` lines before the tree, at least one, each once, every hidden id one the tree
+holds. A tree without options is written as version 1, byte for byte as before; version 1 refuses
+the options and version 2 refuses a text without one.
+
+**Hidden panes** (D-071). `Layout` keeps the whole tree (`full`, what the edits change) and the
+ids in `hidden`; `root` is the tree as drawn, the whole one pruned of them (`prune`: a stack keeps
+its shown slots, the active one or else the first; a split its children with anything left, its
+kind kept even with one child, so a drawn path maps onto the whole tree child by child). It is
+cached in `shown` and made again after every change of the tree through `Layout`'s methods (none
+while nothing is hidden). `solve` and `element_rect` use it, so every walk beside a solve (painting,
+hosted elements, the spectrum, the backdrop, the chips) sees the drawn tree. A divider drag and a
+tab click arrive with drawn paths: `set_boundary_shown` moves the two drawn neighbours' fractions in
+the whole split (a hidden child between keeps its own), `set_active_shown` counts only shown tabs.
+`set_hidden` refuses the last pane shown; when an edit leaves only hidden panes the list is cleared.
+`split_mut` writes the whole tree and does not prune again: only tests use it now. A hosted Default UI element in a hidden pane is not in the drawn tree, so
+`dui_sync` destroys it after saving its configuration and makes it again when the pane shows; one
+in an inactive tab that is not hidden is kept. A hidden playlist takes its column header (D-058) with it: the header is laid out from the playlist's drawn rect, so it neither draws nor takes a click. `set_active_shown` refuses the drawn active tab
+even when the whole tree's active one is hidden (nothing is written for a click that changes
+nothing drawn); `set_hidden` and `set_locked` refuse a change whose text would pass `MAX_TEXT`
+(the node and id limits keep the largest tree under it). Builds before D-070 refuse a version 2
+text and draw the shipped layout.
+
+**Locked dividers** (D-072). `locked` is part of the text. `App::splitter_at` and the press's grab
+test answer nothing while it is set and the mode is off, so no hover, no cursor and no drag.
 
 **Saving** (D-015). The text goes to its own `cfg_string` through `mdp_host_layout_set`, read back
 with `mdp_host_layout_get` (up to `layout::MAX_TEXT` bytes, so a tree written here reads back
@@ -671,29 +721,91 @@ and `run_edit_menu` after its command, which may have been refused or changed no
 A pointer leave records a place far off, so an undo after it lights nothing; a new scale keeps the
 pointer at its device pixel.
 
+**Saved layouts, the layout file and the panes' menu (`ui/layouts.rs`, D-070 to D-072).** The
+banner's first button, Layouts, opens a `Cascade` of the mode's own (in `edit_menu`, with no
+element) under it: each saved layout, checked when `Presets::matching` the layout shown; Save
+as...; Rename and Delete, a submenu of names each; Export... and Import...; Panes. The main menu's
+Panes opens the panes' level the same way under the menu button, in or out of the mode: a checked
+row per element of the whole tree (the last one shown disabled) and Lock dividers. Out of the mode
+its right press outside closes it and a key it does not take closes it and goes on. The cascade
+escapes an `&` in a name, so it is drawn. Commands share the layout menu's
+numbering: `CMD_SAVE_AS` 0x20 to `CMD_LOCK` 0x23, `KIND_USE` 7, `KIND_RENAME` 8, `KIND_DELETE` 9,
+`KIND_PANE` 10 with an index.
+
+`Layouts` on `App` holds the list (read once in `App::new`), the question (`Ask::Name(None)` to
+save, `Ask::Name(Some(old))` to rename, `Ask::Delete`), its name field (a shared `TextField` with
+`FieldInput` wired as the rename field is (D-056): press, drag, release, a lost press, the deadline,
+keys and characters through the input; a right press on it, Shift+F10 or the menu key opens the
+English Cut/Copy/Paste/Select all menu, drawn last, which takes clicks, keys, typing and the wheel
+first, closes on a press elsewhere, a middle press or the window's deactivation; the I-beam over
+the field, the arrow over the menu; the caret blinks on the shared `text_caret` cycle
+(`Field::Name`) while it has no selection and no menu; drawn after the banner and kept as its
+`FieldArea`) and a note. While a question is asked the banner's line is it (or the
+note, which says why a name was refused), the field sits after the line, and the buttons are
+Save/Replace/Rename/Delete and Cancel; Enter accepts, Escape drops the question. A switch or an
+import goes through `install`: the layout shown already is no change; otherwise the text before
+is recorded as one undo step, the tree installed and saved. The list is written
+(`mdp_host_layout_presets_set`) only after a save, a rename or a delete. Export and Import queue
+`Action::LayoutFile`; win.rs's `layout_file` shows the shim's common item dialog with no borrow of
+the app, writes `export_layout_text` or reads `layout::read_file` (64 KiB, UTF-8) and hands it to
+`import_layout`, and puts what failed in the banner's note: a dialog that failed
+(`layout_file_dialog` answers `Err` for the shim's -1 or a path too long, `Ok(None)` for a cancel,
+which says nothing), a file that could not be read, a write that failed. A reset asked for while a
+saved layout's question is open drops that question first, so the banner asks one thing. Entering or leaving the mode drops the
+question and the note.
+
 ## The playlist view
 
 The element in the slot named `playlist` is the active playlist, drawn from foobar2000's own data
-(D-016), in columns (D-017) under a header row per album group (D-018). It is in
-`ui-rs/src/playlist.rs`, with the column model in `playlist/columns.rs` and the row map in
-`playlist/rows.rs`, state and geometry only; the one place that reads the host is
+(D-016), in columns (D-017) under a header row per group (D-018, D-059), below a column header
+that sorts (D-058). It is in `ui-rs/src/playlist.rs`, with the column model in
+`playlist/columns.rs`, the row map in `playlist/rows.rs` and the grouping and its saved text in
+`playlist/view.rs`, state and geometry only; the header's input is `ui/plhead.rs`. The one place
+that reads the host is
 `Playlist::load` (and `reveal`, which formats rows it scrolls into view), and painting reads what
 they read, so a paint never calls into foobar2000.
 
 **Columns.** The model is fixed and not stored: Default UI's stock five, Playing (24 px, the
 playing mark), Artist/album `[%album artist%][ - %album%]` (flex 1.0), Track no
-`[%discnumber%.]%tracknumber%` (44 px, right), Title / track artist `%title%[ // %track artist%]`
-(flex 1.4) and Duration `[%length%]` (56 px, right). `columns::spans` gives each its span across
+`$if(%tracknumber%,[%discnumber%.]%tracknumber%)` (60 px, right; nothing, not `?`, without a
+number, D-060), Title / track artist `%title%[ '//' %track artist%]` (flex 1.4; the `//` quoted, as foobar2000 otherwise reads a comment, D-058) and Duration
+`[%length%]` (64 px, right; both widened from 44 and 56 for their header names, D-058). Each but Playing has a sort script (`Column::sort`, D-058). `columns::spans` gives each its span across
 the row less the scrollbar gutter: the fixed ones their width, the rest shared by weight with each
 flexible one at least `FLEX_MIN` = 48 px, left to right, cut at the right edge and never negative.
 `columns::text_x` places a cell's text `PAD` = 6 px inside its span; right-aligned text that does
 not fit is laid out as left-aligned, so it is elided at its own right and never drawn over the
-column to its left. A file with no track number shows `?` in Track no, as Default UI's stock column
-does. Both are pure, so a resize re-formats nothing.
+column to its left. Both are pure, so a resize re-formats nothing.
 
-**Groups.** The group script, `[%album artist% - ]['['%date%']' ]%album%`, is the key and the
-header text. The shim answers the start items (`pl_groups`); `RowMap` turns them into rows: a
-header row above each start, `rows()` = items + groups, and `row(r)`, `row_of(item)` and
+**The column header** (D-058). `playlist::split_head` takes `HEAD_H` = 24 px off the top of the
+rows' area (under the tab strip or the edit band) when it has room for that and one row;
+`App::playlist_rect` is the rows below it and `playlist_head_rect` the header. `paint_head` lays the
+names out with the rows' own `column_layout` (the cover column's width, the scrollbar's band, the
+spans), so a name sits over its cells: 12 px muted, right-aligned where the cells are, a hairline
+between columns and under the header, the pressed column shaded, the sorted one in the text colour
+under a triangle at the middle of its top edge (up ascending). A press on a column with a sort script is held
+(`head_press`, let go by `cancel_drag`); its release on the same column queues
+`Action::PlSort(col, desc)`, desc when the view is sorted ascending by it already. `ui::run_sort`
+(win.rs's and the tests' one path) delivers the latched events, calls `mdp_host_pl_sort` (stable
+`sort_by_format_get_order`; an order already in place leaves no undo step; else one undo step and
+the reorder; -1 for `filter_reorder` or a refused reorder; a `sort` timing line), delivers again
+(the reorder's own `MDP_EV_PLAYLIST` came inside the call), then `sort_done` sets the arrow, or on a refusal `sort_note`, which the status bar
+shows until the next press or structural playlist change. A structural `MDP_EV_PLAYLIST` clears the
+arrow. A right press and release on the header opens its menu on `ctx` (`head_menu`, its own
+`MenuKey::Head`): Sort by <column> either way, Group by.
+
+**Groups.** The key and header script is the grouping's (D-059, `Grouping::script`): Artist /
+album by default, `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']'
+]%album%)`, or Album, Artist, Directory, Date; None asks for no groups. It is read from its own
+configuration key at `App::new`, before the first load, and changed from the header's menu or the
+layout menu (`App::set_grouping`: saved, header texts dropped, groups asked again, the rows drawn
+flat while the new key's build is pending on the worker, `regrouping`). The text is read one byte
+past its limit so a longer one is refused whole, and an unknown `group` value is written back.
+**For the owner:** a cover is keyed by its header's text (D-021), and fetched from the group's
+first item, so under Artist or Date grouping a group's cover is its first item's album's, and two
+groups with the same key (the same artist apart, the same year) share one cover. The shim
+answers the start items and, per group, whether its key formatted empty (`pl_groups`); `RowMap`
+turns them into rows: a header row above each start but a blank group's (D-060: no header, no
+pads; a map of blank groups only is flat), and `row(r)`, `row_of(item)` and
 `is_start(item)` each a binary search, so nothing is per item (100 000 items in 8 000 albums is
 64 KB of starts). A header row is `ROW_H` like an item row, so the scroll limit, the scrollbar and
 hit testing count rows and stay uniform. A map that is not valid (not from 0, not strictly
@@ -711,7 +823,8 @@ below-normal `fb2k::splitTask` worker, whose result is installed through `fb2k::
 if its generation is still current, and announced with `MDP_EV_GROUPS`. Both paths read infos with
 `metadb_v2::queryMulti_` in chunks of 4096 (an abort check between chunks), falling back to
 `get_info_ref` per item when `metadb_v2` is absent, hash each key with FNV-1a 64 into its index
-(infos arrive in any order), and take a start wherever a key differs from the one before. Both go
+(infos arrive in any order; an empty key is exactly 0, `group_key_value`), and take a start
+wherever a key differs from the one before, with a blank byte per group (`group_blanks`). Both go
 through `group_fsm`: a full change aborts a running build; an info-only change while one runs lets
 it finish and its completion asks again, so a burst of `on_items_modified` costs one rebuild. A
 record whose info is not loaded yet is keyed against empty info, and the `on_items_modified` that
@@ -791,12 +904,15 @@ over a header or a pad row to the item nearest that way, so the focus always lan
 view then scrolls the same page, so the focused row keeps its place on screen and the list moves a
 page under it, and at the ends `reveal` brings the row in and the movement is shorter than a page.
 The list keys go to the playlist only after it has been clicked or scrolled (or after any press
-inside it); a press anywhere else gives them back to foobar2000's shortcut manager. Only a bare key
-is a list key: with Shift, Ctrl or Alt held (read with `GetKeyState`; `WM_SYSKEYDOWN` counts as Alt)
-it is left to the shortcut manager, and Shift with the arrows or the pages extends no selection
-(D-050). A key that only scrolls back to the focus reads the selection of the rows it brings in, as
-a divider drag that resizes the playlist does. A press on a divider still wins over the element
-inside its 5 px grab band, so a splitter next to the playlist can be taken hold of.
+inside it); a press anywhere else gives them back to foobar2000's shortcut manager. Ctrl and
+Alt chords are left to the shortcut manager. Shift with arrows, pages, Home/End or a click
+extends the inclusive range from `sel_anchor` to the new focus (D-052); a Shift double-click
+also selects without playing. `select_span` draws that range immediately and queues one
+`Action::PlRange`. Structural changes or a focus move from foobar2000 drop the anchor, not a
+callback reporting mdplay's own move. A key that only scrolls back to the focus reads the
+selection of the rows it brings in, as a divider drag that resizes the playlist does.
+A press on a divider still wins over the element inside its 5 px grab band, so a splitter
+next to the playlist can be taken hold of.
 
 **Events while the app is borrowed.** `win::event` reaches the app through `with_app`, which does
 nothing while the app is already borrowed (a call back from the host inside one of the app's own
@@ -912,10 +1028,11 @@ the caret by the shaped text, Shift, a press in the padding at the nearer end, t
 count of clicks, so a double click selects a word and a triple one the name), a held press's
 moves wherever the pointer is (`rename_drag_move`) and its release (`rename_release`); a drag held
 past an end scrolls on frames (`rename_next`, `rename_frame`), and `cancel_drag` lets go of it
-(`rename_let_go`). A right or middle press inside places the caret and nothing more
-(`rename_press_outside`: the run of clicks broken before and the press let go after); the
-input's edit menu is never opened. The rename takes
-keys and characters before anything but the Look dialog; F10 and Alt chords commit it and go on
+(`rename_let_go`). `FieldInput::secondary_press` opens the shared edit menu without
+losing a selection; Shift+F10 and the Menu key open it at the caret. `FieldInput` takes the
+menu's input first; Escape or an outside press dismisses it without ending the rename.
+The rename takes keys and characters before anything but the Look dialog and palette;
+bare F10 and Alt chords commit it and go on
 to their usual handlers (`rename_key` returns false, `alt_char` commits too). It commits on a
 press outside, Alt, a right press, the wheel and deactivation, is cancelled by Layout Editing
 Mode, and is drawn clipped to its strip or list (`rename_rect` gives both), its tab or row
@@ -927,7 +1044,8 @@ is hidden and the release pushes `PlsSend`.
 Painting: `paint_strip` draws the layout's tab style (the hover shade `pls-tab-hover`, the
 sliding indicator `pls-tab-on`, the accent-tinted drop target, the playing triangle, the name
 clipped, the gap line); `paint_list` draws rows as the playlist view does (hover, the active one
-selected, the drop target, the count muted right); the rename field is painted over the layout.
+selected, the drop target, the count muted right); the rename field is painted over the layout,
+and its toolkit menu is drawn last, outside the strip or row's clip.
 
 The shim (`host.cpp`): `mdp_host_pls_*` over `playlist_manager`. `create` uses
 `create_playlist_autoname` and activates it; `rename` refuses an empty or unchanged name and a
@@ -946,10 +1064,10 @@ D-021. Code: `ui-rs/src/art.rs` (decode, fit, the cache), `playlist.rs` (`art_st
 minimums (`columns_min`) puts the column at the left; header rows still span the whole width, item
 and pad rows start their cells at 100 px. The cover is 88 px square (`ART_SIZE`), 6 px in
 (`ART_PAD`), drawn from the album's first item row down, letterboxed when it is not square. Its size
-is the look's `art-column` (D-066): Hidden, 64, 88 (the default) or 128 from the layout menu on the
+is the look's `art-column` (D-076): Hidden, 64, 88 (the default) or 128 from the layout menu on the
 playlist's pane, any of 32 to 256 from a look file; `Playlist::set_art_side` maps the groups again,
 since the pad rows follow the column's height (`art_rows`). A cover is drawn with `art::contain`, so
-one smaller than the square is scaled up (D-068). Every
+one smaller than the square is scaled up (D-078). Every
 group is at least `1 + ART_ROWS` rows (5 rows of 22 px hold 6 + 88 + 6): an album shorter than that
 gets `Row::Pad` rows after its tracks. `RowMap::grouped(count, starts, min_rows)` keeps one first
 row per group, so a row lookup stays a binary search; `min_rows` 0 is the map without art, exactly
@@ -966,7 +1084,7 @@ item, ART_SIZE x scale)`: at most 8 per load, each key asked once. A new scale (
 DPI change) makes the next load ask again at the new size; what is held draws scaled meanwhile.
 
 **The shim's job.** A path `filesystem::g_is_remote_or_unrecognized` calls remote or unknown (a stream) is answered "no
-art" at once, so no lookup can reach the network (D-069). `mdp_host_art_request` pushes onto a LIFO queue of at most 16 (the oldest is
+art" at once, so no lookup can reach the network (D-079). `mdp_host_art_request` pushes onto a LIFO queue of at most 16 (the oldest is
 dropped and its id answers unknown) and starts the worker if none runs: one `fb2k::splitTask` at
 below-normal priority, one job at a time. The worker opens `album_art_manager_v2` for the item,
 queries `cover_front` under an abort, and hands the bytes to the Rust export `mdp_ui_art_decode`,
@@ -981,21 +1099,21 @@ call it. The queue and the results table are in `pure.h`, tested by `pure_test.c
 RGBA), PNG by the shared `decode_png_rgba`, anything else no art. Over 16 MiB of bytes or 4096x4096
 pixels is no art; a JPEG's size is checked from its header before any pixel is decoded, a PNG's
 by the shared decoder. `fit` keeps the aspect and
-never enlarges the thumbnail (a cover smaller than the square is scaled up when drawn, D-068); `scale_area` is a box filter over premultiplied alpha, so transparent pixels add no
+never enlarges the thumbnail (a cover smaller than the square is scaled up when drawn, D-078); `scale_area` is a box filter over premultiplied alpha, so transparent pixels add no
 colour.
 
 **The cache.** `ArtCache` is keyed by the header text and holds an entry per key: asked (with the id
 and size), a thumbnail, or missing (no art; not asked again while the entry is held). On `MDP_EV_ART` the UI
 polls every asked id; `take_finished` installs what is done and repaints only when one of them is on
-screen. Entries are evicted least recently drawn first past 4 MiB of thumbnails (about 130 covers at 100%), or past what the albums on screen and three more take at the column's device size when that is more (D-069),
+screen. Entries are evicted least recently drawn first past 4 MiB of thumbnails (about 130 covers at 100%), or past what the albums on screen and three more take at the column's device size when that is more (D-079),
 or past `CACHE_ENTRIES` entries, since a missing one costs no bytes.
-Nothing is stored across restarts. `mark_stale` (on the window's activation, D-067) makes every key
+Nothing is stored across restarts. `mark_stale` (on the window's activation, D-077) makes every key
 held wanted again: drawn as it is, asked again when next on screen, its answer replacing it (a
 `Missing` replacing an `Art` gives its bytes back).
 
 ## The Album art and Now playing panes
 
-D-066 to D-069. Code: `ui-rs/src/ui/panes.rs` (state, reads, menus, paint), its tests in
+D-076 to D-079. Code: `ui-rs/src/ui/panes.rs` (state, reads, menus, paint), its tests in
 `ui/panes_tests.rs`; `art.rs` (`contain`, `ArtCache::mark_stale`, its budget); the shim's
 `mdp_host_art_request_track` in `host.cpp`.
 
@@ -1008,7 +1126,7 @@ sum of the bytes) and the track it was for, the jobs on their way, whether a re-
 whether a pane wants its pixels (when none does they are let go, the accent kept). `shown()` is the
 cover, "no art", or nothing yet; the last cover stays while the next track's is on its way only for
 the same album. A smaller answer than the cover held for the track is dropped unless it answers a
-re-read; one with the same bytes changes nothing (D-069).
+re-read; one with the same bytes changes nothing (D-079).
 
 **Reading.** `panes_read` runs in `read_state` after every foobar2000 event but the timer's tick:
 the playing key, and for each pane that shows its subject (`art-pane`: the playing track, else the
@@ -1018,7 +1136,7 @@ resizes, tab and tree changes): it asks each `TrackArt` for a cover at the size 
 in 64 px device steps up to 512, and a 64 px one for the accent when no pane shows the playing
 cover, the art column has none and is not fetching it. `MDP_EV_ART` takes the answers
 (`panes_art_finished`); `MDP_EV_NEW_TRACK`, and the window's activation after 5 s away
-(`focus_changed`), ask again for the same track (D-067, D-069). `MDP_EV_TIME` reads the Now playing
+(`focus_changed`), ask again for the same track (D-077, D-079). `MDP_EV_TIME` reads the Now playing
 pane's stream and time lines while it shows, the window is not minimized and a track plays
 (`panes_time`).
 
@@ -1030,9 +1148,12 @@ text would have under 140 px), then the five lines at 17 semibold, 13, and three
 elided; "Nothing playing" when stopped.
 
 **Menus.** A right click on the Album art pane opens its own menu (`pane_menu`, a cascade in `ctx`
-like the toolbar's): the playing track (selected when stopped) or the selected track. The layout
-menu adds, before Undo, "Album art shows" on that pane and "Album art column" (Hidden, Small 64,
-Medium 88, Large 128) on the playlist's. Both write the look and save it (`pane_command`).
+like the toolbar's): the playing track (selected when stopped) or the selected track, the chosen one
+with the radio dot (D-063); tooltips stay quiet while it is open, as for any menu. The layout menu
+adds, before Undo, "Album art shows" on that pane and "Album art column" (Hidden, Small 64, Medium
+88, Large 128, radio dots) on the playlist's, after its "Group by" (D-059). Both write the look and
+save it (`pane_command`). A pane hidden from ☰ Panes (D-071) is hidden like one behind another
+tab: its track is marked stale and read when it shows again.
 
 ## The right-click menu
 
@@ -1057,7 +1178,8 @@ command or separator); separators become a rule on the next item, and edge or do
 dropped. A tab in a name splits it into the label and its shortcut hint. Access keys follow
 foobar2000's `win32_auto_mnemonics` over the `&`-escaped labels of each level. `Cascade` holds one
 mdshared `Menu<usize>` per open level: the top level hangs from the pointer and flips left or up
-once if the window's edge pushes it; a submenu lines its first row up with its parent row on the
+once if the window's edge pushes it; a radio-checked row shows `RADIO_DOT` as its icon, not the
+check (D-063, the shared menu has no radio mark); a submenu lines its first row up with its parent row on the
 parent's right, or on its left when there is no room; the side is decided once, so a repaint
 neither moves nor rebuilds a level and a scrolled level keeps its scroll. A popup row draws a right
 arrow; an empty popup is disabled. The pointer lights rows in the deepest level under it; resting
@@ -1143,8 +1265,9 @@ key no popup used to nothing while a dialog holds the keyboard, then to `host::k
 calls `show_palette` (neither copy builds while one is open), which keeps the generation in `PaletteOpen` (or the caller releases it
 when there is no command). `App`'s input entry points hand everything to the palette while it
 is open, after the Look dialog, on the palette's shared pointer route (D-053): `palette_key`
-(named keys and Ctrl+letters to `Palette::key_with_menu`, so an open edit menu takes them first
-and Shift+F10 opens it; an unused key closes the palette when it is the opener, and an unnamed
+(named keys and Ctrl+letters to `Palette::key_with_menu`, so an open edit menu takes them first.
+Shift+F10 and the Menu key open it at the caret; Windows' system Shift+F10 without Alt is
+routed as an edit key. An unused key closes the palette when it is the opener, and an unnamed
 key or chord is held unless Alt is down), `palette_char` (`key_with_menu` with the text),
 `palette_pointer` (`pointer_motion`), `palette_press`/`palette_release` (`pointer_press` with
 the press's modifiers and `clicks` for the card, `pointer_release`: the query box counts its own
@@ -1161,7 +1284,9 @@ general) eats the rest of a click that closed it or ran a command; `popup_open` 
 double click do nothing under it; `alt_char` and `alt_tap` leave Alt to the system.
 `palette_outcome` queues `CtxRun` for a chosen command (no `CtxClose` before it, which would
 release the menus) and `CtxClose` when it closes. It is painted after the layout and before
-the Look dialog, with the menus' palette, under the title row (`caption_h`).
+the Look dialog, with the menus' palette, under the title row (`caption_h`). The cursor is the
+toolkit's I-beam over the query and its drag; the edit menu keeps the arrow. Unit tests and shots
+redirect clipboard calls to a fixture in the test executable; `palette-edit-menu` starts empty.
 
 ## Hosted Default UI elements
 
@@ -1212,6 +1337,45 @@ take the focus back (`take_focus`); the shim's `focus_back` gives it to mdplay's
 element holding it is hidden or destroyed, and `request_activation` is refused in Layout Editing
 Mode.
 
+**Under a backdrop, and across activation** (D-057). `App::sync_frost` wraps the window system in
+`Seen`, which notes what `Frost::sync` last set (Off when refused), and keeps it as
+`alpha_window`: true while a backdrop is set on the window, focused or not. When it flips and
+something is hosted, `Hosted::set_opaque` is called there and then, before the next frame;
+`dui_sync` calls it again (a comparison) before any create or place. The shim's `opaque_apply`
+follows pure.h's `opaque_decide` (tested in `pure_test`): it keeps the HWND it made layered
+(`dui_child::layered`), makes the element's window `WS_EX_LAYERED` with
+`SetLayeredWindowAttributes(0, 255, LWA_ALPHA)` unless it is layered of its own accord, makes it
+layered again when the element replaced its extended style (checked with one
+`GetWindowLongPtr` at each `mdp_host_dui_place` while opaque), and on Off clears the style only on
+the window it marked and only while `GetLayeredWindowAttributes` still shows 255 and `LWA_ALPHA`
+alone. Either change redraws a shown window and its children with `RDW_UPDATENOW`, and while opaque
+every place that shows a window draws it the same way, so a resize never shows an unpainted
+surface.
+
+`win.rs` keeps the keyboard's window in `CHILD_FOCUS`, a `KeptFocus` that `WM_ACTIVATE` and
+`WM_SIZE` only feed: `deactivated` keeps the focus window when it is one of mdplay's children;
+`activated` gives it back (`SetFocus`, `DefWindowProc` skipped) unless the activation came
+minimized (kept for `restored`, from `WM_SIZE` while active), came by a click that is not on it
+(`WA_CLICKACTIVE`, the pointer from `GetCursorPos`: `GetMessagePos` there can be the message before the click), or the window is no longer a shown, enabled
+window of a hosted element (`mdp_host_dui_owns`).
+
+**foobar2000's UI configuration** (D-057). The shim's user interface is a `user_interface_v3`, and
+its `get_config_manager` answers foobar2000's `ui_config_manager` from the same theme the element
+callbacks answer from (`theme_color`, `theme_font`): colours, dark mode, Segoe UI and Consolas at
+13 px times the scale; before a theme, no colour and Windows' message font (`system_font`, made once
+and kept). foobar2000 hands that to everything that asks, so an element's own dark mode hooks
+(`fb2k::coreDarkMode`, auto), its scroll bars, edit boxes and buttons, and core dialogs follow
+mdplay's scheme. Its listeners live in pure.h's `cfg_listeners` (once each; a cycle runs over a copy
+and skips one removed meanwhile), on the heap and never freed; a change runs pure.h's `theme_cycle`:
+listeners before elements (a dark mode hook puts a control back to its theme's colours, and the
+element's own must come after it), fonts before colours, the old fonts deleted last. The theme is
+sent when the app is made (`App::new`, `send_theme`) and from every `dui_sync` on a change, hosted
+slot or not. At shutdown mdplay lets go of its config manager's reference (`g_mgr`) and leaves the
+theme and its fonts alive: foobar2000 may still hold them, and no cycle runs after.
+
+foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
+`c8a54f61-2b7d-4e93-910c-5a6e24f83bd7`); nothing in mdplay names it.
+
 ## The spectrum and peak meter
 
 D-040. `spectrum.rs` (pure: the bands, the levels and their motion, the drawing) and `ui/vis.rs`
@@ -1255,10 +1419,33 @@ D-040. `spectrum.rs` (pure: the bands, the levels and their motion, the drawing)
 
 ## The status bar
 
-Left-aligned muted text. While playing, the title-format
-`%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]`
-formatted by foobar2000; "Playback stopped." otherwise. foobar2000 can override it (menu hints:
-`override_statusbar_text`), and the override wins until it reverts. The window title is
+D-074. The left segment is foobar2000's title formatting (the default remains
+`%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]`),
+or “Playback stopped.” The host's playback time, seek and track events update it, not mdplay's
+seekbar timer. The right segment counts and totals the selection when at least two items are
+selected, otherwise the active playlist; unknown lengths do not add to the total. While a sum is
+pending, only the count is shown. It also shows a lock and Stop after current when set, and the
+non-default playback order only if the toolbar is not displaying it. A foobar2000 menu hint
+(`override_statusbar_text`) replaces both sides until it reverts. On narrow bars the right side
+gets space first, within a cap that leaves room for the track text.
+
+Look > Status bar stores three switches (playing track, playlist/selection and indicators) and
+the single-line title-format script with the look. At most 512 UTF-8 bytes (1536 escaped),
+plus the other fields and an escaped 1 KiB allowance for unknown keys, fit the 4 KiB look
+limit. The status field decodes only `%25`, `%0A` and `%0D`, leaving hand-written fields such
+as `%date%` alone. Clearing the script restores the default;
+if foobar2000 cannot run a custom script, the default is tried. The Look field uses the shared
+form's existing text input, menu and caret routes.
+
+The shim caches two totals for the active playlist. Item changes and playlist switches invalidate
+both; a selection change invalidates only the selected total. The current scope's handle snapshot
+is read on the main thread. Sums up to 256 items run inline even if a large job is pending;
+larger sums run on a single below-normal worker. Changes invalidate the affected version before
+notifying the UI; a late result cannot overwrite a newer scope. A failed sum is not cached, and
+if the worker cannot post completion, the next request can start a new job.
+Paint only reads the cached text and the toolbar geometry, never playlist handles. Lock events
+use `MDP_EV_PLAYLISTS`; the Stop after current config notification triggers a read from playback
+control. The window title is
 "`[%artist% - ]%title% [mdplay]`" while a track plays or is paused, and "mdplay" when stopped or when
 the title is empty.
 
@@ -1278,15 +1465,58 @@ Mouse: capture is set on button-down and released only **after** the button-up h
 because `ReleaseCapture` sends `WM_CAPTURECHANGED` synchronously, which would cancel the press that
 is about to complete. A drag or press is cancelled on `WM_CAPTURECHANGED` (capture went elsewhere)
 and by any `WM_MOUSEMOVE` without `MK_LBUTTON` (a missed button-up): `cancel_drag`, which gives the
-shared widgets their own answer to a lost press (`Form::cancel`, `Palette::cancel` while the
-palette holds a press, `FieldInput::cancel` while the rename drags; D-053). mdplay has its own
+shared widgets their own answer to a lost press (`Form::cancel` and `Palette::cancel` only while
+they hold a press, `FieldInput::cancel` while the rename drags). An ordinary button-up clears
+the held flag before capture changes, preserving the click sequence. Real focus loss cancels
+the widgets even between clicks. mdplay has its own
 window loop, so the toolkit host's `Event::PressLost` does not reach it; these messages stand for
 it. The shared text fields' drags held past a field's end step on the frame clock (D-043), each
-asking for a frame only while held there. In test mode, a posted click
-sets a flag so that the button-less move Windows sends on `SetCapture` counts as held.
+asking for a frame only while held there. In test mode (read once per process), a posted press
+sets a flag so the button-less move Windows sends on `SetCapture` counts as held.
+An input-driven cursor update asks Windows for the current hit only if the requested cursor
+changed; it sets the cursor only on mdplay's own `HTCLIENT`, not over the frame or a hosted child.
+If Space closes a popup, its translated character is suppressed even when it arrives after
+key-up, so it cannot edit the field that just regained the keyboard.
+
+The caret (`ui/text_caret.rs`, D-056) takes the system half-period from the toolkit and uses its
+`Animator::blink` independently of the look's motion speed. Its deadline joins the frame clock
+only while a visible text field has the keyboard; no new timer is added. Typing, a caret move
+or a focus change starts it visible. Disabled system blinking shows a steady caret without a
+deadline. Keyboard focus is distinct from activation (a hosted child can own it); Windows
+disarms the caret when focus goes or the window is hidden or minimized. A blink marks the full
+bitmap dirty; a field-only path would have to restore or redraw that field's background and
+respect clipping and overlays before blitting its bounds. The off-screen testbed never takes
+keyboard focus; the unit tests drive the phase with a manual clock.
 
 Keyboard: an open popup consumes only Esc (close), Up and Down (step), Enter (choose) and the bare
 modifier keys; any other key (Alt+F4, a shortcut) closes the popup and passes through to
 foobar2000's shortcut manager (`mdp_host_key`). With no popup open and the playlist holding the
 list keys, the list keys are consumed as described above; every other key goes to the shortcut
-manager. There are no tooltips yet.
+manager.
+
+Tab strips (`ui/tabkeys.rs`, D-065): Tab and Shift+Tab go through `key_unclaimed` (after
+foobar2000's shortcuts) and move the shared `focus::Focus` over `FocusId::List`, `Playlists` and
+`Stack(n)` (the layout's tab stacks in tree order), declared again by `declare_focus` on each full
+paint and before each move. With a strip focused, `tab_focus_key` (in `key_down`, before the list
+keys) takes Left, Right, Home and End with no modifier (`segments::selector_key`, then
+`activate_in`: `PlsActivate`, or `activate_tab` for a stack) and Escape; it leaves Tab and Ctrl or
+Alt chords alone, focus and all, and gives the keyboard back to the view on any other key.
+Ctrl+Tab and Ctrl+Shift+Tab go round the focused strip (`cycle`), the playlists' from the view.
+`popup_at_key` (set by `key_down`) keeps a Tab that closed a popup from doing more.
+`focus_ring_rect` is the active tab, inset, while `ring_visible`; `draw_ring` draws it after the
+layout. Every press (left, right, middle, double, a hosted element's) calls `tab_focus_pointer`.
+
+Tooltips (`ui/tip.rs`, `playlist/tip.rs`, D-064): `mouse_move_mods` runs the move
+(`pointer_moved`) and then `tip_pointer`, which asks `tip_over` (a toolbar button, ≡, a cut
+playlist tab or manager row, a cut stack tab, a cut column name by `Playlist::cut_head_at`, a cut
+cell by `Playlist::cut_cell_at`, a cut side of the status bar by `status::cut_at`; none with a
+held button, a popup or dialog, a rename, a drag or while editing) and gives it to the shared
+`Tooltip::hover_at`. `tip_press` on every press, `tip_hide` on a key, the wheel and deactivation,
+`tip_leave` on `mouse_leave`; foobar2000's structural events, a resize and `show_playing_now`
+hide it too. win.rs's `sync_tip` (end of `sync_window`) arms the one-shot `TIP_ID` for
+`tip_deadline`, moves it and kills it when nothing waits (`tip_change`); `WM_TIMER` calls
+`tip_due`. The delay is `SPI_GETMOUSEHOVERTIME`, read at create and on `WM_SETTINGCHANGE`.
+`paint_tip` draws `Bubble::tip` last and keeps its bounds (`tip_drawn`), which `popup_cuts` cuts
+out of the hosted elements; `vis_alone` and `seek_alone` are false while a tip shows. The name and
+room each paint uses are shared with the tip (`pltabs::tab_label`, `list_label`,
+`stack_tab_label`), so a tip shows exactly when the text is cut.

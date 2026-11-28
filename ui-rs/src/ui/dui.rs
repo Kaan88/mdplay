@@ -137,6 +137,7 @@ pub struct Hosted {
     next: u32,
     theme: Option<Theme>,
     edit: Option<bool>,
+    opaque: Option<bool>,
 }
 
 impl Hosted {
@@ -270,6 +271,15 @@ impl Hosted {
         }
     }
 
+    /// Tells the shim whether the elements' windows must be opaque (the compositor honours the
+    /// alpha of mdplay's window, D-057), when that changed.
+    pub fn set_opaque(&mut self, on: bool) {
+        if self.opaque != Some(on) {
+            self.opaque = Some(on);
+            host::dui_opaque(on);
+        }
+    }
+
     /// Tells the shim whether the layout is being edited, when that changed.
     pub fn set_edit_mode(&mut self, on: bool) {
         if self.edit != Some(on) {
@@ -316,7 +326,11 @@ pub fn slot_title(h: &Hosted, slot: &crate::layout::Slot) -> String {
 impl super::App {
     /// Brings what is hosted in line with the layout as it is drawn now (after each frame).
     pub fn dui_sync(&mut self) {
-        // No hosted slot and nothing held: nothing to do, not even a solve (each frame comes here).
+        // The theme first, hosted slot or not: foobar2000 answers its UI configuration (its dark
+        // mode, colours and fonts, for every element and core dialog) from it (D-057). One
+        // comparison when nothing changed.
+        self.send_theme();
+        // No hosted slot and nothing held: nothing more to do, not even a solve.
         if !self.dui.any() && !has_slot(self.lay.root()) {
             return;
         }
@@ -340,8 +354,8 @@ impl super::App {
             self.dirty = true;
         }
         self.dui.set_edit_mode(self.editing);
-        let theme = self.dui_theme();
-        self.dui.set_theme(theme);
+        // Before any element is made or placed this frame, so none shows see-through (D-057).
+        self.dui.set_opaque(self.alpha_window);
         let cuts = self.popup_cuts();
         let scale = self.scale;
         let failed_before = self.dui.failed_count();
@@ -380,7 +394,18 @@ impl super::App {
             // Its shadow too.
             v.push(open.palette.rect().inset(-PALETTE_SHADOW));
         }
+        // A tooltip over a hosted element is drawn, not hidden behind its window (D-064).
+        if let Some(r) = self.tip_cut() {
+            v.push(r);
+        }
         v
+    }
+
+    /// Tells the shim the theme when it changed: one comparison otherwise. foobar2000 answers its
+    /// UI configuration from it whatever the layout holds (D-057).
+    pub(super) fn send_theme(&mut self) {
+        let theme = self.dui_theme();
+        self.dui.set_theme(theme);
     }
 
     fn dui_theme(&self) -> Theme {
@@ -416,6 +441,8 @@ impl super::App {
     /// outside them does.
     pub fn child_pressed(&mut self) {
         self.close_popups_on_deactivate();
+        // The keyboard goes to the element: a strip's ring goes (D-065).
+        self.tab_focus_pointer();
         if self.menu.take().is_some() {
             self.dirty = true;
         }

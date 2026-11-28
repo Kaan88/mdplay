@@ -25,20 +25,25 @@ mod dui;
 mod edit;
 mod find;
 mod frost;
+mod layouts;
 mod motion;
 mod panes;
+mod plhead;
 mod pltabs;
 mod rowdrag;
 mod seek;
+mod status;
+mod tabkeys;
+mod tip;
 mod toolmenu;
 mod vis;
 pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
 use mdshared_ui::chrome::WinButton;
 use motion::{MenuKey, Moving};
+pub use plhead::run_sort;
 
-pub const STATUS_PLAYING: &str =
-    "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
+pub const STATUS_PLAYING: &str = crate::look::DEFAULT_STATUS_SCRIPT;
 pub const STATUS_STOPPED: &str = "Playback stopped.";
 const TITLE_SCRIPT: &str = "[%artist% - ]%title%";
 /// The now-playing strip's title and artist, a tab between (L3).
@@ -73,6 +78,8 @@ pub enum Action {
     PlCtxSelect(usize, usize),
     /// Move the selection to before an item (the item count: the end), as a drop does (D-036).
     PlMove(usize),
+    /// Sort the active playlist by a column, descending when true: a click on its header (D-058).
+    PlSort(usize, bool),
     /// Add dropped files or folders before an item (D-036).
     PlAdd(Vec<String>, usize),
     /// Make a playlist the active one (D-037).
@@ -122,6 +129,8 @@ pub enum Action {
     Frame(bool),
     /// Ask for a look file and open it, or (`true`) save the look to one (D-042).
     LookFile(bool),
+    /// Ask for a layout file and import it, or (`true`) export the layout to one (D-070).
+    LayoutFile(bool),
     /// Show what plays (D-050): the playlist it plays from becomes the active one and its playing
     /// row is brought into view.
     ShowNowPlaying,
@@ -147,6 +156,8 @@ enum Hit {
 enum Choice {
     Order(i32),
     EditLayout,
+    /// The panes shown or hidden, and the dividers' lock (D-071, D-072).
+    Panes,
     Look,
     Palette,
     Preferences,
@@ -174,6 +185,7 @@ impl Mods {
 /// `WM_SETCURSOR`); the splitter resize cursors are the only ones the layout adds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cursor {
+    Text,
     Arrow,
     /// Over a vertical divider: it moves left and right.
     SizeWe,
@@ -590,10 +602,12 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
-    /// The Custom accent's colour and the accent when its picker opened: a cancel puts the
-    /// colour back when the row's text is not a colour to carry it (D-048), and the accent a pick
-    /// made Custom whenever the colour comes back to the one it opened on (D-054).
-    look_colour_kept: Option<(Rgb, mdshared_ui::appearance::AccentFrom)>,
+    /// A primary press routed to the form, not its host-owned edit menu.
+    look_held: bool,
+    look_picker_focus: lookform::PickerFocus,
+    look_apply_held: bool,
+    look_text_menu: Option<lookform::TextMenu>,
+    caret: text_caret::Blink,
     /// The press that closed the Look dialog or the command palette, or the click that ran a
     /// palette's command: the rest of that click (its release, a double click) is eaten, so it
     /// does not act on what was under them.
@@ -677,8 +691,10 @@ pub struct App {
     /// The Playlist chip's measured width while editing: the playlists' tabs start after it.
     edit_playlist_width: f32,
     edit_press: Option<BannerBtn>,
+    /// The saved layouts and what the banner asks of them (D-070).
+    lays: layouts::Layouts,
     status_override: Option<String>,
-    status: String,
+    status: status::Status,
     pub title: String,
     /// Windows has the window maximized: the maximize button shows Restore (L6).
     maximized: bool,
@@ -687,6 +703,9 @@ pub struct App {
     /// The backdrop behind the bars: what the compositor was asked for, the key and the
     /// frosted areas of the last frame (shared `frost`, L7).
     frost: mdshared_ui::frost::Frost,
+    /// The compositor honours the alpha of every pixel the window presents: a backdrop was asked
+    /// for and taken, focused or not (D-057). Hosted elements' windows are made opaque meanwhile.
+    alpha_window: bool,
     /// With the whole window frosted: the panes' areas of the last frame, device px.
     frost_panes: Vec<frost::Area>,
     /// With the whole window frosted: the playlist's pane's areas of the last frame, device px.
@@ -720,6 +739,19 @@ pub struct App {
     tool_menu_gen: u32,
     /// A right press on the toolbar, for its release.
     tool_right: Option<Option<ToolItem>>,
+    /// A press on the playlist's column header (D-058): the column it is held on, when it sorts.
+    head_press: Option<usize>,
+    /// A right press on the column header, for its release: the column (none: no column there).
+    head_right: Option<Option<usize>>,
+    /// The column header's menu when `ctx` shows it: the column it was opened for.
+    head_menu: Option<Option<usize>>,
+    /// How many header menus have opened (its motion's key).
+    head_menu_gen: u32,
+    /// What the status bar says instead of the playback status after a refused sort, until the
+    /// next press or change of the playlist (D-058).
+    sort_note: Option<&'static str>,
+    /// The playlist view's own choices, as saved (D-058).
+    view: crate::playlist::view::View,
     /// A middle press on a playlist, for its release.
     pls_middle: Option<usize>,
     /// The command palette, while it is open (D-038).
@@ -728,7 +760,7 @@ pub struct App {
     dui: dui::Hosted,
     /// mdplay's own spectrum and peak meter (D-040).
     vis: vis::Vis,
-    /// The Album art and Now playing panes (D-066).
+    /// The Album art and Now playing panes (D-076).
     panes: panes::Panes,
     /// A right press on the Album art pane, whose release opens its menu.
     pane_right: bool,
@@ -739,6 +771,16 @@ pub struct App {
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
     moving: Moving,
+    /// The tooltip: which control's tip waits or shows (D-064).
+    tip: mdshared_ui::tooltip::Tooltip<tip::TipKey>,
+    /// Which tab strip, if any, the keyboard is on, and whether its ring shows (D-065).
+    focus: mdshared_ui::focus::Focus<tabkeys::FocusId>,
+    /// A popup was open when the key `key_down` saw last came: a key that closed one does nothing
+    /// else of mdplay's own (`key_unclaimed`, D-065).
+    popup_at_key: bool,
+    /// What the tooltip shown at the last full paint covers, its shadow included: a hosted
+    /// element's window is cut there as under a menu (D-064).
+    tip_drawn: Option<Rect>,
 }
 
 impl App {
@@ -752,7 +794,11 @@ impl App {
             skin: Skin::classic(),
             look: crate::look::Look::load(),
             look_form: None,
-            look_colour_kept: None,
+            look_held: false,
+            look_picker_focus: Default::default(),
+            look_apply_held: false,
+            look_text_menu: None,
+            caret: Default::default(),
             closing_click: false,
             last_pointer: edit::NO_POINTER,
             system_accent: system_accent(),
@@ -771,6 +817,10 @@ impl App {
             split_drag: None,
             hover_split: None,
             hover_tab: None,
+            tip: mdshared_ui::tooltip::Tooltip::new(),
+            focus: mdshared_ui::focus::Focus::new(),
+            popup_at_key: false,
+            tip_drawn: None,
             playlist: Playlist::default(),
             playlist_keys: false,
             show_playing_pending: false,
@@ -795,8 +845,9 @@ impl App {
             edit_chip_hover: None,
             edit_playlist_width: 0.0,
             edit_press: None,
+            lays: layouts::Layouts::load(),
             status_override: None,
-            status: STATUS_STOPPED.into(),
+            status: status::Status::default(),
             title: "mdplay".into(),
             pending: Vec::new(),
             dirty: true,
@@ -804,6 +855,7 @@ impl App {
             maximized: false,
             focused: false,
             frost: Default::default(),
+            alpha_window: false,
             frost_panes: Vec::new(),
             frost_playlist: Vec::new(),
             frost_corner: 0,
@@ -820,6 +872,12 @@ impl App {
             tool_menu: None,
             tool_menu_gen: 0,
             tool_right: None,
+            head_press: None,
+            head_right: None,
+            head_menu: None,
+            head_menu_gen: 0,
+            sort_note: None,
+            view: crate::playlist::view::View::parse(&host::view_get()),
             pls_middle: None,
             palette: None,
             dui: dui::Hosted::default(),
@@ -829,8 +887,10 @@ impl App {
             pane_menu: false,
             pane_menu_gen: 0,
         };
+        // Grouped as chosen before the first load, so the start builds the groups once (D-058).
+        app.playlist.set_grouping(app.view.grouping);
         app.skin = app.look.skin(app.system_accent, None);
-        // The look's cover column (D-066), before the first load maps the groups for it.
+        // The look's cover column (D-076), before the first load maps the groups for it.
         app.playlist.set_art_side(f32::from(app.look.art_column));
         app.lay.set_gap(app.skin.depth.split_gap());
         app.read_reduced_motion();
@@ -839,11 +899,18 @@ impl App {
         app.bar = Bar::new(&host::mm_titles());
         app.resize(w_px, h_px, scale);
         app.refresh();
+        app.read_status_summary();
+        app.read_status_flags();
+        // foobar2000's UI configuration is mdplay's from the start (D-057): a window started
+        // minimized or to the tray paints nothing, and core dialogs ask before any frame.
+        app.send_theme();
         app
     }
 
     pub fn resize(&mut self, w_px: u32, h_px: u32, scale: f32) {
         let (w_px, h_px) = (w_px.max(1), h_px.max(1));
+        // What a tip names moved (D-064).
+        self.tip_hide();
         // A menu's levels were placed for the old size and scale; under a scale change their
         // logical coordinates no longer mean the same pixels (D-020).
         self.close_context();
@@ -934,8 +1001,17 @@ impl App {
         host::layout_set(&self.lay.to_text());
     }
 
+    /// The divider a press or a hover would take: none outside Layout Editing Mode while the
+    /// layout's dividers are locked (D-072).
     fn splitter_at(&self, x: f32, y: f32) -> Option<Splitter> {
+        if self.dividers_locked() {
+            return None;
+        }
         self.lay.solve(self.main_rect()).splitter_at(x, y)
+    }
+
+    fn dividers_locked(&self) -> bool {
+        self.lay.locked() && !self.editing
     }
 
     /// The tab under a point, if any.
@@ -946,7 +1022,8 @@ impl App {
     /// Chooses a tab: the tree's active index moves, the window repaints and the new tree is saved.
     /// A click on the tab that already shows changes nothing and writes nothing.
     fn activate_tab(&mut self, hit: &TabHit) {
-        if self.lay.set_active(&hit.path, hit.index) {
+        // The hit is the drawn tree's: hidden tabs are not counted in it (D-071).
+        if self.lay.set_active_shown(&hit.path, hit.index) {
             self.dirty = true;
             self.hover_tab = Some(hit.clone());
             // The slot that just came to the front may be the playlist, which was not drawn a
@@ -961,13 +1038,14 @@ impl App {
     /// The area the playlist view is drawn in: the slot named `playlist`, if the layout has one.
     /// The playlist view's rows: its element, under the playlists' tab strip when that shows.
     pub(crate) fn playlist_rect(&self) -> Option<Rect> {
-        self.playlist_areas().map(|(_, rows)| rows)
+        self.playlist_areas()
+            .map(|(_, rows)| playlist::split_head(rows).1)
     }
 
     /// Reads the playlist rows the view shows now; true when something drawn changed.
     fn reload_playlist(&mut self) -> bool {
         let changed = self.playlist.load(self.playlist_rect());
-        // The panes' covers at the panes' sizes now (D-066): a resize, a tab, a new tree.
+        // The panes' covers at the panes' sizes now (D-076): a resize, a tab, a new tree.
         self.panes_ask();
         // A view that scrolled under a row drag (the wheel, its edge steps) moves its marker to
         // the rows now under the pointer, where the release will drop.
@@ -994,6 +1072,8 @@ impl App {
     /// moved under it). A big playlist whose groups are still being built draws flat rows, so the
     /// request is kept and answered again on EV_GROUPS (D-050).
     fn show_playing_now(&mut self, force: bool) {
+        // The view may scroll under a tip (D-064).
+        self.tip_hide();
         // A drag, a name being typed or Layout Editing Mode means the user is holding the view: the
         // request is dropped rather than answered under their hands (D-050).
         if self.view_held() {
@@ -1029,16 +1109,30 @@ impl App {
         }
     }
 
-    /// What the cursor should be where the pointer is: a splitter says how it moves (win.rs
-    /// sets it on `WM_SETCURSOR`, so a still pointer costs nothing), and a draggable number row
-    /// in the open Look dialog asks for the left-right resize arrow (the form answers nothing
-    /// while its colour picker is open, D-049).
+    /// What the cursor should be where the pointer is. Popups take precedence, then the
+    /// rename field, then the splitters. A draggable Look number still asks for resize.
     pub fn cursor(&self) -> Cursor {
-        if let Some(f) = &self.look_form
-            && f.cursor_at(self.last_pointer.0, self.last_pointer.1)
-                == Some(mdshared_ui::cursor::Cursor::ResizeEw)
-        {
-            return Cursor::SizeWe;
+        use mdshared_ui::cursor::Cursor as Shared;
+        let at = self.last_pointer;
+        if let Some(f) = &self.look_form {
+            return match (
+                self.look_text_menu.is_some(),
+                f.pointer_cursor_at(at.0, at.1),
+            ) {
+                (false, Some(Shared::Text)) => Cursor::Text,
+                (false, Some(Shared::ResizeEw)) => Cursor::SizeWe,
+                _ => Cursor::Arrow,
+            };
+        }
+        if let Some(open) = &self.palette {
+            return if open.palette.cursor_at(at) == Some(Shared::Text) {
+                Cursor::Text
+            } else {
+                Cursor::Arrow
+            };
+        }
+        if let Some(cursor) = self.rename_cursor(at).or_else(|| self.name_cursor(at)) {
+            return cursor;
         }
         let dir = self
             .split_drag
@@ -1054,7 +1148,10 @@ impl App {
 
     /// The status bar text: foobar2000's override while it has one, else ours.
     fn status_text(&self) -> &str {
-        self.status_override.as_deref().unwrap_or(&self.status)
+        self.status_override
+            .as_deref()
+            .or(self.sort_note)
+            .unwrap_or(&self.status.track)
     }
 
     pub fn set_status_override(&mut self, text: Option<String>) {
@@ -1068,7 +1165,7 @@ impl App {
         self.read_state(false);
     }
 
-    /// The seekbar timer's read: what moves while playing (the position, the status bar), not
+    /// The seekbar timer's read: what moves while playing (the position), not
     /// what changes only with an event (the strip's text: a new track, its dynamic info and a
     /// stop all come as events).
     pub fn tick(&mut self) {
@@ -1112,17 +1209,9 @@ impl App {
             self.st = st;
             self.dirty = true;
         }
-        let status = if play.playing {
-            host::format_playing(STATUS_PLAYING).unwrap_or_default()
-        } else {
-            STATUS_STOPPED.to_string()
-        };
-        if status != self.status {
-            self.status = status;
-            self.dirty = true;
-        }
         // The strip's title and artist, never on a tick.
         if !tick {
+            self.read_status_track(play.playing);
             self.read_np(play.playing);
         }
         let title = window_title(
@@ -1137,7 +1226,7 @@ impl App {
             }
             self.title = title;
         }
-        // The panes' tracks and text; their covers are asked for by the load below (D-066).
+        // The panes' tracks and text; their covers are asked for by the load below (D-076).
         if !tick {
             self.panes_read(play.playing);
         }
@@ -1170,17 +1259,47 @@ impl App {
     /// for a playlist change, 1 says only the items' info changed (a tag or statistics write), and
     /// the open right-click menu stays then, as a native one would (D-020).
     pub fn event(&mut self, kind: i32, value: f64) {
+        match kind {
+            host::EV_STATUS_TOTAL => {
+                self.read_status_summary();
+                return;
+            }
+            host::EV_STATUS_FLAGS => {
+                self.read_status_flags();
+                return;
+            }
+            host::EV_PLAYLIST => {
+                self.read_status_summary();
+                self.read_status_flags();
+            }
+            host::EV_SELECTION if value != host::EV_SELECTION_FOCUS => self.read_status_summary(),
+            host::EV_PLAYLISTS | host::EV_NEW_TRACK | host::EV_STOP => self.read_status_flags(),
+            _ => {}
+        }
         // A hosted element asked to be shown: its tab comes to the front. Nothing else changed.
         if kind == host::EV_DUI_ACTIVATE {
             self.dui_activate(value);
             return;
         }
         let mut art_dirty = false;
+        // What a tip names may have moved or been renamed: the rows, the playlists, a new track
+        // the view follows (D-064). The time, the art, the selection and dynamic info leave it.
+        if matches!(
+            kind,
+            host::EV_NEW_TRACK
+                | host::EV_STOP
+                | host::EV_PLAYLIST
+                | host::EV_PLAYLISTS
+                | host::EV_GROUPS
+        ) {
+            self.tip_hide();
+        }
         if self.ctx.is_some()
             && self.bar_menu.is_none()
             && self.pls_menu.is_none()
             && self.tool_menu.is_none()
             && !self.pane_menu
+            && self.head_menu.is_none()
         {
             match kind {
                 // The menu describes a selection that is gone: its commands would act on another.
@@ -1194,6 +1313,15 @@ impl App {
         match kind {
             host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => {
                 self.row_drag_cancel();
+                // The items moved or another playlist came: the order the arrow named is gone, and
+                // so is the reason a sort was refused (D-058). The sort's own reorder comes inside
+                // the sort, before its answer sets the arrow.
+                if self.playlist.set_sorted(None) {
+                    self.dirty = true;
+                }
+                if self.sort_note.take().is_some() {
+                    self.dirty = true;
+                }
             }
             // The focus alone moving (the cursor following playback) leaves the selection.
             host::EV_SELECTION if value != host::EV_SELECTION_FOCUS && self.row_dragging() => {
@@ -1233,7 +1361,7 @@ impl App {
                 art_dirty = self.playlist.art_finished(self.playlist_rect());
                 art_dirty |= self.panes_art_finished();
             }
-            // A new track's cover is read again, the same file's too (D-067).
+            // A new track's cover is read again, the same file's too (D-077).
             host::EV_NEW_TRACK => self.panes_new_track(),
             _ => {}
         }
@@ -1242,6 +1370,7 @@ impl App {
         // alone; a switch of the active one comes with its own EV_PLAYLIST.
         if kind == host::EV_TIME {
             self.tick();
+            self.read_status_track(self.st.play.playing);
             self.panes_time();
         } else if kind == host::EV_PLAYLISTS {
             self.sync_playlists();
@@ -1325,8 +1454,8 @@ impl App {
             if self.seek_alone() {
                 self.paint_seek(seek_at);
             }
-            let seek_next = self.seek_schedule(seek_at);
-            self.moving.next = [self.vis_next(), seek_next].into_iter().flatten().min();
+            self.seek_schedule(seek_at);
+            self.update_frame_deadline(self.vis_next());
             return;
         }
         self.seek_pending = false;
@@ -1335,6 +1464,7 @@ impl App {
         self.measure_bar();
         self.follow_bar_space();
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+        let caret_on = self.caret_phase(now);
         self.moving.anim.begin_frame(now);
         let mo = self.motions();
         // What is open now against what was drawn last frame: a menu opening gets a new name for
@@ -1370,11 +1500,13 @@ impl App {
             .seek_drag
             .unwrap_or_else(|| self.shown_position(seek_at));
         let status = self.status_text().to_string();
+        let status_right = self.status_right(lay.order.w > 0.0);
         let (w, h) = (self.w, self.h);
         let kind = self.menu_kind();
         let edit_view = self.edit_view();
         let pls_view = self.pls_view();
         let rename_at = self.rename_rect();
+        let name_at = self.name_field_rect();
         let main = self.main_rect();
         let titles = self.title_rects();
         let cap_buttons = self.cap_buttons();
@@ -1390,6 +1522,9 @@ impl App {
             || (bar_menu.is_some() && self.ctx.as_ref().is_some_and(|c| c.cues()));
         let bars_end = lay.bars_end;
         let chrome = self.chrome(&lay);
+        // A strip that went leaves the keyboard to the view; the ring, after a key only (D-065).
+        self.declare_focus();
+        let focus_ring = self.focus_ring_rect();
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         // The closed menu's last pixels, taken before anything is drawn over them.
         let top_only = self.moving.top_only.take();
@@ -1648,6 +1783,7 @@ impl App {
             pls: &self.playlists,
             pv: pls_view,
             edit_playlist_width: self.editing.then_some(self.edit_playlist_width),
+            head_press: self.head_press,
             dui: &self.dui,
             vis: &self.vis.levels,
             panes: &self.panes,
@@ -1667,7 +1803,17 @@ impl App {
         let anim = moved.anim;
         // A playlist's name edited in place, over its tab or its manager row.
         if let (Some(at), Some(r)) = (rename_at, self.rename.as_mut()) {
-            pltabs::paint_rename(&mut p, r, at, &skin);
+            pltabs::paint_rename(
+                &mut p,
+                r,
+                at,
+                &skin,
+                caret_on && self.look_form.is_none() && self.palette.is_none(),
+            );
+        }
+        // The keyboard's ring on the active tab of the strip it is on (D-065).
+        if let Some(r) = focus_ring {
+            mdshared_ui::focus::draw_ring(&mut p, &pal, r, 2.0);
         }
         // The divider under the pointer brightens and dims (`.div::after`), where it was.
         let mark = self.hover_split.as_ref().and_then(|m| {
@@ -1689,6 +1835,16 @@ impl App {
             let round = if cards { card_radius(&skin) } else { 0.0 };
             edit::paint_edit(&mut p, v, &pal, round, skin.radius.min(skin.menu.radius));
         }
+        // A saved layout's name typed in the banner (D-070).
+        if let (Some(at), Some(f)) = (name_at, self.lays.field.as_mut()) {
+            layouts::paint_name(
+                &mut p,
+                f,
+                at,
+                &skin,
+                caret_on && self.look_form.is_none() && self.palette.is_none(),
+            );
+        }
         if casts {
             cast_shadows(&mut p, &skin, main);
         }
@@ -1698,15 +1854,7 @@ impl App {
         if !cards {
             p.fill(Rect::new(0.0, lay.status.y, w, 1.0 / self.scale), pal.line);
         }
-        p.text(
-            Face::Ui,
-            12.0,
-            10.0,
-            lay.status.cy() + 0.5,
-            &status,
-            pal.muted,
-            w - 20.0,
-        );
+        status::paint(&mut p, lay.status, &pal, &status, &status_right);
 
         // The chrome is drawn and nothing is over it yet: it is marked for the backdrop (L7).
         let marked = frost::mark_chrome(&mut p, &chrome);
@@ -1833,10 +1981,27 @@ impl App {
                 &skin.menu_pal,
                 Rect::new(0.0, 0.0, w, h),
                 caption_h,
-                true,
+                caret_on,
             );
         }
-        lookform::paint_look(&mut p, self.look_form.as_mut(), &pal, w, h);
+        let window = Rect::new(0.0, 0.0, w, h);
+        if let Some(f) = &mut self.look_form {
+            f.draw(&mut p, &pal, window, caret_on);
+            if let Some(menu) = &mut self.look_text_menu {
+                menu.draw_in(&mut p, &skin.menu_pal, window);
+            }
+        } else if self.palette.is_none()
+            && let Some(r) = &mut self.rename
+        {
+            r.input.draw_menu(&mut p, &skin.menu_pal, window);
+        } else if self.palette.is_none()
+            && let Some(f) = &mut self.lays.field
+        {
+            // A saved layout's name field's edit menu (D-070).
+            f.input.draw_menu(&mut p, &skin.menu_pal, window);
+        }
+        // A tooltip over everything (D-064); it never shows with a popup or dialog open.
+        self.tip_drawn = App::paint_tip(&mut p, &self.tip, &pal, w, h);
         if self
             .moving
             .ghost
@@ -1848,30 +2013,15 @@ impl App {
         self.moving.drawn = drawn;
         self.moving.top_only = top_only;
         // A row drag held at an edge scrolls on the same one-shot frame timer (D-036).
-        let anim_next = self.moving.anim.end_frame();
-        self.moving.anim_busy = anim_next.is_some();
+        self.moving.anim_next = self.moving.anim.end_frame();
+        self.moving.anim_busy = self.moving.anim_next.is_some();
         // The spectrum's frames ride the same timer (D-040); its stream goes when it is not shown.
         let vis_next = self.vis_next();
         if vis_next.is_none() {
             self.vis_rest();
         }
-        let seek_next = self.seek_schedule(seek_at);
-        // So do the shared text fields' drags held past a field's end: the palette's query box,
-        // a name being edited and the Look dialog's text, each only while its press is held.
-        let field_next = [self.palette_next(), self.rename_next(), self.look_next()]
-            .into_iter()
-            .flatten()
-            .min();
-        self.moving.next = [
-            anim_next,
-            self.row_drag_next(),
-            vis_next,
-            seek_next,
-            field_next,
-        ]
-        .into_iter()
-        .flatten()
-        .min();
+        self.seek_schedule(seek_at);
+        self.update_frame_deadline(vis_next);
         self.dirty = false;
     }
 
@@ -1888,6 +2038,9 @@ impl App {
         }
         if self.ctx.is_some() && self.pane_menu {
             return Some(MenuKey::Pane(self.pane_menu_gen));
+        }
+        if self.ctx.is_some() && self.head_menu.is_some() {
+            return Some(MenuKey::Head(self.head_menu_gen));
         }
         if self.ctx.is_some() {
             return Some(match self.bar_menu {
@@ -1947,11 +2100,12 @@ impl App {
         // A right button released where no capture brings its up (outside the window) opens
         // nothing later.
         self.right_armed = false;
-        self.look_cancel();
+        self.look_let_go();
         // The palette's query box and a name being edited let go of their drag (and the box's
         // edit menu closes): the shared fields' own answer to a lost press.
         self.palette_let_go();
         self.rename_let_go();
+        self.name_let_go();
         if self.edit_drag.take().is_some() || self.edit_press.take().is_some() {
             self.dirty = true;
         }
@@ -1963,6 +2117,10 @@ impl App {
         self.pls_middle = None;
         self.tool_right = None;
         self.pane_right = false;
+        self.head_right = None;
+        if self.head_press.take().is_some() {
+            self.dirty = true;
+        }
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -2031,6 +2189,13 @@ impl App {
     /// [`mouse_move`](Self::mouse_move), with the modifier keys held at the move (win.rs reads
     /// `MK_SHIFT`/`MK_CONTROL` from the message), for the Look dialog's draggable number rows.
     pub fn mouse_move_mods(&mut self, px: i32, py: i32, left_down: bool, mods: Mods) {
+        self.pointer_moved(px, py, left_down, mods);
+        // After the move took effect: a menu it opened or a drag it made has no tip (D-064).
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.tip_pointer(x, y, left_down);
+    }
+
+    fn pointer_moved(&mut self, px: i32, py: i32, left_down: bool, mods: Mods) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         // Always the real last place, so `cursor` answers on the next WM_SETCURSOR whether or not
         // the Look dialog is open.
@@ -2051,7 +2216,7 @@ impl App {
             return;
         }
         // A press held in a name being edited drags its selection, wherever the pointer goes.
-        if self.rename_drag_move(x, y) {
+        if self.rename_drag_move(x, y) || self.name_drag_move(x, y) {
             return;
         }
         if self.edit_menu.is_some() {
@@ -2136,19 +2301,25 @@ impl App {
     }
 
     pub fn mouse_leave(&mut self) {
+        self.tip_leave();
         self.right_armed = false;
         // A right or middle release outside the window is never seen: its press is forgotten.
         self.pls_right = None;
         self.pls_middle = None;
-        // The pointer left: a value in hand stays where the last move left it (the far-off point
-        // would clamp it to its row's minimum), and its cursor stays the drag's; an open colour
-        // picker is not told the far-off point either, or a drag in its square or hue strip would
-        // jump to an edge; with no drag the off point clears the hover as before (D-047, D-048).
-        // The pointer is gone, so the cursor asks the dialog about nowhere: clearing the place is
-        // safe with either in hand, as `cursor_at` answers wherever a number is held.
+        // The leave has no coordinates. While a Look press is held, real captured moves
+        // still reach the form; a far-off stand-in would jump a value/colour to an edge or
+        // turn a text click into a drag and break its click sequence (D-047, D-056).
+        // With no press or picker open, the stand-in just clears the form's hover.
         self.last_pointer = edit::NO_POINTER;
-        if !self.look_dragging() && !self.look_colour_open() {
-            self.look_pointer(-1.0e6, -1.0e6, Mods::NONE);
+        let (x, y) = edit::NO_POINTER;
+        if self.look_text_menu.is_some() || (!self.look_held && !self.look_colour_open()) {
+            self.look_pointer(x, y, Mods::NONE);
+        }
+        if self.rename_menu_open() {
+            self.rename_drag_move(x, y);
+        }
+        if self.name_menu_open() {
+            self.name_drag_move(x, y);
         }
         if self.edit_hover.take().is_some() {
             self.dirty = true;
@@ -2186,10 +2357,18 @@ impl App {
     /// [`mouse_down`](Self::mouse_down), with the modifier keys held at the press, for the Look
     /// dialog's draggable number rows (Shift starts a drag at the fine pace).
     pub fn mouse_down_mods(&mut self, px: i32, py: i32, mods: Mods) {
+        self.reset_caret();
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.tip_press(x, y);
+        // A pointer press puts the keyboard back on the list and hides the focus ring (D-065).
+        self.tab_focus_pointer();
         self.last_pointer = (x, y);
         self.right_armed = false;
         self.closing_click = false;
+        // A refused sort's note has been read: the next press takes it away (D-058).
+        if self.sort_note.take().is_some() {
+            self.dirty = true;
+        }
         if self.look_form.is_some() {
             self.look_press(x, y, mods, 1);
             return;
@@ -2201,6 +2380,10 @@ impl App {
         // A name being edited takes a press in its field; anywhere else the press keeps the name
         // typed and goes on.
         if self.rename_press(x, y, mods) {
+            return;
+        }
+        // A saved layout's name in the banner (D-070): its field, or its open edit menu.
+        if self.name_press(x, y, mods) {
             return;
         }
         if self.edit_menu.is_some() {
@@ -2227,13 +2410,13 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.editing && self.edit_mouse_down(x, y) {
+        if self.editing && self.edit_mouse_down(x, y, mods) {
             return;
         }
         let lay = self.geom();
         let main = self.main_rect();
         let solved = self.lay.solve(main);
-        let splitter = if main.contains(x, y) {
+        let splitter = if main.contains(x, y) && !self.dividers_locked() {
             solved.splitter_at(x, y)
         } else {
             None
@@ -2265,6 +2448,10 @@ impl App {
             return;
         }
         if self.pls_mouse_down(x, y) {
+            return;
+        }
+        if self.head_mouse_down(x, y) {
+            self.pressed = Hit::None;
             return;
         }
         let h = self.hit(x, y);
@@ -2344,9 +2531,12 @@ impl App {
     /// [`double_click`](Self::double_click), with the modifier keys held at the press: a Shift-held
     /// double click on a draggable number row starts its drag at the fine pace.
     pub fn double_click_mods(&mut self, px: i32, py: i32, mods: Mods) {
+        // Its first press came through `mouse_down_mods`, which hid a tip and a ring (D-064,
+        // D-065); the second goes there too below.
         if self.closing_click {
             return;
         }
+        self.reset_caret();
         if self.look_form.is_some() {
             self.look_press(px as f32 / self.scale, py as f32 / self.scale, mods, 2);
             return;
@@ -2360,7 +2550,7 @@ impl App {
         if self.rename_press(x, y, mods) {
             return;
         }
-        self.mouse_down(px, py);
+        self.mouse_down_mods(px, py, mods);
         if self.editing || self.popup_open() {
             return;
         }
@@ -2436,7 +2626,7 @@ impl App {
             self.palette_release(x, y);
             return;
         }
-        if self.rename_release(x, y) {
+        if self.rename_release(x, y) || self.name_release(x, y) {
             return;
         }
         if self.edit_menu.is_some() {
@@ -2489,6 +2679,10 @@ impl App {
             return;
         }
         if self.pls_release() {
+            self.pressed = Hit::None;
+            return;
+        }
+        if self.head_release(x, y) {
             self.pressed = Hit::None;
             return;
         }
@@ -2549,11 +2743,11 @@ impl App {
                 Dir::V => c.rect.h,
             })
             .sum();
-        let Some(split) = self.lay.split_mut(&path) else {
-            return;
-        };
-        // a's new extent in px; `b` is whatever the pair leaves.
-        if split.set_boundary(index, pointer - grab - start, avail)
+        // a's new extent in px; `b` is whatever the pair leaves. The path is the drawn tree's:
+        // hidden children between the two keep their fractions (D-071).
+        if self
+            .lay
+            .set_boundary_shown(&path, index, pointer - grab - start, avail)
             && let Some(drag) = self.split_drag.as_mut()
         {
             drag.moved = true;
@@ -2566,6 +2760,10 @@ impl App {
 
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.tip_hide();
+        if self.rename_menu_wheel(x, y, notches) || self.name_menu_wheel(x, y, notches) {
+            return;
+        }
         // The field would scroll away from its tab or row: the name typed is kept.
         self.rename_commit();
         if self.look_form.is_some() {
@@ -2624,10 +2822,14 @@ impl App {
     /// is the modifier state at the press; the list keys take only a bare key, so Shift, Ctrl
     /// and Alt combinations stay foobar2000's shortcuts.
     pub fn key_down(&mut self, vk: u32, mods: Mods) -> bool {
+        self.reset_caret();
         const VK_ESCAPE: u32 = 0x1B;
         const VK_RETURN: u32 = 0x0D;
         const VK_UP: u32 = 0x26;
         const VK_DOWN: u32 = 0x28;
+        // A key hides a tooltip, as Windows' do (D-064).
+        self.tip_hide();
+        self.popup_at_key = self.popup_open();
         // A row drag owns the keyboard, as Default UI's drag loop does: Escape drops it, any other
         // key does nothing (no list key moving the selection it carries, no menu opening).
         if self.row_dragging() {
@@ -2650,6 +2852,10 @@ impl App {
             return self.palette_key(vk, mods);
         }
         if self.rename.is_some() && self.rename_key(vk, mods) {
+            return true;
+        }
+        // A saved layout's name or deletion asked for in the banner (D-070), with no menu open.
+        if self.editing && self.edit_menu.is_none() && self.layouts_key(vk, mods) {
             return true;
         }
         if self.edit_menu.is_some() {
@@ -2716,6 +2922,10 @@ impl App {
         if self.editing {
             // The list keys are off while editing; the mode's own keys are consumed here.
             return self.edit_key(vk, mods);
+        }
+        // A tab strip with the keyboard takes its arrows (D-065).
+        if let Some(used) = self.tab_focus_key(vk, mods) {
+            return used;
         }
         // Shift is the list's own: with the arrows, the pages, Home and End it extends the
         // selection from its anchor, as Default UI's playlist does (D-052). Ctrl and Alt stay
@@ -2819,6 +3029,32 @@ impl App {
             || self.edit_menu.is_some()
             || self.look_form.is_some()
             || self.palette.is_some()
+            || self.rename_menu_open()
+            || self.name_menu_open()
+    }
+
+    /// An inner popup can close while the Look dialog still owns the keyboard. Its closing
+    /// key must not repeat into the form (or reopen the Apply/Cancel picker).
+    pub fn text_popup_depth(&self) -> u8 {
+        u8::from(self.look_colour_open())
+            + u8::from(
+                self.look_text_menu.is_some() || self.rename_menu_open() || self.name_menu_open(),
+            )
+    }
+
+    pub fn text_fields_open(&self) -> bool {
+        self.look_open() || self.palette_open() || self.rename_open() || self.name_field_open()
+    }
+
+    pub fn text_focus_lost(&mut self) {
+        self.look_close_text_menu();
+        self.look_cancel();
+        self.palette_cancel();
+        if let Some(rename) = &mut self.rename {
+            self.dirty |= rename.input.is_dragging();
+            self.dirty |= rename.input.cancel();
+        }
+        self.name_let_go();
     }
 
     /// How long the pointer rests on a row before its submenu opens: the look's.
@@ -2848,8 +3084,12 @@ impl App {
 
     /// A right press: the selection it makes, and the arming whose release asks for the menu.
     pub fn right_down(&mut self, px: i32, py: i32) {
+        self.tip_press(px as f32 / self.scale, py as f32 / self.scale);
+        self.tab_focus_pointer();
+        self.reset_caret();
         // The Look dialog has the pointer: nothing under it is selected or opened.
         if self.look_form.is_some() {
+            self.look_right_press(px as f32 / self.scale, py as f32 / self.scale);
             return;
         }
         // The palette too; a right press outside its card closes it, as a left one does, and one
@@ -2869,7 +3109,8 @@ impl App {
         self.pls_right = None;
         self.tool_right = None;
         self.pane_right = false;
-        if self.rename_press_outside(x, y) {
+        self.head_right = None;
+        if self.rename_right_press(x, y) || self.name_right_press(x, y) {
             return;
         }
         // A press on the order dropdown or the main menu closes it, as it does for mdplay's other
@@ -2880,6 +3121,15 @@ impl App {
         }
         if self.editing {
             self.edit_right_down(x, y);
+            return;
+        }
+        // The main menu's Panes, open out of the mode: a press inside is its, outside closes it.
+        if self.edit_menu.is_some() {
+            let inside = self.edit_menu.as_mut().is_some_and(|(c, _)| c.press(x, y));
+            if !inside {
+                self.close_edit_menu();
+            }
+            self.dirty = true;
             return;
         }
         if self.ctx.is_some() {
@@ -2909,7 +3159,11 @@ impl App {
         {
             return;
         }
-        if self.pls_right_down(x, y) || self.tool_right_down(x, y) || self.pane_right_down(x, y) {
+        if self.pls_right_down(x, y)
+            || self.tool_right_down(x, y)
+            || self.head_right_down(x, y)
+            || self.pane_right_down(x, y)
+        {
             return;
         }
         let Some(r) = self.playlist_rect() else {
@@ -2960,6 +3214,11 @@ impl App {
             self.edit_chip_refresh();
             return;
         }
+        if self.edit_menu.is_some() {
+            self.right_armed = false;
+            self.edit_menu_release(x, y);
+            return;
+        }
         let armed = std::mem::replace(&mut self.right_armed, false);
         if self.ctx.is_some() {
             let pick = self.ctx.as_mut().map(|c| c.release(x, y));
@@ -2970,7 +3229,11 @@ impl App {
             }
             return;
         }
-        if self.pls_right_up(x, y) || self.tool_right_up(x, y) || self.pane_right_up(x, y) {
+        if self.pls_right_up(x, y)
+            || self.tool_right_up(x, y)
+            || self.head_right_up(x, y)
+            || self.pane_right_up(x, y)
+        {
             return;
         }
         if !armed {
@@ -2992,6 +3255,12 @@ impl App {
 
     /// `WM_CONTEXTMENU` from the keyboard: the menu at the focused row, scrolled into view.
     pub fn context_key(&mut self, full: bool) {
+        if self.look_form.is_some() {
+            if self.look_text_menu.is_none() {
+                self.look_keyboard_menu();
+            }
+            return;
+        }
         if self.popup_open()
             || self.row_dragging()
             || self.pls_dragging()
@@ -3058,6 +3327,7 @@ impl App {
         self.pls_menu = None;
         self.tool_menu = None;
         self.pane_menu = false;
+        self.head_menu = None;
         self.menu = None;
         self.dirty = true;
         true
@@ -3069,6 +3339,7 @@ impl App {
         if self.pls_menu.take().is_some()
             || self.tool_menu.take().is_some()
             || std::mem::take(&mut self.pane_menu)
+            || self.head_menu.take().is_some()
         {
             if self.ctx.take().is_some() {
                 self.dirty = true;
@@ -3106,6 +3377,11 @@ impl App {
             self.pane_command(id);
             return;
         }
+        if let Some(col) = self.head_menu.take() {
+            self.ctx = None;
+            self.run_head_menu(col, id);
+            return;
+        }
         self.ctx = None;
         if self.bar_menu.take().is_some() {
             self.bar.shown = false;
@@ -3118,10 +3394,11 @@ impl App {
     }
 
     /// The window lost the pointer's reason to show a popup (focus, a modal state, the frame): the
-    /// playlist's menu closes. The order dropdown and the main menu are left as they are for now.
+    /// playlist's menu closes, and so do the order dropdown, the main menu and a tooltip.
     pub fn close_popups_on_deactivate(&mut self) {
         // A name being edited keeps what was typed, as an edit box losing the focus does.
         self.rename_commit();
+        self.text_focus_lost();
         // A right or middle release elsewhere (the title bar, another window) is never seen.
         self.pls_right = None;
         self.pls_middle = None;
@@ -3130,6 +3407,11 @@ impl App {
         self.palette_close();
         self.close_context();
         self.close_edit_menu();
+        // The toolbar's own menus (the order dropdown, ☰) close as foobar2000's do (D-062).
+        if self.menu.is_some() {
+            self.close_menu();
+        }
+        self.tip_hide();
         self.bar_leave();
     }
 
@@ -3154,6 +3436,27 @@ impl App {
                     }
                     Action::PlAdd(paths, to) => {
                         host::pl_add_paths(paths, *to);
+                    }
+                    Action::PlSort(col, desc) => {
+                        // foobar2000 reports the reorder from inside the sort, where the app is
+                        // not borrowed in win.rs but is here: the event is latched as win.rs
+                        // would latch one, and `run_sort` delivers it as there.
+                        let latched = std::cell::Cell::new(false);
+                        let answer = plhead::run_sort(
+                            *col,
+                            *desc,
+                            || {
+                                if latched.take() {
+                                    self.event(host::EV_PLAYLIST, 0.0);
+                                }
+                            },
+                            |s, d| {
+                                let a = host::pl_sort(s, d);
+                                latched.set(a == host::Sorted::Done);
+                                a
+                            },
+                        );
+                        self.sort_done(*col, *desc, answer);
                     }
                     Action::PlsActivate(i) => host::pls_activate(*i),
                     Action::PlsCreate(at) => {
@@ -3227,6 +3530,9 @@ impl App {
 
     /// The typed character (`WM_CHAR`), which is what the layout typed. True when the menu used it.
     pub fn char_in(&mut self, ch: char) -> bool {
+        if !ch.is_control() {
+            self.reset_caret();
+        }
         // A row drag holds the keyboard: a character (a title's letter while the bar has the
         // keys) does nothing, as its key did nothing.
         if self.row_dragging() || self.pls_dragging() {
@@ -3240,6 +3546,9 @@ impl App {
         }
         if self.rename.is_some() {
             return self.rename_char(ch);
+        }
+        if self.edit_menu.is_none() && self.layouts_char(ch) {
+            return true;
         }
         if self.edit_menu.is_some() {
             return self.edit_menu_char(ch);
@@ -3275,6 +3584,10 @@ impl App {
                 self.toggle_edit();
                 return;
             }
+            Choice::Panes => {
+                self.open_panes_menu();
+                return;
+            }
             Choice::Look => {
                 self.open_look();
                 return;
@@ -3299,8 +3612,11 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, n)| {
-                Item::new(Choice::Order(i as i32), n.clone())
-                    .checked(i as i32 == self.st.order_active)
+                // One order of several: a dot, not a check (D-063).
+                ctxmenu::radio(
+                    Item::new(Choice::Order(i as i32), n.clone()),
+                    i as i32 == self.st.order_active,
+                )
             })
             .collect();
         self.menu = Some(self.toolbar_menu(items, lay.order, false));
@@ -3313,6 +3629,7 @@ impl App {
             Item::new(Choice::Preferences, "Preferences..."),
             Item::new(Choice::SwitchDefault, "Switch to Default UI..."),
             Item::new(Choice::Palette, "Command palette...").hint("Ctrl+Shift+P"),
+            Item::new(Choice::Panes, "Panes"),
             Item::new(Choice::Exit, "Exit").sep().icon(glyph::POWER),
         ];
         self.menu = Some(self.toolbar_menu(items, lay.menu, true));
@@ -3573,6 +3890,12 @@ fn seek_bar(p: &mut Painter, pal: &Palette, r: Rect, t: f32, thumb: f32, enabled
 /// placeholders until Phases 4–5), a tab stack is its strip over the active slot, and a split
 /// draws its children and a hairline divider in each gap. `path` is where in the tree the node
 /// being drawn sits, so a hovered tab can be the one under the pointer.
+/// Where a stack tab's title starts in tab `r`, and the most it may take before it is cut:
+/// `paint_layout`'s, and the tooltip's (D-064).
+fn stack_tab_label(r: Rect) -> (f32, f32) {
+    (r.x + 10.0, (r.w - 14.0).max(0.0))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_layout(
     p: &mut Painter,
@@ -3670,10 +3993,11 @@ fn paint_layout(
                         pal.line,
                     );
                 }
+                let (tx, room) = stack_tab_label(*r);
                 p.text(
                     Face::Ui,
                     12.0,
-                    r.x + 10.0,
+                    tx,
                     r.cy(),
                     &dui::slot_title(el.dui, slot),
                     m.anim.value(
@@ -3685,7 +4009,7 @@ fn paint_layout(
                         },
                         m.mo.fade_fast,
                     ),
-                    (r.w - 14.0).max(0.0),
+                    room,
                 );
             }
             p.restore(clip);
@@ -3789,13 +4113,15 @@ struct Elems<'a> {
     pls: &'a Playlists,
     pv: pltabs::PlsView,
     edit_playlist_width: Option<f32>,
+    /// The column header's column held by a press (D-058).
+    head_press: Option<usize>,
     /// The hosted elements (D-039), and whether they are hidden (Layout Editing Mode, the Look
     /// dialog), when their panes show their names instead.
     dui: &'a dui::Hosted,
     dui_hidden: bool,
     /// The spectrum's levels (D-040).
     vis: &'a crate::spectrum::Levels,
-    /// The Album art and Now playing panes (D-066), and whether a track plays.
+    /// The Album art and Now playing panes (D-076), and whether a track plays.
     panes: &'a panes::Panes,
     playing: bool,
 }
@@ -3811,6 +4137,11 @@ fn paint_playlist(
     let (strip, rows) = pltabs::strip_split(r, el.pls, chip_width);
     if let Some(strip) = strip.filter(|r| r.w > 0.0) {
         pltabs::paint_strip(p, strip, el.pls, &el.pv, skin, m);
+    }
+    // The column header over the rows, when they have room for it (D-058).
+    let (head, rows) = playlist::split_head(rows);
+    if let Some(head) = head {
+        el.pl.paint_head(p, head, rows, skin, el.head_press);
     }
     if chip_width.is_some() {
         // Even an empty playlist's centred message must stay in a short body.
@@ -3871,6 +4202,7 @@ fn divider_highlight(dir: Dir, r: Rect) -> Rect {
 }
 
 mod lookform;
+mod text_caret;
 
 /// The desktop's accent (D-024's System accent); none in tests, which must not read the machine.
 fn system_accent() -> Option<Rgb> {
@@ -3890,7 +4222,11 @@ mod motion_tests;
 #[cfg(test)]
 mod shots;
 #[cfg(test)]
+mod tabkeys_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tip_tests;
 #[cfg(test)]
 mod tools_tests;
 #[cfg(test)]
