@@ -914,6 +914,8 @@ impl App {
         app.refresh();
         app.read_status_summary();
         app.read_status_flags();
+        // The queue's marks, read once here and then on its event only (D-088).
+        app.read_queue();
         // foobar2000's UI configuration is mdplay's from the start (D-057): a window started
         // minimized or to the tray paints nothing, and core dialogs ask before any frame.
         app.send_theme();

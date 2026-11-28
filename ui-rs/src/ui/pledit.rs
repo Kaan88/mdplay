@@ -18,6 +18,8 @@ pub const REMOVE_LOCKED: &str =
 pub const ADD_LOCKED: &str = "This playlist is locked: foobar2000 does not let items be added.";
 /// A copy or cut whose data foobar2000 could not put on the clipboard (another program holds it).
 pub const CLIP_FAILED: &str = "The items could not be put on the clipboard.";
+/// A removal or a paste foobar2000 failed inside (an error the shim caught, never a lock).
+pub const EDIT_FAILED: &str = "foobar2000 could not change the playlist.";
 
 const VK_DELETE: u32 = 0x2E;
 const VK_A: u32 = 0x41;
@@ -75,12 +77,9 @@ pub fn run_edit(act: &Action) -> Option<(EditKind, Edited)> {
 
 /// The rows Default UI's playlist menu starts with, before foobar2000's own (`rows`): Play, a rule,
 /// Remove and Crop, a rule, Cut, Copy and Paste (Paste only while the clipboard holds items), a
-/// rule. Its Sort... (a dialog of Default UI's own) is left out.
+/// rule. Its Sort... (a dialog of Default UI's own) is left out. When foobar2000 built no menu (an
+/// empty playlist, nothing selected), Paste alone while the clipboard holds items, else nothing.
 pub fn with_own_rows(rows: Vec<CtxRow>, can_paste: bool) -> Vec<CtxRow> {
-    // foobar2000 built no menu: none is shown, as before (D-020).
-    if rows.is_empty() {
-        return rows;
-    }
     let cmd = |id: u32, label: &str| CtxRow {
         kind: CtxKind::Command(id),
         depth: 0,
@@ -97,6 +96,13 @@ pub fn with_own_rows(rows: Vec<CtxRow>, can_paste: bool) -> Vec<CtxRow> {
         radio: false,
         label: String::new(),
     };
+    if rows.is_empty() {
+        return if can_paste {
+            vec![cmd(OWN_PASTE, "Paste	Ctrl+V")]
+        } else {
+            rows
+        };
+    }
     let mut out = vec![
         cmd(OWN_PLAY, "Play"),
         rule(),
@@ -128,6 +134,9 @@ impl App {
             || self.row_dragging()
             || self.pls_dragging()
             || !self.playlist_keys
+            // Tab put the keyboard on a tab strip: its keys are the strip's, and the selection
+            // the edit would act on is not the one in view of the keys (D-065).
+            || self.focused_strip().is_some()
         {
             return false;
         }
@@ -188,8 +197,11 @@ impl App {
     pub(super) fn header_press(&mut self, first: usize, count: usize, mods: Mods) {
         self.cancel_show_playing();
         let mode = if mods.ctrl {
-            let on = !self.playlist.any_selected(first, count);
-            self.playlist.mark_mod(first, count, on, first);
+            // The toggle depends on every item of the album; drawn at once only when every one of
+            // them was read (on screen), else foobar2000's answer is the first thing drawn.
+            if let Some(any) = self.playlist.known_any_selected(first, count) {
+                self.playlist.mark_mod(first, count, !any, first);
+            }
             SelMode::Toggle
         } else if mods.shift {
             self.playlist.mark_mod(first, count, true, first);
@@ -237,6 +249,7 @@ impl App {
             (EditKind::Remove | EditKind::Cut, Edited::Locked) => Some(REMOVE_LOCKED),
             (EditKind::Paste, Edited::Locked) => Some(ADD_LOCKED),
             (EditKind::Copy | EditKind::Cut, Edited::Failed) => Some(CLIP_FAILED),
+            (EditKind::Remove | EditKind::Paste, Edited::Failed) => Some(EDIT_FAILED),
             _ => None,
         };
         if note.is_some() || self.sort_note.is_some() {

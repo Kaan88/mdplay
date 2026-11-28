@@ -936,47 +936,30 @@ void mdp_host_pl_select_mod(int32_t first, int32_t count, int32_t mode, int32_t 
 MDP_CATCH_VOID
 }
 
-// remove_plan for the active playlist as it is now.
-static int32_t remove_check(playlist_manager& pm, t_size pl, bool crop) {
-	const bool active = pl != pfc::infinite_size;
-	const t_size n = active ? pm.playlist_get_item_count(pl) : 0;
-	const t_size selected = active ? pm.playlist_get_selection_count(pl, n) : 0;
-	const bool locked = active && (pm.playlist_lock_get_filter_mask(pl) & playlist_lock::filter_remove) != 0;
-	return remove_plan(active, n, selected, crop, locked);
-}
-
 int32_t mdp_host_pl_remove(int32_t crop) { MDP_TRY
-	auto pm = playlist_manager::get();
-	const t_size pl = pm->get_active_playlist();
-	const int32_t plan = remove_check(*pm, pl, crop != 0);
-	if (plan != 1) return plan;
 	// Default UI's own: one undo step, then foobar2000's removal (which moves the focus itself).
-	pm->playlist_undo_backup(pl);
-	pm->playlist_remove_selection(pl, crop != 0);
-	return 1;
-MDP_CATCH(-1)
+	return remove_selected(*playlist_manager::get(), pfc::infinite_size, crop != 0,
+		playlist_lock::filter_remove, [] { return 1; }, false);
+MDP_CATCH(-2)
 }
 
 int32_t mdp_host_pl_copy(int32_t cut) { MDP_TRY
 	auto pm = playlist_manager::get();
 	const t_size pl = pm->get_active_playlist();
 	if (pl == pfc::infinite_size) return 0;
-	if (cut) {
-		const int32_t plan = remove_check(*pm, pl, false);
-		if (plan != 1) return plan;
-	}
-	metadb_handle_list items;
-	pm->playlist_get_selected_items(pl, items);
-	if (items.get_count() == 0) return 0;
 	// foobar2000's own data object: its private format for other playlists and UIs, and the files
 	// for Explorer, as Default UI's and Columns UI's Copy put there.
-	pfc::com_ptr_t<IDataObject> obj = ole_interaction::get()->create_dataobject(items);
-	if (obj.is_empty() || FAILED(OleSetClipboard(obj.get_ptr()))) return -2;
-	if (cut) {
-		pm->playlist_undo_backup(pl);
-		pm->playlist_remove_selection(pl, false);
-	}
-	return 1;
+	auto copy = [&]() -> int32_t {
+		metadb_handle_list items;
+		pm->playlist_get_selected_items(pl, items);
+		if (items.get_count() == 0) return 0;
+		pfc::com_ptr_t<IDataObject> obj = ole_interaction::get()->create_dataobject(items);
+		if (obj.is_empty() || FAILED(OleSetClipboard(obj.get_ptr()))) return -2;
+		return 1;
+	};
+	if (!cut) return copy();
+	// The lock is asked before anything is copied; one undo step, then the removal.
+	return remove_selected(*pm, pfc::infinite_size, false, playlist_lock::filter_remove, copy, true);
 MDP_CATCH(-2)
 }
 
@@ -1011,7 +994,7 @@ int32_t mdp_host_pl_paste(void) { MDP_TRY
 		obj.get_ptr(), playlist_incoming_item_filter_v2::op_flag_delay_ui, core_api::get_main_window(),
 		insert_notify(target, at));
 	return 1;
-MDP_CATCH(-1)
+MDP_CATCH(-2)
 }
 
 int32_t mdp_host_pl_undo(int32_t redo) { MDP_TRY

@@ -1308,6 +1308,9 @@ pub mod fake {
         pub clip: Vec<String>,
         /// The playback queue's entries in the active playlist: (item, place) (D-085).
         pub queue: Vec<(i32, i32)>,
+        /// Run (outside the fake's own borrow) whenever the clipboard is asked about: a test's
+        /// probe of where the read happens.
+        pub on_can_paste: Option<fn()>,
     }
 
     impl Host {
@@ -2322,6 +2325,9 @@ pub mod fake {
         })
     }
     pub unsafe fn mdp_host_pl_can_paste() -> i32 {
+        if let Some(hook) = with(|h| h.on_can_paste) {
+            hook();
+        }
         with(|h| {
             h.calls.push("pl_can_paste".into());
             i32::from(!h.clip.is_empty())
@@ -2881,6 +2887,16 @@ mod tests {
 
     fn calls() -> Vec<String> {
         fake::with(|h| h.calls.clone())
+    }
+
+    #[test]
+    fn an_edits_answer_reads_minus_two_as_a_failure_not_a_lock() {
+        // The shim answers a caught exception with -2 (D-085): never "locked".
+        assert_eq!(edited(1), Edited::Done);
+        assert_eq!(edited(0), Edited::Nothing);
+        assert_eq!(edited(-1), Edited::Locked);
+        assert_eq!(edited(-2), Edited::Failed);
+        assert_eq!(edited(i32::MIN), Edited::Failed);
     }
 
     #[test]

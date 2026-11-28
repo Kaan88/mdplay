@@ -222,7 +222,9 @@ fn the_editing_keys_wait_while_a_popup_is_open() {
 
 #[test]
 fn a_held_row_drag_keeps_the_keyboard_from_the_edits() {
-    // A drag owns the keyboard: Delete does nothing to the items under it (D-036).
+    // A drag owns the keyboard: Delete does nothing to the items under it (D-036). `key_down`
+    // already takes it during a drag; the edit's own check is asked directly too, so it holds
+    // should a key ever reach `key_unclaimed` then.
     let mut a = flat_app(10);
     press(&mut a, 2, NONE);
     run(&mut a);
@@ -232,7 +234,13 @@ fn a_held_row_drag_keeps_the_keyboard_from_the_edits() {
     a.mouse_move(x, y + 30, true);
     assert!(a.row_dragging());
     assert!(key(&mut a, VK_DELETE, NONE));
-    assert!(a.pending.iter().all(|x| !matches!(x, Action::PlRemove(_))));
+    assert!(!a.key_unclaimed(VK_DELETE, NONE), "the edit itself refuses");
+    assert!(!a.key_unclaimed(0x58, CTRL));
+    assert!(
+        a.pending
+            .iter()
+            .all(|x| !matches!(x, Action::PlRemove(_) | Action::PlCopy(_)))
+    );
     assert!(key(&mut a, VK_ESCAPE, NONE));
     a.mouse_up(x, y + 30);
     run(&mut a);
@@ -398,8 +406,8 @@ fn the_playlist_menu_starts_with_default_uis_own_rows() {
     );
     assert_eq!(own_labels(true)[5], "Paste Ctrl+V");
     assert!(
-        with_own_rows(vec![], true).is_empty(),
-        "no menu of foobar2000's: none of mdplay's"
+        with_own_rows(vec![], false).is_empty(),
+        "no menu of foobar2000's and nothing to paste: none of mdplay's"
     );
 }
 
@@ -527,4 +535,125 @@ fn a_queued_row_shows_its_place_and_an_unqueued_one_nothing() {
     a.event(host::EV_QUEUE, 0.0);
     a.paint();
     assert_eq!(playing_cell(&a, 3), before.0);
+}
+
+// ---- after the review ----
+
+#[test]
+fn a_tab_strip_with_the_keyboard_keeps_the_edits_off_the_playlist() {
+    fake::reset();
+    fake::fake_playlists(2);
+    fake::with(|h| {
+        h.pl = (0..10).map(|i| format!("Item {i}")).collect();
+        h.pl_selected = vec![false; 10];
+        h.pl_focus = -1;
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    a.paint();
+    press(&mut a, 2, NONE);
+    run(&mut a);
+    // Tab moves the keyboard to a strip.
+    assert!(key(&mut a, 0x09, NONE));
+    assert!(
+        a.focused_for_test()
+            .is_some_and(|f| f != super::tabkeys::FocusId::List),
+        "{:?}",
+        a.focused_for_test()
+    );
+    // A chord leaves the keyboard on the strip (D-065): none of them edits the playlist.
+    fake::with(|h| h.clip = vec!["X".into()]);
+    for vk in [0x58, 0x43, 0x56, 0x41, 0x5A, 0x59] {
+        assert!(!key(&mut a, vk, CTRL), "{vk:#x}");
+    }
+    assert!(a.pending.is_empty(), "{:?}", a.pending);
+    assert!(
+        a.focused_for_test()
+            .is_some_and(|f| f != super::tabkeys::FocusId::List)
+    );
+    run(&mut a);
+    assert_eq!(items().len(), 10);
+    assert_eq!(fake::with(|h| h.clip.clone()), ["X"]);
+    // A bare Delete gives the keyboard back to the view and goes on to it, as every other plain
+    // key does there (D-065): it removes.
+    assert!(key(&mut a, VK_DELETE, NONE));
+    run(&mut a);
+    assert_eq!(items().len(), 9);
+}
+
+#[test]
+fn an_empty_playlists_menu_offers_paste_when_the_clipboard_has_items() {
+    assert!(with_own_rows(vec![], false).is_empty(), "nothing to offer");
+    let rows = with_own_rows(vec![], true);
+    let root = crate::ctxmenu::tree(&rows).expect("a menu");
+    assert_eq!(root.nodes.len(), 1);
+    assert_eq!(
+        (root.nodes[0].label.as_str(), root.nodes[0].hint.as_str()),
+        ("Paste", "Ctrl+V")
+    );
+    // Through the app: a right click on an empty playlist opens it, and Paste pastes.
+    let mut a = flat_app(0);
+    fake::with(|h| h.clip = vec!["X".into()]);
+    let r = a.playlist_rect().expect("a playlist");
+    let (x, y) = ((r.x + 60.0) as i32, (r.y + 60.0) as i32);
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    run(&mut a);
+    a.paint();
+    let row = a
+        .ctx
+        .as_ref()
+        .and_then(|c| c.menu(0))
+        .expect("the menu")
+        .row_rect(0);
+    a.mouse_move(row.cx() as i32, row.cy() as i32, false);
+    a.mouse_down(row.cx() as i32, row.cy() as i32);
+    a.mouse_up(row.cx() as i32, row.cy() as i32);
+    assert!(queued(&mut a).contains(&"PlPaste".to_string()));
+}
+
+#[test]
+fn a_ctrl_press_on_a_header_whose_album_is_partly_unread_draws_nothing_before_the_answer() {
+    // Album 0 runs off the bottom of the view; its last item, off screen, is selected.
+    let mut a = album_app(40, 2);
+    fake::with(|h| h.pl_selected[35] = true);
+    a.event(host::EV_SELECTION, 0.0);
+    a.paint();
+    let h0 = header_row(&a, 0);
+    press(&mut a, h0, CTRL);
+    assert!(
+        !a.playlist.is_selected(0),
+        "not drawn selected: the toggle will clear the album"
+    );
+    assert_eq!(run(&mut a), ["PlSelectMod(0, 40, Toggle, Some(0))"]);
+    assert!(selected().is_empty(), "foobar2000 cleared it");
+    assert!(!a.playlist.is_selected(0));
+    // An album wholly on screen is still drawn at once.
+    let mut a = album_app(4, 3);
+    let h1 = header_row(&a, 1);
+    press(&mut a, h1, CTRL);
+    assert!(a.playlist.is_selected(4), "drawn at once");
+}
+
+#[test]
+fn queue_marks_are_read_when_the_app_is_made() {
+    fake::reset();
+    fake::with(|h| {
+        h.pl = (0..10).map(|i| format!("Item {i}")).collect();
+        h.pl_selected = vec![false; 10];
+        h.queue = vec![(4, 0)];
+    });
+    let a = App::new(1.0, 1100, 700);
+    assert_eq!(a.playlist.queue_place(4), Some(0));
+}
+
+#[test]
+fn an_error_inside_foobar2000_is_said_as_one_not_as_a_lock() {
+    let mut a = flat_app(3);
+    a.edit_done(EditKind::Remove, host::Edited::Failed);
+    assert_eq!(a.status_text(), EDIT_FAILED);
+    a.edit_done(EditKind::Paste, host::Edited::Failed);
+    assert_eq!(a.status_text(), EDIT_FAILED);
+    a.edit_done(EditKind::Remove, host::Edited::Done);
+    assert_ne!(a.status_text(), EDIT_FAILED);
 }

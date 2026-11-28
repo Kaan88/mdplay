@@ -1140,6 +1140,59 @@ static void check_queue_marks() {
     CHECK(queue_marks<entry>(nullptr, 5, 1, items, places, 8) == 0);
 }
 
+static void check_remove_selected() {
+    constexpr size_t none = std::numeric_limits<size_t>::max();
+    struct fake_playlist {
+        size_t active = 0, n = 5, selected = 2;
+        uint32_t mask = 0;
+        std::vector<std::string> calls;
+        size_t get_active_playlist() { return active; }
+        size_t playlist_get_item_count(size_t) { return n; }
+        size_t playlist_get_selection_count(size_t, size_t) { return selected; }
+        uint32_t playlist_lock_get_filter_mask(size_t) { return mask; }
+        void playlist_undo_backup(size_t) { calls.push_back("backup"); }
+        void playlist_remove_selection(size_t, bool crop) { calls.push_back(crop ? "crop" : "remove"); }
+    };
+    int copies = 0;
+    auto copy_ok = [&] { ++copies; return 1; };
+    // Removal: one undo step, then the removal.
+    fake_playlist pm;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, false) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"backup", "remove"}) && copies == 0);
+    // Locked: refused before any undo step, and a cut copies nothing.
+    pm = {};
+    pm.mask = 4;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, false) == -1);
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, true) == -1);
+    CHECK(pm.calls.empty() && copies == 0);
+    // Another lock bit does not refuse it.
+    pm = {};
+    pm.mask = 2;
+    CHECK(remove_selected(pm, none, true, 4u, copy_ok, false) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"backup", "crop"}));
+    // A cut copies first, then the undo step and the removal.
+    pm = {};
+    std::vector<std::string>* log = &pm.calls;
+    auto copy_logged = [&] { log->push_back("copy"); return 1; };
+    CHECK(remove_selected(pm, none, false, 4u, copy_logged, true) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"copy", "backup", "remove"}));
+    // A clipboard that was not set: nothing removed, no undo step, its answer returned.
+    pm = {};
+    CHECK(remove_selected(pm, none, false, 4u, [] { return -2; }, true) == -2);
+    CHECK(pm.calls.empty());
+    // Nothing selected, a crop of everything, no playlist: nothing.
+    pm = {};
+    pm.selected = 0;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, true) == 0);
+    pm = {};
+    pm.selected = 5;
+    CHECK(remove_selected(pm, none, true, 4u, copy_ok, false) == 0);
+    pm = {};
+    pm.active = none;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, false) == 0);
+    CHECK(pm.calls.empty() && copies == 0);
+}
+
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -1173,6 +1226,7 @@ int main() {
     check_remove_plan();
     check_paste_at();
     check_queue_marks();
+    check_remove_selected();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

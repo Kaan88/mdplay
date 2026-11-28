@@ -300,6 +300,29 @@ inline int32_t remove_plan(bool active, size_t n, size_t selected, bool crop, bo
     return locked ? -1 : 1;
 }
 
+// Removes the active playlist's selection (crop: everything else) as mdp_host_pl_remove and a cut
+// do, in this order: remove_plan over one active playlist read (0 or -1 returned before anything
+// changes, so a locked playlist is left no undo step); then, for a cut, `copy()` (its answer
+// returned unless it is 1: nothing removed when the clipboard was not set); then one undo step
+// (`playlist_undo_backup`) and the removal. `remove_mask` is the lock bit that refuses it.
+template<class Playlist, class Copy>
+int32_t remove_selected(Playlist& pm, size_t no_playlist, bool crop, uint32_t remove_mask, Copy copy, bool cut) {
+    const size_t pl = pm.get_active_playlist();
+    const bool active = pl != no_playlist;
+    const size_t n = active ? pm.playlist_get_item_count(pl) : 0;
+    const size_t selected = active ? pm.playlist_get_selection_count(pl, n) : 0;
+    const bool locked = active && (pm.playlist_lock_get_filter_mask(pl) & remove_mask) != 0;
+    const int32_t plan = remove_plan(active, n, selected, crop, locked);
+    if (plan != 1) return plan;
+    if (cut) {
+        const int32_t copied = copy();
+        if (copied != 1) return copied;
+    }
+    pm.playlist_undo_backup(pl);
+    pm.playlist_remove_selection(pl, crop);
+    return 1;
+}
+
 // Where a paste goes in a playlist of n items: after the focused item, at the end with no focus
 // (Columns UI's paste_at_focused_item).
 inline size_t paste_at(size_t focus, size_t n) {

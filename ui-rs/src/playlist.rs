@@ -1014,10 +1014,22 @@ impl Playlist {
         }
     }
 
-    /// Whether any of the items `first..first + count` is drawn selected: what a toggle of them
-    /// decides by, as far as the rows read can tell (the host decides over all of them).
-    pub fn any_selected(&self, first: usize, count: usize) -> bool {
-        (first..first.saturating_add(count).min(self.count)).any(|i| self.is_selected(i))
+    /// Whether any of the items `first..first + count` is selected, when every one of them is
+    /// known here (read with the rows on screen, or drawn by an overlay); None when one is not.
+    pub fn known_any_selected(&self, first: usize, count: usize) -> Option<bool> {
+        let end = first.saturating_add(count).min(self.count);
+        let read = self.sel_first..self.sel_first + self.sel.len();
+        let known = |i: usize| {
+            read.contains(&i)
+                || self
+                    .overlay
+                    .is_some_and(|o| !o.keep || (i >= o.first && i - o.first < o.count))
+        };
+        if (first..end).all(known) {
+            Some((first..end).any(|i| self.is_selected(i)))
+        } else {
+            None
+        }
     }
 
     /// The album whose header is at a point: its first item and how many items it holds. None off

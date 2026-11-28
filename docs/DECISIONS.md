@@ -2550,7 +2550,18 @@ UI instance on a hidden desktop, starts Play / Remove, Crop, Sort... / Cut Ctrl+
   next press or structural change, as a refused sort does (D-058). A clipboard foobar2000 could not
   set says "The items could not be put on the clipboard." No beep.
 - **The latch:** `MDP_EV_QUEUE` (D-088) is the ninth latched event kind; the latch's bits were a
-  `u8`, so it became a `u16` (the existing test caught the overflow).
+  `u8`, so it became a `u16`. The existing test caught the overflow only by accident (the ninth
+  bit wrapped onto the first); a test now latches every kind and a const assert keeps `LATCHED`
+  within the latch's bits.
+- **After review:** a tab strip with the keyboard (D-065) keeps every editing chord off the
+  playlist (a bare Delete there gives the keyboard back to the view and acts, as every plain key
+  does). A held Delete or Ctrl+Z repeats; only a key of mdplay's that opened something (the
+  palette) has its repeats held off. An exception inside foobar2000 answers -2, said as "foobar2000
+  could not change the playlist.", never as a lock. The lock is asked before the undo step, and a
+  cut copies before it (`remove_selected` in `pure.h`, tested). Not covered: a paste whose insert
+  foobar2000 refuses for a reason other than the add lock (another component's lock appearing
+  while the files are read) leaves an empty undo step, as the file drop's completion it shares
+  (`insert_notify`) and Default UI's own sort do; the lock is asked again just before.
 - **Measured** (D-085 to D-088 together, `vs-dui.ps1 -Items 20000 -Seconds 20 -Starts 3 -Runs 2`,
   one testbed, the build before then after): `ui_init` 13.50–15.47 ms before, 14.42–21.46 after,
   with Default UI's window slower in the second pair too (46–80 against 52–87 ms); nothing is added
@@ -2575,7 +2586,9 @@ view (DESIGN, "Input") and of STATE's "not built" list.
   drag (libPPUI's `OnButtonDown`: Ctrl starts a selection rectangle, not a drag). A press on an
   album's header makes the album the selection, with Shift adds it, with Ctrl toggles it (selected
   when none of it is, else cleared); its first item is focused and becomes the anchor. A plain
-  double click on a header plays its first item (foobar2000's default action); with Shift or Ctrl
+  double click on a header plays its first item (foobar2000's default action); a Ctrl press on a
+  header whose album is not wholly on screen draws nothing before foobar2000 answers (the toggle
+  depends on items not read); with Shift or Ctrl
   it only selects, as an item's Shift double click (D-052). A header press starts no drag (a drag
   of an album from its header is the queued "rows dragged out" work's, which owns `ui/rowdrag.rs`).
 - **How:** one new call, `mdp_host_pl_select_mod(first, count, mode, focus)` (Replace, Add,
@@ -2596,7 +2609,9 @@ Crop; Cut Ctrl+X, Copy Ctrl+C, and Paste Ctrl+V while the clipboard holds items 
 (checked once per opening, `mdp_host_pl_can_paste`); rules between. Default UI's Sort... (a dialog
 of its own) is left out. Their ids sit above any the shim answers (`0xFFFF_FF00` and up); choosing
 one lets the shim's menu go and runs the edit of D-085. When foobar2000 builds no menu, none is
-shown, as before.
+shown, as before; after review, an empty playlist's (no rows of foobar2000's) offers Paste alone
+while the clipboard holds items. The clipboard is read before the app is borrowed: reading it can
+pump sent messages into the window procedure.
 
 Why: Default UI's menu, read off a Default UI instance in the testbed on a hidden desktop, starts
 with exactly these (Paste was absent there because the clipboard held no items).
@@ -2610,8 +2625,8 @@ foobar2000's playback queue (1 is next) in the Playing column, in the accent, se
 item queued twice shows its first place; the playing row keeps the playing mark. The shim
 registers a `playback_queue_callback` that raises `MDP_EV_QUEUE`; the view reads the queue's
 entries in the active playlist (`mdp_host_pl_queue`, `queue_marks` in `pure.h`) on that event and
-on a structural playlist change (indexes move, another playlist is active), never on a paint, a
-load or a timer.
+on a structural playlist change (indexes move, another playlist is active), and once when the app
+is made; never on a paint, a load or a timer.
 
 Why: rule 1 (no polling) and D-008 (the queue is foobar2000's). The Playing column is the one
 Default UI's `%queue_index%` users put it in, and it is empty on every row but one.

@@ -929,13 +929,14 @@ collapsing groups.
 `_copy`, `_can_paste`, `_paste`, `_undo`, `_queue`). *Keys:* win.rs sends a key `key_down` first
 (the list keys, popups), then foobar2000's shortcuts (`mdp_host_key`), then `key_unclaimed`, which
 asks `edit_keys`: with the list keys, no popup open at the key (`popup_at_key`), no row or tab
-drag, rename or Layout Editing Mode, a bare Delete queues `PlRemove(false)`, Ctrl+X `PlCopy(true)`,
+drag, rename or Layout Editing Mode, no tab strip holding the keyboard (`focused_strip`), a bare Delete queues `PlRemove(false)`, Ctrl+X `PlCopy(true)`,
 Ctrl+C `PlCopy(false)`, Ctrl+V `PlPaste`, Ctrl+Z/Y `PlUndo`, Ctrl+A `PlSelectMod(0, n, Add, None)`.
 A shortcut the user bound to one of them wins. `run_edit` is the one place both runners (win.rs's
 `run_actions`, the tests' `apply_actions`) make the host call; `edit_done` turns a refusal into the
 status bar note a refused sort uses (`sort_note`: locked against removing or adding, the
 clipboard not set), cleared by the next press or structural playlist change. *In the shim:*
-removal and crop take `playlist_undo_backup` then `playlist_remove_selection`, after
+removal, crop and cut are `remove_selected` (`pure.h`): `playlist_undo_backup` then
+`playlist_remove_selection`, after
 `remove_plan` (nothing selected, or a crop of everything: nothing; `filter_remove`: -1 before
 any undo step). Copy is `ole_interaction::create_dataobject` of the selected handles and
 `OleSetClipboard` (no flush: the data object stays foobar2000's, as Default UI's and Columns UI's);
