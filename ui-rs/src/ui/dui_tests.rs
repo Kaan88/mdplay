@@ -632,8 +632,8 @@ fn the_playlists_menu_and_its_submenu_are_cut_out_of_the_elements() {
     a.paint();
     let top = a.ctx.as_ref().expect("the menu").menu(0).expect("a level");
     let top_bounds = top.drawn_bounds();
-    // Row 4 is Utilities (the rules fold away): open it.
-    let utilities = top.row_rect(4);
+    // Row 4 of foobar2000's is Utilities (the rules fold away), under mdplay's own: open it.
+    let utilities = top.row_rect(super::pledit::OWN_ROWS + 4);
     a.mouse_down(utilities.cx() as i32, utilities.cy() as i32);
     a.mouse_up(utilities.cx() as i32, utilities.cy() as i32);
     a.apply_actions();
