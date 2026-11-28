@@ -2773,6 +2773,7 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
             "Remove",
             // The playlist's own choice (D-058).
             "Group by",
+            "Hide tabs with one playlist",
             "Album art column",
             "Undo",
             "Redo",

@@ -192,3 +192,16 @@ fn locks_and_the_only_playlist_say_what_can_be_done() {
     assert!(!one.can_remove(0), "the only playlist stays");
     assert!(one.can_rename(0));
 }
+
+#[test]
+fn with_the_option_off_the_strip_shows_over_one_playlist_but_not_none() {
+    let mut p = read(1);
+    p.set_hide_single(false);
+    assert!(p.strip_shown());
+    let mut p = read(0);
+    p.set_hide_single(false);
+    assert!(!p.strip_shown());
+    let mut p = read(2);
+    p.set_hide_single(false);
+    assert!(p.strip_shown());
+}

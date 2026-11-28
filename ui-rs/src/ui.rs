@@ -781,6 +781,9 @@ pub struct App {
     /// What the tooltip shown at the last full paint covers, its shadow included: a hosted
     /// element's window is cut there as under a menu (D-064).
     tip_drawn: Option<Rect>,
+    /// The bubble drawn, fading in and out by the look's motion (D-130): a control's tip or the
+    /// seek bar's time under the pointer.
+    tip_fade: mdshared_ui::anim::Transient<tip::TipDrawn>,
 }
 
 impl App {
@@ -821,6 +824,7 @@ impl App {
             focus: mdshared_ui::focus::Focus::new(),
             popup_at_key: false,
             tip_drawn: None,
+            tip_fade: mdshared_ui::anim::Transient::new(),
             playlist: Playlist::default(),
             playlist_keys: false,
             show_playing_pending: false,
@@ -889,6 +893,8 @@ impl App {
         };
         // Grouped as chosen before the first load, so the start builds the groups once (D-058).
         app.playlist.set_grouping(app.view.grouping);
+        // The tab strip over one playlist, as chosen (D-132).
+        app.playlists.set_hide_single(app.view.hide_single_tab);
         app.skin = app.look.skin(app.system_accent, None);
         // The look's cover column (D-076), before the first load maps the groups for it.
         app.playlist.set_art_side(f32::from(app.look.art_column));
@@ -1499,6 +1505,8 @@ impl App {
         let seek_pos = self
             .seek_drag
             .unwrap_or_else(|| self.shown_position(seek_at));
+        // The bubble this frame: the seek bar's time under the pointer, else a control's tip.
+        let tip_want = self.tip_want(&lay);
         let status = self.status_text().to_string();
         let status_right = self.status_right(lay.order.w > 0.0);
         let (w, h) = (self.w, self.h);
@@ -2001,7 +2009,15 @@ impl App {
             f.input.draw_menu(&mut p, &skin.menu_pal, window);
         }
         // A tooltip over everything (D-064); it never shows with a popup or dialog open.
-        self.tip_drawn = App::paint_tip(&mut p, &self.tip, &pal, w, h);
+        self.tip_drawn = tip::paint_tip(
+            &mut p,
+            anim,
+            &mut self.tip_fade,
+            tip_want,
+            mo.fade,
+            &pal,
+            (w, h),
+        );
         if self
             .moving
             .ghost
@@ -2296,6 +2312,10 @@ impl App {
             self.hover = h;
             self.hover_split = split;
             self.hover_tab = tab;
+            self.dirty = true;
+        }
+        // The seek bar's time under the pointer follows it along the bar (D-131).
+        if h == Hit::Seek && self.seek_tip_on() {
             self.dirty = true;
         }
     }

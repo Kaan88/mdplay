@@ -2514,3 +2514,52 @@ activation re-reads); both stand otherwise. From an Opus review of ecc39ce.
 
 Would change it: the owner wanting covers re-read on every activation; a cheaper way to know a
 file changed (its time stamp read by the shim) if a re-read after 5 s away proves too costly.
+
+## D-130. Tooltips fade in and out, very fast, by the look's motion
+
+**2026-11-29.** Changes D-064's "a fade, left out to keep a tip one paint": the owner asked for
+a fade, "very fast and subtle". The bubble is the shared `overlay::Bubble::tip`, drawn through
+`Bubble::draw_presence` (opacity only, no rise) from a shared `anim::Transient` that holds it while
+it leaves. The motion is the look's `fade` (`fluent::FASTER`, 83 ms, linear; the toolkit's
+`anim::document::TIP` is the same 83 ms linear fade), scaled by the look's speed; Off, and the
+system's wish for less motion, show and hide it in one paint as before. A neighbour's tip that
+shows at once takes the bubble's place with no new entrance. At rest the pixels are D-064's, so
+the existing tip shots are unchanged. Cost: the frames are the animator's (`end_frame`), so the
+one-shot frame timer runs only for the 83 ms each way and is not armed once it has settled
+(tested: `a_tip_fades_in_and_out_quickly_and_no_frame_is_asked_once_it_has`). While a bubble is
+drawn or leaving, the hosted elements stay cut under it and neither the spectrum nor the seek bar
+paints alone. Would change it: the owner wanting no fade, or a slower one apart from the menus'
+speed.
+
+## D-131. The seek bar's time under the pointer; the volume's wheel checked
+
+**2026-11-29.** The roadmap's "a tooltip with the time under the pointer" (D-064 named it as what
+would extend tips). While a track plays that foobar2000 calls seekable and has a length, the
+pointer on the bar shows the time a click there would seek to (`fmt_time` of `seek_pos_at`, the
+press's own map) in the tooltip's bubble, under the bar (above at the window's foot), at once, with
+no hover wait (a readout, as players show it), following the pointer along the track. A drag shows
+the time it holds, placed over the thumb rather than at the pointer, so a pointer outside the
+window (or a leave posted while the button drags) keeps it where the seek will go; it goes with the
+release. None while stopped, over a stream with no length, with a popup or dialog open, in Layout
+Editing Mode or during a volume drag. It fades as D-130's. Not the shared `seek::SeekBar`:
+mdplay's bar is its own (D-043) and the time must be the press's; the placement is
+`seek::hover_tip`'s (a 1 px anchor at the pointer). Cost: a whole paint per pointer move over the
+bar, input only; while it shows the bar's steps are whole-window paints at least `WHOLE_STEP` apart,
+as under any tip (D-064). No timer.
+
+The volume's wheel was checked in the testbed: three notches down took 0 dB to -6.0 dB, 2 dB a
+notch as the toolbar's rule says. Nothing to fix. The toolkit's `Slider::wheel` at the pin has no
+finer step with Shift, so none is added here.
+
+## D-132. The tab strip over one playlist, a choice in the layout menu
+
+**2026-11-29.** Default UI's playlist tabs can hide when there is one playlist. D-037 always hid
+mdplay's strip over one playlist; that stays the default, so nothing anyone sees changes. The
+layout menu on the playlist's pane (Layout Editing Mode) has "Hide tabs with one playlist", checked
+by default, after Group by; unchecked, the strip shows over a single playlist too (a tab, the
+playing triangle, its menu; the only playlist is still never removed). It is the view's choice, as
+the grouping is (D-059): no undo step, saved in `mdplay-view` as `single-tab show` only when off,
+so an older text reads back the same and anything else is the default. The rows move under the
+strip and are read again when it comes or goes. Would change it: the owner wanting the strip shown
+over one playlist by default (the brief said "default off"; it would flip `View::default` and
+`Playlists::new`, and change every one-playlist shot), or the choice in the tabs' own menu as well.

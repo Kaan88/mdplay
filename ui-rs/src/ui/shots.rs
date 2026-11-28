@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 221] = [
+const NAMES: [&str; 223] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -232,6 +232,8 @@ const NAMES: [&str; 221] = [
     "focus-ring-stack",
     "tip-head",
     "tip-status",
+    "seek-tip",
+    "playlist-single-tab",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -969,6 +971,30 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
     let bar = a.geom().status;
     rest(&mut a, bar.x + 60.0, bar.cy());
     shot("tip-status", &mut a);
+    // The seek bar's time under the pointer (D-131): over the bar at a third of the track, at
+    // once, under the bar and following the pointer.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    let seek = a.geom().seek;
+    let track = seek.inset(6.0);
+    hover_at(&mut a, track.x + track.w / 3.0, seek.cy());
+    assert!(a.tip_fade_shows(), "the seek time shows");
+    shot("seek-tip", &mut a);
+    // The tab strip over one playlist, with the layout menu's option off (D-132).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(&["Albums"], 0, 0);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    assert_eq!(a.pls_strip_rect(), None, "hidden by default, as before");
+    a.edit_command(crate::playlist::ELEMENT, super::edit::CMD_SINGLE_TAB);
+    assert!(
+        a.pls_strip_rect().is_some(),
+        "the strip over the one playlist"
+    );
+    shot("playlist-single-tab", &mut a);
 }
 
 /// Paints a state and returns the time of a second, warm paint in milliseconds (the first one

@@ -509,6 +509,8 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
   the knob on top of that only while the pointer is over the seekbar or a drag is in progress. A drag
   shows the position; the seek is sent on release, and a drag only starts while playing a track that
   foobar2000 says is seekable, so a non-seekable stream moves nothing.
+  While the pointer is on the bar, or a drag holds it, the time there shows in a tooltip bubble under
+  the bar, at once and following the pointer (a drag's over the thumb); `tip::seek_tip`, D-131.
 - **Menu (≡):** Edit layout, Look... (the look's dialog), Preferences, Switch to Default UI
   (opens Preferences > Display, because the core has no API to set the module), Exit.
 - Both menus close when the window loses activation, as foobar2000's do (D-062).
@@ -1010,7 +1012,9 @@ reloaded, and the geometry of both views: tabs (`tab_w`, `tab_rect`, `tab_at`, `
 window (`playlists/tests.rs`).
 
 `ui/pltabs.rs` is the window's part. `strip_split` takes the strip (`layout::TAB_H`) off the top
-of the playlist element when `strip_shown`; `playlist_rect` is what is left. `sync_playlists`
+of the playlist element when `strip_shown` (two playlists or more; one too with the layout menu's
+"Hide tabs with one playlist" off, D-132: `Playlists::set_hide_single`, saved as the view's
+`single-tab show`, `App::set_hide_single_tab`); `playlist_rect` is what is left. `sync_playlists`
 loads, and when the names or their order changed closes the tabs' menu and forgets the press,
 the right and middle presses, the rename and the drop target; it reveals the active tab and
 row, and reloads the view when the strip came or went (its rows moved, and a removal may bring
@@ -1516,7 +1520,12 @@ held button, a popup or dialog, a rename, a drag or while editing) and gives it 
 hide it too. win.rs's `sync_tip` (end of `sync_window`) arms the one-shot `TIP_ID` for
 `tip_deadline`, moves it and kills it when nothing waits (`tip_change`); `WM_TIMER` calls
 `tip_due`. The delay is `SPI_GETMOUSEHOVERTIME`, read at create and on `WM_SETTINGCHANGE`.
-`paint_tip` draws `Bubble::tip` last and keeps its bounds (`tip_drawn`), which `popup_cuts` cuts
-out of the hosted elements; `vis_alone` and `seek_alone` are false while a tip shows. The name and
+`tip::paint_tip` draws `Bubble::tip` last through `Bubble::draw_presence`: the bubble a frame
+wants (`tip_want`: the seek bar's time, D-131, else the tip that shows) goes into a shared
+`anim::Transient` (`tip_fade`) that fades it in and out by the look's `fade` motion (83 ms linear
+at Fluent, scaled by the speed; Off shows and hides it in one paint), D-130. Its frames are the
+animator's, so a timer runs only while it fades. It keeps the bounds drawn (`tip_drawn`, the
+presence bounds), which `popup_cuts` cuts out of the hosted elements while the bubble is alive;
+`vis_alone` and `seek_alone` are false while one is drawn or shows (`tip_over_window`). The name and
 room each paint uses are shared with the tip (`pltabs::tab_label`, `list_label`,
 `stack_tab_label`), so a tip shows exactly when the text is cut.

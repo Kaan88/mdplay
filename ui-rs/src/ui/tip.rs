@@ -4,11 +4,24 @@
 //! the pointer leaves it); the bubble is shared `overlay::Bubble::tip`, drawn by mdplay over
 //! everything. win.rs arms one one-shot timer for a tip that waits (`tip_deadline`) and none
 //! otherwise, so a pointer at rest costs nothing.
+//!
+//! The bubble fades in and out by the look's quickest motion (D-130), held by the shared
+//! `anim::Transient` while it leaves; its frames ride the animator's one-shot frame timer, so a
+//! timer runs only while it fades. The seek bar's time under the pointer (D-131) is drawn in the
+//! same bubble, with no wait, while the pointer is over the bar or drags it.
 
 use super::*;
 use crate::layout::Node;
+use mdshared_ui::anim::{Animator, Motion, Transient};
 use mdshared_ui::overlay::Bubble;
-use mdshared_ui::tooltip::{Over, Tooltip};
+use mdshared_ui::tooltip::Over;
+
+/// What the bubble says and what it is placed against.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct TipDrawn {
+    pub text: String,
+    pub anchor: Rect,
+}
 
 /// What has a tip: a control, or a text the window cuts off.
 #[derive(Clone, PartialEq, Debug)]
@@ -243,25 +256,73 @@ impl App {
         p.measure(face, size, s)
     }
 
-    /// The tip that shows, drawn over everything: the shared bubble under its control (above it
-    /// at the window's foot), held inside the window.
-    /// Returns what it covers, its shadow included, for the hosted elements' cuts.
-    pub(super) fn paint_tip(
-        p: &mut Painter,
-        tip: &Tooltip<TipKey>,
-        pal: &Palette,
-        w: f32,
-        h: f32,
-    ) -> Option<Rect> {
-        let o = tip.shown()?;
-        let bubble = Bubble::tip(p, &o.text, o.anchor, w, h);
-        bubble.draw(p, pal);
-        Some(bubble.bounds())
+    /// Whether the seek bar has a time to show under the pointer: a track that plays, can be
+    /// sought and has a length (D-131).
+    pub(super) fn seek_tip_on(&self) -> bool {
+        self.st.play.playing && self.st.play.seekable && self.st.length > 0.0
+    }
+
+    /// The seek bar's time under the pointer while it is over the bar or drags it: where a click
+    /// there would go, or where the drag is. Its anchor is a one pixel column at the pointer, held
+    /// on the bar's track, so the bubble follows the pointer under the bar (above it at the
+    /// window's foot), as the shared `seek::hover_tip` places one.
+    fn seek_tip(&self, lay: &Lay) -> Option<TipDrawn> {
+        if !self.seek_tip_on() || self.popup_open() || self.editing || self.vol_drag {
+            return None;
+        }
+        if lay.seek.w <= 0.0 || lay.seek.h <= 0.0 {
+            return None;
+        }
+        let track = lay.seek.inset(6.0);
+        let (x, secs) = match self.seek_drag {
+            // Over the time the drag holds, where the thumb is: the pointer may have left the
+            // window (a leave forgets where it was) while the button still drags the bar.
+            Some(secs) => {
+                let f = (secs / self.st.length).clamp(0.0, 1.0) as f32;
+                (track.x + track.w * f, secs)
+            }
+            // The pointer itself on the bar, not a hover left from before.
+            None => {
+                let (x, y) = self.last_pointer;
+                if self.hover != Hit::Seek || !lay.seek.contains(x, y) {
+                    return None;
+                }
+                (x, self.seek_pos_at(lay, x)?)
+            }
+        };
+        let x = x.clamp(track.x, track.right().max(track.x));
+        Some(TipDrawn {
+            text: fmt_time(secs),
+            anchor: Rect::new(x, lay.seek.y, 1.0, lay.seek.h),
+        })
+    }
+
+    /// The bubble this frame wants: the seek bar's time, else the tip that shows.
+    pub(super) fn tip_want(&self, lay: &Lay) -> Option<TipDrawn> {
+        self.seek_tip(lay).or_else(|| {
+            self.tip.shown().map(|o| TipDrawn {
+                text: o.text.clone(),
+                anchor: o.anchor,
+            })
+        })
+    }
+
+    /// Whether a bubble is drawn or about to be: a frame of the spectrum or of the seek bar alone
+    /// would draw over it (D-064).
+    pub(super) fn tip_over_window(&self) -> bool {
+        self.tip_drawn.is_some() || self.tip.shown().is_some()
     }
 
     /// The tip shown at the last full paint, as the hosted elements' cuts take it.
     pub(super) fn tip_cut(&self) -> Option<Rect> {
-        self.tip_drawn.filter(|_| self.tip.shown().is_some())
+        self.tip_drawn.filter(|_| self.tip_fade.alive().is_some())
+    }
+
+    /// Whether a bubble is drawn after the next paint, for the shot runner.
+    #[cfg(test)]
+    pub(super) fn tip_fade_shows(&mut self) -> bool {
+        self.paint();
+        self.tip_drawn.is_some()
     }
 
     /// The text of the tip that shows, for the tests.
@@ -269,6 +330,31 @@ impl App {
     pub(super) fn tip_shown(&self) -> Option<&str> {
         self.tip.shown().map(|o| o.text.as_str())
     }
+}
+
+/// The bubble drawn over everything, fading in and out by `motion` (D-130): `want` is what the
+/// frame shows, none to let the one drawn fade out. The shared bubble under its anchor (above it
+/// at the window's foot), held inside the `size` window; at rest it is `Bubble::draw`'s pixels,
+/// and with motion off it comes and goes in one paint. Returns what it covers at any presence,
+/// its shadow included, for the hosted elements' cuts; none once it has gone.
+pub(super) fn paint_tip(
+    p: &mut Painter,
+    anim: &mut Animator,
+    fade: &mut Transient<TipDrawn>,
+    want: Option<TipDrawn>,
+    motion: Motion,
+    pal: &Palette,
+    (w, h): (f32, f32),
+) -> Option<Rect> {
+    *fade = std::mem::take(fade).with_motion(motion, motion);
+    match want {
+        Some(t) => fade.show(t),
+        None => fade.hide(),
+    }
+    let (t, presence) = fade.frame(anim, "tip")?;
+    let bubble = Bubble::tip(p, &t.text, t.anchor, w, h);
+    bubble.draw_presence(p, pal, presence);
+    Some(bubble.presence_bounds())
 }
 
 /// The part of `a` inside `b` (`a` itself when they do not meet): a tab half past its strip is
