@@ -120,6 +120,8 @@ component's commands, Spotify via foo_librespot.
   another playlist's tab or manager row (D-037)
 - [x] Right-click menu from `contextmenu_manager` (the playlist's, S2b)
 - [x] Playlist tabs over the view and the `playlists` manager element (D-037)
+- [x] The Album art and Now playing panes drawn by mdplay; the art column hidden or sized from the
+      layout menu; covers re-read on a new track and on activation; small covers scaled up (D-066 to D-068)
 
 ### The look (D-024), before the rest of Phase 3
 The owner's look from `mockup/html`, as a setting with their choice as the default. In order:

@@ -1390,7 +1390,7 @@ fn typed(ch: char) -> bool {
 /// borrowed (a re-entrant call) or not made yet.
 fn deliver_focus() {
     if let Some(on) = FOCUS.get()
-        && with_app(|a| a.set_focused(on)).is_some()
+        && with_app(|a| a.focus_changed(on)).is_some()
     {
         FOCUS.set(None);
     }

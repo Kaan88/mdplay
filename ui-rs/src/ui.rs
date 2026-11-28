@@ -26,6 +26,7 @@ mod edit;
 mod find;
 mod frost;
 mod motion;
+mod panes;
 mod pltabs;
 mod rowdrag;
 mod seek;
@@ -727,6 +728,13 @@ pub struct App {
     dui: dui::Hosted,
     /// mdplay's own spectrum and peak meter (D-040).
     vis: vis::Vis,
+    /// The Album art and Now playing panes (D-066).
+    panes: panes::Panes,
+    /// A right press on the Album art pane, whose release opens its menu.
+    pane_right: bool,
+    /// The Album art pane's menu is the one `ctx` shows, and how many have opened.
+    pane_menu: bool,
+    pane_menu_gen: u32,
     pub pending: Vec<Action>,
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
@@ -816,8 +824,14 @@ impl App {
             palette: None,
             dui: dui::Hosted::default(),
             vis: vis::Vis::default(),
+            panes: Default::default(),
+            pane_right: false,
+            pane_menu: false,
+            pane_menu_gen: 0,
         };
         app.skin = app.look.skin(app.system_accent, None);
+        // The look's cover column (D-066), before the first load maps the groups for it.
+        app.playlist.set_art_side(f32::from(app.look.art_column));
         app.lay.set_gap(app.skin.depth.split_gap());
         app.read_reduced_motion();
         app.apply_motion();
@@ -953,6 +967,8 @@ impl App {
     /// Reads the playlist rows the view shows now; true when something drawn changed.
     fn reload_playlist(&mut self) -> bool {
         let changed = self.playlist.load(self.playlist_rect());
+        // The panes' covers at the panes' sizes now (D-066): a resize, a tab, a new tree.
+        self.panes_ask();
         // A view that scrolled under a row drag (the wheel, its edge steps) moves its marker to
         // the rows now under the pointer, where the release will drop.
         self.row_drag_mark();
@@ -1121,6 +1137,10 @@ impl App {
             }
             self.title = title;
         }
+        // The panes' tracks and text; their covers are asked for by the load below (D-066).
+        if !tick {
+            self.panes_read(play.playing);
+        }
         // The playlists first: their strip showing or going moves the rows.
         self.sync_playlists();
         if self.reload_playlist() {
@@ -1160,6 +1180,7 @@ impl App {
             && self.bar_menu.is_none()
             && self.pls_menu.is_none()
             && self.tool_menu.is_none()
+            && !self.pane_menu
         {
             match kind {
                 // The menu describes a selection that is gone: its commands would act on another.
@@ -1208,7 +1229,12 @@ impl App {
             host::EV_SELECTION | host::EV_TRACK_INFO => {}
             // Art jobs finished: install what is ready. Nothing is asked for here; a lost event
             // costs one load, not a thumbnail (D-021 §4.4).
-            host::EV_ART => art_dirty = self.playlist.art_finished(self.playlist_rect()),
+            host::EV_ART => {
+                art_dirty = self.playlist.art_finished(self.playlist_rect());
+                art_dirty |= self.panes_art_finished();
+            }
+            // A new track's cover is read again, the same file's too (D-067).
+            host::EV_NEW_TRACK => self.panes_new_track(),
             _ => {}
         }
         // The time's own event moves the position and the status bar, as the tick does. The
@@ -1216,6 +1242,7 @@ impl App {
         // alone; a switch of the active one comes with its own EV_PLAYLIST.
         if kind == host::EV_TIME {
             self.tick();
+            self.panes_time();
         } else if kind == host::EV_PLAYLISTS {
             self.sync_playlists();
         } else {
@@ -1623,6 +1650,8 @@ impl App {
             edit_playlist_width: self.editing.then_some(self.edit_playlist_width),
             dui: &self.dui,
             vis: &self.vis.levels,
+            panes: &self.panes,
+            playing: self.st.play.playing,
             dui_hidden: self.editing || self.look_form.is_some(),
         };
         paint_layout(
@@ -1857,6 +1886,9 @@ impl App {
         if self.ctx.is_some() && self.tool_menu.is_some() {
             return Some(MenuKey::ToolItems(self.tool_menu_gen));
         }
+        if self.ctx.is_some() && self.pane_menu {
+            return Some(MenuKey::Pane(self.pane_menu_gen));
+        }
         if self.ctx.is_some() {
             return Some(match self.bar_menu {
                 Some(i) => MenuKey::Bar(i, self.ctx_gen),
@@ -1930,6 +1962,7 @@ impl App {
         self.pls_right = None;
         self.pls_middle = None;
         self.tool_right = None;
+        self.pane_right = false;
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -2825,6 +2858,7 @@ impl App {
             // Its release must not act on a press from before the palette opened.
             self.pls_right = None;
             self.tool_right = None;
+            self.pane_right = false;
             self.right_armed = false;
             let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
             self.palette_right_press(x, y);
@@ -2834,6 +2868,7 @@ impl App {
         // A right press whose release was never seen is not this one's.
         self.pls_right = None;
         self.tool_right = None;
+        self.pane_right = false;
         if self.rename_press_outside(x, y) {
             return;
         }
@@ -2874,7 +2909,7 @@ impl App {
         {
             return;
         }
-        if self.pls_right_down(x, y) || self.tool_right_down(x, y) {
+        if self.pls_right_down(x, y) || self.tool_right_down(x, y) || self.pane_right_down(x, y) {
             return;
         }
         let Some(r) = self.playlist_rect() else {
@@ -2935,7 +2970,7 @@ impl App {
             }
             return;
         }
-        if self.pls_right_up(x, y) || self.tool_right_up(x, y) {
+        if self.pls_right_up(x, y) || self.tool_right_up(x, y) || self.pane_right_up(x, y) {
             return;
         }
         if !armed {
@@ -3022,6 +3057,7 @@ impl App {
         self.ctx_gen = generation;
         self.pls_menu = None;
         self.tool_menu = None;
+        self.pane_menu = false;
         self.menu = None;
         self.dirty = true;
         true
@@ -3030,7 +3066,10 @@ impl App {
     /// Closes the menu and releases the one the shim keeps.
     pub fn close_context(&mut self) {
         // The playlists' and the toolbar's own menus: nothing of them is the shim's.
-        if self.pls_menu.take().is_some() || self.tool_menu.take().is_some() {
+        if self.pls_menu.take().is_some()
+            || self.tool_menu.take().is_some()
+            || std::mem::take(&mut self.pane_menu)
+        {
             if self.ctx.take().is_some() {
                 self.dirty = true;
             }
@@ -3062,6 +3101,11 @@ impl App {
             self.run_tool_menu(target, id);
             return;
         }
+        if std::mem::take(&mut self.pane_menu) {
+            self.ctx = None;
+            self.pane_command(id);
+            return;
+        }
         self.ctx = None;
         if self.bar_menu.take().is_some() {
             self.bar.shown = false;
@@ -3082,6 +3126,7 @@ impl App {
         self.pls_right = None;
         self.pls_middle = None;
         self.tool_right = None;
+        self.pane_right = false;
         self.palette_close();
         self.close_context();
         self.close_edit_menu();
@@ -3750,6 +3795,9 @@ struct Elems<'a> {
     dui_hidden: bool,
     /// The spectrum's levels (D-040).
     vis: &'a crate::spectrum::Levels,
+    /// The Album art and Now playing panes (D-066), and whether a track plays.
+    panes: &'a panes::Panes,
+    playing: bool,
 }
 
 fn paint_playlist(
@@ -3782,6 +3830,10 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Ski
         }
         Some(s) if s.element == crate::spectrum::ELEMENT => {
             crate::spectrum::paint(p, r, el.vis, skin)
+        }
+        Some(s) if s.element == panes::ART_ELEMENT => panes::paint_art(p, r, el.panes, skin),
+        Some(s) if s.element == panes::NOW_ELEMENT => {
+            panes::paint_now(p, r, el.panes, el.playing, skin)
         }
         Some(s) if dui::guid_of(&s.element).is_some() => panel(
             p,

@@ -497,7 +497,8 @@ The area between the seekbar row and the status bar is mdplay's layout: a tree i
 `ui-rs/src/layout.rs` of
 
 - **`Slot`** — one element, by id (`"playlist"`, `"album-art"`, ...). Until the elements
-  themselves exist it draws as a placeholder panel with the element's name.
+  themselves exist it draws as a placeholder panel with the element's name (`console` and
+  `properties` still do; `album-art` and `now-playing` are drawn, D-066).
 - **`Tabs`** — a stack of slots with one `active`; a strip over the active slot. Only slots go in
   a stack; a split inside a tab is not offered.
 - **`Split`** — horizontal or vertical children, each with a fraction of the split's extent and a
@@ -515,7 +516,7 @@ together so the children still fill the area instead of overflowing it. Solving 
 twice gives the same rectangles, so nothing repaints unless the tree or the area changed.
 
 **Drawing.** `App::paint` fills the main area with the tree: a slot draws its element — the playlist
-its rows (next section) — and every other element is still a placeholder `BAR` panel with a `LINE`
+its rows (next section), the panes theirs (D-066) — and every other element is still a placeholder `BAR` panel with a `LINE`
 frame and its title centred in `MUTED` (the card's page, with Cards); a tab stack is a 26 px strip (`TAB_H`) over the active slot,
 its tabs at most 120 px wide (`TAB_W`) and shrinking evenly when the strip is narrow, the active one
 filled with `BG` and underlined in `ACCENT`, a tab under the pointer filled with `HOVER` and in
@@ -944,7 +945,11 @@ D-021. Code: `ui-rs/src/art.rs` (decode, fit, the cache), `playlist.rs` (`art_st
 **Where it is.** A grouped view whose width holds both the 100 px column and the five columns'
 minimums (`columns_min`) puts the column at the left; header rows still span the whole width, item
 and pad rows start their cells at 100 px. The cover is 88 px square (`ART_SIZE`), 6 px in
-(`ART_PAD`), drawn from the album's first item row down, letterboxed when it is not square. Every
+(`ART_PAD`), drawn from the album's first item row down, letterboxed when it is not square. Its size
+is the look's `art-column` (D-066): Hidden, 64, 88 (the default) or 128 from the layout menu on the
+playlist's pane, any of 32 to 256 from a look file; `Playlist::set_art_side` maps the groups again,
+since the pad rows follow the column's height (`art_rows`). A cover is drawn with `art::contain`, so
+one smaller than the square is scaled up (D-068). Every
 group is at least `1 + ART_ROWS` rows (5 rows of 22 px hold 6 + 88 + 6): an album shorter than that
 gets `Row::Pad` rows after its tracks. `RowMap::grouped(count, starts, min_rows)` keeps one first
 row per group, so a row lookup stays a binary search; `min_rows` 0 is the map without art, exactly
@@ -975,7 +980,7 @@ call it. The queue and the results table are in `pure.h`, tested by `pure_test.c
 RGBA), PNG by the shared `decode_png_rgba`, anything else no art. Over 16 MiB of bytes or 4096x4096
 pixels is no art; a JPEG's size is checked from its header before any pixel is decoded, a PNG's
 by the shared decoder. `fit` keeps the aspect and
-never enlarges (a cover smaller than the square is drawn at its own size, centred); `scale_area` is a box filter over premultiplied alpha, so transparent pixels add no
+never enlarges the thumbnail (a cover smaller than the square is scaled up when drawn, D-068); `scale_area` is a box filter over premultiplied alpha, so transparent pixels add no
 colour.
 
 **The cache.** `ArtCache` is keyed by the header text and holds an entry per key: asked (with the id
@@ -983,7 +988,43 @@ and size), a thumbnail, or missing (no art; not asked again while the entry is h
 polls every asked id; `take_finished` installs what is done and repaints only when one of them is on
 screen. Entries are evicted least recently drawn first past 4 MiB of thumbnails (about 130 covers at 100%)
 or past `CACHE_ENTRIES` entries, since a missing one costs no bytes.
-Nothing is stored across restarts, so a cover changed on disk shows after a restart.
+Nothing is stored across restarts. `mark_stale` (on the window's activation, D-067) makes every key
+held wanted again: drawn as it is, asked again when next on screen, its answer replacing it (a
+`Missing` replacing an `Art` gives its bytes back).
+
+## The Album art and Now playing panes
+
+D-066, D-067, D-068. Code: `ui-rs/src/ui/panes.rs` (state, reads, menus, paint), its tests in
+`ui/panes_tests.rs`; `art.rs` (`contain`, `ArtCache::mark_stale`); the shim's
+`mdp_host_art_request_track` in `host.cpp`.
+
+**State.** `Panes` holds two `TrackArt`s, the playing track's and the focused one's, plus the Album
+art pane's subject and caption and the Now playing pane's five lines. A `TrackArt` knows the track
+it is about now (`%path%|%subsong%`), the last answer and the track it was for, the jobs on their
+way, and whether a re-read is due. `shown()` is the cover, "no art", or nothing yet; the last cover
+stays while the next track's is on its way.
+
+**Reading.** `panes_read` runs in `read_state` after every foobar2000 event but the timer's tick:
+the playing key, the subject (`art-pane`: the playing track, else the focused item; or the focused
+item always), the subject's key and caption, and the Now playing lines when that pane shows (else
+marked stale and read when it shows). `panes_ask` runs in every playlist load (events, resizes, tab
+and tree changes): it asks each `TrackArt` for a cover at the size the pane draws it, in 64 px
+device steps up to 512, and a 64 px one for the accent when no pane shows the playing cover and the
+art column has none. `MDP_EV_ART` takes the answers (`panes_art_finished`); `MDP_EV_NEW_TRACK` and
+the window's activation (`focus_changed`) ask again for the same track (D-067). `MDP_EV_TIME` reads
+the Now playing pane's stream and time lines while it shows and a track plays (`panes_time`).
+
+**Drawing.** `paint_art`: the bars' tone (so the backdrop frosts it), a square 16 px in at the top
+holding the cover (`art::contain`, the look's corners plus 2, the prototype's shadow), the album and
+artist under it when the pane is tall enough; a field with a note for "no art", the note and "No
+track" with no subject. `paint_now`: the page, a 110 px cover 14 px down and 16 in (dropped when the
+text would have under 140 px), then the five lines at 17 semibold, 13, and three of 12 muted, each
+elided; "Nothing playing" when stopped.
+
+**Menus.** A right click on the Album art pane opens its own menu (`pane_menu`, a cascade in `ctx`
+like the toolbar's): the playing track (selected when stopped) or the selected track. The layout
+menu adds, before Undo, "Album art shows" on that pane and "Album art column" (Hidden, Small 64,
+Medium 88, Large 128) on the playlist's. Both write the look and save it (`pane_command`).
 
 ## The right-click menu
 

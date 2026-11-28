@@ -323,6 +323,8 @@ impl App {
             self.lay.set_gap(self.skin.depth.split_gap());
             self.reload_playlist();
         }
+        // The cover column's size or its hiding, from a look file too (D-066).
+        self.apply_art_column();
         self.apply_motion();
         // The strip comes or goes with the seek bar's place, its text read or dropped at once.
         if self.skin.seek != old.seek {
@@ -346,7 +348,8 @@ impl App {
     /// one when the playing album is known to have none; true when the accent changed. While
     /// its cover is still on its way, the last accent stays.
     pub(super) fn update_cover(&mut self) -> bool {
-        let Some((key, art)) = self.playlist.playing_cover() else {
+        // The art column's cover of the playing album, else the playing track's own (D-066).
+        let Some((key, art)) = self.playlist.playing_cover().or_else(|| self.pane_cover()) else {
             return false;
         };
         if self.cover.as_ref().is_some_and(|(k, _)| k == key) {

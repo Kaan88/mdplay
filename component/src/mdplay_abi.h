@@ -311,6 +311,14 @@ void    mdp_host_vis_close(void);
 // when the item does not exist or size is out of range. The newest job runs first.
 int32_t mdp_host_art_request(int32_t item, int32_t size);
 
+// Main thread. The same job for a track rather than a playlist item (the Album art and Now playing
+// panes, and the cover accent): MDP_ART_PLAYING the track playing now (paused counts),
+// MDP_ART_FOCUS the active playlist's focused item. The job's id, answered and taken as
+// mdp_host_art_request's are; 0 when there is no such track, `which` is neither, or size is out
+// of range.
+enum mdp_art_track { MDP_ART_PLAYING = 0, MDP_ART_FOCUS = 1 };
+int32_t mdp_host_art_request_track(int32_t which, int32_t size);
+
 // Main thread. A finished job's result, then forgotten. 1: the thumbnail, `*w` x `*h` (each 1..size,
 // at least one of them == size unless the picture is smaller), RGBA straight alpha, rows packed
 // (stride w*4), copied into `rgba` (cap bytes, at least size*size*4). 0: no art (none found,

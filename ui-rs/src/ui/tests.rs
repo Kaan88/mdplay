@@ -1911,9 +1911,9 @@ fn no_menu_from_the_scrollbar_or_outside_the_playlist() {
     a.right_down(x, y);
     a.right_up(x, y, false);
     assert!(queued(&a).is_empty(), "{:?}", queued(&a));
-    // The album art beside the playlist.
-    a.right_down(60, 300);
-    a.right_up(60, 300, false);
+    // The status bar under the panes (the album art pane has a menu of its own, D-066).
+    a.right_down(60, 690);
+    a.right_up(60, 690, false);
     assert!(queued(&a).is_empty(), "{:?}", queued(&a));
     assert!(a.ctx.is_none());
 }
@@ -2281,8 +2281,8 @@ fn a_right_press_elsewhere_in_the_playlist_closes_the_menu_and_opens_a_new_one_t
     assert_eq!(fake::with(|h| h.ctx_kept), Some(a.ctx_gen));
     // A right press outside the playlist only closes it: nothing is armed.
     let first = a.ctx_gen;
-    a.right_down(60, 300);
-    a.right_up(60, 300, false);
+    a.right_down(60, 690);
+    a.right_up(60, 690, false);
     assert!(a.ctx.is_none());
     assert_eq!(
         queued(&a),
@@ -2756,6 +2756,7 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
             "Cut",
             "Paste",
             "Remove",
+            "Album art column",
             "Undo",
             "Redo",
             "Reset to default layout...",

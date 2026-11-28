@@ -44,9 +44,9 @@ const MAX_TEXT: usize = 256;
 const GUTTER: f32 = 16.0;
 /// The blank margin around an album's cover, inside its column (logical px, D-021).
 pub const ART_PAD: f32 = 6.0;
-/// The square a cover is fitted inside (logical px).
+/// The square a cover is fitted inside (logical px), unless the look sets another (D-066).
 pub const ART_SIZE: f32 = 88.0;
-/// What the cover column takes from the left of every track and pad row.
+/// What the cover column takes from the left of every track and pad row, at [`ART_SIZE`].
 pub const ART_COL: f32 = ART_SIZE + 2.0 * ART_PAD;
 /// The width the five columns need before they are cut: their fixed widths, the two flexible ones
 /// at their minimum and the scrollbar's band. A view narrower than this plus [`ART_COL`] keeps the
@@ -62,10 +62,16 @@ fn columns_min() -> f32 {
     fixed + 2.0 * columns::FLEX_MIN + GUTTER
 }
 
-/// Whether a view `w` wide (less the scrollbar's band) has room for the covers beside the five
-/// columns. The one test both the map (pad rows) and the paint use.
-fn art_room(w: f32, gutter: f32) -> bool {
-    w - gutter >= ART_COL + columns_min()
+/// Whether a view `w` wide (less the scrollbar's band) has room for a cover column `col` wide
+/// beside the five columns. The one test both the map (pad rows) and the paint use; a hidden
+/// column (0) never has room.
+fn art_room(w: f32, gutter: f32, col: f32) -> bool {
+    col > 0.0 && w - gutter >= col + columns_min()
+}
+
+/// The rows a cover column `col` wide asks of an album at least under its header.
+fn art_rows(col: f32) -> usize {
+    (col.max(0.0) / ROW_H).ceil() as usize
 }
 
 /// Rows a group has under its header at least, so a cover is never cut by the next album's
@@ -75,6 +81,7 @@ fn art_room(w: f32, gutter: f32) -> bool {
 pub const COVER_SHADOW: [Shade; 1] = [Shade::new(0.0, 2.0, 8.0, 0.5)];
 /// A soft cover's corners at most: the prototype's `min(var(--r), 6px)`.
 pub const COVER_RADIUS: f32 = 6.0;
+#[cfg_attr(not(test), allow(dead_code))]
 pub const ART_ROWS: usize = (ART_COL as usize).div_ceil(ROW_H as usize);
 
 /// One formatted cell, with its width once a paint has measured it (NaN until then). `paint` is
@@ -148,6 +155,8 @@ pub struct Playlist {
     art: ArtCache,
     /// The Painter scale the art size is asked in (a DPI change asks for the new size).
     scale: f32,
+    /// The cover column's square, logical px; 0 hides the column (D-066).
+    art_side: f32,
 }
 
 impl Default for Playlist {
@@ -172,6 +181,7 @@ impl Default for Playlist {
             insert: None,
             art: ArtCache::default(),
             scale: 1.0,
+            art_side: ART_SIZE,
         }
     }
 }
@@ -248,8 +258,9 @@ impl Playlist {
             } else {
                 0.0
             };
-            let min_rows = if art_room(rect.w, gutter) {
-                ART_ROWS
+            let col = self.art_col_width();
+            let min_rows = if art_room(rect.w, gutter, col) {
+                art_rows(col)
             } else {
                 0
             };
@@ -394,11 +405,50 @@ impl Playlist {
         } else {
             0.0
         };
-        if rect.w - gutter >= ART_COL + columns_min() {
-            ART_COL
+        let col = self.art_col_width();
+        if art_room(rect.w, gutter, col) {
+            col
         } else {
             0.0
         }
+    }
+
+    /// The cover column's width as set (its square and the margin either side), 0 when hidden.
+    fn art_col_width(&self) -> f32 {
+        if self.art_side > 0.0 {
+            self.art_side + 2.0 * ART_PAD
+        } else {
+            0.0
+        }
+    }
+
+    /// The cover's square as set, logical px; 0 when the column is hidden.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn art_side(&self) -> f32 {
+        self.art_side
+    }
+
+    /// Sets the cover column's square (logical px; 0 or less hides it, D-066). True when it
+    /// changed: the groups are mapped again for the pads the new size needs, and the covers are
+    /// asked for again at it.
+    pub fn set_art_side(&mut self, side: f32) -> bool {
+        let side = if side.is_finite() && side > 0.0 {
+            side
+        } else {
+            0.0
+        };
+        if side == self.art_side {
+            return false;
+        }
+        self.art_side = side;
+        self.groups_stale = true;
+        true
+    }
+
+    /// Every cover held is asked for again when it is next on screen, drawn as it is meanwhile:
+    /// a cover changed on disk shows (D-067).
+    pub fn art_reread(&mut self) {
+        self.art.mark_stale();
     }
 
     /// The groups with a row in the window: the one whose header is above the top but whose rows
@@ -427,7 +477,7 @@ impl Playlist {
         } else {
             1.0
         };
-        let px = (ART_SIZE * s).round();
+        let px = (self.art_side * s).round();
         (px >= 1.0).then(|| (px as u32).min(host::ART_SIZE_MAX))
     }
 
@@ -1115,10 +1165,11 @@ impl Playlist {
         p.fill_a(Rect::new(x + w - 1.0, y, 1.0, 2.0), pal.accent, 0.5);
     }
 
-    /// Group `g`'s cover, fitted inside [`ART_SIZE`] and centred in its square, clipped to the list
-    /// and to the group's own rows below its header. Nothing is drawn without art: no frame, no
-    /// placeholder. `Bitmap::image` writes straight into the frame and knows nothing of the
-    /// Painter's clip, so the visible band is cut out of the thumbnail's own rows here.
+    /// Group `g`'s cover, fitted to its square (a small one scaled up, D-068) and centred in it,
+    /// clipped to the list and to the group's own rows below its header. Nothing is drawn without
+    /// art: no frame, no placeholder. `Bitmap::image` writes straight into the frame and knows
+    /// nothing of the Painter's clip, so the visible band is cut out of the thumbnail's own rows
+    /// here.
     ///
     /// A skin with [`Skin::soft_covers`] draws it with rounded corners over a soft shadow
     /// instead, both cut to the art column and the album's rows below its header.
@@ -1130,8 +1181,9 @@ impl Playlist {
             Some(a) => a,
             None => return,
         };
-        let (fw, fh) = crate::art::fit(art.w, art.h, ART_SIZE as u32);
-        if fw == 0 || fh == 0 {
+        let side = self.art_side;
+        let (fw, fh) = crate::art::contain(art.w, art.h, side);
+        if fw <= 0.0 || fh <= 0.0 {
             return;
         }
         let rows = map.group_rows(g);
@@ -1140,18 +1192,13 @@ impl Playlist {
         }
         // The square: beside the first track row, never under the header.
         let top = list.y + (rows.start + 1) as f32 * ROW_H - self.scroll + ART_PAD;
-        let boxr = Rect::new(
-            list.x + ART_PAD,
-            top,
-            ART_COL - 2.0 * ART_PAD,
-            ART_COL - 2.0 * ART_PAD,
-        );
+        let boxr = Rect::new(list.x + ART_PAD, top, side, side);
         // Fitted and centred inside the square.
         let dst = Rect::new(
-            boxr.x + (boxr.w - fw as f32) / 2.0,
-            boxr.y + (boxr.h - fh as f32) / 2.0,
-            fw as f32,
-            fh as f32,
+            boxr.x + (boxr.w - fw) / 2.0,
+            boxr.y + (boxr.h - fh) / 2.0,
+            fw,
+            fh,
         );
         if skin.soft_covers {
             self.paint_soft_cover(p, list, &rows, dst, art, skin);
@@ -1211,7 +1258,7 @@ impl Playlist {
     ) {
         let top = list.y + (rows.start + 1) as f32 * ROW_H - self.scroll;
         let bottom = list.y + rows.end as f32 * ROW_H - self.scroll;
-        let area = Rect::new(list.x, top, ART_COL, bottom - top);
+        let area = Rect::new(list.x, top, self.art_col_width(), bottom - top);
         let clip = p.clip(area);
         let radius = if skin.radius.is_finite() {
             skin.radius.clamp(0.0, COVER_RADIUS)

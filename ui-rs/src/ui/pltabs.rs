@@ -476,6 +476,7 @@ impl App {
         self.menu = None;
         self.bar_menu = None;
         self.tool_menu = None;
+        self.pane_menu = false;
         self.ctx = Some(cascade);
         self.pls_menu_gen = self.pls_menu_gen.wrapping_add(1);
         self.pls_menu = Some((target, strip));

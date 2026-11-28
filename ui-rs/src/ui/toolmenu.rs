@@ -163,6 +163,7 @@ impl App {
         self.menu = None;
         self.bar_menu = None;
         self.pls_menu = None;
+        self.pane_menu = false;
         self.ctx = Some(cascade);
         self.tool_menu_gen = self.tool_menu_gen.wrapping_add(1);
         self.tool_menu = Some(target);

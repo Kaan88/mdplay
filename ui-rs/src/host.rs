@@ -69,6 +69,7 @@ unsafe extern "C" {
     fn mdp_host_mm_build(menu: i32, view: i32, generation: *mut u32) -> i32;
     fn mdp_host_mm_build_all(view: i32, generation: *mut u32) -> i32;
     fn mdp_host_art_request(item: i32, size: i32) -> i32;
+    fn mdp_host_art_request_track(which: i32, size: i32) -> i32;
     fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
     fn mdp_host_art_cancel_all();
     fn mdp_host_cmd(cmd: i32);
@@ -810,6 +811,22 @@ pub fn art_request(item: usize, size: u32) -> Option<u32> {
     u32::try_from(id).ok().filter(|id| *id != 0)
 }
 
+/// The track a pane's art is about (`mdp_art_track`): the one playing, or the active playlist's
+/// focused item.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArtTrack {
+    Playing = 0,
+    Focus = 1,
+}
+
+/// Queues a fetch of `which` track's front cover, fitted inside `size` x `size` device px, as
+/// `art_request` does for an item; None when there is no such track or the shim refused it.
+pub fn art_request_track(which: ArtTrack, size: u32) -> Option<u32> {
+    let size = i32::try_from(size).ok()?;
+    let id = unsafe { mdp_host_art_request_track(which as i32, size) };
+    u32::try_from(id).ok().filter(|id| *id != 0)
+}
+
 /// What `art_take` answers: a thumbnail, none at all, or that the id is not known any more.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Taken {
@@ -972,6 +989,17 @@ pub mod fake {
         pub art_drop: bool,
         /// Every `art_request` made: (item, size, id).
         pub art_calls: Vec<(i32, i32, i32)>,
+        /// The playing track's picture bytes for `art_request_track` (the item playing in the
+        /// active playlist answers from `art` when this is None).
+        pub np_art: Option<Vec<u8>>,
+        /// Every `art_request_track` made: (which, size, id).
+        pub track_art_calls: Vec<(i32, i32, i32)>,
+        /// Track jobs made under `art_pending`: running until it goes off.
+        pub track_pending: Vec<u32>,
+        /// What `format_playing` answers for a script, before the title text.
+        pub np_texts: HashMap<String, String>,
+        /// Every script `format_playing` was asked for, in order.
+        pub formats: Vec<String>,
         /// The next art job's id.
         pub art_next: u32,
         /// The jobs the fake holds: what each will answer when it is asked for.
@@ -1105,8 +1133,11 @@ pub mod fake {
             .to_string_lossy()
             .into_owned();
         let (playing, text) = with(|h| {
+            h.formats.push(script.clone());
             let t = if script == crate::ui::STATUS_PLAYING {
                 h.status_text.clone()
+            } else if let Some(t) = h.np_texts.get(&script) {
+                t.clone()
             } else {
                 h.title_text.clone()
             };
@@ -1646,6 +1677,54 @@ pub mod fake {
             id as i32
         })
     }
+    /// The shim's track request: the playing track while one plays (paused counts), its bytes
+    /// `np_art` or else the playing item's `art`; the focused item's `art`. Answered as
+    /// `mdp_host_art_request` answers, `art_pending` and `art_drop` included.
+    pub unsafe fn mdp_host_art_request_track(which: i32, size: i32) -> i32 {
+        with(|h| {
+            let id = h.art_next;
+            h.art_next += 1;
+            h.track_art_calls.push((which, size, id as i32));
+            if size < 1 || size as u32 > ART_SIZE_MAX {
+                return 0;
+            }
+            let bytes = match which {
+                0 => {
+                    if h.state & 1 == 0 {
+                        return 0;
+                    }
+                    h.np_art.clone().or_else(|| {
+                        usize::try_from(h.pl_playing)
+                            .ok()
+                            .and_then(|i| h.art.get(&i).cloned())
+                    })
+                }
+                1 => {
+                    let Some(i) = usize::try_from(h.pl_focus).ok().filter(|i| *i < h.pl.len())
+                    else {
+                        return 0;
+                    };
+                    h.art.get(&i).cloned()
+                }
+                _ => return 0,
+            };
+            if h.art_drop {
+                h.art_results.insert(id, FakeArt::None);
+                return id as i32;
+            }
+            let decoded = bytes.and_then(|b| crate::art::decode(&b, size as u32));
+            let result = match decoded {
+                Some((px, w, hh)) => FakeArt::Art(px, w, hh),
+                None => FakeArt::None,
+            };
+            h.art_results.insert(id, result);
+            // Pending: decoded already, reported running until the flag goes off.
+            if h.art_pending {
+                h.track_pending.push(id);
+            }
+            id as i32
+        })
+    }
     pub unsafe fn mdp_host_art_take(
         id: i32,
         rgba: *mut u8,
@@ -1664,6 +1743,13 @@ pub mod fake {
             if h.art_drop {
                 h.art_results.remove(&id);
                 return -1;
+            }
+            // A track's job held running (`art_request_track` under `art_pending`).
+            if h.track_pending.contains(&id) {
+                if h.art_pending {
+                    return -2;
+                }
+                h.track_pending.retain(|p| *p != id);
             }
             // The job's state, copied out first: the table is written below.
             let found = match h.art_results.get(&id) {
@@ -1717,6 +1803,7 @@ pub mod fake {
         with(|h| {
             h.calls.push("art_cancel_all".to_string());
             h.art_results.clear();
+            h.track_pending.clear();
             h.art_pending = false;
             h.art_drop = false;
         });

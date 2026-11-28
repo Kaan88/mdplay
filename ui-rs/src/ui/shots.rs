@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 155] = [
+const NAMES: [&str; 168] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -166,6 +166,19 @@ const NAMES: [&str; 155] = [
     "toolbar-custom",
     "toolbar-empty",
     "backdrop-order-light",
+    "panes-playing",
+    "panes-playing-light",
+    "panes-playing-150",
+    "panes-wide-cover",
+    "panes-no-cover",
+    "panes-no-cover-light",
+    "panes-stopped-focus",
+    "panes-stopped-empty",
+    "panes-stopped-empty-light",
+    "panes-art-menu",
+    "panes-column-menu",
+    "playlist-art-hidden",
+    "playlist-art-large",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -2277,6 +2290,124 @@ fn the_shots_render_and_each_state_looks_different() {
     a.paint();
     assert!(a.menu.is_some(), "the order menu opened");
     shot("backdrop-order-light", &mut a);
+
+    // The Album art and Now playing panes (D-066), in a window with room for both: the playing
+    // track's cover and caption at the left, its lines and cover in the Now playing tab.
+    let panes_app = |w: u32, h: u32, scale: f32, art: Option<&[u8]>| {
+        host(Some((61.0, 245.0, false)));
+        art_playlist(&[], -1, 1);
+        fake::with(|h| {
+            h.np_art = art.map(|b| b.to_vec());
+            h.np_texts.insert(
+                super::panes::NOW_SCRIPT.into(),
+                "Song number 2 of Preservation\tNadia Reid\tPreservation  ·  2017  ·  Folk".into(),
+            );
+            h.np_texts.insert(
+                super::panes::LIVE_SCRIPT.into(),
+                "FLAC  ·  912 kbps  ·  44100 Hz  ·  stereo\t1:01 / 4:05  ·  Track 2 of 10".into(),
+            );
+            h.np_texts.insert(
+                super::panes::CAPTION_SCRIPT.into(),
+                "Preservation\tNadia Reid".into(),
+            );
+            h.np_texts.insert(
+                super::panes::KEY_SCRIPT.into(),
+                "C:\\music\\02.flac|0".into(),
+            );
+        });
+        let mut a = new_app(w, h, scale);
+        a.event(host::EV_ART, 0.0);
+        a
+    };
+    let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
+    assert!(matches!(
+        a.panes.playing.shown(),
+        super::panes::Shown::Art(_)
+    ));
+    shot("panes-playing", &mut a);
+    let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
+    set_look(&mut a, |l| l.base.scheme = Scheme::Light);
+    shot("panes-playing-light", &mut a);
+    let mut a = panes_app(2100, 1350, 1.5, Some(crate::art::fixtures::RGB));
+    shot("panes-playing-150", &mut a);
+    // A wide cover, letterboxed in both squares.
+    let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::WIDE));
+    shot("panes-wide-cover", &mut a);
+    // A track with no cover: plain squares with a note.
+    let mut a = panes_app(1400, 900, 1.0, None);
+    assert_eq!(a.panes.playing.shown(), super::panes::Shown::NoArt);
+    shot("panes-no-cover", &mut a);
+    let mut a = panes_app(1400, 900, 1.0, None);
+    set_look(&mut a, |l| l.base.scheme = Scheme::Light);
+    shot("panes-no-cover-light", &mut a);
+    // Stopped with the third album's first track focused: the art pane shows it; Now playing a note.
+    host(None);
+    art_playlist(&[11], 11, -1);
+    let mut a = new_app(1400, 900, 1.0);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(a.panes.subject, Some(crate::host::ArtTrack::Focus));
+    shot("panes-stopped-focus", &mut a);
+    // Stopped, nothing focused, an empty playlist: both notes.
+    host(None);
+    let mut a = new_app(1400, 900, 1.0);
+    assert_eq!(a.panes.subject, None);
+    shot("panes-stopped-empty", &mut a);
+    let mut a = new_app(1400, 900, 1.0);
+    set_look(&mut a, |l| l.base.scheme = Scheme::Light);
+    shot("panes-stopped-empty-light", &mut a);
+    // The Album art pane's own menu.
+    let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
+    let r = a
+        .pane_rect(super::panes::ART_ELEMENT)
+        .expect("the art pane");
+    right_click_at(&mut a, r.cx(), r.cy(), false);
+    assert!(a.pane_menu);
+    shot("panes-art-menu", &mut a);
+    // The layout menu on the playlist's pane, its Album art column submenu open.
+    let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
+    a.enter_edit();
+    let pl = a.playlist_rect().expect("the playlist");
+    a.right_down((pl.cx() * a.scale) as i32, (pl.cy() * a.scale) as i32);
+    a.right_up(
+        (pl.cx() * a.scale) as i32,
+        (pl.cy() * a.scale) as i32,
+        false,
+    );
+    a.paint();
+    assert!(a.edit_menu.is_some(), "the layout menu opened");
+    let row = {
+        let (menu, _) = a.edit_menu.as_ref().expect("the layout menu");
+        let level = menu.menu(0).expect("its top level");
+        let i = a
+            .build_edit_menu(crate::playlist::ELEMENT)
+            .nodes
+            .iter()
+            .position(|n| n.label == "Album art column")
+            .expect("the column's row");
+        level.row_rect(i)
+    };
+    a.mouse_move(
+        (row.cx() * a.scale) as i32,
+        (row.cy() * a.scale) as i32,
+        false,
+    );
+    a.mouse_down((row.cx() * a.scale) as i32, (row.cy() * a.scale) as i32);
+    a.mouse_up((row.cx() * a.scale) as i32, (row.cy() * a.scale) as i32);
+    a.paint();
+    shot("panes-column-menu", &mut a);
+    // The art column hidden, and Large (D-066); its small covers scaled up (D-068).
+    let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
+    a.pane_command(super::panes::CMD_COLUMN_OFF);
+    a.reload_playlist();
+    assert_eq!(a.playlist.art_side(), 0.0);
+    shot("playlist-art-hidden", &mut a);
+    let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
+    a.pane_command(super::panes::CMD_COLUMN_SIZE + 2);
+    a.event(host::EV_ART, 0.0);
+    a.reload_playlist();
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(a.playlist.art_side(), 128.0);
+    shot("playlist-art-large", &mut a);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();

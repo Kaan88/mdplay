@@ -116,6 +116,7 @@ impl App {
         self.ctx = Some(cascade);
         self.ctx_gen = generation;
         self.menu = None;
+        self.pane_menu = false;
         self.dirty = true;
         true
     }

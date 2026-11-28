@@ -1210,12 +1210,8 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 	}
 }
 
-int32_t mdp_host_art_request(int32_t item, int32_t size) { MDP_TRY
-	if (!art_size_ok(size) || item < 0 || !has_active_playlist()) return 0;
-	auto pm = playlist_manager::get();
-	if ((t_size)item >= pm->activeplaylist_get_item_count()) return 0;
-	metadb_handle_ptr h;
-	if (!pm->activeplaylist_get_item_handle(h, (t_size)item) || !h.is_valid()) return 0;
+// Queues a job for `h` at `size` and starts the worker if none runs; the job's id.
+static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size) {
 	const int32_t id = art_id_next(g_art.last_id);
 	g_art.last_id = id;
 	g_art.results.running(id);
@@ -1225,6 +1221,31 @@ int32_t mdp_host_art_request(int32_t item, int32_t size) { MDP_TRY
 	if (dropped) art_forget(dropped);
 	art_start();
 	return id;
+}
+
+int32_t mdp_host_art_request(int32_t item, int32_t size) { MDP_TRY
+	if (!art_size_ok(size) || item < 0 || !has_active_playlist()) return 0;
+	auto pm = playlist_manager::get();
+	if ((t_size)item >= pm->activeplaylist_get_item_count()) return 0;
+	metadb_handle_ptr h;
+	if (!pm->activeplaylist_get_item_handle(h, (t_size)item) || !h.is_valid()) return 0;
+	return art_enqueue(h, size);
+MDP_CATCH(0)
+}
+// The panes' track: the one playing (paused counts), or the active playlist's focused item.
+int32_t mdp_host_art_request_track(int32_t which, int32_t size) { MDP_TRY
+	if (!art_size_ok(size)) return 0;
+	metadb_handle_ptr h;
+	if (which == MDP_ART_PLAYING) {
+		if (!playback_control::get()->get_now_playing(h)) return 0;
+	} else if (which == MDP_ART_FOCUS) {
+		if (!has_active_playlist()) return 0;
+		if (!playlist_manager::get()->activeplaylist_get_focus_item_handle(h)) return 0;
+	} else {
+		return 0;
+	}
+	if (!h.is_valid()) return 0;
+	return art_enqueue(h, size);
 MDP_CATCH(0)
 }
 int32_t mdp_host_art_take(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h) { MDP_TRY

@@ -8,7 +8,7 @@
 use crate::host::{self, Taken};
 use mdshared_text::bitmap::decode_png_rgba;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// A thumbnail's side in pixels at most (`MDP_ART_SIZE_MAX`).
@@ -107,6 +107,17 @@ pub fn fit(w: u32, h: u32, size: u32) -> (u32, u32) {
     }
 }
 
+/// The size a `w` x `h` picture is drawn at in a `side` x `side` square (logical px): the largest
+/// keeping its aspect, a picture smaller than the square scaled up as a larger one is scaled down
+/// (D-068). (0, 0) for an empty picture or square.
+pub fn contain(w: u32, h: u32, side: f32) -> (f32, f32) {
+    if w == 0 || h == 0 || !side.is_finite() || side <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let k = side / w.max(h) as f32;
+    (w as f32 * k, h as f32 * k)
+}
+
 /// `src` (1, 3 or 4 channels, `w` x `h`) box-filtered to `dw` x `dh` RGBA: each target pixel is the
 /// coverage-weighted mean of the source pixels under it, averaged in premultiplied alpha so a
 /// transparent pixel adds no colour, and written back as straight alpha.
@@ -195,6 +206,8 @@ pub struct ArtCache {
     pending: Vec<(u32, String, u32)>,
     /// One buffer the polls reuse, so a load allocates nothing.
     scratch: Vec<u8>,
+    /// Keys held from before a re-read was asked for (D-067): drawn as they are, wanted again.
+    stale: HashSet<String>,
 }
 
 impl ArtCache {
@@ -204,6 +217,9 @@ impl ArtCache {
     pub fn wants(&self, key: &str, size: u32) -> bool {
         if self.pending.iter().any(|(_, k, _)| k == key) {
             return false;
+        }
+        if self.stale.contains(key) {
+            return true;
         }
         match self.entries.get(key) {
             Some(Entry::Art(a, _)) => a.size != size,
@@ -227,6 +243,12 @@ impl ArtCache {
         }
     }
 
+    /// RGBA bytes the thumbnails held take (a test reads it).
+    #[cfg(test)]
+    pub fn held_bytes(&self) -> usize {
+        self.bytes
+    }
+
     /// Whether an album is known to have no art at this size.
     pub fn missing(&self, key: &str) -> bool {
         matches!(self.entries.get(key), Some(Entry::Missing(_)))
@@ -247,6 +269,7 @@ impl ArtCache {
 
     /// Installs a thumbnail; the entry it replaces gives its bytes back.
     pub fn install(&mut self, key: String, art: Art) {
+        self.stale.remove(&key);
         self.take_bytes(&key);
         self.bytes += art.rgba.len();
         let stamp = self.tick();
@@ -257,6 +280,9 @@ impl ArtCache {
     /// Remembers that an album has no art at `size`, so it is not asked for again.
     pub fn install_missing(&mut self, key: String, size: u32) {
         let _ = size; // one size is remembered: a scale change is a new question, as for art
+        self.stale.remove(&key);
+        // A cover held before (a re-read that found it gone) gives its bytes back.
+        self.take_bytes(&key);
         let stamp = self.tick();
         self.entries.insert(key, Entry::Missing(Cell::new(stamp)));
         self.evict();
@@ -298,6 +324,12 @@ impl ArtCache {
         installed
     }
 
+    /// Every key held is asked for again the next time it is wanted, and drawn as it is until its
+    /// answer comes (D-067): a cover changed, added or removed on disk shows then.
+    pub fn mark_stale(&mut self) {
+        self.stale = self.entries.keys().cloned().collect();
+    }
+
     /// Forgets every pending job (the window is going, or the host cancelled them).
     pub fn clear_pending(&mut self) {
         self.pending.clear();
@@ -330,6 +362,7 @@ impl ArtCache {
             else {
                 break;
             };
+            self.stale.remove(&oldest);
             if let Some(Entry::Art(a, _)) = self.entries.remove(&oldest) {
                 self.bytes = self.bytes.saturating_sub(a.rgba.len());
             }

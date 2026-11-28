@@ -43,6 +43,21 @@ mod dui {
         slot.title().to_string()
     }
 }
+/// MOCKUP: the Album art and Now playing panes' settings (D-066) are the real app's: the layout
+/// menu `edit.rs` builds adds no rows for them here and runs none of their commands.
+mod panes {
+    pub fn is_pane_cmd(_: u32) -> bool {
+        false
+    }
+}
+
+impl App {
+    fn pane_command(&mut self, _: u32) {}
+
+    fn pane_menu_nodes(&self, _: &str) -> Vec<crate::ctxmenu::Node> {
+        Vec::new()
+    }
+}
 use edit::{BannerBtn, EditDrag};
 
 pub const STATUS_PLAYING: &str =

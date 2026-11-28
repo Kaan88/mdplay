@@ -116,6 +116,10 @@ pub struct Look {
     pub playlist_frost: u8,
     /// The toolbar's items, in order (D-045).
     pub toolbar: theme::ToolList,
+    /// The playlist's cover column's square, logical px; 0 hides it (D-066).
+    pub art_column: u16,
+    /// Which track the Album art pane shows (D-066).
+    pub art_follows: ArtFollows,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Colours a look file sets over the scheme's (`colour.page #202020`), in [`COLOURS`]'
@@ -153,6 +157,8 @@ impl Default for Look {
             pane_frost: DEFAULT_PANE_FROST,
             playlist_frost: DEFAULT_PANE_FROST,
             toolbar: theme::ToolList::DEFAULT,
+            art_column: ART_COLUMN_DEFAULT,
+            art_follows: ArtFollows::Playing,
             custom: theme::ACCENT,
             colours: Vec::new(),
             extra: Vec::new(),
@@ -211,6 +217,8 @@ impl Look {
         pairs.push(("pane-frost".into(), self.pane_frost.to_string()));
         pairs.push(("playlist-frost".into(), self.playlist_frost.to_string()));
         pairs.push(("toolbar".into(), toolbar_text(&self.toolbar)));
+        pairs.push(("art-column".into(), art_column_text(self.art_column)));
+        pairs.push(("art-pane".into(), self.art_follows.name().into()));
         pairs.push(("custom".into(), hex(self.custom)));
         for (name, c) in &self.colours {
             pairs.push((format!("{COLOUR_KEY}{name}"), hex(*c)));
@@ -267,6 +275,17 @@ impl Look {
                 Err(_) => return true,
             },
             "toolbar" => self.toolbar = parse_toolbar(value),
+            "art-column" => match parse_art_column(value) {
+                Some(n) => self.art_column = n,
+                None => return true,
+            },
+            "art-pane" => match [ArtFollows::Playing, ArtFollows::Selection]
+                .into_iter()
+                .find(|f| f.name() == value)
+            {
+                Some(f) => self.art_follows = f,
+                None => return true,
+            },
             "playlist-frost" => match value.parse::<u8>() {
                 Ok(n) => self.playlist_frost = n.min(100),
                 Err(_) => return true,
@@ -560,6 +579,51 @@ fn reach_name(r: Reach) -> &'static str {
 
 /// How much of the bars' backdrop the panes let through with the whole window frosted.
 pub const DEFAULT_PANE_FROST: u8 = 35;
+
+/// The playlist's cover column's square, logical px (D-066): the default, and the smallest and
+/// largest a look's text may set. 0 hides the column.
+pub const ART_COLUMN_DEFAULT: u16 = 88;
+pub const ART_COLUMN_MIN: u16 = 32;
+pub const ART_COLUMN_MAX: u16 = 256;
+
+/// Which track the Album art pane shows (D-066): the playing one, else the focused one while
+/// stopped (Default UI's own default), or the focused one always.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ArtFollows {
+    #[default]
+    Playing,
+    Selection,
+}
+
+impl ArtFollows {
+    fn name(self) -> &'static str {
+        match self {
+            ArtFollows::Playing => "playing",
+            ArtFollows::Selection => "selection",
+        }
+    }
+}
+
+/// The cover column as the look's text writes it: its square, or `off`.
+fn art_column_text(side: u16) -> String {
+    if side == 0 {
+        "off".into()
+    } else {
+        side.to_string()
+    }
+}
+
+/// The cover column from the look's text: `off`, or a square from [`ART_COLUMN_MIN`] to
+/// [`ART_COLUMN_MAX`]; anything else is None, which keeps the default.
+fn parse_art_column(value: &str) -> Option<u16> {
+    if value == "off" {
+        return Some(0);
+    }
+    value
+        .parse::<u16>()
+        .ok()
+        .filter(|n| (ART_COLUMN_MIN..=ART_COLUMN_MAX).contains(n))
+}
 
 fn titlebar_name(t: TitleBar) -> &'static str {
     match t {

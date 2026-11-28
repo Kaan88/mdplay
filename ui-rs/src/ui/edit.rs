@@ -304,6 +304,10 @@ impl App {
             CMD_REDO => self.edit_redo(),
             CMD_RESET => self.confirm_reset = true,
             CMD_DONE => self.leave_edit(),
+            id if super::panes::is_pane_cmd(id) => {
+                self.pane_command(id);
+                return;
+            }
             CMD_PASTE_LEFT | CMD_PASTE_RIGHT | CMD_PASTE_ABOVE | CMD_PASTE_BELOW
             | CMD_PASTE_TAB => {
                 let Some(clip) = self.clipboard.clone() else {
@@ -356,7 +360,7 @@ impl App {
     // ---- the layout menu ----
 
     /// The menu for `element`'s pane, as a tree of levels.
-    pub fn build_edit_menu(&self, _element: &str) -> Level {
+    pub fn build_edit_menu(&self, element: &str) -> Level {
         let free = self.lay.free_elements();
         let only = self.lay.elements().len() <= 1;
         let can_paste = self
@@ -446,7 +450,7 @@ impl App {
                 cmd("As tab", "", true, CMD_PASTE_TAB, false),
             ],
         };
-        Level {
+        let mut level = Level {
             nodes: vec![
                 with_free("Replace with", KIND_REPLACE, false),
                 with_free("Split left", KIND_LEFT, false),
@@ -462,7 +466,11 @@ impl App {
                 cmd("Reset to default layout...", "", true, CMD_RESET, false),
                 cmd("Done editing", "", true, CMD_DONE, false),
             ],
-        }
+        };
+        // The pane's own settings (D-066), after Remove and before the history.
+        let at = level.nodes.len() - 4;
+        level.nodes.splice(at..at, self.pane_menu_nodes(element));
+        level
     }
 
     /// Opens the layout menu for the pane at a logical point; false when no pane is there.

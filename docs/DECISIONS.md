@@ -1885,3 +1885,85 @@ another move.
 
 Would change it: the owner, looking at it, finding the labels or the band too costly in small panes,
 or the three states hard to tell apart on one of the looks.
+
+## D-066. The Album art and Now playing panes are mdplay's own; the art column and the pane's track are settings in the look
+
+**2026-11-28.** The default layout's `album-art` and `now-playing` slots were blank cards with a name
+(`ui.rs` `element` drew every id but the playlist, the playlists and the spectrum as `panel`). They
+are now drawn by mdplay (`ui/panes.rs`), in the prototype's `.art` and `.np` shapes:
+
+- **Album art**: the cover fitted (not cropped) and centred in a square 16 px in at the pane's top,
+  its corners the look's plus 2 and the prototype's shadow (`0 4px 16px 60%, 0 1px 3px 40%`), the
+  album (14 px semibold) and its artist (12.5 px, muted) under it when there is room. A track with
+  no cover: the square is a plain field with a faint note. No track (stopped, nothing focused): the
+  note and "No track". The pane keeps the bars' tone, so the backdrop still frosts it (D-034).
+- **Which track**: the playing one, else the active playlist's focused one while stopped (Default
+  UI's album art default), or the focused one always. The choice is in the pane's right-click menu
+  and in the layout menu ("Album art shows"), saved in the look as `art-pane playing|selection`.
+- **Now playing**: the playing track's cover (110 px, the look's corners plus 1, `0 3px 12px 60%`),
+  then its title (17 px semibold), artist (13), album with date and genre (12, muted), the stream
+  (codec, bitrate, rate, channels) and the time with its place on the album (12, muted). Stopped:
+  a note, "Nothing playing". A pane too small for the cover drops it; lines that do not fit are
+  left out from the bottom.
+- **What is read, and when.** Two title-format scripts against the playing track and two against
+  the focused item, read on foobar2000's events only (a new track, a stop, a pause, a selection or
+  focus change, a tag write), and only for a pane that shows; a hidden one reads when its tab comes
+  forward. The moving lines are read again on foobar2000's once-a-second `MDP_EV_TIME`, only while
+  the pane shows and a track plays. Nothing has a timer: stopped, paused or hidden costs nothing.
+- **The cover** comes from the shim's art worker (D-021's fetch, decode and queue) through
+  `mdp_host_art_request_track(which, size)`: `MDP_ART_PLAYING` (`playback_control::get_now_playing`)
+  or `MDP_ART_FOCUS` (the active playlist's focus item), answered with `mdp_host_art_take` like any
+  job. It is asked at the pane's size, rounded up to 64 device px steps (at most 512), so a pane
+  being resized asks a few times, not at every pixel; a smaller pane draws the larger cover scaled
+  down. While a new track's cover is on its way the last one stays; an answer for a track no longer
+  shown is dropped. One cover at most per track is held (the pane's, up to 1 MiB at 512 px).
+- **The cover accent** (D-025) falls back to the playing track's cover when the art column has none
+  to give (hidden, a flat view, the playing album off its groups): D-025's "would overturn it" (the
+  accent wanted in the flat view) is met. With neither pane showing it, a 64 px cover is asked for
+  the accent alone.
+- **The art column's setting** (D-021's "would overturn it"): the layout menu on the playlist's pane
+  has "Album art column" with Hidden, Small (64 px), Medium (88, the default) and Large (128). It is
+  the look's `art-column off|<32..256>`, so a look file may set any size in that range. A new size
+  maps the groups again (the pad rows follow the column's height) and asks the covers again.
+
+Why in the look: it is where the toolbar's items already are (D-045), it is saved at once, a look
+file carries it, and the layout text belongs to the presets work. The menus are the layout menu's
+and the pane's own because the brief asks for the layout menu and Default UI's art element has the
+choice in its own menu.
+
+Would change it: the owner, looking at it; scripts the user can set (they are constants today; the
+look file would be their place); the pane following foobar2000's selection anywhere
+(`ui_selection_manager`) rather than the active playlist's focus.
+
+## D-067. A cover changed on disk shows on the next play of its track or when mdplay is activated again
+
+**2026-11-28.** Replaces D-021's "a cover changed on disk shows after a restart". foobar2000 tells
+no one when a picture file beside the music changes (an embedded one comes with a tag write, but the
+column is keyed by album and would not ask). Polling or a folder watcher would cost at idle, so
+neither is used. Instead:
+
+- a new track (`MDP_EV_NEW_TRACK`, Repeat (track) included) asks for its cover again, even from the
+  same file: the panes and the accent show a changed one with the next play;
+- the window gaining the keyboard (`WM_ACTIVATE`, a change from inactive only) asks again for the
+  panes' covers and marks every cover the art column holds stale: each is drawn as it is and asked
+  again when it is next on screen (at most 8 a load, D-021). A cover removed from disk becomes "no
+  art", and its bytes go back to the cache's count (they did not before: a `Missing` replacing an
+  `Art` kept its bytes counted).
+
+Nothing runs while mdplay stays in the foreground and nothing plays: a cover changed then shows at
+the next activation or play. The accent is read again only when the playing album changes (D-025),
+so a changed cover's accent waits for that.
+
+Would change it: a foobar2000 notification for art (none in the SDK 2026-10-01 that mdplay could
+use without polling), or the owner wanting a "Reload covers" command.
+
+## D-068. A cover smaller than its square is scaled up
+
+**2026-11-28.** `art::fit` never enlarges, and the art column drew a cover under 88 px at its own
+size, centred (D-021's text described it; no decision said it was wanted, and Default UI scales a
+small cover up). The column and both panes now draw a cover with `art::contain`: the largest size
+keeping its aspect, up or down. The thumbnail asked of the worker is still never enlarged (the shim's
+answer is at most the picture's own size), so the scale-up happens at paint time with the shared
+`Painter::image` / `Bitmap::image`, which mix neighbours when enlarging.
+
+Would change it: the owner preferring a small cover kept sharp at its own size.
