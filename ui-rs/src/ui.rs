@@ -173,6 +173,7 @@ impl Mods {
 /// `WM_SETCURSOR`); the splitter resize cursors are the only ones the layout adds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cursor {
+    Text,
     Arrow,
     /// Over a vertical divider: it moves left and right.
     SizeWe,
@@ -589,10 +590,12 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
-    /// The Custom accent's colour and the accent when its picker opened: a cancel puts the
-    /// colour back when the row's text is not a colour to carry it (D-048), and the accent a pick
-    /// made Custom whenever the colour comes back to the one it opened on (D-054).
-    look_colour_kept: Option<(Rgb, mdshared_ui::appearance::AccentFrom)>,
+    /// A primary press routed to the form, not its host-owned edit menu.
+    look_held: bool,
+    look_picker_focus: lookform::PickerFocus,
+    look_apply_held: bool,
+    look_text_menu: Option<lookform::TextMenu>,
+    caret: text_caret::Blink,
     /// The press that closed the Look dialog or the command palette, or the click that ran a
     /// palette's command: the rest of that click (its release, a double click) is eaten, so it
     /// does not act on what was under them.
@@ -744,7 +747,11 @@ impl App {
             skin: Skin::classic(),
             look: crate::look::Look::load(),
             look_form: None,
-            look_colour_kept: None,
+            look_held: false,
+            look_picker_focus: Default::default(),
+            look_apply_held: false,
+            look_text_menu: None,
+            caret: Default::default(),
             closing_click: false,
             last_pointer: edit::NO_POINTER,
             system_accent: system_accent(),
@@ -1013,16 +1020,30 @@ impl App {
         }
     }
 
-    /// What the cursor should be where the pointer is: a splitter says how it moves (win.rs
-    /// sets it on `WM_SETCURSOR`, so a still pointer costs nothing), and a draggable number row
-    /// in the open Look dialog asks for the left-right resize arrow (the form answers nothing
-    /// while its colour picker is open, D-049).
+    /// What the cursor should be where the pointer is. Popups take precedence, then the
+    /// rename field, then the splitters. A draggable Look number still asks for resize.
     pub fn cursor(&self) -> Cursor {
-        if let Some(f) = &self.look_form
-            && f.cursor_at(self.last_pointer.0, self.last_pointer.1)
-                == Some(mdshared_ui::cursor::Cursor::ResizeEw)
-        {
-            return Cursor::SizeWe;
+        use mdshared_ui::cursor::Cursor as Shared;
+        let at = self.last_pointer;
+        if let Some(f) = &self.look_form {
+            return match (
+                self.look_text_menu.is_some(),
+                f.pointer_cursor_at(at.0, at.1),
+            ) {
+                (false, Some(Shared::Text)) => Cursor::Text,
+                (false, Some(Shared::ResizeEw)) => Cursor::SizeWe,
+                _ => Cursor::Arrow,
+            };
+        }
+        if let Some(open) = &self.palette {
+            return if open.palette.cursor_at(at) == Some(Shared::Text) {
+                Cursor::Text
+            } else {
+                Cursor::Arrow
+            };
+        }
+        if let Some(cursor) = self.rename_cursor(at) {
+            return cursor;
         }
         let dir = self
             .split_drag
@@ -1298,8 +1319,8 @@ impl App {
             if self.seek_alone() {
                 self.paint_seek(seek_at);
             }
-            let seek_next = self.seek_schedule(seek_at);
-            self.moving.next = [self.vis_next(), seek_next].into_iter().flatten().min();
+            self.seek_schedule(seek_at);
+            self.update_frame_deadline(self.vis_next());
             return;
         }
         self.seek_pending = false;
@@ -1308,6 +1329,7 @@ impl App {
         self.measure_bar();
         self.follow_bar_space();
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+        let caret_on = self.caret_phase(now);
         self.moving.anim.begin_frame(now);
         let mo = self.motions();
         // What is open now against what was drawn last frame: a menu opening gets a new name for
@@ -1638,7 +1660,13 @@ impl App {
         let anim = moved.anim;
         // A playlist's name edited in place, over its tab or its manager row.
         if let (Some(at), Some(r)) = (rename_at, self.rename.as_mut()) {
-            pltabs::paint_rename(&mut p, r, at, &skin);
+            pltabs::paint_rename(
+                &mut p,
+                r,
+                at,
+                &skin,
+                caret_on && self.look_form.is_none() && self.palette.is_none(),
+            );
         }
         // The divider under the pointer brightens and dims (`.div::after`), where it was.
         let mark = self.hover_split.as_ref().and_then(|m| {
@@ -1804,10 +1832,20 @@ impl App {
                 &skin.menu_pal,
                 Rect::new(0.0, 0.0, w, h),
                 caption_h,
-                true,
+                caret_on,
             );
         }
-        lookform::paint_look(&mut p, self.look_form.as_mut(), &pal, w, h);
+        let window = Rect::new(0.0, 0.0, w, h);
+        if let Some(f) = &mut self.look_form {
+            f.draw(&mut p, &pal, window, caret_on);
+            if let Some(menu) = &mut self.look_text_menu {
+                menu.draw_in(&mut p, &skin.menu_pal, window);
+            }
+        } else if self.palette.is_none()
+            && let Some(r) = &mut self.rename
+        {
+            r.input.draw_menu(&mut p, &skin.menu_pal, window);
+        }
         if self
             .moving
             .ghost
@@ -1819,30 +1857,15 @@ impl App {
         self.moving.drawn = drawn;
         self.moving.top_only = top_only;
         // A row drag held at an edge scrolls on the same one-shot frame timer (D-036).
-        let anim_next = self.moving.anim.end_frame();
-        self.moving.anim_busy = anim_next.is_some();
+        self.moving.anim_next = self.moving.anim.end_frame();
+        self.moving.anim_busy = self.moving.anim_next.is_some();
         // The spectrum's frames ride the same timer (D-040); its stream goes when it is not shown.
         let vis_next = self.vis_next();
         if vis_next.is_none() {
             self.vis_rest();
         }
-        let seek_next = self.seek_schedule(seek_at);
-        // So do the shared text fields' drags held past a field's end: the palette's query box,
-        // a name being edited and the Look dialog's text, each only while its press is held.
-        let field_next = [self.palette_next(), self.rename_next(), self.look_next()]
-            .into_iter()
-            .flatten()
-            .min();
-        self.moving.next = [
-            anim_next,
-            self.row_drag_next(),
-            vis_next,
-            seek_next,
-            field_next,
-        ]
-        .into_iter()
-        .flatten()
-        .min();
+        self.seek_schedule(seek_at);
+        self.update_frame_deadline(vis_next);
         self.dirty = false;
     }
 
@@ -1915,7 +1938,7 @@ impl App {
         // A right button released where no capture brings its up (outside the window) opens
         // nothing later.
         self.right_armed = false;
-        self.look_cancel();
+        self.look_let_go();
         // The palette's query box and a name being edited let go of their drag (and the box's
         // edit menu closes): the shared fields' own answer to a lost press.
         self.palette_let_go();
@@ -2107,15 +2130,17 @@ impl App {
         // A right or middle release outside the window is never seen: its press is forgotten.
         self.pls_right = None;
         self.pls_middle = None;
-        // The pointer left: a value in hand stays where the last move left it (the far-off point
-        // would clamp it to its row's minimum), and its cursor stays the drag's; an open colour
-        // picker is not told the far-off point either, or a drag in its square or hue strip would
-        // jump to an edge; with no drag the off point clears the hover as before (D-047, D-048).
-        // The pointer is gone, so the cursor asks the dialog about nowhere: clearing the place is
-        // safe with either in hand, as `cursor_at` answers wherever a number is held.
+        // The leave has no coordinates. While a Look press is held, real captured moves
+        // still reach the form; a far-off stand-in would jump a value/colour to an edge or
+        // turn a text click into a drag and break its click sequence (D-047, D-056).
+        // With no press or picker open, the stand-in just clears the form's hover.
         self.last_pointer = edit::NO_POINTER;
-        if !self.look_dragging() && !self.look_colour_open() {
-            self.look_pointer(-1.0e6, -1.0e6, Mods::NONE);
+        let (x, y) = edit::NO_POINTER;
+        if self.look_text_menu.is_some() || (!self.look_held && !self.look_colour_open()) {
+            self.look_pointer(x, y, Mods::NONE);
+        }
+        if self.rename_menu_open() {
+            self.rename_drag_move(x, y);
         }
         if self.edit_hover.take().is_some() {
             self.dirty = true;
@@ -2153,6 +2178,7 @@ impl App {
     /// [`mouse_down`](Self::mouse_down), with the modifier keys held at the press, for the Look
     /// dialog's draggable number rows (Shift starts a drag at the fine pace).
     pub fn mouse_down_mods(&mut self, px: i32, py: i32, mods: Mods) {
+        self.reset_caret();
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.last_pointer = (x, y);
         self.right_armed = false;
@@ -2314,6 +2340,7 @@ impl App {
         if self.closing_click {
             return;
         }
+        self.reset_caret();
         if self.look_form.is_some() {
             self.look_press(px as f32 / self.scale, py as f32 / self.scale, mods, 2);
             return;
@@ -2327,7 +2354,7 @@ impl App {
         if self.rename_press(x, y, mods) {
             return;
         }
-        self.mouse_down(px, py);
+        self.mouse_down_mods(px, py, mods);
         if self.editing || self.popup_open() {
             return;
         }
@@ -2533,6 +2560,9 @@ impl App {
 
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.rename_menu_wheel(x, y, notches) {
+            return;
+        }
         // The field would scroll away from its tab or row: the name typed is kept.
         self.rename_commit();
         if self.look_form.is_some() {
@@ -2591,6 +2621,7 @@ impl App {
     /// is the modifier state at the press; the list keys take only a bare key, so Shift, Ctrl
     /// and Alt combinations stay foobar2000's shortcuts.
     pub fn key_down(&mut self, vk: u32, mods: Mods) -> bool {
+        self.reset_caret();
         const VK_ESCAPE: u32 = 0x1B;
         const VK_RETURN: u32 = 0x0D;
         const VK_UP: u32 = 0x26;
@@ -2786,6 +2817,28 @@ impl App {
             || self.edit_menu.is_some()
             || self.look_form.is_some()
             || self.palette.is_some()
+            || self.rename_menu_open()
+    }
+
+    /// An inner popup can close while the Look dialog still owns the keyboard. Its closing
+    /// key must not repeat into the form (or reopen the Apply/Cancel picker).
+    pub fn text_popup_depth(&self) -> u8 {
+        u8::from(self.look_colour_open())
+            + u8::from(self.look_text_menu.is_some() || self.rename_menu_open())
+    }
+
+    pub fn text_fields_open(&self) -> bool {
+        self.look_open() || self.palette_open() || self.rename_open()
+    }
+
+    pub fn text_focus_lost(&mut self) {
+        self.look_close_text_menu();
+        self.look_cancel();
+        self.palette_cancel();
+        if let Some(rename) = &mut self.rename {
+            self.dirty |= rename.input.is_dragging();
+            self.dirty |= rename.input.cancel();
+        }
     }
 
     /// How long the pointer rests on a row before its submenu opens: the look's.
@@ -2815,8 +2868,10 @@ impl App {
 
     /// A right press: the selection it makes, and the arming whose release asks for the menu.
     pub fn right_down(&mut self, px: i32, py: i32) {
+        self.reset_caret();
         // The Look dialog has the pointer: nothing under it is selected or opened.
         if self.look_form.is_some() {
+            self.look_right_press(px as f32 / self.scale, py as f32 / self.scale);
             return;
         }
         // The palette too; a right press outside its card closes it, as a left one does, and one
@@ -2834,7 +2889,7 @@ impl App {
         // A right press whose release was never seen is not this one's.
         self.pls_right = None;
         self.tool_right = None;
-        if self.rename_press_outside(x, y) {
+        if self.rename_right_press(x, y) {
             return;
         }
         // A press on the order dropdown or the main menu closes it, as it does for mdplay's other
@@ -2957,6 +3012,12 @@ impl App {
 
     /// `WM_CONTEXTMENU` from the keyboard: the menu at the focused row, scrolled into view.
     pub fn context_key(&mut self, full: bool) {
+        if self.look_form.is_some() {
+            if self.look_text_menu.is_none() {
+                self.look_keyboard_menu();
+            }
+            return;
+        }
         if self.popup_open()
             || self.row_dragging()
             || self.pls_dragging()
@@ -3078,6 +3139,7 @@ impl App {
     pub fn close_popups_on_deactivate(&mut self) {
         // A name being edited keeps what was typed, as an edit box losing the focus does.
         self.rename_commit();
+        self.text_focus_lost();
         // A right or middle release elsewhere (the title bar, another window) is never seen.
         self.pls_right = None;
         self.pls_middle = None;
@@ -3182,6 +3244,9 @@ impl App {
 
     /// The typed character (`WM_CHAR`), which is what the layout typed. True when the menu used it.
     pub fn char_in(&mut self, ch: char) -> bool {
+        if !ch.is_control() {
+            self.reset_caret();
+        }
         // A row drag holds the keyboard: a character (a title's letter while the bar has the
         // keys) does nothing, as its key did nothing.
         if self.row_dragging() || self.pls_dragging() {
@@ -3819,6 +3884,7 @@ fn divider_highlight(dir: Dir, r: Rect) -> Rect {
 }
 
 mod lookform;
+mod text_caret;
 
 /// The desktop's accent (D-024's System accent); none in tests, which must not read the machine.
 fn system_accent() -> Option<Rgb> {

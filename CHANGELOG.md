@@ -14,6 +14,21 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 No version has been released yet: rename this section when the first one is, and start a new empty
 `## Unreleased` above it.
 
+### Changed
+
+- The Look colour picker previews a draft (D-056). Apply or Enter chooses Custom even if the
+  colour is unchanged. An outside click applies only a changed draft opened from a valid hex;
+  incomplete hex text is preserved. Cancel or Escape discards the draft.
+  Reopening the picker starts on the colour square without a stray caret blink.
+- Playlist rename and the Look dialog's hex fields now have Cut, Copy, Paste and Select all.
+  Those fields and the command palette show an I-beam and blink the caret at the system rate
+  only while focused for editing. Shift+F10 and the Menu key open the palette's edit menu.
+  Keyboard actions no longer replace the cursor over the window frame or a hosted element.
+- Double and triple clicks in Look survive normal Windows capture release and window-leave
+  notifications. Edge scrolling keeps its next frame while the spectrum plays.
+  Shift-double-click extends the playlist range without playing (D-052); plain double-click
+  still plays.
+
 ### Added
 
 - The component itself: `foo_ui_mdplay.dll`, an x64 foobar2000 user interface module, chosen in
@@ -83,10 +98,10 @@ No version has been released yet: rename this section when the first one is, and
 - Look...'s numbers (corners, shadows, menu rows, the panes' backdrop, the submenu delay) drag
   left and right by their value, a step every 4 px, finer with Shift; Escape puts the value back.
 - The custom accent (Look..., Custom accent) has a colour picker: a click on its swatch opens a
-  saturation and value square, a hue strip and a hex field; Enter keeps the pick, Escape undoes it.
+  saturation and value square, a hue strip and a hex field with Apply and Cancel.
 - The Look dialog's colour field shows no caret while the picker is open: the keys are the
   picker's.
-- The look is a setting: ☰ > Look... opens a dialog that changes it live and saves it. Four
+- The look is a setting: ☰ > Look... opens a dialog that applies and saves changes. Four
   themes (Dark, Light, Warm, Cool, the title bar following), the accent from the theme, from
   Windows, from the playing album's cover or a colour of your own, corners, shadows, the bars'
   shadows on the panes, menus joined to the field or button that opens them, the menu rows'
@@ -166,10 +181,10 @@ No version has been released yet: rename this section when the first one is, and
   drag that scrolls at the ends, a triple click for everything, Shift+click, and a click in the
   box's margin; a right click in the palette's search offers Cut, Copy, Paste and Select all.
   Text is drawn with its horizontal strokes on whole pixels, which makes it crisper.
-- Picking or typing a custom accent colour in Look... now makes it the accent at once, whatever
-  accent was chosen before; Escape in the picker puts the old colour and accent back.
-- 883 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws 150 interface states to PNG without a
+- Applying or typing a custom accent colour in Look... makes it the accent, whatever
+  accent was chosen before.
+- 897 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws 155 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
