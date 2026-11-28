@@ -88,7 +88,11 @@ No version has been released yet: rename this section when the first one is, and
   removes it; dragging a pane or a tab onto another shows where it will land, on a side or as a
   tab. Every change, divider drags included, can be undone and redone (Ctrl+Z, Ctrl+Y), the
   default layout is one click and a question away, and Esc leaves. The playlist ignores clicks
-  and keys while the layout is being edited.
+  and keys while the layout is being edited. Each pane's name is a solid label in a strip of its
+  own at the pane's top, so it never covers the pane's content (the playlist's tabs sit beside
+  it, level with it, the active one kept in sight); the label under the pointer is tinted and the
+  one held takes the accent, and that follows an undo, a resize, entering the mode or closing the
+  layout menu without the mouse having to move.
 - Look files (Look..., Look file): Save... writes the look to a file, Open... takes one, with
   `colour.<name> #rrggbb` lines setting any of the palette's colours over the theme's.
 - Look...'s numbers (corners, shadows, menu rows, the panes' backdrop, the submenu delay) drag

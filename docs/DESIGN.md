@@ -618,7 +618,7 @@ keeps the active tab on the same slot when an earlier one goes, and refuses the 
 `move_element` is remove then insert on one copy, refused when the result equals the start.
 
 **`layout/dock.rs`, where a drag lands.** `handles` lists what can be dragged: each slot's chip
-(`CHIP_INSET` 6, `CHIP_H` 22, at most `CHIP_W` 140 wide, none in a pane too small for it) and each
+(`CHIP_INSET` 6, `CHIP_H` 20, at most `CHIP_W` 140 wide, none in a pane too small for it) and each
 tab, clipped to its strip. `dock_at(tree, area, dragged, x, y)` finds the pane under the point:
 its inner rect inset by 25% is `Tab`, otherwise the nearest edge by distance relative to the pane's
 width or height, ties in the order left, right, top, bottom. The preview is that half of the pane,
@@ -639,17 +639,49 @@ editing goes to the mode first: banner buttons; a press on a chip or tab starts 
 active after `DRAG_THRESHOLD` (4 px), its `dock_at` result the preview; the release applies
 `move_element`, or chooses the tab if it never moved; a right release opens the layout menu (a
 `Cascade` of its own, command ids `kind << 8 | catalog index` for the element submenus); keys
-through `edit_key`. Every change goes through `apply_edit`: it snapshots the text, runs the edit,
+through `edit_key`. Anything else pressed in a pane is the mode's: the playlist selects, plays and
+takes keys from nothing while editing (D-022), and the wheel still scrolls it. Every change goes
+through `apply_edit`: it snapshots the text, runs the edit,
 and only on success records the snapshot and saves. A divider drag in the mode keeps the text from
 its press and records and saves only if the text at the release differs. Esc cancels a pane drag or
 puts a divider back, then answers the reset question, then leaves; Ctrl+Z and Ctrl+Y do nothing
 while a drag is held. A resize, a new scale or deactivation closes the layout menu; leaving clears
-the menu, drags, the question, the cut element and the history. `paint_edit` draws the banner, the
-accent frames, the chips and the drop preview over the normal frame. A chip is faint (D-023: a
-rounded `BAR` fill at 35%, `ACCENT` strips at 45%, the name in `MUTED`) unless it is
-`edit_chip_hover`, the element whose chip is under the pointer, or the one an `EditDrag` holds.
-`edit_chip_update` sets the hover on a move (after the volume, seek and scrollbar drags have
-returned) and at a release, and marks dirty only on a change.
+the menu, drags, the question, the cut element and the history.
+
+**The chips and their band (D-055).** `paint_edit` draws the banner, the accent frames and the drop
+preview over the normal frame, then the chips, so the preview never tints a name. A chip
+(`paint_chip`) is one opaque rounded label: the look's radius capped at the menu's, a six-dot grip
+and the name in 12 px. At rest it is the `press` tone with `muted` ink; under the pointer its fill
+takes 18% of the accent and its ink is `text`; held (pressed or dragged) it is the accent with
+`on_accent`. Only colours change between the states, never the rect. `edit_handles` measures each
+name (`chip_width`) and narrows the handle `dock::handles` gives to it, so paint and hit-testing
+use one rect. The Playlist chip's width is measured once, on entering the mode
+(`edit_playlist_width`), because the playlists' strip is laid out from it before any paint; the
+width is logical px and the same at every scale, so a new scale does not measure it again.
+
+While editing, a plain slot with room for a chip puts its body below a `CHIP_BAND` (32 px: the chip
+and its inset above and below, `dock::slot_body`), filled with `page` under Cards and `bar`
+otherwise; the element paints clipped to the body. The playlist's strip, when it shows, starts
+`CHIP_INSET` after the chip in that band, its middle on the chip's (3 px down: it ends 3 px above
+the band's foot), and its rows start below the band (`strip_split` with the chip's width). The
+narrower strip can push the active tab off its end, so `reveal_active_tab` scrolls it back whole
+on entering the mode and on every resize while editing; `playlist_rect`, `pls_strip_rect` and `pls_list_rect` answer the same geometry for
+input, reads and scrolling. A slot in a tab stack needs no band: its handle is its tab. Hosted
+elements are hidden while editing and their placeholders take the band too. Leaving takes the band
+and the banner away without touching the scroll offset; the larger view reads the rows it now shows.
+
+`edit_chip_refresh` finds the chip under `last_pointer` and repaints only when that changes
+(D-011). It runs on a move, at every left and right release (which records its own point first,
+since Windows sends no move after a release in place), when a drag ends or is abandoned (a lost
+capture, Esc on a pane or a divider), on entering the mode, and whenever the panes move under a
+still pointer: an edit, an undo or redo, a resize or a new scale. While a pane, a divider, the
+volume, the seek bar or the playlist's scrollbar is held, and while the Look dialog or the command
+palette has the pointer (`edit_pointer_modal`), it lights nothing; closing either of them looks
+again. While the layout menu is open it changes nothing (the hover is held), and every close of the
+menu looks again: `close_edit_menu` (Esc, a click outside, deactivation, a key the menu passes on)
+and `run_edit_menu` after its command, which may have been refused or changed nothing. The divider's own move no longer refreshes: the release does.
+A pointer leave records a place far off, so an undo after it lights nothing; a new scale keeps the
+pointer at its device pixel.
 
 ## The playlist view
 

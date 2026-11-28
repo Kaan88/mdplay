@@ -674,8 +674,10 @@ pub struct App {
     edit_drag: Option<EditDrag>,
     confirm_reset: bool,
     edit_hover: Option<BannerBtn>,
-    /// The element whose name chip the pointer is over while editing; that chip is drawn full.
+    /// The element whose name chip the pointer is over while editing.
     edit_chip_hover: Option<String>,
+    /// The Playlist chip's measured width while editing: the playlists' tabs start after it.
+    edit_playlist_width: f32,
     edit_press: Option<BannerBtn>,
     status_override: Option<String>,
     status: String,
@@ -751,7 +753,7 @@ impl App {
             look_text_menu: None,
             caret: Default::default(),
             closing_click: false,
-            last_pointer: (0.0, 0.0),
+            last_pointer: edit::NO_POINTER,
             system_accent: system_accent(),
             cover: None,
             st: State::default(),
@@ -790,6 +792,7 @@ impl App {
             confirm_reset: false,
             edit_hover: None,
             edit_chip_hover: None,
+            edit_playlist_width: 0.0,
             edit_press: None,
             status_override: None,
             status: STATUS_STOPPED.into(),
@@ -839,6 +842,11 @@ impl App {
         self.close_context();
         self.edit_menu = None;
         let rescaled = self.scale != scale;
+        if rescaled {
+            // The pointer stays at its device pixel while the logical place it means moves.
+            let k = self.scale / scale;
+            self.last_pointer = (self.last_pointer.0 * k, self.last_pointer.1 * k);
+        }
         self.scale = scale;
         if rescaled {
             // Measured again below, at the new scale, so the toolbar's titles are never laid out
@@ -865,6 +873,12 @@ impl App {
         // view keeps no longer matches it, so it is read again here rather than left blank.
         self.bar_row = self.bar_space().row;
         self.reload_playlist();
+        if self.editing {
+            // The strip beside the Playlist chip may now be too narrow for the active tab.
+            self.reveal_active_tab();
+        }
+        // A new size or scale moves the panes and their chips under a still pointer.
+        self.edit_chip_refresh();
         self.dirty = true;
     }
 
@@ -900,6 +914,8 @@ impl App {
         self.split_drag = None;
         self.hover_split = None;
         self.hover_tab = None;
+        // The panes moved under a pointer that did not: the chip it is over is found again.
+        self.edit_chip_refresh();
         // The tree that just arrived may show the playlist where it was not shown before.
         self.reload_playlist();
         self.dirty = true;
@@ -938,8 +954,7 @@ impl App {
     /// The area the playlist view is drawn in: the slot named `playlist`, if the layout has one.
     /// The playlist view's rows: its element, under the playlists' tab strip when that shows.
     pub(crate) fn playlist_rect(&self) -> Option<Rect> {
-        self.playlist_element_rect()
-            .map(|r| pltabs::strip_split(r, &self.playlists).1)
+        self.playlist_areas().map(|(_, rows)| rows)
     }
 
     /// Reads the playlist rows the view shows now; true when something drawn changed.
@@ -1627,6 +1642,7 @@ impl App {
             pl: &self.playlist,
             pls: &self.playlists,
             pv: pls_view,
+            edit_playlist_width: self.editing.then_some(self.edit_playlist_width),
             dui: &self.dui,
             vis: &self.vis.levels,
             dui_hidden: self.editing || self.look_form.is_some(),
@@ -1670,7 +1686,7 @@ impl App {
         }
         if let Some(v) = &edit_view {
             let round = if cards { card_radius(&skin) } else { 0.0 };
-            edit::paint_edit(&mut p, v, &pal, round);
+            edit::paint_edit(&mut p, v, &pal, round, skin.radius.min(skin.menu.radius));
         }
         if casts {
             cast_shadows(&mut p, &skin, main);
@@ -1914,6 +1930,11 @@ impl App {
 
     /// Abandons any drag or press in progress (capture lost, button no longer down).
     pub fn cancel_drag(&mut self) {
+        let had_drag = self.edit_drag.is_some()
+            || self.split_drag.is_some()
+            || self.vol_drag
+            || self.seek_drag.is_some()
+            || self.playlist.is_dragging();
         // A right button released where no capture brings its up (outside the window) opens
         // nothing later.
         self.right_armed = false;
@@ -1950,6 +1971,9 @@ impl App {
             self.dirty = true;
             self.finish_split_drag(drag);
         }
+        if had_drag {
+            self.edit_chip_refresh();
+        }
     }
 
     /// A divider drag is over: a drag that found a new place for the divider is saved, and while
@@ -1983,6 +2007,8 @@ impl App {
         }
         self.hover_split = None;
         self.dirty = true;
+        // The tree went back: the chip under the still pointer may be another one.
+        self.edit_chip_refresh();
         true
     }
 
@@ -2108,12 +2134,13 @@ impl App {
         // still reach the form; a far-off stand-in would jump a value/colour to an edge or
         // turn a text click into a drag and break its click sequence (D-047, D-056).
         // With no press or picker open, the stand-in just clears the form's hover.
-        self.last_pointer = (-1.0e6, -1.0e6);
+        self.last_pointer = edit::NO_POINTER;
+        let (x, y) = edit::NO_POINTER;
         if self.look_text_menu.is_some() || (!self.look_held && !self.look_colour_open()) {
-            self.look_pointer(-1.0e6, -1.0e6, Mods::NONE);
+            self.look_pointer(x, y, Mods::NONE);
         }
         if self.rename_menu_open() {
-            self.rename_drag_move(-1.0e6, -1.0e6);
+            self.rename_drag_move(x, y);
         }
         if self.edit_hover.take().is_some() {
             self.dirty = true;
@@ -2153,6 +2180,7 @@ impl App {
     pub fn mouse_down_mods(&mut self, px: i32, py: i32, mods: Mods) {
         self.reset_caret();
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.last_pointer = (x, y);
         self.right_armed = false;
         self.closing_click = false;
         if self.look_form.is_some() {
@@ -2377,6 +2405,7 @@ impl App {
     }
 
     pub fn mouse_up(&mut self, px: i32, py: i32) {
+        self.last_pointer = (px as f32 / self.scale, py as f32 / self.scale);
         let on_row = self.on_bar_row(py as f32 / self.scale);
         self.release(px, py);
         // A click elsewhere ends the keyboard's stay on the titles and hides a bar Alt showed;
@@ -2385,6 +2414,7 @@ impl App {
         if self.bar_menu.is_none() && !on_row {
             self.bar_leave();
         }
+        self.edit_chip_refresh();
     }
 
     fn release(&mut self, px: i32, py: i32) {
@@ -2940,12 +2970,14 @@ impl App {
 
     /// A right release: the menu choice, or the request for a menu at the playlist.
     pub fn right_up(&mut self, px: i32, py: i32, shift: bool) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.last_pointer = (x, y);
         if self.look_form.is_some() || self.palette.is_some() {
             return;
         }
-        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         if self.editing {
             self.edit_right_up(x, y);
+            self.edit_chip_refresh();
             return;
         }
         let armed = std::mem::replace(&mut self.right_armed, false);
@@ -3575,7 +3607,29 @@ fn paint_layout(
     let pal = &skin.pal;
     let card = skin.depth == Depth::Cards && !matches!(node, Node::Split(_));
     match (node, &s.kind) {
-        (Node::Slot(slot), SolvedKind::Slot) => element(p, Some(slot), s.rect, el, skin, m),
+        (Node::Slot(slot), SolvedKind::Slot) => {
+            let editing = el.edit_playlist_width.is_some();
+            let body = if editing {
+                crate::layout::dock::slot_body(s.rect)
+            } else {
+                s.rect
+            };
+            if body.y > s.rect.y {
+                p.fill(
+                    Rect::new(s.rect.x, s.rect.y, s.rect.w, body.y - s.rect.y),
+                    if card { pal.page } else { pal.bar },
+                );
+            }
+            if slot.element == playlist::ELEMENT {
+                paint_playlist(p, s.rect, el.edit_playlist_width, el, skin, m);
+            } else if body != s.rect {
+                let clip = p.clip(body);
+                element(p, Some(slot), body, el, skin, m);
+                p.restore(clip);
+            } else {
+                element(p, Some(slot), body, el, skin, m);
+            }
+        }
         (
             Node::Tabs(t),
             SolvedKind::Tabs {
@@ -3754,6 +3808,7 @@ struct Elems<'a> {
     pl: &'a Playlist,
     pls: &'a Playlists,
     pv: pltabs::PlsView,
+    edit_playlist_width: Option<f32>,
     /// The hosted elements (D-039), and whether they are hidden (Layout Editing Mode, the Look
     /// dialog), when their panes show their names instead.
     dui: &'a dui::Hosted,
@@ -3762,15 +3817,31 @@ struct Elems<'a> {
     vis: &'a crate::spectrum::Levels,
 }
 
+fn paint_playlist(
+    p: &mut Painter,
+    r: Rect,
+    chip_width: Option<f32>,
+    el: &Elems,
+    skin: &Skin,
+    m: &mut Moved,
+) {
+    let (strip, rows) = pltabs::strip_split(r, el.pls, chip_width);
+    if let Some(strip) = strip.filter(|r| r.w > 0.0) {
+        pltabs::paint_strip(p, strip, el.pls, &el.pv, skin, m);
+    }
+    if chip_width.is_some() {
+        // Even an empty playlist's centred message must stay in a short body.
+        let clip = p.clip(rows);
+        el.pl.paint_moving(p, rows, skin, m.anim);
+        p.restore(clip);
+    } else {
+        el.pl.paint_moving(p, rows, skin, m.anim);
+    }
+}
+
 fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Skin, m: &mut Moved) {
     match slot {
-        Some(s) if s.element == playlist::ELEMENT => {
-            let (strip, rows) = pltabs::strip_split(r, el.pls);
-            if let Some(strip) = strip {
-                pltabs::paint_strip(p, strip, el.pls, &el.pv, skin, m);
-            }
-            el.pl.paint_moving(p, rows, skin, m.anim)
-        }
+        Some(s) if s.element == playlist::ELEMENT => paint_playlist(p, r, None, el, skin, m),
         Some(s) if s.element == plists::ELEMENT => {
             pltabs::paint_list(p, r, el.pls, &el.pv, skin, m)
         }

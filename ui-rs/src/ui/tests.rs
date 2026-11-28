@@ -2465,11 +2465,22 @@ fn cat(id: &str) -> usize {
 }
 
 fn chip_of(a: &App, element: &str) -> Rect {
-    dock::handles(&a.lay, a.main_rect())
+    let mut h = dock::handles(&a.lay, a.main_rect())
         .into_iter()
         .find(|h| h.element == element)
-        .unwrap_or_else(|| panic!("no handle for {element}"))
-        .rect
+        .unwrap_or_else(|| panic!("no handle for {element}"));
+    if !h.tab {
+        thread_local! {
+            static GFX: std::cell::RefCell<Gfx> = std::cell::RefCell::new(Gfx::new());
+        }
+        let title = dui::slot_title(&a.dui, &Slot::new(h.element.clone()));
+        GFX.with_borrow_mut(|gfx| {
+            let mut bm = Bitmap::new(1, 1);
+            let width = edit::chip_width(&mut Painter::new(&mut bm, gfx, a.scale), &title);
+            h.rect.w = h.rect.w.min(width);
+        });
+    }
+    h.rect
 }
 
 fn move_to(a: &mut App, x: f32, y: f32, left: bool) {
@@ -2605,8 +2616,8 @@ fn done_leaves_and_the_banner_moves_the_layout_down_by_its_height() {
     let during = a.playlist_rect().expect("a playlist");
     assert_eq!(
         during.y,
-        before.y + BANNER_H,
-        "the playlist's top moves down"
+        before.y + BANNER_H + dock::CHIP_BAND,
+        "the playlist's top moves below the banner and the chip"
     );
     assert_eq!(a.main_rect().y, main.y + BANNER_H);
     assert_eq!(a.main_rect().bottom(), main.bottom(), "the bottom stays");
@@ -2634,6 +2645,50 @@ fn a_left_press_in_the_playlist_selects_nothing_while_editing_and_a_double_click
         "the list keys are off while editing"
     );
     assert!(actions(&mut a).is_empty());
+}
+
+#[test]
+fn leaving_layout_edit_restores_the_viewport_without_moving_its_scroll_anchor() {
+    for tabs in [false, true] {
+        fake::reset();
+        fake_albums(8, 40);
+        if tabs {
+            fake::fake_playlists(2);
+        }
+        let mut a = App::new(1.0, 1100, 700);
+        assert_eq!(a.pls_strip_rect().is_some(), tabs);
+        let before = playlist_area(&a);
+        let tree = a.lay.to_text();
+        let main = a.main_rect();
+        // Keep both the top row and its clipped fraction; test a grouped view.
+        assert!(a.playlist.scroll_by(30.25, before));
+        a.reload_playlist();
+        let top = |a: &App, r: Rect| a.playlist.row_kind_at(r, r.x + 40.0, r.y + 1.0);
+        let anchor = top(&a, before);
+        let scroll = a.playlist.scroll();
+        a.enter_edit();
+        let during = playlist_area(&a);
+        assert!(during.y > before.y);
+        assert_eq!(a.playlist.scroll(), scroll);
+        assert_eq!(top(&a, during), anchor);
+        // A scroll made in the mode is kept too, rather than restoring an entry snapshot.
+        assert!(a.playlist.scroll_by(7.125, during));
+        a.reload_playlist();
+        let scroll = a.playlist.scroll();
+        let anchor = top(&a, during);
+        fake::with(|h| h.calls.clear());
+        a.leave_edit();
+        let after = playlist_area(&a);
+        assert_eq!(after, before);
+        assert_eq!(a.main_rect(), main);
+        assert_eq!(a.lay.to_text(), tree);
+        assert_eq!(a.playlist.scroll(), scroll);
+        assert_eq!(top(&a, after), anchor);
+        assert!(
+            fake::with(|h| h.calls.iter().any(|s| s.starts_with("pl_sel "))),
+            "the restored viewport reloads the rows the larger area exposes"
+        );
+    }
 }
 
 #[test]
@@ -3204,22 +3259,282 @@ fn the_toolbar_keeps_working_and_the_volume_wheel_too_while_editing() {
 
 #[test]
 fn the_edit_view_has_a_frame_per_pane_and_a_chip_per_plain_slot_and_none_outside_the_mode() {
-    let a = app();
+    let mut a = app();
     assert!(a.edit_view().is_none());
-    let a = edit_app();
+    let mut a = edit_app();
     let v = a.edit_view().expect("editing");
     assert_eq!(v.frames.len(), 3, "album art, playlist, the stack");
     assert_eq!(v.chips.len(), 2, "the stack's tabs are its own handles");
     assert_eq!(v.chips[0].1, "Album art");
 }
 
+/// Paint just the overlay over an arbitrary backdrop, with no pane frames or banner.
+fn chips_on(a: &mut App, bg: Rgb, frames: bool) -> Bitmap {
+    let mut view = a.edit_view().expect("editing");
+    view.banner = Rect::new(0.0, 0.0, 0.0, 0.0);
+    view.buttons.clear();
+    view.text = "";
+    if !frames {
+        view.frames.clear();
+    }
+    let mut bmp = Bitmap::new(a.bmp.width, a.bmp.height);
+    let mut p = Painter::new(&mut bmp, &mut a.gfx, a.scale);
+    p.fill(Rect::new(0.0, 0.0, a.w, a.h), bg);
+    let round = if a.skin.depth == theme::Depth::Cards {
+        card_radius(&a.skin)
+    } else {
+        0.0
+    };
+    edit::paint_edit(
+        &mut p,
+        &view,
+        &a.skin.pal,
+        round,
+        a.skin.radius.min(a.skin.menu.radius),
+    );
+    bmp
+}
+
+fn bitmap_rgb(bmp: &Bitmap, x: usize, y: usize) -> Rgb {
+    let i = (y * bmp.width as usize + x) * 4;
+    [bmp.pixels[i + 2], bmp.pixels[i + 1], bmp.pixels[i]]
+}
+
+#[test]
+fn edit_chips_are_opaque_on_both_page_and_bar_in_all_states() {
+    use mdshared_ui::appearance::Scheme;
+    for scheme in [Scheme::Dark, Scheme::Light] {
+        for depth in [theme::Depth::Tones, theme::Depth::Cards] {
+            let mut a = edit_app();
+            a.look.base.scheme = scheme;
+            a.look.depth = depth;
+            a.apply_look();
+            let r = chip_of(&a, "playlist");
+            let pal = a.skin.pal;
+            assert_ne!(pal.press, pal.page);
+            assert_ne!(pal.press, pal.bar);
+            for state in [
+                edit::ChipState::Rest,
+                edit::ChipState::Hover,
+                edit::ChipState::Held,
+            ] {
+                if state == edit::ChipState::Hover {
+                    move_to(&mut a, r.cx(), r.cy(), false);
+                } else if state == edit::ChipState::Held {
+                    press_at(&mut a, r.cx(), r.cy());
+                }
+                let page = chips_on(&mut a, pal.page, false);
+                let bar = chips_on(&mut a, pal.bar, false);
+                // Across the flat interior, including the grip and the name, with nothing
+                // showing through. Only the antialiased rounded corners may blend.
+                for y in (r.y + 4.0).ceil() as usize..(r.bottom() - 4.0).floor() as usize {
+                    for x in (r.x + 4.0).ceil() as usize..(r.right() - 4.0).floor() as usize {
+                        assert_eq!(bitmap_rgb(&page, x, y), bitmap_rgb(&bar, x, y), "{state:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_playlist_strip_keeps_whole_tabs_and_the_playing_marker_beside_the_chip() {
+    fake::reset();
+    fake::fake_playlists(30);
+    fake::with(|h| {
+        h.pls_active = 1;
+        h.pls_playing = 0;
+    });
+    fake_playlist(30);
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    a.look.base.shadow = 0.0;
+    a.apply_look();
+    a.enter_edit();
+    a.paint();
+    let chip = chip_of(&a, "playlist");
+    let tabs = a.pls_strip_rect().expect("the strip shows");
+    let pal = a.skin.pal;
+    assert!(tabs.x >= chip.right() + 6.0 && chip.bottom() <= tabs.bottom());
+    assert_eq!(frame_rgb(&a, chip.cx(), chip.bottom() - 1.0), pal.press);
+    assert_eq!(frame_rgb(&a, chip.right() + 2.0, tabs.cy()), pal.bar);
+    assert_eq!(frame_rgb(&a, tabs.x + 12.0, tabs.cy()), pal.accent);
+    assert_eq!(
+        frame_rgb(&a, a.playlists.tab_rect(tabs, 1).cx(), tabs.y + 23.0),
+        pal.page
+    );
+}
+
+#[test]
+fn edit_chips_do_not_cover_pane_content_with_or_without_playlist_tabs() {
+    use mdshared_ui::appearance::Scheme;
+    for (scheme, depth) in [
+        (Scheme::Dark, theme::Depth::Tones),
+        (Scheme::Light, theme::Depth::Cards),
+    ] {
+        for tabs in [false, true] {
+            fake::reset();
+            fake_albums(12, 5);
+            if tabs {
+                fake::fake_playlists(3);
+            }
+            let mut a = App::new(1.0, 1100, 700);
+            a.look.base.scheme = scheme;
+            a.look.base.shadow = 0.0;
+            a.look.depth = depth;
+            a.apply_look();
+            a.enter_edit();
+            a.paint();
+            let p = a.skin.pal;
+            let band = if depth == theme::Depth::Cards {
+                p.page
+            } else {
+                p.bar
+            };
+            let view = a.edit_view().unwrap();
+            let body = playlist_area(&a);
+            assert_eq!(a.pls_strip_rect().is_some(), tabs);
+            assert_eq!(
+                a.playlist.row_kind_at(body, body.x + 40.0, body.y + 2.0),
+                Some(playlist::rows::Row::Header(0))
+            );
+            let chip = chip_of(&a, "playlist");
+            assert!(chip.bottom() + 6.0 <= body.y);
+            // The bottom of the band is blank across the pane: its last 5 px, or below the tabs
+            // where they share its middle with the chip (D-055), which leaves 3. The album header
+            // must paint visibly below it, not just be clipped out or hit-tested elsewhere.
+            let blank = a
+                .pls_strip_rect()
+                .map_or(body.y - 5.0, |s| s.bottom().ceil());
+            assert!(body.y - blank >= 3.0, "a gap under the tabs");
+            for y in blank as usize..body.y as usize {
+                for x in (body.x + 15.0) as usize..(body.right() - 15.0) as usize {
+                    assert_eq!(bitmap_rgb(a.bitmap(), x, y), band, "band at {x},{y}");
+                }
+            }
+            assert!(
+                ((body.y + 4.0) as usize..(body.y + 18.0) as usize).any(|y| {
+                    ((body.x + 12.0) as usize..(body.x + 130.0) as usize)
+                        .any(|x| bitmap_rgb(a.bitmap(), x, y) != p.page)
+                }),
+                "the first album header is painted below the band"
+            );
+            for (r, title, _) in view.chips {
+                assert_eq!(
+                    frame_rgb(&a, r.right() + 2.0, r.bottom() + 2.0),
+                    band,
+                    "the {title} label has a band of its own"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn edit_chip_pixels_stay_inside_the_pane_border_even_at_fractional_dpi() {
+    let mut a = edit_app();
+    a.look.depth = theme::Depth::Cards;
+    a.look.base.radius = 12.0;
+    a.apply_look();
+    a.resize(1290, 890, 1.5);
+    let view = a.edit_view().expect("editing");
+    let pal = a.skin.pal;
+    let labels = chips_on(&mut a, pal.page, false);
+    let with_frames = chips_on(&mut a, pal.page, true);
+    let mut count = 0;
+    for y in 0..labels.height as usize {
+        for x in 0..labels.width as usize {
+            let rgb = bitmap_rgb(&labels, x, y);
+            if rgb != pal.page {
+                count += 1;
+                assert!(
+                    view.frames.iter().any(|r| r
+                        .inset(3.0)
+                        .contains((x as f32 + 0.5) / a.scale, (y as f32 + 0.5) / a.scale)),
+                    "chip pixel ({x}, {y}) outside a pane's inner edge"
+                );
+                // Comparing with the rounded border detects corner overlap, too.
+                assert_eq!(rgb, bitmap_rgb(&with_frames, x, y));
+            }
+        }
+    }
+    assert!(count > 100, "there are actually chips painted");
+}
+
+#[test]
+fn edit_chip_states_change_colour_not_geometry() {
+    let mut a = edit_app();
+    let r = chip_of(&a, "album-art");
+    let p = a.skin.pal;
+    let sample = |a: &mut App, expected| {
+        let view = a.edit_view().expect("editing");
+        assert_eq!(view.chips[0].0, r);
+        assert_eq!(view.chips[0].2, expected);
+        let bmp = chips_on(a, p.page, false);
+        bitmap_rgb(&bmp, r.cx() as usize, (r.bottom() - 2.0) as usize)
+    };
+    assert_eq!(sample(&mut a, edit::ChipState::Rest), p.press);
+    move_to(&mut a, r.cx(), r.cy(), false);
+    assert_eq!(
+        sample(&mut a, edit::ChipState::Hover),
+        mix(p.press, p.accent, 0.18)
+    );
+    press_at(&mut a, r.cx(), r.cy());
+    assert_eq!(sample(&mut a, edit::ChipState::Held), p.accent);
+    move_to(&mut a, r.cx() + 15.0, r.cy() + 15.0, true);
+    assert!(a.edit_drag.as_ref().is_some_and(|d| d.active));
+    assert_eq!(sample(&mut a, edit::ChipState::Held), p.accent);
+}
+
+#[test]
+fn edit_chips_fit_the_measured_name_and_only_the_visible_label_is_a_handle() {
+    let mut a = edit_app();
+    let pl = chip_of(&a, "playlist");
+    let art = chip_of(&a, "album-art");
+    assert!(pl.w < art.w && art.w < dock::CHIP_W);
+    press_at(&mut a, pl.right() + 3.0, pl.cy());
+    assert!(a.edit_drag.is_none(), "outside the visible label");
+    press_at(&mut a, pl.right() - 3.0, pl.cy());
+    assert_eq!(
+        a.edit_drag.as_ref().map(|d| d.element.as_str()),
+        Some("playlist")
+    );
+}
+
+#[test]
+fn edit_chips_have_the_same_six_dot_grip_with_a_gap_before_the_name() {
+    let mut a = edit_app();
+    // Whole-pixel pane origin differences make the two grip masks directly comparable.
+    a.resize(1100, 700, 1.0);
+    let a_chip = chip_of(&a, "album-art");
+    let p_chip = chip_of(&a, "playlist");
+    let pal = a.skin.pal;
+    let b = chips_on(&mut a, pal.page, false);
+    let sample = |r: Rect, dx: f32, dy: f32| {
+        bitmap_rgb(&b, (r.x + dx).round() as usize, (r.y + dy).round() as usize)
+    };
+    for y in 3..17 {
+        for x in 6..20 {
+            assert_eq!(
+                sample(a_chip, x as f32, y as f32),
+                sample(p_chip, x as f32, y as f32)
+            );
+        }
+    }
+    for y in [6.0, 10.0, 14.0] {
+        assert_eq!(sample(p_chip, 8.0, y), pal.muted);
+        assert_eq!(sample(p_chip, 12.0, y), pal.muted);
+        assert_eq!(sample(p_chip, 10.0, y), pal.press, "gap between columns");
+        assert_eq!(sample(p_chip, 18.0, y), pal.press, "gap before name");
+    }
+}
+
 fn full_chips(a: &App) -> Vec<String> {
-    a.edit_view()
-        .expect("editing")
-        .chips
+    assert!(a.editing);
+    dock::handles(&a.lay, a.main_rect())
         .into_iter()
-        .filter(|c| c.2)
-        .map(|c| c.1)
+        .filter(|h| !h.tab && a.edit_chip_state(&h.element) != edit::ChipState::Rest)
+        .map(|h| dui::slot_title(&a.dui, &Slot::new(h.element)))
         .collect()
 }
 
@@ -3362,6 +3677,446 @@ fn a_volume_drag_across_a_chip_lights_no_chip() {
     move_to(&mut a, r.cx(), r.cy(), true);
     assert!(full_chips(&a).is_empty());
     release_at(&mut a, r.cx(), r.cy());
+}
+
+// A layout change under a pointer that did not move: the chip it is over is found again (D-055).
+
+#[test]
+fn an_edit_under_a_still_pointer_finds_the_chip_now_there() {
+    let mut a = edit_app();
+    let old = chip_of(&a, "album-art");
+    move_to(&mut a, old.cx(), old.cy(), false);
+    assert_eq!(full_chips(&a), ["Album art"]);
+    a.edit_command("album-art", CMD_CUT);
+    let now = chip_of(&a, "playlist");
+    assert!(
+        now.contains(old.cx(), old.cy()),
+        "the playlist took the album art's place"
+    );
+    assert_eq!(
+        full_chips(&a),
+        ["Playlist"],
+        "the chip under the pointer, not the one that left"
+    );
+}
+
+#[test]
+fn an_undo_under_a_still_pointer_puts_the_hover_on_the_chip_it_shows() {
+    let mut a = edit_app();
+    let start = chip_of(&a, "playlist");
+    move_to(&mut a, start.cx(), start.cy(), false);
+    assert_eq!(full_chips(&a), ["Playlist"]);
+    a.edit_command("album-art", CMD_CUT);
+    let moved = chip_of(&a, "playlist");
+    assert!(
+        !moved.contains(start.cx(), start.cy()),
+        "the playlist's chip moved with its pane"
+    );
+    move_to(&mut a, moved.cx(), moved.cy(), false);
+    assert_eq!(full_chips(&a), ["Playlist"]);
+    assert!(a.key_down(VK_Z, CTRL));
+    assert_eq!(a.lay, Layout::default_layout());
+    assert_eq!(
+        full_chips(&a),
+        ["Album art"],
+        "the pointer is over the album art's chip again"
+    );
+}
+
+#[test]
+fn a_resize_under_a_still_pointer_recomputes_the_chip() {
+    let mut a = edit_app();
+    let chip = chip_of(&a, "playlist");
+    move_to(&mut a, chip.cx(), chip.cy(), false);
+    assert_eq!(full_chips(&a), ["Playlist"]);
+    a.resize(560, 700, 1.0);
+    assert!(
+        dock::handles(&a.lay, a.main_rect())
+            .iter()
+            .all(|h| h.tab || !h.rect.contains(chip.cx(), chip.cy())),
+        "no chip is under the pointer after the resize"
+    );
+    assert!(
+        full_chips(&a).is_empty(),
+        "the hover cleared with the panes' move"
+    );
+}
+
+#[test]
+fn a_dpi_change_keeps_the_pointer_at_its_device_pixel_when_it_recomputes() {
+    let mut a = edit_app();
+    let chip = chip_of(&a, "playlist");
+    move_to(&mut a, chip.cx(), chip.cy(), false);
+    assert_eq!(full_chips(&a), ["Playlist"]);
+    a.resize(1650, 1050, 1.5);
+    let (x, y) = (chip.cx() / 1.5, chip.cy() / 1.5);
+    assert!(
+        dock::handles(&a.lay, a.main_rect())
+            .iter()
+            .all(|h| h.tab || !h.rect.contains(x, y)),
+        "at 150% the pointer is over no chip"
+    );
+    assert!(
+        full_chips(&a).is_empty(),
+        "the logical place under the pointer changed"
+    );
+}
+
+#[test]
+fn escaping_a_pane_drag_finds_the_chip_under_the_pointer_without_moving_again() {
+    let mut a = edit_app();
+    let art = chip_of(&a, "album-art");
+    let pl = chip_of(&a, "playlist");
+    press_at(&mut a, art.cx(), art.cy());
+    move_to(&mut a, pl.cx(), pl.cy(), true);
+    assert_eq!(full_chips(&a), ["Album art"]);
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(a.editing && a.edit_drag.is_none());
+    assert_eq!(full_chips(&a), ["Playlist"]);
+}
+
+#[test]
+fn capture_loss_finds_hover_after_volume_seek_scrollbar_and_pane_drags() {
+    for drag in ["volume", "seek", "scrollbar", "pane"] {
+        let mut a = playing_app(20.0, 120.0, false);
+        fake_playlist(5_000);
+        a.refresh();
+        if drag == "scrollbar" {
+            let r = playlist_area(&a);
+            press_at(&mut a, r.right() - 4.0, r.y + 5.0);
+            assert!(a.playlist.is_dragging());
+        }
+        a.enter_edit();
+        match drag {
+            "volume" => {
+                let (x, y) = center(a.geom().volume);
+                press_at(&mut a, x, y);
+                assert!(a.vol_drag);
+            }
+            "seek" => {
+                let (x, y) = center(a.geom().seek);
+                press_at(&mut a, x, y);
+                assert!(a.seek_drag.is_some());
+            }
+            "pane" => {
+                let art = chip_of(&a, "album-art");
+                press_at(&mut a, art.cx(), art.cy());
+                assert!(a.edit_drag.is_some());
+            }
+            _ => {}
+        }
+        let pl = chip_of(&a, "playlist");
+        move_to(&mut a, pl.cx(), pl.cy(), true);
+        assert!(!full_chips(&a).contains(&"Playlist".to_string()), "{drag}");
+        a.cancel_drag();
+        assert!(!a.vol_drag && a.seek_drag.is_none() && !a.playlist.is_dragging());
+        assert!(a.edit_drag.is_none());
+        assert_eq!(full_chips(&a), ["Playlist"], "{drag}");
+    }
+}
+
+#[test]
+fn divider_button_up_uses_its_own_point_with_or_without_a_preceding_move() {
+    for moved in [false, true] {
+        let mut a = edit_app();
+        let sp = splitter_at(&a, &[1], 0);
+        press_at(&mut a, sp.rect.cx(), sp.rect.cy());
+        assert!(a.split_drag.is_some());
+        if moved {
+            let art = chip_of(&a, "album-art");
+            move_to(&mut a, art.cx(), art.cy() + 16.0, true);
+        }
+        assert_eq!(a.split_drag.as_ref().unwrap().moved, moved);
+        let pl = chip_of(&a, "playlist");
+        let (x, y) = (pl.cx().trunc(), pl.cy().trunc());
+        release_at(&mut a, x, y);
+        assert_eq!(full_chips(&a), ["Playlist"], "moved: {moved}");
+        assert_eq!(a.last_pointer, (x, y));
+    }
+}
+
+#[test]
+fn a_volume_release_keeps_its_new_pointer_point_for_the_next_resize() {
+    let mut a = edit_app();
+    let (x, y) = center(a.geom().volume);
+    press_at(&mut a, x, y);
+    assert!(a.vol_drag);
+    let art = chip_of(&a, "album-art");
+    release_at(&mut a, art.cx(), art.cy());
+    assert_eq!(full_chips(&a), ["Album art"]);
+    a.resize(1104, 700, 1.0);
+    assert_eq!(full_chips(&a), ["Album art"], "no intervening move");
+}
+
+#[test]
+fn look_and_its_picker_block_hover_on_resize_and_closing_look_reconciles_it() {
+    let mut a = edit_app();
+    let art = chip_of(&a, "album-art");
+    move_to(&mut a, art.cx(), art.cy(), false);
+    assert_eq!(full_chips(&a), ["Album art"]);
+    a.open_look();
+    assert!(a.edit_chip_hover.is_none(), "opening Look clears the chip");
+    move_to(&mut a, art.cx(), art.cy(), false);
+    a.resize(1110, 700, 1.0);
+    assert!(
+        a.edit_chip_hover.is_none(),
+        "resize can't hit-test behind Look"
+    );
+    a.paint();
+    open_custom_picker(&mut a);
+    let pl = chip_of(&a, "playlist");
+    move_to(&mut a, pl.cx(), pl.cy(), false);
+    a.resize(1108, 700, 1.0);
+    assert!(a.look_colour_open());
+    assert!(
+        a.edit_chip_hover.is_none(),
+        "resize can't hit-test behind the picker"
+    );
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(a.look_open() && !a.look_colour_open());
+    assert!(full_chips(&a).is_empty());
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(!a.look_open());
+    assert_eq!(
+        full_chips(&a),
+        ["Playlist"],
+        "closing Look needs no mouse move"
+    );
+}
+
+#[test]
+fn the_palette_clears_chip_hover_on_show_and_restores_it_on_dismiss_or_choose() {
+    use crate::host::{CtxKind, CtxRow};
+
+    for key in [VK_ESCAPE, VK_RETURN] {
+        let mut a = edit_app();
+        let art = chip_of(&a, "album-art");
+        move_to(&mut a, art.cx(), art.cy(), false);
+        assert_eq!(full_chips(&a), ["Album art"]);
+        // The palette is supplied by the host after an open request.
+        assert!(a.show_palette(
+            1,
+            vec![CtxRow {
+                kind: CtxKind::Command(1),
+                depth: 0,
+                checked: false,
+                radio: false,
+                enabled: true,
+                label: "Command".into(),
+            }]
+        ));
+        assert!(
+            a.edit_chip_hover.is_none(),
+            "showing the palette clears hover"
+        );
+        a.paint();
+        assert!(a.key_down(key, Mods::NONE));
+        assert!(!a.palette_open());
+        assert_eq!(full_chips(&a), ["Album art"], "closed with {key:#x}");
+    }
+}
+
+#[test]
+fn entering_the_mode_lights_the_chip_under_a_still_pointer() {
+    let mut a = edit_app();
+    let chip = chip_of(&a, "playlist");
+    a.leave_edit();
+    move_to(&mut a, chip.cx(), chip.cy(), false);
+    assert!(
+        a.edit_chip_hover.is_none(),
+        "outside the mode no chip is lit"
+    );
+    a.enter_edit();
+    assert_eq!(full_chips(&a), ["Playlist"]);
+}
+
+#[test]
+fn the_layout_menu_holds_the_hover_and_every_close_finds_it_again() {
+    let mut a = edit_app();
+    let art = chip_of(&a, "album-art");
+    let pl = chip_of(&a, "playlist");
+    move_to(&mut a, art.cx(), art.cy(), false);
+    assert_eq!(full_chips(&a), ["Album art"]);
+    // Opened on the lit chip: it stays lit while the menu is open.
+    edit_right_click(&mut a, art.cx(), art.cy());
+    assert!(a.edit_menu.is_some());
+    assert_eq!(full_chips(&a), ["Album art"], "held while the menu is open");
+    // The pointer goes to another chip with the menu open; Esc closes the menu and finds it.
+    move_to(&mut a, pl.cx(), pl.cy(), false);
+    assert_eq!(full_chips(&a), ["Album art"], "still held");
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(a.edit_menu.is_none() && a.editing);
+    assert_eq!(full_chips(&a), ["Playlist"], "Esc");
+    // Deactivation closes it the same way.
+    edit_right_click(&mut a, pl.cx(), pl.cy());
+    move_to(&mut a, art.cx(), art.cy(), false);
+    a.close_popups_on_deactivate();
+    assert!(a.edit_menu.is_none());
+    assert_eq!(full_chips(&a), ["Album art"], "deactivation");
+    // A command that moves no pane (Reset only asks) closes it too.
+    edit_right_click(&mut a, art.cx(), art.cy());
+    move_to(&mut a, pl.cx(), pl.cy(), false);
+    assert!(a.key_down(VK_UP, Mods::NONE));
+    assert!(a.key_down(VK_UP, Mods::NONE));
+    assert!(a.key_down(VK_RETURN, Mods::NONE));
+    assert!(a.edit_menu.is_none() && a.confirm_reset, "Reset... ran");
+    assert_eq!(a.lay, Layout::default_layout());
+    assert_eq!(full_chips(&a), ["Playlist"], "a command that moved nothing");
+}
+
+#[test]
+fn entering_the_mode_or_a_resize_keeps_the_active_last_tab_whole() {
+    fake::reset();
+    fake::fake_playlists(30);
+    fake::with(|h| h.pls_active = 29);
+    fake_playlist(30);
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    let whole = |a: &App| {
+        let s = a.pls_strip_rect().expect("the strip shows");
+        let t = a.playlists.tab_rect(s, 29);
+        t.x >= s.x - 0.01 && t.right() <= s.right() + 0.01
+    };
+    assert!(whole(&a), "the active last tab is whole before the mode");
+    a.enter_edit();
+    assert!(
+        whole(&a),
+        "entering the mode keeps it whole beside the chip"
+    );
+    a.leave_edit();
+    a.enter_edit();
+    a.resize(1000, 700, 1.0);
+    assert!(whole(&a), "a narrower window while editing keeps it whole");
+}
+
+#[test]
+fn the_tabs_beside_the_chip_share_its_middle_and_end_inside_the_band() {
+    fake::reset();
+    fake::fake_playlists(3);
+    fake_playlist(30);
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    a.enter_edit();
+    let chip = chip_of(&a, "playlist");
+    let tabs = a.pls_strip_rect().expect("the strip shows");
+    assert!((tabs.cy() - chip.cy()).abs() < 0.01, "{tabs:?} {chip:?}");
+    let pane = a.playlist_element_rect().expect("a playlist");
+    assert!(tabs.bottom() <= pane.y + dock::CHIP_BAND);
+    assert_eq!(playlist_area(&a).y, pane.y + dock::CHIP_BAND);
+}
+
+#[test]
+fn an_undo_after_the_pointer_left_lights_no_chip() {
+    let mut a = edit_app();
+    a.edit_command("album-art", CMD_CUT);
+    let chip = chip_of(&a, "playlist");
+    move_to(&mut a, chip.cx(), chip.cy(), false);
+    assert_eq!(full_chips(&a), ["Playlist"]);
+    a.mouse_leave();
+    assert!(a.edit_chip_hover.is_none());
+    assert!(a.key_down(VK_Z, CTRL));
+    assert_eq!(a.lay, Layout::default_layout(), "the undo ran");
+    assert!(
+        full_chips(&a).is_empty(),
+        "the pointer is gone, so nothing is lit"
+    );
+}
+
+#[test]
+fn an_undo_during_a_volume_or_seek_drag_lights_no_chip_and_the_release_finds_it() {
+    for drag in ["volume", "seek"] {
+        let mut a = playing_app(20.0, 120.0, false);
+        fake_playlist(30);
+        a.refresh();
+        a.enter_edit();
+        a.edit_command("album-art", CMD_CUT);
+        let bar = if drag == "volume" {
+            a.geom().volume
+        } else {
+            a.geom().seek
+        };
+        let (vx, vy) = center(bar);
+        press_at(&mut a, vx, vy);
+        assert!(a.vol_drag || a.seek_drag.is_some(), "{drag} held");
+        let chip = chip_of(&a, "playlist");
+        move_to(&mut a, chip.cx(), chip.cy(), true);
+        assert!(
+            full_chips(&a).is_empty(),
+            "the {drag} drag passing over a chip lights none"
+        );
+        assert!(a.key_down(VK_Z, CTRL));
+        assert_eq!(a.lay, Layout::default_layout(), "the undo ran");
+        assert!(
+            full_chips(&a).is_empty(),
+            "and lights none while the {drag} drag is held"
+        );
+        // Windows sends no move after a release in place: the release itself finds the chip
+        // under it, in the panes the undo put back.
+        let chip = chip_of(&a, "playlist");
+        release_at(&mut a, chip.cx(), chip.cy());
+        assert!(!a.vol_drag && a.seek_drag.is_none());
+        assert_eq!(full_chips(&a), ["Playlist"], "{drag}");
+    }
+}
+
+#[test]
+fn a_scrollbar_drag_held_into_the_mode_lights_no_chip_until_its_release() {
+    // The mode entered (by its key) with the playlist's scrollbar held.
+    let mut a = app();
+    fake_playlist(5_000);
+    a.refresh();
+    // Where the album art's chip will be once the mode shows its banner.
+    a.enter_edit();
+    let chip = chip_of(&a, "album-art");
+    a.leave_edit();
+    let r = playlist_area(&a);
+    let (x, y) = (r.right() - 4.0, r.y + 5.0);
+    press_at(&mut a, x, y);
+    assert!(a.playlist.is_dragging());
+    move_to(&mut a, chip.cx(), chip.cy(), true);
+    a.enter_edit();
+    assert!(a.playlist.is_dragging());
+    assert!(
+        full_chips(&a).is_empty(),
+        "entering the mode under a scrollbar drag lights no chip"
+    );
+    move_to(&mut a, chip.cx() + 1.0, chip.cy(), true);
+    assert!(
+        full_chips(&a).is_empty(),
+        "nor does the drag passing over it"
+    );
+    release_at(&mut a, chip.cx() + 1.0, chip.cy());
+    assert!(!a.playlist.is_dragging());
+    assert_eq!(full_chips(&a), ["Album art"]);
+}
+
+#[test]
+fn a_divider_drag_lights_no_chip_while_it_moves_and_finds_one_at_its_release_or_abort() {
+    // The inner split's divider: the album art's chip keeps its place beside it.
+    let mut a = edit_app();
+    let sp = splitter_at(&a, &[1], 0);
+    let chip = chip_of(&a, "album-art");
+    press_at(&mut a, sp.rect.cx(), sp.rect.cy());
+    assert!(a.split_drag.is_some());
+    move_to(&mut a, chip.cx(), chip.cy(), true);
+    assert!(
+        full_chips(&a).is_empty(),
+        "a divider drag passing over a chip lights none"
+    );
+    release_at(&mut a, chip.cx(), chip.cy());
+    assert_eq!(
+        full_chips(&a),
+        ["Album art"],
+        "the release finds the chip under the pointer"
+    );
+    // Esc puts the divider back and finds the chip under the pointer too.
+    let sp = splitter_at(&a, &[1], 0);
+    press_at(&mut a, sp.rect.cx(), sp.rect.cy());
+    move_to(&mut a, chip.cx(), chip.cy(), true);
+    assert!(full_chips(&a).is_empty());
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(a.split_drag.is_none() && a.editing);
+    assert_eq!(full_chips(&a), ["Album art"]);
 }
 
 // ---- the look (D-024) ----

@@ -285,11 +285,12 @@ fn a_drop_preview_over_a_card_takes_its_corners() {
     a.enter_edit();
     a.paint();
     let area = a.main_rect();
-    let chip = crate::layout::dock::handles(&a.lay, area)
+    let (chip, _) = a
+        .edit_handles()
         .into_iter()
-        .find(|h| h.element == "album-art")
-        .expect("a chip")
-        .rect;
+        .find(|(h, _)| h.element == "album-art")
+        .expect("a chip");
+    let chip = chip.rect;
     let stack = a.lay.solve(area).find(&[1, 1]).expect("the tab stack").rect;
     let (x, y) = (chip.cx() as i32, chip.cy() as i32);
     a.mouse_move(x, y, false);
