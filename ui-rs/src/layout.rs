@@ -17,10 +17,14 @@ use std::fmt::Write;
 pub mod dock;
 pub mod edit;
 pub mod history;
+pub mod presets;
 
 /// The first two atoms of the text format: the name and the version.
 pub const FORMAT: &str = "mdplay-layout";
 pub const VERSION: u32 = 1;
+/// The version a tree is written in when it carries an option (locked dividers, hidden panes,
+/// D-070); a tree without one is still written as `VERSION`, byte for byte as before.
+pub const VERSION_OPTIONS: u32 = 2;
 
 /// The width a splitter is drawn at, and how far either side of it a grab counts (logical px).
 pub const SPLIT_W: f32 = 1.0;
@@ -180,11 +184,25 @@ pub struct Layout {
     /// The width of every divider, `SPLIT_W` unless the look's depth asks for room between the
     /// panes (L5). Not part of the saved text: the look owns it.
     gap: f32,
+    /// Elements in the tree that are not drawn (D-071): hidden from a menu, the tree kept. Only
+    /// ids the tree holds, in the order they were hidden.
+    hidden: Vec<String>,
+    /// The dividers do not move outside Layout Editing Mode (D-072).
+    locked: bool,
+    /// The tree as drawn: `root` without its hidden elements. `None` when nothing is hidden (the
+    /// tree is drawn as it is) or when hiding would leave nothing (then everything shows).
+    shown: Option<Node>,
 }
 
 impl Layout {
     pub fn new(root: Node) -> Layout {
-        Layout { root, gap: SPLIT_W }
+        Layout {
+            root,
+            gap: SPLIT_W,
+            hidden: Vec::new(),
+            locked: false,
+            shown: None,
+        }
     }
 
     /// The width of the dividers from now on; a number that is not finite, or under `SPLIT_W`,
@@ -201,8 +219,180 @@ impl Layout {
         self.gap
     }
 
+    /// The tree as it is drawn: every element but the hidden ones (D-071). What `solve` solves,
+    /// so the two are always walked side by side. The edits work on the whole tree.
     pub fn root(&self) -> &Node {
+        self.shown.as_ref().unwrap_or(&self.root)
+    }
+
+    /// The whole tree, hidden elements and all.
+    pub fn full(&self) -> &Node {
         &self.root
+    }
+
+    /// The elements not drawn, in the order they were hidden.
+    pub fn hidden(&self) -> &[String] {
+        &self.hidden
+    }
+
+    pub fn is_hidden(&self, element: &str) -> bool {
+        self.hidden.iter().any(|h| h == element)
+    }
+
+    /// Hides or shows `element`'s pane, the tree kept (D-071). False when nothing changed: an
+    /// element the tree does not hold, one already so, or the last element shown (something is
+    /// always drawn).
+    pub fn set_hidden(&mut self, element: &str, hide: bool) -> bool {
+        if hide == self.is_hidden(element) || !self.holds(element) {
+            return false;
+        }
+        if hide {
+            if self.shown_elements().len() <= 1 {
+                return false;
+            }
+            self.hidden.push(element.to_string());
+        } else {
+            self.hidden.retain(|h| h != element);
+        }
+        self.refresh();
+        true
+    }
+
+    /// The elements drawn, depth-first.
+    pub fn shown_elements(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        every_element(self.root(), &mut out);
+        out
+    }
+
+    fn holds(&self, element: &str) -> bool {
+        let mut all = Vec::new();
+        every_element(&self.root, &mut all);
+        all.iter().any(|e| e == element)
+    }
+
+    /// Whether the dividers are held still outside Layout Editing Mode (D-072).
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// False when it already was so.
+    pub fn set_locked(&mut self, on: bool) -> bool {
+        if self.locked == on {
+            return false;
+        }
+        self.locked = on;
+        true
+    }
+
+    /// Takes the options (hidden elements, the lock) of `from` onto this tree, keeping only the
+    /// hidden elements it still holds: what an edit of the tree does with them.
+    pub(crate) fn keep_options(&mut self, from: &Layout) {
+        self.locked = from.locked;
+        self.hidden = from.hidden.clone();
+        self.refresh();
+    }
+
+    /// Drops hidden ids the tree no longer holds and prunes `shown` again.
+    fn refresh(&mut self) {
+        let mut all = Vec::new();
+        every_element(&self.root, &mut all);
+        self.hidden.retain(|h| all.contains(h));
+        self.shown = if self.hidden.is_empty() {
+            None
+        } else {
+            prune(&self.root, &self.hidden)
+        };
+        // Nothing would be left to draw (an edit took the last shown pane): everything shows.
+        if self.shown.is_none() {
+            self.hidden.clear();
+        }
+    }
+
+    /// Makes tab `index` of the drawn stack at `path` (a path into [`root`](Self::root), as a
+    /// solve gives it) the one showing. False when there is no such tab or it already shows.
+    pub fn set_active_shown(&mut self, path: &[usize], index: usize) -> bool {
+        if self.shown.is_none() {
+            return self.set_active(path, index);
+        }
+        let Some((full, Some(i))) = self.to_full(path, Some(index)) else {
+            return false;
+        };
+        self.set_active(&full, i)
+    }
+
+    /// Puts the drawn divider after child `index` of the drawn split at `path` (as a solve gives
+    /// them) so that child covers `size` of `avail`, as [`Split::set_boundary`]. Hidden children
+    /// between the two neighbours keep their fractions.
+    pub fn set_boundary_shown(
+        &mut self,
+        path: &[usize],
+        index: usize,
+        size: f32,
+        avail: f32,
+    ) -> bool {
+        if self.shown.is_none() {
+            return self
+                .split_mut(path)
+                .is_some_and(|s| s.set_boundary(index, size, avail));
+        }
+        let Some((full, _)) = self.to_full(path, None) else {
+            return false;
+        };
+        let hidden = self.hidden.clone();
+        let Some(split) = self.split_mut(&full) else {
+            return false;
+        };
+        let kept: Vec<usize> = (0..split.children.len())
+            .filter(|&i| prune(&split.children[i], &hidden).is_some())
+            .collect();
+        let (Some(&a), Some(&b)) = (kept.get(index), kept.get(index + 1)) else {
+            return false;
+        };
+        if a >= split.sizes.len() || b >= split.sizes.len() {
+            return false;
+        }
+        let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0);
+        let mut part = Split {
+            dir: split.dir,
+            sizes: kept.iter().map(|&i| at(&split.sizes, i)).collect(),
+            mins: kept.iter().map(|&i| at(&split.mins, i)).collect(),
+            children: kept.iter().map(|_| Node::Slot(Slot::new(""))).collect(),
+        };
+        if !part.set_boundary(index, size, avail) {
+            return false;
+        }
+        split.sizes[a] = part.sizes[index];
+        split.sizes[b] = part.sizes[index + 1];
+        self.refresh();
+        true
+    }
+
+    /// A path into the drawn tree (and a tab index of the stack it ends at) as one into the whole
+    /// tree.
+    fn to_full(&self, path: &[usize], tab: Option<usize>) -> Option<(Vec<usize>, Option<usize>)> {
+        let mut node = &self.root;
+        let mut out = Vec::with_capacity(path.len());
+        for &v in path {
+            let Node::Split(s) = node else {
+                return None;
+            };
+            let i = (0..s.children.len())
+                .filter(|&i| prune(&s.children[i], &self.hidden).is_some())
+                .nth(v)?;
+            out.push(i);
+            node = s.children.get(i)?;
+        }
+        let tab = match (tab, node) {
+            (None, _) => None,
+            (Some(v), Node::Tabs(t)) => Some(
+                (0..t.children.len())
+                    .filter(|&i| !self.hidden.contains(&t.children[i].element))
+                    .nth(v)?,
+            ),
+            (Some(_), _) => return None,
+        };
+        Some((out, tab))
     }
 
     /// The layout mdplay draws until a saved one replaces it: album art on the left, the playlist
@@ -238,13 +428,13 @@ impl Layout {
     /// taken as zero, so no solved rect is ever negative.
     pub fn solve(&self, area: Rect) -> Solved {
         let area = Rect::new(area.x, area.y, area.w.max(0.0), area.h.max(0.0));
-        solve_node(&self.root, area, self.gap)
+        solve_node(self.root(), area, self.gap)
     }
 
     /// The rectangle the element `element` is drawn in, or None when the tree has no such slot
     /// (a tab stack counts only its active slot). This is how an element finds its own area.
     pub fn element_rect(&self, area: Rect, element: &str) -> Option<Rect> {
-        self.solve(area).element(&self.root, element)
+        self.solve(area).element(self.root(), element)
     }
 
     /// The split a path names, for a drag to write its new fractions into.
@@ -262,13 +452,24 @@ impl Layout {
             return false;
         }
         t.active = index;
+        self.refresh();
         true
     }
 
     /// The text format, versioned (`FORMAT` and `VERSION` first).
     pub fn to_text(&self) -> String {
         let mut out = String::new();
-        let _ = writeln!(&mut out, "({FORMAT} {VERSION}");
+        if !self.locked && self.hidden.is_empty() {
+            let _ = writeln!(&mut out, "({FORMAT} {VERSION}");
+        } else {
+            let _ = writeln!(&mut out, "({FORMAT} {VERSION_OPTIONS}");
+            if self.locked {
+                out.push_str("  (locked)\n");
+            }
+            if !self.hidden.is_empty() {
+                let _ = writeln!(&mut out, "  (hidden {})", self.hidden.join(" "));
+            }
+        }
         write_node(&self.root, 1, &mut out);
         out.push_str("\n)\n");
         out
@@ -291,21 +492,139 @@ impl Layout {
         if p.atom()? != FORMAT {
             return None;
         }
-        if p.atom()?.parse::<u32>().ok()? != VERSION {
+        let version = p.atom()?.parse::<u32>().ok()?;
+        if version != VERSION && version != VERSION_OPTIONS {
             return None;
+        }
+        // Version 2 is version 1 with options before the tree: at least one, each once (D-070).
+        let mut locked = false;
+        let mut hidden: Vec<&str> = Vec::new();
+        if version == VERSION_OPTIONS {
+            let mut options = 0;
+            while p.peek() == Some(Tok::Open) {
+                match p.toks.get(p.at + 1) {
+                    Some(Tok::Atom("locked")) if !locked => {
+                        p.at += 2;
+                        p.close()?;
+                        locked = true;
+                    }
+                    Some(Tok::Atom("hidden")) if hidden.is_empty() => {
+                        p.at += 2;
+                        while let Some(Tok::Atom(id)) = p.peek() {
+                            p.at += 1;
+                            if !valid_id(id) || hidden.contains(&id) || hidden.len() >= MAX_NODES {
+                                return None;
+                            }
+                            hidden.push(id);
+                        }
+                        p.close()?;
+                        if hidden.is_empty() {
+                            return None;
+                        }
+                    }
+                    Some(Tok::Atom("locked" | "hidden")) => return None,
+                    _ => break,
+                }
+                options += 1;
+            }
+            if options == 0 {
+                return None;
+            }
         }
         let root = p.node(1)?;
         p.close()?;
         if p.at != toks.len() {
             return None;
         }
-        Some(Layout::new(root))
+        // A hidden id the tree does not hold is never written: such a text is not this format.
+        if hidden.iter().any(|h| !p.ids.contains(h)) {
+            return None;
+        }
+        let mut l = Layout::new(root);
+        l.locked = locked;
+        l.hidden = hidden.iter().map(|h| h.to_string()).collect();
+        l.refresh();
+        Some(l)
     }
 
     /// The saved layout if it was readable, else the one mdplay ships with.
     pub fn parse_or_default(text: &str) -> Layout {
         Layout::parse(text).unwrap_or_else(Layout::default_layout)
     }
+}
+
+/// Every element id under `node`, depth-first, a stack's slots in order.
+fn every_element(node: &Node, out: &mut Vec<String>) {
+    match node {
+        Node::Slot(s) => out.push(s.element.clone()),
+        Node::Tabs(t) => out.extend(t.children.iter().map(|s| s.element.clone())),
+        Node::Split(sp) => sp.children.iter().for_each(|c| every_element(c, out)),
+    }
+}
+
+/// `node` without the elements in `hidden`: a stack keeps its shown slots (its active one, or
+/// the first shown when the active one is hidden), a split its children with anything left. A
+/// split or stack keeps its kind even with one child left, so a path into this tree maps onto
+/// the whole one child by child. `None` when nothing of the node is shown.
+fn prune(node: &Node, hidden: &[String]) -> Option<Node> {
+    match node {
+        Node::Slot(s) => (!hidden.contains(&s.element)).then(|| node.clone()),
+        Node::Tabs(t) => {
+            let keep: Vec<usize> = (0..t.children.len())
+                .filter(|&i| !hidden.contains(&t.children[i].element))
+                .collect();
+            if keep.is_empty() {
+                return None;
+            }
+            let active = keep.iter().position(|&i| i == t.active).unwrap_or(0);
+            Some(Node::Tabs(Tabs {
+                children: keep.iter().map(|&i| t.children[i].clone()).collect(),
+                active,
+            }))
+        }
+        Node::Split(sp) => {
+            let mut sizes = Vec::new();
+            let mut mins = Vec::new();
+            let mut children = Vec::new();
+            for (i, c) in sp.children.iter().enumerate() {
+                if let Some(c) = prune(c, hidden) {
+                    sizes.push(sp.sizes.get(i).copied().unwrap_or(0.0));
+                    mins.push(sp.mins.get(i).copied().unwrap_or(0.0));
+                    children.push(c);
+                }
+            }
+            if children.is_empty() {
+                return None;
+            }
+            // Every shown fraction may be zero (a hand-written tree): they share alike then.
+            if sizes.iter().sum::<f32>() <= 0.0 {
+                sizes.iter_mut().for_each(|f| *f = 1.0);
+            }
+            Some(Node::Split(Split {
+                dir: sp.dir,
+                sizes,
+                mins,
+                children,
+            }))
+        }
+    }
+}
+
+/// A layout file's text (D-070): at most `MAX_TEXT` bytes (no more is read), UTF-8, a byte order
+/// mark dropped. `None` when it cannot be opened or read, is longer, or is not UTF-8.
+pub fn read_file(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_TEXT as u64 + 4)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    if bytes.len() > MAX_TEXT {
+        return None;
+    }
+    String::from_utf8(bytes.to_vec()).ok()
 }
 
 fn node_mut<'a>(node: &'a mut Node, path: &[usize]) -> Option<&'a mut Node> {
@@ -804,5 +1123,7 @@ impl<'t, 'a> Parser<'t, 'a> {
     }
 }
 
+#[cfg(test)]
+mod hide_tests;
 #[cfg(test)]
 mod tests;

@@ -85,6 +85,10 @@ unsafe extern "C" {
     fn mdp_host_look_set(value: *const c_char);
     // A look file's open or save dialog (D-042).
     fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32;
+    // The saved layouts (D-070), their own cfg_var, and a layout file's dialog.
+    fn mdp_host_layout_presets_get(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_layout_presets_set(value: *const c_char);
+    fn mdp_host_layout_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_log(text: *const c_char);
     // Default UI elements hosted in the layout (D-039).
     fn mdp_host_dui_count() -> i32;
@@ -902,6 +906,31 @@ pub fn look_file_dialog(save: bool) -> Option<String> {
     })?;
     (!path.is_empty() && !full).then_some(path)
 }
+/// The saved layouts' text foobar2000 has stored (D-070), empty when there is none; read up to
+/// the parser's own limit.
+pub fn layout_presets_get() -> String {
+    read_cap(crate::layout::presets::MAX_TEXT + 1, |b, cap| unsafe {
+        mdp_host_layout_presets_get(b, cap)
+    })
+    .unwrap_or_default()
+}
+pub fn layout_presets_set(value: &str) {
+    let s = c(value);
+    unsafe { mdp_host_layout_presets_set(s.as_ptr()) }
+}
+/// Asks for a layout file to import, or (`save`) a path to export one to (D-070), in Windows'
+/// common item dialog: the path, or None when the dialog was cancelled or failed, or the path was
+/// longer than mdplay reads. Modal: it runs a message loop, so it is called with no borrow of the
+/// app.
+pub fn layout_file_dialog(save: bool) -> Option<String> {
+    let mut full = false;
+    let path = read_cap(MAX_PATH_TEXT + 1, |b, cap| {
+        let n = unsafe { mdp_host_layout_file_dialog(i32::from(save), b, cap) };
+        full = n >= cap - 1;
+        n
+    })?;
+    (!path.is_empty() && !full).then_some(path)
+}
 pub fn log(text: &str) {
     let s = c(text);
     unsafe { mdp_host_log(s.as_ptr()) }
@@ -987,6 +1016,10 @@ pub mod fake {
         pub look: String,
         /// The path the look file dialog answers with; empty: cancelled.
         pub look_file: String,
+        /// The saved layouts' text foobar2000 has stored (D-070).
+        pub layout_presets: String,
+        /// The path the layout file dialog answers with; empty: cancelled.
+        pub layout_file: String,
         /// foobar2000's playlists (D-037), with the active one and the playing one (-1 for none).
         /// The active playlist's items are `pl` all the same: the fake does not swap them.
         pub pls: Vec<PlaylistInfo>,
@@ -2150,6 +2183,31 @@ pub mod fake {
             h.look_file.clone()
         });
         // As the shim's `copy_out`: a path too long for the buffer is cut, its length cap - 1.
+        let b = s.as_bytes();
+        let n = b.len().min((cap.max(1) - 1) as usize);
+        // SAFETY: the caller passes a writable buffer of `cap` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), buf.cast::<u8>(), n) };
+        n as i32
+    }
+    pub unsafe fn mdp_host_layout_presets_get(buf: *mut c_char, cap: i32) -> i32 {
+        let s = with(|h| h.layout_presets.clone());
+        put(&s, buf, cap)
+    }
+    pub unsafe fn mdp_host_layout_presets_set(value: *const c_char) {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let v = unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.layout_presets = v.clone();
+            h.calls.push(format!("layout presets set {v}"));
+        });
+    }
+    pub unsafe fn mdp_host_layout_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32 {
+        let s = with(|h| {
+            h.calls.push(format!("layout file dialog {save}"));
+            h.layout_file.clone()
+        });
         let b = s.as_bytes();
         let n = b.len().min((cap.max(1) - 1) as usize);
         // SAFETY: the caller passes a writable buffer of `cap` bytes.

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 155] = [
+const NAMES: [&str; 163] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -79,6 +79,14 @@ const NAMES: [&str; 155] = [
     "layout-edit-chip-entry",
     "layout-edit-strip",
     "layout-edit-strip-end",
+    "layouts-menu",
+    "layouts-name",
+    "layouts-name-taken",
+    "layouts-delete",
+    "layouts-import-refused",
+    "panes-menu",
+    "pane-hidden",
+    "pane-hidden-tab",
     "look-light",
     "look-warm",
     "look-cool",
@@ -1412,6 +1420,102 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     a.enter_edit();
     shot("layout-edit-strip-end", &mut a);
+
+    // Saved layouts (D-070): the banner's Layouts menu with two saved, the second the layout
+    // shown (checked), the pointer on Save as....
+    let saved = |a: &mut App| {
+        let wide = Layout::parse(
+            "(mdplay-layout 1 (split h 0.2 150 0.8 240 (slot album-art) (slot playlist)))",
+        )
+        .expect("the format");
+        a.lays.presets.save("Wide playlist", &wide).expect("room");
+        let shown = a.lay.clone();
+        a.lays.presets.save("Everything", &shown).expect("room");
+    };
+    let layouts_button = |a: &App| {
+        a.banner_buttons()
+            .into_iter()
+            .find(|(b, ..)| *b == BannerBtn::Layouts)
+            .map(|(_, r, ..)| r)
+            .expect("the Layouts button")
+    };
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    saved(&mut a);
+    a.paint();
+    let b = layouts_button(&a);
+    click_actions(&mut a, b.cx(), b.cy());
+    a.paint();
+    let row = a.edit_cascade().menu(0).expect("the menu").row_rect(2);
+    hover_at(&mut a, row.cx(), row.cy());
+    shot("layouts-menu", &mut a);
+
+    // Save as...: the name asked for in the banner, the one to start from selected.
+    a.edit_command("", super::layouts::CMD_SAVE_AS);
+    a.close_edit_menu();
+    a.paint();
+    shot("layouts-name", &mut a);
+
+    // A rename to a name another has: refused in the banner, the field kept.
+    a.layouts_cancel();
+    a.edit_command("", super::edit::element_cmd(super::layouts::KIND_RENAME, 1));
+    a.paint();
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    for ch in "Wide playlist".chars() {
+        a.char_in(ch);
+    }
+    a.key_down(0x0D, Mods::NONE);
+    assert!(a.lays.ask.is_some(), "refused, still asking");
+    shot("layouts-name-taken", &mut a);
+
+    // A delete asked first.
+    a.layouts_cancel();
+    a.edit_command("", super::edit::element_cmd(super::layouts::KIND_DELETE, 0));
+    shot("layouts-delete", &mut a);
+
+    // A file that is not a layout, refused plainly.
+    a.layouts_cancel();
+    assert!(!a.import_layout(
+        "scheme light
+"
+    ));
+    shot("layouts-import-refused", &mut a);
+
+    // The main menu's Panes (D-071, D-072), the album art hidden: unchecked, the rest checked.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let mut l = a.lay.clone();
+    assert!(l.set_hidden("album-art", true));
+    a.set_layout(l);
+    a.paint();
+    a.open_panes_menu();
+    a.paint();
+    let row = a.edit_cascade().menu(0).expect("the menu").row_rect(0);
+    hover_at(&mut a, row.cx(), row.cy());
+    shot("panes-menu", &mut a);
+
+    // The same layout with the menu closed: the playlist and the stack take the art's width.
+    a.close_edit_menu();
+    hover_at(&mut a, 600.0, 400.0);
+    shot("pane-hidden", &mut a);
+
+    // The stack's Spectrum hidden: Now playing and Console are its two tabs.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let mut l = a.lay.clone();
+    assert!(l.set_hidden("spectrum", true));
+    a.set_layout(l);
+    shot("pane-hidden-tab", &mut a);
 
     // The look (D-024, D-025). The covers' playlist, its first album playing, in each light scheme:
     // the accent is the playing cover's, made readable on the page.

@@ -6,6 +6,7 @@
 #include "dui.h"
 #include "vis.h"
 #include "shim_guards.h"
+#include <shobjidl.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -32,6 +33,12 @@ static cfg_string g_cfg_layout(guid_cfg_layout, "");
 // {FA187AF8-0C9C-422D-9D6A-A0F7006B0ACC}
 static const GUID guid_cfg_look = { 0xfa187af8, 0x0c9c, 0x422d, { 0x9d, 0x6a, 0xa0, 0xf7, 0x00, 0x6b, 0x0a, 0xcc } };
 static cfg_string g_cfg_look(guid_cfg_look, "");
+
+// The saved layouts (D-070): named copies of the layout text. Their own key, so a broken list
+// never takes the layout with it.
+// {3E9D5A71-2C84-4F1B-B6E0-8A47D19C2F65}
+static const GUID guid_cfg_layout_presets = { 0x3e9d5a71, 0x2c84, 0x4f1b, { 0xb6, 0xe0, 0x8a, 0x47, 0xd1, 0x9c, 0x2f, 0x65 } };
+static cfg_string g_cfg_layout_presets(guid_cfg_layout_presets, "");
 
 // pure.h carries its own copies of the two row limits so it builds without the ABI header; this is
 // where the two are held together.
@@ -1296,6 +1303,46 @@ int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap) { MDP_TR
 	if (!uGetOpenFileName(core_api::get_main_window(), "mdplay look|*.mdlook|All files|*.*", 0, "mdlook",
 			title, nullptr, path, save ? TRUE : FALSE))
 		return 0;
+	return copy_out(path.c_str(), path.length(), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_layout_presets_get(char* buf, int32_t cap) { MDP_TRY
+	pfc::string8 v = g_cfg_layout_presets.get();
+	return copy_out(v.c_str(), v.length(), buf, cap);
+MDP_CATCH(-1)
+}
+void mdp_host_layout_presets_set(const char* v) { MDP_TRY g_cfg_layout_presets.set(v ? v : ""); MDP_CATCH_VOID
+}
+// Windows' common item dialog (IFileOpenDialog / IFileSaveDialog), modal over foobar2000's
+// window. COM is already initialised on the main thread (foobar2000's, and mdplay's own
+// OleInitialize for the drop target, D-051).
+int32_t mdp_host_layout_file_dialog(int32_t save, char* buf, int32_t cap) { MDP_TRY
+	pfc::com_ptr_t<IFileDialog> dlg;
+	if (FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr,
+			CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dlg.receive_ptr()))))
+		return -1;
+	const COMDLG_FILTERSPEC types[] = {
+		{ L"mdplay layout (*.mdlayout)", L"*.mdlayout" },
+		{ L"All files (*.*)", L"*.*" },
+	};
+	dlg->SetFileTypes(2, types);
+	dlg->SetFileTypeIndex(1);
+	dlg->SetDefaultExtension(L"mdlayout");
+	dlg->SetTitle(save ? L"Export layout" : L"Import layout");
+	FILEOPENDIALOGOPTIONS opts = 0;
+	dlg->GetOptions(&opts);
+	opts |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST);
+	dlg->SetOptions(opts);
+	if (save) dlg->SetFileName(L"layout.mdlayout");
+	HRESULT hr = dlg->Show(core_api::get_main_window());
+	if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return 0;
+	if (FAILED(hr)) return -1;
+	pfc::com_ptr_t<IShellItem> item;
+	if (FAILED(dlg->GetResult(item.receive_ptr()))) return -1;
+	PWSTR wide = nullptr;
+	if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &wide)) || !wide) return -1;
+	pfc::string8 path = pfc::stringcvt::string_utf8_from_wide(wide).get_ptr();
+	CoTaskMemFree(wide);
 	return copy_out(path.c_str(), path.length(), buf, cap);
 MDP_CATCH(-1)
 }

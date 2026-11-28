@@ -1,0 +1,200 @@
+//! Hidden panes and locked dividers in the tree and its text (D-070 to D-072).
+
+use super::*;
+
+fn layout(text: &str) -> Layout {
+    Layout::parse(text).unwrap_or_else(|| panic!("{text} must parse"))
+}
+
+const AREA: Rect = Rect::new(0.0, 0.0, 1000.0, 600.0);
+
+/// a | b | c side by side.
+const THREE: &str = "(mdplay-layout 1 (split h 0.2 0 0.3 0 0.5 0 (slot a) (slot b) (slot c)))";
+
+#[test]
+fn a_tree_without_options_is_written_as_version_1_byte_for_byte() {
+    let d = Layout::default_layout();
+    assert!(
+        d.to_text().starts_with("(mdplay-layout 1\n"),
+        "{}",
+        d.to_text()
+    );
+    let mut l = d.clone();
+    assert!(l.set_hidden("console", true));
+    assert!(l.set_hidden("console", false));
+    assert_eq!(
+        l.to_text(),
+        d.to_text(),
+        "shown again: the same text as before"
+    );
+}
+
+#[test]
+fn hidden_panes_and_the_lock_are_written_as_version_2_and_read_back() {
+    let mut l = Layout::default_layout();
+    assert!(l.set_hidden("album-art", true));
+    assert!(l.set_hidden("spectrum", true));
+    assert!(l.set_locked(true));
+    let text = l.to_text();
+    assert!(
+        text.starts_with("(mdplay-layout 2\n  (locked)\n  (hidden album-art spectrum)\n"),
+        "{text}"
+    );
+    let back = layout(&text);
+    assert_eq!(back, l);
+    assert!(back.locked());
+    assert_eq!(back.hidden(), ["album-art", "spectrum"]);
+    assert_eq!(back.to_text(), text);
+}
+
+#[test]
+fn version_2_refuses_what_it_does_not_write() {
+    let bad = [
+        // No option: a version 2 text always carries one.
+        "(mdplay-layout 2 (slot a))",
+        "(mdplay-layout 2 (hidden) (split h 1 0 1 0 (slot a) (slot b)))",
+        "(mdplay-layout 2 (hidden c) (split h 1 0 1 0 (slot a) (slot b)))",
+        "(mdplay-layout 2 (hidden a a) (split h 1 0 1 0 (slot a) (slot b)))",
+        "(mdplay-layout 2 (hidden a/b) (split h 1 0 1 0 (slot a) (slot b)))",
+        "(mdplay-layout 2 (hidden (a)) (split h 1 0 1 0 (slot a) (slot b)))",
+        "(mdplay-layout 2 (hidden a) (hidden b) (split h 1 0 1 0 (slot a) (slot b)))",
+        "(mdplay-layout 2 (locked) (locked) (slot a))",
+        "(mdplay-layout 2 (locked yes) (slot a))",
+        "(mdplay-layout 2 (locked",
+        "(mdplay-layout 2 (locked))",
+        "(mdplay-layout 2 (locked) (slot a) (locked))",
+        // The options belong to version 2 only.
+        "(mdplay-layout 1 (locked) (slot a))",
+        "(mdplay-layout 1 (hidden a) (split h 1 0 1 0 (slot a) (slot b)))",
+        "(mdplay-layout 3 (locked) (slot a))",
+    ];
+    for text in bad {
+        assert!(Layout::parse(text).is_none(), "{text:?} must be refused");
+    }
+    assert!(layout("(mdplay-layout 2 (locked) (slot a))").locked());
+}
+
+#[test]
+fn a_hidden_slot_gives_its_share_to_the_others_and_has_no_rect_or_divider() {
+    let mut l = layout(THREE);
+    assert!(l.set_hidden("b", true));
+    assert_eq!(l.element_rect(AREA, "b"), None);
+    let a = l.element_rect(AREA, "a").expect("a");
+    let c = l.element_rect(AREA, "c").expect("c");
+    // 0.2 and 0.5 of the 999 px left by one divider.
+    assert!((a.w - 999.0 * 0.2 / 0.7).abs() < 0.5, "{a:?}");
+    assert!((c.w - 999.0 * 0.5 / 0.7).abs() < 0.5, "{c:?}");
+    assert_eq!(l.solve(AREA).splitters().len(), 1);
+    assert_eq!(l.shown_elements(), ["a", "c"]);
+    assert_eq!(l.full(), layout(THREE).full(), "the tree is kept");
+}
+
+#[test]
+fn the_last_shown_pane_cannot_be_hidden_and_an_unknown_one_changes_nothing() {
+    let mut l = layout("(mdplay-layout 1 (split h 1 0 1 0 (slot a) (slot b)))");
+    assert!(l.set_hidden("a", true));
+    assert!(!l.set_hidden("b", true), "something is always drawn");
+    assert!(!l.set_hidden("a", true), "already hidden");
+    assert!(!l.set_hidden("zz", true), "not in the tree");
+    assert!(!l.set_hidden("zz", false));
+    assert_eq!(l.hidden(), ["a"]);
+}
+
+#[test]
+fn a_stack_shows_its_other_tabs_and_the_first_when_the_active_one_is_hidden() {
+    let mut l = layout(
+        "(mdplay-layout 1 (split v 0.5 0 0.5 0 (slot p) (tabs 1 (slot x) (slot y) (slot z))))",
+    );
+    assert!(l.set_hidden("y", true));
+    let s = l.solve(AREA);
+    let SolvedKind::Tabs { tabs, active, .. } = &s.find(&[1]).expect("the stack").kind else {
+        panic!("a stack");
+    };
+    assert_eq!(tabs.len(), 2, "x and z");
+    assert_eq!(*active, 0, "the active one was hidden: the first shown");
+    assert!(l.element_rect(AREA, "x").is_some());
+    // Choosing z (drawn second) makes the whole tree's third tab active.
+    assert!(l.set_active_shown(&[1], 1));
+    let Node::Split(sp) = l.full() else { panic!() };
+    let Node::Tabs(t) = &sp.children[1] else {
+        panic!()
+    };
+    assert_eq!(t.active, 2);
+    assert!(l.element_rect(AREA, "z").is_some());
+    assert!(!l.set_active_shown(&[1], 1), "it already shows");
+    assert!(!l.set_active_shown(&[1], 2), "no third drawn tab");
+    // The stack goes whole when every tab is hidden.
+    assert!(l.set_hidden("x", true));
+    assert!(l.set_hidden("z", true));
+    assert_eq!(l.shown_elements(), ["p"]);
+}
+
+#[test]
+fn a_divider_dragged_beside_a_hidden_pane_moves_its_two_neighbours_only() {
+    let mut l = layout(THREE);
+    assert!(l.set_hidden("b", true));
+    let before = l.element_rect(AREA, "a").expect("a").w;
+    // The drawn split's only divider, after its first drawn child: a to 300 px.
+    assert!(l.set_boundary_shown(&[], 0, 300.0, 999.0));
+    let a = l.element_rect(AREA, "a").expect("a");
+    assert!((a.w - 300.0).abs() < 0.5, "{before} -> {a:?}");
+    let Node::Split(sp) = l.full() else { panic!() };
+    assert!(
+        (sp.sizes[1] - 0.3).abs() < 1e-6,
+        "the hidden one's own fraction is kept"
+    );
+    assert!((sp.sizes[0] + sp.sizes[2] - 0.7).abs() < 1e-5);
+    assert!(
+        !l.set_boundary_shown(&[], 1, 10.0, 999.0),
+        "no second drawn divider"
+    );
+    // Shown again, b has its 0.3 back.
+    assert!(l.set_hidden("b", false));
+    let b = l.element_rect(AREA, "b").expect("b").w;
+    assert!((b - 998.0 * 0.3).abs() < 0.5, "{b}");
+}
+
+#[test]
+fn a_path_through_a_split_with_a_hidden_child_maps_onto_the_whole_tree() {
+    // h [a, v [b, c, d]]: hide a, then drag the divider between b and c through the drawn path.
+    let mut l = layout(
+        "(mdplay-layout 1 (split h 0.5 0 0.5 0 (slot a) \
+         (split v 1 0 1 0 1 0 (slot b) (slot c) (slot d))))",
+    );
+    assert!(l.set_hidden("a", true));
+    assert!(l.set_hidden("c", true));
+    // Drawn: h [v [b, d]]; the divider is at drawn path [0], index 0.
+    let sp = l.solve(AREA).splitters();
+    assert_eq!(sp.len(), 1);
+    assert_eq!(sp[0].path, [0]);
+    assert!(l.set_boundary_shown(&[0], 0, 150.0, 599.0));
+    let b = l.element_rect(AREA, "b").expect("b");
+    assert!((b.h - 150.0).abs() < 0.5, "{b:?}");
+}
+
+#[test]
+fn an_edit_keeps_the_lock_and_the_hidden_panes_it_still_holds() {
+    let mut l = Layout::default_layout();
+    assert!(l.set_locked(true));
+    assert!(l.set_hidden("console", true));
+    assert!(l.set_hidden("album-art", true));
+    assert!(l.remove("album-art"));
+    assert!(l.locked());
+    assert_eq!(
+        l.hidden(),
+        ["console"],
+        "the removed one is no longer hidden"
+    );
+    assert!(l.insert("playlist", "properties", edit::Place::Tab));
+    assert_eq!(l.hidden(), ["console"]);
+    assert!(Layout::parse(&l.to_text()).is_some_and(|b| b == l));
+}
+
+#[test]
+fn an_edit_that_leaves_only_hidden_panes_shows_them_all() {
+    let mut l = layout("(mdplay-layout 1 (split h 1 0 1 0 (slot a) (slot b)))");
+    assert!(l.set_hidden("a", true));
+    assert!(l.remove("b"));
+    assert!(l.hidden().is_empty());
+    assert_eq!(l.shown_elements(), ["a"]);
+}

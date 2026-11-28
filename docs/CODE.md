@@ -208,7 +208,7 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The 155 states, in the order they are rendered (the first of them here, the rest by group below):
+The 163 states, in the order they are rendered (the first of them here, the rest by group below):
 `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,
@@ -264,6 +264,12 @@ chip tinted with no move; `layout-edit-strip` thirty playlists, the second activ
 Playlist chip occupying its own space before the first tab, the tabs' text on the chip's line;
 `layout-edit-strip-end` the same with Mix 29 of 30 active, scrolled back whole into the strip
 narrowed by the chip.
+Saved layouts and panes (D-070 to D-072): `layouts-menu` the banner's Layouts menu, two saved, the
+layout shown checked, Save as... lit; `layouts-name` its name asked in the banner, Replace since
+the name is taken; `layouts-name-taken` a rename to another's name refused, the field kept;
+`layouts-delete` the delete question; `layouts-import-refused` a file that is not a layout said in
+the banner; `panes-menu` ☰ > Panes, Album art hidden (unchecked); `pane-hidden` the layout with
+it hidden; `pane-hidden-tab` the stack with Spectrum hidden, two tabs.
 The command palette (D-038): `palette` open over a playing playlist, `palette-query` narrowed by
 "play", `palette-edit-menu` the query box's edit menu opened by a right press (Cut and Copy greyed
 with nothing selected, D-053), `palette-light`, `palette-150`.

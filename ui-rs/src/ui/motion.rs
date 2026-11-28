@@ -150,6 +150,7 @@ impl App {
         self.row_drag_frame();
         self.palette_frame(now);
         self.rename_frame(now);
+        self.name_frame(now);
         self.look_frame(now);
         if self.moving.anim_busy || self.row_drag.is_some() {
             self.dirty = true;

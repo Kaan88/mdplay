@@ -1885,3 +1885,75 @@ another move.
 
 Would change it: the owner, looking at it, finding the labels or the band too costly in small panes,
 or the three states hard to tell apart on one of the looks.
+
+## D-070. Saved layouts, and a layout exported to a file and imported from one
+
+**2026-11-28.** Changes D-015's "exporting and importing the text as a file is dropped for now",
+and the part of D-014 that says the format has one version. The store does not change: the layout
+is still its own `cfg_string`, read at start and written on a finished change (D-015). What is new:
+
+- **Saved layouts** (Columns UI's layout presets): named snapshots of the layout text in a second
+  `cfg_string` of their own (GUID `3E9D5A71-2C84-4F1B-B6E0-8A47D19C2F65`, `mdp_host_layout_presets_get`
+  / `_set`), `layout/presets.rs`. The text is `mdplay-layouts 1`, then a `preset <name>` line before
+  each layout text; names are trimmed, 1 to 64 characters, no control character, unique; at most 32.
+  The parser refuses anything else whole, without a path that can panic, and the window starts with
+  none. They are reached in Layout Editing Mode from a **Layouts** button in the banner: each saved
+  layout (checked when the layout shown is exactly it), Save as..., Rename, Delete, Export...,
+  Import..., Panes. Switching to one is one undo step and saves it as the layout; a preset is a
+  snapshot and changes only when it is saved again (Save as with its name, the button then saying
+  Replace). Save as and Rename ask for the name in the banner with the shared field wired whole
+  (`FieldInput`); Delete asks first and cannot be undone. A refusal (a bad name, a name taken, the
+  list full) is said in the banner with the field kept.
+- **The layout file**: Export writes the layout's own text (D-014's format) to a `.mdlayout` file,
+  Import reads one (at most 64 KiB, UTF-8, a byte order mark dropped) and installs it as one undo
+  step. A file that does not read is refused plainly in the banner and nothing changes. The file is
+  picked in Windows' common item dialog (`IFileOpenDialog` / `IFileSaveDialog`,
+  `mdp_host_layout_file_dialog`), modal over foobar2000, shown with no borrow of the app.
+- **Version 2 of the text**: version 1 with options before the tree, `(locked)` and
+  `(hidden id ...)` (D-071, D-072), at least one, each once. A tree without options is still
+  written as version 1, byte for byte as before, so existing texts, undo steps and presets keep
+  their bytes; a version 2 text with no option is refused.
+
+Why: the gap analysis's row 9; a layout to carry to another machine or keep aside is the case D-015
+named as what would bring the file back. Snapshots rather than live presets, so an undo of a switch
+never writes one preset's tree into another. The common item dialog because the brief asked for it;
+the look file (D-042) keeps its older dialog.
+
+Not done: the right-click layout menu has no Layouts submenu (its rows are pinned by existing
+tests and the banner holds it); no switching outside the mode (there is no undo there); a preset
+named after the layout shown is not tracked when the layout then changes (the check goes).
+
+Would change it: the owner wanting presets that follow their edits (Columns UI's way), or switching
+from the main menu.
+
+## D-071. A pane hidden from the main menu, the tree kept
+
+**2026-11-28.** The main menu has **Panes** (after Command palette, so the existing rows keep their
+places): a menu hung from the menu button with one checked row per element of the tree and Lock
+dividers. Unchecking a row hides that pane without editing the tree: the element's id goes in the
+layout's `hidden` list, written in the text (D-070's version 2), so it is remembered across a
+restart and in saved layouts and files. The tree is drawn without it (`Layout::root` is the pruned
+tree, and every solve and walk uses it); a split gives its share to the others and keeps its own
+fraction for when it shows again; a stack shows its other tabs (the first shown when the active one
+is hidden). Divider drags and tab clicks on the drawn tree map back onto the whole one
+(`set_boundary_shown`, `set_active_shown`); edits still work on the whole tree and keep the hidden
+ids it still holds. The last pane shown cannot be hidden; an edit that would leave only hidden panes
+shows them all. Out of Layout Editing Mode a toggle is saved as it is; in the mode it is an undo
+step. Hidden panes stay hidden while editing (shown again from the same menu).
+
+Why: the gap analysis's row 10, Default UI's show and hide; a list keeps `Slot` unchanged and the
+paths of the drawn tree mappable child by child.
+
+Would change it: the owner wanting hidden panes drawn while editing, or a pane collapsed to its edge
+rather than hidden.
+
+## D-072. Locked dividers
+
+**2026-11-28.** A per-layout option, `(locked)` in the text, toggled by Lock dividers in the Panes
+menu (and in the Layouts menu's Panes). While locked, outside Layout Editing Mode a divider neither
+lights, nor shows a resize cursor, nor moves; in the mode it moves as ever. Nothing is drawn for
+it, so it has no shot.
+
+Why: the gap analysis's row 10 (Columns UI and Default UI lock their splitters).
+
+Would change it: the owner wanting a mark on a locked divider, or a lock per divider.

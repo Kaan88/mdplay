@@ -168,8 +168,14 @@ No version has been released yet: rename this section when the first one is, and
   Text is drawn with its horizontal strokes on whole pixels, which makes it crisper.
 - Picking or typing a custom accent colour in Look... now makes it the accent at once, whatever
   accent was chosen before; Escape in the picker puts the old colour and accent back.
-- 883 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws 150 interface states to PNG without a
+- Saved layouts: in Layout Editing Mode the banner's Layouts button saves the layout under a
+  name, switches to a saved one (one undo step), renames and deletes them, and exports the layout
+  to a `.mdlayout` file or imports one, picked in Windows' file dialog; a file that is not a layout
+  is refused and nothing changes.
+- Panes in the main menu: hide or show a pane without editing the layout, remembered across a
+  restart, and Lock dividers, which stops the dividers moving outside Layout Editing Mode.
+- 942 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws 163 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 

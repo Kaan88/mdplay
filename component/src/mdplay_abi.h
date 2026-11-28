@@ -345,6 +345,15 @@ void    mdp_host_look_set(const char* value);               // called when a cho
 // window: the chosen path in UTF-8 and its length, 0 when cancelled, -1 on failure.
 int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap);
 
+// ---- saved layouts (D-070): named copies of the layout text, their own cfg_var ---------------
+int32_t mdp_host_layout_presets_get(char* buf, int32_t cap); // the stored list, "" when none
+void    mdp_host_layout_presets_set(const char* value);      // called when a preset is saved,
+                                                             // renamed or deleted
+// The import (save 0) or export (save 1) dialog for a layout file (D-070): Windows' common item
+// dialog, modal over foobar2000's window. The chosen path in UTF-8 and its length, 0 when
+// cancelled, -1 on failure.
+int32_t mdp_host_layout_file_dialog(int32_t save, char* buf, int32_t cap);
+
 void    mdp_host_log(const char* text);                     // foobar2000 console
 void    mdp_host_shutdown(void);                            // releases cached service refs (call after mdp_ui_shutdown)
 

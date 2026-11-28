@@ -896,6 +896,48 @@ fn look_file(save: bool) {
     }
 }
 
+/// A layout file imported or exported (D-070): Windows' common item dialog is modal and runs a
+/// message loop, so it is shown with no borrow of the app and with the mouse released. What fails
+/// is said in Layout Editing Mode's banner; the layout is left as it was.
+fn layout_file(save: bool) {
+    let hwnd = HWND_MAIN.get() as HWND;
+    if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
+        unsafe { ReleaseCapture() };
+    }
+    let Some(path) = host::layout_file_dialog(save) else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if save {
+        // The window went while the dialog was up: nothing is written over the file.
+        let Some(text) = with_app(|a| a.export_layout_text()) else {
+            return;
+        };
+        let note = match std::fs::write(&path, text) {
+            Ok(()) => format!("The layout was exported to {file}."),
+            Err(_) => format!("The layout could not be written to {file}: nothing was saved."),
+        };
+        with_app(|a| a.note(&note));
+    } else {
+        match crate::layout::read_file(&path) {
+            Some(text) => {
+                with_app(|a| a.import_layout(&text));
+            }
+            None => {
+                let note = format!(
+                    "{file} could not be read as a layout (unreadable, over 64 KiB or not                      UTF-8): nothing was changed."
+                );
+                with_app(|a| a.note(&note));
+            }
+        }
+    }
+    with_app(|a| a.dirty = true);
+}
+
 /// Runs the host calls the UI queued, outside any borrow of the app, then refreshes.
 fn run_actions() {
     loop {
@@ -1024,6 +1066,7 @@ fn run_actions() {
                     }
                 }
                 Action::LookFile(save) => look_file(save),
+                Action::LayoutFile(save) => layout_file(save),
                 Action::Frame(on) => {
                     CUSTOM_FRAME.set(on);
                     let hwnd = HWND_MAIN.get() as HWND;
