@@ -145,4 +145,4 @@ Not verified:
 1. **The owner looks** at the panes and the art column (D-076 to D-079: `panes-*`, `playlist-art-hidden`, `-large`), D-062 to D-066 (tips, the radio dot, the focus ring), D-070 to D-072 (`layouts-*`, `panes-menu`, `pane-hidden*`), D-058 to D-060 (the header, sorting, grouping, streams), D-057 (hosted elements under Acrylic and Mica, in Light and Dark, the
    Spotify panel), D-056 (colour confirmation, field menus, I-beam and blink), D-053, D-050, D-051,
    D-043, D-041, D-042, D-044, D-045 and D-047.
-2. `theme.fth` waits; Wine deferred: `defer/wine-phase8` (its D-047 to be renumbered).
+2. The layout gaps the owner's `theme.fth` showed (PLAN.md Phase 2: split in a tab, several of one hosted element, element settings in the layout, tab names, an empty element), before the column model; Wine deferred: `defer/wine-phase8` (its D-047 to be renumbered).
