@@ -50,7 +50,7 @@ enum mdp_event {
                               // Sent from foobar2000's main loop, never inside an mdp_host call
     MDP_EV_TRACK_INFO = 14, // the playing item's info changed (a tag or statistics write, a stream
                             // title): re-read what is drawn; the item itself is the same one, so
-                             // nothing follows it (D-050). value unused (0)
+                            // nothing follows it (D-050). value unused (0)
     MDP_EV_STATUS_TOTAL = 15, // a worker completed: read the current count and duration again
     MDP_EV_STATUS_FLAGS = 16, // Stop after current configuration changed
 };
@@ -75,6 +75,8 @@ void    mdp_host_order_set(int32_t index);
 
 // Formats `script` against the now-playing track (compiled scripts are cached). -1: nothing playing.
 int32_t mdp_host_format_playing(const char* script, char* buf, int32_t cap);
+// As above, but uses the status editor's own draft and fallback cache slots.
+int32_t mdp_host_format_status(const char* script, int32_t fallback, char* buf, int32_t cap);
 
 // ---- the active playlist (the playlist view) -----------------------------------------------
 // Read index by index, so the view asks only for the rows it draws. A playlist item's text is

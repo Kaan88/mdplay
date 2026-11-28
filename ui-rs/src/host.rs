@@ -19,6 +19,12 @@ unsafe extern "C" {
     fn mdp_host_order_get() -> i32;
     fn mdp_host_order_set(index: i32);
     fn mdp_host_format_playing(script: *const c_char, buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_format_status(
+        script: *const c_char,
+        fallback: i32,
+        buf: *mut c_char,
+        cap: i32,
+    ) -> i32;
     fn mdp_host_status_total(count: *mut i32, seconds: *mut f64) -> i32;
     fn mdp_host_status_flags() -> u32;
     fn mdp_host_pl_count() -> i32;
@@ -468,6 +474,11 @@ pub fn order_set(index: i32) {
 pub fn format_playing(script: &str) -> Option<String> {
     let s = c(script);
     read(|b, cap| unsafe { mdp_host_format_playing(s.as_ptr(), b, cap) })
+}
+
+pub fn format_status(script: &str, fallback: bool) -> Option<String> {
+    let s = c(script);
+    read(|b, cap| unsafe { mdp_host_format_status(s.as_ptr(), i32::from(fallback), b, cap) })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -957,7 +968,7 @@ pub mod fake {
         pub volume: f32,
         pub orders: Vec<String>,
         pub order: i32,
-        /// What `format_playing` answers for the status script and for the title script.
+        /// What the status formatter answers for today's script.
         pub status_text: String,
         pub status_formats: HashMap<String, Option<String>>,
         pub status_format_reads: usize,
@@ -1141,20 +1152,32 @@ pub mod fake {
             .into_owned();
         let (playing, text) = with(|h| {
             let t = if script == crate::ui::STATUS_PLAYING {
-                h.status_format_reads += 1;
                 h.status_text.clone()
-            } else if let Some(text) = h.status_formats.get(&script) {
-                h.status_format_reads += 1;
-                let Some(text) = text.clone() else {
-                    return (false, String::new());
-                };
-                text
             } else {
                 h.title_text.clone()
             };
             (h.state & 1 != 0, t)
         });
         if playing { put(&text, buf, cap) } else { -1 }
+    }
+    pub unsafe fn mdp_host_format_status(
+        script: *const c_char,
+        _fallback: i32,
+        buf: *mut c_char,
+        cap: i32,
+    ) -> i32 {
+        let script = unsafe { CStr::from_ptr(script) }.to_string_lossy();
+        let text = with(|h| {
+            h.status_format_reads += 1;
+            if h.state & 1 == 0 {
+                None
+            } else if script == crate::ui::STATUS_PLAYING {
+                Some(h.status_text.clone())
+            } else {
+                h.status_formats.get(script.as_ref()).cloned().flatten()
+            }
+        });
+        text.map_or(-1, |text| put(&text, buf, cap))
     }
     pub unsafe fn mdp_host_status_total(count: *mut i32, seconds: *mut f64) -> i32 {
         with(|h| {

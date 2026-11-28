@@ -60,11 +60,11 @@ impl App {
         let track = if !self.look.status.shows(STATUS_TRACK) {
             String::new()
         } else if playing {
-            let script = &self.look.status.script;
-            host::format_playing(script)
+            let script = self.look.status.script();
+            host::format_status(script, script == STATUS_PLAYING)
                 .or_else(|| {
                     (script != STATUS_PLAYING)
-                        .then(|| host::format_playing(STATUS_PLAYING))
+                        .then(|| host::format_status(STATUS_PLAYING, true))
                         .flatten()
                 })
                 .unwrap_or_default()
@@ -284,7 +284,7 @@ mod tests {
             value: Value::Text("%artist% | %title%".into()),
         });
         let restart = App::new(1.0, 1100, 700);
-        assert_eq!(restart.look.status.script, "%artist% | %title%");
+        assert_eq!(restart.look.status.script(), "%artist% | %title%");
         assert_eq!(restart.status_text(), "");
         assert_eq!(restart.status_right(false), "");
         assert!(restart.look.status == a.look.status);

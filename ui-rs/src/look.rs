@@ -25,11 +25,13 @@ pub const STATUS_TRACK: u8 = 1;
 pub const STATUS_SUMMARY: u8 = 2;
 pub const STATUS_MARKS: u8 = 4;
 const STATUS_ALL: u8 = STATUS_TRACK | STATUS_SUMMARY | STATUS_MARKS;
+const STATUS_SCRIPT_MAX: usize = 512;
+const EXTRA_BYTES: usize = MAX_TEXT / 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatusLook {
     shown: u8,
-    pub script: String,
+    script: String,
 }
 
 impl Default for StatusLook {
@@ -42,6 +44,10 @@ impl Default for StatusLook {
 }
 
 impl StatusLook {
+    pub fn script(&self) -> &str {
+        &self.script
+    }
+
     pub fn shows(&self, segment: u8) -> bool {
         self.shown & segment != 0
     }
@@ -54,10 +60,13 @@ impl StatusLook {
         }
     }
 
-    fn script(&mut self, value: &str) {
-        // Title formatting is a single line. Limit the escaped value to the look format's
-        // allowance (each ASCII byte can at most double when escaped).
-        let value = cut(value.lines().next().unwrap_or_default().trim(), 512);
+    fn set_script(&mut self, value: &str) {
+        // '%' becomes "%25": up to three bytes per input byte. Reserve at most 1536
+        // escaped bytes for this single-line script and budget extra keys after escaping too.
+        let value = cut(
+            value.split(['\r', '\n']).next().unwrap_or_default().trim(),
+            STATUS_SCRIPT_MAX,
+        );
         self.script = if value.is_empty() || value.contains('\0') {
             DEFAULT_STATUS_SCRIPT.into()
         } else {
@@ -231,12 +240,15 @@ impl Look {
         let text = tidy(cut(text, MAX_TEXT));
         // Any version is read: the keys say what they are, and a later version's own are kept.
         if let Some((_version, pairs)) = appearance::parse(&text, NAME) {
-            // Others' keys are kept as far as a quarter of the text, so a save always fits.
+            // Others' keys are kept as far as a quarter of the *serialized* text.
             let mut kept = 0;
             for (k, v) in look.base.read_all(pairs) {
-                if !look.read_own(&k, &v) && kept + k.len() + v.len() + 2 <= MAX_TEXT / 4 {
-                    kept += k.len() + v.len() + 2;
-                    look.extra.push((k, v));
+                if !look.read_own(&k, &v) {
+                    let size = k.len() + mdshared_app::settings::escape(&v).len() + 2;
+                    if kept + size <= EXTRA_BYTES {
+                        kept += size;
+                        look.extra.push((k, v));
+                    }
                 }
             }
         }
@@ -326,7 +338,7 @@ impl Look {
                     self.status.shown = shown;
                 }
             }
-            "status-format" => self.status.script(value),
+            "status-format" => self.status.set_script(value),
             "playlist-frost" => match value.parse::<u8>() {
                 Ok(n) => self.playlist_frost = n.min(100),
                 Err(_) => return true,
@@ -573,7 +585,7 @@ impl Look {
             (ID_STATUS_TRACK, Value::Bool(b)) => self.status.show(STATUS_TRACK, *b),
             (ID_STATUS_SUMMARY, Value::Bool(b)) => self.status.show(STATUS_SUMMARY, *b),
             (ID_STATUS_MARKS, Value::Bool(b)) => self.status.show(STATUS_MARKS, *b),
-            (ID_STATUS_FORMAT, Value::Text(t)) => self.status.script(t),
+            (ID_STATUS_FORMAT, Value::Text(t)) => self.status.set_script(t),
             _ => return false,
         }
         self.base = self.base.sane();
@@ -585,10 +597,37 @@ impl Look {
 /// reads as it was meant. The ends of values are left: each key trims its own, and a key this
 /// version does not know is written back as it came.
 fn tidy(text: &str) -> String {
-    text.lines()
-        .map(|l| l.trim_start().trim_end_matches('\r'))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let line = line.trim_start().trim_end_matches('\r');
+        if let Some(script) = line.strip_prefix("status-format ") {
+            out.push_str("status-format ");
+            protect_status_percents(script, &mut out);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// The shared parser decodes any %xx, including the first bytes of `%date%` and `%added%`.
+/// Shield every percent except the three escapes its UTF-8 string writer actually emits.
+fn protect_status_percents(mut script: &str, out: &mut String) {
+    while let Some((plain, tail)) = script.split_once('%') {
+        out.push_str(plain);
+        if tail.starts_with("25") || tail.starts_with("0A") || tail.starts_with("0D") {
+            out.push('%');
+            out.push_str(&tail[..2]);
+            script = &tail[2..];
+        } else {
+            out.push_str("%25");
+            script = tail;
+        }
+    }
+    out.push_str(script);
 }
 
 /// `text` cut to at most `max` bytes, at a character boundary.

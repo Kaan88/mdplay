@@ -4943,33 +4943,41 @@ fn reopening_after_an_outside_press_does_not_turn_cancel_into_apply() {
     assert_eq!(look_writes(), 0, "Cancel must not save Custom");
 }
 
+fn open_picker_on_incomplete_hex() -> App {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, _, y) = custom_field_points(&a);
+    click(&mut a, x + 5.0, y);
+    assert!(a.key_down(
+        u32::from(b'A'),
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        }
+    ));
+    for ch in "#12".chars() {
+        assert!(a.char_in(ch));
+    }
+    assert!(a.key_down(VK_F4, Mods::NONE));
+    assert_eq!(picked_preview(&mut a), [128; 3], "the fallback draft");
+    a
+}
+
 #[test]
-fn outside_dismissal_preserves_unparsable_custom_text_and_the_saved_accent() {
+fn outside_dismissal_preserves_unparsable_custom_text_when_the_fallback_is_unchanged() {
     use mdshared_ui::appearance::AccentFrom;
     use mdshared_ui::settings::Value;
-    for change_draft in [false, true] {
-        let mut a = app();
-        a.choose(Choice::Look);
-        a.paint();
+    for back_to_grey in [false, true] {
+        let mut a = open_picker_on_incomplete_hex();
         let before = a.look.custom;
-        let (x, _, y) = custom_field_points(&a);
-        click(&mut a, x + 5.0, y);
-        assert!(a.key_down(
-            u32::from(b'A'),
-            Mods {
-                ctrl: true,
-                ..Mods::NONE
-            }
-        ));
-        for ch in "#12".chars() {
-            assert!(a.char_in(ch));
-        }
-        assert!(a.key_down(VK_F4, Mods::NONE));
-        assert_eq!(picked_preview(&mut a), [128; 3], "the fallback draft");
-        if change_draft {
+        if back_to_grey {
             let square = confirmation(&a).picker.square;
             click(&mut a, square.cx(), square.cy());
             assert_ne!(picked_preview(&mut a), [128; 3]);
+            let old = confirmation(&a).picker.old;
+            click(&mut a, old.cx(), old.cy());
+            assert_eq!(picked_preview(&mut a), [128; 3]);
         }
         click(&mut a, 4.0, 4.0);
         assert!(!a.look_colour_open());
@@ -4986,6 +4994,39 @@ fn outside_dismissal_preserves_unparsable_custom_text_and_the_saved_accent() {
         assert!(a.key_down(VK_RETURN, Mods::NONE));
         assert_eq!(saved_accent(), AccentFrom::Custom([128; 3]));
         assert_eq!(look_writes(), 1, "explicit approval is still honoured");
+    }
+}
+
+#[test]
+fn outside_dismissal_applies_a_changed_picker_draft_even_from_unparsable_text() {
+    use mdshared_ui::appearance::AccentFrom;
+    for typed in [false, true] {
+        let mut a = open_picker_on_incomplete_hex();
+        if typed {
+            let hex = confirmation(&a).picker.hex;
+            click(&mut a, hex.cx(), hex.cy());
+            assert!(a.key_down(
+                u32::from(b'A'),
+                Mods {
+                    ctrl: true,
+                    ..Mods::NONE
+                }
+            ));
+            for ch in "#113355".chars() {
+                assert!(a.char_in(ch));
+            }
+        } else {
+            let square = confirmation(&a).picker.square;
+            click(&mut a, square.cx(), square.cy());
+        }
+        let draft = picked_preview(&mut a);
+        assert_ne!(draft, [128; 3]);
+        assert_eq!(look_writes(), 0);
+        click(&mut a, 4.0, 4.0);
+        assert!(!a.look_colour_open());
+        assert_eq!(a.look.custom, draft);
+        assert_eq!(saved_accent(), AccentFrom::Custom(draft));
+        assert_eq!(look_writes(), 1);
     }
 }
 

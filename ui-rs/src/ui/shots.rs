@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 174] = [
+const NAMES: [&str; 176] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -116,6 +116,8 @@ const NAMES: [&str; 174] = [
     "look-colour-150",
     "look-colour-not-a-colour",
     "look-row-edit-menu",
+    "look-colour-outside-saved",
+    "look-colour-outside-saved-light",
     "look-colour-keys",
     "look-file-opened",
     "menu-open-150-max",
@@ -1762,6 +1764,36 @@ fn the_shots_render_and_each_state_looks_different() {
     right_click_at(&mut a, c.right() - 20.0, c.cy(), false);
     assert!(a.look_text_menu.is_some());
     shot("look-row-edit-menu", &mut a);
+
+    // A picker changed from incomplete text saves its draft on an outside press (D-075).
+    for (scheme, name) in [
+        (Scheme::Dark, "look-colour-outside-saved"),
+        (Scheme::Light, "look-colour-outside-saved-light"),
+    ] {
+        host(Some((61.0, 245.0, false)));
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        let mut a = new_app(1100, 700, 1.0);
+        set_look(&mut a, |l| {
+            l.base.scheme = scheme;
+            l.base.accent = AccentFrom::Custom(l.custom);
+        });
+        let original = a.look.custom;
+        a.choose(Choice::Look);
+        a.paint();
+        type_custom_accent(&mut a, "#12");
+        assert!(a.key_down(0x73, Mods::NONE));
+        let picker = a
+            .look_form
+            .as_ref()
+            .unwrap()
+            .picker_confirmation_layout()
+            .unwrap();
+        click_at(&mut a, picker.picker.square.cx(), picker.picker.square.cy());
+        click_at(&mut a, 4.0, 4.0);
+        assert!(!a.look_colour_open());
+        assert_ne!(a.look.custom, original);
+        shot(name, &mut a);
+    }
 
     // The picker opened from the keyboard, F4 on the focused row, and Tab twice reaching its hex
     // field, where the ring is drawn.

@@ -28,7 +28,9 @@
     <IntDir>$(ProjectDir)build\obj\$(Configuration)\$(Platform)\</IntDir>
     <LinkIncremental>false</LinkIncremental>
     <!-- The Rust staticlib (ui-rs), built by scripts/build.ps1 before MSBuild runs. -->
-    <RustLib>$(ProjectDir)..\ui-rs\target\x86_64-pc-windows-msvc\release\mdplay_ui.lib</RustLib>
+    <RustTargetDir Condition="'$(CARGO_TARGET_DIR)' == ''">target</RustTargetDir>
+    <RustTargetDir Condition="'$(CARGO_TARGET_DIR)' != ''">$(CARGO_TARGET_DIR)</RustTargetDir>
+    <RustLib>$([System.IO.Path]::Combine('$(ProjectDir)..\ui-rs', '$(RustTargetDir)'))\x86_64-pc-windows-msvc\release\mdplay_ui.lib</RustLib>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -81,6 +83,7 @@
     <ClInclude Include="src\mdplay_abi.h" />
     <ClInclude Include="src\shim_guards.h" />
     <ClInclude Include="src\status_totals.h" />
+    <ClInclude Include="src\titleformat_cache.h" />
     <ClInclude Include="src\dui.h" />
     <ClInclude Include="src\vis.h" />
   </ItemGroup>

@@ -1972,3 +1972,10 @@ configuration notification.
 
 Would overturn it: an owner preference for other defaults or an SDK bulk duration facility
 that can answer faster without adding work to the paint path.
+
+## D-075. Save a changed picker draft on an outside click, even from incomplete hex
+
+**2026-11-28.** Changes the outside-click rule in D-056 at the owner's request. When the
+Custom row is not a colour, an outside click keeps its text if the draft still matches the
+opening grey. A different draft is saved as Custom, just as it is from a valid opening hex.
+Apply, Enter, Cancel and Escape keep their D-056 behaviour.

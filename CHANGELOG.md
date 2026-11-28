@@ -19,11 +19,14 @@ No version has been released yet: rename this section when the first one is, and
 - The status bar shows the active playlist's count and total time, or the selection's when
   at least two items are selected. It marks locked playlists, Stop after current and a
   non-default playback order not visible in the toolbar. Look > Status bar saves which
-  segments to show and the playing-track title format (D-074).
+  segments to show and the playing-track title format (D-074). Small selections show their
+  duration without waiting for a pending playlist sum. Hand-written fields like `%date%`
+  survive Look import, and editing the status format leaves compiled column scripts cached.
 
 - The Look colour picker previews a draft (D-056). Apply or Enter chooses Custom even if the
-  colour is unchanged. An outside click applies only a changed draft opened from a valid hex;
-  incomplete hex text is preserved. Cancel or Escape discards the draft.
+  colour is unchanged. An outside click applies a changed draft even from incomplete hex;
+  it preserves the incomplete text if the draft still matches the opening grey (D-075).
+  Cancel or Escape discards the draft.
   Reopening the picker starts on the colour square without a stray caret blink.
 - Playlist rename and the Look dialog's hex fields now have Cut, Copy, Paste and Select all.
   Those fields and the command palette show an I-beam and blink the caret at the system rate
