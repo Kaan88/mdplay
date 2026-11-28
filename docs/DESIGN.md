@@ -523,8 +523,9 @@ The area between the seekbar row and the status bar is mdplay's layout: a tree i
 - **`Slot`** — one element, by id (`"playlist"`, `"album-art"`, ...). Until the elements
   themselves exist it draws as a placeholder panel with the element's name (`console` and
   `properties` still do; `album-art` and `now-playing` are drawn, D-076).
-- **`Tabs`** — a stack of slots with one `active`; a strip over the active slot. Only slots go in
-  a stack; a split inside a tab is not offered.
+- **`Tabs`** — a stack of tabs with one `active`; a strip over the active tab. A `Tab` holds any
+  node (one slot, or a whole sub-layout: a split inside a tab, D-100) and may have a name of the
+  owner's (D-103); with none it shows its element's name, or a sub-layout's first element's.
 - **`Split`** — horizontal or vertical children, each with a fraction of the split's extent and a
   minimum size in logical px.
 
@@ -591,7 +592,7 @@ never trusts input: it refuses a different format or version, an unknown form, a
 plain token (letters, digits, `.`, `-`, `_`, at most 64), a child count that does not match the
 fraction count, an active tab out of range, a non-finite or negative fraction or minimum, a zero
 fraction sum, an element named twice, more than 24 levels of nesting, more than 256 nodes, or more
-than 64 KiB of text.
+than 64 KiB of text (a layout file may be up to 1 MiB, D-102).
 Anything refused leaves the caller to `Layout::parse_or_default`, which returns the shipped
 layout. The format is mdplay's own, not Default UI's `.fth`.
 
@@ -599,6 +600,23 @@ A tree with options is written as **version 2** (D-070): the same, with `(locked
 `(hidden id ...)` lines before the tree, at least one, each once, every hidden id one the tree
 holds. A tree without options is written as version 1, byte for byte as before; version 1 refuses
 the options and version 2 refuses a text without one.
+
+**Version 3** (D-100 to D-103) is written only when a tree needs it: a tab holding a sub-layout, a
+tab with a name of its own, or (in a layout file) an element's settings. Otherwise the text is
+version 1 or 2 byte for byte as before. A tab's child is any node, or `(tab "name" node)` for a
+named one; a name is 1 to 64 characters, no control character, trimmed, written in double quotes
+with `"` and `\` escaped by a backslash (the tokenizer reads a quoted string as one token and
+refuses one left open). Options may be absent in version 3. `(settings id hex)` lines (also before
+the tree) give an element's `ui_element_config` bytes in lowercase hex (`(settings id)` for none):
+each id once and held by the tree, at most 64 KiB of bytes each (`MAX_SETTING`), the whole file at
+most 1 MiB (`MAX_FILE`). `Layout::parse` reads them and drops them (the stored text never has
+them); `Layout::parse_file` returns them; `to_file_text` writes them, leaving out an id the tree
+does not hold and settings that would not fit. A path into the tree steps into a split by child
+and into a stack by tab, and a solve carries the active tab's own node solved in its content
+(`SolvedKind::Tabs::inner`), so every walk (painting, dividers, tab hits, hosted elements, the
+spectrum's rect, the chips) goes on into a tab's sub-layout. An older mdplay refuses a version 3
+text and draws the shipped layout; it reads the element ids `dui.<guid>.N` and `empty` (both
+expressible in version 1) as unknown elements, a placeholder named by the id.
 
 **Hidden panes** (D-071). `Layout` keeps the whole tree (`full`, what the edits change) and the
 ids in `hidden`; `root` is the tree as drawn, the whole one pruned of them (`prune`: a stack keeps
@@ -654,6 +672,15 @@ child, merges a split into a parent of the same direction (its children share it
 proportion), resets fractions that sum to zero to equal ones, and clamps the active tab. `remove`
 keeps the active tab on the same slot when an earlier one goes, and refuses the last element.
 `move_element` is remove then insert on one copy, refused when the result equals the start.
+A stack's tab that holds a sub-layout is walked like the tree: an element in it is found, edited,
+removed and moved like any other, and `insert` beside one of its panes stays inside the tab.
+`insert_in_tab(target, element, side)` turns the tab that is `target` alone into a `[0.5, 0.5]`
+split of it and the new element (D-100); `stack_of` answers only for an element that is a tab's
+whole content, `tabs_holding` every stack with a tab holding an element at any depth (what must be
+active for it to show). Normalising a stack normalises each tab's node, drops an empty tab and
+turns a stack of one tab into its node (a name goes with it). `set_tab_name` names the innermost
+tab holding an element, `None` giving mdplay's name back (D-103). `CATALOG` ends with `empty`
+(D-104), always free: `fresh_id` gives a new instance's id, `empty`, `empty.2`, ..., up to 99.
 
 **`layout/dock.rs`, where a drag lands.** `handles` lists what can be dragged: each slot's chip
 (`CHIP_INSET` 6, `CHIP_H` 20, at most `CHIP_W` 140 wide, none in a pane too small for it) and each
@@ -747,12 +774,23 @@ import goes through `install`: the layout shown already is no change; otherwise 
 is recorded as one undo step, the tree installed and saved. The list is written
 (`mdp_host_layout_presets_set`) only after a save, a rename or a delete. Export and Import queue
 `Action::LayoutFile`; win.rs's `layout_file` shows the shim's common item dialog with no borrow of
-the app, writes `export_layout_text` or reads `layout::read_file` (64 KiB, UTF-8) and hands it to
+the app, writes `export_layout_text` or reads `layout::read_file` (1 MiB, UTF-8) and hands it to
 `import_layout`, and puts what failed in the banner's note: a dialog that failed
 (`layout_file_dialog` answers `Err` for the shim's -1 or a path too long, `Ok(None)` for a cancel,
 which says nothing), a file that could not be read, a write that failed. A reset asked for while a
 saved layout's question is open drops that question first, so the banner asks one thing. Entering or leaving the mode drops the
 question and the note.
+
+**Tabs in the mode (D-100, D-103).** The layout menu of a pane that is a tab's whole content has
+"Split inside the tab" (Left, Right, Above, Below, each with the free elements; kinds 11 to 14),
+and of any pane in a tab "Rename tab..." and "Default tab name" (`CMD_RENAME_TAB` 0x15,
+`CMD_TAB_DEFAULT_NAME` 0x16), before Cut. Rename asks in the banner with the same name field
+(`Ask::TabName(element)`, "Rename"), holding the name the tab shows; an empty name gives mdplay's
+back, one a tab cannot have is said in the note with the field kept; the change is one undo step.
+A tab holding a sub-layout has no handle of its own (it is chosen, not dragged); the panes of its
+sub-layout have chips, drop zones and frames like any pane, and a stack showing one is no drop
+target itself. The empty element (D-104) is drawn as a plain pane with no title; its chip says
+"Empty".
 
 ## The playlist view
 
@@ -1330,7 +1368,16 @@ popups as a press outside them does. `dui_activate` brings the element's tab to 
 `pane_title`: nothing over a live element, its name while it is hidden, "<name> could not be
 shown", "This element is not installed". Tabs and chips read `slot_title`. The layout menu
 (`ui/edit.rs`) packs a command as `kind << 16 | index`; indexes past mdplay's own `CATALOG` are the
-foobar2000 catalog's, one submenu per group of elements not already in the layout.
+foobar2000 catalog's, one submenu per group; an element already in the layout is added as another
+instance (D-101): `dui.<guid>.N`, N from 2 to 99, made by `mdp_host_dui_create_instance` with that
+instance's own saved configuration (the old `dui.<guid>` is instance 1, made and saved as before).
+The shim keeps instance 1's configurations in the first `cfg_blob` as "MDE1", byte for byte as
+before, and the others in a second blob as "MDE2" (`dui_cfgs_write_more`: a record also carries its
+instance), so a build before D-101 still reads the first. A tab or chip names an instance past the
+first with its number ("WebView2 2"). `mdp_host_dui_config_get` and `_set` read and replace an
+instance's configuration (a live one is saved first on a get); an export writes them into the file
+and an import closes each live instance the file has settings for (saving it), replaces its
+settings and lets the next sync make it again (D-102).
 `win.rs`'s `destroy` destroys every instance before the window goes. `win.rs` answers
 `WM_SETCURSOR` only when it is for its own window (`cursor_is_ours`), and its own button presses
 take the focus back (`take_focus`); the shim's `focus_back` gives it to mdplay's window when an

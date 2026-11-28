@@ -106,16 +106,16 @@ component's commands, Spotify via foo_librespot.
       undo and redo, reset to the default layout (D-022)
 - [x] Menu bar built from `mainmenu_commands` (all components' items appear), command palette over the same
       (the menu bar L2 and D-028, the palette D-038)
-- [ ] What the owner's own Default UI layout needs and mdplay lacks (found converting their
+- [x] What the owner's own Default UI layout needs and mdplay lacks (D-100 to D-105; found converting their
       `theme.fth` by hand, 2026-11-29; limiting now, ahead of the column model):
-  - [ ] A split inside a tab (a tab holds a whole sub-layout, not one element)
-  - [ ] More than one instance of the same hosted element (slot id and saved settings are one
+  - [x] A split inside a tab (a tab holds a whole sub-layout, not one element)
+  - [x] More than one instance of the same hosted element (slot id and saved settings are one
         per GUID today), so several foo_webview2 pages can sit side by side
-  - [ ] Each hosted element's settings carried in the layout and in an exported layout file
+  - [x] Each hosted element's settings carried in the layout and in an exported layout file
         (the foo_webview2 page, ReFacets' facets, Playlist Manager's columns)
-  - [ ] Tab names set by the owner
-  - [ ] An empty placeholder element
-  - [ ] Something standing for Default UI's "Toolbar Header" container, or a documented reason not to
+  - [x] Tab names set by the owner
+  - [x] An empty placeholder element
+  - [x] Something standing for Default UI's "Toolbar Header" container, or a documented reason not to
 
 ### 3. Playlist elements
 - [x] Playlist view: virtualised, title-format columns, album grouping with art column, the owner's current columns
