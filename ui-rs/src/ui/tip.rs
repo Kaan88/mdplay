@@ -185,8 +185,8 @@ impl App {
                     return None;
                 };
                 let (strip, r) = (*strip, *tabs.get(index)?);
-                let slot = stack_slot(self.lay.root(), path, index)?;
-                let title = dui::slot_title(&self.dui, slot);
+                let tab = stack_tab(self.lay.root(), path, index)?;
+                let title = dui::tab_title(&self.dui, tab);
                 let (_, room) = stack_tab_label(r);
                 let clipped = r.x < strip.x - 0.5 || r.right() > strip.right() + 0.5;
                 (clipped || self.text_w(Face::Ui, 12.0, &title) > room).then_some(Over {
@@ -283,16 +283,9 @@ fn meet(a: Rect, b: Rect) -> Rect {
     }
 }
 
-/// The slot of tab `index` of the tab stack at `path` (child indices from the root).
-fn stack_slot<'a>(root: &'a Node, path: &[usize], index: usize) -> Option<&'a crate::layout::Slot> {
-    let mut node = root;
-    for &i in path {
-        node = match node {
-            Node::Split(sp) => sp.children.get(i)?,
-            _ => return None,
-        };
-    }
-    match node {
+/// Tab `index` of the tab stack at `path` (child indices from the root, a stack's by tab).
+fn stack_tab<'a>(root: &'a Node, path: &[usize], index: usize) -> Option<&'a crate::layout::Tab> {
+    match crate::layout::node_at(root, path)? {
         Node::Tabs(t) => t.children.get(index),
         _ => None,
     }

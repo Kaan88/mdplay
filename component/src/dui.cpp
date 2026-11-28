@@ -1,7 +1,8 @@
 // Default UI elements hosted in mdplay's layout (Phase 4, D-039): other components' ui_element
 // services as child windows of mdplay's window. Main thread only. mdplay chooses each instance's
 // handle and where it goes; this file keeps the instances, the host callback they talk to and the
-// configurations they save, one per element GUID in a cfg_blob (pure.h's dui_cfgs_*).
+// configurations they save, one per element GUID and instance (D-101): instance 1 in a cfg_blob as
+// it always was, the others in a second one (pure.h's dui_cfgs_*).
 #include "stdafx.h"
 #include "mdplay_abi.h"
 #include "pure.h"
@@ -16,6 +17,10 @@
 // {3E0A7C61-58B2-4D94-A6F3-1C9D2B7E4A05}
 static const GUID guid_cfg_dui = { 0x3e0a7c61, 0x58b2, 0x4d94, { 0xa6, 0xf3, 0x1c, 0x9d, 0x2b, 0x7e, 0x4a, 0x05 } };
 static cfg_blob g_cfg_dui(guid_cfg_dui);
+// {9B1D4E27-6C3A-4F85-B2E9-7A0C5D8F1E63}: instances 2 and up (D-101), apart so that a build before
+// D-101 reads and writes the first blob as it always did.
+static const GUID guid_cfg_dui_more = { 0x9b1d4e27, 0x6c3a, 0x4f85, { 0xb2, 0xe9, 0x7a, 0x0c, 0x5d, 0x8f, 0x1e, 0x63 } };
+static cfg_blob g_cfg_dui_more(guid_cfg_dui_more);
 
 static HWND g_parent = nullptr;
 void mdplay_dui_parent(HWND wnd) { g_parent = wnd; }
@@ -190,6 +195,8 @@ class dui_child : public ui_element_instance_callback_receiver {
 public:
 	uint32_t handle = 0;
 	GUID guid = {};
+	// Which instance of the element (D-101): its settings are its own.
+	uint32_t instance = 1;
 	ui_element_instance::ptr inst;
 	bool shown = false;
 	// The window mdplay made a layered child (D-057): only that window, and only while it is still
@@ -223,13 +230,29 @@ static void cfgs_read() {
 	fb2k::memBlockRef b = g_cfg_dui.get();
 	if (b.is_valid() && b->size() > 0 && !dui_cfgs_parse(b->begin(), b->size(), g_cfgs))
 		console::print("mdplay: the saved element settings could not be read and are left out");
+	std::vector<dui_cfg> more;
+	fb2k::memBlockRef m = g_cfg_dui_more.get();
+	if (m.is_valid() && m->size() > 0) {
+		if (dui_cfgs_parse(m->begin(), m->size(), more))
+			for (dui_cfg& c : more) dui_cfgs_set(g_cfgs, c.guid, std::move(c.data), c.instance);
+		else
+			console::print("mdplay: the saved settings of further element instances could not be read and are left out");
+	}
 }
 
-static const dui_cfg* cfg_find(const GUID& guid) {
+static const dui_cfg* cfg_find(const GUID& guid, uint32_t instance) {
 	const pure_guid p = to_pure(guid);
 	for (const dui_cfg& c : g_cfgs)
-		if (c.guid == p) return &c;
+		if (c.guid == p && c.instance == instance) return &c;
 	return nullptr;
+}
+
+// Both blobs written from g_cfgs: instance 1 as "MDE1", the rest as "MDE2" (D-101).
+static void cfgs_write() {
+	const std::vector<uint8_t> first = dui_cfgs_write(dui_cfgs_first(g_cfgs));
+	g_cfg_dui.set(first.data(), first.size());
+	const std::vector<uint8_t> more = dui_cfgs_write_more(g_cfgs);
+	g_cfg_dui_more.set(more.data(), more.size());
 }
 
 // Keeps what the instance says its configuration is, and writes the whole set back.
@@ -242,9 +265,8 @@ static void cfg_save(dui_child& c) {
 		const size_t n = cfg->get_data_size();
 		if (n > k_dui_cfg_max || (n > 0 && p == nullptr)) return;
 		cfgs_read();
-		dui_cfgs_set(g_cfgs, to_pure(c.guid), std::vector<uint8_t>(p, p + n));
-		const std::vector<uint8_t> bytes = dui_cfgs_write(g_cfgs);
-		g_cfg_dui.set(bytes.data(), bytes.size());
+		dui_cfgs_set(g_cfgs, to_pure(c.guid), std::vector<uint8_t>(p, p + n), c.instance);
+		cfgs_write();
 	} catch (std::exception const& e) {
 		mdplay_report_exception(e);
 	} catch (...) {
@@ -367,8 +389,9 @@ int32_t mdp_host_dui_info(int32_t i, char* guid, char* name, char* group, int32_
 MDP_CATCH(-1)
 }
 
-int32_t mdp_host_dui_create(uint32_t handle, const char* text) { MDP_TRY
+static int32_t dui_create(uint32_t handle, const char* text, uint32_t instance) {
 	if (!g_parent || !IsWindow(g_parent) || handle == 0 || !text) return 0;
+	if (instance < 1 || instance > k_dui_instance_max) return 0;
 	if (g_children.count(handle)) return 0;
 	pure_guid pg;
 	if (!guid_parse(text, pg)) return 0;
@@ -381,8 +404,9 @@ int32_t mdp_host_dui_create(uint32_t handle, const char* text) { MDP_TRY
 	auto child = std::make_unique<dui_child>();
 	child->handle = handle;
 	child->guid = guid;
+	child->instance = instance;
 	ui_element_instance::ptr inst;
-	const dui_cfg* saved = cfg_find(guid);
+	const dui_cfg* saved = cfg_find(guid, instance);
 	if (saved) {
 		try {
 			auto cfg = ui_element_config::g_create(guid, saved->data.data(), saved->data.size());
@@ -411,7 +435,45 @@ int32_t mdp_host_dui_create(uint32_t handle, const char* text) { MDP_TRY
 	opaque_apply(*child, false);
 	g_children.emplace(handle, std::move(child));
 	return 1;
+}
+
+int32_t mdp_host_dui_create(uint32_t handle, const char* text) { MDP_TRY
+	return dui_create(handle, text, 1);
 MDP_CATCH(-1)
+}
+
+int32_t mdp_host_dui_create_instance(uint32_t handle, const char* text, uint32_t instance) { MDP_TRY
+	if (instance < 2) return 0;
+	return dui_create(handle, text, instance);
+MDP_CATCH(-1)
+}
+
+int32_t mdp_host_dui_config_get(const char* text, uint32_t instance, uint8_t* buf, int32_t cap) { MDP_TRY
+	if (!text || !buf || cap < 0) return -1;
+	pure_guid pg;
+	if (!guid_parse(text, pg)) return -1;
+	const GUID guid = from_pure(pg);
+	// A live instance's settings as it gives them now: saved first, then read as any other.
+	for (auto& [h, c] : g_children)
+		if (c->guid == guid && c->instance == instance) cfg_save(*c);
+	cfgs_read();
+	const dui_cfg* saved = cfg_find(guid, instance);
+	if (!saved || saved->data.size() > (size_t)cap) return -1;
+	if (!saved->data.empty()) memcpy(buf, saved->data.data(), saved->data.size());
+	return (int32_t)saved->data.size();
+MDP_CATCH(-1)
+}
+
+int32_t mdp_host_dui_config_set(const char* text, uint32_t instance, const uint8_t* data, int32_t len) { MDP_TRY
+	if (!text || len < 0 || (len > 0 && !data)) return 0;
+	if (instance < 1 || instance > k_dui_instance_max || (uint32_t)len > k_dui_cfg_max) return 0;
+	pure_guid pg;
+	if (!guid_parse(text, pg)) return 0;
+	cfgs_read();
+	dui_cfgs_set(g_cfgs, pg, std::vector<uint8_t>(data, data + len), instance);
+	cfgs_write();
+	return 1;
+MDP_CATCH(0)
 }
 
 void mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_t h, int32_t shown,

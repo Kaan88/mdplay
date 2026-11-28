@@ -3940,6 +3940,7 @@ fn paint_layout(
                 tabs,
                 content,
                 active,
+                inner,
             },
         ) => {
             // With Cards the strip is the card's own page (`.strip` transparent).
@@ -3982,7 +3983,7 @@ fn paint_layout(
                 p.fill(ind, pal.page);
                 p.fill(Rect::new(ind.x, ind.bottom() - 2.0, ind.w, 2.0), pal.accent);
             }
-            for (i, (slot, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
+            for (i, (tab, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
                 let on = i == *active;
                 if on || hovered == Some(i) {
                     // Under the active tab's page or the hover's shade, drawn above.
@@ -3999,7 +4000,7 @@ fn paint_layout(
                     12.0,
                     tx,
                     r.cy(),
-                    &dui::slot_title(el.dui, slot),
+                    &dui::tab_title(el.dui, tab),
                     m.anim.value(
                         ("tab-text", &key, i),
                         if on || hovered == Some(i) {
@@ -4037,9 +4038,20 @@ fn paint_layout(
             if skin.depth == Depth::Cards {
                 p.fill(*content, pal.page);
             }
-            anim::pop(p, *content, k, (0.0, 4.0), |p| {
-                element(p, child, *content, el, skin, m)
-            });
+            match child.map(|c| (c.as_slot(), &c.node)) {
+                // A sub-layout in the tab (D-100): drawn as the tree is, its own dividers, stacks
+                // and chips, under the same rise.
+                Some((None, node)) => {
+                    path.push(*active);
+                    anim::pop(p, *content, k, (0.0, 4.0), |p| {
+                        paint_layout(p, node, inner, path, hover_tab, el, skin, m)
+                    });
+                    path.pop();
+                }
+                _ => anim::pop(p, *content, k, (0.0, 4.0), |p| {
+                    element(p, child.and_then(|c| c.as_slot()), *content, el, skin, m)
+                }),
+            }
             p.restore(c);
         }
         (
@@ -4166,6 +4178,10 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Ski
         Some(s) if s.element == panes::NOW_ELEMENT => {
             panes::paint_now(p, r, el.panes, el.playing, skin)
         }
+        // The empty element shows nothing but its pane (D-104).
+        Some(s) if crate::layout::edit::instance_of(&s.element).0 == crate::layout::edit::EMPTY => {
+            panel(p, skin, r, "")
+        }
         Some(s) if dui::guid_of(&s.element).is_some() => panel(
             p,
             skin,
@@ -4217,6 +4233,8 @@ fn system_accent() -> Option<Rgb> {
 mod cards_tests;
 #[cfg(test)]
 mod dui_tests;
+#[cfg(test)]
+mod gaps_tests;
 #[cfg(test)]
 mod motion_tests;
 #[cfg(test)]

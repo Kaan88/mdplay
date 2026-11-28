@@ -804,6 +804,44 @@ static void check_vis() {
     CHECK(pk[0] == 0.4f && pk[1] == 0.3f);
 }
 
+// The instances past the first (D-101): kept apart from instance 1, "MDE1" written as before with
+// instance 1 alone, "MDE2" with the rest, both read back with their instances; an instance out of
+// range, in either direction, refused.
+static void check_dui_cfgs_more() {
+    pure_guid a;
+    a.d1 = 7;
+    std::vector<dui_cfg> cfgs;
+    dui_cfgs_set(cfgs, a, {1});
+    dui_cfgs_set(cfgs, a, {2, 2}, 2);
+    dui_cfgs_set(cfgs, a, {3, 3, 3}, 3);
+    dui_cfgs_set(cfgs, a, {9}, 2);  // replaces instance 2's only
+    CHECK(cfgs.size() == 3 && cfgs[0].data == std::vector<uint8_t>({1}));
+    CHECK(cfgs[1].instance == 2 && cfgs[1].data == std::vector<uint8_t>({9}));
+    // "MDE1" holds instance 1 alone, byte for byte as before D-101.
+    const std::vector<uint8_t> first = dui_cfgs_write(dui_cfgs_first(cfgs));
+    CHECK(first.size() == 8 + 20 + 1 && memcmp(first.data(), "MDE1", 4) == 0);
+    std::vector<dui_cfg> back;
+    CHECK(dui_cfgs_parse(first.data(), first.size(), back));
+    CHECK(back.size() == 1 && back[0].instance == 1 && back[0].guid == a);
+    // "MDE2" holds the others.
+    const std::vector<uint8_t> more = dui_cfgs_write_more(cfgs);
+    CHECK(more.size() == 8 + 24 + 1 + 24 + 3 && memcmp(more.data(), "MDE2", 4) == 0);
+    CHECK(dui_cfgs_parse(more.data(), more.size(), back));
+    CHECK(back.size() == 2 && back[0].instance == 2 && back[1].instance == 3);
+    CHECK(back[0].data == std::vector<uint8_t>({9}) && back[1].data.size() == 3);
+    // An instance of 1, or past the most, is not "MDE2"'s.
+    std::vector<uint8_t> bad = more;
+    bad[8 + 16] = 1;
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+    bad = more;
+    bad[8 + 16] = 100;
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+    // A record cut short.
+    bad = more;
+    bad.pop_back();
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+}
+
 // The saved configurations (D-039): written and read back, one per GUID, an empty one kept; a
 // wrong mark, a count over the bound, a size running past the end, a cut record and bytes left
 // over all refused with nothing read.
@@ -1079,6 +1117,7 @@ int main() {
     check_mm_all();
     check_guid_text();
     check_dui_cfgs();
+    check_dui_cfgs_more();
     check_vis();
     check_mm_order();
     check_art();

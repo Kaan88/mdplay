@@ -38,6 +38,8 @@ pub enum Ask {
     Name(Option<String>),
     /// Whether to delete the saved layout of that name.
     Delete(String),
+    /// A name for the innermost tab holding that element (D-103).
+    TabName(String),
 }
 
 /// The name typed in the banner: the shared field, wired whole (`FieldInput`).
@@ -282,10 +284,28 @@ impl App {
     /// A layout file's text, as the import dialog read it: installed as one undo step when it
     /// reads, refused plainly (in the banner) when it does not. True when it read.
     pub fn import_layout(&mut self, text: &str) -> bool {
-        match Layout::parse(text) {
-            Some(next) => {
+        match Layout::parse_file(text) {
+            Some((next, settings)) => {
+                // The elements' settings first (D-102): each hosted element the file has them
+                // for is saved and closed, its settings replaced, and it is made again with
+                // them by the next sync.
+                let mut applied = 0;
+                for (id, bytes) in &settings {
+                    if let Some((guid, n)) = dui::hosted(id) {
+                        self.dui.forget(id);
+                        if host::dui_config_set(guid, n, bytes) {
+                            applied += 1;
+                        }
+                    }
+                }
                 if !self.install(next) {
-                    self.lays.note = Some("That file holds the layout already shown.".into());
+                    self.lays.note = Some(if applied > 0 {
+                        "That file holds the layout already shown; its elements' settings were \
+                         read."
+                            .into()
+                    } else {
+                        "That file holds the layout already shown.".into()
+                    });
                 }
                 self.dirty = true;
                 true
@@ -312,14 +332,25 @@ impl App {
     /// A file picked for import could not be read as text: said in the banner.
     pub fn layout_file_unreadable(&mut self, file: &str) {
         self.note(&format!(
-            "{file} could not be read as a layout (unreadable, over 64 KiB or not UTF-8): \
+            "{file} could not be read as a layout (unreadable, over 1 MiB or not UTF-8): \
              nothing was changed."
         ));
     }
 
-    /// The text an export writes: the layout as it is stored (D-014's format).
+    /// The text an export writes: the layout as it is stored (D-014's format), with each hosted
+    /// element's settings as it would start from now (D-102).
     pub fn export_layout_text(&self) -> String {
-        self.lay.to_text()
+        let settings: Vec<(String, Vec<u8>)> = self
+            .lay
+            .elements()
+            .into_iter()
+            .filter_map(|id| {
+                let (guid, n) = dui::hosted(&id)?;
+                let bytes = host::dui_config_get(guid, n)?;
+                Some((id, bytes))
+            })
+            .collect();
+        self.lay.to_file_text(&settings)
     }
 
     /// Says something in the banner until the next change.
@@ -367,6 +398,29 @@ impl App {
         });
     }
 
+    /// Asks for a name for the innermost tab holding `element` (D-103), the field holding the
+    /// name it shows now.
+    pub(super) fn ask_tab_name(&mut self, element: &str) {
+        let Some((path, i)) = self.lay.tabs_holding(element).pop() else {
+            return;
+        };
+        let Some(Node::Tabs(t)) = crate::layout::node_at(self.lay.full(), &path) else {
+            return;
+        };
+        let Some(tab) = t.children.get(i) else {
+            return;
+        };
+        let mut field = TextField::new();
+        field.set_text(&dui::tab_title(&self.dui, tab));
+        field.select_all();
+        self.ask(Ask::TabName(element.to_string()));
+        self.lays.field = Some(NameField {
+            field,
+            input: FieldInput::new().labels(EditLabels::ENGLISH),
+            area: None,
+        });
+    }
+
     /// Drops the question, whatever it was. True when there was one.
     pub(super) fn layouts_cancel(&mut self) -> bool {
         self.lays.field = None;
@@ -390,6 +444,26 @@ impl App {
         };
         self.dirty = true;
         match ask {
+            Ask::TabName(element) => {
+                let typed = self
+                    .lays
+                    .field
+                    .as_ref()
+                    .map(|f| f.field.text().to_string())
+                    .unwrap_or_default();
+                let blank = typed.trim().is_empty();
+                if !blank && crate::layout::clean_tab_name(&typed).is_none() {
+                    self.lays.note = Some(format!(
+                        "A tab's name has at most {} characters and no control characters.",
+                        crate::layout::MAX_TAB_NAME
+                    ));
+                    return;
+                }
+                self.layouts_cancel();
+                // An empty name gives the tab mdplay's own back.
+                let name = (!blank).then_some(typed.as_str());
+                self.apply_edit(|l| l.set_tab_name(&element, name));
+            }
             Ask::Delete(name) => {
                 self.layouts_cancel();
                 if self.lays.presets.delete(&name) {
@@ -455,6 +529,7 @@ impl App {
             return Some(match ask {
                 Ask::Name(None) => "Save the layout as".to_string(),
                 Ask::Name(Some(o)) => format!("Rename {} to", quoted(o)),
+                Ask::TabName(_) => "Name the tab (empty for its element's name)".to_string(),
                 Ask::Delete(n) => format!(
                     "Delete the saved layout {}? It cannot be undone.",
                     quoted(n)
@@ -467,7 +542,7 @@ impl App {
     /// The accept button's label while a question is asked.
     pub(super) fn layouts_accept_label(&self) -> Option<&'static str> {
         Some(match self.lays.ask.as_ref()? {
-            Ask::Name(Some(_)) => "Rename",
+            Ask::Name(Some(_)) | Ask::TabName(_) => "Rename",
             Ask::Name(None) => {
                 let typed = self.lays.field.as_ref().map(|f| f.field.text());
                 let taken = typed

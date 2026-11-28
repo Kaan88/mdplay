@@ -579,7 +579,13 @@ inline constexpr uint32_t k_dui_cfg_max = 4u << 20;
 struct dui_cfg {
     pure_guid guid;
     std::vector<uint8_t> data;
+    // Which instance of the element (D-101): 1 is the one "MDE1" has always held; 2 and up are
+    // kept in a second blob as "MDE2", so a build before D-101 reads the first one unchanged.
+    uint32_t instance = 1;
 };
+
+// The most instances of one element a layout names (mdplay's layout::edit::MAX_INSTANCE).
+inline constexpr uint32_t k_dui_instance_max = 99;
 
 inline void dui_put32(std::vector<uint8_t>& o, uint32_t v) {
     for (int i = 0; i < 4; ++i) o.push_back(static_cast<uint8_t>(v >> (8 * i)));
@@ -608,11 +614,46 @@ inline std::vector<uint8_t> dui_cfgs_write(const std::vector<dui_cfg>& in) {
     return o;
 }
 
-// Reads what dui_cfgs_write wrote. False, with `out` empty, for anything else: a wrong mark, a
-// count or size over the bounds, a record running past the end, bytes left over.
+// The instances past the first (D-101): "MDE2", a count, then per record its GUID as in "MDE1",
+// its instance (2 to k_dui_instance_max), a size and that many bytes. Records of instance 1 are
+// left out: they are "MDE1"'s.
+inline std::vector<uint8_t> dui_cfgs_write_more(const std::vector<dui_cfg>& in) {
+    std::vector<uint8_t> o{'M', 'D', 'E', '2'};
+    auto fits = [](const dui_cfg& c) {
+        return c.instance >= 2 && c.instance <= k_dui_instance_max &&
+               c.data.size() <= k_dui_cfg_max;
+    };
+    uint32_t n = 0;
+    for (const dui_cfg& c : in)
+        if (n < k_dui_cfg_count && fits(c)) ++n;
+    dui_put32(o, n);
+    uint32_t written = 0;
+    for (const dui_cfg& c : in) {
+        if (written == n) break;
+        if (!fits(c)) continue;
+        dui_put32(o, c.guid.d1);
+        o.push_back(static_cast<uint8_t>(c.guid.d2));
+        o.push_back(static_cast<uint8_t>(c.guid.d2 >> 8));
+        o.push_back(static_cast<uint8_t>(c.guid.d3));
+        o.push_back(static_cast<uint8_t>(c.guid.d3 >> 8));
+        o.insert(o.end(), c.guid.d4, c.guid.d4 + 8);
+        dui_put32(o, c.instance);
+        dui_put32(o, static_cast<uint32_t>(c.data.size()));
+        o.insert(o.end(), c.data.begin(), c.data.end());
+        ++written;
+    }
+    return o;
+}
+
+// Reads what dui_cfgs_write ("MDE1", every record instance 1) or dui_cfgs_write_more ("MDE2")
+// wrote. False, with `out` empty, for anything else: a wrong mark, a count, size or instance over
+// the bounds, a record running past the end, bytes left over.
 inline bool dui_cfgs_parse(const uint8_t* p, size_t n, std::vector<dui_cfg>& out) {
     out.clear();
-    if (!p || n < 8 || memcmp(p, "MDE1", 4) != 0) return false;
+    if (!p || n < 8) return false;
+    const bool more = memcmp(p, "MDE2", 4) == 0;
+    if (!more && memcmp(p, "MDE1", 4) != 0) return false;
+    const size_t head = more ? 24 : 20;
     auto get32 = [&](size_t at) {
         return (uint32_t)p[at] | (uint32_t)p[at + 1] << 8 | (uint32_t)p[at + 2] << 16 |
                (uint32_t)p[at + 3] << 24;
@@ -621,7 +662,7 @@ inline bool dui_cfgs_parse(const uint8_t* p, size_t n, std::vector<dui_cfg>& out
     if (count > k_dui_cfg_count) return false;
     size_t at = 8;
     for (uint32_t i = 0; i < count; ++i) {
-        if (n - at < 20) {
+        if (n - at < head) {
             out.clear();
             return false;
         }
@@ -630,8 +671,15 @@ inline bool dui_cfgs_parse(const uint8_t* p, size_t n, std::vector<dui_cfg>& out
         c.guid.d2 = static_cast<uint16_t>(p[at + 4] | p[at + 5] << 8);
         c.guid.d3 = static_cast<uint16_t>(p[at + 6] | p[at + 7] << 8);
         memcpy(c.guid.d4, p + at + 8, 8);
-        const uint32_t size = get32(at + 16);
-        at += 20;
+        if (more) {
+            c.instance = get32(at + 16);
+            if (c.instance < 2 || c.instance > k_dui_instance_max) {
+                out.clear();
+                return false;
+            }
+        }
+        const uint32_t size = get32(at + head - 4);
+        at += head;
         if (size > k_dui_cfg_max || n - at < size) {
             out.clear();
             return false;
@@ -647,14 +695,24 @@ inline bool dui_cfgs_parse(const uint8_t* p, size_t n, std::vector<dui_cfg>& out
     return true;
 }
 
-// Puts `data` as `guid`'s configuration: replaces the one kept, or adds it.
-inline void dui_cfgs_set(std::vector<dui_cfg>& cfgs, const pure_guid& guid, std::vector<uint8_t> data) {
+// Puts `data` as `guid`'s configuration (instance `instance`, D-101): replaces the one kept, or
+// adds it.
+inline void dui_cfgs_set(std::vector<dui_cfg>& cfgs, const pure_guid& guid, std::vector<uint8_t> data,
+                         uint32_t instance = 1) {
     for (dui_cfg& c : cfgs)
-        if (c.guid == guid) {
+        if (c.guid == guid && c.instance == instance) {
             c.data = std::move(data);
             return;
         }
-    cfgs.push_back(dui_cfg{guid, std::move(data)});
+    cfgs.push_back(dui_cfg{guid, std::move(data), instance});
+}
+
+// The records of instance 1 alone, what "MDE1" holds (D-101).
+inline std::vector<dui_cfg> dui_cfgs_first(const std::vector<dui_cfg>& in) {
+    std::vector<dui_cfg> o;
+    for (const dui_cfg& c : in)
+        if (c.instance == 1) o.push_back(c);
+    return o;
 }
 
 // ---- the visualisation stream (D-040) ----------------------------------------------------------

@@ -483,12 +483,16 @@ fn the_layout_menu_offers_foobar2000s_elements_by_group_and_places_them() {
             "Console",
             "Properties",
             "Playlists",
-            "Playback visualisation"
+            "Empty",
+            "Playback visualisation",
+            "Utility"
         ],
-        "mdplay's own free ones, then a submenu per group; the Console in use is left out"
+        "mdplay's own free ones (the empty element always, D-104), then a submenu per group; \
+         mdplay's Console in use is left out, foobar2000's Console in use is offered again \
+         as another instance (D-101)"
     );
-    assert!(replace.nodes[3].sep_before);
-    let vis = sub(&replace.nodes[3]);
+    assert!(replace.nodes[4].sep_before);
+    let vis = sub(&replace.nodes[4]);
     let names: Vec<&str> = vis.nodes.iter().map(|n| n.label.as_str()).collect();
     assert_eq!(names, ["Peak meter", "Spectrum"]);
 
@@ -505,6 +509,11 @@ fn the_layout_menu_offers_foobar2000s_elements_by_group_and_places_them() {
     let before = a.lay.clone();
     a.edit_command("playlist", element_cmd(KIND_TAB, CATALOG.len() + 3));
     assert_eq!(a.lay, before);
+    // foobar2000's Console, already in the tree, is added as its instance 2, then 3 (D-101).
+    a.edit_command("playlist", element_cmd(KIND_TAB, CATALOG.len() + 2));
+    assert!(a.lay.contains(&format!("{}.2", slot(CONSOLE))));
+    a.edit_command("playlist", element_cmd(KIND_TAB, CATALOG.len() + 2));
+    assert!(a.lay.contains(&format!("{}.3", slot(CONSOLE))));
 }
 
 #[test]

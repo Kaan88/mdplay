@@ -556,7 +556,7 @@ fn a_failed_dialog_and_an_unreadable_file_are_said_in_the_banner_in_one_plain_li
     let line = a.layouts_line().expect("a note");
     assert_eq!(
         line,
-        "big.mdlayout could not be read as a layout (unreadable, over 64 KiB or not UTF-8): \
+        "big.mdlayout could not be read as a layout (unreadable, over 1 MiB or not UTF-8): \
          nothing was changed."
     );
     assert!(!line.contains("  "), "no run of spaces: {line:?}");
@@ -650,7 +650,8 @@ fn a_layout_file_is_read_up_to_the_limit_as_utf8_with_a_mark_dropped() {
         Some("(mdplay-layout 1 (slot playlist))")
     );
     let big = dir.join("big.mdlayout");
-    std::fs::write(&big, vec![b' '; crate::layout::MAX_TEXT + 1]).unwrap();
+    // A file may carry its elements' settings (D-102): its limit is `MAX_FILE`.
+    std::fs::write(&big, vec![b' '; crate::layout::MAX_FILE + 1]).unwrap();
     assert_eq!(crate::layout::read_file(&big), None);
     let bin = dir.join("bin.mdlayout");
     std::fs::write(&bin, [0xFFu8, 0xFE, 0x00]).unwrap();
