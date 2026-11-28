@@ -1824,3 +1824,34 @@ the code on `main`, whose entry is still to be written.)
 
 Would overturn it: the owner wanting the edit menu on the rename or the Look dialog (drawn as
 mdplay's menus are, or the toolkit's), an I-beam, or the picker's Apply and Cancel.
+
+## D-054. A colour picked for the custom accent is the accent
+
+**2026-11-28.** This **replaces** D-048's "With the accent on Custom the window follows each
+pick". The owner, on 7ba4db6 in their foobar2000: "I can select a color but it only shows me the
+hex, it does not input." The pick did reach mdplay: each one was put into `Look::custom` and
+saved. But the accent was Album art (the default since D-025), and a custom colour is used only
+while the accent is Custom, so nothing on screen changed. Not a regression: a test of the
+owner's steps (a plain move onto the swatch, a click, a press and drag in the square, Enter)
+gives the same on 16bad82's code (pin 95bbf87) as on 7ba4db6.
+
+- **What:** a colour given to the Custom accent row, picked in its picker or typed as a whole
+  `#rrggbb`, makes the accent Custom, saved, and the dialog's Accent row shows Custom. A text that
+  is not a colour changes nothing. Escape (or a picker closed with no pick) puts back the colour
+  and the accent the picker opened on. Picks still apply as they are made, as D-048 has it.
+- **How:** in the dialog, not the model: `look_outcome` calls `set_accent(Custom)` after
+  `Look::set` for `ID_CUSTOM` when the text parses; `set_accent` also sets the form's Accent row
+  (`Form::set_value`). `look_colour_kept` holds the accent with the colour, and
+  `look_colour_restore` puts it back when the colour comes back to the one it opened on.
+  `Look::set` keeps its rule (`the_custom_accent_is_kept_while_another_is_chosen` stands).
+- **Not taken:** shared's Apply and Cancel for the picker (`show_as_colour_with_confirmation`,
+  a1fd5c6), which would apply only on Apply or an outside click. The owner's call; this keeps
+  pick-as-you-go.
+- Tests: a pick with the accent on Album art makes it Custom, saved, the window's skin changed and
+  the row on Custom, kept by Enter; Escape after a pick puts back the colour and Album art; a
+  colour typed in the row makes it Custom, part of one does not. Each probed by reverting its
+  part of the fix. 883 tests; no shot changed (no shot picks a colour); nothing runs at start
+  or at rest, so the budgets cannot move and were not measured.
+
+Would overturn it: the owner wanting the custom colour kept without choosing it (D-048's rule),
+or shared's Apply and Cancel.

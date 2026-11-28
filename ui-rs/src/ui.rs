@@ -589,9 +589,10 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
-    /// The Custom accent's colour when its picker opened: a cancel puts it back when the row's
-    /// text is not a colour to carry it (D-048).
-    look_colour_kept: Option<Rgb>,
+    /// The Custom accent's colour and the accent when its picker opened: a cancel puts the
+    /// colour back when the row's text is not a colour to carry it (D-048), and the accent a pick
+    /// made Custom whenever the colour comes back to the one it opened on (D-054).
+    look_colour_kept: Option<(Rgb, mdshared_ui::appearance::AccentFrom)>,
     /// The press that closed the Look dialog or the command palette, or the click that ran a
     /// palette's command: the rest of that click (its release, a double click) is eaten, so it
     /// does not act on what was under them.

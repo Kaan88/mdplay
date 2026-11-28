@@ -2,8 +2,8 @@
 
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
-`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-28, through D-053 (the
-shared fields' pointer route), with shared `main` 01d2213 pinned.
+`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-28, through D-054 (a picked
+custom colour is the accent), with shared `main` 01d2213 pinned.
 
 ## Branches
 
@@ -60,15 +60,16 @@ foobar2000's "cursor follows playback" is on, never for a tag write, a repeat, a
 change or a held view; `show_now_playing` activates the playing playlist and centres its row. **The
 marker a file drag shows** (D-051, D-036's gap): the window is OLE's drop target, so a drag from
 Explorer lands where the marker shows and holds the view.
-**The shared fields' pointer route** (D-053): the palette's box (with shared's edit menu), the
-rename and the Look dialog's text drag, scroll at the ends, triple-click; a lost press is `cancel`.
+**Shared fields' pointer route** (D-053): drag, edge scroll, triple click, `cancel`; the palette's
+box has shared's edit menu. **A picked or typed custom colour is the accent** (D-054).
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
 album, collapsing, an art column setting, rows dragged out of mdplay, keyboard access to the tabs.
-**Tests: 880**, the shot runner (150 states), the shim's `pure_test`. **Releases**: never run (D-013).
+**Tests: 883**, the shot runner (150 states), the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
 
+D-054: 883 tests (three new, probed), shots unchanged, `build.ps1`; not seen in foobar2000.
 D-053 (2026-11-28, Rust 1.99.1): fmt, clippy, 880 tests (the ten new probed by reverting their
 fixes), 150 shots (149 as at 48eedb8 byte for byte; all differ from 95bbf87's by shared's hinting),
 `pure_test`, `build.ps1`, `check_dll.ps1`, `mockup/` builds, `vs-dui.ps1` (below). **Not verified:**
@@ -143,6 +144,6 @@ Not verified:
 ## Next
 
 0. **Write D-052** (Shift ranges) after their review; review D-053's input changes.
-1. **The owner looks** at D-053 (the crisper text, the palette's edit menu), D-050, D-051, D-043,
+1. **The owner looks** at D-054 (a pick sets the accent), D-053 (the crisper text, the palette's edit menu), D-050, D-051, D-043,
    D-041, D-042, D-044, D-045, D-047 and D-048.
 2. `theme.fth` waits; Wine deferred: `defer/wine-phase8` (its D-047 to be renumbered).

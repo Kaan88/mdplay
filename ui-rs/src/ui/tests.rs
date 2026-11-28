@@ -4242,6 +4242,109 @@ fn a_text_drag_held_past_the_custom_accent_fields_end_scrolls_on_frames() {
     assert_eq!(a.next_frame(), None, "let go, nothing waits");
 }
 
+/// The accent the host has saved, read back from its look text.
+fn saved_accent() -> mdshared_ui::appearance::AccentFrom {
+    crate::look::Look::parse(&fake::with(|h| h.look.clone()))
+        .base
+        .accent
+}
+
+/// The Accent row's choice in the open dialog.
+fn accent_row(a: &App) -> Option<mdshared_ui::settings::Value> {
+    a.look_form
+        .as_ref()
+        .expect("the dialog is open")
+        .value(crate::look::ID_ACCENT)
+}
+
+#[test]
+fn a_pick_with_another_accent_makes_the_accent_custom() {
+    use mdshared_ui::appearance::AccentFrom;
+    use mdshared_ui::settings::Value;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    // The default accent is the album art's: the owner's case.
+    assert_eq!(a.look.base.accent, AccentFrom::Cover);
+    let skin_before = a.skin;
+    let square = open_custom_picker(&mut a);
+    let (x, y) = (square.x + square.w * 0.2, square.y + square.h * 0.8);
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_down(px, py);
+    a.mouse_up(px, py);
+    let picked = a.look.custom;
+    assert_eq!(
+        a.look.base.accent,
+        AccentFrom::Custom(picked),
+        "the pick is the accent"
+    );
+    assert_eq!(saved_accent(), AccentFrom::Custom(picked), "and saved");
+    assert_ne!(a.skin, skin_before, "the window shows it");
+    assert_eq!(
+        accent_row(&a),
+        Some(Value::Choice(3)),
+        "the Accent row says Custom"
+    );
+    // Enter keeps it.
+    assert!(a.key_down(VK_RETURN, Mods::NONE));
+    assert_eq!(a.look.base.accent, AccentFrom::Custom(picked));
+    assert_eq!(saved_accent(), AccentFrom::Custom(picked));
+}
+
+#[test]
+fn escape_after_a_pick_puts_the_accent_back_too() {
+    use mdshared_ui::appearance::AccentFrom;
+    use mdshared_ui::settings::Value;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let before = a.look.custom;
+    let square = open_custom_picker(&mut a);
+    let (x, y) = (square.x + square.w * 0.9, square.y + square.h * 0.1);
+    let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
+    a.mouse_down(px, py);
+    a.mouse_up(px, py);
+    assert!(matches!(a.look.base.accent, AccentFrom::Custom(_)));
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert_eq!(a.look.custom, before, "the colour back");
+    assert_eq!(
+        a.look.base.accent,
+        AccentFrom::Cover,
+        "and the accent it had"
+    );
+    assert_eq!(saved_accent(), AccentFrom::Cover, "saved so");
+    assert_eq!(
+        accent_row(&a),
+        Some(Value::Choice(2)),
+        "the Accent row says Album art"
+    );
+}
+
+#[test]
+fn a_colour_typed_in_the_custom_accent_row_makes_the_accent_custom() {
+    use mdshared_ui::appearance::AccentFrom;
+    const VK_BACK: u32 = 0x08;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (_, right, y) = custom_field_points(&a);
+    click(&mut a, right, y);
+    for _ in 0..7 {
+        assert!(a.key_down(VK_BACK, Mods::NONE));
+    }
+    // Part of a colour changes nothing.
+    for ch in "#1020".chars() {
+        assert!(a.char_in(ch));
+    }
+    assert_eq!(a.look.base.accent, AccentFrom::Cover, "not a colour yet");
+    for ch in "30".chars() {
+        assert!(a.char_in(ch));
+    }
+    assert_eq!(a.look.custom, [0x10, 0x20, 0x30]);
+    assert_eq!(a.look.base.accent, AccentFrom::Custom([0x10, 0x20, 0x30]));
+    assert_eq!(saved_accent(), AccentFrom::Custom([0x10, 0x20, 0x30]));
+}
+
 #[test]
 fn the_custom_accent_row_is_a_colour() {
     let mut a = app();

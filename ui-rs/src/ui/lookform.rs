@@ -5,7 +5,7 @@
 use super::*;
 use mdshared_ui::appearance::AccentFrom;
 use mdshared_ui::keys::{KeyName, Mods as KeyMods};
-use mdshared_ui::settings::{Form, Outcome};
+use mdshared_ui::settings::{Form, Outcome, Value};
 
 impl App {
     /// Opens the dialog, built from the look as it is now.
@@ -180,7 +180,16 @@ impl App {
             }
             Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
             Outcome::Changed { id, value } => {
-                if self.look.set(id, &value) {
+                let mut changed = self.look.set(id, &value);
+                // A colour given to the Custom accent row, picked or typed, is the accent the
+                // user wants: the accent becomes Custom, and the dialog's Accent row says so
+                // (D-054). A text that is not a colour changes nothing.
+                if id == crate::look::ID_CUSTOM
+                    && matches!(&value, Value::Text(t) if crate::look::parse_hex(t).is_some())
+                {
+                    changed |= self.set_accent(AccentFrom::Custom(self.look.custom));
+                }
+                if changed {
                     host::look_set(&self.look.to_text());
                     self.apply_look();
                 }
@@ -212,16 +221,21 @@ impl App {
             .is_some_and(|f| f.colour_open().is_some());
         if open {
             if self.look_colour_kept.is_none() {
-                self.look_colour_kept = Some(self.look.custom);
+                self.look_colour_kept = Some((self.look.custom, self.look.base.accent));
             }
             return;
         }
-        let Some(kept) = self.look_colour_kept.take() else {
+        let Some((kept, accent)) = self.look_colour_kept.take() else {
             return;
         };
-        // Nothing was picked: the look still holds the colour the picker opened with, so there is
-        // nothing to put back and nothing to save again.
+        // Nothing was picked, or the picks were cancelled: the look holds the colour the picker
+        // opened with again. The accent a pick made Custom goes back to what it was (D-054).
         if kept == self.look.custom {
+            if self.set_accent(accent) {
+                host::look_set(&self.look.to_text());
+                self.apply_look();
+                self.dirty = true;
+            }
             return;
         }
         // A picker closed over a row that holds a colour has put it into the look already.
@@ -233,12 +247,26 @@ impl App {
             return;
         }
         self.look.custom = kept;
-        if matches!(self.look.base.accent, AccentFrom::Custom(_)) {
-            self.look.base.accent = AccentFrom::Custom(kept);
-        }
+        self.set_accent(accent);
         host::look_set(&self.look.to_text());
         self.apply_look();
         self.dirty = true;
+    }
+
+    /// Makes `accent` the look's accent and shows it in the open dialog's Accent row; true when
+    /// it was another. Saving and applying are the caller's.
+    fn set_accent(&mut self, accent: AccentFrom) -> bool {
+        if self.look.base.accent == accent {
+            return false;
+        }
+        self.look.base.accent = accent;
+        if let Some(f) = &mut self.look_form {
+            f.set_value(
+                crate::look::ID_ACCENT,
+                Value::Choice(crate::look::accent_index(accent)),
+            );
+        }
+        true
     }
 
     /// A look file's text, opened (D-042): it becomes the look, saved and applied, and the open

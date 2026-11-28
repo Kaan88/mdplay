@@ -738,7 +738,7 @@ pub(crate) const DRAGGABLE: [u32; 6] = [
 ];
 
 /// The accent choice's index: Teal (the theme's own), System, Album art, Custom.
-fn accent_index(a: AccentFrom) -> usize {
+pub(crate) fn accent_index(a: AccentFrom) -> usize {
     match a {
         AccentFrom::Theme => 0,
         AccentFrom::System => 1,

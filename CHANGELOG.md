@@ -162,7 +162,9 @@ No version has been released yet: rename this section when the first one is, and
   drag that scrolls at the ends, a triple click for everything, Shift+click, and a click in the
   box's margin; a right click in the palette's search offers Cut, Copy, Paste and Select all.
   Text is drawn with its horizontal strokes on whole pixels, which makes it crisper.
-- 880 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+- Picking or typing a custom accent colour in Look... now makes it the accent at once, whatever
+  accent was chosen before; Escape in the picker puts the old colour and accent back.
+- 883 unit tests over a fake foobar2000 host, a separate test program for the shim's own
   arithmetic, a shot runner that draws 150 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.

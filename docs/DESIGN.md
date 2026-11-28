@@ -296,7 +296,11 @@ prototype.
   on (`look_dragging`), or the far-off point would set the row's minimum.
   The Custom accent row is a colour row (`show_as_colour`, D-048): a swatch and the shared
   picker under it, whose picks come as the row's text; a leave while the picker is open is not
-  passed on either (`look_colour_open`).
+  passed on either (`look_colour_open`). A colour given to that row, picked or typed, also makes
+  the accent Custom (`set_accent`, which sets the Accent row with `Form::set_value`, D-054), so
+  the window shows it whatever accent was chosen before; `Look::set` itself still keeps the
+  accent. `look_colour_kept` holds the colour and the accent the picker opened on: when it closes
+  on that colour again (nothing picked, or Escape), the accent goes back too.
 - **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
   (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
   foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
