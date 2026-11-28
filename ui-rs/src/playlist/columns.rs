@@ -70,10 +70,10 @@ pub const COLUMNS: [Column; 5] = [
     },
     Column {
         name: "Title / track artist",
-        cell: Cell::Text(c"%title%[ // %track artist%]"),
+        cell: Cell::Text(c"%title%[ '//' %track artist%]"),
         width: Width::Flex(1.4),
         align: Align::Left,
-        sort: Some(c"%title%[ // %track artist%]"),
+        sort: Some(c"%title%[ '//' %track artist%]"),
     },
     Column {
         name: "Duration",
@@ -86,14 +86,14 @@ pub const COLUMNS: [Column; 5] = [
 ];
 
 /// The track number column: nothing for an item with no track number (a stream, an untagged
-/// file), where Default UI's `[%discnumber%.]%tracknumber%` shows `?` (D-058).
+/// file), where Default UI's `[%discnumber%.]%tracknumber%` shows `?` (D-060).
 pub const TRACK: &CStr = c"$if(%tracknumber%,[%discnumber%.]%tracknumber%)";
 
 /// The `Text` scripts of [`COLUMNS`] in order: what one `pl_format_row` call takes per row.
 pub const SCRIPTS: [&CStr; 4] = [
     c"[%album artist%][ - %album%]",
     TRACK,
-    c"%title%[ // %track artist%]",
+    c"%title%[ '//' %track artist%]",
     c"[%length%]",
 ];
 

@@ -1906,13 +1906,24 @@ for them on their own playlists ("sorting and categories are still missing?").
   here sorts descending, and the next ascending again. The sort scripts: Artist/album
   `[%album artist%] | [%album%] | [%discnumber%] | $num(%tracknumber%,4) | [%title%]` (as shown,
   then each album in its own order), Track no `[%discnumber%] | $num(%tracknumber%,4)`, Title its
-  display script, Duration `$num(%length_seconds%,8)`; the playing mark does not sort.
+  display script, Duration `$num(%length_seconds%,8)`; the playing mark does not sort. An order
+  that is the one the playlist has (`is_identity`) changes nothing and leaves no undo step
+  (foobar2000's `playlist_reorder_items` answers true for it, seen in the testbed). A reorder
+  foobar2000 refuses answers -1, as a lock does; the undo step taken before it stays and restores
+  the same order. The sort runs on the main thread, as Default UI's does: at 20 000 items 18.8 ms
+  (Title) to 73.8 ms (Artist/album's longer script), at 100 000 items 75.7–78.2 ms (Title) and
+  195–220 ms (Artist/album); an order already in place still costs its formatting (25–102 ms).
+- **Title / track artist** is `%title%[ '//' %track artist%]`, Default UI's own, quoted: D-017's
+  unquoted `[ // %track artist%]` was cut off as a comment in foobar2000 2.26 (testbed: `%title%[ //
+  %artist%]` gave the title alone, the quoted form `Title // Artist`), so the track artist never
+  showed.
 - **The arrow:** the sorted column's name in the text colour under a small triangle at the middle
   of its top edge, up for ascending, as Windows' own list headers draw it, so it takes none of the
   name's width. It is kept by the view and cleared by the next structural
   `MDP_EV_PLAYLIST` (items added, removed, moved, another playlist), not by an info-only one. The
-  sort's own reorder event comes from inside the call; win.rs delivers what was latched, then sets
-  the arrow, so that event does not take it away.
+  sort's own reorder event comes from inside the call; `ui::run_sort`, which win.rs and the tests
+  both run, delivers what was latched before and during the sort, and only then is the arrow set,
+  so that event does not take it away.
 - **A locked playlist:** the shim checks `playlist_lock::filter_reorder` before anything is
   formatted and answers -1 with no undo step; mdplay draws no arrow and the status bar says "This
   playlist is locked: foobar2000 does not let it be sorted." until the next press or structural
@@ -1942,9 +1953,11 @@ takes whichever script the view asks with.
 - **What:** `playlist::view::Grouping`, Default UI's presets: None; Artist / album (the default);
   Album `[%album%]`; Artist `[%album artist%]`; Directory
   `$if($strcmp($left(%_path_raw%,4),file),$directory_path(%path%))` (only a local file, whose raw
-  path is `file://` or `file-relative://`, has one; a stream has none). No script holds `//`:
-  foobar2000 reads it as a comment, and a first `$strstr(%path%,://)` cut the script off there and
-  formatted every key empty in the testbed. Date `[%date%]`. Artist /
+  path is `file://` or `file-relative://`, has one; a stream has none). No script holds an
+  unquoted `//`: foobar2000 2.26 reads it as the start of a comment inside a bracket or a
+  function's arguments (not after a space at the top level: `%title% // %artist%` formats whole),
+  and a first `$strstr(%path%,://)` was cut there, so every key formatted empty; checked in the
+  testbed, where `$strstr(%path%,'://')` (quoted) answers and `%path%` is the plain file path. Date `[%date%]`. Artist /
   album is D-018's `Artist - [date] Album` written so a missing part gives no `?` and no dangling
   dash: `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']' ]%album%)`.
   None asks the shim for no groups at all: the flat list, no cover column.
@@ -1959,7 +1972,12 @@ takes whichever script the view asks with.
   per playlist and not in the look, so a look file never carries it.
 - **On a change:** the header texts are dropped (the covers stay, cached by key), the groups are
   asked for again; the shim sees another script, invalidates and builds, on the worker above 2000
-  items.
+  items, and the rows are drawn flat until that build's groups arrive (never the old key's headers).
+  Measured at 20 000 items on the worker: Artist / album 17.6–20.8 ms, Album 5.1–7.7, Artist 6.5,
+  Directory 30.1–32.1, Date 4.5–5.1.
+- **The text:** read one byte past its 4096-byte limit, so a longer stored text is refused whole
+  (the default) rather than read cut; a `group` value this version does not know is written back as
+  it came until a grouping is chosen here.
 
 Why: the owner asked for "categories"; Default UI's are presets of one script each, and the build
 D-018 measured already takes a script. A key of its own keeps the view's choices apart from the

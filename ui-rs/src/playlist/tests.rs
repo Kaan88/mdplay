@@ -1982,7 +1982,7 @@ fn every_grouping_but_none_has_a_key_and_no_part_formats_a_question_mark() {
         let s = s.to_str().expect("ASCII");
         // foobar2000 reads `//` as the start of a comment: a `file://` or `://` in a script cut it
         // off and every key formatted empty (seen in the testbed, D-059).
-        assert!(!s.contains("//"), "{g:?}: {s}");
+        assert!(!unquoted(s).contains("//"), "{g:?}: {s}");
         // Every field sits in brackets or under an $if: nothing bare to answer `?` when missing.
         let mut depth = 0i32;
         let mut cond = 0i32;
@@ -2092,4 +2092,65 @@ fn the_sorted_column_draws_its_arrow_and_only_while_it_is_sorted() {
     assert!(plain != up && up != down && plain != down);
     assert!(pl.set_sorted(None));
     assert_eq!(draw(&pl), plain);
+}
+
+/// `s` with its quoted parts ('...') taken out: what foobar2000 reads as script, not text.
+fn unquoted(s: &str) -> String {
+    let mut out = String::new();
+    let mut quoted = false;
+    for c in s.chars() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if !quoted {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn no_column_script_holds_an_unquoted_comment_mark() {
+    // foobar2000 starts a comment at `//` (D-059); a literal `//`, as Default UI's own Title / track
+    // artist column has it, is quoted: `'//'`.
+    let mut scripts: Vec<&std::ffi::CStr> = SCRIPTS.to_vec();
+    scripts.extend(COLUMNS.iter().filter_map(|c| c.sort));
+    scripts.extend(COLUMNS.iter().filter_map(|c| match c.cell {
+        columns::Cell::Text(t) => Some(t),
+        columns::Cell::Playing => None,
+    }));
+    scripts.extend(FIND_SCRIPTS);
+    for s in scripts {
+        let s = s.to_str().expect("ASCII");
+        assert!(!unquoted(s).contains("//"), "{s}");
+    }
+    assert_eq!(unquoted("a'//'b"), "ab");
+}
+
+#[test]
+fn a_changed_grouping_still_building_draws_flat_not_the_old_headers() {
+    items(6);
+    group_keys(3);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    assert!(pl.rows() > 6, "grouped by the default");
+    // The new key's groups are being built on the worker.
+    fake::with(|h| h.pl_groups_pending = true);
+    assert!(pl.set_grouping(view::Grouping::Album));
+    pl.load(Some(rect()));
+    assert_eq!(pl.rows(), 6, "flat until they arrive");
+    assert!(pl.groups_pending());
+    // An info-only change while the same grouping builds keeps the rows as they are (D-018).
+    fake::with(|h| h.pl_groups_pending = false);
+    pl.groups_changed();
+    pl.load(Some(rect()));
+    assert!(pl.rows() > 6, "the new groups");
+    fake::with(|h| h.pl_groups_pending = true);
+    pl.groups_changed();
+    let before = pl.rows();
+    pl.load(Some(rect()));
+    assert_eq!(
+        pl.rows(),
+        before,
+        "the same key's map is kept while it rebuilds"
+    );
 }

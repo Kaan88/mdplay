@@ -64,7 +64,7 @@ inline uint64_t key_hash(const char* s, size_t n) {
     return h;
 }
 
-// The key a group is told apart by (D-018, D-058): 0 for an empty text, exactly and only then, so a
+// The key a group is told apart by (D-018, D-060): 0 for an empty text, exactly and only then, so a
 // group whose key is empty is known as such without its text; any other text is its key_hash, with
 // the one hash that is 0 moved to 1.
 inline constexpr uint64_t k_blank_key = 0;
@@ -72,6 +72,16 @@ inline uint64_t group_key_value(const char* s, size_t n) {
     if (!s || n == 0) return k_blank_key;
     const uint64_t h = key_hash(s, n);
     return h == k_blank_key ? 1 : h;
+}
+
+// Whether `order` (n entries) is the identity, 0, 1, ..., n - 1: a sort that would change nothing
+// (D-058). NULL with n > 0 is not.
+inline bool is_identity(const size_t* order, size_t n) {
+    if (!order) return n == 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (order[i] != i) return false;
+    }
+    return true;
 }
 
 // The start item of every group: 0, then every i whose key differs from i - 1's. `out` is
@@ -85,7 +95,7 @@ inline void group_starts(const uint64_t* keys, size_t n, std::vector<int32_t>& o
 }
 
 // One byte per group of `starts`: 1 when its key (the key of its first item, which every item of
-// the group shares) is the blank key, so the view draws no header for it (D-058); 0 otherwise. A
+// the group shares) is the blank key, so the view draws no header for it (D-060); 0 otherwise. A
 // start outside the n keys is 0. `out` is replaced.
 inline void group_blanks(const uint64_t* keys, size_t n, const std::vector<int32_t>& starts,
                          std::vector<uint8_t>& out) {

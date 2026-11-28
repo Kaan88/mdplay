@@ -33,7 +33,7 @@ static cfg_string g_cfg_layout(guid_cfg_layout, "");
 static const GUID guid_cfg_look = { 0xfa187af8, 0x0c9c, 0x422d, { 0x9d, 0x6a, 0xa0, 0xf7, 0x00, 0x6b, 0x0a, 0xcc } };
 static cfg_string g_cfg_look(guid_cfg_look, "");
 
-// The playlist view's own choices as text (D-058): its grouping. Its own key, beside the look's, so a
+// The playlist view's own choices as text (D-059): its grouping. Its own key, beside the look's, so a
 // look file never carries how a playlist is grouped.
 // {5D0B7E21-8A4C-4F3E-B6D9-2C71E9A04F58}
 static const GUID guid_cfg_view = { 0x5d0b7e21, 0x8a4c, 0x4f3e, { 0xb6, 0xd9, 0x2c, 0x71, 0xe9, 0xa0, 0x4f, 0x58 } };
@@ -102,7 +102,7 @@ struct groups_t {
 	std::string script;                          // the script the state below is for
 	group_fsm fsm;                               // gen, state, dirty
 	std::vector<int32_t> starts;                 // ascending; starts[0] == 0 when ready and non-empty
-	std::vector<uint8_t> blank;                  // one per start: 1 where the key is empty (D-058)
+	std::vector<uint8_t> blank;                  // one per start: 1 where the key is empty (D-060)
 	std::shared_ptr<abort_callback_impl> abort;  // the running build's, if any
 	t_size playlist = pfc::infinite_size;        // the playlist those starts describe
 	t_size count = 0;                            // its item count when the build began
@@ -748,13 +748,25 @@ int32_t mdp_host_pl_sort(const char* script, int32_t descending) { MDP_TRY
 	if (n < 2) return 0;
 	auto obj = tf_cached(script);
 	if (!obj.is_valid()) return -2;
+	const auto t0 = std::chrono::steady_clock::now();
 	// Default UI's own column sort: the order from the script over each item's info, stable, in the
 	// direction asked; then one undo step and one reorder, which raises the playlist's own callback.
 	pfc::array_t<t_size> order;
 	order.set_size(n);
 	metadb_handle_list_helper::sort_by_format_get_order(items, order.get_ptr(), obj, nullptr, descending ? -1 : 1);
+	const double order_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	// Already in that order: sorted, with no undo step and no reorder (D-058).
+	if (is_identity(order.get_ptr(), n)) {
+		mdplay_timing("mdplay timing: sort %zu items %.2f ms (in order already)", (size_t)n, order_ms);
+		return 1;
+	}
+	// The undo step is taken first, as Default UI does; a reorder foobar2000 then refuses (a lock
+	// another component holds, say) leaves that step behind, restoring the order it had.
 	pm->playlist_undo_backup(pl);
-	return pm->playlist_reorder_items(pl, order.get_ptr(), n) ? 1 : -2;
+	const bool done = pm->playlist_reorder_items(pl, order.get_ptr(), n);
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	mdplay_timing("mdplay timing: sort %zu items %.2f ms (order %.2f ms)", (size_t)n, ms, order_ms);
+	return done ? 1 : -1;
 MDP_CATCH(-2)
 }
 

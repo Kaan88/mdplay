@@ -19,6 +19,26 @@ const CMD_DESC: u32 = 2;
 /// "Group by" item `k` of [`Grouping::ALL`] is `CMD_GROUP + k`.
 pub(super) const CMD_GROUP: u32 = 100;
 
+/// Sorts by column `col` the one way win.rs and the tests both run it: the events latched before
+/// it delivered first (so none of them is taken for the sort's own reorder), `sort` (foobar2000's,
+/// which reports the reorder from inside the call), then what was latched during it delivered. The
+/// caller hands the answer to [`App::sort_done`] only after this returns, so the arrow is set after
+/// the sort's own playlist event and that event does not take it away (D-058).
+pub fn run_sort(
+    col: usize,
+    desc: bool,
+    mut deliver: impl FnMut(),
+    sort: impl FnOnce(&std::ffi::CStr, bool) -> Sorted,
+) -> Sorted {
+    deliver();
+    let answer = COLUMNS
+        .get(col)
+        .and_then(|c| c.sort)
+        .map_or(Sorted::Failed, |s| sort(s, desc));
+    deliver();
+    answer
+}
+
 impl App {
     // ---- where it is ----
 
@@ -197,7 +217,7 @@ impl App {
         if !self.playlist.set_grouping(g) {
             return;
         }
-        self.view.grouping = g;
+        self.view.set_grouping(g);
         host::view_set(&self.view.to_text());
         self.reload_playlist();
         self.dirty = true;

@@ -36,6 +36,7 @@ pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
 use mdshared_ui::chrome::WinButton;
 use motion::{MenuKey, Moving};
+pub use plhead::run_sort;
 
 pub const STATUS_PLAYING: &str =
     "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
@@ -3179,15 +3180,24 @@ impl App {
                         host::pl_add_paths(paths, *to);
                     }
                     Action::PlSort(col, desc) => {
-                        let answer = crate::playlist::columns::COLUMNS
-                            .get(*col)
-                            .and_then(|c| c.sort)
-                            .map_or(host::Sorted::Failed, |s| host::pl_sort(s, *desc));
-                        // foobar2000 reports the reorder from inside the sort; the fake does not
-                        // call back, so its event is delivered here, where it would have come.
-                        if answer == host::Sorted::Done {
-                            self.event(host::EV_PLAYLIST, 0.0);
-                        }
+                        // foobar2000 reports the reorder from inside the sort, where the app is
+                        // not borrowed in win.rs but is here: the event is latched as win.rs
+                        // would latch one, and `run_sort` delivers it as there.
+                        let latched = std::cell::Cell::new(false);
+                        let answer = plhead::run_sort(
+                            *col,
+                            *desc,
+                            || {
+                                if latched.take() {
+                                    self.event(host::EV_PLAYLIST, 0.0);
+                                }
+                            },
+                            |s, d| {
+                                let a = host::pl_sort(s, d);
+                                latched.set(a == host::Sorted::Done);
+                                a
+                            },
+                        );
                         self.sort_done(*col, *desc, answer);
                     }
                     Action::PlsActivate(i) => host::pls_activate(*i),

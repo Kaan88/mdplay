@@ -99,7 +99,7 @@ int32_t mdp_host_pl_format_row(int32_t index, const char* const* scripts, int32_
 // `script` formatted from its own static info differs from item i-1's. Returns the number of groups
 // and writes the first `cap` start indices, ascending, to `starts` (`starts` NULL or `cap` <= 0
 // asks the count only), and when `blank` is not NULL one byte per group to it, 1 where the group's
-// key formatted empty (a stream, an untagged file: the view draws no header for it, D-058), else 0. The first call after a playlist change, or with another script than the
+// key formatted empty (a stream, an untagged file: the view draws no header for it, D-060), else 0. The first call after a playlist change, or with another script than the
 // last call, builds them: on the main thread before returning when the playlist is small enough,
 // otherwise on a worker, and then it returns -2 until MDP_EV_GROUPS says they are ready (a playlist
 // change on the way cancels the build, and its MDP_EV_PLAYLIST is the signal instead; a change of
@@ -129,10 +129,12 @@ void    mdp_host_pl_play(int32_t index);
 // ---- the column header (D-058) ----------------------------------------------------------------
 // Sorts the active playlist by `script` (a column's sort script, formatted from each item's own
 // info as metadb_handle_list_helper sorts), ascending, or descending when `descending` != 0, as one
-// undo step. The sort is stable, so items that format the same keep their order. 1 sorted (the
-// order may be the one it had); 0 nothing to sort (no active playlist, fewer than two items);
-// -1 refused: the playlist is locked against reordering (nothing changes, no undo step is left);
-// -2 failed (a NULL or empty script, one that does not compile, an exception).
+// undo step. The sort is stable, so items that format the same keep their order. 1 sorted (an order
+// that is the one it had changes nothing and leaves no undo step); 0 nothing to sort (no active
+// playlist, fewer than two items); -1 refused: the playlist is locked against reordering (checked
+// first: nothing changes, no undo step), or foobar2000 refused the reorder itself (the undo step
+// taken before it stays, and restores the same order); -2 failed (a NULL or empty script, one that
+// does not compile, an exception).
 int32_t mdp_host_pl_sort(const char* script, int32_t descending);
 
 // ---- dragging in the playlist (Phase 3, D-036) ----------------------------------------------
@@ -351,7 +353,7 @@ void    mdp_host_layout_set(const char* value);             // called when a dra
 // ---- the look (D-024): colours, shapes and their choices as text, its own cfg_var ---------------
 int32_t mdp_host_look_get(char* buf, int32_t cap);          // the stored look, "" when none
 void    mdp_host_look_set(const char* value);               // called when a choice changes
-// ---- the playlist view's own choices (D-058): its grouping, as text, its own cfg_var ------------
+// ---- the playlist view's own choices (D-059): its grouping, as text, its own cfg_var ------------
 int32_t mdp_host_view_get(char* buf, int32_t cap);          // the stored text, "" when none
 void    mdp_host_view_set(const char* value);               // called when a choice changes
 // The open (save 0) or save (save 1) dialog for a look file (D-042), modal over foobar2000's

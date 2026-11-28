@@ -102,6 +102,16 @@ static void check_group_starts() {
     CHECK((out == std::vector<int32_t>{0}));
 }
 
+static void check_is_identity() {
+    const size_t same[4] = {0, 1, 2, 3};
+    const size_t moved[4] = {0, 2, 1, 3};
+    CHECK(is_identity(same, 4));
+    CHECK(!is_identity(moved, 4));
+    CHECK(is_identity(nullptr, 0));
+    CHECK(!is_identity(nullptr, 2));
+    CHECK(is_identity(moved, 1));
+}
+
 static void check_group_blanks() {
     // An empty key is the blank key, and only an empty one: no text hashes to it.
     CHECK(group_key_value("", 0) == k_blank_key);
@@ -845,6 +855,7 @@ int main() {
     check_pack_row();
     check_group_starts();
     check_group_blanks();
+    check_is_identity();
     check_group_fsm();
     check_ctx_flags();
     check_ctx_select_plan();

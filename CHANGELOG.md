@@ -177,6 +177,8 @@ No version has been released yet: rename this section when the first one is, and
   choice is kept across restarts.
 - Internet streams and untagged files get no empty header band above them, and the track number
   column shows nothing for them instead of `?`.
+- The Title / track artist column now shows a guest track artist after `//`; foobar2000 had been
+  cutting that part of its script off.
 - 883 unit tests over a fake foobar2000 host, a separate test program for the shim's own
   arithmetic, a shot runner that draws 150 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and

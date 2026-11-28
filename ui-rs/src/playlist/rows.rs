@@ -3,7 +3,7 @@
 //! answered, and nothing is kept per item, so a 100 000-item playlist in 8 000 albums is the 8 000
 //! starts plus one row number per group. Every lookup is a binary search.
 //!
-//! A group whose key formatted empty (a run of streams, of untagged files) is *blank* (D-058): it
+//! A group whose key formatted empty (a run of streams, of untagged files) is *blank* (D-060): it
 //! has no header row and no pad rows, its items follow the group before it directly.
 
 /// What a row of the view shows.
@@ -56,7 +56,7 @@ impl RowMap {
     }
 
     /// As [`grouped`](Self::grouped), with the groups `blank` marks drawn with no header and no
-    /// pads (D-058): a blank group's items follow the rows before it. `blank` holds one flag per
+    /// pads (D-060): a blank group's items follow the rows before it. `blank` holds one flag per
     /// start (a missing one is not blank, an extra one is ignored). A map whose every group is blank
     /// is the flat view, so a playlist of streams has no headers and no cover column at all.
     pub fn with_blanks(
@@ -204,7 +204,7 @@ impl RowMap {
     }
 
     /// Whether `item` is the first of a group with a header, so a header row is right above it (a
-    /// blank group's first item has none, D-058).
+    /// blank group's first item has none, D-060).
     pub fn is_start(&self, item: usize) -> bool {
         self.starts
             .binary_search(&item)

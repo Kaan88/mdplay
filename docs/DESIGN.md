@@ -687,7 +687,7 @@ they read, so a paint never calls into foobar2000.
 **Columns.** The model is fixed and not stored: Default UI's stock five, Playing (24 px, the
 playing mark), Artist/album `[%album artist%][ - %album%]` (flex 1.0), Track no
 `$if(%tracknumber%,[%discnumber%.]%tracknumber%)` (60 px, right; nothing, not `?`, without a
-number, D-060), Title / track artist `%title%[ // %track artist%]` (flex 1.4) and Duration
+number, D-060), Title / track artist `%title%[ '//' %track artist%]` (flex 1.4; the `//` quoted, as foobar2000 otherwise reads a comment, D-058) and Duration
 `[%length%]` (64 px, right; both widened from 44 and 56 for their header names, D-058). Each but Playing has a sort script (`Column::sort`, D-058). `columns::spans` gives each its span across
 the row less the scrollbar gutter: the fixed ones their width, the rest shared by weight with each
 flexible one at least `FLEX_MIN` = 48 px, left to right, cut at the right edge and never negative.
@@ -703,10 +703,11 @@ spans), so a name sits over its cells: 12 px muted, right-aligned where the cell
 between columns and under the header, the pressed column shaded, the sorted one in the text colour
 under a triangle at the middle of its top edge (up ascending). A press on a column with a sort script is held
 (`head_press`, let go by `cancel_drag`); its release on the same column queues
-`Action::PlSort(col, desc)`, desc when the view is sorted ascending by it already. win.rs delivers
-the latched events, calls `mdp_host_pl_sort` (stable `sort_by_format_get_order`, one undo step,
-refused with -1 for `filter_reorder`), delivers again (the reorder's own `MDP_EV_PLAYLIST` came
-inside the call), then `sort_done` sets the arrow, or on a refusal `sort_note`, which the status bar
+`Action::PlSort(col, desc)`, desc when the view is sorted ascending by it already. `ui::run_sort`
+(win.rs's and the tests' one path) delivers the latched events, calls `mdp_host_pl_sort` (stable
+`sort_by_format_get_order`; an order already in place leaves no undo step; else one undo step and
+the reorder; -1 for `filter_reorder` or a refused reorder; a `sort` timing line), delivers again
+(the reorder's own `MDP_EV_PLAYLIST` came inside the call), then `sort_done` sets the arrow, or on a refusal `sort_note`, which the status bar
 shows until the next press or structural playlist change. A structural `MDP_EV_PLAYLIST` clears the
 arrow. A right press and release on the header opens its menu on `ctx` (`head_menu`, its own
 `MenuKey::Head`): Sort by <column> either way, Group by.
@@ -715,7 +716,12 @@ arrow. A right press and release on the header opens its menu on `ctx` (`head_me
 album by default, `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']'
 ]%album%)`, or Album, Artist, Directory, Date; None asks for no groups. It is read from its own
 configuration key at `App::new`, before the first load, and changed from the header's menu or the
-layout menu (`App::set_grouping`: saved, header texts dropped, groups asked again). The shim
+layout menu (`App::set_grouping`: saved, header texts dropped, groups asked again, the rows drawn
+flat while the new key's build is pending on the worker, `regrouping`). The text is read one byte
+past its limit so a longer one is refused whole, and an unknown `group` value is written back.
+**For the owner:** a cover is keyed by its header's text (D-021), and fetched from the group's
+first item, so under Artist or Date grouping a group's cover is its first item's album's, and two
+groups with the same key (the same artist apart, the same year) share one cover. The shim
 answers the start items and, per group, whether its key formatted empty (`pl_groups`); `RowMap`
 turns them into rows: a header row above each start but a blank group's (D-060: no header, no
 pads; a map of blank groups only is flat), and `row(r)`, `row_of(item)` and

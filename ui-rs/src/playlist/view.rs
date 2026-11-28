@@ -1,4 +1,4 @@
-//! The playlist view's own choices (D-058): how its rows are grouped, saved as one text in its
+//! The playlist view's own choices (D-059): how its rows are grouped, saved as one text in its
 //! own foobar2000 configuration key, apart from the look (a look file never carries it) and the
 //! layout. Pure: the text is parsed with no path that can panic, and keys this version does not
 //! know are kept and written back.
@@ -14,7 +14,7 @@ const GROUP_KEY: &str = "group";
 
 /// How the rows are grouped under headers: Default UI's presets. Each is one title-format script,
 /// formatted from an item's own info; a group is a run of items whose script formats the same,
-/// and a run whose script formats empty has no header (D-058).
+/// and a run whose script formats empty has no header (D-060).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grouping {
     /// No headers: the flat list.
@@ -64,7 +64,7 @@ impl Grouping {
 
     /// The key and header script; None for no grouping. Every part is in brackets or under an
     /// `$if`, so an item with none of the fields formats empty rather than `?`, and gets no
-    /// header: what a stream or an untagged file is (D-058).
+    /// header: what a stream or an untagged file is (D-060).
     pub fn script(self) -> Option<&'static CStr> {
         match self {
             Grouping::None => None,
@@ -85,6 +85,9 @@ impl Grouping {
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub grouping: Grouping,
+    /// A `group` value this version does not know (a newer mdplay's preset), written back as it
+    /// came while the grouping is not chosen here; the view groups by the default meanwhile.
+    unknown_group: Option<String>,
     /// Keys this version does not know, written back as they came.
     extra: Vec<(String, String)>,
 }
@@ -93,6 +96,7 @@ impl Default for View {
     fn default() -> View {
         View {
             grouping: Grouping::ArtistAlbum,
+            unknown_group: None,
             extra: Vec::new(),
         }
     }
@@ -101,12 +105,24 @@ impl Default for View {
 impl View {
     /// The text foobar2000 keeps.
     pub fn to_text(&self) -> String {
-        let mut pairs = vec![(GROUP_KEY.to_string(), self.grouping.key().to_string())];
+        let group = match &self.unknown_group {
+            Some(v) => v.clone(),
+            None => self.grouping.key().to_string(),
+        };
+        let mut pairs = vec![(GROUP_KEY.to_string(), group)];
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
     }
 
-    /// The choices in `text`; anything it cannot read is the default, and an unknown key is kept.
+    /// Groups by `g`, chosen here: an unknown `group` value read before is replaced.
+    pub fn set_grouping(&mut self, g: Grouping) {
+        self.grouping = g;
+        self.unknown_group = None;
+    }
+
+    /// The choices in `text`; anything it cannot read is the default, and an unknown key or `group`
+    /// value is kept. A text longer than [`MAX_TEXT`] is not read at all (`host::view_get` reads
+    /// one byte past it, so a longer stored text is seen as such).
     pub fn parse(text: &str) -> View {
         let mut view = View::default();
         if text.len() > MAX_TEXT {
@@ -117,8 +133,9 @@ impl View {
         };
         for (k, v) in pairs {
             if k == GROUP_KEY {
-                if let Some(g) = Grouping::ALL.iter().find(|g| g.key() == v.trim()) {
-                    view.grouping = *g;
+                match Grouping::ALL.iter().find(|g| g.key() == v.trim()) {
+                    Some(g) => view.grouping = *g,
+                    None => view.unknown_group = Some(v),
                 }
             } else if view.extra.len() < 32 {
                 view.extra.push((k, v));

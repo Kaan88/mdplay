@@ -180,7 +180,7 @@ impl Shim {
         match script {
             "[%album artist%][ - %album%]" => format!("{} - {}", al.artist, al.title),
             "$if(%tracknumber%,[%discnumber%.]%tracknumber%)" => format!("{:02}", it.track + 1),
-            "%title%[ // %track artist%]" => match tr.artist {
+            "%title%[ '//' %track artist%]" => match tr.artist {
                 Some(a) => format!("{} // {}", tr.title, a),
                 None => tr.title.to_string(),
             },

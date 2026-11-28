@@ -169,8 +169,11 @@ pub struct Playlist {
     art: ArtCache,
     /// The Painter scale the art size is asked in (a DPI change asks for the new size).
     scale: f32,
-    /// How the rows are grouped (D-058): the key script the groups are asked for by.
+    /// How the rows are grouped (D-059): the key script the groups are asked for by.
     grouping: Grouping,
+    /// The grouping changed and its groups have not arrived: the headers drawn are the old key's,
+    /// so a build still running draws the rows flat rather than keep them (D-059).
+    regrouping: bool,
     /// The column the playlist was last sorted by here and whether descending, drawn as an arrow
     /// in its header until the playlist's items change (D-058).
     sorted: Option<(usize, bool)>,
@@ -199,6 +202,7 @@ impl Default for Playlist {
             art: ArtCache::default(),
             scale: 1.0,
             grouping: Grouping::ArtistAlbum,
+            regrouping: false,
             sorted: None,
         }
     }
@@ -289,6 +293,8 @@ impl Playlist {
             // A build still running means the rows drawn are not the ones that will be: a row
             // asked to be shown now would land elsewhere when they arrive (D-050).
             self.groups_pending = matches!(answer, Groups::Pending);
+            let regrouping = self.regrouping;
+            self.regrouping = self.groups_pending && regrouping;
             let new = match answer {
                 Groups::Ready(starts, blank) => {
                     RowMap::with_blanks(self.count, starts, &blank, min_rows)
@@ -296,7 +302,10 @@ impl Playlist {
                 }
                 // The headers already drawn stay while the item count is the same (re-formatted
                 // for the new items): an info burst on a large playlist moves no row.
-                Groups::Pending if self.map.count() == self.count => self.map.clone(),
+                // Not after a change of grouping: those headers are another key's (D-059).
+                Groups::Pending if self.map.count() == self.count && !regrouping => {
+                    self.map.clone()
+                }
                 Groups::Pending | Groups::Off => RowMap::flat(self.count),
             };
             if self.set_map(new) {
@@ -654,6 +663,7 @@ impl Playlist {
         self.grouping = g;
         self.heads.clear();
         self.groups_stale = true;
+        self.regrouping = true;
         true
     }
 

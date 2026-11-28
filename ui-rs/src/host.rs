@@ -86,7 +86,7 @@ unsafe extern "C" {
     // The look's text (D-024), its own cfg_var.
     fn mdp_host_look_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_look_set(value: *const c_char);
-    // The playlist view's own choices (D-058), its own cfg_var.
+    // The playlist view's own choices (D-059), its own cfg_var.
     fn mdp_host_view_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_view_set(value: *const c_char);
     // A look file's open or save dialog (D-042).
@@ -234,7 +234,7 @@ pub struct CtxRow {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Groups {
     /// The first item of each group, ascending (empty for an empty playlist), and for each whether
-    /// its key formatted empty, which the view draws no header for (D-058).
+    /// its key formatted empty, which the view draws no header for (D-060).
     Ready(Vec<usize>, Vec<bool>),
     /// Being built off the main thread: `EV_GROUPS` says when to ask again.
     Pending,
@@ -525,7 +525,7 @@ pub fn split_cells(buf: &[u8], n: i32, count: usize) -> Option<Vec<String>> {
 }
 
 /// The active playlist's album groups by `script` (D-018): asks the count, then the starts and
-/// which of them have an empty key (D-058).
+/// which of them have an empty key (D-060).
 pub fn pl_groups(script: &CStr) -> Groups {
     let g = unsafe {
         mdp_host_pl_groups(
@@ -932,10 +932,11 @@ pub fn look_set(value: &str) {
     let s = c(value);
     unsafe { mdp_host_look_set(s.as_ptr()) }
 }
-/// The playlist view's own choices as foobar2000 has stored them (D-058), empty when none; read up
-/// to the parser's own limit.
+/// The playlist view's own choices as foobar2000 has stored them (D-059), empty when none; read up
+/// to one byte past the parser's own limit, so a longer stored text arrives longer than it and is
+/// refused whole rather than read cut.
 pub fn view_get() -> String {
-    read_cap(crate::playlist::view::MAX_TEXT + 1, |b, cap| unsafe {
+    read_cap(crate::playlist::view::MAX_TEXT + 2, |b, cap| unsafe {
         mdp_host_view_get(b, cap)
     })
     .unwrap_or_default()
@@ -999,13 +1000,13 @@ pub mod fake {
         pub pl_cols: HashMap<String, Vec<String>>,
         /// One group key per item; `None` makes `pl_groups` answer -1 (no groups, drawn flat).
         pub pl_keys: Option<Vec<String>>,
-        /// Per group script, one key per item, over `pl_keys` (a grouping preset's own, D-058).
+        /// Per group script, one key per item, over `pl_keys` (a grouping preset's own, D-059).
         pub pl_group_keys: HashMap<String, Vec<String>>,
         /// What `pl_sort` answers when it does not sort: `Some(-1)` a locked playlist and so on;
         /// `None` sorts the items by the script's column (`pl_cols`, else `pl`), stably, and
         /// answers 1.
         pub pl_sort_answer: Option<i32>,
-        /// The playlist view's stored text (D-058).
+        /// The playlist view's stored text (D-059).
         pub view: String,
         /// Makes `pl_groups` answer -2: the groups are being built.
         pub pl_groups_pending: bool,
@@ -2292,9 +2293,19 @@ pub mod fake {
             h.calls.push(format!("look set {v}"));
         });
     }
+    /// The shim's `copy_out`: cut to `cap - 1` bytes, as foobar2000's stored text is.
     pub unsafe fn mdp_host_view_get(buf: *mut c_char, cap: i32) -> i32 {
         let s = with(|h| h.view.clone());
-        put(&s, buf, cap)
+        if buf.is_null() || cap <= 0 {
+            return -1;
+        }
+        let n = s.len().min(cap as usize - 1);
+        // SAFETY: the caller passes a writable buffer of `cap` bytes, and `n < cap`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(s.as_ptr(), buf.cast::<u8>(), n);
+            buf.cast::<u8>().add(n).write(0);
+        }
+        n as i32
     }
     pub unsafe fn mdp_host_view_set(value: *const c_char) {
         // SAFETY: the wrapper passes a NUL-terminated string.

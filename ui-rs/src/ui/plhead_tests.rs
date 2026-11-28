@@ -268,3 +268,105 @@ fn a_lost_capture_lets_go_of_a_header_press() {
     a.mouse_up(x as i32, y as i32);
     assert!(a.pending.is_empty(), "the release after it sorts nothing");
 }
+
+#[test]
+fn a_sort_delivers_what_was_latched_before_it_and_what_came_inside_it_before_the_answer() {
+    let log = std::cell::RefCell::new(Vec::new());
+    let answer = plhead::run_sort(
+        3,
+        true,
+        || log.borrow_mut().push("deliver".to_string()),
+        |s, d| {
+            log.borrow_mut()
+                .push(format!("sort {} {d}", s.to_str().expect("ASCII")));
+            host::Sorted::Done
+        },
+    );
+    assert_eq!(answer, host::Sorted::Done);
+    let title = COLUMNS[3].sort.expect("sorts").to_str().expect("ASCII");
+    assert_eq!(
+        log.into_inner(),
+        [
+            "deliver".to_string(),
+            format!("sort {title} true"),
+            "deliver".to_string()
+        ]
+    );
+    // A column with no sort script asks foobar2000 nothing.
+    let asked = std::cell::Cell::new(false);
+    let answer = plhead::run_sort(
+        0,
+        false,
+        || {},
+        |_, _| {
+            asked.set(true);
+            host::Sorted::Done
+        },
+    );
+    assert_eq!(answer, host::Sorted::Failed);
+    assert!(!asked.get());
+}
+
+#[test]
+fn the_sorts_own_event_latched_inside_it_does_not_take_the_arrow_away() {
+    // As win.rs runs it: the reorder's event comes inside the sort and is held (latched) until
+    // `run_sort` delivers it; `sort_done` sets the arrow after; whatever is held is delivered
+    // again on the next turn, which must find nothing of the sort's left to deliver.
+    let mut a = titled_app(10);
+    let held = std::cell::Cell::new(false);
+    let answer = plhead::run_sort(
+        3,
+        false,
+        || {
+            if held.take() {
+                a.event(host::EV_PLAYLIST, 0.0);
+            }
+        },
+        |s, d| {
+            let r = host::pl_sort(s, d);
+            held.set(true);
+            r
+        },
+    );
+    a.sort_done(3, false, answer);
+    if held.take() {
+        a.event(host::EV_PLAYLIST, 0.0);
+    }
+    assert_eq!(a.playlist.sorted(), Some((3, false)));
+}
+
+#[test]
+fn a_stored_view_text_longer_than_the_limit_is_not_read_cut() {
+    // A valid start, then more than the limit: read cut at the limit it would parse as Album.
+    let long = format!(
+        "mdplay-view 1\ngroup album\nnote {}\n",
+        "x".repeat(crate::playlist::view::MAX_TEXT)
+    );
+    fake::reset();
+    fake::with(|h| h.view = long);
+    let a = App::new(1.0, 1100, 700);
+    assert_eq!(
+        a.playlist.grouping(),
+        Grouping::ArtistAlbum,
+        "refused whole"
+    );
+}
+
+#[test]
+fn an_unknown_grouping_is_written_back_until_one_is_chosen_here() {
+    fake::reset();
+    fake::with(|h| h.view = "mdplay-view 1\ngroup by-mood\n".into());
+    let mut a = App::new(1.0, 1100, 700);
+    assert_eq!(a.playlist.grouping(), Grouping::ArtistAlbum);
+    assert!(
+        a.view.to_text().contains("group by-mood"),
+        "{}",
+        a.view.to_text()
+    );
+    a.set_grouping(Grouping::Album);
+    let saved = fake::with(|h| h.view.clone());
+    assert!(
+        saved.contains("group album") && !saved.contains("by-mood"),
+        "{saved}"
+    );
+}
