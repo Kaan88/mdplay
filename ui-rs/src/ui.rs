@@ -737,6 +737,12 @@ pub struct App {
     tip: mdshared_ui::tooltip::Tooltip<tip::TipKey>,
     /// Which tab strip, if any, the keyboard is on, and whether its ring shows (D-065).
     focus: mdshared_ui::focus::Focus<tabkeys::FocusId>,
+    /// A popup was open when the key `key_down` saw last came: a key that closed one does nothing
+    /// else of mdplay's own (`key_unclaimed`, D-065).
+    popup_at_key: bool,
+    /// What the tooltip shown at the last full paint covers, its shadow included: a hosted
+    /// element's window is cut there as under a menu (D-064).
+    tip_drawn: Option<Rect>,
 }
 
 impl App {
@@ -771,6 +777,8 @@ impl App {
             hover_tab: None,
             tip: mdshared_ui::tooltip::Tooltip::new(),
             focus: mdshared_ui::focus::Focus::new(),
+            popup_at_key: false,
+            tip_drawn: None,
             playlist: Playlist::default(),
             playlist_keys: false,
             show_playing_pending: false,
@@ -838,6 +846,8 @@ impl App {
 
     pub fn resize(&mut self, w_px: u32, h_px: u32, scale: f32) {
         let (w_px, h_px) = (w_px.max(1), h_px.max(1));
+        // What a tip names moved (D-064).
+        self.tip_hide();
         // A menu's levels were placed for the old size and scale; under a scale change their
         // logical coordinates no longer mean the same pixels (D-020).
         self.close_context();
@@ -986,6 +996,8 @@ impl App {
     /// moved under it). A big playlist whose groups are still being built draws flat rows, so the
     /// request is kept and answered again on EV_GROUPS (D-050).
     fn show_playing_now(&mut self, force: bool) {
+        // The view may scroll under a tip (D-064).
+        self.tip_hide();
         // A drag, a name being typed or Layout Editing Mode means the user is holding the view: the
         // request is dropped rather than answered under their hands (D-050).
         if self.view_held() {
@@ -1164,6 +1176,18 @@ impl App {
             return;
         }
         let mut art_dirty = false;
+        // What a tip names may have moved or been renamed: the rows, the playlists, a new track
+        // the view follows (D-064). The time, the art, the selection and dynamic info leave it.
+        if matches!(
+            kind,
+            host::EV_NEW_TRACK
+                | host::EV_STOP
+                | host::EV_PLAYLIST
+                | host::EV_PLAYLISTS
+                | host::EV_GROUPS
+        ) {
+            self.tip_hide();
+        }
         if self.ctx.is_some()
             && self.bar_menu.is_none()
             && self.pls_menu.is_none()
@@ -1824,7 +1848,7 @@ impl App {
         }
         lookform::paint_look(&mut p, self.look_form.as_mut(), &pal, w, h);
         // A tooltip over everything (D-064); it never shows with a popup or dialog open.
-        App::paint_tip(&mut p, &self.tip, &pal, w, h);
+        self.tip_drawn = App::paint_tip(&mut p, &self.tip, &pal, w, h);
         if self
             .moving
             .ghost
@@ -2339,7 +2363,8 @@ impl App {
     /// [`double_click`](Self::double_click), with the modifier keys held at the press: a Shift-held
     /// double click on a draggable number row starts its drag at the fine pace.
     pub fn double_click_mods(&mut self, px: i32, py: i32, mods: Mods) {
-        self.tip_press(px as f32 / self.scale, py as f32 / self.scale);
+        // Its first press came through `mouse_down_mods`, which hid a tip and a ring (D-064,
+        // D-065); the second goes there too below.
         if self.closing_click {
             return;
         }
@@ -2627,6 +2652,7 @@ impl App {
         const VK_DOWN: u32 = 0x28;
         // A key hides a tooltip, as Windows' do (D-064).
         self.tip_hide();
+        self.popup_at_key = self.popup_open();
         // A row drag owns the keyboard, as Default UI's drag loop does: Escape drops it, any other
         // key does nothing (no list key moving the selection it carries, no menu opening).
         if self.row_dragging() {

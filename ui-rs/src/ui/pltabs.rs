@@ -362,6 +362,7 @@ impl App {
     pub fn middle_down(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_press(x, y);
+        self.tab_focus_pointer();
         // The palette has the pointer: a middle press outside its card closes it, as any does;
         // inside, it closes the query box's edit menu, as a press of another button does.
         if self.palette.is_some() {

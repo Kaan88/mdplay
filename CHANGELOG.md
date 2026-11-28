@@ -170,12 +170,14 @@ No version has been released yet: rename this section when the first one is, and
   accent was chosen before; Escape in the picker puts the old colour and accent back.
 - Tooltips: the toolbar's buttons and ☰ say what they are after the system's hover time, and a
   playlist tab, a manager row, a tab of a tab stack or a playlist cell whose text is cut off shows
-  it whole. A press, a key, the wheel or leaving hides it.
+  it whole, also over a hosted element. A press, a key, the wheel, leaving, or foobar2000
+  changing the list hides it.
 - The tabs by keyboard: Tab and Shift+Tab move between the playlist, the playlists' tabs and each
-  tab stack, with a focus ring after a key; Left, Right, Home and End switch the tabs there;
-  Ctrl+Tab and Ctrl+Shift+Tab switch playlists (or the tabs of the strip with the keyboard), unless
-  foobar2000 has those keys as shortcuts.
-- 935 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  tab stack, with a focus ring after a key; Left, Right, Home and End switch the tabs there,
+  stopping at the ends; Ctrl+Tab and Ctrl+Shift+Tab go round the playlists (or the tabs of the
+  strip with the keyboard), unless foobar2000 has those keys as shortcuts. With a menu open, Tab
+  only closes it.
+- 946 unit tests over a fake foobar2000 host, a separate test program for the shim's own
   arithmetic, a shot runner that draws 162 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.

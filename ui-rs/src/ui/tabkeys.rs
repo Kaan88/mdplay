@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::layout::Node;
+use mdshared_ui::keys::KeyName;
 
 const VK_TAB: u32 = 0x09;
 const VK_ESCAPE: u32 = 0x1B;
@@ -27,25 +28,29 @@ pub(super) enum FocusId {
     Stack(u16),
 }
 
-/// Where a strip's tabs go for a key: the next or previous (wrapping) for Ctrl+Tab, Left and
-/// Right (`step`), or the first or last (Home, End). None for a strip of no tabs.
-fn step_to(active: usize, count: usize, key: Step) -> Option<usize> {
+/// Where Ctrl+Tab (`back`: Ctrl+Shift+Tab) takes a strip of `count` tabs from `active`: the next
+/// or the previous, round at the ends, as Ctrl+Tab goes round a Windows property sheet. The
+/// arrows do not wrap (shared `segments::selector_key`, as a Windows tab strip). None for a strip
+/// of no tabs.
+fn cycle(active: usize, count: usize, back: bool) -> Option<usize> {
     let last = count.checked_sub(1)?;
     let active = active.min(last);
-    Some(match key {
-        Step::Next => (active + 1) % count,
-        Step::Previous => (active + last) % count,
-        Step::First => 0,
-        Step::Last => last,
+    Some(if back {
+        (active + last) % count
+    } else {
+        (active + 1) % count
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Step {
-    Next,
-    Previous,
-    First,
-    Last,
+/// The arrow, Home or End key a strip takes, as the shared selector reads them.
+fn strip_key(vk: u32) -> Option<KeyName> {
+    match vk {
+        VK_LEFT => Some(KeyName::Left),
+        VK_RIGHT => Some(KeyName::Right),
+        VK_HOME => Some(KeyName::Home),
+        VK_END => Some(KeyName::End),
+        _ => None,
+    }
 }
 
 /// The paths of the layout's tab stacks, in the tree's order (depth first, left to right).
@@ -100,20 +105,28 @@ impl App {
     }
 
     /// Tab, Shift+Tab, Ctrl+Tab and Ctrl+Shift+Tab when foobar2000 has no shortcut on them. True
-    /// when used.
+    /// when used. A Tab that closed a popup does only that (`popup_at_key`).
     pub(super) fn tab_keys_unclaimed(&mut self, vk: u32, mods: Mods) -> bool {
-        if vk != VK_TAB || mods.alt || self.editing || self.popup_open() || self.rename.is_some() {
+        if vk != VK_TAB
+            || mods.alt
+            || self.editing
+            || self.popup_open()
+            || self.popup_at_key
+            || self.rename.is_some()
+        {
             return false;
         }
         self.declare_focus();
         if mods.ctrl {
             let target = self.focused_strip().unwrap_or(FocusId::Playlists);
-            let step = if mods.shift {
-                Step::Previous
-            } else {
-                Step::Next
+            let Some((active, count)) = self.strip_state(target) else {
+                return false;
             };
-            return self.step_strip(target, step);
+            let Some(to) = cycle(active, count, mods.shift) else {
+                return false;
+            };
+            self.activate_in(target, to);
+            return true;
         }
         if self.focus.focused().is_none() {
             self.focus.focus(FocusId::List);
@@ -125,55 +138,58 @@ impl App {
         moved
     }
 
-    /// A key while a strip has the keyboard: Left, Right, Home and End switch its tabs, Escape
-    /// gives the keyboard back to the view. Any other key gives it back too and goes on to the
-    /// view. None when no strip has the keyboard.
+    /// A key while a strip has the keyboard: Left, Right, Home and End (no modifier) switch its
+    /// tabs, Escape gives the keyboard back to the view. Tab and every chord with Ctrl or Alt are
+    /// left as they are, the focus too, for `key_unclaimed` and foobar2000's shortcuts. Any other
+    /// key gives the keyboard back to the view and goes on to it. None when no strip has the
+    /// keyboard, or the key goes on.
     pub(super) fn tab_focus_key(&mut self, vk: u32, mods: Mods) -> Option<bool> {
         let strip = self.focused_strip()?;
-        let step = match vk {
-            VK_LEFT => Some(Step::Previous),
-            VK_RIGHT => Some(Step::Next),
-            VK_HOME => Some(Step::First),
-            VK_END => Some(Step::Last),
-            _ => None,
-        };
-        match step {
-            Some(s) if !mods.shift => {
-                self.focus.key_used();
-                self.step_strip(strip, s);
-                self.dirty = true;
-                Some(true)
+        if vk == VK_TAB {
+            return None;
+        }
+        // A modifier alone changes nothing; a chord is foobar2000's.
+        if matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5) || mods.ctrl || mods.alt {
+            return Some(false);
+        }
+        if let Some(key) = strip_key(vk).filter(|_| !mods.shift) {
+            self.focus.key_used();
+            if let Some((active, count)) = self.strip_state(strip)
+                && let Some(to) = mdshared_ui::segments::selector_key(Some(active), count, &key)
+            {
+                self.activate_in(strip, to);
             }
-            _ if vk == VK_ESCAPE => {
-                self.focus.focus(FocusId::List);
-                self.keys_to_list_if_focused();
-                self.dirty = true;
-                Some(true)
+            self.dirty = true;
+            return Some(true);
+        }
+        self.focus.focus(FocusId::List);
+        self.keys_to_list_if_focused();
+        self.dirty = true;
+        (vk == VK_ESCAPE).then_some(true)
+    }
+
+    /// A strip's active tab and its number of tabs; None for the view, a strip not shown or a
+    /// stack that went.
+    fn strip_state(&self, target: FocusId) -> Option<(usize, usize)> {
+        match target {
+            FocusId::List => None,
+            FocusId::Playlists => {
+                self.pls_strip_rect()?;
+                Some((self.playlists.active().unwrap_or(0), self.playlists.count()))
             }
-            // A modifier alone changes nothing.
-            _ if matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5) => Some(false),
-            _ => {
-                self.focus.focus(FocusId::List);
-                self.keys_to_list_if_focused();
-                self.dirty = true;
-                None
+            FocusId::Stack(k) => {
+                let path = stack_paths(self.lay.root()).into_iter().nth(k as usize)?;
+                self.stack_state(&path)
             }
         }
     }
 
-    /// Switches strip `target`'s tabs by `step`: the playlists' through foobar2000 (the strip
-    /// scrolled to the tab), a stack's in the layout. True when the strip has tabs to switch.
-    fn step_strip(&mut self, target: FocusId, step: Step) -> bool {
+    /// Makes tab `to` of strip `target` the active one: a playlist through foobar2000 (the strip
+    /// scrolled to its tab), a stack's tab in the layout, saved as a click saves it.
+    fn activate_in(&mut self, target: FocusId, to: usize) {
         match target {
-            FocusId::List => false,
+            FocusId::List => {}
             FocusId::Playlists => {
-                if self.pls_strip_rect().is_none() {
-                    return false;
-                }
-                let n = self.playlists.count();
-                let Some(to) = step_to(self.playlists.active().unwrap_or(0), n, step) else {
-                    return false;
-                };
                 if Some(to) != self.playlists.active() {
                     self.pending.push(Action::PlsActivate(to));
                 }
@@ -182,20 +198,11 @@ impl App {
                 {
                     self.dirty = true;
                 }
-                true
             }
             FocusId::Stack(k) => {
-                let Some(path) = stack_paths(self.lay.root()).into_iter().nth(k as usize) else {
-                    return false;
-                };
-                let Some((active, count)) = self.stack_state(&path) else {
-                    return false;
-                };
-                let Some(index) = step_to(active, count, step) else {
-                    return false;
-                };
-                self.activate_tab(&TabHit { path, index });
-                true
+                if let Some(path) = stack_paths(self.lay.root()).into_iter().nth(k as usize) {
+                    self.activate_tab(&TabHit { path, index: to });
+                }
             }
         }
     }
@@ -282,25 +289,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_strip_steps_round_at_its_ends_and_jumps_to_them() {
-        assert_eq!(step_to(0, 3, Step::Next), Some(1));
-        assert_eq!(
-            step_to(2, 3, Step::Next),
-            Some(0),
-            "past the last: the first"
-        );
-        assert_eq!(
-            step_to(0, 3, Step::Previous),
-            Some(2),
-            "before the first: the last"
-        );
-        assert_eq!(step_to(1, 3, Step::First), Some(0));
-        assert_eq!(step_to(1, 3, Step::Last), Some(2));
-        assert_eq!(step_to(0, 0, Step::Next), None, "no tabs");
-        assert_eq!(
-            step_to(9, 3, Step::Next),
-            Some(0),
-            "an active index past the end"
-        );
+    fn ctrl_tab_goes_round_at_the_ends() {
+        assert_eq!(cycle(0, 3, false), Some(1));
+        assert_eq!(cycle(2, 3, false), Some(0), "past the last: the first");
+        assert_eq!(cycle(0, 3, true), Some(2), "before the first: the last");
+        assert_eq!(cycle(0, 0, false), None, "no tabs");
+        assert_eq!(cycle(9, 3, false), Some(0), "an active index past the end");
     }
 }

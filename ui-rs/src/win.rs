@@ -1414,15 +1414,35 @@ fn sync_tip() {
     let Some(want) = with_app(|a| a.tip_deadline()) else {
         return;
     };
-    if want == TIP_ARMED.get() {
-        return;
+    match tip_change(TIP_ARMED.get(), want) {
+        TipOp::Keep => {}
+        TipOp::Arm(at) => {
+            TIP_ARMED.set(Some(at));
+            set_timer(hwnd as HWND, TIP_ID, tip_ms(Instant::now(), at));
+        }
+        TipOp::Kill => {
+            TIP_ARMED.set(None);
+            unsafe { KillTimer(hwnd as HWND, TIP_ID) };
+        }
     }
-    TIP_ARMED.set(want);
-    match want {
-        Some(at) => set_timer(hwnd as HWND, TIP_ID, tip_ms(Instant::now(), at)),
-        None => unsafe {
-            KillTimer(hwnd as HWND, TIP_ID);
-        },
+}
+
+/// What the tooltip timer needs: nothing when it is armed for the time wanted (or none is armed
+/// and none wanted), armed (again: `SetTimer` with the same id restarts it) for a new time, killed
+/// when nothing waits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TipOp {
+    Keep,
+    Arm(Instant),
+    Kill,
+}
+
+fn tip_change(armed: Option<Instant>, want: Option<Instant>) -> TipOp {
+    match (armed, want) {
+        (a, w) if a == w => TipOp::Keep,
+        (_, Some(at)) => TipOp::Arm(at),
+        (Some(_), None) => TipOp::Kill,
+        (None, None) => TipOp::Keep,
     }
 }
 
@@ -2054,6 +2074,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             with_app(|a| {
                 a.system_changed();
                 a.read_reduced_motion();
+                // The Mouse control panel's hover time may have changed (D-064).
+                a.set_tip_delay(hover_ms());
             });
             sync_window();
             None
@@ -3736,6 +3758,33 @@ mod tests {
         assert!(switched());
         SWALLOW.set(None);
         with_app(|a| a.pending.clear());
+    }
+
+    #[test]
+    fn the_tip_timer_is_armed_for_a_wait_moved_with_it_and_killed_when_none_waits() {
+        let now = Instant::now();
+        let later = now + std::time::Duration::from_millis(400);
+        assert_eq!(
+            tip_change(None, None),
+            TipOp::Keep,
+            "nothing waits: no timer"
+        );
+        assert_eq!(
+            tip_change(None, Some(now)),
+            TipOp::Arm(now),
+            "a tip starts to wait"
+        );
+        assert_eq!(
+            tip_change(Some(now), Some(now)),
+            TipOp::Keep,
+            "the same wait"
+        );
+        assert_eq!(
+            tip_change(Some(now), Some(later)),
+            TipOp::Arm(later),
+            "the wait moved"
+        );
+        assert_eq!(tip_change(Some(later), None), TipOp::Kill, "shown, or gone");
     }
 
     #[test]

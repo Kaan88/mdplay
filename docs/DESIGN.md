@@ -1254,19 +1254,24 @@ Tab strips (`ui/tabkeys.rs`, D-065): Tab and Shift+Tab go through `key_unclaimed
 foobar2000's shortcuts) and move the shared `focus::Focus` over `FocusId::List`, `Playlists` and
 `Stack(n)` (the layout's tab stacks in tree order), declared again by `declare_focus` on each full
 paint and before each move. With a strip focused, `tab_focus_key` (in `key_down`, before the list
-keys) takes Left, Right, Home and End (`step_strip`: `PlsActivate`, or `activate_tab` for a
-stack), Escape, and gives the keyboard back to the view on any other key. Ctrl+Tab and
-Ctrl+Shift+Tab step the focused strip, the playlists' from the view. `focus_ring_rect` is the
-active tab, inset, while `ring_visible`; `draw_ring` draws it after the layout. A left or right
-press calls `tab_focus_pointer`.
+keys) takes Left, Right, Home and End with no modifier (`segments::selector_key`, then
+`activate_in`: `PlsActivate`, or `activate_tab` for a stack) and Escape; it leaves Tab and Ctrl or
+Alt chords alone, focus and all, and gives the keyboard back to the view on any other key.
+Ctrl+Tab and Ctrl+Shift+Tab go round the focused strip (`cycle`), the playlists' from the view.
+`popup_at_key` (set by `key_down`) keeps a Tab that closed a popup from doing more.
+`focus_ring_rect` is the active tab, inset, while `ring_visible`; `draw_ring` draws it after the
+layout. Every press (left, right, middle, double, a hosted element's) calls `tab_focus_pointer`.
 
 Tooltips (`ui/tip.rs`, `playlist/tip.rs`, D-064): `mouse_move_mods` runs the move
 (`pointer_moved`) and then `tip_pointer`, which asks `tip_over` (a toolbar button, ≡, a cut
 playlist tab or manager row, a cut stack tab, a cut cell by `Playlist::cut_cell_at`; none with a
 held button, a popup or dialog, a rename, a drag or while editing) and gives it to the shared
 `Tooltip::hover_at`. `tip_press` on every press, `tip_hide` on a key, the wheel and deactivation,
-`tip_leave` on `mouse_leave`. win.rs's `sync_tip` (end of `sync_window`) arms the one-shot
-`TIP_ID` for `tip_deadline` and kills it when nothing waits; `WM_TIMER` calls `tip_due`. The delay
-is `SPI_GETMOUSEHOVERTIME`, read at create. `paint_tip` draws `Bubble::tip` last. The name and
+`tip_leave` on `mouse_leave`; foobar2000's structural events, a resize and `show_playing_now`
+hide it too. win.rs's `sync_tip` (end of `sync_window`) arms the one-shot `TIP_ID` for
+`tip_deadline`, moves it and kills it when nothing waits (`tip_change`); `WM_TIMER` calls
+`tip_due`. The delay is `SPI_GETMOUSEHOVERTIME`, read at create and on `WM_SETTINGCHANGE`.
+`paint_tip` draws `Bubble::tip` last and keeps its bounds (`tip_drawn`), which `popup_cuts` cuts
+out of the hosted elements; `vis_alone` and `seek_alone` are false while a tip shows. The name and
 room each paint uses are shared with the tip (`pltabs::tab_label`, `list_label`,
 `stack_tab_label`), so a tip shows exactly when the text is cut.

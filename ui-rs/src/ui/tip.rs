@@ -33,8 +33,10 @@ pub(super) const MENU_TIP: &str = "Menu";
 
 impl App {
     /// The tooltip waits `ms` before a first tip shows: the system's hover time (win.rs).
+    /// Read again on `WM_SETTINGCHANGE`; a tip waiting or showing is kept.
     pub fn set_tip_delay(&mut self, ms: u32) {
-        self.tip = Tooltip::new().with_delay(std::time::Duration::from_millis(u64::from(ms)));
+        let delay = std::time::Duration::from_millis(u64::from(ms));
+        self.tip = std::mem::take(&mut self.tip).with_delay(delay);
     }
 
     /// When the tip waiting to show is due: what win.rs arms its one-shot timer for. None while
@@ -73,12 +75,8 @@ impl App {
     /// waits, shows on or goes. With a button held, a popup or dialog open, a name being edited
     /// or the layout being edited, nothing has a tip.
     pub(super) fn tip_pointer(&mut self, x: f32, y: f32, left_down: bool) {
-        let quiet = left_down
-            || self.popup_open()
-            || self.rename.is_some()
-            || self.editing
-            || self.row_dragging()
-            || self.pls_dragging();
+        // A row or tab drag holds the left button: `left_down` covers both.
+        let quiet = left_down || self.popup_open() || self.rename.is_some() || self.editing;
         let over = if quiet { None } else { self.tip_over(x, y) };
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         if self.tip.hover_at(now, over, (x, y)) {
@@ -209,10 +207,23 @@ impl App {
 
     /// The tip that shows, drawn over everything: the shared bubble under its control (above it
     /// at the window's foot), held inside the window.
-    pub(super) fn paint_tip(p: &mut Painter, tip: &Tooltip<TipKey>, pal: &Palette, w: f32, h: f32) {
-        if let Some(o) = tip.shown() {
-            Bubble::tip(p, &o.text, o.anchor, w, h).draw(p, pal);
-        }
+    /// Returns what it covers, its shadow included, for the hosted elements' cuts.
+    pub(super) fn paint_tip(
+        p: &mut Painter,
+        tip: &Tooltip<TipKey>,
+        pal: &Palette,
+        w: f32,
+        h: f32,
+    ) -> Option<Rect> {
+        let o = tip.shown()?;
+        let bubble = Bubble::tip(p, &o.text, o.anchor, w, h);
+        bubble.draw(p, pal);
+        Some(bubble.bounds())
+    }
+
+    /// The tip shown at the last full paint, as the hosted elements' cuts take it.
+    pub(super) fn tip_cut(&self) -> Option<Rect> {
+        self.tip_drawn.filter(|_| self.tip.shown().is_some())
     }
 
     /// The text of the tip that shows, for the tests.

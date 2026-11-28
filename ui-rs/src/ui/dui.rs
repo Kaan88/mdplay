@@ -380,6 +380,10 @@ impl super::App {
             // Its shadow too.
             v.push(open.palette.rect().inset(-PALETTE_SHADOW));
         }
+        // A tooltip over a hosted element is drawn, not hidden behind its window (D-064).
+        if let Some(r) = self.tip_cut() {
+            v.push(r);
+        }
         v
     }
 
@@ -416,6 +420,8 @@ impl super::App {
     /// outside them does.
     pub fn child_pressed(&mut self) {
         self.close_popups_on_deactivate();
+        // The keyboard goes to the element: a strip's ring goes (D-065).
+        self.tab_focus_pointer();
         if self.menu.take().is_some() {
             self.dirty = true;
         }

@@ -1909,7 +1909,10 @@ mark (01d2213: `Item` has `checked` and `icon` only), so the dot is the item's i
 level that also has a checked toggle it sits in the icons' column after the checks' column. Not
 `checked`: a radio item reserves no check column of its own. Why not a change in the toolkit:
 the brief forbade editing it; a `radio` flag on `menu::Item`, drawn in the mark's column and
-colour, is the toolkit's to add (written up for it).
+colour, is the toolkit's to add: requested of the toolkit, 2026-11-28. The existing test
+`flags_make_disabled_and_checked_items` changed its input: its checked row had `radio` set too,
+which now draws the dot; the flag was taken off so it still tests a checked toggle's mark, and
+the radio row has its own test (`a_checked_radio_item_shows_the_dot_not_the_check`).
 
 Would change it: the toolkit's menu gaining a radio mark; mdplay then uses it.
 
@@ -1930,7 +1933,14 @@ hide it. A tip that shows stays while the pointer moves within its control, as W
 goes the moment it leaves (the brief's "gone on move" read as leaving the control). Timer: one
 one-shot (`TIP_ID`, the window's fourth) armed by `sync_tip` only while a tip waits, moved when
 the wait starts again, killed when nothing waits; a tip that shows and a pointer at rest arm
-nothing (D-011). Showing or hiding repaints the window once. A move over a tab or a manager row
+nothing (D-011); `tip_change` decides arm, move or kill. Showing or hiding repaints the window
+once. A shown tip is cut out of the hosted elements' windows as a menu is (`popup_cuts`, from the
+bubble drawn at the last full paint), and while one shows neither the spectrum's pane nor the seek
+bar's row paints alone, which would draw over it. foobar2000 moving or renaming what a tip names
+hides it: a new track (the view may follow), a stop, a playlist or the playlists changing, the
+groups landing; so do a resize and the view brought to the playing row. The time, the art, the
+selection and dynamic info leave it. The hover time is read again on `WM_SETTINGCHANGE`, keeping a
+tip that waits or shows. A move over a tab or a manager row
 measures its name (a cell uses the width the paint cached); a tip that waits or shows is not
 measured again while the pointer stays on its control.
 
@@ -1943,21 +1953,27 @@ on cells; a fade (`Bubble::draw_presence`), left out to keep a tip one paint.
 
 **2026-11-28.** Closes "tabs are mouse-only". Tab and Shift+Tab move the keyboard between the
 playlist view, the playlists' strip (when it shows) and each tab stack of the layout, in the
-tree's order, round at the ends; on a strip Left and Right switch to the previous and next tab
-(round), Home and End to the first and last, Escape gives the keyboard back to the view, and any
-other key gives it back and goes on to the view (Down moves the list). Ctrl+Tab and Ctrl+Shift+Tab
-switch the tabs of the strip the keyboard is on, the playlists' from the view. A playlist is
+tree's order, round at the ends; on a strip Left and Right (no modifier) switch to the previous and
+next tab and stop at the ends, Home and End go to the first and last (shared
+`segments::selector_key`, as a Windows tab strip), Escape gives the keyboard back to the view, Tab
+and every Ctrl or Alt chord are left as they are (the keyboard stays on the strip, the chord goes
+to foobar2000's shortcuts), and any other key gives the keyboard back and goes on to the view (Down
+moves the list, Shift+Right extends its selection). Ctrl+Tab and Ctrl+Shift+Tab switch the tabs of
+the strip the keyboard is on, the playlists' from the view, round at the ends as Ctrl+Tab goes round
+a Windows property sheet (the one place mdplay wraps where the toolkit's selector does not). A playlist is
 switched through foobar2000 (`PlsActivate`), a stack's tab in the layout, saved as a click saves
 it. The shared `focus::Focus` keeps which strip has the keyboard; its ring
 (`focus::draw_ring`, the accent) is drawn on the strip's active tab only after a key, and a press
-(left or right) puts the keyboard back on the view and hides it. A key that moves the keyboard to
+(left, right, middle, double, or in a hosted element) puts the keyboard back on the view and hides
+it. A key that moves the keyboard to
 the view gives the list its keys (`playlist_keys`), as a click on it does.
 
 foobar2000's own shortcuts come first: Tab and Ctrl+Tab go through `key_unclaimed`, after
 `mdp_host_key`, so a user's binding on either is foobar2000's and mdplay does nothing (the Ctrl+Shift+P
 rule, D-038). foobar2000 2.x binds neither by default as far as known; not confirmed in the testbed
-(a posted modifier is not seen by its `GetKeyState`). Nothing while editing the layout, with a
-popup open or during a rename. A held Tab does not repeat (the key's repeats are swallowed, as for
+(a posted modifier is not seen by its `GetKeyState`). Nothing while editing the layout or during a
+rename; a Tab or Ctrl+Tab pressed with a popup open (☰, the order dropdown, a context or playlists
+menu) only closes it (`popup_at_key`, set by `key_down` for the key `key_unclaimed` then sees). A held Tab does not repeat (the key's repeats are swallowed, as for
 every key mdplay takes from `key_unclaimed`).
 
 Would change it: the owner wanting the strips out of the Tab order, or Ctrl+Tab bound to

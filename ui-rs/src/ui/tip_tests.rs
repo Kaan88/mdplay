@@ -307,3 +307,147 @@ fn deactivation_closes_the_main_menu() {
     assert!(a.menu.is_none());
     assert!(!a.editing, "nothing chosen");
 }
+
+// ---- the review's fixes (D-064) ----
+
+/// An app with the Stop button's tip showing.
+fn tip_showing() -> (App, Rect) {
+    let mut a = app();
+    let b = a.geom().buttons[ToolItem::Stop as usize];
+    at(&mut a, b.cx(), b.cy());
+    wait(&mut a, WAIT);
+    assert_eq!(a.tip_shown(), Some("Stop"));
+    (a, b)
+}
+
+#[test]
+fn a_shown_tip_is_cut_out_of_the_hosted_elements_and_not_once_gone() {
+    let (mut a, _) = tip_showing();
+    a.paint();
+    let cut = a.tip_cut().expect("the tip's place");
+    assert!(
+        a.popup_cuts().contains(&cut),
+        "a hosted window does not cover it"
+    );
+    at(&mut a, 5.0, 690.0);
+    a.paint();
+    assert_eq!(a.tip_cut(), None);
+    assert!(!a.popup_cuts().contains(&cut));
+}
+
+#[test]
+fn no_spectrum_or_seek_step_paints_alone_while_a_tip_shows() {
+    let (mut a, _) = tip_showing();
+    a.paint();
+    a.vis.pending = true;
+    assert!(
+        !a.vis_alone(),
+        "the spectrum's pane would paint over the tip"
+    );
+    a.vis.pending = false;
+    a.seek_pending = true;
+    assert!(!a.seek_alone(), "the bar's row would paint over the tip");
+    // Without the tip, the same frames are the pane's alone.
+    a.tip_hide();
+    a.paint();
+    a.vis.pending = true;
+    assert!(a.vis_alone());
+    a.vis.pending = false;
+    a.seek_pending = true;
+    assert!(a.seek_alone());
+}
+
+#[test]
+fn foobar2000_moving_or_renaming_what_a_tip_names_hides_it_and_the_time_does_not() {
+    for kind in [
+        host::EV_NEW_TRACK,
+        host::EV_STOP,
+        host::EV_PLAYLIST,
+        host::EV_PLAYLISTS,
+        host::EV_GROUPS,
+    ] {
+        let (mut a, _) = tip_showing();
+        a.event(kind, 0.0);
+        assert_eq!(a.tip_shown(), None, "event {kind}");
+    }
+    for kind in [host::EV_TIME, host::EV_ART, host::EV_SELECTION] {
+        let (mut a, _) = tip_showing();
+        a.event(kind, 0.0);
+        assert_eq!(a.tip_shown(), Some("Stop"), "event {kind}");
+    }
+    let (mut a, _) = tip_showing();
+    a.resize(1000, 600, 1.0);
+    assert_eq!(a.tip_shown(), None, "a resize");
+    let (mut a, _) = tip_showing();
+    a.show_playing_row();
+    assert_eq!(a.tip_shown(), None, "the view brought to the playing row");
+}
+
+#[test]
+fn a_right_middle_or_double_press_hides_the_tip_and_blocks_the_button() {
+    let presses: [fn(&mut App, i32, i32); 3] = [
+        |a, x, y| a.right_down(x, y),
+        |a, x, y| a.middle_down(x, y),
+        |a, x, y| a.double_click_mods(x, y, Mods::NONE),
+    ];
+    for (n, press) in presses.into_iter().enumerate() {
+        let (mut a, b) = tip_showing();
+        press(&mut a, b.cx() as i32, b.cy() as i32);
+        assert_eq!(a.tip_shown(), None, "press {n}");
+        at(&mut a, b.cx() + 1.0, b.cy());
+        assert_eq!(
+            a.tip_deadline(),
+            None,
+            "press {n}: none until the pointer leaves"
+        );
+    }
+}
+
+#[test]
+fn nothing_has_a_tip_during_a_rename_while_editing_or_with_a_button_held() {
+    let b = |a: &App| a.geom().buttons[ToolItem::Stop as usize];
+    // A playlist's name being edited.
+    fake::reset();
+    fake::fake_playlists(2);
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    a.start_rename(1, true);
+    assert!(a.rename.is_some());
+    let r = b(&a);
+    at(&mut a, r.cx(), r.cy());
+    assert_eq!(a.tip_deadline(), None, "a rename");
+    // Layout Editing Mode.
+    let mut a = app();
+    a.editing = true;
+    let r = b(&a);
+    at(&mut a, r.cx(), r.cy());
+    assert_eq!(a.tip_deadline(), None, "editing");
+    // A tab held and dragged over the toolbar: the left button is down.
+    fake::reset();
+    fake::fake_playlists(3);
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    let t = {
+        let s = a.pls_strip_rect().expect("the strip");
+        a.playlists.tab_rect(s, 1)
+    };
+    a.mouse_move(t.cx() as i32, t.cy() as i32, false);
+    a.mouse_down(t.cx() as i32, t.cy() as i32);
+    let r = b(&a);
+    a.mouse_move(r.cx() as i32, r.cy() as i32, true);
+    assert_eq!(a.tip_deadline(), None, "a held drag");
+}
+
+#[test]
+fn the_hover_time_read_again_keeps_a_waiting_tip() {
+    let mut a = app();
+    let b = a.geom().buttons[ToolItem::Stop as usize];
+    at(&mut a, b.cx(), b.cy());
+    assert!(a.tip_deadline().is_some());
+    a.set_tip_delay(100);
+    assert!(a.tip_deadline().is_some(), "still waiting");
+    at(&mut a, 5.0, 690.0);
+    at(&mut a, b.cx(), b.cy());
+    wait(&mut a, 100);
+    assert_eq!(a.tip_shown(), Some("Stop"), "the new time");
+}

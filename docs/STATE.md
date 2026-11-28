@@ -67,14 +67,14 @@ box has shared's edit menu. **A picked or typed custom colour is the accent** (D
 only while one waits. **Tabs by keyboard** (D-065): Tab, arrows, Ctrl+Tab, a ring after a key.
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
-album, collapsing, an art column setting, rows dragged out, a tray icon. **Tests: 935**, 162 shots,
+album, collapsing, an art column setting, rows dragged out, a tray icon. **Tests: 946**, 162 shots,
 the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
 
-D-062 to D-066: fmt, clippy, 935 tests (every new one probed by reverting its fix), 162 shots looked
-at, `build.ps1`; in the testbed (posted): Tab rings the stack's tab, Right switches it, the dropdown
-shows the dot, a posted deactivation closes it. **Not verified:** a tip in foobar2000 (a posted move
+D-062 to D-066 with the review's fixes: fmt, clippy, 946 tests (each fix probed by reverting it), 162
+shots looked at, `build.ps1`; in the testbed (posted, two playlists): Tab to the strip, the stack and
+round, Left on the strip and Right on the stack; the dropdown's dot; a deactivation closes it. **Not verified:** a tip in foobar2000 (a posted move
 gets a `WM_MOUSELEAVE` at once), Ctrl+Tab there (posted Ctrl unseen), foobar2000's default bindings.
 D-055: 908 tests probed, 155 shots, `build.ps1`, `mockup/`; not in foobar2000; the owner kept the
 band. D-054: 883 tests, `build.ps1`. D-053: 880 tests probed, 150 shots, `pure_test`, `check_dll`,
