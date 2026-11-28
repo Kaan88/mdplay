@@ -361,6 +361,7 @@ impl App {
     /// A middle press: the playlist under it, for the release to remove.
     pub fn middle_down(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.tip_press(x, y);
         // The palette has the pointer: a middle press outside its card closes it, as any does;
         // inside, it closes the query box's edit menu, as a press of another button does.
         if self.palette.is_some() {
@@ -450,6 +451,7 @@ impl App {
             hint: String::new(),
             enabled,
             checked: false,
+            radio: false,
             sep_before: false,
             kind: Entry::Command(id),
         };
@@ -801,6 +803,19 @@ pub(super) fn paint_rename(
     p.restore(clip);
 }
 
+/// Where a tab's name starts in tab `r` (after the playing triangle when it plays), and the most
+/// it may take before it is cut: `paint_strip`'s, and the tooltip's (D-064).
+pub(super) fn tab_label(r: Rect, playing: bool) -> (f32, f32) {
+    let x = r.x + 10.0 + if playing { 12.0 } else { 0.0 };
+    (x, (r.right() - 6.0 - x).max(0.0))
+}
+
+/// Where a manager row's name starts in row `r`, and the most it may take before it is cut, its
+/// item count `count_w` wide at the right: `paint_list`'s, and the tooltip's (D-064).
+pub(super) fn list_label(r: Rect, count_w: f32) -> (f32, f32) {
+    (r.x + 24.0, (r.w - 24.0 - count_w - 20.0).max(0.0))
+}
+
 /// The tab strip over the playlist view, drawn as the layout's tab strips are: the active tab on
 /// the page's tone with the accent under it, the hover's shade following the pointer, hairlines
 /// between the others; the playing playlist marked with the accent's triangle; a playlist rows
@@ -869,29 +884,20 @@ pub(super) fn paint_strip(
         let Some(info) = pls.get(i) else {
             continue;
         };
-        let mut x = r.x + 10.0;
         if pls.playing() == Some(i) {
-            let (cx, cy) = (x + 3.0, r.cy());
+            let (cx, cy) = (r.x + 13.0, r.cy());
             p.polygon(
                 &[(cx - 3.0, cy - 4.0), (cx - 3.0, cy + 4.0), (cx + 4.0, cy)],
                 pal.accent,
             );
-            x += 12.0;
         }
         let color = m.anim.value(
             ("pls-tab-text", i),
             if lit { pal.text } else { pal.muted },
             m.mo.fade_fast,
         );
-        p.text(
-            Face::Ui,
-            12.0,
-            x,
-            r.cy(),
-            &info.name,
-            color,
-            (r.right() - 6.0 - x).max(0.0),
-        );
+        let (x, room) = tab_label(*r, pls.playing() == Some(i));
+        p.text(Face::Ui, 12.0, x, r.cy(), &info.name, color, room);
     }
     if let Some((true, g)) = v.gap {
         let gx = playlists::held(pls.tab_gap_x(strip, g), strip.x + 1.0, strip.right() - 1.0);
@@ -979,15 +985,8 @@ pub(super) fn paint_list(
             f32::INFINITY,
         );
         if v.renaming != Some((false, i)) {
-            p.text(
-                Face::Ui,
-                13.0,
-                r.x + 24.0,
-                r.cy(),
-                &info.name,
-                pal.text,
-                (r.w - 24.0 - cw - 20.0).max(0.0),
-            );
+            let (x, room) = list_label(r, cw);
+            p.text(Face::Ui, 13.0, x, r.cy(), &info.name, pal.text, room);
         }
     }
     if let Some((false, g)) = v.gap {

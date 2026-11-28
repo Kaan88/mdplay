@@ -177,7 +177,6 @@ fn flags_make_disabled_and_checked_items() {
     off.enabled = false;
     let mut on = cmd(0, 1, "On");
     on.checked = true;
-    on.radio = true;
     let c = laid(&[off, on], 10.0, 10.0, false);
     let menu = c.menu(0).expect("the top level");
     assert!(!menu.items[0].enabled);
@@ -189,6 +188,25 @@ fn flags_make_disabled_and_checked_items() {
         !menu.items[0].checkable,
         "an unchecked one reserves nothing"
     );
+}
+
+#[test]
+fn a_checked_radio_item_shows_the_dot_not_the_check() {
+    // foobar2000's Playback > Order: one order of several, the chosen one radio-checked (D-063).
+    let mut off = cmd(0, 0, "Default");
+    off.radio = true;
+    let mut on = cmd(0, 1, "Shuffle (tracks)");
+    on.checked = true;
+    on.radio = true;
+    let c = laid(&[off, on], 10.0, 10.0, false);
+    let menu = c.menu(0).expect("the top level");
+    assert!(!menu.items[1].checked, "no check mark");
+    assert_eq!(menu.items[1].icon, crate::ctxmenu::RADIO_DOT, "the dot");
+    assert!(
+        menu.items[0].icon.is_empty(),
+        "an unchosen one shows nothing"
+    );
+    assert!(!menu.items[0].checked);
 }
 
 #[test]

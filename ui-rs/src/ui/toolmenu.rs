@@ -98,6 +98,7 @@ impl App {
             hint: String::new(),
             enabled,
             checked: false,
+            radio: false,
             sep_before: sep,
             kind,
         };

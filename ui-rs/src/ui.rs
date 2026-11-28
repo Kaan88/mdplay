@@ -29,6 +29,8 @@ mod motion;
 mod pltabs;
 mod rowdrag;
 mod seek;
+mod tabkeys;
+mod tip;
 mod toolmenu;
 mod vis;
 pub use caption::NcHit;
@@ -731,6 +733,10 @@ pub struct App {
     pub dirty: bool,
     /// What moves, and when the next frame is due (L4).
     moving: Moving,
+    /// The tooltip: which control's tip waits or shows (D-064).
+    tip: mdshared_ui::tooltip::Tooltip<tip::TipKey>,
+    /// Which tab strip, if any, the keyboard is on, and whether its ring shows (D-065).
+    focus: mdshared_ui::focus::Focus<tabkeys::FocusId>,
 }
 
 impl App {
@@ -763,6 +769,8 @@ impl App {
             split_drag: None,
             hover_split: None,
             hover_tab: None,
+            tip: mdshared_ui::tooltip::Tooltip::new(),
+            focus: mdshared_ui::focus::Focus::new(),
             playlist: Playlist::default(),
             playlist_keys: false,
             show_playing_pending: false,
@@ -1363,6 +1371,9 @@ impl App {
             || (bar_menu.is_some() && self.ctx.as_ref().is_some_and(|c| c.cues()));
         let bars_end = lay.bars_end;
         let chrome = self.chrome(&lay);
+        // A strip that went leaves the keyboard to the view; the ring, after a key only (D-065).
+        self.declare_focus();
+        let focus_ring = self.focus_ring_rect();
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         // The closed menu's last pixels, taken before anything is drawn over them.
         let top_only = self.moving.top_only.take();
@@ -1640,6 +1651,10 @@ impl App {
         if let (Some(at), Some(r)) = (rename_at, self.rename.as_mut()) {
             pltabs::paint_rename(&mut p, r, at, &skin);
         }
+        // The keyboard's ring on the active tab of the strip it is on (D-065).
+        if let Some(r) = focus_ring {
+            mdshared_ui::focus::draw_ring(&mut p, &pal, r, 2.0);
+        }
         // The divider under the pointer brightens and dims (`.div::after`), where it was.
         let mark = self.hover_split.as_ref().and_then(|m| {
             solved
@@ -1808,6 +1823,8 @@ impl App {
             );
         }
         lookform::paint_look(&mut p, self.look_form.as_mut(), &pal, w, h);
+        // A tooltip over everything (D-064); it never shows with a popup or dialog open.
+        App::paint_tip(&mut p, &self.tip, &pal, w, h);
         if self
             .moving
             .ghost
@@ -1998,6 +2015,13 @@ impl App {
     /// [`mouse_move`](Self::mouse_move), with the modifier keys held at the move (win.rs reads
     /// `MK_SHIFT`/`MK_CONTROL` from the message), for the Look dialog's draggable number rows.
     pub fn mouse_move_mods(&mut self, px: i32, py: i32, left_down: bool, mods: Mods) {
+        self.pointer_moved(px, py, left_down, mods);
+        // After the move took effect: a menu it opened or a drag it made has no tip (D-064).
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.tip_pointer(x, y, left_down);
+    }
+
+    fn pointer_moved(&mut self, px: i32, py: i32, left_down: bool, mods: Mods) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         // Always the real last place, so `cursor` answers on the next WM_SETCURSOR whether or not
         // the Look dialog is open.
@@ -2103,6 +2127,7 @@ impl App {
     }
 
     pub fn mouse_leave(&mut self) {
+        self.tip_leave();
         self.right_armed = false;
         // A right or middle release outside the window is never seen: its press is forgotten.
         self.pls_right = None;
@@ -2154,6 +2179,9 @@ impl App {
     /// dialog's draggable number rows (Shift starts a drag at the fine pace).
     pub fn mouse_down_mods(&mut self, px: i32, py: i32, mods: Mods) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.tip_press(x, y);
+        // A pointer press puts the keyboard back on the list and hides the focus ring (D-065).
+        self.tab_focus_pointer();
         self.last_pointer = (x, y);
         self.right_armed = false;
         self.closing_click = false;
@@ -2311,6 +2339,7 @@ impl App {
     /// [`double_click`](Self::double_click), with the modifier keys held at the press: a Shift-held
     /// double click on a draggable number row starts its drag at the fine pace.
     pub fn double_click_mods(&mut self, px: i32, py: i32, mods: Mods) {
+        self.tip_press(px as f32 / self.scale, py as f32 / self.scale);
         if self.closing_click {
             return;
         }
@@ -2533,6 +2562,7 @@ impl App {
 
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.tip_hide();
         // The field would scroll away from its tab or row: the name typed is kept.
         self.rename_commit();
         if self.look_form.is_some() {
@@ -2595,6 +2625,8 @@ impl App {
         const VK_RETURN: u32 = 0x0D;
         const VK_UP: u32 = 0x26;
         const VK_DOWN: u32 = 0x28;
+        // A key hides a tooltip, as Windows' do (D-064).
+        self.tip_hide();
         // A row drag owns the keyboard, as Default UI's drag loop does: Escape drops it, any other
         // key does nothing (no list key moving the selection it carries, no menu opening).
         if self.row_dragging() {
@@ -2683,6 +2715,10 @@ impl App {
         if self.editing {
             // The list keys are off while editing; the mode's own keys are consumed here.
             return self.edit_key(vk, mods);
+        }
+        // A tab strip with the keyboard takes its arrows (D-065).
+        if let Some(used) = self.tab_focus_key(vk, mods) {
+            return used;
         }
         // Shift is the list's own: with the arrows, the pages, Home and End it extends the
         // selection from its anchor, as Default UI's playlist does (D-052). Ctrl and Alt stay
@@ -2815,6 +2851,8 @@ impl App {
 
     /// A right press: the selection it makes, and the arming whose release asks for the menu.
     pub fn right_down(&mut self, px: i32, py: i32) {
+        self.tip_press(px as f32 / self.scale, py as f32 / self.scale);
+        self.tab_focus_pointer();
         // The Look dialog has the pointer: nothing under it is selected or opened.
         if self.look_form.is_some() {
             return;
@@ -3074,7 +3112,7 @@ impl App {
     }
 
     /// The window lost the pointer's reason to show a popup (focus, a modal state, the frame): the
-    /// playlist's menu closes. The order dropdown and the main menu are left as they are for now.
+    /// playlist's menu closes, and so do the order dropdown, the main menu and a tooltip.
     pub fn close_popups_on_deactivate(&mut self) {
         // A name being edited keeps what was typed, as an edit box losing the focus does.
         self.rename_commit();
@@ -3085,6 +3123,11 @@ impl App {
         self.palette_close();
         self.close_context();
         self.close_edit_menu();
+        // The toolbar's own menus (the order dropdown, ☰) close as foobar2000's do (D-062).
+        if self.menu.is_some() {
+            self.close_menu();
+        }
+        self.tip_hide();
         self.bar_leave();
     }
 
@@ -3254,8 +3297,11 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, n)| {
-                Item::new(Choice::Order(i as i32), n.clone())
-                    .checked(i as i32 == self.st.order_active)
+                // One order of several: a dot, not a check (D-063).
+                ctxmenu::radio(
+                    Item::new(Choice::Order(i as i32), n.clone()),
+                    i as i32 == self.st.order_active,
+                )
             })
             .collect();
         self.menu = Some(self.toolbar_menu(items, lay.order, false));
@@ -3528,6 +3574,12 @@ fn seek_bar(p: &mut Painter, pal: &Palette, r: Rect, t: f32, thumb: f32, enabled
 /// placeholders until Phases 4–5), a tab stack is its strip over the active slot, and a split
 /// draws its children and a hairline divider in each gap. `path` is where in the tree the node
 /// being drawn sits, so a hovered tab can be the one under the pointer.
+/// Where a stack tab's title starts in tab `r`, and the most it may take before it is cut:
+/// `paint_layout`'s, and the tooltip's (D-064).
+fn stack_tab_label(r: Rect) -> (f32, f32) {
+    (r.x + 10.0, (r.w - 14.0).max(0.0))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_layout(
     p: &mut Painter,
@@ -3625,10 +3677,11 @@ fn paint_layout(
                         pal.line,
                     );
                 }
+                let (tx, room) = stack_tab_label(*r);
                 p.text(
                     Face::Ui,
                     12.0,
-                    r.x + 10.0,
+                    tx,
                     r.cy(),
                     &dui::slot_title(el.dui, slot),
                     m.anim.value(
@@ -3640,7 +3693,7 @@ fn paint_layout(
                         },
                         m.mo.fade_fast,
                     ),
-                    (r.w - 14.0).max(0.0),
+                    room,
                 );
             }
             p.restore(clip);
@@ -3838,7 +3891,11 @@ mod motion_tests;
 #[cfg(test)]
 mod shots;
 #[cfg(test)]
+mod tabkeys_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tip_tests;
 #[cfg(test)]
 mod tools_tests;
 #[cfg(test)]

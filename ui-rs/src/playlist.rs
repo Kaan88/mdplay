@@ -14,6 +14,7 @@
 
 pub mod columns;
 pub mod rows;
+mod tip;
 
 use crate::art::{ArtCache, REQUESTS_PER_LOAD};
 use crate::host::{self, Groups};

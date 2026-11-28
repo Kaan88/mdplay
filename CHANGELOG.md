@@ -168,10 +168,23 @@ No version has been released yet: rename this section when the first one is, and
   Text is drawn with its horizontal strokes on whole pixels, which makes it crisper.
 - Picking or typing a custom accent colour in Look... now makes it the accent at once, whatever
   accent was chosen before; Escape in the picker puts the old colour and accent back.
-- 883 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws 150 interface states to PNG without a
+- Tooltips: the toolbar's buttons and ☰ say what they are after the system's hover time, and a
+  playlist tab, a manager row, a tab of a tab stack or a playlist cell whose text is cut off shows
+  it whole. A press, a key, the wheel or leaving hides it.
+- The tabs by keyboard: Tab and Shift+Tab move between the playlist, the playlists' tabs and each
+  tab stack, with a focus ring after a key; Left, Right, Home and End switch the tabs there;
+  Ctrl+Tab and Ctrl+Shift+Tab switch playlists (or the tabs of the strip with the keyboard), unless
+  foobar2000 has those keys as shortcuts.
+- 935 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws 162 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
+
+### Fixed
+
+- The playback order dropdown and the ☰ menu now close when the window loses the focus.
+- One-of-several menu items (foobar2000's playback orders, the order dropdown) show a dot, not a
+  check mark.
 
 ### Notes
 
@@ -181,8 +194,7 @@ No version has been released yet: rename this section when the first one is, and
   and took mouse and keyboard input, Shift and Ctrl with the list keys included; a resize or move
   from the X side with no window manager did not lay out again. Wine is checked once, over
   everything, before the first release.
-- The layout lives in foobar2000's configuration and is not exported to or imported from a file;
-  tabs are switched with the mouse only. While editing, a pane's name sits faintly over the top
+- The layout lives in foobar2000's configuration and is not exported to or imported from a file. While editing, a pane's name sits faintly over the top
   left of what it shows, and is drawn solid when the pointer is over it.
 - WebView panels run in foo_webview2, hosted like any Default UI element; mdplay's own WebView
   element, once planned, was dropped (D-041).

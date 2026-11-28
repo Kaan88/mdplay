@@ -46,6 +46,9 @@ const MENU_DELAY_MIN: u32 = 10;
 /// The next frame of something moving (L4): one shot, armed by a paint for the time the animator
 /// asks, and not armed at all while nothing moves (D-011).
 const ANIM_ID: usize = 3;
+/// A tooltip's wait (D-064): one shot, armed only while a tip waits to show; nothing runs while
+/// one shows or none waits.
+const TIP_ID: usize = 4;
 /// A frame from the frame clock (D-043): posted by its thread, one at a time.
 const WM_FRAME: u32 = WM_APP + 0x31;
 /// A file drag's point over the window (D-051): `wParam` and `lParam` are client px.
@@ -87,7 +90,7 @@ const MK_CONTROL_BIT: usize = 0x0008;
 /// Every timer id this window may ever start. A test asserts no other appears (D-011: nothing
 /// polls; there is exactly one shot for the submenu hover).
 #[cfg_attr(not(test), allow(dead_code))]
-const TIMER_IDS: [usize; 3] = [TIMER_ID, DWELL_ID, ANIM_ID];
+const TIMER_IDS: [usize; 4] = [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID];
 
 /// `SetTimer`, and in tests a note of which ids were used, so a timer added elsewhere fails the
 /// watchdog in the tests below.
@@ -143,6 +146,8 @@ thread_local! {
     static ALT: Cell<AltKeys> = Cell::new(AltKeys::default());
     /// The level and row the dwell timer is running for (see `sync_dwell`).
     static DWELL_ARMED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    /// When the tooltip timer is armed for (see `sync_tip`).
+    static TIP_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// mdplay draws the title bar (L6): the caption is taken out of the frame and hit-tested
     /// here. Read before the window exists, so its first frame is already the right one.
     static CUSTOM_FRAME: Cell<bool> = const { Cell::new(false) };
@@ -1377,6 +1382,48 @@ fn sync_window() {
         }
     }
     sync_dwell();
+    sync_tip();
+}
+
+/// The system's hover time (the Mouse control panel's, `SPI_GETMOUSEHOVERTIME`), which a
+/// tooltip waits before it shows; Windows' default, 400 ms, where it cannot be read.
+fn hover_ms() -> u32 {
+    let mut ms: u32 = 0;
+    // SAFETY: the parameter is a UINT the call writes.
+    let ok =
+        unsafe { SystemParametersInfoW(SPI_GETMOUSEHOVERTIME, 0, (&mut ms as *mut u32).cast(), 0) };
+    if ok != 0 && ms > 0 { ms } else { 400 }
+}
+
+/// How long until a tooltip due at `at` shows, as a timer's milliseconds: at least 1 (one already
+/// due comes at once).
+fn tip_ms(now: Instant, at: Instant) -> u32 {
+    at.saturating_duration_since(now)
+        .as_millis()
+        .clamp(1, u32::MAX as u128) as u32
+}
+
+/// Keeps the tooltip timer in step with the app (D-064): armed for the time a tip waits to show,
+/// moved when the wait starts again (the pointer moved on its control), killed when nothing
+/// waits. A tip that shows, and a pointer at rest over nothing with a tip, arm nothing.
+fn sync_tip() {
+    let hwnd = HWND_MAIN.get();
+    if hwnd == 0 {
+        return;
+    }
+    let Some(want) = with_app(|a| a.tip_deadline()) else {
+        return;
+    };
+    if want == TIP_ARMED.get() {
+        return;
+    }
+    TIP_ARMED.set(want);
+    match want {
+        Some(at) => set_timer(hwnd as HWND, TIP_ID, tip_ms(Instant::now(), at)),
+        None => unsafe {
+            KillTimer(hwnd as HWND, TIP_ID);
+        },
+    }
 }
 
 /// A typed character: a popup's, the menu bar's or the Look dialog's first; when nothing took
@@ -1474,6 +1521,8 @@ pub fn create(hook: Option<HookProc>) -> isize {
 
         let (w, h) = client_size(hwnd);
         APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
+        // Tooltips wait the system's hover time (D-064).
+        with_app(|a| a.set_tip_delay(hover_ms()));
         // Showing it activated it before the app existed: that WM_ACTIVATE found no app. The
         // foreground window, not the thread's active one: behind a foreground lock Windows draws
         // the window inactive, and so must the backdrop.
@@ -1535,8 +1584,10 @@ pub fn destroy() {
             }
             KillTimer(hwnd as HWND, TIMER_ID);
             KillTimer(hwnd as HWND, DWELL_ID);
+            KillTimer(hwnd as HWND, TIP_ID);
             TIMER_ON.set(false);
             DWELL_ARMED.set(None);
+            TIP_ARMED.set(None);
             stop_clock();
             // The file drag's target goes, and the OLE count mdplay raised with it (D-051):
             // one `OleUninitialize` for the one `OleInitialize` that answered S_OK or S_FALSE.
@@ -2074,6 +2125,15 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             after_frame(hwnd);
             Some(0)
         }
+        // A tooltip's wait ended (one shot): it shows, or, when the pointer moved on the same
+        // control since, `sync_tip` arms the rest of the wait.
+        WM_TIMER if wp == TIP_ID => {
+            unsafe { KillTimer(hwnd, TIP_ID) };
+            TIP_ARMED.set(None);
+            with_app(|a| a.tip_due());
+            sync_window();
+            Some(0)
+        }
         // The pointer rested on a row long enough: its submenu opens (one shot, nothing repeats).
         WM_TIMER if wp == DWELL_ID => {
             unsafe { KillTimer(hwnd, DWELL_ID) };
@@ -2332,10 +2392,12 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             unsafe {
                 KillTimer(hwnd, TIMER_ID);
                 KillTimer(hwnd, DWELL_ID);
+                KillTimer(hwnd, TIP_ID);
             }
             stop_clock();
             TIMER_ON.set(false);
             DWELL_ARMED.set(None);
+            TIP_ARMED.set(None);
             HWND_MAIN.set(0);
             None
         }
@@ -2941,11 +3003,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_three_timers_the_window_needs_are_ever_started() {
-        // TIMER_IDS is the whole list: the seekbar's, the submenu hover's and the next frame of
-        // something moving. Reading it here keeps the constant honest if one is added, and every
-        // start goes through `set_timer`.
-        assert_eq!(TIMER_IDS, [TIMER_ID, DWELL_ID, ANIM_ID]);
+    fn only_the_four_timers_the_window_needs_are_ever_started() {
+        // TIMER_IDS is the whole list: the seekbar's, the submenu hover's, the next frame of
+        // something moving and a tooltip's wait (D-064). Reading it here keeps the constant honest
+        // if one is added, and every start goes through `set_timer`.
+        assert_eq!(TIMER_IDS, [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID]);
         let mut ids = TIMER_IDS.to_vec();
         ids.sort_unstable();
         ids.dedup();
@@ -3644,6 +3706,52 @@ mod tests {
         ctrl: true,
         alt: false,
     };
+
+    #[test]
+    fn ctrl_tab_is_foobar2000s_first_and_switches_playlists_only_when_left_alone() {
+        crate::host::fake::reset();
+        crate::host::fake::fake_playlists(3);
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        with_app(|a| a.refresh());
+        let ctrl = crate::ui::Mods {
+            shift: false,
+            ctrl: true,
+            alt: false,
+        };
+        let switched = || {
+            with_app(|a| {
+                a.pending
+                    .iter()
+                    .any(|x| matches!(x, Action::PlsActivate(_)))
+            })
+            .unwrap_or(false)
+        };
+        // Bound in foobar2000's shortcuts: theirs, and no switch (D-065).
+        crate::host::fake::with(|h| h.handled_keys = vec![0x09]);
+        assert_eq!(pass_key(false, 0x09, ctrl), Passed::Shortcut);
+        assert!(!switched());
+        // Left alone: the next playlist.
+        crate::host::fake::with(|h| h.handled_keys.clear());
+        assert_eq!(pass_key(false, 0x09, ctrl), Passed::Own);
+        assert!(switched());
+        SWALLOW.set(None);
+        with_app(|a| a.pending.clear());
+    }
+
+    #[test]
+    fn a_tooltip_waits_at_least_a_millisecond_and_the_time_left() {
+        let now = Instant::now();
+        assert_eq!(
+            tip_ms(now, now + std::time::Duration::from_millis(400)),
+            400
+        );
+        assert_eq!(tip_ms(now, now), 1, "already due: at once");
+        assert_eq!(
+            tip_ms(now + std::time::Duration::from_millis(5), now),
+            1,
+            "late: at once"
+        );
+    }
 
     #[test]
     fn ctrl_shift_p_is_foobar2000s_first_and_opens_the_palette_only_when_left_alone() {

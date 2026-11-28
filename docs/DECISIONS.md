@@ -1885,3 +1885,92 @@ another move.
 
 Would change it: the owner, looking at it, finding the labels or the band too costly in small panes,
 or the three states hard to tell apart on one of the looks.
+
+## D-062. The order dropdown and the ☰ menu close when the window loses activation
+
+**2026-11-28.** Closes STATE's "the order dropdown and main menu stay open on focus loss".
+`close_popups_on_deactivate` (WM_ACTIVATE with WA_INACTIVE, WM_CANCELMODE, WM_ENTERSIZEMOVE, a
+frame press, a press in a hosted element) now closes the toolbar's own menu too, as it already
+closed foobar2000's menus (the playlist's, the menu bar's), the palette and the layout menu.
+Nothing is chosen. Why: a menu left open over a window that no longer has the keyboard takes the
+next click back as a choice, and every other popup already went. Tests: the dropdown and the ☰
+menu each closed by a deactivation with nothing queued (each fails with the close taken out).
+
+Would change it: nothing known; Windows' own menus do the same.
+
+## D-063. A radio item shows a dot, not a check
+
+**2026-11-28.** Closes "radio items show a check". foobar2000's rows carry `flag_radiochecked`
+(`MDP_CTX_RADIO`), which `ctxmenu::Node` now keeps (`radio`); a checked radio row, and the active
+playback order in the toolbar's dropdown, show `ctxmenu::RADIO_DOT`, a filled dot about 6 px
+across, instead of the check mark, which stays the mark of a toggle. The shared menu has no radio
+mark (01d2213: `Item` has `checked` and `icon` only), so the dot is the item's icon
+(`ctxmenu::radio`): it is drawn in the icons' colour (muted), not the check's accent, and in a
+level that also has a checked toggle it sits in the icons' column after the checks' column. Not
+`checked`: a radio item reserves no check column of its own. Why not a change in the toolkit:
+the brief forbade editing it; a `radio` flag on `menu::Item`, drawn in the mark's column and
+colour, is the toolkit's to add (written up for it).
+
+Would change it: the toolkit's menu gaining a radio mark; mdplay then uses it.
+
+## D-064. Tooltips: the toolbar's icon buttons, and names and cells the window cuts off
+
+**2026-11-28.** Closes Phase 1's "no tooltips". Built on the shared `tooltip::Tooltip` (timing)
+and `overlay::Bubble::tip` (the bubble), drawn by mdplay last in the frame; no `tooltips_class32`.
+What has a tip: each toolbar button (its menu name: Stop, Play/Pause or Play, Pause, Previous,
+Next, Random) and ☰ ("Menu"); a playlist tab or manager row whose name is cut, or a tab running
+past its strip; a layout tab stack's tab whose title is cut; a playlist cell its column cuts (the
+same measure and `columns::text_x` the paint uses, `Playlist::cut_cell_at`). The order field and
+the volume show their text and have none. The wait is the system's hover time
+(`SPI_GETMOUSEHOVERTIME`, 400 ms where unread), counted from the pointer coming to rest on the
+control (`hover_at`); a neighbour's tip shows at once while one shows; a press (any button) hides
+it and the pressed control shows none until the pointer has left it; a key, the wheel, leaving the
+window, deactivation, a popup or dialog, a held button, a rename, a drag and Layout Editing Mode
+hide it. A tip that shows stays while the pointer moves within its control, as Windows' do, and
+goes the moment it leaves (the brief's "gone on move" read as leaving the control). Timer: one
+one-shot (`TIP_ID`, the window's fourth) armed by `sync_tip` only while a tip waits, moved when
+the wait starts again, killed when nothing waits; a tip that shows and a pointer at rest arm
+nothing (D-011). Showing or hiding repaints the window once. A move over a tab or a manager row
+measures its name (a cell uses the width the paint cached); a tip that waits or shows is not
+measured again while the pointer stays on its control.
+
+Why the shared pieces: they keep Windows' rules (`docs/CATALOGUE.md`'s `tooltip` row) and the
+look of the toolkit's other apps. Would change it: the owner wanting tips on more (the order
+field, the seek bar's time, the caption buttons, which Windows hit-tests as non-client) or none
+on cells; a fade (`Bubble::draw_presence`), left out to keep a tip one paint.
+
+## D-065. The tab strips by keyboard
+
+**2026-11-28.** Closes "tabs are mouse-only". Tab and Shift+Tab move the keyboard between the
+playlist view, the playlists' strip (when it shows) and each tab stack of the layout, in the
+tree's order, round at the ends; on a strip Left and Right switch to the previous and next tab
+(round), Home and End to the first and last, Escape gives the keyboard back to the view, and any
+other key gives it back and goes on to the view (Down moves the list). Ctrl+Tab and Ctrl+Shift+Tab
+switch the tabs of the strip the keyboard is on, the playlists' from the view. A playlist is
+switched through foobar2000 (`PlsActivate`), a stack's tab in the layout, saved as a click saves
+it. The shared `focus::Focus` keeps which strip has the keyboard; its ring
+(`focus::draw_ring`, the accent) is drawn on the strip's active tab only after a key, and a press
+(left or right) puts the keyboard back on the view and hides it. A key that moves the keyboard to
+the view gives the list its keys (`playlist_keys`), as a click on it does.
+
+foobar2000's own shortcuts come first: Tab and Ctrl+Tab go through `key_unclaimed`, after
+`mdp_host_key`, so a user's binding on either is foobar2000's and mdplay does nothing (the Ctrl+Shift+P
+rule, D-038). foobar2000 2.x binds neither by default as far as known; not confirmed in the testbed
+(a posted modifier is not seen by its `GetKeyState`). Nothing while editing the layout, with a
+popup open or during a rename. A held Tab does not repeat (the key's repeats are swallowed, as for
+every key mdplay takes from `key_unclaimed`).
+
+Would change it: the owner wanting the strips out of the Tab order, or Ctrl+Tab bound to
+foobar2000's own command; a focus ring on the playlist view itself (it has its focus frame).
+
+## D-066. `hide` keeps minimizing: hiding to the notification area needs a tray icon mdplay has not
+
+**2026-11-28.** Phase 1's "`hide` minimizes" looked into. The SDK's `user_interface::hide` and
+`ui_control::hide` say "Minimizes/hides main app window"; the core keeps no notification-area
+setting of its own: the tray icon and "minimize to notification area" belong to the UI module
+(Default UI's; Columns UI has its own). Hiding the window with no icon to bring it back from would
+lose it, so `hide` stays `SW_MINIMIZE`, which the SDK allows. A tray icon is a feature of its own
+(the toolkit's `tray`: its own hidden window and thread, a cost at start and at rest to measure),
+not this fix; the item stops here and stays open in STATE as "no tray icon".
+
+Would change it: the owner asking for a tray icon; `hide` then hides to it when that is on.

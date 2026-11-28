@@ -208,7 +208,7 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The 155 states, in the order they are rendered (the first of them here, the rest by group below):
+The 162 states, in the order they are rendered (the first of them here, the rest by group below):
 `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,
@@ -272,6 +272,12 @@ element): `dui-editing` Layout Editing Mode over a layout with a Peak meter and 
 named while its element is hidden; `dui-missing` a slot whose element is not installed and one
 that could not be made; `dui-edit-menu` the layout menu's Replace with open on Playback
 visualisation, foobar2000's elements grouped as foobar2000 groups them.
+Menus, tooltips and the tabs by keyboard (D-063 to D-065), the last seven: `menubar-radio`
+Playback's Order submenu, Shuffle (tracks) with the radio dot beside Stop after current's check;
+`tip-button` the Next button's tip; `tip-tab` a playlist's cut name whole under its tab;
+`tip-stack-tab` Now playing whole under its tab in a narrow stack; `tip-cell` a cut title whole
+under its cell (700x500); `focus-ring-playlists` the ring on the active playlist tab after Tab;
+`focus-ring-stack` Tab again and Right, Spectrum chosen and ringed. `order-open` shows the dot too.
 `playlist-grouped` shows the column empty (its albums have no art), and
 `playlist-grouped-narrow` has none (too narrow for it and the columns).
 

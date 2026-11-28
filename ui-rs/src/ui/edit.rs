@@ -368,6 +368,7 @@ impl App {
             hint: hint.to_string(),
             enabled,
             checked: false,
+            radio: false,
             sep_before: sep,
             kind: Entry::Command(id),
         };
@@ -391,6 +392,7 @@ impl App {
             hint: String::new(),
             enabled,
             checked: false,
+            radio: false,
             sep_before: sep,
             kind: Entry::Sub(level),
         };

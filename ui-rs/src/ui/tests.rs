@@ -265,7 +265,7 @@ fn the_order_label_is_the_active_name_or_a_prompt() {
 }
 
 #[test]
-fn the_order_dropdown_lists_the_orders_checks_the_active_one_and_sends_the_chosen_index() {
+fn the_order_dropdown_lists_the_orders_dots_the_active_one_and_sends_the_chosen_index() {
     let mut a = app();
     fake::with(|h| h.order = 2);
     let lay = a.geom();
@@ -273,14 +273,19 @@ fn the_order_dropdown_lists_the_orders_checks_the_active_one_and_sends_the_chose
     click(&mut a, x, y);
     assert_eq!(a.menu_kind(), Some(MenuKind::Order));
     let m = a.menu.as_ref().unwrap();
+    // One order of several: the active one has the radio dot, and no item a check (D-063).
     let labels: Vec<_> = m
         .items
         .iter()
-        .map(|i| (i.label.as_str(), i.checked))
+        .map(|i| (i.label.as_str(), i.icon == ctxmenu::RADIO_DOT, i.checked))
         .collect();
     assert_eq!(
         labels,
-        [("Default", false), ("Repeat", false), ("Random", true)]
+        [
+            ("Default", false, false),
+            ("Repeat", false, false),
+            ("Random", true, false)
+        ]
     );
 
     a.key_down(VK_DOWN, Mods::NONE); // first row

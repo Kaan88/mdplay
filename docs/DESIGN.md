@@ -47,7 +47,9 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 `ui.cpp` is a `user_interface_v2` with a fixed GUID. `init` calls `mdp_ui_init` and throws if the
 window could not be made; `shutdown` calls `mdp_ui_shutdown` and then `mdp_host_shutdown` (releases
 the cached compiled title-format scripts). `activate`, `hide`, `is_visible`, the status bar override
-and `show_now_playing` forward to Rust. `query_capability` answers no to everything.
+and `show_now_playing` forward to Rust. `hide` minimizes: the SDK allows it, and hiding to the
+notification area needs a tray icon mdplay does not have (D-066). `query_capability` answers no to
+everything.
 
 `host.cpp` holds the wrappers. Every `mdp_host_*` runs under `MDP_TRY`/`MDP_CATCH`: a C++ exception
 is reported with `console::complain` and the function returns a safe default (D-007). Compiled
@@ -151,7 +153,9 @@ foobar2000.exe's manifest. Only 100% has been seen on a real display.
 **The timer** (D-011): there is none while stopped, paused or minimized. `sync_timer` (called from
 `sync_window`, which every path ends in) starts a 200 ms timer only when a track plays, is not
 paused, and the window is visible and not minimized; it stops it otherwise. The tick re-reads the
-position; between reads the bar runs on by itself (D-043, "Motion" below).
+position; between reads the bar runs on by itself (D-043, "Motion" below). The window's other
+timers are one-shots: the submenu dwell, the next frame and a tooltip's wait (D-064), each armed
+only while something waits.
 
 **Test mode:** `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with
 `SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow`, and neither reads nor writes the saved
@@ -473,7 +477,7 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
 - **Buttons:** Play is "unpause if paused, else start". Stop and Pause are dimmed while stopped. Play
   is tinted while playing, Pause while paused (two buttons only).
 - **Playback order:** a dropdown of foobar2000's playback orders (`order_names`), opened as a popup
-  menu; the active one is checked. Its fill is the bar halfway to the page (`Skin.field_fill`),
+  menu; the active one has the radio dot (`ctxmenu::radio`, D-063). Its fill is the bar halfway to the page (`Skin.field_fill`),
   its line the bar a sixth toward the text (`look::field_line`), its foot on a light scheme 30%
   further toward the text: drawn from the bar, it fits every theme and is part glass under the
   backdrop (D-045). Choosing sends `Action::Order(i)`. `refresh` re-reads the list only
@@ -490,6 +494,9 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
   foobar2000 says is seekable, so a non-seekable stream moves nothing.
 - **Menu (≡):** Edit layout, Look... (the look's dialog), Preferences, Switch to Default UI
   (opens Preferences > Display, because the core has no API to set the module), Exit.
+- Both menus close when the window loses activation, as foobar2000's do (D-062).
+- **Tooltips** (`ui/tip.rs`, D-064): each button and ≡ name themselves after the system's hover
+  time; see "Input and capture".
 
 ## The layout tree
 
@@ -1008,7 +1015,8 @@ command or separator); separators become a rule on the next item, and edge or do
 dropped. A tab in a name splits it into the label and its shortcut hint. Access keys follow
 foobar2000's `win32_auto_mnemonics` over the `&`-escaped labels of each level. `Cascade` holds one
 mdshared `Menu<usize>` per open level: the top level hangs from the pointer and flips left or up
-once if the window's edge pushes it; a submenu lines its first row up with its parent row on the
+once if the window's edge pushes it; a radio-checked row shows `RADIO_DOT` as its icon, not the
+check (D-063, the shared menu has no radio mark); a submenu lines its first row up with its parent row on the
 parent's right, or on its left when there is no room; the side is decided once, so a repaint
 neither moves nor rebuilds a level and a scrolled level keeps its scroll. A popup row draws a right
 arrow; an empty popup is disabled. The pointer lights rows in the deepest level under it; resting
@@ -1240,4 +1248,25 @@ Keyboard: an open popup consumes only Esc (close), Up and Down (step), Enter (ch
 modifier keys; any other key (Alt+F4, a shortcut) closes the popup and passes through to
 foobar2000's shortcut manager (`mdp_host_key`). With no popup open and the playlist holding the
 list keys, the list keys are consumed as described above; every other key goes to the shortcut
-manager. There are no tooltips yet.
+manager.
+
+Tab strips (`ui/tabkeys.rs`, D-065): Tab and Shift+Tab go through `key_unclaimed` (after
+foobar2000's shortcuts) and move the shared `focus::Focus` over `FocusId::List`, `Playlists` and
+`Stack(n)` (the layout's tab stacks in tree order), declared again by `declare_focus` on each full
+paint and before each move. With a strip focused, `tab_focus_key` (in `key_down`, before the list
+keys) takes Left, Right, Home and End (`step_strip`: `PlsActivate`, or `activate_tab` for a
+stack), Escape, and gives the keyboard back to the view on any other key. Ctrl+Tab and
+Ctrl+Shift+Tab step the focused strip, the playlists' from the view. `focus_ring_rect` is the
+active tab, inset, while `ring_visible`; `draw_ring` draws it after the layout. A left or right
+press calls `tab_focus_pointer`.
+
+Tooltips (`ui/tip.rs`, `playlist/tip.rs`, D-064): `mouse_move_mods` runs the move
+(`pointer_moved`) and then `tip_pointer`, which asks `tip_over` (a toolbar button, ≡, a cut
+playlist tab or manager row, a cut stack tab, a cut cell by `Playlist::cut_cell_at`; none with a
+held button, a popup or dialog, a rename, a drag or while editing) and gives it to the shared
+`Tooltip::hover_at`. `tip_press` on every press, `tip_hide` on a key, the wheel and deactivation,
+`tip_leave` on `mouse_leave`. win.rs's `sync_tip` (end of `sync_window`) arms the one-shot
+`TIP_ID` for `tip_deadline` and kills it when nothing waits; `WM_TIMER` calls `tip_due`. The delay
+is `SPI_GETMOUSEHOVERTIME`, read at create. `paint_tip` draws `Bubble::tip` last. The name and
+room each paint uses are shared with the tip (`pltabs::tab_label`, `list_label`,
+`stack_tab_label`), so a tip shows exactly when the text is cut.

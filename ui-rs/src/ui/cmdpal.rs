@@ -318,6 +318,10 @@ impl App {
     /// the palette. True when it was used. A menu open when it was pressed has already closed
     /// (`key_down` closes one on a key it has no use for); `open_palette` refuses the rest.
     pub fn key_unclaimed(&mut self, vk: u32, mods: Mods) -> bool {
+        // Tab and Ctrl+Tab move between and along the tab strips (D-065).
+        if self.tab_keys_unclaimed(vk, mods) {
+            return true;
+        }
         if !is_opener(vk, mods) {
             return false;
         }
