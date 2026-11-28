@@ -1886,6 +1886,66 @@ another move.
 Would change it: the owner, looking at it, finding the labels or the band too costly in small panes,
 or the three states hard to tell apart on one of the looks.
 
+## D-056. Confirm the colour, and wire all the text fields
+
+**2026-11-28.** This **replaces D-048 and D-054's picker transaction** and takes the opt-ins
+left out of D-053. The shared pin stays at 01d2213.
+
+- **Confirmation:** the picker previews the draft in its own swatch and hex field. Apply or
+  Enter keeps it and makes the accent Custom. Cancel or Escape discards it without rewriting
+   the previous colour or accent. A primary press outside is consumed and applies a changed
+   draft only if the opening text was a colour. With incomplete text, it preserves the row
+   and requires explicit confirmation of any replacement. Explicitly applying the same hex
+   still chooses Custom; an unchanged outside press does nothing. Direct hex edits still take
+   D-054's path.
+- **Text editing:** rename uses the whole `FieldInput`; the Look form supplies the text actions
+  for the Custom accent row and the picker hex, and mdplay hosts their toolkit `Cascade`.
+  Cut, Copy, Paste and Select all go to the field, with Escape and an outside press closing just
+   its menu. Shift+F10 or the Menu key also opens the palette query's menu. All four fields
+   request the system I-beam over text; the frame and hosted children keep their own cursors.
+- **Blink:** the system half-period drives a separate shared blink cycle on the existing
+  one-shot frame scheduler. No deadline while no visible field has keyboard focus, a menu
+  has it, the window is hidden/minimized, or system blinking is disabled. The plain form
+   exposes the picker's geometry but not its focused part, so the host follows the five
+   confirmation focus stops and resets to the square at each open and close.
+- **Initial verification:** 897 tests; 155 shots, 145 of the original 150 byte-identical. The four
+  existing open-picker shots show the buttons and keep the previous accent during a preview.
+  `palette-edit-menu` has an empty clipboard fixture and no caret while the menu has the
+  keys. The fixture redirects Win32 clipboard calls in the test executable only; the pinned
+  toolkit has no public clipboard injection point. Posted off-screen clicks in foobar2000
+  2.26.3 showed the draft, Cancel preserving Album art and Apply choosing Custom.
+- **Budgets:** `measure.ps1 -Seconds 20` before/after: stopped 0/0 ms CPU, paused 31/16 ms and
+  stopped/minimized 16/0 ms. Private memory stopped 13.2/13.5 MiB. The sampled `ui_init` was
+  7.44/10.56 ms (one start each, not a cold-start comparison); no blink settings are read and
+  no blink animator is allocated at startup. The changed 150% picker painted in 6.86 ms warm.
+
+Would overturn it: the owner wanting an outside press to discard the draft, or shared exposing
+the focus and clipboard hooks so the host no longer needs to supply them.
+
+## D-052. Shift extends the playlist selection from one anchor
+
+**2026-11-28.** Recorded out of number order, after D-053 and D-054. This describes the Shift
+ranges already on `main` (`aa08da4`, `660a48c`), plus the review's double-click correction.
+
+- **What:** Shift with Up/Down, Page Up/Down, Home/End or a click selects the inclusive range
+  from the anchor to the new focus. Page navigation still counts view rows, including album
+  headers. The last ordinary selection/focus move provides the anchor; an absent anchor starts
+  at the current focus. Repeated Shift gestures, mouse and keyboard mixed, keep it. A Shift
+  double-click extends the same range without playing; a plain double-click still plays.
+  Ctrl and Alt list chords stay with foobar2000.
+- **How:** `sel_anchor` survives replies to mdplay's own focus requests (tracked by `md_focus`);
+  foobar2000 moving the focus itself, including a latched focus callback, or a structural
+  playlist change drops it. A bare navigation key can collapse the range even at the same
+  focus. `select_span` updates the visible selection and queues one `Action::PlRange` for
+  `mdp_host_pl_select_range`, not one call per item. The shim resolves the playlist once,
+  clips the range to its end, and uses `first` if `focus` is outside it.
+- **Checks:** range growth, keyboard and mouse sharing the anchor, callback ordering, the
+  double-click path, invalid bounds and the shim's focus fallback; `playlist-shift-range`
+  shows the range. The mockup now follows the same range rules.
+
+Would overturn it: a different selection policy requested by the owner or needed for parity
+with Default UI.
+
 ## D-057. Hosted elements opaque under a backdrop and in mdplay's scheme, their focus kept; Spotify hosted as is
 
 **2026-11-28.** Phase 6 (`docs/PLAN.md`), the owner's report that hosted elements break under Mica

@@ -53,6 +53,8 @@ pub(crate) struct Moving {
     pub clock: MotionClock,
     /// When the next frame is due, from the last paint; none while nothing moves.
     pub next: Option<Instant>,
+    /// The animator's deadline from the last full paint, not the combined deadline.
+    pub anim_next: Option<Instant>,
     /// How early a frame may come and still be the one due: half the display's period, as the
     /// window takes it (D-043). A frame the window runs is then never one that changes nothing.
     pub slack: std::time::Duration,
@@ -81,6 +83,7 @@ impl Moving {
             anim: Animator::new(),
             clock: MotionClock::default(),
             next: None,
+            anim_next: None,
             slack: std::time::Duration::from_secs_f64(0.5 / crate::frameclock::MIN_HZ),
             anim_busy: false,
             in_tests: false,
@@ -134,7 +137,24 @@ impl App {
 
     /// When the next frame is due, if something is on its way.
     pub fn next_frame(&self) -> Option<Instant> {
-        self.moving.next
+        self.moving.next.into_iter().chain(self.caret_next()).min()
+    }
+
+    /// Recombine every frame source after a full or partial paint, or a spectrum tick that
+    /// did not paint. Keep the caret separate so loss of focus can disarm it immediately.
+    pub(super) fn update_frame_deadline(&mut self, vis_next: Option<Instant>) {
+        self.moving.next = [
+            self.moving.anim_next,
+            self.row_drag_next(),
+            vis_next,
+            self.seek_due,
+            self.palette_next(),
+            self.rename_next(),
+            self.look_next(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
     }
 
     /// The time between frames, the display's (D-043): the animator asks for its frames at it.
@@ -151,6 +171,7 @@ impl App {
         self.palette_frame(now);
         self.rename_frame(now);
         self.look_frame(now);
+        self.caret_frame(now);
         if self.moving.anim_busy || self.row_drag.is_some() {
             self.dirty = true;
         }

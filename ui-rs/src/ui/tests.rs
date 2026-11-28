@@ -3885,6 +3885,38 @@ fn look_and_its_picker_block_hover_on_resize_and_closing_look_reconciles_it() {
 }
 
 #[test]
+fn the_palette_clears_chip_hover_on_show_and_restores_it_on_dismiss_or_choose() {
+    use crate::host::{CtxKind, CtxRow};
+
+    for key in [VK_ESCAPE, VK_RETURN] {
+        let mut a = edit_app();
+        let art = chip_of(&a, "album-art");
+        move_to(&mut a, art.cx(), art.cy(), false);
+        assert_eq!(full_chips(&a), ["Album art"]);
+        // The palette is supplied by the host after an open request.
+        assert!(a.show_palette(
+            1,
+            vec![CtxRow {
+                kind: CtxKind::Command(1),
+                depth: 0,
+                checked: false,
+                radio: false,
+                enabled: true,
+                label: "Command".into(),
+            }]
+        ));
+        assert!(
+            a.edit_chip_hover.is_none(),
+            "showing the palette clears hover"
+        );
+        a.paint();
+        assert!(a.key_down(key, Mods::NONE));
+        assert!(!a.palette_open());
+        assert_eq!(full_chips(&a), ["Album art"], "closed with {key:#x}");
+    }
+}
+
+#[test]
 fn entering_the_mode_lights_the_chip_under_a_still_pointer() {
     let mut a = edit_app();
     let chip = chip_of(&a, "playlist");
@@ -4854,6 +4886,109 @@ fn open_custom_picker(a: &mut App) -> Rect {
         .square
 }
 
+fn confirmation(a: &App) -> mdshared_ui::colour_picker::ConfirmationLayout {
+    a.look_form
+        .as_ref()
+        .unwrap()
+        .picker_confirmation_layout()
+        .expect("Apply and Cancel")
+}
+
+fn picked_preview(a: &mut App) -> Rgb {
+    a.paint();
+    let swatch = confirmation(a).picker.new;
+    frame_rgb(a, swatch.cx(), swatch.cy())
+}
+
+#[test]
+fn reopening_after_an_outside_press_does_not_blink_in_the_picker_hex_field() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.caret_period_for_test(Some(std::time::Duration::from_millis(500)));
+    a.paint();
+    open_custom_picker(&mut a);
+    let hex = confirmation(&a).picker.hex;
+    click(&mut a, hex.cx(), hex.cy());
+    a.paint();
+    assert!(a.next_frame().is_some(), "the hex field really was focused");
+
+    click(&mut a, 4.0, 4.0);
+    assert!(!a.look_colour_open());
+    open_custom_picker(&mut a);
+    a.paint();
+    assert_eq!(a.next_frame(), None, "a new picker starts on its square");
+}
+
+#[test]
+fn reopening_after_an_outside_press_does_not_turn_cancel_into_apply() {
+    const TAB: u32 = 0x09;
+    const SPACE: u32 = 0x20;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    open_custom_picker(&mut a);
+    for _ in 0..4 {
+        assert!(a.key_down(TAB, Mods::NONE));
+    }
+    click(&mut a, 4.0, 4.0);
+    assert!(!a.look_colour_open());
+    assert!(a.key_down(VK_F4, Mods::NONE), "reopen by keyboard");
+    assert!(a.look_colour_open());
+    for _ in 0..4 {
+        assert!(a.key_down(TAB, Mods::NONE));
+    }
+    assert!(a.key_down(SPACE, Mods::NONE));
+    assert!(!a.look_colour_open(), "Space activated Cancel");
+    assert_eq!(saved_accent(), mdshared_ui::appearance::AccentFrom::Cover);
+    assert_eq!(look_writes(), 0, "Cancel must not save Custom");
+}
+
+#[test]
+fn outside_dismissal_preserves_unparsable_custom_text_and_the_saved_accent() {
+    use mdshared_ui::appearance::AccentFrom;
+    use mdshared_ui::settings::Value;
+    for change_draft in [false, true] {
+        let mut a = app();
+        a.choose(Choice::Look);
+        a.paint();
+        let before = a.look.custom;
+        let (x, _, y) = custom_field_points(&a);
+        click(&mut a, x + 5.0, y);
+        assert!(a.key_down(
+            u32::from(b'A'),
+            Mods {
+                ctrl: true,
+                ..Mods::NONE
+            }
+        ));
+        for ch in "#12".chars() {
+            assert!(a.char_in(ch));
+        }
+        assert!(a.key_down(VK_F4, Mods::NONE));
+        assert_eq!(picked_preview(&mut a), [128; 3], "the fallback draft");
+        if change_draft {
+            let square = confirmation(&a).picker.square;
+            click(&mut a, square.cx(), square.cy());
+            assert_ne!(picked_preview(&mut a), [128; 3]);
+        }
+        click(&mut a, 4.0, 4.0);
+        assert!(!a.look_colour_open());
+        assert_eq!(a.look.custom, before);
+        assert_eq!(saved_accent(), AccentFrom::Cover);
+        assert_eq!(look_writes(), 0);
+        assert_eq!(
+            a.look_form.as_ref().unwrap().value(crate::look::ID_CUSTOM),
+            Some(Value::Text("#12".into())),
+            "the user's incomplete text is still editable"
+        );
+
+        assert!(a.key_down(VK_F4, Mods::NONE));
+        assert!(a.key_down(VK_RETURN, Mods::NONE));
+        assert_eq!(saved_accent(), AccentFrom::Custom([128; 3]));
+        assert_eq!(look_writes(), 1, "explicit approval is still honoured");
+    }
+}
+
 #[test]
 fn shift_click_in_the_custom_accent_field_extends_the_selection() {
     use mdshared_ui::settings::Value;
@@ -4920,11 +5055,12 @@ fn a_triple_click_in_the_custom_accent_field_selects_all_of_it() {
     // Windows' order: down, up, the double-click message, up, the third down, up. The form's
     // pointer route counts the clicks itself; the old press saw the third as a single click.
     a.mouse_down(x, y);
-    a.mouse_up(x, y);
+    a.mouse_leave(); // A leave without a position is not a far-off drag.
+    release_capture(&mut a, x, y);
     a.double_click(x, y);
-    a.mouse_up(x, y);
+    release_capture(&mut a, x, y);
     a.mouse_down(x, y);
-    a.mouse_up(x, y);
+    release_capture(&mut a, x, y);
     assert!(a.key_down(VK_DELETE, Mods::NONE), "the dialog had the key");
     assert_eq!(
         a.look_form
@@ -4933,6 +5069,77 @@ fn a_triple_click_in_the_custom_accent_field_selects_all_of_it() {
             .value(crate::look::ID_CUSTOM),
         Some(Value::Text(String::new())),
         "the third click selected the whole text"
+    );
+}
+
+/// The Win32 release, the ensuing WM_CAPTURECHANGED, and a button-less move.
+fn release_capture(a: &mut App, x: i32, y: i32) {
+    a.mouse_up(x, y);
+    a.cancel_drag();
+    a.mouse_move(x, y, false);
+}
+
+#[test]
+fn look_picker_hex_double_and_triple_click_survive_capture_release() {
+    use mdshared_ui::platform::clipboard_text;
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (clicks, want) in [(2, "blue"), (3, "blue green")] {
+        crate::test_clipboard::clear();
+        let mut a = app();
+        a.choose(Choice::Look);
+        a.paint();
+        open_custom_picker(&mut a);
+        let layout = confirmation(&a).picker;
+        let field = mdshared_ui::colour_picker::hex_field_area(&layout, a.scale)
+            .text()
+            .area;
+        click(&mut a, field.cx(), field.cy());
+        a.key_down(0x41, ctrl);
+        for ch in "blue green".chars() {
+            a.char_in(ch);
+        }
+        a.paint();
+        a.moving.clock.advance_ms(2000);
+        let (x, y) = ((field.x + 3.0) as i32, field.cy() as i32);
+        a.mouse_down(x, y);
+        release_capture(&mut a, x, y);
+        a.double_click(x, y);
+        release_capture(&mut a, x, y);
+        if clicks == 3 {
+            a.mouse_down(x, y);
+            release_capture(&mut a, x, y);
+        }
+        assert!(a.key_down(0x43, ctrl));
+        assert_eq!(clipboard_text().as_deref(), Some(want), "{clicks} clicks");
+    }
+    crate::test_clipboard::clear();
+}
+
+#[test]
+fn a_lost_look_field_press_ends_its_drag_and_scroll() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (left, right, y) = custom_field_points(&a);
+    click(&mut a, right, y);
+    for ch in "0123456789".repeat(6).chars() {
+        a.char_in(ch);
+    }
+    a.paint();
+    let (px, py) = ((left + 2.0) as i32, y as i32);
+    a.mouse_down(px, py);
+    a.mouse_move(px - 80, py, true);
+    assert!(a.look_next().is_some());
+    a.cancel_drag();
+    assert_eq!(a.look_next(), None);
+    a.mouse_move(px - 100, py, true);
+    assert_eq!(
+        a.look_next(),
+        None,
+        "a move cannot take the cancelled press back"
     );
 }
 
@@ -4995,7 +5202,15 @@ fn a_pick_with_another_accent_makes_the_accent_custom() {
     let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
     a.mouse_down(px, py);
     a.mouse_up(px, py);
+    let preview = picked_preview(&mut a);
+    assert_eq!(a.look.base.accent, AccentFrom::Cover);
+    assert_eq!(a.skin, skin_before, "only the picker previews the draft");
+    let apply = confirmation(&a).apply;
+    a.mouse_down(apply.cx() as i32, apply.cy() as i32);
+    assert_eq!(look_writes(), 0, "pressing Apply waits for release");
+    a.mouse_up(apply.cx() as i32, apply.cy() as i32);
     let picked = a.look.custom;
+    assert_eq!(picked, preview);
     assert_eq!(
         a.look.base.accent,
         AccentFrom::Custom(picked),
@@ -5008,10 +5223,8 @@ fn a_pick_with_another_accent_makes_the_accent_custom() {
         Some(Value::Choice(3)),
         "the Accent row says Custom"
     );
-    // Enter keeps it.
-    assert!(a.key_down(VK_RETURN, Mods::NONE));
-    assert_eq!(a.look.base.accent, AccentFrom::Custom(picked));
-    assert_eq!(saved_accent(), AccentFrom::Custom(picked));
+    assert!(!a.look_colour_open());
+    assert_eq!(look_writes(), 1, "Apply saves once");
 }
 
 #[test]
@@ -5027,7 +5240,7 @@ fn escape_after_a_pick_puts_the_accent_back_too() {
     let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
     a.mouse_down(px, py);
     a.mouse_up(px, py);
-    assert!(matches!(a.look.base.accent, AccentFrom::Custom(_)));
+    assert_ne!(picked_preview(&mut a), before);
     assert!(a.key_down(VK_ESCAPE, Mods::NONE));
     assert_eq!(a.look.custom, before, "the colour back");
     assert_eq!(
@@ -5036,6 +5249,7 @@ fn escape_after_a_pick_puts_the_accent_back_too() {
         "and the accent it had"
     );
     assert_eq!(saved_accent(), AccentFrom::Cover, "saved so");
+    assert_eq!(look_writes(), 0, "Escape doesn't write a look");
     assert_eq!(
         accent_row(&a),
         Some(Value::Choice(2)),
@@ -5080,7 +5294,7 @@ fn the_custom_accent_row_is_a_colour() {
 }
 
 #[test]
-fn a_pick_in_the_pickers_square_is_saved_and_enter_keeps_it() {
+fn a_pick_in_the_pickers_square_previews_and_enter_saves_it() {
     let mut a = app();
     a.choose(Choice::Look);
     a.paint();
@@ -5091,10 +5305,11 @@ fn a_pick_in_the_pickers_square_is_saved_and_enter_keeps_it() {
     let (x, y) = (square.x + square.w * 0.04, square.y + square.h * 0.96);
     let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
     a.mouse_down(px, py);
-    let picked = a.look.custom;
-    assert_ne!(picked, before, "the press picked the colour there");
-    assert_eq!(saved_custom(), picked, "and it was saved at once");
-    // Enter keeps it and closes the picker.
+    let picked = picked_preview(&mut a);
+    assert_ne!(picked, before, "the press previews the colour there");
+    assert_eq!(a.look.custom, before, "the row has not changed");
+    assert_eq!(saved_custom(), before, "nothing was saved yet");
+    // Enter saves it and closes the picker.
     assert!(a.key_down(VK_RETURN, Mods::NONE), "the dialog had the key");
     assert_eq!(
         a.look_form.as_ref().expect("open").colour_open(),
@@ -5103,10 +5318,11 @@ fn a_pick_in_the_pickers_square_is_saved_and_enter_keeps_it() {
     );
     assert_eq!(a.look.custom, picked, "and kept the colour");
     assert_eq!(saved_custom(), picked);
+    assert_eq!(look_writes(), 1);
 }
 
 #[test]
-fn escape_after_a_pick_puts_the_custom_accent_back() {
+fn clicking_cancel_discards_the_draft_and_keeps_the_dialog_open() {
     let mut a = app();
     a.choose(Choice::Look);
     a.paint();
@@ -5115,22 +5331,240 @@ fn escape_after_a_pick_puts_the_custom_accent_back() {
     let (x, y) = (square.x + square.w * 0.9, square.y + square.h * 0.1);
     let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
     a.mouse_down(px, py);
-    assert_ne!(a.look.custom, before, "a pick moved the colour");
-    assert_eq!(saved_custom(), a.look.custom);
-    // Escape goes back to the exact colour the picker opened with, and saves that.
-    assert!(a.key_down(VK_ESCAPE, Mods::NONE), "the dialog had the key");
+    a.mouse_up(px, py);
+    assert_ne!(picked_preview(&mut a), before, "a pick moved the preview");
+    let cancel = confirmation(&a).cancel;
+    click(&mut a, cancel.cx(), cancel.cy());
     assert_eq!(
         a.look_form.as_ref().expect("open").colour_open(),
         None,
-        "Escape closed the picker"
+        "Cancel closed the picker"
     );
     assert_eq!(a.look.custom, before, "the colour came back");
-    assert_eq!(saved_custom(), before, "and was saved");
-    assert!(a.look_open(), "Escape closed the picker, not the dialog");
+    assert_eq!(saved_custom(), before, "the saved colour didn't change");
+    assert_eq!(look_writes(), 0);
+    assert!(a.look_open(), "Cancel closed the picker, not the dialog");
 }
 
 #[test]
-fn a_pick_changes_the_accent_when_the_accent_is_custom() {
+fn a_press_outside_the_picker_applies_the_draft_and_is_consumed() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let square = open_custom_picker(&mut a);
+    click(&mut a, square.cx(), square.cy());
+    let preview = picked_preview(&mut a);
+    click(&mut a, 4.0, 4.0);
+    assert!(!a.look_colour_open());
+    assert!(a.look_open(), "the outside press must not close the form");
+    assert!(
+        a.closing_click,
+        "its release or second click must not reach the form"
+    );
+    assert_eq!(
+        saved_accent(),
+        mdshared_ui::appearance::AccentFrom::Custom(preview)
+    );
+    assert_eq!(look_writes(), 1);
+}
+
+#[test]
+fn applying_the_same_hex_still_chooses_custom_but_an_unchanged_outside_press_does_not() {
+    use mdshared_ui::appearance::AccentFrom;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    open_custom_picker(&mut a);
+    click(&mut a, 4.0, 4.0);
+    assert_eq!(look_writes(), 0);
+    assert_eq!(a.look.base.accent, AccentFrom::Cover);
+    open_custom_picker(&mut a);
+    let apply = confirmation(&a).apply;
+    click(&mut a, apply.cx(), apply.cy());
+    assert_eq!(saved_accent(), AccentFrom::Custom(a.look.custom));
+    assert_eq!(look_writes(), 1);
+}
+
+#[test]
+fn returning_to_the_opening_colour_commits_on_enter_but_not_on_cancel() {
+    use mdshared_ui::appearance::AccentFrom;
+    for key in [VK_ESCAPE, VK_RETURN] {
+        let mut a = app();
+        a.choose(Choice::Look);
+        a.paint();
+        let before = a.look.custom;
+        let square = open_custom_picker(&mut a);
+        click(&mut a, square.cx(), square.cy());
+        assert_ne!(picked_preview(&mut a), before);
+        let old = confirmation(&a).picker.old;
+        click(&mut a, old.cx(), old.cy());
+        assert_eq!(
+            picked_preview(&mut a),
+            before,
+            "the draft is back to the opening colour"
+        );
+        assert_eq!(look_writes(), 0);
+        assert!(a.key_down(key, Mods::NONE));
+        assert!(!a.look_colour_open());
+        assert_eq!(a.look.custom, before);
+        let applied = key == VK_RETURN;
+        assert_eq!(
+            saved_accent(),
+            if applied {
+                AccentFrom::Custom(before)
+            } else {
+                AccentFrom::Cover
+            }
+        );
+        assert_eq!(look_writes(), usize::from(applied));
+    }
+}
+
+#[test]
+fn the_look_rows_edit_menu_takes_input_and_select_all_targets_the_row() {
+    use mdshared_ui::settings::Value;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, _, y) = custom_field_points(&a);
+    let (x, y) = (x as i32, y as i32);
+    a.right_down(x, y);
+    assert!(a.look_text_menu.is_some());
+    a.char_in('x');
+    a.key_down(0x1B, Mods::NONE);
+    assert!(a.look_open() && a.look_text_menu.is_none());
+    assert!(a.key_down(0x5D, Mods::NONE));
+    assert!(
+        a.look_text_menu.is_some(),
+        "the Menu key targets the focused row"
+    );
+    a.key_down(0x23, Mods::NONE);
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert!(a.look_text_menu.is_none() && !a.look_colour_open());
+    a.char_in('x');
+    assert_eq!(
+        a.look_form.as_ref().unwrap().value(crate::look::ID_CUSTOM),
+        Some(Value::Text("x".into()))
+    );
+}
+
+#[test]
+fn the_picker_hex_menu_targets_its_draft_not_the_row() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    open_custom_picker(&mut a);
+    let hex = confirmation(&a).picker.hex;
+    a.right_down(hex.cx() as i32, hex.cy() as i32);
+    assert!(a.look_text_menu.is_some());
+    assert_eq!(
+        a.text_popup_depth(),
+        2,
+        "the menu is nested over the picker"
+    );
+    a.key_down(0x23, Mods::NONE);
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert!(a.look_text_menu.is_none() && a.look_colour_open());
+    assert_eq!(
+        a.text_popup_depth(),
+        1,
+        "closing the menu changes the repeat guard"
+    );
+    assert!(mdshared_ui::platform::set_clipboard_text("#102030"));
+    a.right_down(hex.cx() as i32, hex.cy() as i32);
+    a.key_down(0x23, Mods::NONE); // Select all
+    a.key_down(0x26, Mods::NONE); // Paste
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert_eq!(picked_preview(&mut a), [0x10, 0x20, 0x30]);
+    assert_eq!(look_writes(), 0, "hex menu edits stayed in the picker");
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert_eq!(saved_custom(), [0x10, 0x20, 0x30]);
+    crate::test_clipboard::clear();
+}
+
+#[test]
+fn look_uses_an_ibeam_over_the_row_and_picker_hex_but_not_the_swatch_or_square() {
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    let (x, _, y) = custom_field_points(&a);
+    a.mouse_move(x as i32, y as i32, false);
+    assert_eq!(a.cursor(), Cursor::Text);
+    let sw = a.look_form.as_ref().unwrap().swatch_rect(custom_row(&a));
+    a.mouse_move(sw.cx() as i32, sw.cy() as i32, false);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+    let square = open_custom_picker(&mut a);
+    a.mouse_move(square.cx() as i32, square.cy() as i32, false);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+    let hex = confirmation(&a).picker.hex;
+    a.mouse_move(hex.cx() as i32, hex.cy() as i32, false);
+    assert_eq!(a.cursor(), Cursor::Text);
+    a.right_down(hex.cx() as i32, hex.cy() as i32);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn look_blinks_only_for_its_focused_text_row_or_picker_hex_not_other_parts() {
+    let mut a = app();
+    a.caret_period_for_test(Some(std::time::Duration::from_millis(500)));
+    a.choose(Choice::Look);
+    a.paint();
+    assert_eq!(a.next_frame(), None);
+    let (x, _, y) = custom_field_points(&a);
+    click(&mut a, x, y);
+    a.paint();
+    assert!(a.caret_next().is_some(), "the row blinks");
+    open_custom_picker(&mut a);
+    a.paint();
+    assert_eq!(a.next_frame(), None, "square focus does not blink");
+    a.key_down(0x09, Mods::NONE);
+    a.key_down(0x09, Mods::NONE);
+    a.paint();
+    let on = a.bitmap().pixels.clone();
+    assert!(a.caret_next().is_some(), "at hex");
+    a.moving.clock.advance_ms(500);
+    a.frame_due();
+    a.paint();
+    assert_ne!(
+        a.bitmap().pixels,
+        on,
+        "the picker's hex paints the off phase"
+    );
+    a.key_down(0x09, Mods::NONE);
+    a.paint();
+    assert_eq!(a.next_frame(), None, "at Apply");
+    a.key_down(
+        0x09,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    );
+    a.paint();
+    assert!(a.caret_next().is_some(), "back at hex");
+    let square = confirmation(&a).picker.square;
+    click(&mut a, square.x - 2.0, square.cy());
+    a.paint();
+    assert_eq!(
+        a.next_frame(),
+        None,
+        "the square also takes focus in its grab margin"
+    );
+    let hex = confirmation(&a).picker.hex;
+    click(&mut a, hex.cx(), hex.cy());
+    a.paint();
+    assert!(a.caret_next().is_some());
+    assert!(
+        a.set_caret_window(false),
+        "minimize/focus loss disarms at once"
+    );
+    assert_eq!(a.next_frame(), None);
+    a.paint();
+    assert_eq!(a.next_frame(), None);
+}
+
+#[test]
+fn a_pick_does_not_alter_the_current_custom_accent_until_applied() {
     use mdshared_ui::appearance::AccentFrom;
     use mdshared_ui::settings::{Outcome, Value};
     let mut a = app();
@@ -5148,11 +5582,14 @@ fn a_pick_changes_the_accent_when_the_accent_is_custom() {
     let (x, y) = (square.x + square.w * 0.2, square.y + square.h * 0.8);
     let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
     a.mouse_down(px, py);
-    let picked = a.look.custom;
+    let picked = picked_preview(&mut a);
     assert_ne!(picked, theme);
-    assert_eq!(a.look.base.accent, AccentFrom::Custom(picked));
-    assert_ne!(a.skin, skin_before, "the window's look follows");
+    assert_eq!(a.look.base.accent, AccentFrom::Custom(theme));
+    assert_eq!(a.skin, skin_before);
     a.mouse_up(px, py);
+    assert!(a.key_down(VK_RETURN, Mods::NONE));
+    assert_eq!(a.look.base.accent, AccentFrom::Custom(picked));
+    assert_ne!(a.skin, skin_before, "the window's look follows Apply");
 }
 
 #[test]
@@ -5168,20 +5605,29 @@ fn leaving_the_window_during_a_picker_drag_keeps_the_colour() {
     );
     a.mouse_down(px, py);
     a.mouse_move_mods(px + 12, py, true, Mods::NONE);
-    let dragged = a.look.custom;
-    assert_eq!(saved_custom(), dragged, "the drag's colour was saved");
+    let dragged = picked_preview(&mut a);
+    assert_ne!(saved_custom(), dragged, "the drag is still only a draft");
     // The pointer leaves mid-drag: the far-off leave point would clamp the square's marker to
     // its black corner; the colour must stay where the drag left it.
     a.mouse_leave();
-    assert_eq!(a.look.custom, dragged, "the leave did not move the colour");
-    assert_eq!(saved_custom(), dragged);
+    assert_eq!(
+        picked_preview(&mut a),
+        dragged,
+        "the leave did not move the draft"
+    );
     assert_eq!(
         a.look_form.as_ref().expect("open").colour_open(),
         Some(crate::look::ID_CUSTOM),
         "the picker is still open"
     );
     a.mouse_up(px + 12, py);
-    assert_eq!(a.look.custom, dragged, "the release keeps it");
+    assert_eq!(
+        picked_preview(&mut a),
+        dragged,
+        "the release keeps the draft"
+    );
+    assert!(a.key_down(VK_RETURN, Mods::NONE));
+    assert_eq!(saved_custom(), dragged, "Enter saves the draft");
 }
 
 #[test]
@@ -5258,7 +5704,7 @@ fn escape_from_a_picker_opened_on_text_that_is_no_colour_keeps_the_colour() {
         "the field holds no colour"
     );
     assert_eq!(a.look.custom, before);
-    // F4 opens the picker from the keyboard; a press in the square picks and saves at once.
+    // F4 opens the picker from the keyboard; a press in the square changes only its draft.
     a.paint();
     assert!(a.key_down(VK_F4, Mods::NONE), "the dialog had the key");
     let square = a
@@ -5271,14 +5717,18 @@ fn escape_from_a_picker_opened_on_text_that_is_no_colour_keeps_the_colour() {
     let (x, y) = (square.x + square.w * 0.06, square.y + square.h * 0.94);
     let (px, py) = ((x * a.scale) as i32, (y * a.scale) as i32);
     a.mouse_down(px, py);
-    let picked = a.look.custom;
+    let picked = picked_preview(&mut a);
     assert_ne!(picked, before, "the pick moved the colour");
-    assert_eq!(saved_custom(), picked, "and saved it");
+    assert_eq!(saved_custom(), before, "no save yet");
     // Escape puts "#12" back, which is no colour to carry the old one back through: the look's
     // colour must come back too, not stay at the pick.
     assert!(a.key_down(VK_ESCAPE, Mods::NONE), "the dialog had the key");
     assert_eq!(a.look.custom, before, "the colour came back");
-    assert_eq!(saved_custom(), before, "and was saved");
+    assert_eq!(saved_custom(), before, "and was never changed in storage");
+    assert_eq!(
+        a.look_form.as_ref().unwrap().value(crate::look::ID_CUSTOM),
+        Some(Value::Text("#12".into()))
+    );
     assert!(a.look_open());
 }
 
@@ -5359,15 +5809,19 @@ fn a_lost_button_during_a_picker_drag_keeps_the_colour_and_ends_the_drag() {
     );
     a.mouse_down(px, py);
     a.mouse_move_mods(px + 12, py, true, Mods::NONE);
-    let dragged = a.look.custom;
-    assert_eq!(saved_custom(), dragged, "the drag's colour was saved");
+    let dragged = picked_preview(&mut a);
+    assert_ne!(saved_custom(), dragged, "the drag is a draft");
     // The button-up was missed: the move says the button is not held, which ends the drag where
     // it was (the release it sends reads no place) and keeps the colour.
     a.mouse_move_mods(px + 24, py, false, Mods::NONE);
-    assert_eq!(a.look.custom, dragged, "the lost button moved nothing");
+    assert_eq!(
+        picked_preview(&mut a),
+        dragged,
+        "the lost button moved nothing"
+    );
     // A later move that still says the button is down does not take the square again.
     a.mouse_move_mods(px + 40, py, true, Mods::NONE);
-    assert_eq!(a.look.custom, dragged, "the drag is over");
+    assert_eq!(picked_preview(&mut a), dragged, "the drag is over");
     assert!(a.look_open());
 }
 
@@ -6739,6 +7193,32 @@ fn shift_click_then_shift_down_extend_from_the_same_anchor() {
     apply(&mut a);
     assert_eq!(selected_items(), (4..=9).collect::<Vec<_>>());
     assert_eq!(focused(), 9);
+}
+
+#[test]
+fn a_shift_double_click_keeps_the_range_and_does_not_play() {
+    let mut a = app();
+    fake_playlist(30);
+    a.refresh();
+    let (x, y) = row_point(&a, 4);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+
+    let (x, y) = row_point(&a, 8);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    a.mouse_down_mods(x, y, shift);
+    release_capture(&mut a, x, y);
+    apply(&mut a);
+    assert_eq!(selected_items(), (4..=8).collect::<Vec<_>>());
+    a.double_click_mods(x, y, shift);
+    release_capture(&mut a, x, y);
+    assert_eq!(queued(&a), ["PlRange(4, 5, 8)"]);
+    apply(&mut a);
+    assert_eq!(selected_items(), (4..=8).collect::<Vec<_>>());
+    assert_eq!(focused(), 8);
 }
 
 /// A Shift click at logical coordinates, delivered in pixels as the window would.

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 155] = [
+const NAMES: [&str; 160] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -61,6 +61,7 @@ const NAMES: [&str; 155] = [
     "playlist-drop-marker-light",
     "playlist-tabs",
     "playlist-tabs-rename",
+    "playlist-tabs-rename-edit-menu",
     "playlist-tabs-menu",
     "playlist-tabs-move",
     "playlist-tabs-drop",
@@ -95,9 +96,12 @@ const NAMES: [&str; 155] = [
     "look-dialog-150-max",
     "look-dialog-file",
     "look-colour",
+    "look-colour-preview",
+    "look-picker-edit-menu",
     "look-colour-light",
     "look-colour-150",
     "look-colour-not-a-colour",
+    "look-row-edit-menu",
     "look-colour-keys",
     "look-file-opened",
     "menu-open-150-max",
@@ -149,6 +153,7 @@ const NAMES: [&str; 155] = [
     "backdrop-window-menu",
     "palette",
     "palette-query",
+    "palette-query-caret-off",
     "palette-edit-menu",
     "palette-light",
     "palette-150",
@@ -1187,6 +1192,18 @@ fn the_shots_render_and_each_state_looks_different() {
     a.pending.clear();
     assert!(a.rename.is_some());
     shot("playlist-tabs-rename", &mut a);
+    a.caret_period_for_test(None);
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    let (field, _) = a.rename_rect().expect("the rename field");
+    right_click_at(&mut a, field.cx(), field.cy(), false);
+    assert!(a.rename_menu_open());
+    shot("playlist-tabs-rename-edit-menu", &mut a);
 
     // The tabs' menu, from a right click on the third tab.
     let mut a = tabs_app(0);
@@ -1551,8 +1568,7 @@ fn the_shots_render_and_each_state_looks_different() {
     a.dirty = true;
     shot("look-dialog-file", &mut a);
 
-    // The custom accent's colour picker open over the window, after a pick, the accent set to
-    // Custom so the window follows it (D-048).
+    // The custom accent's confirming picker, showing the old colour and the draft.
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
     let mut a = new_app(1100, 700, 1.0);
@@ -1562,6 +1578,31 @@ fn the_shots_render_and_each_state_looks_different() {
     a.choose(Choice::Look);
     open_accent_picker(&mut a);
     shot("look-colour", &mut a);
+    let picker = a
+        .look_form
+        .as_ref()
+        .unwrap()
+        .picker_confirmation_layout()
+        .unwrap();
+    click_at(&mut a, picker.picker.square.cx(), picker.picker.square.cy());
+    shot("look-colour-preview", &mut a);
+    a.caret_period_for_test(None);
+    click_at(&mut a, picker.picker.hex.cx(), picker.picker.hex.cy());
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    right_click_at(
+        &mut a,
+        picker.picker.hex.cx(),
+        picker.picker.hex.cy(),
+        false,
+    );
+    assert!(a.look_text_menu.is_some());
+    shot("look-picker-edit-menu", &mut a);
 
     // The same on the light scheme.
     host(Some((61.0, 245.0, false)));
@@ -1606,6 +1647,23 @@ fn the_shots_render_and_each_state_looks_different() {
         "the text is not a colour"
     );
     shot("look-colour-not-a-colour", &mut a);
+    a.caret_period_for_test(None);
+    type_custom_accent(&mut a, "#4fa3a5");
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    let c = a
+        .look_form
+        .as_ref()
+        .unwrap()
+        .control_rect(custom_accent_row(&a));
+    right_click_at(&mut a, c.right() - 20.0, c.cy(), false);
+    assert!(a.look_text_menu.is_some());
+    shot("look-row-edit-menu", &mut a);
 
     // The picker opened from the keyboard, F4 on the focused row, and Tab twice reaching its hex
     // field, where the ring is drawn.
@@ -2076,11 +2134,21 @@ fn the_shots_render_and_each_state_looks_different() {
     }
     a.paint();
     shot("palette-query", &mut a);
+    a.caret_period_for_test(Some(std::time::Duration::from_millis(500)));
+    a.paint();
+    a.moving.clock.advance_ms(500);
+    a.frame_due();
+    shot("palette-query-caret-off", &mut a);
+    a.caret_period_for_test(None);
     // The query box's edit menu, opened by a right press on "play": Cut, Copy, Paste and Select
-    // all, drawn by the shared palette over its card (the shared pointer route).
+    // all, drawn by the shared palette over its card. The test executable's fixed empty
+    // clipboard makes Paste disabled, independently of the desktop.
     let f = a.palette.as_ref().expect("open").palette.field_rect();
     let (x, y) = ((f.x + f.w * 0.3) as i32, f.cy() as i32);
+    crate::test_clipboard::clear();
+    let probes = crate::test_clipboard::probes();
     a.right_down(x, y);
+    assert_eq!(crate::test_clipboard::probes(), probes + 1);
     a.right_up(x, y, false);
     assert!(a.palette.as_ref().expect("open").palette.edit_menu_open());
     a.paint();
