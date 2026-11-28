@@ -1,0 +1,270 @@
+//! Tests of the column header in the window (D-058): sorting by a click, the arrow, a locked
+//! playlist, the header's menu and the grouping chosen from it and from the layout menu.
+
+use super::*;
+use crate::host::fake;
+use crate::playlist::view::Grouping;
+
+/// A 1100x700 app over a flat playlist of `n` items whose titles sort in the reverse order of
+/// the items ("Title 9" first ... "Title 0" last with ten).
+fn titled_app(n: usize) -> App {
+    fake::reset();
+    fake::with(|h| {
+        h.pl = (0..n).map(|i| format!("Item {i}")).collect();
+        h.pl_selected = vec![false; n];
+        let title = COLUMNS[3].sort.expect("sorts").to_str().expect("ASCII");
+        h.pl_cols.insert(
+            title.to_string(),
+            (0..n).map(|i| format!("Title {}", n - 1 - i)).collect(),
+        );
+    });
+    App::new(1.0, 1100, 700)
+}
+
+/// The middle of column `k`'s header.
+fn head_point(a: &App, k: usize) -> (f32, f32) {
+    let head = a.playlist_head_rect().expect("the header shows");
+    let list = a.playlist_rect().expect("rows");
+    let mut x = head.x;
+    while a.playlist.head_column_at(list, x) != Some(k) {
+        x += 1.0;
+        assert!(x < head.right(), "column {k} has a header");
+    }
+    let start = x;
+    while a.playlist.head_column_at(list, x) == Some(k) {
+        x += 1.0;
+    }
+    ((start + x) / 2.0, head.cy())
+}
+
+fn click(a: &mut App, (x, y): (f32, f32)) {
+    a.mouse_move(x as i32, y as i32, false);
+    a.mouse_down(x as i32, y as i32);
+    a.mouse_up(x as i32, y as i32);
+}
+
+fn queued(a: &App) -> Vec<String> {
+    a.pending.iter().map(|x| format!("{x:?}")).collect()
+}
+
+#[test]
+fn a_click_on_a_header_sorts_by_its_column_and_a_second_click_descending() {
+    let mut a = titled_app(10);
+    let t = head_point(&a, 3);
+    click(&mut a, t);
+    assert_eq!(queued(&a), ["PlSort(3, false)"], "ascending first");
+    a.apply_actions();
+    assert_eq!(a.playlist.sorted(), Some((3, false)));
+    assert_eq!(
+        fake::with(|h| h.pl.first().cloned()),
+        Some("Item 9".into()),
+        "foobar2000's order: Title 0 first"
+    );
+    click(&mut a, t);
+    assert_eq!(queued(&a), ["PlSort(3, true)"], "then descending");
+    a.apply_actions();
+    assert_eq!(a.playlist.sorted(), Some((3, true)));
+    assert_eq!(fake::with(|h| h.pl.first().cloned()), Some("Item 0".into()));
+    // A third click goes back to ascending.
+    click(&mut a, t);
+    assert_eq!(queued(&a), ["PlSort(3, false)"]);
+    // The sort is foobar2000's own call, with the column's sort script.
+    a.apply_actions();
+    let sorts: Vec<String> = fake::with(|h| h.calls.clone())
+        .into_iter()
+        .filter(|c| c.starts_with("pl_sort "))
+        .collect();
+    assert_eq!(sorts.len(), 3);
+    assert!(
+        sorts[1].ends_with(" 1") && sorts[2].ends_with(" 0"),
+        "{sorts:?}"
+    );
+}
+
+#[test]
+fn a_header_press_selects_no_row_and_one_released_elsewhere_sorts_nothing() {
+    let mut a = titled_app(10);
+    let (x, y) = head_point(&a, 3);
+    let (x2, _) = head_point(&a, 1);
+    a.mouse_down(x as i32, y as i32);
+    assert!(a.pending.is_empty(), "no row is pressed");
+    a.mouse_up(x2 as i32, y as i32);
+    assert!(a.pending.is_empty(), "released on another column");
+    // The playing mark's column does not sort.
+    let p = head_point(&a, 0);
+    click(&mut a, p);
+    assert!(a.pending.is_empty());
+}
+
+#[test]
+fn the_arrow_stays_through_the_sorts_own_event_and_goes_with_the_next_change() {
+    let mut a = titled_app(10);
+    let t = head_point(&a, 3);
+    click(&mut a, t);
+    a.apply_actions();
+    assert_eq!(a.playlist.sorted(), Some((3, false)));
+    // A tag write moves no item: the arrow stays.
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    assert_eq!(a.playlist.sorted(), Some((3, false)));
+    // Items added, removed, moved, another playlist: it goes.
+    a.dirty = false;
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert_eq!(a.playlist.sorted(), None);
+    assert!(a.dirty);
+}
+
+#[test]
+fn a_locked_playlist_is_not_sorted_and_the_status_bar_says_so_until_the_next_press() {
+    let mut a = titled_app(10);
+    fake::with(|h| h.pl_sort_answer = Some(-1));
+    let t = head_point(&a, 3);
+    click(&mut a, t);
+    a.apply_actions();
+    assert_eq!(a.playlist.sorted(), None, "no arrow");
+    assert_eq!(fake::with(|h| h.pl.first().cloned()), Some("Item 0".into()));
+    assert_eq!(a.status_text(), plhead::LOCKED_NOTE);
+    // The next press anywhere takes the note away.
+    let r = a.playlist_rect().expect("rows");
+    a.mouse_down(r.cx() as i32, r.cy() as i32);
+    a.mouse_up(r.cx() as i32, r.cy() as i32);
+    a.pending.clear();
+    assert_eq!(a.status_text(), STATUS_STOPPED);
+    // Nothing to sort and a failure leave no note and no arrow.
+    for code in [0, -2] {
+        fake::with(|h| h.pl_sort_answer = Some(code));
+        click(&mut a, t);
+        a.apply_actions();
+        assert_eq!(a.playlist.sorted(), None);
+        assert_eq!(a.status_text(), STATUS_STOPPED);
+    }
+}
+
+#[test]
+fn the_headers_menu_sorts_either_way_and_chooses_the_grouping_which_is_saved() {
+    let mut a = titled_app(10);
+    let (x, y) = head_point(&a, 4);
+    a.right_down(x as i32, y as i32);
+    a.right_up(x as i32, y as i32, false);
+    assert!(
+        a.pending.is_empty(),
+        "the header's own menu, not foobar2000's"
+    );
+    assert_eq!(a.head_menu, Some(Some(4)));
+    assert_eq!(a.menu_key(), Some(MenuKey::Head(a.head_menu_gen)));
+    a.choose_context(2);
+    assert_eq!(queued(&a), ["PlSort(4, true)"]);
+    a.pending.clear();
+    assert!(a.ctx.is_none() && a.head_menu.is_none());
+    // Group by, Album.
+    a.right_down(x as i32, y as i32);
+    a.right_up(x as i32, y as i32, false);
+    let k = Grouping::ALL
+        .iter()
+        .position(|g| *g == Grouping::Album)
+        .expect("a preset") as u32;
+    a.choose_context(plhead::CMD_GROUP + k);
+    assert_eq!(a.playlist.grouping(), Grouping::Album);
+    let saved = fake::with(|h| h.view.clone());
+    assert_eq!(
+        crate::playlist::view::View::parse(&saved).grouping,
+        Grouping::Album
+    );
+    assert_eq!(
+        fake::with(|h| h.pl_group_script.clone()),
+        Grouping::Album
+            .script()
+            .expect("a key")
+            .to_str()
+            .expect("ASCII"),
+        "the rows were grouped by the new key at once"
+    );
+}
+
+#[test]
+fn the_headers_menu_names_its_column_and_checks_the_grouping_in_use() {
+    let mut a = titled_app(10);
+    let (x, y) = head_point(&a, 1);
+    a.right_down(x as i32, y as i32);
+    a.right_up(x as i32, y as i32, false);
+    assert_eq!(a.head_menu, Some(Some(1)));
+    let level = a.head_menu_level(Some(1));
+    let labels: Vec<&str> = level.nodes.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Sort by Artist/album",
+            "Sort by Artist/album, descending",
+            "Group by"
+        ]
+    );
+    let crate::ctxmenu::Entry::Sub(group) = &level.nodes[2].kind else {
+        panic!("a submenu");
+    };
+    let checked: Vec<&str> = group
+        .nodes
+        .iter()
+        .filter(|n| n.checked)
+        .map(|n| n.label.as_str())
+        .collect();
+    assert_eq!(checked, ["Artist / album"]);
+    // A selection change leaves the header's menu open: it acts on no selection.
+    a.event(host::EV_SELECTION, 0.0);
+    assert!(a.head_menu.is_some());
+}
+
+#[test]
+fn the_layout_menu_chooses_the_playlists_grouping_and_records_no_layout_step() {
+    let mut a = titled_app(10);
+    a.enter_edit();
+    let k = Grouping::ALL
+        .iter()
+        .position(|g| *g == Grouping::None)
+        .expect("a preset") as u32;
+    a.edit_command(playlist::ELEMENT, edit::CMD_GROUP + k);
+    assert_eq!(a.playlist.grouping(), Grouping::None);
+    assert!(!a.history.can_undo(), "the grouping is not the layout's");
+    let other = a.build_edit_menu("album-art");
+    assert!(!other.nodes.iter().any(|n| n.label == "Group by"));
+}
+
+#[test]
+fn the_grouping_chosen_comes_back_after_a_restart_and_the_first_load_uses_it() {
+    fake::reset();
+    let mut v = crate::playlist::view::View::default();
+    v.grouping = Grouping::Date;
+    let text = v.to_text();
+    fake::with(|h| {
+        h.view = text;
+        h.pl = (0..5).map(|i| format!("Item {i}")).collect();
+        h.pl_selected = vec![false; 5];
+        h.pl_keys = Some(vec!["k".into(); 5]);
+    });
+    let a = App::new(1.0, 1100, 700);
+    assert_eq!(a.playlist.grouping(), Grouping::Date);
+    let asked = fake::with(|h| h.calls.clone())
+        .into_iter()
+        .filter(|c| c.starts_with("pl_groups"))
+        .count();
+    assert!(asked > 0);
+    assert_eq!(
+        fake::with(|h| h.pl_group_script.clone()),
+        Grouping::Date
+            .script()
+            .expect("a key")
+            .to_str()
+            .expect("ASCII"),
+        "never the default's key first"
+    );
+}
+
+#[test]
+fn a_lost_capture_lets_go_of_a_header_press() {
+    let mut a = titled_app(10);
+    let (x, y) = head_point(&a, 3);
+    a.mouse_down(x as i32, y as i32);
+    assert_eq!(a.head_press, Some(3));
+    a.cancel_drag();
+    assert_eq!(a.head_press, None);
+    a.mouse_up(x as i32, y as i32);
+    assert!(a.pending.is_empty(), "the release after it sorts nothing");
+}

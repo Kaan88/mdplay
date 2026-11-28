@@ -36,6 +36,8 @@ pub const CMD_PASTE_RIGHT: u32 = 0x11;
 pub const CMD_PASTE_ABOVE: u32 = 0x12;
 pub const CMD_PASTE_BELOW: u32 = 0x13;
 pub const CMD_PASTE_TAB: u32 = 0x14;
+/// The playlist's "Group by" item `k` of `Grouping::ALL` is `CMD_GROUP + k` (D-058).
+pub const CMD_GROUP: u32 = 0x40;
 pub const KIND_REPLACE: u32 = 1;
 pub const KIND_LEFT: u32 = 2;
 pub const KIND_RIGHT: u32 = 3;
@@ -48,6 +50,24 @@ pub const KIND_TAB: u32 = 6;
 pub const fn element_cmd(kind: u32, index: usize) -> u32 {
     kind << 16 | (index as u32 & 0xFFFF)
 }
+/// The "Group by" submenu: every preset, the one in use checked, each run as `base + k`.
+pub(super) fn grouping_menu(now: crate::playlist::view::Grouping, base: u32) -> Level {
+    Level {
+        nodes: crate::playlist::view::Grouping::ALL
+            .iter()
+            .enumerate()
+            .map(|(k, g)| MenuNode {
+                label: g.label().to_string(),
+                hint: String::new(),
+                enabled: true,
+                checked: *g == now,
+                sep_before: k == 1,
+                kind: Entry::Command(base + k as u32),
+            })
+            .collect(),
+    }
+}
+
 /// A pane being dragged by its handle.
 #[derive(Clone, Debug)]
 pub struct EditDrag {
@@ -302,6 +322,13 @@ impl App {
             }
             CMD_UNDO => self.edit_undo(),
             CMD_REDO => self.edit_redo(),
+            // The playlist view's own choice, not the layout's: no step is recorded for it.
+            CMD_GROUP..0x50 => {
+                if let Some(g) = crate::playlist::view::Grouping::ALL.get((id - CMD_GROUP) as usize)
+                {
+                    self.set_grouping(*g);
+                }
+            }
             CMD_RESET => self.confirm_reset = true,
             CMD_DONE => self.leave_edit(),
             CMD_PASTE_LEFT | CMD_PASTE_RIGHT | CMD_PASTE_ABOVE | CMD_PASTE_BELOW
@@ -356,7 +383,7 @@ impl App {
     // ---- the layout menu ----
 
     /// The menu for `element`'s pane, as a tree of levels.
-    pub fn build_edit_menu(&self, _element: &str) -> Level {
+    pub fn build_edit_menu(&self, element: &str) -> Level {
         let free = self.lay.free_elements();
         let only = self.lay.elements().len() <= 1;
         let can_paste = self
@@ -446,23 +473,27 @@ impl App {
                 cmd("As tab", "", true, CMD_PASTE_TAB, false),
             ],
         };
-        Level {
-            nodes: vec![
-                with_free("Replace with", KIND_REPLACE, false),
-                with_free("Split left", KIND_LEFT, false),
-                with_free("Split right", KIND_RIGHT, false),
-                with_free("Split above", KIND_ABOVE, false),
-                with_free("Split below", KIND_BELOW, false),
-                with_free("Add as tab", KIND_TAB, false),
-                cmd("Cut", "", !only, CMD_CUT, true),
-                sub("Paste", paste, can_paste, false),
-                cmd("Remove", "", !only, CMD_REMOVE, false),
-                cmd("Undo", "Ctrl+Z", self.history.can_undo(), CMD_UNDO, true),
-                cmd("Redo", "Ctrl+Y", self.history.can_redo(), CMD_REDO, false),
-                cmd("Reset to default layout...", "", true, CMD_RESET, false),
-                cmd("Done editing", "", true, CMD_DONE, false),
-            ],
+        let mut nodes = vec![
+            with_free("Replace with", KIND_REPLACE, false),
+            with_free("Split left", KIND_LEFT, false),
+            with_free("Split right", KIND_RIGHT, false),
+            with_free("Split above", KIND_ABOVE, false),
+            with_free("Split below", KIND_BELOW, false),
+            with_free("Add as tab", KIND_TAB, false),
+            cmd("Cut", "", !only, CMD_CUT, true),
+            sub("Paste", paste, can_paste, false),
+            cmd("Remove", "", !only, CMD_REMOVE, false),
+            cmd("Undo", "Ctrl+Z", self.history.can_undo(), CMD_UNDO, true),
+            cmd("Redo", "Ctrl+Y", self.history.can_redo(), CMD_REDO, false),
+            cmd("Reset to default layout...", "", true, CMD_RESET, false),
+            cmd("Done editing", "", true, CMD_DONE, false),
+        ];
+        // The playlist's pane also chooses its grouping, as its header's menu does (D-058).
+        if element == playlist::ELEMENT {
+            let group = grouping_menu(self.playlist.grouping(), CMD_GROUP);
+            nodes.insert(9, sub("Group by", group, true, true));
         }
+        Level { nodes }
     }
 
     /// Opens the layout menu for the pane at a logical point; false when no pane is there.

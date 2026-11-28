@@ -168,6 +168,15 @@ No version has been released yet: rename this section when the first one is, and
   Text is drawn with its horizontal strokes on whole pixels, which makes it crisper.
 - Picking or typing a custom accent colour in Look... now makes it the accent at once, whatever
   accent was chosen before; Escape in the picker puts the old colour and accent back.
+- A column header over the playlist, each column's name over its cells. A click on one sorts the
+  playlist by that column through foobar2000, as one undo step, and a second click sorts it the
+  other way; an arrow marks the sorted column until the playlist changes. A locked playlist is not
+  sorted and the status bar says so.
+- Grouping choices: right-click the column header (or the playlist's pane in Layout Editing Mode)
+  and choose Group by: None, Artist / album (as before), Album, Artist, Directory or Date. The
+  choice is kept across restarts.
+- Internet streams and untagged files get no empty header band above them, and the track number
+  column shows nothing for them instead of `?`.
 - 883 unit tests over a fake foobar2000 host, a separate test program for the shim's own
   arithmetic, a shot runner that draws 150 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
@@ -186,8 +195,8 @@ No version has been released yet: rename this section when the first one is, and
   left of what it shows, and is drawn solid when the pointer is over it.
 - WebView panels run in foo_webview2, hosted like any Default UI element; mdplay's own WebView
   element, once planned, was dropped (D-041).
-- The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
-  yet. Tracks cannot be dragged out of mdplay; a left click on a header does not select its
+- The playlist's five columns are fixed: they cannot be resized or reordered from the header, and
+  there is no column editor yet. Tracks cannot be dragged out of mdplay; a left click on a header does not select its
   album and albums cannot be collapsed; the playing row is not scrolled into view. A cover changed
   on disk while foobar2000 runs shows after a restart, and the art column has no setting to hide or
   resize it.

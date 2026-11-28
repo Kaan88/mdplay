@@ -105,6 +105,8 @@ pub(crate) enum MenuKey {
     Playlists(u32),
     /// The toolbar's menu (D-045), by how many have opened.
     ToolItems(u32),
+    /// The playlist's column header menu (D-058), by how many have opened.
+    Head(u32),
 }
 
 impl App {

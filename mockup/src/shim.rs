@@ -179,7 +179,7 @@ impl Shim {
         let (al, tr) = (data::album(it), data::track(it));
         match script {
             "[%album artist%][ - %album%]" => format!("{} - {}", al.artist, al.title),
-            "[%discnumber%.]%tracknumber%" => format!("{:02}", it.track + 1),
+            "$if(%tracknumber%,[%discnumber%.]%tracknumber%)" => format!("{:02}", it.track + 1),
             "%title%[ // %track artist%]" => match tr.artist {
                 Some(a) => format!("{} // {}", tr.title, a),
                 None => tr.title.to_string(),
@@ -462,6 +462,7 @@ pub unsafe extern "C" fn mdp_host_pl_format_row(
 pub unsafe extern "C" fn mdp_host_pl_groups(
     _script: *const c_char,
     starts: *mut i32,
+    blank: *mut u8,
     cap: i32,
 ) -> i32 {
     let v: Vec<i32> = with(|s| {
@@ -470,12 +471,25 @@ pub unsafe extern "C" fn mdp_host_pl_groups(
             .map(|i| i as i32)
             .collect()
     });
-    if !starts.is_null() && cap > 0 {
+    if cap > 0 {
         for (k, st) in v.iter().take(cap as usize).enumerate() {
-            unsafe { starts.add(k).write(*st) };
+            // Every mockup album is tagged: no blank group (D-058).
+            unsafe {
+                if !starts.is_null() {
+                    starts.add(k).write(*st);
+                }
+                if !blank.is_null() {
+                    blank.add(k).write(0);
+                }
+            }
         }
     }
     v.len() as i32
+}
+/// The mockup does not sort (D-058): its playlist is fixed data. Answers "nothing to sort".
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_pl_sort(_script: *const c_char, _descending: i32) -> i32 {
+    0
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_group_text(
@@ -740,6 +754,17 @@ pub unsafe extern "C" fn mdp_host_look_set(value: *const c_char) {
     let v = unsafe { text_of(value) }.unwrap_or_default();
     with(|s| s.look = v);
 }
+/// The playlist view's choices (D-058): not kept by the mockup, so every run starts grouped.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_view_get(buf: *mut c_char, cap: i32) -> i32 {
+    if buf.is_null() || cap <= 0 {
+        return -1;
+    }
+    unsafe { buf.write(0) };
+    0
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_view_set(_value: *const c_char) {}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_log(text: *const c_char) {
     if let Some(t) = unsafe { text_of(text) } {

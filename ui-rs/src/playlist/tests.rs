@@ -504,9 +504,10 @@ fn columns_share_the_width_fixed_first_then_flex_by_weight() {
         assert!((w[0].0 + w[0].1 - w[1].0).abs() < 1e-3, "contiguous: {s:?}");
     }
     assert_eq!(s[0], (0.0, 24.0), "Playing");
-    assert_eq!(s[2].1, 44.0, "Track no");
-    assert_eq!(s[4].1, 56.0, "Duration");
-    let rest = 800.0 - 24.0 - 44.0 - 56.0;
+    // Wide enough for their names in the column header (D-058).
+    assert_eq!(s[2].1, 60.0, "Track no");
+    assert_eq!(s[4].1, 64.0, "Duration");
+    let rest = 800.0 - 24.0 - 60.0 - 64.0;
     assert!((s[1].1 - rest / 2.4).abs() < 1e-3, "{s:?}");
     assert!((s[3].1 - rest * 1.4 / 2.4).abs() < 1e-3, "{s:?}");
     let total: f32 = s.iter().map(|x| x.1).sum();
@@ -539,8 +540,8 @@ fn columns_that_do_not_fit_keep_their_minimum_and_are_cut_at_the_edge() {
     let s = columns::spans(&COLUMNS, 10.0, 150.0);
     assert_eq!(s[0], (10.0, 24.0));
     assert_eq!(s[1], (34.0, FLEX_MIN), "flex kept at its minimum");
-    assert_eq!(s[2], (82.0, 44.0));
-    assert_eq!(s[3], (126.0, 34.0), "cut at the edge");
+    assert_eq!(s[2], (82.0, 60.0));
+    assert_eq!(s[3], (142.0, 18.0), "cut at the edge");
     assert_eq!(s[4], (160.0, 0.0), "wholly past the edge");
     for (x, w) in &s {
         assert!(*w >= 0.0 && x + w <= 160.0 + 1e-3, "{s:?}");
@@ -1846,4 +1847,249 @@ fn showing_the_playing_row_centres_it_only_when_it_was_off_screen() {
     for row in first..first + shown {
         assert!(!pl.title(row).is_empty(), "row {row} is blank");
     }
+}
+
+// ---- blank groups, the grouping and the column header (D-058) ----
+
+#[test]
+fn a_blank_group_has_no_header_and_no_pads() {
+    // Two streams, an album of two, then one untagged file: only the album has a header.
+    let m = RowMap::with_blanks(5, vec![0, 2, 4], &[true, false, true], 3).expect("a valid map");
+    assert_eq!(
+        m.rows(),
+        2 + 1 + 3 + 1,
+        "streams, header and a padded album, the file"
+    );
+    assert_eq!(m.row(0), Some(Row::Item(0)));
+    assert_eq!(m.row(1), Some(Row::Item(1)));
+    assert_eq!(m.row(2), Some(Row::Header(1)));
+    assert_eq!(m.row(3), Some(Row::Item(2)));
+    assert_eq!(m.row(4), Some(Row::Item(3)));
+    assert_eq!(m.row(5), Some(Row::Pad(1)));
+    assert_eq!(m.row(6), Some(Row::Item(4)));
+    assert_eq!(m.row(7), None);
+    for i in 0..5 {
+        assert_eq!(m.row(m.row_of(i)), Some(Row::Item(i)), "item {i}");
+    }
+    assert!(!m.is_start(0) && m.is_start(2) && !m.is_start(4));
+    assert!(!m.is_headed(0) && m.is_headed(1) && !m.is_headed(2) && !m.is_headed(3));
+    assert!(m.has_groups());
+    // A missing flag is no blank; an extra one is ignored.
+    assert_eq!(
+        RowMap::with_blanks(5, vec![0, 2], &[false], 0),
+        RowMap::grouped(5, vec![0, 2], 0)
+    );
+    assert_eq!(
+        RowMap::with_blanks(5, vec![0, 2], &[false, false, true], 0),
+        RowMap::grouped(5, vec![0, 2], 0)
+    );
+}
+
+#[test]
+fn a_playlist_of_blank_groups_is_the_flat_view() {
+    let m = RowMap::with_blanks(8, vec![0], &[true], 5).expect("a valid map");
+    assert_eq!(m, RowMap::flat(8));
+    assert!(!m.has_groups(), "no cover column either");
+}
+
+#[test]
+fn streams_load_with_no_header_band_and_ask_no_header_text() {
+    items(6);
+    fake::with(|h| {
+        h.pl_keys = Some(
+            ["", "", "Album", "Album", "", ""]
+                .map(String::from)
+                .to_vec(),
+        )
+    });
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    // Wide enough for covers: the album alone gets a header and pads to the cover's height.
+    assert_eq!(
+        pl.rows(),
+        2 + 1 + ART_ROWS + 2,
+        "one header, for the album alone"
+    );
+    assert_eq!(
+        pl.row_kind_at(rect(), 10.0, 1.0),
+        Some(Row::Item(0)),
+        "the first row is the first stream, not an empty header"
+    );
+    assert_eq!(
+        calls_of("pl_gtext"),
+        ["pl_gtext 2"],
+        "the album's text alone"
+    );
+}
+
+#[test]
+fn no_grouping_asks_for_no_groups_and_draws_flat() {
+    items(6);
+    group_keys(3);
+    let mut pl = Playlist::default();
+    assert!(pl.set_grouping(view::Grouping::None));
+    assert!(!pl.set_grouping(view::Grouping::None), "no change");
+    pl.load(Some(rect()));
+    assert!(calls_of("pl_groups").is_empty());
+    assert!(calls_of("pl_gtext").is_empty());
+    assert_eq!(pl.rows(), 6);
+}
+
+#[test]
+fn a_new_grouping_asks_for_its_own_key_and_drops_the_old_headers() {
+    items(6);
+    group_keys(3);
+    let album = view::Grouping::Album.script().expect("a key");
+    fake::with(|h| {
+        h.pl_group_keys.insert(
+            album.to_str().expect("ASCII").to_string(),
+            ["A", "A", "A", "A", "B", "B"].map(String::from).to_vec(),
+        )
+    });
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    let first = fake::with(|h| h.pl_group_script.clone());
+    assert_eq!(
+        first,
+        view::Grouping::ArtistAlbum
+            .script()
+            .expect("a key")
+            .to_str()
+            .expect("ASCII")
+    );
+    assert_eq!(pl.head(3), "Album 1");
+    assert!(pl.set_grouping(view::Grouping::Album));
+    assert_eq!(pl.head(3), "", "the old header text is gone");
+    pl.load(Some(rect()));
+    assert_eq!(
+        fake::with(|h| h.pl_group_script.clone()),
+        album.to_str().expect("ASCII")
+    );
+    assert_eq!(pl.rows(), 2 * (1 + ART_ROWS), "two groups by album, padded");
+    assert_eq!(
+        pl.row_kind_at(rect(), 10.0, (1 + ART_ROWS) as f32 * ROW_H + 1.0),
+        Some(Row::Header(1))
+    );
+}
+
+#[test]
+fn every_grouping_but_none_has_a_key_and_no_part_formats_a_question_mark() {
+    for g in view::Grouping::ALL {
+        let Some(s) = g.script() else {
+            assert_eq!(g, view::Grouping::None);
+            continue;
+        };
+        let s = s.to_str().expect("ASCII");
+        // foobar2000 reads `//` as the start of a comment: a `file://` or `://` in a script cut it
+        // off and every key formatted empty (seen in the testbed, D-059).
+        assert!(!s.contains("//"), "{g:?}: {s}");
+        // Every field sits in brackets or under an $if: nothing bare to answer `?` when missing.
+        let mut depth = 0i32;
+        let mut cond = 0i32;
+        let b = s.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            match b[i] {
+                b'[' => depth += 1,
+                b']' => depth -= 1,
+                b'$' if s[i..].starts_with("$if(") => cond += 1,
+                b'%' => {
+                    let end = s[i + 1..].find('%').expect("a closed field") + i + 1;
+                    assert!(depth > 0 || cond > 0, "{g:?}: a bare field in {s}");
+                    i = end;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+}
+
+#[test]
+fn the_track_number_column_shows_nothing_without_a_track_number() {
+    assert_eq!(SCRIPTS[1], columns::TRACK);
+    let t = columns::TRACK.to_str().expect("ASCII");
+    assert!(t.starts_with("$if(%tracknumber%,"), "{t}");
+    // Every column but the playing mark sorts, and by a script of its own.
+    for c in COLUMNS {
+        assert_eq!(
+            c.sort.is_some(),
+            matches!(c.cell, columns::Cell::Text(_)),
+            "{}",
+            c.name
+        );
+    }
+}
+
+#[test]
+fn the_view_text_keeps_the_grouping_and_what_it_does_not_know() {
+    use view::{Grouping, View};
+    let mut v = View::default();
+    assert_eq!(
+        v.grouping,
+        Grouping::ArtistAlbum,
+        "today's grouping is the default"
+    );
+    for g in Grouping::ALL {
+        v.grouping = g;
+        assert_eq!(View::parse(&v.to_text()).grouping, g);
+    }
+    let v = View::parse("mdplay-view 1\ngroup album\ncolumns 3 1 2\n");
+    assert_eq!(v.grouping, Grouping::Album);
+    assert!(v.to_text().contains("columns 3 1 2"), "{}", v.to_text());
+    // Anything it cannot read is the default.
+    for bad in [
+        "",
+        "mdplay-view 1\ngroup sideways\n",
+        "mdplay-look 1\ngroup album\n",
+        "garbage",
+    ] {
+        assert_eq!(View::parse(bad).grouping, Grouping::ArtistAlbum, "{bad:?}");
+    }
+    let long = format!("mdplay-view 1\ngroup album\n{}", "x".repeat(view::MAX_TEXT));
+    assert_eq!(View::parse(&long).grouping, Grouping::ArtistAlbum);
+}
+
+#[test]
+fn the_column_header_takes_the_top_when_there_is_room_and_its_columns_sit_over_the_cells() {
+    let (head, rows) = split_head(Rect::new(10.0, 20.0, 400.0, 300.0));
+    assert_eq!(head, Some(Rect::new(10.0, 20.0, 400.0, HEAD_H)));
+    assert_eq!(rows, Rect::new(10.0, 20.0 + HEAD_H, 400.0, 300.0 - HEAD_H));
+    // Too short for a header and a row: all rows.
+    let short = Rect::new(0.0, 0.0, 400.0, HEAD_H + ROW_H - 1.0);
+    assert_eq!(split_head(short), (None, short));
+    items(3);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    let spans = columns::spans(&COLUMNS, rect().x, rect().w);
+    for (k, &(sx, sw)) in spans.iter().enumerate() {
+        assert_eq!(pl.head_column_at(rect(), sx + sw / 2.0), Some(k));
+    }
+    assert_eq!(pl.head_column_at(rect(), rect().right() + 1.0), None);
+}
+
+#[test]
+fn the_sorted_column_draws_its_arrow_and_only_while_it_is_sorted() {
+    items(3);
+    let mut pl = Playlist::default();
+    pl.load(Some(rect()));
+    let draw = |pl: &Playlist| {
+        let mut bmp = Bitmap::new(W as u32, HEAD_H as u32 + 30);
+        let mut gfx = Gfx::new();
+        {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let head = Rect::new(0.0, 0.0, W, HEAD_H);
+            let list = Rect::new(0.0, HEAD_H, W, 30.0);
+            pl.paint_head(&mut p, head, list, &crate::theme::Skin::classic(), None);
+        }
+        bmp.pixels
+    };
+    let plain = draw(&pl);
+    assert!(pl.set_sorted(Some((4, false))));
+    let up = draw(&pl);
+    assert!(pl.set_sorted(Some((4, true))));
+    let down = draw(&pl);
+    assert!(plain != up && up != down && plain != down);
+    assert!(pl.set_sorted(None));
+    assert_eq!(draw(&pl), plain);
 }

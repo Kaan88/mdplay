@@ -1215,6 +1215,16 @@ fn playlist_area(a: &App) -> Rect {
         .expect("the default layout has a playlist")
 }
 
+/// The playlist's body: its column header (D-058) and its rows below it, the area under the tab
+/// strip or the edit band.
+fn playlist_body(a: &App) -> Rect {
+    let rows = playlist_area(a);
+    match a.playlist_head_rect() {
+        Some(h) => Rect::new(rows.x, h.y, rows.w, rows.bottom() - h.y),
+        None => rows,
+    }
+}
+
 /// The middle of a row, in pixels as a posted message would carry it.
 fn row_point(a: &App, row: usize) -> (i32, i32) {
     let r = playlist_area(a);
@@ -2756,6 +2766,8 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
             "Cut",
             "Paste",
             "Remove",
+            // The playlist's own choice (D-058).
+            "Group by",
             "Undo",
             "Redo",
             "Reset to default layout...",
@@ -3392,10 +3404,12 @@ fn edit_chips_do_not_cover_pane_content_with_or_without_playlist_tabs() {
                 p.bar
             };
             let view = a.edit_view().unwrap();
-            let body = playlist_area(&a);
+            let rows = playlist_area(&a);
+            // The column header and the rows below it (D-058): the band ends where it starts.
+            let body = playlist_body(&a);
             assert_eq!(a.pls_strip_rect().is_some(), tabs);
             assert_eq!(
-                a.playlist.row_kind_at(body, body.x + 40.0, body.y + 2.0),
+                a.playlist.row_kind_at(rows, rows.x + 40.0, rows.y + 2.0),
                 Some(playlist::rows::Row::Header(0))
             );
             let chip = chip_of(&a, "playlist");
@@ -3413,8 +3427,8 @@ fn edit_chips_do_not_cover_pane_content_with_or_without_playlist_tabs() {
                 }
             }
             assert!(
-                ((body.y + 4.0) as usize..(body.y + 18.0) as usize).any(|y| {
-                    ((body.x + 12.0) as usize..(body.x + 130.0) as usize)
+                ((rows.y + 4.0) as usize..(rows.y + 18.0) as usize).any(|y| {
+                    ((rows.x + 12.0) as usize..(rows.x + 130.0) as usize)
                         .any(|x| bitmap_rgb(a.bitmap(), x, y) != p.page)
                 }),
                 "the first album header is painted below the band"
@@ -3970,7 +3984,12 @@ fn the_tabs_beside_the_chip_share_its_middle_and_end_inside_the_band() {
     assert!((tabs.cy() - chip.cy()).abs() < 0.01, "{tabs:?} {chip:?}");
     let pane = a.playlist_element_rect().expect("a playlist");
     assert!(tabs.bottom() <= pane.y + dock::CHIP_BAND);
-    assert_eq!(playlist_area(&a).y, pane.y + dock::CHIP_BAND);
+    // The playlist's body, its column header first (D-058), starts where the band ends.
+    assert_eq!(playlist_body(&a).y, pane.y + dock::CHIP_BAND);
+    assert_eq!(
+        playlist_area(&a).y,
+        pane.y + dock::CHIP_BAND + playlist::HEAD_H
+    );
 }
 
 #[test]

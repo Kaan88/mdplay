@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 155] = [
+const NAMES: [&str; 169] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -42,6 +42,19 @@ const NAMES: [&str; 155] = [
     "playlist-page-down",
     "playlist-now-playing",
     "playlist-shift-range",
+    "playlist-head-light",
+    "playlist-head-150",
+    "playlist-sorted-asc",
+    "playlist-sorted-desc",
+    "playlist-sort-locked",
+    "playlist-head-menu",
+    "playlist-group-none",
+    "playlist-group-album",
+    "playlist-group-artist",
+    "playlist-group-directory",
+    "playlist-group-date",
+    "playlist-streams",
+    "playlist-streams-mixed",
     "playlist-art",
     "playlist-art-scrolled",
     "playlist-art-pending",
@@ -70,6 +83,7 @@ const NAMES: [&str; 155] = [
     "playlists-manager-move",
     "layout-edit",
     "layout-edit-menu",
+    "layout-edit-menu-group",
     "layout-edit-drag",
     "layout-edit-confirm",
     "layout-edit-150",
@@ -311,6 +325,36 @@ fn grouped_playlist(selected: &[usize], focus: i32, playing: i32) {
         }
         let n = h.pl.len();
         h.pl_keys = Some(keys);
+        // The other grouping presets' keys, as foobar2000 would format them (D-058): Grouper's
+        // album has no date, so by date it is a blank group with no header.
+        let preset = |g: crate::playlist::view::Grouping| {
+            g.script()
+                .expect("a grouping")
+                .to_str()
+                .expect("ASCII")
+                .to_string()
+        };
+        use crate::playlist::view::Grouping as G;
+        for (g, f) in [
+            (G::Album, 0usize),
+            (G::Artist, 1),
+            (G::Directory, 2),
+            (G::Date, 3),
+        ] {
+            let keys = ALBUMS
+                .iter()
+                .flat_map(|(artist, date, album)| {
+                    let k = match f {
+                        0 => album.to_string(),
+                        1 => artist.to_string(),
+                        2 => format!("D:\\Music\\{artist}\\{album}"),
+                        _ => date.to_string(),
+                    };
+                    std::iter::repeat_n(k, 10)
+                })
+                .collect();
+            h.pl_group_keys.insert(preset(g), keys);
+        }
         h.pl_selected = vec![false; n];
         for i in selected {
             h.pl_selected[*i] = true;
@@ -318,6 +362,84 @@ fn grouped_playlist(selected: &[usize], focus: i32, playing: i32) {
         h.pl_focus = focus;
         h.pl_playing = playing;
     });
+}
+
+/// A radio playlist of made-up internet streams (D-058): no tags, so every column but the title
+/// formats empty (the track number too, with no `?`), and every group key is empty. `album`
+/// puts a tagged album of four tracks before them.
+fn stream_playlist(album: bool, playing: i32) {
+    const STREAMS: [&str; 8] = [
+        "Example Radio One Web",
+        "Made-up Jazz Lounge HD",
+        "Test Stream Classics",
+        "Sample FM Eighties",
+        "Placeholder Ambient 24/7",
+        "Demo Talk Radio",
+        "Fixture Beats Live",
+        "Generated Folk Hour",
+    ];
+    fake::with(|h| {
+        h.pl.clear();
+        h.pl_cols.clear();
+        let mut keys = Vec::new();
+        if album {
+            for t in 1..=4 {
+                h.pl.push(format!("Nadia Reid - Song {t}"));
+                keys.push("Nadia Reid - [2017] Preservation".to_string());
+                put_cells(
+                    h,
+                    [
+                        "Nadia Reid - Preservation".into(),
+                        format!("{t}"),
+                        format!("Song number {t} of Preservation"),
+                        length(t),
+                    ],
+                );
+            }
+        }
+        for s in STREAMS {
+            h.pl.push(s.to_string());
+            keys.push(String::new());
+            put_cells(h, [String::new(), String::new(), s.into(), String::new()]);
+        }
+        let n = h.pl.len();
+        h.pl_keys = Some(keys);
+        h.pl_selected = vec![false; n];
+        h.pl_focus = -1;
+        h.pl_playing = playing;
+    });
+}
+
+/// The column header's rectangle for column `k` of the app's playlist (D-058).
+fn head_cell(a: &App, k: usize) -> Rect {
+    let head = a.playlist_head_rect().expect("the column header shows");
+    let list = a.playlist_rect().expect("a playlist");
+    let x = (head.x..head.right())
+        .step_by_f32()
+        .find(|x| a.playlist.head_column_at(list, *x) == Some(k))
+        .expect("the column has a header");
+    let end = (x..head.right())
+        .step_by_f32()
+        .find(|x| a.playlist.head_column_at(list, *x) != Some(k))
+        .unwrap_or(head.right());
+    Rect::new(x, head.y, end - x, head.h)
+}
+
+/// Whole logical pixels from a range's start up to its end, for scanning a row of the header.
+trait StepF32 {
+    fn step_by_f32(self) -> std::vec::IntoIter<f32>;
+}
+
+impl StepF32 for std::ops::Range<f32> {
+    fn step_by_f32(self) -> std::vec::IntoIter<f32> {
+        let mut v = Vec::new();
+        let mut x = self.start;
+        while x < self.end {
+            v.push(x);
+            x += 1.0;
+        }
+        v.into_iter()
+    }
 }
 
 /// A grouped playlist whose albums carry covers (D-021): one full album, two short ones that are
@@ -852,7 +974,7 @@ fn the_shots_render_and_each_state_looks_different() {
         .expect("the format"),
     );
     let r = a.playlist_rect().expect("the layout has a playlist");
-    assert!(r.w < 24.0 + 44.0 + 56.0 + 2.0 * crate::playlist::columns::FLEX_MIN + 16.0);
+    assert!(r.w < 24.0 + 60.0 + 64.0 + 2.0 * crate::playlist::columns::FLEX_MIN + 16.0);
     shot("playlist-grouped-narrow", &mut a);
 
     // The grouped view at 150%.
@@ -915,6 +1037,97 @@ fn the_shots_render_and_each_state_looks_different() {
     assert!(a.playlist.scroll_by(-1000.0, r));
     a.reload_playlist();
     shot("playlist-shift-range", &mut a);
+
+    // The column header (D-058) on the light scheme: each column's name over its cells, the
+    // numbers' names right-aligned as the numbers are, the cover column's header blank.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| l.base.scheme = Scheme::Light);
+    assert!(a.playlist_head_rect().is_some());
+    shot("playlist-head-light", &mut a);
+
+    // And at 150%, sorted by Track no descending: the arrow at its column's right end.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1650, 1050, 1.5);
+    a.playlist.set_sorted(Some((2, true)));
+    shot("playlist-head-150", &mut a);
+
+    // A click on Title / track artist sorts the playlist by it (D-058): foobar2000's order,
+    // ascending, the arrow up on that column, its name in the text colour.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(40, &[3], 3, 1);
+    let mut a = new_app(1100, 700, 1.0);
+    let t = head_cell(&a, 3);
+    click_actions(&mut a, t.cx(), t.cy());
+    assert_eq!(a.playlist.sorted(), Some((3, false)));
+    shot("playlist-sorted-asc", &mut a);
+    // A second click on it: descending, the arrow down.
+    click_actions(&mut a, t.cx(), t.cy());
+    assert_eq!(a.playlist.sorted(), Some((3, true)));
+    shot("playlist-sorted-desc", &mut a);
+
+    // A locked playlist refuses the sort: no arrow, and the status bar says why.
+    host(Some((61.0, 245.0, false)));
+    active_playlist(40, &[3], 3, 1);
+    fake::with(|h| h.pl_sort_answer = Some(-1));
+    let mut a = new_app(1100, 700, 1.0);
+    let t = head_cell(&a, 3);
+    click_actions(&mut a, t.cx(), t.cy());
+    assert_eq!(a.playlist.sorted(), None);
+    assert_eq!(a.status_text(), plhead::LOCKED_NOTE);
+    shot("playlist-sort-locked", &mut a);
+
+    // The header's right-click menu on Artist/album, its Group by open: the presets, Artist /
+    // album checked.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let t = head_cell(&a, 1);
+    right_click_at(&mut a, t.cx(), t.cy(), false);
+    a.paint();
+    let group = cascade(&a).menu(0).expect("the top level").row_rect(2);
+    click_actions(&mut a, group.cx(), group.cy());
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "Group by opened");
+    let album = cascade(&a).menu(1).expect("Group by").row_rect(2);
+    hover_at(&mut a, album.cx(), album.cy());
+    shot("playlist-head-menu", &mut a);
+
+    // Each grouping preset over the six albums (D-058); Artist / album is `playlist-grouped`.
+    use crate::playlist::view::Grouping;
+    for (g, name) in [
+        (Grouping::None, "playlist-group-none"),
+        (Grouping::Album, "playlist-group-album"),
+        (Grouping::Artist, "playlist-group-artist"),
+        (Grouping::Directory, "playlist-group-directory"),
+        (Grouping::Date, "playlist-group-date"),
+    ] {
+        host(Some((61.0, 245.0, false)));
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        let mut a = new_app(1100, 700, 1.0);
+        a.set_grouping(g);
+        assert_eq!(a.playlist.grouping(), g);
+        shot(name, &mut a);
+    }
+
+    // A radio playlist of streams (D-058): no header band over them, no `?` in the track column,
+    // and no cover column, since no group has a header.
+    host(Some((61.0, 245.0, false)));
+    stream_playlist(false, 2);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("a playlist");
+    assert_eq!(
+        a.playlist.row_kind_at(r, r.x + 40.0, r.y + 2.0),
+        Some(crate::playlist::rows::Row::Item(0))
+    );
+    shot("playlist-streams", &mut a);
+    // An album before the streams: its header and cover column, the streams after it headerless.
+    host(Some((61.0, 245.0, false)));
+    stream_playlist(true, 6);
+    let mut a = new_app(1100, 700, 1.0);
+    shot("playlist-streams-mixed", &mut a);
 
     // The covers (D-021): a full album, a one-track one and a three-track one padded, an album with
     // no art (a blank column), a wide cover letterboxed in its square, a transparent PNG, a playing
@@ -1085,7 +1298,8 @@ fn the_shots_render_and_each_state_looks_different() {
     grouped_playlist(&[13, 14], 14, 12);
     let mut a = new_app(1100, 700, 1.0);
     let r = a.playlist_rect().expect("a playlist");
-    let from = a.playlist.item_rect(r, 14).expect("item 14 on screen");
+    // Item 13, the first of the two: the column header (D-058) leaves item 14 under the edge.
+    let from = a.playlist.item_rect(r, 13).expect("item 13 on screen");
     let to = a.playlist.item_rect(r, 5).expect("item 5 on screen");
     let (x, y) = (from.x + 300.0, from.cy());
     a.mouse_move(x as i32, y as i32, false);
@@ -1210,6 +1424,9 @@ fn the_shots_render_and_each_state_looks_different() {
     // line.
     let mut a = tabs_app(0);
     let r = a.playlist_rect().expect("a playlist");
+    // Two rows down, so the column header (D-058) and the strip leave item 13 whole on screen.
+    a.playlist.scroll_by(2.0, r);
+    a.reload_playlist();
     let from = a.playlist.item_rect(r, 13).expect("item 13 on screen");
     let t = tab_of(&a, 3);
     let (x, y) = (from.x + 300.0, from.cy());
@@ -1296,6 +1513,23 @@ fn the_shots_render_and_each_state_looks_different() {
     let props = a.edit_cascade().menu(1).expect("Split right").row_rect(0);
     hover_at(&mut a, props.cx(), props.cy());
     shot("layout-edit-menu", &mut a);
+
+    // The layout menu on the playlist with its Group by open (D-058): the same presets as the
+    // header's menu, Artist / album checked.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    let r = a.playlist_rect().expect("the layout has a playlist");
+    right_click_at(&mut a, r.x + 140.0, r.y + 90.0, false);
+    a.paint();
+    let group = a.edit_cascade().menu(0).expect("the top level").row_rect(9);
+    click_actions(&mut a, group.cx(), group.cy());
+    a.paint();
+    assert_eq!(a.edit_cascade().levels(), 2, "Group by opened");
+    let date = a.edit_cascade().menu(1).expect("Group by").row_rect(5);
+    hover_at(&mut a, date.cx(), date.cy());
+    shot("layout-edit-menu-group", &mut a);
 
     // "Album art" held by its chip over the right half of the tab stack: the preview shows where
     // it would land.

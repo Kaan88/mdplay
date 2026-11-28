@@ -920,6 +920,18 @@ fn run_actions() {
                 Action::PlAdd(paths, to) => {
                     host::pl_add_paths(&paths, to);
                 }
+                Action::PlSort(col, desc) => {
+                    // An event latched before the sort is not taken for the sort's own reorder.
+                    deliver_latched();
+                    let answer = crate::playlist::columns::COLUMNS
+                        .get(col)
+                        .and_then(|c| c.sort)
+                        .map_or(host::Sorted::Failed, |s| host::pl_sort(s, desc));
+                    // foobar2000 reports the reorder inside the call; the arrow comes after it,
+                    // so that event does not take it away (D-058).
+                    deliver_latched();
+                    with_app(|a| a.sort_done(col, desc, answer));
+                }
                 Action::PlsActivate(i) => host::pls_activate(i),
                 Action::PlsCreate(at) => {
                     host::pls_create(at);

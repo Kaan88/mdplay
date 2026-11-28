@@ -2,6 +2,9 @@
 //! and how many blank rows follow a short album. Pure: built from the group start items the shim
 //! answered, and nothing is kept per item, so a 100 000-item playlist in 8 000 albums is the 8 000
 //! starts plus one row number per group. Every lookup is a binary search.
+//!
+//! A group whose key formatted empty (a run of streams, of untagged files) is *blank* (D-058): it
+//! has no header row and no pad rows, its items follow the group before it directly.
 
 /// What a row of the view shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +27,8 @@ pub struct RowMap {
     starts: Vec<usize>,
     /// The first row of each group, so a group's rows are one range lookup. One entry per group.
     first: Vec<usize>,
+    /// Whether each group has a header (and pads): false for a blank group. One entry per group.
+    headed: Vec<bool>,
     /// Rows every group has under its header at least: 0 is the map of a view without covers.
     min_rows: usize,
 }
@@ -35,6 +40,7 @@ impl RowMap {
             count,
             starts: Vec::new(),
             first: Vec::new(),
+            headed: Vec::new(),
             min_rows: 0,
         }
     }
@@ -43,7 +49,22 @@ impl RowMap {
     /// tall. None unless the first starts at item 0, they strictly ascend and all are items of the
     /// playlist; an empty playlist has no groups. `min_rows == 0` is the map of a view without an
     /// art column, exactly as before D-021.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn grouped(count: usize, starts: Vec<usize>, min_rows: usize) -> Option<RowMap> {
+        let blank = vec![false; starts.len()];
+        RowMap::with_blanks(count, starts, &blank, min_rows)
+    }
+
+    /// As [`grouped`](Self::grouped), with the groups `blank` marks drawn with no header and no
+    /// pads (D-058): a blank group's items follow the rows before it. `blank` holds one flag per
+    /// start (a missing one is not blank, an extra one is ignored). A map whose every group is blank
+    /// is the flat view, so a playlist of streams has no headers and no cover column at all.
+    pub fn with_blanks(
+        count: usize,
+        starts: Vec<usize>,
+        blank: &[bool],
+        min_rows: usize,
+    ) -> Option<RowMap> {
         if count == 0 {
             return starts.is_empty().then(|| RowMap::flat(0));
         }
@@ -53,18 +74,45 @@ impl RowMap {
         {
             return None;
         }
+        let headed: Vec<bool> = (0..starts.len())
+            .map(|g| !blank.get(g).copied().unwrap_or(false))
+            .collect();
+        if !headed.iter().any(|h| *h) {
+            return Some(RowMap::flat(count));
+        }
         let mut first = Vec::with_capacity(starts.len());
         let mut row = 0usize;
-        for (g, _) in starts.iter().enumerate() {
+        for (g, head) in headed.iter().enumerate() {
             first.push(row);
-            row += 1 + Self::items_in(&starts, count, g).max(min_rows);
+            let items = Self::items_in(&starts, count, g);
+            row += if *head {
+                1 + items.max(min_rows)
+            } else {
+                items
+            };
         }
         Some(RowMap {
             count,
             starts,
             first,
+            headed,
             min_rows,
         })
+    }
+
+    /// Whether group `g` has a header row (and pads): false for a blank group and for no group.
+    pub fn is_headed(&self, g: usize) -> bool {
+        self.headed.get(g).copied().unwrap_or(false)
+    }
+
+    /// The rows group `g` takes below its header row (none for a blank group): its items and pads.
+    fn body_rows(&self, g: usize) -> usize {
+        let items = Self::items_in(&self.starts, self.count, g);
+        if self.is_headed(g) {
+            1 + items.max(self.min_rows)
+        } else {
+            items
+        }
     }
 
     /// How many items group `g` holds.
@@ -77,10 +125,7 @@ impl RowMap {
     /// Rows in the view: every header, every item and every pad.
     pub fn rows(&self) -> usize {
         match self.first.last() {
-            Some(&first_last) => {
-                let g = self.starts.len() - 1;
-                first_last + 1 + Self::items_in(&self.starts, self.count, g).max(self.min_rows)
-            }
+            Some(&first_last) => first_last + self.body_rows(self.starts.len() - 1),
             None => self.count,
         }
     }
@@ -127,6 +172,9 @@ impl RowMap {
             return Some(Row::Item(r));
         };
         let at = r - self.first[g];
+        if !self.is_headed(g) {
+            return Some(Row::Item(self.starts[g] + at));
+        }
         if at == 0 {
             return Some(Row::Header(g));
         }
@@ -152,12 +200,15 @@ impl RowMap {
             .starts
             .partition_point(|&s| s <= item)
             .saturating_sub(1);
-        self.first[g] + 1 + (item - self.starts[g])
+        self.first[g] + usize::from(self.is_headed(g)) + (item - self.starts[g])
     }
 
-    /// Whether `item` is the first of its group (so a header row is right above it).
+    /// Whether `item` is the first of a group with a header, so a header row is right above it (a
+    /// blank group's first item has none, D-058).
     pub fn is_start(&self, item: usize) -> bool {
-        self.starts.binary_search(&item).is_ok()
+        self.starts
+            .binary_search(&item)
+            .is_ok_and(|g| self.is_headed(g))
     }
 
     /// The first item of group `g`, None when there is no such group.

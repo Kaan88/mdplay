@@ -120,6 +120,12 @@ component's commands, Spotify via foo_librespot.
   another playlist's tab or manager row (D-037)
 - [x] Right-click menu from `contextmenu_manager` (the playlist's, S2b)
 - [x] Playlist tabs over the view and the `playlists` manager element (D-037)
+- [x] A column header over the view, sorting by a click through foobar2000 (one undo step, a second
+      click descending, refused for a locked playlist) (D-058)
+- [x] Grouping presets (none, artist / album, album, artist, directory, date) from the header's menu
+      and the layout menu, kept in their own configuration key (D-059); no header band over streams
+      and untagged files, no `?` in Track no (D-060)
+- [ ] Column widths dragged on the header, column order (not needed now; D-058 says what it takes)
 
 ### The look (D-024), before the rest of Phase 3
 The owner's look from `mockup/html`, as a setting with their choice as the default. In order:
