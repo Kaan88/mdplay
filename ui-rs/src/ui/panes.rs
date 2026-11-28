@@ -10,7 +10,6 @@
 //! window is activated again, so a cover changed on disk shows then (D-067).
 
 use super::*;
-use crate::art::Art;
 use crate::ctxmenu::{Entry, Level, Node as MenuNode};
 use crate::host::{ArtTrack, Taken};
 use crate::look::{ART_COLUMN_DEFAULT, ArtFollows};
@@ -22,9 +21,14 @@ use std::ffi::CStr;
 pub const ART_ELEMENT: &str = "album-art";
 pub const NOW_ELEMENT: &str = "now-playing";
 
-/// A track's identity: what tells one cover's question from another.
-pub(super) const KEY_SCRIPT: &str = "%path%|%subsong%";
-const KEY_ROW: &CStr = c"%path%|%subsong%";
+/// A track's identity: its album, a tab, its file. The album part says which covers may stand in
+/// for each other while the next is on its way, and when the accent is read again (D-067).
+pub(super) const KEY_SCRIPT: &str =
+    "$replace([%album artist%]|[%album%],$char(9), )$char(9)%path%|%subsong%";
+const KEY_ROW: &CStr = c"$replace([%album artist%]|[%album%],$char(9), )$char(9)%path%|%subsong%";
+/// How long the window must have been in the background before its activation reads the
+/// covers on screen again (D-069): an Alt+Tab there and back reads nothing.
+pub const AWAY_REREAD: std::time::Duration = std::time::Duration::from_secs(5);
 /// The Album art pane's caption: the album, a tab, its artist.
 pub(super) const CAPTION_SCRIPT: &str =
     "$replace([%album%],$char(9), )$char(9)$replace([%album artist%],$char(9), )";
@@ -82,47 +86,97 @@ pub fn is_pane_cmd(id: u32) -> bool {
     (CMD_FOLLOW_PLAYING..CMD_COLUMN_SIZE + COLUMN_SIZES.len() as u32).contains(&id)
 }
 
-/// One track's cover as the panes hold it: the track it is about now (its identity, `KEY_*`),
-/// what the worker last answered and for which track, and the jobs on their way.
+/// A cover as a pane holds it: the picture (shared `Picture`, which owns the only copy of the
+/// pixels and keeps them prepared at the size last drawn), its size, the accent it gives, and a
+/// sum of its pixels so an answer with the same bytes changes nothing. `pic` is None once the
+/// pixels were let go (no pane shows them): the accent stays.
+pub struct Held {
+    pic: Option<RefCell<Picture>>,
+    pub w: u32,
+    pub h: u32,
+    accent: Option<Rgb>,
+    sum: u64,
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Held")
+            .field("w", &self.w)
+            .field("h", &self.h)
+            .field("pixels", &self.pic.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for Held {
+    fn eq(&self, o: &Held) -> bool {
+        (self.w, self.h, self.sum, self.pic.is_some()) == (o.w, o.h, o.sum, o.pic.is_some())
+    }
+}
+
+impl Eq for Held {}
+
+impl Held {
+    /// Draws the picture into `dst` (prepared once at that size, blitted after).
+    fn draw(&self, p: &mut Painter, dst: Rect, radius: f32) {
+        if let Some(pic) = &self.pic {
+            pic.borrow_mut().draw(p, dst, radius, 1.0);
+        }
+    }
+}
+
+/// A sum of a picture's bytes, to tell an answer with the same pixels from a new one.
+fn pixel_sum(rgba: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    rgba.hash(&mut h);
+    h.finish()
+}
+
+/// The album part of a track's key (`KEY_*`: the album, a tab, the file): what a cover is kept
+/// across while the next track's is on its way.
+fn album_of(key: &str) -> &str {
+    key.split_once('\t').map_or(key, |(a, _)| a)
+}
+
+/// One job asked of the shim: its id, the track, the size, and whether it answers a re-read.
+type Job = (u32, String, u32, bool);
+
+/// One track's cover as a pane holds it: the track it is about now (`KEY_*`), what the worker
+/// last answered and for which track, and the jobs on their way.
 #[derive(Default)]
 pub struct TrackArt {
     /// The track it is about now; None when there is none (stopped, nothing focused).
     key: Option<String>,
     /// The last answer: the track it was for, and its cover or None for "no art".
-    held: Option<(String, Option<Art>)>,
+    held: Option<(String, Option<Held>)>,
     /// The device size `held` was asked at.
     held_size: u32,
-    /// Jobs asked and not answered: id, track, size.
-    pending: Vec<(u32, String, u32)>,
+    /// Jobs asked and not answered.
+    pending: Vec<Job>,
     /// Ask again even for the track held (a new track's start, the window activated again).
     reread: bool,
-    /// The buffer the answers are read into.
+    /// Whether a pane shows these pixels: without one, an answer keeps only its accent.
+    keep_pixels: bool,
+    /// The buffer the answers are read into; let go once no job is on its way.
     scratch: Vec<u8>,
-    /// The held cover prepared at each pane's drawn size (shared `Picture`: scaled once, then
-    /// blitted each frame), [`PIC_ART`] and [`PIC_NOW`]; dropped when the held cover changes.
-    pics: [RefCell<Option<Picture>>; 2],
 }
-
-/// Which pane's prepared picture: the Album art pane's, the Now playing pane's.
-pub const PIC_ART: usize = 0;
-pub const PIC_NOW: usize = 1;
 
 /// What a pane draws for a track's cover.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Shown<'a> {
-    Art(&'a Art),
+    Art(&'a Held),
     /// The track has no cover (or none the worker could read).
     NoArt,
-    /// Nothing known yet: the first question is on its way.
+    /// Nothing to show yet: the first question is on its way.
     Waiting,
 }
 
 impl TrackArt {
-    /// The track it is about from now on. The cover held stays until the new one's answer comes,
-    /// so a track of the same album does not blink; with no track it is let go.
+    /// The track it is about from now on. The cover held stays until the new one's answer comes
+    /// (drawn meanwhile only for a track of the same album); with no track it is let go.
     pub fn set_key(&mut self, key: Option<String>) {
         if key.is_none() {
-            self.pics = Default::default();
             self.held = None;
             self.held_size = 0;
         }
@@ -130,98 +184,154 @@ impl TrackArt {
     }
 
     /// The next `ask` asks again for the track held: a cover changed on disk shows (D-067).
+    /// A job for the track already on its way is that fresh answer, so nothing more is asked.
     pub fn reread(&mut self) {
-        self.reread = true;
+        let key = self.key.as_deref();
+        if !self.pending.iter().any(|j| Some(j.1.as_str()) == key) {
+            self.reread = true;
+        }
     }
 
-    /// Asks the shim for the cover at `size` device px when the track has none held, one of a
-    /// smaller size, or a re-read is due, and nothing that would do is already on its way.
-    /// True when a job was asked.
+    /// Whether the pixels are wanted (a pane shows them). When not, they are let go now and any
+    /// answer keeps only its accent: the memory of a 512 px cover is not held for nothing.
+    pub fn keep_pixels(&mut self, keep: bool) {
+        self.keep_pixels = keep;
+        if !keep && let Some((_, Some(h))) = &mut self.held {
+            h.pic = None;
+        }
+    }
+
+    /// Asks the shim for the cover at `size` device px when the track has none held (its pixels
+    /// when a pane wants them), one of a smaller size, or a re-read is due, and nothing that would
+    /// do is already on its way. True when a job was asked.
     pub fn ask(&mut self, which: ArtTrack, size: u32) -> bool {
         let Some(key) = self.key.clone() else {
             return false;
         };
         let size = size.clamp(1, host::ART_SIZE_MAX);
-        let held_ok = self
-            .held
-            .as_ref()
-            .is_some_and(|(k, a)| *k == key && (a.is_none() || self.held_size >= size));
+        let held_ok = self.held.as_ref().is_some_and(|(k, a)| {
+            *k == key
+                && match a {
+                    None => true,
+                    Some(h) => self.held_size >= size && (h.pic.is_some() || !self.keep_pixels),
+                }
+        });
         if held_ok && !self.reread {
             return false;
         }
-        if self.pending.iter().any(|(_, k, s)| *k == key && *s >= size) {
+        if self.pending.iter().any(|j| j.1 == key && j.2 >= size) {
             return false;
         }
+        let reread = std::mem::take(&mut self.reread);
         match host::art_request_track(which, size) {
             Some(id) => {
-                self.pending.push((id, key, size));
-                self.reread = false;
+                self.pending.push((id, key, size, reread));
                 true
             }
-            None => false,
+            None => {
+                self.reread = reread;
+                false
+            }
         }
     }
 
-    /// Takes every answer that is in (`MDP_EV_ART`). An answer for a track it is no longer about
-    /// is dropped. True when what is drawn changed.
+    /// Takes every answer that is in (`MDP_EV_ART`). Dropped: an answer for a track it is no
+    /// longer about, and one smaller than the cover held for the same track unless it answers a
+    /// re-read (the worker runs the newest job first, so a smaller, older one can come last).
+    /// An answer with the same pixels as the held cover changes nothing. True when what is drawn
+    /// (or the accent it gives) changed.
     pub fn take(&mut self) -> bool {
         let mut changed = false;
         let mut still = Vec::new();
-        for (id, key, size) in std::mem::take(&mut self.pending) {
+        for (id, key, size, reread) in std::mem::take(&mut self.pending) {
             let need = size as usize * size as usize * 4;
             if self.scratch.len() < need {
                 self.scratch.resize(need, 0);
             }
             let (taken, w, h) = host::art_take(id, &mut self.scratch[..need]);
             let current = self.key.as_deref() == Some(key.as_str());
+            let larger_held =
+                matches!(&self.held, Some((k, Some(_))) if *k == key) && size < self.held_size;
             match taken {
-                Taken::Running => still.push((id, key, size)),
-                Taken::Done(1) if current => {
+                Taken::Running => still.push((id, key, size, reread)),
+                _ if !current || (larger_held && !reread) => {}
+                Taken::Done(1) => {
                     let n = w as usize * h as usize * 4;
-                    if w > 0 && h > 0 && n <= need {
-                        let rgba = self.scratch[..n].to_vec();
-                        self.pics = Default::default();
-                        self.held = Some((key, Some(Art { rgba, w, h, size })));
-                        self.held_size = size;
-                        changed = true;
+                    if w == 0 || h == 0 || n > need {
+                        continue;
                     }
+                    let rgba = &self.scratch[..n];
+                    let sum = pixel_sum(rgba);
+                    if let Some((k, Some(old))) = &self.held
+                        && *k == key
+                        && old.sum == sum
+                        && (old.pic.is_some() || !self.keep_pixels)
+                    {
+                        // The same picture again (a re-read of an unchanged file).
+                        self.held_size = self.held_size.max(size);
+                        continue;
+                    }
+                    let accent = mdshared_ui::cover::colors(rgba, w, h).map(|c| c.accent);
+                    let pic = self
+                        .keep_pixels
+                        .then(|| Image::new(w, h, rgba.to_vec()))
+                        .flatten()
+                        .map(|i| RefCell::new(Picture::new(i)));
+                    let held = Held {
+                        pic,
+                        w,
+                        h,
+                        accent,
+                        sum,
+                    };
+                    self.held = Some((key, Some(held)));
+                    self.held_size = size;
+                    changed = true;
                 }
-                Taken::Done(0) if current => {
+                Taken::Done(0) => {
                     let had = !matches!(&self.held, Some((k, None)) if *k == key);
-                    self.pics = Default::default();
                     self.held = Some((key, None));
                     self.held_size = size;
                     changed |= had;
                 }
-                // Another track's answer, or one the shim lost: asked again if still wanted.
+                // One the shim lost: asked again if still wanted.
                 _ => {}
             }
         }
         self.pending = still;
-        // The scratch buffer is not kept past the answers: a pane's cover can be 1 MiB.
         if self.pending.is_empty() {
             self.scratch = Vec::new();
         }
         changed
     }
 
-    /// What to draw now. While a new track's cover is on its way the last one stays.
+    /// What to draw now. While a new track's cover is on its way, the last one stays if it is of
+    /// the same album; another album's shows nothing until its answer.
     pub fn shown(&self) -> Shown<'_> {
         let Some(key) = &self.key else {
             return Shown::Waiting;
         };
         match &self.held {
-            Some((k, a)) if k == key => a.as_ref().map_or(Shown::NoArt, Shown::Art),
-            Some((_, Some(a))) if self.pending.iter().any(|(_, k, _)| k == key) => Shown::Art(a),
+            Some((k, None)) if k == key => Shown::NoArt,
+            Some((k, Some(h)))
+                if h.pic.is_some()
+                    && (k == key
+                        || album_of(k) == album_of(key)
+                            && self.pending.iter().any(|j| j.1 == *key)) =>
+            {
+                Shown::Art(h)
+            }
             _ => Shown::Waiting,
         }
     }
 
-    /// The track's key and cover once its answer is in (the accent's question, D-025).
-    pub fn answered(&self) -> Option<(&str, Option<&Art>)> {
+    /// The accent once the track's answer is in, by its album (D-025, D-067: read again only when
+    /// the album changes): the album's key, and the cover's accent (None: no colourful area, or no
+    /// cover).
+    pub fn accent(&self) -> Option<(&str, Option<Rgb>)> {
         let key = self.key.as_deref()?;
         match &self.held {
-            Some((k, a)) if k == key => Some((key, a.as_ref())),
+            Some((k, a)) if k == key => Some((album_of(key), a.as_ref().and_then(|h| h.accent))),
             _ => None,
         }
     }
@@ -235,14 +345,28 @@ impl TrackArt {
     pub fn pending_len(&self) -> usize {
         self.pending.len()
     }
+
+    /// Whether pixels are held (a test reads it).
+    #[cfg(test)]
+    pub fn has_pixels(&self) -> bool {
+        matches!(&self.held, Some((_, Some(h))) if h.pic.is_some())
+    }
+
+    #[cfg(test)]
+    pub fn held_size(&self) -> u32 {
+        self.held_size
+    }
 }
 
-/// The panes' state: the two covers they draw and the text they show.
+/// The panes' state: the covers they draw and the text they show.
 #[derive(Default)]
 pub struct Panes {
-    /// The playing track's cover: the Now playing pane's, the Album art pane's while it shows the
-    /// playing track, and the accent's when the playlist's art column has none (D-025).
+    /// The playing track's cover at the Album art pane's size: that pane's while it shows the
+    /// playing track, else (pixels let go) only the accent's when nothing else gives one (D-025).
     pub playing: TrackArt,
+    /// The playing track's cover at the Now playing pane's size (110 px): one small cover of its
+    /// own, so neither pane's prepared picture is made again at the other's size each frame.
+    pub now_art: TrackArt,
     /// The focused track's cover: the Album art pane's while it shows the selection.
     pub focus: TrackArt,
     /// Which track the Album art pane shows now; None: nothing (stopped, nothing focused).
@@ -255,23 +379,30 @@ pub struct Panes {
     /// The Now playing pane's text was not read for the playing track (it was hidden): read when
     /// it shows.
     now_stale: bool,
+    /// The Album art pane's subject, key and caption were not read (it was hidden): read when it
+    /// shows.
+    art_stale: bool,
+    /// The window is minimized or hidden: the time's event reads nothing for a window nobody
+    /// sees (D-069).
+    pub window_hidden: bool,
+    /// When the window last lost the keyboard: a short trip away re-reads nothing, and the first
+    /// report (the window's creation, with no time away) none either (D-069).
+    away_since: Option<std::time::Instant>,
 }
 
 impl Panes {
-    /// The Album art pane's prepared picture, of the track it shows.
-    fn art_pic(&self) -> &RefCell<Option<Picture>> {
-        match self.subject {
-            Some(ArtTrack::Focus) => &self.focus.pics[PIC_ART],
-            _ => &self.playing.pics[PIC_ART],
-        }
-    }
-
     /// The cover of what the Album art pane shows.
     fn art_shown(&self) -> Option<Shown<'_>> {
         match self.subject? {
             ArtTrack::Playing => Some(self.playing.shown()),
             ArtTrack::Focus => Some(self.focus.shown()),
         }
+    }
+
+    /// The accent from the playing track's cover: the Now playing pane's answer, else the Album
+    /// art pane's (or the accent-only one's).
+    pub fn accent(&self) -> Option<(&str, Option<Rgb>)> {
+        self.now_art.accent().or_else(|| self.playing.accent())
     }
 }
 
@@ -337,20 +468,32 @@ impl App {
     }
 
     /// The panes' read after a foobar2000 event (not the timer's tick): which tracks they are
-    /// about and their text while they show. The covers are asked for by the playlist's load
-    /// that follows (`panes_ask`), once the panes' sizes are known.
+    /// about and their text while they show; a hidden pane's is read when it shows
+    /// (`panes_ask`). The covers are asked for by the playlist's load that follows
+    /// (`panes_ask`), once the panes' sizes are known.
     pub(super) fn panes_read(&mut self, playing: bool) {
-        let art_pane = self.pane_rect(ART_ELEMENT).is_some();
-        let now_pane = self.pane_rect(NOW_ELEMENT).is_some();
         // The playing track: for the Now playing pane, the Album art pane, and the accent.
         let key = playing.then(|| host::format_playing(KEY_SCRIPT)).flatten();
-        self.panes.playing.set_key(key);
-        let focus = usize::try_from(host::pl_focus()).ok();
-        let subject = if art_pane {
-            self.art_subject(playing, focus.is_some())
+        self.panes.playing.set_key(key.clone());
+        self.panes.now_art.set_key(key);
+        if self.pane_rect(ART_ELEMENT).is_some() {
+            self.read_art(playing);
         } else {
-            None
-        };
+            self.panes.art_stale = true;
+        }
+        // The Now playing pane's text, while it shows; a hidden one is read when it comes back.
+        if self.pane_rect(NOW_ELEMENT).is_some() {
+            self.read_now(playing, true);
+        } else {
+            self.panes.now_stale = true;
+        }
+    }
+
+    /// The Album art pane's subject, its focused track's key and the caption.
+    fn read_art(&mut self, playing: bool) {
+        self.panes.art_stale = false;
+        let focus = usize::try_from(host::pl_focus()).ok();
+        let subject = self.art_subject(playing, focus.is_some());
         let focus_key = (subject == Some(ArtTrack::Focus))
             .then_some(focus)
             .flatten()
@@ -373,12 +516,6 @@ impl App {
             self.panes.subject = subject;
             self.panes.caption = caption;
             self.dirty = true;
-        }
-        // The Now playing pane's text, while it shows; a hidden one is read when it comes back.
-        if now_pane {
-            self.read_now(playing, true);
-        } else {
-            self.panes.now_stale = true;
         }
     }
 
@@ -406,49 +543,72 @@ impl App {
         }
     }
 
-    /// foobar2000's once-a-second playback time: the Now playing pane's moving lines, only
-    /// while it shows and a track plays (no timer of its own: a stop or pause sends none).
+    /// foobar2000's once-a-second playback time: the Now playing pane's moving lines, only while
+    /// it shows, the window can be seen and a track plays (no timer of its own: a stop or pause
+    /// sends none). Minimized or hidden, nothing is read and nothing repaints; the lines are read
+    /// when the window shows again (D-069).
     pub(super) fn panes_time(&mut self) {
         let play = self.st.play;
-        if play.playing && self.pane_rect(NOW_ELEMENT).is_some() {
-            self.read_now(true, self.panes.now_stale);
+        if !play.playing || self.pane_rect(NOW_ELEMENT).is_none() {
+            return;
         }
+        if self.panes.window_hidden {
+            self.panes.now_stale = true;
+            return;
+        }
+        self.read_now(true, self.panes.now_stale);
+    }
+
+    /// The window was minimized, hidden or shown again (win.rs, before each event and on a size
+    /// change): what the time's event reads follows it.
+    pub fn set_window_hidden(&mut self, hidden: bool) {
+        self.panes.window_hidden = hidden;
     }
 
     /// Asks for the covers the panes and the accent need at the sizes the panes are now: after
     /// an event, a resize, a tab or layout change. A pane that has come into view with its text
-    /// unread reads it here.
+    /// unread reads it here. A cover no pane shows is let go (its accent kept).
     pub(super) fn panes_ask(&mut self) {
         let scale = self.scale;
+        let playing = self.st.play.playing;
         let art_rect = self.pane_rect(ART_ELEMENT);
         let now_rect = self.pane_rect(NOW_ELEMENT);
+        if art_rect.is_some() && self.panes.art_stale {
+            self.read_art(playing);
+        }
         if now_rect.is_some() && self.panes.now_stale {
-            let playing = self.st.play.playing;
             self.read_now(playing, true);
         }
         let art_side = art_rect.map(|r| art_square(r).0.w).filter(|s| *s >= 1.0);
         let now_side = now_rect.and_then(now_cover).map(|c| c.w);
-        let mut playing_size = 0u32;
-        let mut focus_size = 0u32;
-        if let Some(s) = art_side {
-            match self.panes.subject {
-                Some(ArtTrack::Playing) => playing_size = ask_size(s, scale),
-                Some(ArtTrack::Focus) => focus_size = ask_size(s, scale),
-                None => {}
-            }
+        let subject = if art_side.is_some() {
+            self.panes.subject
+        } else {
+            None
+        };
+        let art_size = art_side.map(|s| ask_size(s, scale)).unwrap_or(0);
+        // The accent from the cover with nothing else to give it (D-025): a small one, its pixels
+        // not kept. Not while the column's own cover of the playing album is on its way, nor
+        // while the Now playing pane's gives it.
+        let accent_only = subject != Some(ArtTrack::Playing)
+            && now_side.is_none()
+            && self.look.uses_cover()
+            && self.playlist.playing_cover().is_none()
+            && !self.playlist.playing_cover_asked();
+        let p = &mut self.panes;
+        p.playing.keep_pixels(subject == Some(ArtTrack::Playing));
+        p.focus.keep_pixels(subject == Some(ArtTrack::Focus));
+        p.now_art.keep_pixels(now_side.is_some());
+        if subject == Some(ArtTrack::Playing) {
+            p.playing.ask(ArtTrack::Playing, art_size);
+        } else if accent_only {
+            p.playing.ask(ArtTrack::Playing, ACCENT_SIZE);
+        }
+        if subject == Some(ArtTrack::Focus) {
+            p.focus.ask(ArtTrack::Focus, art_size);
         }
         if let Some(s) = now_side {
-            playing_size = playing_size.max(ask_size(s, scale));
-        }
-        // The accent from the cover, with no art column to give it (D-025): a small one.
-        if playing_size == 0 && self.look.uses_cover() && self.playlist.playing_cover().is_none() {
-            playing_size = ACCENT_SIZE;
-        }
-        if playing_size > 0 {
-            self.panes.playing.ask(ArtTrack::Playing, playing_size);
-        }
-        if focus_size > 0 {
-            self.panes.focus.ask(ArtTrack::Focus, focus_size);
+            p.now_art.ask(ArtTrack::Playing, ask_size(s, scale));
         }
     }
 
@@ -456,23 +616,39 @@ impl App {
     pub(super) fn panes_art_finished(&mut self) -> bool {
         let a = self.panes.playing.take();
         let b = self.panes.focus.take();
-        a || b
+        let c = self.panes.now_art.take();
+        a || b || c
     }
 
     /// A new track started: its cover is read again even when it is the same file, so a cover
     /// changed on disk shows with the next play (D-067).
     pub(super) fn panes_new_track(&mut self) {
         self.panes.playing.reread();
+        self.panes.now_art.reread();
     }
 
-    /// The window gained the keyboard (`WM_ACTIVATE`): the backdrop's focus, and every cover on
-    /// screen read again, the panes' and the art column's, so one changed on disk while mdplay
-    /// was in the background shows now (D-067). Nothing is read when it loses the keyboard.
+    /// The window gained or lost the keyboard (`WM_ACTIVATE`): the backdrop's focus, and every
+    /// cover on screen read again, the panes' and the art column's, so one changed on disk while
+    /// mdplay was in the background shows now (D-067). Not the window's first report (its
+    /// creation), and not after less than [`AWAY_REREAD`] away (D-069).
     pub fn focus_changed(&mut self, on: bool) {
+        self.focus_changed_at(on, std::time::Instant::now());
+    }
+
+    pub(super) fn focus_changed_at(&mut self, on: bool, now: std::time::Instant) {
         let gained = on && !self.focused;
         self.set_focused(on);
-        if gained {
+        if !on {
+            if self.panes.away_since.is_none() {
+                self.panes.away_since = Some(now);
+            }
+            return;
+        }
+        let away = self.panes.away_since.take();
+        let long = away.is_some_and(|t| now.saturating_duration_since(t) >= AWAY_REREAD);
+        if gained && long {
             self.panes.playing.reread();
+            self.panes.now_art.reread();
             self.panes.focus.reread();
             self.playlist.art_reread();
             if self.reload_playlist() {
@@ -482,9 +658,9 @@ impl App {
     }
 
     /// The accent's cover when the playlist's art column has none to give (D-025): the playing
-    /// track's, once its answer is in.
-    pub(super) fn pane_cover(&self) -> Option<(&str, Option<&Art>)> {
-        self.panes.playing.answered()
+    /// track's, by its album, once its answer is in.
+    pub(super) fn pane_accent(&self) -> Option<(&str, Option<Rgb>)> {
+        self.panes.accent()
     }
 
     /// The look's cover column applied to the playlist view (D-066); true when it changed.
@@ -670,8 +846,7 @@ pub(super) fn paint_art(p: &mut Painter, r: Rect, panes: &Panes, skin: &Skin) {
         }
         Some(shown) => {
             if sq.w >= 1.0 {
-                let pic = panes.art_pic();
-                cover(p, sq, shown, pic, radius, &ART_SHADOW, skin);
+                cover(p, sq, shown, radius, &ART_SHADOW, skin);
             }
             if let Some(c) = cap {
                 let (album, artist) = &panes.caption;
@@ -685,15 +860,7 @@ pub(super) fn paint_art(p: &mut Painter, r: Rect, panes: &Panes, skin: &Skin) {
 
 /// A cover in its square: the picture fitted and centred, its shadow and corners; a field with
 /// a note when the track has none; nothing while the first answer is on its way.
-fn cover(
-    p: &mut Painter,
-    sq: Rect,
-    shown: Shown,
-    pic: &RefCell<Option<Picture>>,
-    radius: f32,
-    shade: &[Shade],
-    skin: &Skin,
-) {
+fn cover(p: &mut Painter, sq: Rect, shown: Shown, radius: f32, shade: &[Shade], skin: &Skin) {
     let k = skin.shadow
         * if skin.pal.dark {
             1.0
@@ -713,15 +880,8 @@ fn cover(
                 h.round(),
             );
             p.soft_shadow(dst, radius, shade, k);
-            // Prepared once at this size, blitted after (a pane's cover is up to 512 px).
-            let mut pic = pic.borrow_mut();
-            match pic.as_mut() {
-                Some(prepared) => prepared.draw(p, dst, radius, 1.0),
-                None => match Image::new(a.w, a.h, a.rgba.clone()) {
-                    Some(image) => pic.insert(Picture::new(image)).draw(p, dst, radius, 1.0),
-                    None => p.image(&a.rgba, a.w, a.h, dst, radius, 1.0),
-                },
-            }
+            // Prepared once at this size, blitted after.
+            a.draw(p, dst, radius);
         }
         Shown::NoArt => {
             p.rbox(sq, radius, skin.pal.field);
@@ -772,8 +932,7 @@ pub(super) fn paint_now(p: &mut Painter, r: Rect, panes: &Panes, playing: bool, 
         } else {
             1.0
         };
-        let pic = &panes.playing.pics[PIC_NOW];
-        cover(p, c, panes.playing.shown(), pic, radius, &NOW_SHADOW, skin);
+        cover(p, c, panes.now_art.shown(), radius, &NOW_SHADOW, skin);
         x = c.right() + NOW_GAP;
     }
     let w = (r.right() - NOW_PAD_X - x).max(0.0);

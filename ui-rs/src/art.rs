@@ -208,6 +208,9 @@ pub struct ArtCache {
     scratch: Vec<u8>,
     /// Keys held from before a re-read was asked for (D-067): drawn as they are, wanted again.
     stale: HashSet<String>,
+    /// RGBA bytes the column needs held at once (its albums on screen at its size), when that is
+    /// more than [`CACHE_BYTES`] (D-069): a large column at 200% does not evict what it draws.
+    budget: usize,
 }
 
 impl ArtCache {
@@ -308,6 +311,12 @@ impl ArtCache {
                 Taken::Done(1) => {
                     let n = w as usize * h as usize * 4;
                     if w > 0 && h > 0 && n <= need {
+                        // A re-read that found the same picture (D-069): nothing to install or
+                        // repaint.
+                        if self.same_art(&key, &self.scratch[..n], size) {
+                            self.stale.remove(&key);
+                            continue;
+                        }
                         let rgba = self.scratch[..n].to_vec();
                         installed |= visible(&key);
                         self.install(key, Art { rgba, w, h, size });
@@ -322,6 +331,27 @@ impl ArtCache {
         }
         self.pending = still;
         installed
+    }
+
+    /// Whether `key` holds exactly these pixels at `size` already.
+    fn same_art(&self, key: &str, rgba: &[u8], size: u32) -> bool {
+        matches!(self.entries.get(key), Some(Entry::Art(a, _)) if a.size == size && a.rgba == rgba)
+    }
+
+    /// Whether a job for `key` is on its way.
+    pub fn is_pending(&self, key: &str) -> bool {
+        self.pending.iter().any(|(_, k, _)| k == key)
+    }
+
+    /// The bytes the view needs held at once (D-069); the cache keeps at least [`CACHE_BYTES`].
+    pub fn set_budget(&mut self, bytes: usize) {
+        self.budget = bytes;
+    }
+
+    /// The bytes the cache keeps at most now (a test reads it).
+    #[cfg(test)]
+    pub fn budget(&self) -> usize {
+        self.budget.max(CACHE_BYTES)
     }
 
     /// Every key held is asked for again the next time it is wanted, and drawn as it is until its
@@ -350,7 +380,7 @@ impl ArtCache {
 
     /// Evicts the least recently drawn entry while too many bytes or too many entries are held.
     fn evict(&mut self) {
-        while self.bytes > CACHE_BYTES || self.entries.len() > CACHE_ENTRIES {
+        while self.bytes > self.budget.max(CACHE_BYTES) || self.entries.len() > CACHE_ENTRIES {
             let Some(oldest) = self
                 .entries
                 .iter()

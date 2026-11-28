@@ -342,6 +342,10 @@ impl Playlist {
             None => return false,
         };
         let vis = self.visible_groups(first, shown);
+        // Room for every album on screen at this size, the playing one and two more (D-069).
+        let albums = vis.len() + 3;
+        self.art
+            .set_budget(albums.saturating_mul(size as usize * size as usize * 4));
         let playing = self.playing_start();
         let installed = {
             let art = &mut self.art;
@@ -684,6 +688,19 @@ impl Playlist {
     /// The playing album's key and cover (D-024's accent from the album art): the thumbnail once
     /// it is in the cache, or None inside when the album is known to have no art. None in a flat
     /// view, with nothing playing, or while its cover is on its way.
+    /// Whether the column's cover of the playing album is on its way (the accent waits for it).
+    pub fn playing_cover_asked(&self) -> bool {
+        self.playing_start()
+            .and_then(|s| self.heads.get(&s))
+            .is_some_and(|k| self.art.is_pending(k))
+    }
+
+    /// The cover cache's byte bound now (a test reads it).
+    #[cfg(test)]
+    pub fn art_budget(&self) -> usize {
+        self.art.budget()
+    }
+
     pub fn playing_cover(&self) -> Option<(&str, Option<&crate::art::Art>)> {
         let key = self.heads.get(&self.playing_start()?)?;
         if key.is_empty() {

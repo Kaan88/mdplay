@@ -1614,7 +1614,13 @@ pub fn event(kind: i32, value: f64) {
     // Every event means "re-read the state"; the app diffs it and repaints if needed. A playlist
     // content change is the one that also throws away the formatted rows; the value tells an
     // item-info change from a structural one, which decides whether the menu stays open (D-020).
-    if with_app(|a| a.event(kind, value)).is_none() {
+    let hidden = !is_visible();
+    if with_app(|a| {
+        a.set_window_hidden(hidden);
+        a.event(kind, value)
+    })
+    .is_none()
+    {
         latch(kind, value);
     }
     sync_window();

@@ -965,7 +965,8 @@ header text) the cache does not hold at the current device size, calls `mdp_host
 item, ART_SIZE x scale)`: at most 8 per load, each key asked once. A new scale (`set_scale`, on a
 DPI change) makes the next load ask again at the new size; what is held draws scaled meanwhile.
 
-**The shim's job.** `mdp_host_art_request` pushes onto a LIFO queue of at most 16 (the oldest is
+**The shim's job.** A path `filesystem::g_is_remote_or_unrecognized` calls remote or unknown (a stream) is answered "no
+art" at once, so no lookup can reach the network (D-069). `mdp_host_art_request` pushes onto a LIFO queue of at most 16 (the oldest is
 dropped and its id answers unknown) and starts the worker if none runs: one `fb2k::splitTask` at
 below-normal priority, one job at a time. The worker opens `album_art_manager_v2` for the item,
 queries `cover_front` under an abort, and hands the bytes to the Rust export `mdp_ui_art_decode`,
@@ -986,7 +987,7 @@ colour.
 **The cache.** `ArtCache` is keyed by the header text and holds an entry per key: asked (with the id
 and size), a thumbnail, or missing (no art; not asked again while the entry is held). On `MDP_EV_ART` the UI
 polls every asked id; `take_finished` installs what is done and repaints only when one of them is on
-screen. Entries are evicted least recently drawn first past 4 MiB of thumbnails (about 130 covers at 100%)
+screen. Entries are evicted least recently drawn first past 4 MiB of thumbnails (about 130 covers at 100%), or past what the albums on screen and three more take at the column's device size when that is more (D-069),
 or past `CACHE_ENTRIES` entries, since a missing one costs no bytes.
 Nothing is stored across restarts. `mark_stale` (on the window's activation, D-067) makes every key
 held wanted again: drawn as it is, asked again when next on screen, its answer replacing it (a
@@ -994,25 +995,32 @@ held wanted again: drawn as it is, asked again when next on screen, its answer r
 
 ## The Album art and Now playing panes
 
-D-066, D-067, D-068. Code: `ui-rs/src/ui/panes.rs` (state, reads, menus, paint), its tests in
-`ui/panes_tests.rs`; `art.rs` (`contain`, `ArtCache::mark_stale`); the shim's
+D-066 to D-069. Code: `ui-rs/src/ui/panes.rs` (state, reads, menus, paint), its tests in
+`ui/panes_tests.rs`; `art.rs` (`contain`, `ArtCache::mark_stale`, its budget); the shim's
 `mdp_host_art_request_track` in `host.cpp`.
 
-**State.** `Panes` holds two `TrackArt`s, the playing track's and the focused one's, plus the Album
-art pane's subject and caption and the Now playing pane's five lines. A `TrackArt` knows the track
-it is about now (`%path%|%subsong%`), the last answer and the track it was for, the jobs on their
-way, and whether a re-read is due. `shown()` is the cover, "no art", or nothing yet; the last cover
-stays while the next track's is on its way.
+**State.** `Panes` holds three `TrackArt`s: the playing track's at the Album art pane's size (also
+the accent's when nothing else gives one), the playing track's at the Now playing pane's size, and
+the focused one's; plus the Album art pane's subject and caption and the Now playing pane's five
+lines. A `TrackArt` knows the track it is about now (`album<tab>path|subsong`), the last answer
+(`Held`: the shared `Picture` owning the only copy of the pixels, the accent read when it came, a
+sum of the bytes) and the track it was for, the jobs on their way, whether a re-read is due and
+whether a pane wants its pixels (when none does they are let go, the accent kept). `shown()` is the
+cover, "no art", or nothing yet; the last cover stays while the next track's is on its way only for
+the same album. A smaller answer than the cover held for the track is dropped unless it answers a
+re-read; one with the same bytes changes nothing (D-069).
 
 **Reading.** `panes_read` runs in `read_state` after every foobar2000 event but the timer's tick:
-the playing key, the subject (`art-pane`: the playing track, else the focused item; or the focused
-item always), the subject's key and caption, and the Now playing lines when that pane shows (else
-marked stale and read when it shows). `panes_ask` runs in every playlist load (events, resizes, tab
-and tree changes): it asks each `TrackArt` for a cover at the size the pane draws it, in 64 px
-device steps up to 512, and a 64 px one for the accent when no pane shows the playing cover and the
-art column has none. `MDP_EV_ART` takes the answers (`panes_art_finished`); `MDP_EV_NEW_TRACK` and
-the window's activation (`focus_changed`) ask again for the same track (D-067). `MDP_EV_TIME` reads
-the Now playing pane's stream and time lines while it shows and a track plays (`panes_time`).
+the playing key, and for each pane that shows its subject (`art-pane`: the playing track, else the
+focused item; or the focused item always), key and caption, or its lines; a hidden pane is marked
+stale and read by the next load once it shows. `panes_ask` runs in every playlist load (events,
+resizes, tab and tree changes): it asks each `TrackArt` for a cover at the size its pane draws it,
+in 64 px device steps up to 512, and a 64 px one for the accent when no pane shows the playing
+cover, the art column has none and is not fetching it. `MDP_EV_ART` takes the answers
+(`panes_art_finished`); `MDP_EV_NEW_TRACK`, and the window's activation after 5 s away
+(`focus_changed`), ask again for the same track (D-067, D-069). `MDP_EV_TIME` reads the Now playing
+pane's stream and time lines while it shows, the window is not minimized and a track plays
+(`panes_time`).
 
 **Drawing.** `paint_art`: the bars' tone (so the backdrop frosts it), a square 16 px in at the top
 holding the cover (`art::contain`, the look's corners plus 2, the prototype's shadow), the album and

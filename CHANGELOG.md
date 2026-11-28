@@ -175,9 +175,10 @@ No version has been released yet: rename this section when the first one is, and
   shows a plain square; nothing playing shows a note.
 - The playlist's album art column can be hidden or made Small, Medium or Large from the layout
   menu, and is remembered. A cover changed on disk shows when its track plays next or when mdplay
-  comes back to the front; a cover smaller than its square is scaled up to fill it. The accent
+  comes back to the front after five seconds or more away; no cover is looked up for a stream; a
+  cover smaller than its square is scaled up to fill it. The accent
   from the album art now works with the column hidden too.
-- 925 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+- 939 unit tests over a fake foobar2000 host, a separate test program for the shim's own
   arithmetic, a shot runner that draws 168 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.

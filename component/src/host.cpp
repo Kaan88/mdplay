@@ -1215,6 +1215,13 @@ static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size) {
 	const int32_t id = art_id_next(g_art.last_id);
 	g_art.last_id = id;
 	g_art.results.running(id);
+	// A stream or anything not on this machine is "no art" at once: looking for a picture beside
+	// an http path would reach the network, and mdplay makes no network use of its own (D-069).
+	if (filesystem::g_is_remote_or_unrecognized(h->get_path())) {
+		g_art.results.none(id);
+		mdp_ui_event(MDP_EV_ART, 0);
+		return id;
+	}
 	g_art.items[id] = h;
 	g_art.sizes[id] = size;
 	const int32_t dropped = g_art.queue.push(id);

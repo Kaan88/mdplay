@@ -1967,3 +1967,45 @@ answer is at most the picture's own size), so the scale-up happens at paint time
 `Painter::image` / `Bitmap::image`, which mix neighbours when enlarging.
 
 Would change it: the owner preferring a small cover kept sharp at its own size.
+
+## D-069. The panes after their review: one picture per pane, nothing held unseen, fewer re-reads
+
+**2026-11-28.** Corrects D-066 (its memory figure and how a cover is held) and D-067 (when an
+activation re-reads); both stand otherwise. From an Opus review of ecc39ce.
+
+- **A pane coming back into view reads its track.** A hidden Album art pane marks its subject,
+  key and caption stale, as a hidden Now playing pane marks its text; the load that follows the
+  pane showing again (a tab, a paste, a new tree) reads them. It showed "No track" before.
+- **A smaller, older answer never replaces a larger cover** of the same track (the worker runs the
+  newest job first, so while a pane grows the older, smaller job can answer last), unless it
+  answers a re-read.
+- **One picture per pane, nothing held unseen.** D-066 said "up to 1 MiB at 512 px"; the build
+  held the decoded pixels, a copy of them in the Album art pane's `Picture`, that picture prepared
+  at its drawn size, and the same three for the Now playing pane at the art pane's size: about
+  4 MiB at 512 px. Now each pane has its own cover asked at its own size (the Now playing pane's
+  110 px is 128 device px at 100%), held once, inside the shared `Picture` (its source and one
+  prepared size); the accent is read when the answer arrives, so no pixels are kept for it. A
+  pane that does not show lets its pixels go (its accent stays); the accent alone asks a 64 px
+  cover and keeps none. So: the art pane's cover up to 2 MiB at 512 px (source and prepared), the
+  Now playing pane's about 0.1 MiB at 100%, nothing for a hidden pane.
+- **The art column's cache is sized to the column**: at least 4 MiB, and room for the albums on
+  screen plus three at the column's device size (a 256 px column at 200% is 1 MiB a cover).
+- **An activation re-reads only after 5 s away** (`AWAY_REREAD`): an Alt+Tab there and back reads
+  nothing; the window's creation is no activation (it has no time away). A re-read asked while
+  the track's job is on its way asks nothing more. An answer with the same pixels as the cover
+  held (a pane's by a sum of its bytes, the column's by its bytes) installs nothing and repaints
+  nothing.
+- **Minimized or hidden, the time's event reads nothing for the Now playing pane** and marks it
+  stale; it is read when the window shows again.
+- **The cover kept while the next one comes is the same album's only**; another album shows the
+  empty square until its answer. The panes' track key now starts with the album
+  (`[%album artist%]|[%album%]`), and the pane's accent is keyed by it, so the accent is read again
+  only when the album changes (D-067's rule, now true of the panes too). No 64 px accent job is
+  asked while the column's own cover of the playing album is on its way.
+- **No network.** foobar2000's album art lookup for a path that is not local could reach the
+  network (a stream's folder is a URL). The shim now answers "no art" at once for any path
+  `filesystem::g_is_remote_or_unrecognized` calls remote or does not recognise, for the column
+  and the panes alike, so mdplay asks for nothing that leaves the machine.
+
+Would change it: the owner wanting covers re-read on every activation; a cheaper way to know a
+file changed (its time stamp read by the shim) if a re-read after 5 s away proves too costly.

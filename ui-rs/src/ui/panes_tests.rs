@@ -173,20 +173,29 @@ fn a_new_track_reads_its_cover_again_even_from_the_same_file() {
     a.refresh();
     assert_eq!(track_calls().len(), n, "a plain refresh asks nothing");
     a.event(host::EV_NEW_TRACK, 0.0);
-    assert_eq!(track_calls().len(), n + 1, "Repeat (track): asked again");
+    // The Album art pane's cover and the Now playing pane's own small one.
+    assert_eq!(track_calls().len(), n + 2, "Repeat (track): asked again");
 }
 
 #[test]
-fn the_window_activated_again_reads_every_cover_on_screen_again() {
+fn the_window_activated_again_after_a_while_reads_every_cover_on_screen_again() {
+    use std::time::{Duration, Instant};
     let mut a = playing(Some(fixtures::RGB));
-    a.set_focused(true);
+    let t0 = Instant::now();
+    // The window's first report is its creation, not an activation.
     let n = track_calls().len();
-    a.focus_changed(false);
+    a.focus_changed_at(true, t0);
+    assert_eq!(track_calls().len(), n, "the first report reads nothing");
+    a.focus_changed_at(false, t0);
     assert_eq!(track_calls().len(), n, "losing the keyboard reads nothing");
-    a.focus_changed(true);
-    assert_eq!(track_calls().len(), n + 1);
-    a.focus_changed(true);
-    assert_eq!(track_calls().len(), n + 1, "only a change of focus counts");
+    // An Alt+Tab there and back.
+    a.focus_changed_at(true, t0 + Duration::from_secs(1));
+    assert_eq!(track_calls().len(), n, "a short trip away reads nothing");
+    a.focus_changed_at(false, t0 + Duration::from_secs(2));
+    a.focus_changed_at(true, t0 + Duration::from_secs(2) + AWAY_REREAD);
+    assert_eq!(track_calls().len(), n + 2, "both panes' covers read again");
+    a.focus_changed_at(true, t0 + Duration::from_secs(60));
+    assert_eq!(track_calls().len(), n + 2, "only a change of focus counts");
 }
 
 #[test]
@@ -344,4 +353,313 @@ fn a_cover_smaller_than_the_column_fills_its_square() {
     let corner = pixel(&a, r.x + ART_PAD + 4.0, top + 4.0);
     let below = pixel(&a, r.x + ART_PAD + 4.0, top + ART_SIZE + 4.0);
     assert_ne!(corner, below, "the picture reaches the square's corner");
+}
+
+// ---- the review's fixes (D-069) ----
+
+/// A layout with the Album art pane as a tab behind the playlist, Now playing not in it.
+fn art_in_a_tab(a: &mut App) -> Vec<usize> {
+    let lay = Layout::parse("(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art)))")
+        .expect("a valid layout");
+    a.set_layout(lay);
+    a.lay.stack_of(ART_ELEMENT).expect("in a stack").0
+}
+
+#[test]
+fn the_art_pane_coming_back_into_view_reads_its_track_again() {
+    let mut a = playing(Some(fixtures::RGB));
+    let stack = art_in_a_tab(&mut a);
+    // A new track while the pane is hidden: nothing of it is read.
+    fake::with(|h| {
+        h.np_texts
+            .insert(CAPTION_SCRIPT.into(), "Next album	Someone".into())
+    });
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert_eq!(a.panes.caption.0, "An album", "not read while hidden");
+    a.activate_tab(&TabHit {
+        path: stack,
+        index: 1,
+    });
+    assert_eq!(
+        a.panes.subject,
+        Some(ArtTrack::Playing),
+        "read when it shows"
+    );
+    assert_eq!(a.panes.caption.0, "Next album");
+    assert!(a.panes.playing.pending_len() > 0 || a.panes.playing.has_pixels());
+}
+
+#[test]
+fn a_smaller_answer_that_comes_last_does_not_replace_a_larger_cover() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| h.np_art = Some(fixtures::RGB.to_vec()));
+    let mut t = TrackArt::default();
+    t.keep_pixels(true);
+    t.set_key(Some("album\ta".into()));
+    // A small job asked first and a large one after; the worker answers the newest first.
+    let small = host::art_request_track(ArtTrack::Playing, 64).expect("a job");
+    assert!(t.ask(ArtTrack::Playing, 256));
+    assert!(t.take());
+    assert_eq!(t.held_size(), 256);
+    t.pending.push((small, "album\ta".into(), 64, false));
+    assert!(!t.take(), "the older, smaller answer is dropped");
+    assert_eq!(t.held_size(), 256);
+    assert!(matches!(t.shown(), Shown::Art(h) if h.w == 256));
+}
+
+#[test]
+fn no_pane_showing_keeps_no_pixels_only_the_accent() {
+    let mut a = playing(Some(fixtures::RGB));
+    assert!(a.panes.playing.has_pixels() && a.panes.now_art.has_pixels());
+    // Neither pane in the layout: the pixels go, the accent stays.
+    a.set_layout(Layout::parse("(mdplay-layout 1 (slot playlist))").expect("a layout"));
+    assert!(!a.panes.playing.has_pixels() && !a.panes.now_art.has_pixels());
+    assert!(a.panes.accent().is_some(), "the accent is kept");
+    // The Now playing pane's own cover is its size, not the art pane's.
+    let a = playing(Some(fixtures::RGB));
+    let now = a
+        .pane_rect(NOW_ELEMENT)
+        .and_then(now_cover)
+        .expect("a cover");
+    assert_eq!(a.panes.now_art.held_size(), ask_size(now.w, 1.0));
+}
+
+#[test]
+fn the_accent_alone_asks_a_small_cover_and_keeps_no_pixels() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| {
+        h.np_art = Some(fixtures::RGB.to_vec());
+        h.layout = "(mdplay-layout 1 (slot playlist))".into();
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    assert!(
+        track_calls().iter().any(|c| c.1 == ACCENT_SIZE as i32),
+        "{:?}",
+        track_calls()
+    );
+    a.event(host::EV_ART, 0.0);
+    assert!(a.cover.is_some(), "the accent was read");
+    assert!(!a.panes.playing.has_pixels());
+}
+
+#[test]
+fn the_accent_comes_from_the_track_with_a_grouped_view_and_the_column_hidden() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| {
+        h.pl = vec!["one".into(), "two".into()];
+        h.pl_selected = vec![false; 2];
+        h.pl_keys = Some(vec!["Album".into(); 2]);
+        h.pl_playing = 0;
+        h.art.insert(0, fixtures::RGB.to_vec());
+        h.layout = "(mdplay-layout 1 (slot playlist))".into();
+        let mut l = crate::look::Look::default();
+        l.art_column = 0;
+        h.look = l.to_text();
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    a.event(host::EV_ART, 0.0);
+    assert!(a.playlist.playing_cover().is_none(), "no column");
+    assert!(
+        a.cover.as_ref().is_some_and(|(_, c)| c.is_some()),
+        "{:?}",
+        a.cover
+    );
+}
+
+#[test]
+fn no_accent_job_while_the_columns_own_cover_is_on_its_way() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| {
+        h.pl = vec!["one".into(), "two".into()];
+        h.pl_selected = vec![false; 2];
+        h.pl_keys = Some(vec!["Album".into(); 2]);
+        h.pl_playing = 0;
+        h.art.insert(0, fixtures::RGB.to_vec());
+        h.art_pending = true;
+        h.layout = "(mdplay-layout 1 (slot playlist))".into();
+    });
+    let _a = App::new(1.0, 1100, 700);
+    assert!(!fake::with(|h| h.art_calls.is_empty()), "the column asked");
+    assert!(track_calls().is_empty(), "{:?}", track_calls());
+}
+
+#[test]
+fn activation_reads_the_columns_covers_again_and_the_same_pixels_change_nothing() {
+    use std::time::{Duration, Instant};
+    fake::reset();
+    fake::with(|h| {
+        h.pl = vec!["one".into(), "two".into(), "three".into()];
+        h.pl_selected = vec![false; 3];
+        h.pl_keys = Some(vec!["Album".into(); 3]);
+        h.art.insert(0, fixtures::RGB.to_vec());
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    a.event(host::EV_ART, 0.0);
+    let t0 = Instant::now();
+    a.focus_changed_at(true, t0);
+    a.focus_changed_at(false, t0);
+    let n = fake::with(|h| h.art_calls.len());
+    a.focus_changed_at(true, t0 + AWAY_REREAD + Duration::from_secs(1));
+    assert_eq!(
+        fake::with(|h| h.art_calls.len()),
+        n + 1,
+        "the column's cover"
+    );
+    // Its answer is the same picture: nothing to repaint for it.
+    assert!(
+        !a.playlist.art_finished(a.playlist_rect()),
+        "nothing new installed"
+    );
+}
+
+#[test]
+fn a_reread_while_the_tracks_job_is_on_its_way_asks_nothing_more() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| {
+        h.np_art = Some(fixtures::RGB.to_vec());
+        h.art_pending = true;
+    });
+    let mut t = TrackArt::default();
+    t.set_key(Some("album\ta".into()));
+    assert!(t.ask(ArtTrack::Playing, 128));
+    t.reread();
+    assert!(
+        !t.ask(ArtTrack::Playing, 128),
+        "the job on its way is the fresh answer"
+    );
+    // Its answer comes: no second job for the re-read after it.
+    fake::with(|h| h.art_pending = false);
+    assert!(t.take());
+    assert!(
+        !t.ask(ArtTrack::Playing, 128),
+        "the re-read was that answer"
+    );
+}
+
+#[test]
+fn the_time_event_reads_nothing_while_the_window_is_minimized() {
+    let mut a = playing(Some(fixtures::RGB));
+    a.paint();
+    let before = formats_of(LIVE_SCRIPT);
+    a.set_window_hidden(true);
+    a.dirty = false;
+    a.panes_time();
+    assert_eq!(formats_of(LIVE_SCRIPT), before);
+    assert!(!a.dirty);
+    // Shown again: the next time event reads the lines.
+    a.set_window_hidden(false);
+    a.panes_time();
+    assert_eq!(formats_of(LIVE_SCRIPT), before + 1);
+}
+
+#[test]
+fn another_albums_cover_is_not_kept_while_the_next_is_on_its_way() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| h.np_art = Some(fixtures::RGB.to_vec()));
+    let mut t = TrackArt::default();
+    t.keep_pixels(true);
+    t.set_key(Some("one\ta".into()));
+    t.ask(ArtTrack::Playing, 128);
+    t.take();
+    fake::with(|h| h.art_pending = true);
+    // The same album: the cover stays while the next track's comes.
+    t.set_key(Some("one\tb".into()));
+    t.ask(ArtTrack::Playing, 128);
+    assert!(matches!(t.shown(), Shown::Art(_)));
+    // Another album: nothing until its own answer.
+    t.set_key(Some("two\tc".into()));
+    t.ask(ArtTrack::Playing, 128);
+    assert_eq!(t.shown(), Shown::Waiting);
+}
+
+#[test]
+fn the_panes_accent_is_keyed_by_its_album() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| h.np_art = Some(fixtures::RGB.to_vec()));
+    let mut t = TrackArt::default();
+    t.set_key(Some("one\ta".into()));
+    t.ask(ArtTrack::Playing, 64);
+    t.take();
+    assert_eq!(t.accent().expect("answered").0, "one");
+    t.set_key(Some("one\tb".into()));
+    t.ask(ArtTrack::Playing, 64);
+    t.take();
+    assert_eq!(
+        t.accent().expect("answered").0,
+        "one",
+        "the same album's key"
+    );
+}
+
+#[test]
+fn the_column_cache_holds_what_a_large_column_shows() {
+    use crate::art::{Art, ArtCache};
+    let mut c = ArtCache::default();
+    let side = 512usize;
+    c.set_budget(8 * side * side * 4);
+    for k in 0..8 {
+        let art = Art {
+            rgba: vec![0; side * side * 4],
+            w: side as u32,
+            h: side as u32,
+            size: side as u32,
+        };
+        c.install(format!("a{k}"), art);
+    }
+    assert!(
+        (0..8).all(|k| c.get(&format!("a{k}")).is_some()),
+        "none evicted"
+    );
+    // The playlist sizes it to the column: 256 px at 200% is 512 px thumbnails.
+    fake::reset();
+    fake::with(|h| {
+        h.pl = (0..40).map(|i| format!("{i}")).collect();
+        h.pl_selected = vec![false; 40];
+        h.pl_keys = Some((0..40).map(|i| format!("Album {}", i / 4)).collect());
+    });
+    let mut a = App::new(2.0, 2200, 1400);
+    a.look.art_column = 256;
+    a.apply_art_column();
+    a.reload_playlist();
+    assert!(
+        a.playlist.art_budget() >= 4 * 512 * 512 * 4,
+        "{}",
+        a.playlist.art_budget()
+    );
+}
+
+#[test]
+fn a_reread_that_finds_the_same_picture_changes_nothing() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| h.np_art = Some(fixtures::RGB.to_vec()));
+    let mut t = TrackArt::default();
+    t.keep_pixels(true);
+    t.set_key(Some("album\ta".into()));
+    t.ask(ArtTrack::Playing, 128);
+    assert!(t.take());
+    t.reread();
+    assert!(t.ask(ArtTrack::Playing, 128), "asked again");
+    assert!(!t.take(), "the same pixels: no repaint");
+}
+
+#[test]
+fn an_answer_no_pane_wants_keeps_only_its_accent() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| h.np_art = Some(fixtures::RGB.to_vec()));
+    let mut t = TrackArt::default();
+    t.keep_pixels(false);
+    t.set_key(Some("album\ta".into()));
+    t.ask(ArtTrack::Playing, 64);
+    assert!(t.take());
+    assert!(!t.has_pixels(), "no pixels made for nobody");
+    assert!(t.accent().is_some_and(|(_, c)| c.is_some()));
 }

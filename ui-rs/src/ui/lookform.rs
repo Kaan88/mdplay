@@ -349,16 +349,26 @@ impl App {
     /// its cover is still on its way, the last accent stays.
     pub(super) fn update_cover(&mut self) -> bool {
         // The art column's cover of the playing album, else the playing track's own (D-066).
-        let Some((key, art)) = self.playlist.playing_cover().or_else(|| self.pane_cover()) else {
+        // Each read once per album: a key already read changes nothing.
+        let same = |k: &str| self.cover.as_ref().is_some_and(|(c, _)| c == k);
+        let (key, accent) = if let Some((key, art)) = self.playlist.playing_cover() {
+            if same(key) {
+                return false;
+            }
+            let accent =
+                art.and_then(|a| mdshared_ui::cover::colors(&a.rgba, a.w, a.h).map(|c| c.accent));
+            (key.to_string(), accent)
+        } else if let Some((key, accent)) = self.pane_accent() {
+            // The pane's cover, its accent read when it arrived (D-066).
+            if same(key) {
+                return false;
+            }
+            (key.to_string(), accent)
+        } else {
             return false;
         };
-        if self.cover.as_ref().is_some_and(|(k, _)| k == key) {
-            return false;
-        }
-        let accent =
-            art.and_then(|a| mdshared_ui::cover::colors(&a.rgba, a.w, a.h).map(|c| c.accent));
         let old = self.cover_accent();
-        self.cover = Some((key.to_string(), accent));
+        self.cover = Some((key, accent));
         accent != old
     }
 }
