@@ -172,7 +172,10 @@ No version has been released yet: rename this section when the first one is, and
   Properties and the rest) are drawn solid and in mdplay's colours with Mica or Acrylic on: they
   showed the backdrop through their background and text before. A hosted element that had the
   keyboard (the Spotify panel's search box, say) gets it back when the window is activated again
-  after Alt+Tab, instead of mdplay's own window taking it.
+  after Alt+Tab, or restored from the taskbar, instead of mdplay's own window taking it.
+- Hosted elements' scroll bars, edit boxes and buttons, and foobar2000's own dialogs, follow
+  mdplay's Light or Dark rather than Windows' setting: mdplay now answers foobar2000's interface
+  colours, dark mode and fonts.
 - 883 unit tests over a fake foobar2000 host, a separate test program for the shim's own
   arithmetic, a shot runner that draws 150 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and

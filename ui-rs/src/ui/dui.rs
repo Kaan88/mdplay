@@ -326,7 +326,12 @@ pub fn slot_title(h: &Hosted, slot: &crate::layout::Slot) -> String {
 impl super::App {
     /// Brings what is hosted in line with the layout as it is drawn now (after each frame).
     pub fn dui_sync(&mut self) {
-        // No hosted slot and nothing held: nothing to do, not even a solve (each frame comes here).
+        // The theme first, hosted slot or not: foobar2000 answers its UI configuration (its dark
+        // mode, colours and fonts, for every element and core dialog) from it (D-057). One
+        // comparison when nothing changed.
+        let theme = self.dui_theme();
+        self.dui.set_theme(theme);
+        // No hosted slot and nothing held: nothing more to do, not even a solve.
         if !self.dui.any() && !has_slot(self.lay.root()) {
             return;
         }
@@ -352,8 +357,6 @@ impl super::App {
         self.dui.set_edit_mode(self.editing);
         // Before any element is made or placed this frame, so none shows see-through (D-057).
         self.dui.set_opaque(self.alpha_window);
-        let theme = self.dui_theme();
-        self.dui.set_theme(theme);
         let cuts = self.popup_cuts();
         let scale = self.scale;
         let failed_before = self.dui.failed_count();

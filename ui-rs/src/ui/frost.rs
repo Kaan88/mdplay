@@ -95,6 +95,11 @@ impl App {
             if on != self.alpha_window {
                 self.alpha_window = on;
                 self.dirty = true;
+                // At once, before the frame the compositor shows with the backdrop: a live
+                // element would show it through for that frame (D-057).
+                if self.dui.any() {
+                    self.dui.set_opaque(on);
+                }
             }
         }
     }

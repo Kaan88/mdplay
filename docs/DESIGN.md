@@ -1165,16 +1165,35 @@ Mode.
 
 **Under a backdrop, and across activation** (D-057). `App::sync_frost` wraps the window system in
 `Seen`, which notes what `Frost::sync` last set (Off when refused), and keeps it as
-`alpha_window`: true while a backdrop is set on the window, focused or not. `dui_sync` passes it to
-`Hosted::set_opaque` before any create or place, which calls `mdp_host_dui_opaque` only on a
-change. The shim (`opaque_apply`) gives each instance's window `WS_EX_LAYERED` with
-`SetLayeredWindowAttributes(0, 255, LWA_ALPHA)` (a window already layered is left as it was and
-not marked), on every live instance at the change and on each new one in `mdp_host_dui_create`;
-off, it clears the style it set and redraws a shown window with its children. `win.rs`'s
-`WM_ACTIVATE` keeps, on deactivation, the window that had the keyboard when it is one of mdplay's
-children (`focus_to_keep`, in `CHILD_FOCUS`), and on activation gives it back with `SetFocus` and
-skips `DefWindowProc` when it is still a shown child and the window is not minimized
-(`focus_restores`); otherwise Windows' default gives the keyboard to mdplay's window.
+`alpha_window`: true while a backdrop is set on the window, focused or not. When it flips and
+something is hosted, `Hosted::set_opaque` is called there and then, before the next frame;
+`dui_sync` calls it again (a comparison) before any create or place. The shim's `opaque_apply`
+follows pure.h's `opaque_decide` (tested in `pure_test`): it keeps the HWND it made layered
+(`dui_child::layered`), makes the element's window `WS_EX_LAYERED` with
+`SetLayeredWindowAttributes(0, 255, LWA_ALPHA)` unless it is layered of its own accord, makes it
+layered again when the element replaced its extended style (checked with one
+`GetWindowLongPtr` at each `mdp_host_dui_place` while opaque), and on Off clears the style only on
+the window it marked and only while `GetLayeredWindowAttributes` still shows 255 and `LWA_ALPHA`
+alone. Either change redraws a shown window and its children with `RDW_UPDATENOW`, and while opaque
+every place that shows a window draws it the same way, so a resize never shows an unpainted
+surface.
+
+`win.rs` keeps the keyboard's window in `CHILD_FOCUS`, a `KeptFocus` that `WM_ACTIVATE` and
+`WM_SIZE` only feed: `deactivated` keeps the focus window when it is one of mdplay's children;
+`activated` gives it back (`SetFocus`, `DefWindowProc` skipped) unless the activation came
+minimized (kept for `restored`, from `WM_SIZE` while active), came by a click that is not on it
+(`WA_CLICKACTIVE`, the click from `GetMessagePos`), or the window is no longer a shown, enabled
+window of a hosted element (`mdp_host_dui_owns`).
+
+**foobar2000's UI configuration** (D-057). The shim's user interface is a `user_interface_v3`, and
+its `get_config_manager` answers foobar2000's `ui_config_manager` from the same theme the element
+callbacks answer from (`theme_color`, `theme_font`): colours, dark mode, Segoe UI and Consolas at
+13 px times the scale. foobar2000 hands that to everything that asks, so an element's own dark
+mode hooks (`fb2k::coreDarkMode`, auto), its scroll bars, edit boxes and buttons, and core dialogs
+follow mdplay's scheme. Its callbacks are told of a change before the elements are
+(`cfg_callbacks_notify`, the old fonts still alive): a dark mode hook puts a control back to its
+theme's colours, and the element's own colours must come after it. The theme is sent from `dui_sync` whether or
+not a slot is hosted; before the first frame nothing is answered (foobar2000's defaults).
 
 foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
 `c8a54f61-2b7d-4e93-910c-5a6e24f83bd7`); nothing in mdplay names it.

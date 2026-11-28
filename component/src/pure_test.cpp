@@ -816,6 +816,27 @@ static void check_dui_cfgs() {
     CHECK(dui_cfgs_parse(w.data(), w.size(), back) && back.size() == 1 && back[0].guid == b);
 }
 
+static void check_opaque_decide() {
+    using op = opaque_op;
+    // Backdrop on: a plain window is made layered; one mdplay made stays; one the element made
+    // plain again (its extended style replaced) is made layered again.
+    CHECK(opaque_decide(true, false, false, false, false) == op::set);
+    CHECK(opaque_decide(true, true, true, true, true) == op::none);
+    CHECK(opaque_decide(true, true, true, false, false) == op::set);
+    // A window layered of its own accord is not touched; a recorded window that is no longer the
+    // element's is forgotten when the new one is layered by itself, and the new one is marked when not.
+    CHECK(opaque_decide(true, false, false, true, false) == op::none);
+    CHECK(opaque_decide(true, true, false, true, false) == op::forget);
+    CHECK(opaque_decide(true, true, false, false, false) == op::set);
+    // Backdrop off: only mdplay's own setting, still as mdplay left it, is taken away.
+    CHECK(opaque_decide(false, true, true, true, true) == op::clear);
+    CHECK(opaque_decide(false, true, true, true, false) == op::forget);   // the element's alpha or key now
+    CHECK(opaque_decide(false, true, true, false, false) == op::forget);  // already plain
+    CHECK(opaque_decide(false, true, false, true, true) == op::forget);   // another window now
+    CHECK(opaque_decide(false, false, false, true, true) == op::none);    // never ours
+    CHECK(opaque_decide(false, false, false, false, false) == op::none);
+}
+
 int main() {
     check_utf8_cut();
     check_pack_row();
@@ -836,6 +857,7 @@ int main() {
     check_vis();
     check_mm_order();
     check_art();
+    check_opaque_decide();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

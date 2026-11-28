@@ -290,6 +290,9 @@ void    mdp_host_dui_edit_mode(int32_t on);
 // each element's own window is made a layered child at full opacity (live ones now, new ones as
 // they are made); off, the style mdplay added is taken away again.
 void    mdp_host_dui_opaque(int32_t on);
+// 1 when `wnd` is a hosted element's window or one of its descendants, enabled; else 0. What a
+// window kept to give the keyboard back to must still be (D-057).
+int32_t mdp_host_dui_owns(void* wnd);
 
 // ---- the visualisation stream (Phase 4, D-040) ---------------------------------------------
 #define MDP_VIS_FFT     2048           // the FFT size asked for: MDP_VIS_BINS bins
