@@ -427,6 +427,12 @@ impl App {
                     ) {
                         self.status_settings_changed();
                     }
+                    if matches!(
+                        id,
+                        crate::look::ID_TITLE_FORMAT | crate::look::ID_TRAY_FORMAT
+                    ) {
+                        self.read_title(host::pb_state().playing);
+                    }
                 }
                 self.dirty = true;
             }
@@ -460,9 +466,11 @@ impl App {
     /// A look file's text, opened (D-042): it becomes the look, saved and applied, and the open
     /// dialog shows it. False, and nothing changes, when the text is not a look file.
     pub fn open_look_file(&mut self, text: &str) -> bool {
-        let Some(look) = crate::look::Look::from_file(text) else {
+        let Some(mut look) = crate::look::Look::from_file(text) else {
             return false;
         };
+        // How the window closes and its title are this foobar2000's, not the file's (D-110).
+        look.window = self.look.window.clone();
         self.look = look;
         host::look_set(&self.look.to_text());
         self.apply_look();

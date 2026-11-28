@@ -84,6 +84,7 @@ unsafe extern "C" {
     fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
     fn mdp_host_art_cancel_all();
     fn mdp_host_cmd(cmd: i32);
+    fn mdp_host_main_icon(size: i32, rgba: *mut u8, cap: i32) -> i32;
     fn mdp_host_key(vk: u32) -> i32;
     fn mdp_host_cfg_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_cfg_set(value: *const c_char);
@@ -966,6 +967,17 @@ pub fn art_cancel_all() {
 pub fn cmd(cmd: i32) {
     unsafe { mdp_host_cmd(cmd) }
 }
+/// foobar2000's main icon at `size` px square, for the notification area (D-110); None when it
+/// has none or it cannot be read.
+pub fn main_icon(size: u32) -> Option<mdshared_text::image::Image> {
+    let size = size.clamp(1, 256);
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let n = unsafe { mdp_host_main_icon(size as i32, rgba.as_mut_ptr(), rgba.len() as i32) };
+    if usize::try_from(n).ok() != Some(rgba.len()) {
+        return None;
+    }
+    mdshared_text::image::Image::new(size, size, rgba)
+}
 pub fn key(vk: u32) -> bool {
     unsafe { mdp_host_key(vk) != 0 }
 }
@@ -1356,6 +1368,10 @@ pub mod fake {
     }
     pub unsafe fn mdp_host_cmd(cmd: i32) {
         with(|h| h.calls.push(format!("cmd {cmd}")));
+    }
+    /// foobar2000's icon in the fake: none, so the notification area takes mdplay's own.
+    pub unsafe fn mdp_host_main_icon(_size: i32, _rgba: *mut u8, _cap: i32) -> i32 {
+        0
     }
     pub unsafe fn mdp_host_pl_count() -> i32 {
         with(|h| h.pl.len() as i32)

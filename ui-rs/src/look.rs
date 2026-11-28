@@ -9,6 +9,7 @@ use crate::host;
 use crate::theme::{
     self, Depth, Entrance, MenuBar, Reach, Rows, Scrollbars, SeekBar, Skin, TitleBar, Transport,
 };
+use crate::tray::{TrayShow, WindowClose};
 use mdshared_app::backdrop::Backdrop;
 use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
 use mdshared_ui::gfx::{Rgb, mix};
@@ -74,6 +75,54 @@ impl StatusLook {
         };
     }
 }
+/// The window's own choices (D-110, D-113): what minimize and close do, when the notification area
+/// icon shows, and the scripts of the title and the icon's tooltip. Kept in the look because the
+/// Look dialog is mdplay's one settings page; a look file opened leaves them as they are.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct WindowLook {
+    pub close: WindowClose,
+    pub tray: TrayShow,
+    /// The window title's script while a track plays; empty: mdplay's own
+    /// (`[%artist% - ]%title% [mdplay]`).
+    title: String,
+    /// The icon's tooltip's script while a track plays; empty: the window title.
+    tray_tip: String,
+}
+
+impl WindowLook {
+    pub fn title_script(&self) -> &str {
+        &self.title
+    }
+
+    pub fn tray_script(&self) -> &str {
+        &self.tray_tip
+    }
+
+    fn set_title(&mut self, value: &str) {
+        self.title = script_line(value);
+    }
+
+    fn set_tray(&mut self, value: &str) {
+        self.tray_tip = script_line(value);
+    }
+}
+
+/// A one-line script as the Window section keeps it: its first line, trimmed, cut to
+/// [`STATUS_SCRIPT_MAX`] bytes; empty (the default) for a text with a NUL.
+fn script_line(value: &str) -> String {
+    let value = cut(
+        value.split(['\r', '\n']).next().unwrap_or_default().trim(),
+        STATUS_SCRIPT_MAX,
+    );
+    if value.contains('\0') {
+        String::new()
+    } else {
+        value.into()
+    }
+}
+
+/// What the empty Window title format stands for (`ui::TITLE_SCRIPT` and its suffix).
+const TITLE_PLACEHOLDER: &str = "[%artist% - ]%title% [mdplay]";
 /// The room a menu separator takes: the prototype's 1 px line with 5 px either side.
 pub const MENU_SEPARATOR: f32 = 11.0;
 /// The size of a menu label: the prototype's 13 px, as the rows and the order field have it.
@@ -176,6 +225,8 @@ pub struct Look {
     /// Which track the Album art pane shows (D-076).
     pub art_follows: ArtFollows,
     pub status: StatusLook,
+    /// What minimize and close do, the icon, the title's script (D-110, D-113).
+    pub window: WindowLook,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Colours a look file sets over the scheme's (`colour.page #202020`), in [`COLOURS`]'
@@ -216,6 +267,7 @@ impl Default for Look {
             art_column: ART_COLUMN_DEFAULT,
             art_follows: ArtFollows::Playing,
             status: StatusLook::default(),
+            window: WindowLook::default(),
             custom: theme::ACCENT,
             colours: Vec::new(),
             extra: Vec::new(),
@@ -284,6 +336,18 @@ impl Look {
         }
         if self.status.script != DEFAULT_STATUS_SCRIPT {
             pairs.push(("status-format".into(), self.status.script.clone()));
+        }
+        if self.window.close != WindowClose::default() {
+            pairs.push(("window-close".into(), self.window.close.name().into()));
+        }
+        if self.window.tray != TrayShow::default() {
+            pairs.push(("tray-icon".into(), self.window.tray.name().into()));
+        }
+        if !self.window.title.is_empty() {
+            pairs.push(("title-format".into(), self.window.title.clone()));
+        }
+        if !self.window.tray_tip.is_empty() {
+            pairs.push(("tray-format".into(), self.window.tray_tip.clone()));
         }
         pairs.push(("custom".into(), hex(self.custom)));
         for (name, c) in &self.colours {
@@ -358,6 +422,18 @@ impl Look {
                 }
             }
             "status-format" => self.status.set_script(value),
+            "window-close" => {
+                if let Some(c) = WindowClose::parse(value) {
+                    self.window.close = c;
+                }
+            }
+            "tray-icon" => {
+                if let Some(t) = TrayShow::parse(value) {
+                    self.window.tray = t;
+                }
+            }
+            "title-format" => self.window.set_title(value),
+            "tray-format" => self.window.set_tray(value),
             "playlist-frost" => match value.parse::<u8>() {
                 Ok(n) => self.playlist_frost = n.min(100),
                 Err(_) => return true,
@@ -605,6 +681,18 @@ impl Look {
             (ID_STATUS_SUMMARY, Value::Bool(b)) => self.status.show(STATUS_SUMMARY, *b),
             (ID_STATUS_MARKS, Value::Bool(b)) => self.status.show(STATUS_MARKS, *b),
             (ID_STATUS_FORMAT, Value::Text(t)) => self.status.set_script(t),
+            (ID_WINDOW_CLOSE, Value::Choice(i)) => {
+                if let Some(c) = WindowClose::ALL.get(*i) {
+                    self.window.close = *c;
+                }
+            }
+            (ID_TRAY_ICON, Value::Choice(i)) => {
+                if let Some(t) = TrayShow::ALL.get(*i) {
+                    self.window.tray = *t;
+                }
+            }
+            (ID_TITLE_FORMAT, Value::Text(t)) => self.window.set_title(t),
+            (ID_TRAY_FORMAT, Value::Text(t)) => self.window.set_tray(t),
             _ => return false,
         }
         self.base = self.base.sane();
@@ -622,8 +710,11 @@ fn tidy(text: &str) -> String {
             out.push('\n');
         }
         let line = line.trim_start().trim_end_matches('\r');
-        if let Some(script) = line.strip_prefix("status-format ") {
-            out.push_str("status-format ");
+        if let Some((key, script)) = ["status-format ", "title-format ", "tray-format "]
+            .into_iter()
+            .find_map(|k| line.strip_prefix(k).map(|s| (k, s)))
+        {
+            out.push_str(key);
             protect_status_percents(script, &mut out);
         } else {
             out.push_str(line);
@@ -896,6 +987,11 @@ pub(crate) const ID_STATUS_TRACK: u32 = 24;
 pub(crate) const ID_STATUS_SUMMARY: u32 = 25;
 pub(crate) const ID_STATUS_MARKS: u32 = 26;
 pub(crate) const ID_STATUS_FORMAT: u32 = 27;
+// The Window section's (D-110, D-113): numbered apart, so other rows added meanwhile keep theirs.
+pub(crate) const ID_WINDOW_CLOSE: u32 = 110;
+pub(crate) const ID_TRAY_ICON: u32 = 111;
+pub(crate) const ID_TITLE_FORMAT: u32 = 112;
+pub(crate) const ID_TRAY_FORMAT: u32 = 113;
 
 /// The number rows whose value is dragged left and right (D-047): every `Row::number` the
 /// dialog builds. The form opts each id in with `Form::make_draggable` after it is built.
@@ -1088,6 +1184,34 @@ pub fn form(look: &Look) -> Form {
             look.status.script.clone(),
         )
         .help("foobar2000 title formatting. Clear to use the default."),
+        Row::header("Window"),
+        Row::choice(
+            ID_WINDOW_CLOSE,
+            "Minimize and close",
+            &WindowClose::LABELS,
+            look.window.close.index(),
+        )
+        .help("Hidden, mdplay waits in the notification area."),
+        Row::choice(
+            ID_TRAY_ICON,
+            "Notification area icon",
+            &TrayShow::LABELS,
+            look.window.tray.index(),
+        ),
+        Row::text(
+            ID_TITLE_FORMAT,
+            "Window title format",
+            look.window.title.clone(),
+        )
+        .placeholder(TITLE_PLACEHOLDER)
+        .help("foobar2000 title formatting. Empty: the default."),
+        Row::text(
+            ID_TRAY_FORMAT,
+            "Icon tooltip format",
+            look.window.tray_tip.clone(),
+        )
+        .placeholder("The window title")
+        .help("Empty: the window title."),
         Row::header("Look file"),
         Row::action(ID_OPEN_FILE, "Open a look file", "Open..."),
         Row::action(ID_SAVE_FILE, "Save this look to a file", "Save..."),

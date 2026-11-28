@@ -364,6 +364,11 @@ void    mdp_host_art_cancel_all(void);
 enum mdp_cmd { MDP_CMD_PREFERENCES = 0, MDP_CMD_EXIT = 1, MDP_CMD_SWITCH_DEFAULT_UI = 2 };
 void    mdp_host_cmd(int32_t cmd);
 int32_t mdp_host_key(uint32_t vk);                          // 1 if a foobar2000 keyboard shortcut handled it
+// foobar2000's main icon at size x size (ui_control::load_main_icon) as RGBA, top down, into rgba
+// (cap bytes, at least size*size*4), for the notification area icon (D-110). The bytes written,
+// 0 when there is none or it cannot be read, -1 on an argument fault (size outside 1..256, a null
+// buffer, cap too small).
+int32_t mdp_host_main_icon(int32_t size, uint8_t* rgba, int32_t cap);
 
 int32_t mdp_host_cfg_get(char* buf, int32_t cap);           // persisted window placement string
 void    mdp_host_cfg_set(const char* value);

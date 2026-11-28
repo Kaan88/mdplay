@@ -2514,3 +2514,63 @@ activation re-reads); both stand otherwise. From an Opus review of ecc39ce.
 
 Would change it: the owner wanting covers re-read on every activation; a cheaper way to know a
 file changed (its time stamp read by the shim) if a re-read after 5 s away proves too costly.
+
+## D-110. A notification area icon, with mdplay's own minimize, close and icon choices; `hide` hides to it
+
+**2026-11-29.** Replaces D-066 ("`hide` keeps minimizing"), as its "would change it" foresaw.
+
+- **Default UI's choices are its own.** foo_ui_std.dll's preferences page has "Window minimize and
+  close" (Default: close exits / Minimize hides, close exits / Close hides) and "System tray icon"
+  (Show only when foobar2000 is hidden / Show always), with "Window title" and "System tray icon
+  tooltip" scripts. The SDK has no way to read any of them (`ui.h`, `config_object.h`'s
+  `standard_config_objects` name none); the core's advanced "title formatting settings
+  (deprecated, provided for compatibility with old components only)" are not what Default UI
+  uses. Found by reading the SDK headers and the strings of the program files; Default UI was not
+  run. So mdplay keeps the same choices itself, with Default UI's defaults: close exits, the icon
+  only while hidden.
+- **Where:** a Window section of the Look dialog (mdplay's one settings page), saved in the look as
+  `window-close` (`exits`, `minimize-hides`, `close-hides`) and `tray-icon` (`hidden`, `always`),
+  written only when not the default. A look file opened leaves them (and D-113's scripts) as they
+  were: they say how this foobar2000 behaves, not how a look looks.
+- **The icon is the toolkit's `tray`** (rule 5): `Shell_NotifyIconW` on a hidden window and thread of
+  its own, which puts the icon back on `TaskbarCreated`. It exists only while wanted (always, or
+  while the window is hidden to it); it is made after `init` returns (a posted `WM_TRAY`), never
+  inside it; dropping it deletes the icon and ends the thread; `shutdown` drops it. Its picture is
+  foobar2000's main icon (`ui_control::load_main_icon` at the small icon size, read to RGBA by the
+  shim's `mdp_host_main_icon`; a 24-bit icon takes its alpha from the mask), or an accent disc if
+  there is none.
+- **Hiding:** `SW_HIDE` after the icon is up; if the shell refuses an icon, the window minimizes
+  instead, so it is never hidden with nothing to bring it back. Minimize (`SC_MINIMIZE`, from either
+  title bar or the taskbar) hides with "Minimize hides"; `WM_CLOSE` hides with "Close hides"
+  (Exit in the menus still exits). foobar2000's `hide` always hides to the icon; `activate` shows a
+  hidden window again. In a test (`MDPLAY_TEST_OFFSCREEN`) a window shown again is not activated.
+
+Would change it: an SDK way to read Default UI's settings; the owner wanting the choices elsewhere
+than the Look dialog.
+
+## D-111. The icon's tooltip is a title format script, read on events
+
+**2026-11-29.** The tooltip is the window title (D-113) unless the look's `tray-format` script is
+set; then that script's text while a track plays or is paused, else the title. It is read where the
+title is, with the playback events (never on the seek bar's tick), and the icon is told only when it
+changed. Windows keeps 127 UTF-16 units; the toolkit cuts at a character.
+
+## D-112. The icon's clicks and its menu
+
+**2026-11-29.** A click (or Enter on the icon) hides a window in sight and brings back any other
+(hidden or minimized); a middle click plays or pauses. The right click shows the system's own menu
+(`TrackPopupMenuEx`, by the toolkit): Play or Pause (named for what it does now), Stop (greyed while
+stopped), Previous, Next; Restore or Hide; Exit. Not mdplay's drawn menu: mdplay's menus live inside
+its window (STATE: "the menu stays inside mdplay's window"), which is hidden when the icon matters
+most, and a drawn popup would need a window of its own. The menu is given to the icon when the
+playback state or the window's visibility changes, never on a timer. What an item does is read with
+the state when it is chosen.
+
+## D-113. The window title follows the look's own title format script
+
+**2026-11-29.** Default UI's "Window title" script cannot be read (D-110), so mdplay has its own:
+`title-format` in the look, edited in the Window section. Empty (the default) keeps the title as it
+was, `[%artist% - ]%title% [mdplay]`; set, the title is the script's text as it comes while a track
+plays or is paused, and "mdplay" when stopped or when the text is empty. The title is now read only
+on events, no longer on each seek bar tick, so a script with `%playback_time%` does not run. The
+look's text keeps `%` in these scripts as it does the status bar's.

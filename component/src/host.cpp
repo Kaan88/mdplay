@@ -1456,6 +1456,40 @@ void mdp_host_cmd(int32_t cmd) { MDP_TRY
 	}
 MDP_CATCH_VOID
 }
+int32_t mdp_host_main_icon(int32_t size, uint8_t* rgba, int32_t cap) { MDP_TRY
+	if (size < 1 || size > 256 || !rgba || cap / 4 / size < size) return -1;
+	HICON icon = ui_control::get()->load_main_icon((unsigned)size, (unsigned)size);
+	if (!icon) return 0;
+	ICONINFO ii = {};
+	int32_t written = 0;
+	if (GetIconInfo(icon, &ii) && ii.hbmColor) {
+		BITMAP bm = {};
+		// Only an icon of the size asked for is read; another would need scaling here.
+		if (GetObject(ii.hbmColor, sizeof bm, &bm) && bm.bmWidth == size && bm.bmHeight == size) {
+			BITMAPINFO bi = {};
+			bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+			bi.bmiHeader.biWidth = size;
+			bi.bmiHeader.biHeight = -size; // top down
+			bi.bmiHeader.biPlanes = 1;
+			bi.bmiHeader.biBitCount = 32;
+			bi.bmiHeader.biCompression = BI_RGB;
+			const size_t px = (size_t)size * (size_t)size;
+			std::vector<uint8_t> color(px * 4), mask(px * 4);
+			HDC dc = GetDC(nullptr);
+			bool ok = dc && GetDIBits(dc, ii.hbmColor, 0, (UINT)size, color.data(), &bi, DIB_RGB_COLORS) == size;
+			bool masked = ok && ii.hbmMask
+				&& GetDIBits(dc, ii.hbmMask, 0, (UINT)size, mask.data(), &bi, DIB_RGB_COLORS) == size;
+			if (dc) ReleaseDC(nullptr, dc);
+			if (ok && icon_rgba(color.data(), masked ? mask.data() : nullptr, px, rgba))
+				written = size * size * 4;
+		}
+	}
+	if (ii.hbmColor) DeleteObject(ii.hbmColor);
+	if (ii.hbmMask) DeleteObject(ii.hbmMask);
+	DestroyIcon(icon);
+	return written;
+MDP_CATCH(0)
+}
 int32_t mdp_host_key(uint32_t vk) { MDP_TRY
 	return keyboard_shortcut_manager::get()->on_keydown_auto(vk) ? 1 : 0;
 MDP_CATCH(0)

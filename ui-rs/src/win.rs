@@ -30,6 +30,8 @@ use windows_sys::core::{GUID, HRESULT};
 
 use crate::HookProc;
 
+mod notify_icon;
+
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_CHAR: u32 = 0x0102;
 const WM_SYSCHAR: u32 = 0x0106;
@@ -1441,6 +1443,8 @@ fn sync_window() {
         sync_frame(hwnd as HWND, disarm.filter(|_| is_visible()));
     }
     with_app(|a| a.sync_frost(&mut mdshared_ui::frost::WindowSystem(Some(hwnd))));
+    // The notification area icon up or down, its tooltip and menu as they now are (D-110).
+    notify_icon::sync(hwnd as HWND);
     // Borrowed (re-entrant call): leave the title and repaint to the next sync.
     let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
         return;
@@ -1649,6 +1653,9 @@ pub fn create(hook: Option<HookProc>) -> isize {
         windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         register_drop_target(hwnd);
         sync_window();
+        // The notification area icon, when the look wants one at start, is made after `init`
+        // returns (D-110).
+        PostMessageW(hwnd, notify_icon::WM_TRAY, 1, 0);
         hwnd as isize
     }
 }
@@ -1711,6 +1718,8 @@ pub fn destroy() {
             if OLE_OWNED.take() {
                 OleUninitialize();
             }
+            // The notification area icon goes with the window (D-110).
+            notify_icon::shutdown();
             HWND_MAIN.set(0);
             DestroyWindow(hwnd as HWND);
         }
@@ -1722,6 +1731,11 @@ pub fn destroy() {
 pub fn activate() {
     let hwnd = HWND_MAIN.get() as HWND;
     if hwnd.is_null() {
+        return;
+    }
+    // Hidden to the notification area: shown again from there (D-110).
+    if notify_icon::is_hidden() {
+        notify_icon::restore(hwnd);
         return;
     }
     if offscreen() {
@@ -1737,10 +1751,12 @@ pub fn activate() {
     }
 }
 
+/// foobar2000's `hide`: the window hides to the notification area (D-110, replacing D-066's
+/// minimize), or minimizes when the shell takes no icon.
 pub fn hide() {
     let hwnd = HWND_MAIN.get() as HWND;
     if !hwnd.is_null() {
-        unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+        notify_icon::hide_to_tray(hwnd);
     }
 }
 
@@ -2764,9 +2780,26 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 }
             }
         }
+        notify_icon::WM_TRAY => {
+            notify_icon::message(hwnd, wp == 1);
+            Some(0)
+        }
+        // Minimize hides to the notification area when the look says so (D-110).
+        WM_SYSCOMMAND
+            if (wp & 0xFFF0) as u32 == SC_MINIMIZE
+                && with_app(|a| a.window_look().0.minimize_hides()).unwrap_or(false) =>
+        {
+            notify_icon::hide_to_tray(hwnd);
+            Some(0)
+        }
         WM_CLOSE => {
-            // Closing the main window quits foobar2000; the core then calls shutdown().
-            host::cmd(host::CMD_EXIT);
+            // Close hides to the notification area when the look says so (D-110); otherwise
+            // closing the main window quits foobar2000, and the core then calls shutdown().
+            if with_app(|a| a.window_look().0.close_hides()).unwrap_or(false) {
+                notify_icon::hide_to_tray(hwnd);
+            } else {
+                host::cmd(host::CMD_EXIT);
+            }
             Some(0)
         }
         WM_EXITSIZEMOVE => {

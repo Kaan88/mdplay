@@ -149,7 +149,9 @@ component's commands, Spotify via foo_librespot.
         empty strip makes a new playlist
   - [ ] The tab strip hidden when there is one playlist (Default UI's option)
   - [ ] Album art: a double click opens foobar2000's viewer; front, back and disc art cycled
-  - [ ] The window title from foobar2000's own title format setting (check, then fix)
+  - [x] The window title from foobar2000's own title format setting (check, then fix): Default
+        UI's is not readable, so the look's own script (D-113)
+  - [x] A notification area icon with Default UI's minimize, close and icon choices (D-110 to D-112)
   - [ ] The seek bar: a tooltip with the time under the pointer; check the wheel on the volume
 
 ### The look (D-024), before the rest of Phase 3

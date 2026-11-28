@@ -47,9 +47,9 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 `ui.cpp` is a `user_interface_v3` with a fixed GUID; its `get_config_manager` answers foobar2000's UI configuration from `dui.cpp` (D-057). `init` calls `mdp_ui_init` and throws if the
 window could not be made; `shutdown` calls `mdp_ui_shutdown` and then `mdp_host_shutdown` (releases
 the cached compiled title-format scripts). `activate`, `hide`, `is_visible`, the status bar override
-and `show_now_playing` forward to Rust. `hide` minimizes: the SDK allows it, and hiding to the
-notification area needs a tray icon mdplay does not have (D-066). `query_capability` answers no to
-everything.
+and `show_now_playing` forward to Rust. `hide` hides the window to the notification area icon
+(D-110, "The notification area icon" below). `mdp_host_main_icon` reads foobar2000's main icon to
+RGBA for it (`icon_rgba` in `pure.h`). `query_capability` answers no to everything.
 
 `host.cpp` holds the wrappers. Every `mdp_host_*` runs under `MDP_TRY`/`MDP_CATCH`: a C++ exception
 is reported with `console::complain` and the function returns a safe default (D-007). Compiled
@@ -1445,9 +1445,24 @@ notifying the UI; a late result cannot overwrite a newer scope. A failed sum is 
 if the worker cannot post completion, the next request can start a new job.
 Paint only reads the cached text and the toolbar geometry, never playlist handles. Lock events
 use `MDP_EV_PLAYLISTS`; the Stop after current config notification triggers a read from playback
-control. The window title is
-"`[%artist% - ]%title% [mdplay]`" while a track plays or is paused, and "mdplay" when stopped or when
-the title is empty.
+control. The window title is the look's `title-format` script's text (D-113), or with none
+"`[%artist% - ]%title% [mdplay]`", while a track plays or is paused, and "mdplay" when stopped or when
+the title is empty; read on events only.
+
+## The notification area icon
+
+`tray.rs` is pure: the look's choices (`WindowClose`, `TrayShow`), whether the icon is wanted
+(`icon_wanted`: always, or while the window is hidden to it), what a click, a middle click and each
+menu item do (`TrayAction`), the menu (`menu`), the tooltip (`tooltip`) and mdplay's own icon for a
+foobar2000 that gives none. `win/notify_icon.rs` holds the toolkit's `mdshared_ui::tray::Tray` while it
+is wanted: `sync` (from every `sync_window`) makes or drops it and gives it a changed tooltip
+(`App::tray_tip`, read with the title on events, D-111) or menu (on a change of playing, paused or
+visible); `hide_to_tray` makes the icon first and then `SW_HIDE`s, or minimizes when the shell
+refuses one; `restore` shows the window (`SW_SHOWNOACTIVATE` off screen in a test); `message` runs
+on `WM_TRAY`, which the icon's thread posts when something waits, and `init` posts once (`wParam`
+1) so a first icon is made after `init`. `WM_SYSCOMMAND`'s `SC_MINIMIZE` and `WM_CLOSE` hide when the
+look says so (D-110); foobar2000's `hide` always does, its `activate` shows a hidden window again.
+The icon's own window procedure and menu are the toolkit's (D-112).
 
 ## Placement
 

@@ -585,6 +585,22 @@ fn window_title(track: Option<String>) -> String {
     }
 }
 
+/// The window title with the look's own script (D-113): mdplay's (`window_title`) while the
+/// script is empty, else the script's text as it comes, "mdplay" when stopped or empty.
+fn scripted_title(script: &str, playing: bool) -> String {
+    if script.is_empty() {
+        return window_title(
+            playing
+                .then(|| host::format_playing(TITLE_SCRIPT))
+                .flatten(),
+        );
+    }
+    match playing.then(|| host::format_playing(script)).flatten() {
+        Some(t) if !t.trim().is_empty() => t,
+        _ => "mdplay".to_string(),
+    }
+}
+
 /// Whether the seekbar and the time need a tick of their own: only while a track is playing (not
 /// paused) in a window that can be seen. Every other change arrives as a foobar2000 event.
 pub fn wants_tick(play: PlayState, visible: bool) -> bool {
@@ -696,6 +712,8 @@ pub struct App {
     status_override: Option<String>,
     status: status::Status,
     pub title: String,
+    /// The notification area icon's tooltip (D-111): read with the title, on events only.
+    pub tray_tip: String,
     /// Windows has the window maximized: the maximize button shows Restore (L6).
     maximized: bool,
     /// The window has the keyboard: the backdrop shows only then (L7).
@@ -849,6 +867,7 @@ impl App {
             status_override: None,
             status: status::Status::default(),
             title: "mdplay".into(),
+            tray_tip: "mdplay".into(),
             pending: Vec::new(),
             dirty: true,
             moving: Moving::new(),
@@ -1159,6 +1178,28 @@ impl App {
         self.dirty = true;
     }
 
+    /// The window title and the icon's tooltip from the look's scripts (D-111, D-113).
+    fn read_title(&mut self, playing: bool) {
+        let title = scripted_title(self.look.window.title_script(), playing);
+        if title != self.title {
+            // The title bar mdplay draws shows it; Windows' own is told by win.rs.
+            if self.custom_caption() {
+                self.dirty = true;
+            }
+            self.title = title;
+        }
+        let own = self.look.window.tray_script();
+        let own = (!own.is_empty() && playing)
+            .then(|| host::format_playing(own))
+            .flatten();
+        self.tray_tip = crate::tray::tooltip(own, &self.title);
+    }
+
+    /// What minimize and close do and when the icon shows (D-110), for win.rs.
+    pub fn window_look(&self) -> (crate::tray::WindowClose, crate::tray::TrayShow) {
+        (self.look.window.close, self.look.window.tray)
+    }
+
     /// Re-reads everything from foobar2000 (called on events and when the look changes). Sets `dirty` when
     /// something visible changed.
     pub fn refresh(&mut self) {
@@ -1214,17 +1255,10 @@ impl App {
             self.read_status_track(play.playing);
             self.read_np(play.playing);
         }
-        let title = window_title(
-            play.playing
-                .then(|| host::format_playing(TITLE_SCRIPT))
-                .flatten(),
-        );
-        if title != self.title {
-            // The title bar mdplay draws shows it; Windows' own is told by win.rs.
-            if self.custom_caption() {
-                self.dirty = true;
-            }
-            self.title = title;
+        // The title and the icon's tooltip change only with an event (a new track, a stop, its
+        // info), never on a tick (D-113).
+        if !tick {
+            self.read_title(play.playing);
         }
         // The panes' tracks and text; their covers are asked for by the load below (D-076).
         if !tick {
@@ -4229,6 +4263,8 @@ mod tests;
 mod tip_tests;
 #[cfg(test)]
 mod tools_tests;
+#[cfg(test)]
+mod tray_tests;
 #[cfg(test)]
 mod vis_tests;
 

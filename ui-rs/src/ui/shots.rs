@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 221] = [
+const NAMES: [&str; 222] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -132,6 +132,7 @@ const NAMES: [&str; 221] = [
     "look-dialog-light",
     "look-dialog-150-max",
     "look-dialog-file",
+    "look-dialog-window",
     "look-colour",
     "look-colour-preview",
     "look-picker-edit-menu",
@@ -2258,6 +2259,23 @@ fn render_every_shot() {
     assert!(f.focus_row(crate::look::ID_SAVE_FILE));
     a.dirty = true;
     shot("look-dialog-file", &mut a);
+
+    // The Window section (D-110, D-113): close hides, the icon always, a title script of its own,
+    // the tooltip's left empty (its placeholder shown).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    fake::with(|h| {
+        h.look = "mdplay-look 1\nwindow-close close-hides\ntray-icon always\n\
+                  title-format %title% - foobar2000\n"
+            .into();
+    });
+    let mut a = new_app(1100, 700, 1.0);
+    a.choose(Choice::Look);
+    a.paint();
+    let f = a.look_form.as_mut().expect("open");
+    assert!(f.focus_row(crate::look::ID_TRAY_FORMAT));
+    a.dirty = true;
+    shot("look-dialog-window", &mut a);
 
     // The custom accent's confirming picker, showing the old colour and the draft.
     host(Some((61.0, 245.0, false)));
