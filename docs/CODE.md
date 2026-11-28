@@ -106,8 +106,14 @@ nothing or on itself, a tab press that never moves choosing the tab, Esc and a l
 cancelling, Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z, the banner's buttons, the reset question, a
 divider drag recorded only when it changed something and put back by Esc, undo and redo inert
 while a drag is held, what closes the layout menu, leaving forgetting everything, and the name
-chips faint but the one under the pointer or held, repainting only when that changes, found
-again at a release, and not lit by a volume drag) and painting every state.
+chips (D-055): opaque in every state on page and bar, the same grip, measured to their names
+and hit only there, inside the pane's frame at 150%, the band keeping the first album header and
+the playlist's tabs clear of them, the scroll kept on leaving; the hover lit only under the
+pointer and repainting only on a change, found again on entering, after an edit, undo, resize,
+release, Esc or lost capture, held while the layout menu is open and found again by every close
+of it, the active tab kept whole on entering and on a resize, the tabs on the chip's middle,
+lighting nothing while a pane, divider, volume, seek or scrollbar
+drag is held or Look or the palette is open, nor after the pointer left) and painting every state.
 
 There are 33 in `ui-rs/src/layout/edit/tests.rs`: replace, insert on every side and as a tab
 (halving inside a split of the same direction, wrapping otherwise, a pane in a stack meaning the
@@ -202,7 +208,7 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The 150 states, in the order they are rendered (the first of them here, the rest by group below):
+The 155 states, in the order they are rendered (the first of them here, the rest by group below):
 `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,
@@ -250,8 +256,14 @@ the same on Light. Layout Editing Mode: `layout-edit` the banner, the accent fra
 chips and the tabs; `layout-edit-menu` the layout menu on the playlist with Split right open;
 `layout-edit-drag` Album art held over the right half of the tab stack, the preview shown;
 `layout-edit-confirm` the reset question in the banner; `layout-edit-150` `layout-edit` at 150%;
-`layout-edit-chip-hover` `layout-edit` with the pointer over the Playlist chip, drawn full while
-the others are faint.
+`layout-edit-light` and `layout-edit-150-light` the mode on the light scheme, its solid labels
+above the unobscured first album header, at 100% and 150%; `layout-edit-chip-hover` the pointer
+tinting the Playlist chip;
+`layout-edit-chip-entry` the pointer resting on the Album art chip as the mode is entered, that
+chip tinted with no move; `layout-edit-strip` thirty playlists, the second active, with the solid
+Playlist chip occupying its own space before the first tab, the tabs' text on the chip's line;
+`layout-edit-strip-end` the same with Mix 29 of 30 active, scrolled back whole into the strip
+narrowed by the chip.
 The command palette (D-038): `palette` open over a playing playlist, `palette-query` narrowed by
 "play", `palette-edit-menu` the query box's edit menu opened by a right press (Cut and Copy greyed
 with nothing selected, D-053), `palette-light`, `palette-150`.

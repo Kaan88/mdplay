@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 150] = [
+const NAMES: [&str; 155] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -73,7 +73,12 @@ const NAMES: [&str; 150] = [
     "layout-edit-drag",
     "layout-edit-confirm",
     "layout-edit-150",
+    "layout-edit-light",
+    "layout-edit-150-light",
     "layout-edit-chip-hover",
+    "layout-edit-chip-entry",
+    "layout-edit-strip",
+    "layout-edit-strip-end",
     "look-light",
     "look-warm",
     "look-cool",
@@ -1299,11 +1304,12 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = new_app(1100, 700, 1.0);
     a.enter_edit();
     let area = a.main_rect();
-    let chip = crate::layout::dock::handles(&a.lay, area)
+    let (chip, _) = a
+        .edit_handles()
         .into_iter()
-        .find(|h| h.element == "album-art")
-        .expect("a chip for the album art")
-        .rect;
+        .find(|(h, _)| h.element == "album-art")
+        .expect("a chip for the album art");
+    let chip = chip.rect;
     let stack = a.lay.solve(area).find(&[1, 1]).expect("the tab stack").rect;
     let (px, py) = (chip.cx() as i32, chip.cy() as i32);
     a.mouse_move(px, py, false);
@@ -1338,18 +1344,74 @@ fn the_shots_render_and_each_state_looks_different() {
     a.enter_edit();
     shot("layout-edit-150", &mut a);
 
-    // The pointer over the Playlist's chip: that one drawn full, the others faint.
+    // Light, at 100% and 150%: even without tabs the first album header starts below the chip.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.base.scheme = mdshared_ui::appearance::Scheme::Light
+    });
+    a.enter_edit();
+    shot("layout-edit-light", &mut a);
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1650, 1050, 1.5);
+    set_look(&mut a, |l| {
+        l.base.scheme = mdshared_ui::appearance::Scheme::Light
+    });
+    a.enter_edit();
+    shot("layout-edit-150-light", &mut a);
+
+    // The pointer over the Playlist's chip: its fill is tinted, the others are at rest.
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
     let mut a = new_app(1100, 700, 1.0);
     a.enter_edit();
-    let chip = crate::layout::dock::handles(&a.lay, a.main_rect())
+    let (chip, _) = a
+        .edit_handles()
         .into_iter()
-        .find(|h| h.element == "playlist")
-        .expect("a chip for the playlist")
-        .rect;
+        .find(|(h, _)| h.element == "playlist")
+        .expect("a chip for the playlist");
+    let chip = chip.rect;
     a.mouse_move(chip.cx() as i32, chip.cy() as i32, false);
     shot("layout-edit-chip-hover", &mut a);
+
+    // The pointer resting on the album art pane's chip before the mode is entered: that chip is
+    // lit as the mode comes, with no move.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    let (chip, _) = a
+        .edit_handles()
+        .into_iter()
+        .find(|(h, _)| h.element == "album-art")
+        .expect("a chip for the album art");
+    let chip = chip.rect;
+    a.leave_edit();
+    a.mouse_move(chip.cx() as i32, chip.cy() as i32, false);
+    a.enter_edit();
+    shot("layout-edit-chip-entry", &mut a);
+
+    // Thirty playlists, the second active: the solid Playlist chip has its own space at the
+    // start of the strip, and even narrow tabs start beside it with no partial tab underneath.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let many: Vec<String> = (1..=30).map(|i| format!("Mix {i:02}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    playlists(&many, 1, 0);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    shot("layout-edit-strip", &mut a);
+
+    // The same thirty with the second to last active and in sight: entering the mode narrows
+    // the strip, and the active tab is scrolled back into it whole.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(&many, 28, 0);
+    let mut a = new_app(1100, 700, 1.0);
+    a.enter_edit();
+    shot("layout-edit-strip-end", &mut a);
 
     // The look (D-024, D-025). The covers' playlist, its first album playing, in each light scheme:
     // the accent is the playing cover's, made readable on the page.
@@ -1839,11 +1901,12 @@ fn the_shots_render_and_each_state_looks_different() {
     let mut a = cards(Scheme::Dark, 1100, 700, 1.0);
     a.enter_edit();
     let area = a.main_rect();
-    let chip = crate::layout::dock::handles(&a.lay, area)
+    let (chip, _) = a
+        .edit_handles()
         .into_iter()
-        .find(|h| h.element == "album-art")
-        .expect("a chip for the album art")
-        .rect;
+        .find(|(h, _)| h.element == "album-art")
+        .expect("a chip for the album art");
+    let chip = chip.rect;
     let stack = a.lay.solve(area).find(&[1, 1]).expect("the tab stack").rect;
     let (px, py) = (chip.cx() as i32, chip.cy() as i32);
     a.mouse_move(px, py, false);

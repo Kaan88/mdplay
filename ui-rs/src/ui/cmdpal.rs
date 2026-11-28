@@ -115,6 +115,7 @@ impl App {
             generation,
             held: false,
         });
+        self.edit_chip_refresh();
         self.dirty = true;
         true
     }
@@ -123,6 +124,7 @@ impl App {
     pub(super) fn palette_close(&mut self) {
         if let Some(open) = self.palette.take() {
             self.pending.push(Action::CtxClose(open.generation));
+            self.edit_chip_refresh();
             self.dirty = true;
         }
     }
@@ -136,6 +138,7 @@ impl App {
                         generation: open.generation,
                         id,
                     });
+                    self.edit_chip_refresh();
                 }
                 self.dirty = true;
             }

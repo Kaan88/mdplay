@@ -15,12 +15,19 @@ impl App {
         self.close_edit_menu();
         self.look_form = Some(crate::look::form(&self.look));
         self.look_colour_kept = None;
+        self.edit_chip_refresh();
         self.dirty = true;
     }
 
     /// Whether the dialog is open (it then has the input).
     pub fn look_open(&self) -> bool {
         self.look_form.is_some()
+    }
+
+    /// The Look dialog and the command palette take the pointer while they are open: no chip
+    /// under them lights (D-055).
+    pub(super) fn edit_pointer_modal(&self) -> bool {
+        self.look_form.is_some() || self.palette.is_some()
     }
 
     /// The pointer moved: a held number's value (its pace following Shift), a text drag in a
@@ -197,6 +204,7 @@ impl App {
             }
             Outcome::Closed => {
                 self.look_form = None;
+                self.edit_chip_refresh();
                 self.dirty = true;
             }
         }

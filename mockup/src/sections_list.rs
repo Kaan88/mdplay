@@ -395,6 +395,15 @@ impl SectionsList {
         };
     }
 
+    /// Move the hit areas before the next paint, keeping the current scroll offsets.
+    pub fn set_rect(&mut self, r: Rect) {
+        if self.g.r != r {
+            let (x, y) = self.vp.at();
+            self.layout(r);
+            self.place(x, y);
+        }
+    }
+
     /// Puts the drawn offsets in place: the sections' and the viewport's.
     fn place(&mut self, x: f64, y: f64) {
         self.sections.scroll = y;

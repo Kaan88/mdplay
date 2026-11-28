@@ -7,8 +7,30 @@ use mdshared_ui::gfx::Rect;
 
 /// The name chip drawn at a pane's top-left in edit mode: its inset, height and widest width.
 pub const CHIP_INSET: f32 = 6.0;
-pub const CHIP_H: f32 = 22.0;
+pub const CHIP_H: f32 = 20.0;
 pub const CHIP_W: f32 = 140.0;
+pub const CHIP_BAND: f32 = CHIP_H + 2.0 * CHIP_INSET;
+
+/// The space available for a chip before measuring its label.
+pub fn chip_rect(r: Rect) -> Option<Rect> {
+    (r.w >= CHIP_BAND && r.h >= CHIP_BAND).then(|| {
+        Rect::new(
+            r.x + CHIP_INSET,
+            r.y + CHIP_INSET,
+            CHIP_W.min(r.w - 2.0 * CHIP_INSET),
+            CHIP_H,
+        )
+    })
+}
+
+/// A plain pane's edit body; stacks already have a separate strip for their drag handles.
+pub fn slot_body(r: Rect) -> Rect {
+    if chip_rect(r).is_some() {
+        Rect::new(r.x, r.y + CHIP_BAND, r.w, r.h - CHIP_BAND)
+    } else {
+        r
+    }
+}
 
 /// What a drop at a point would do.
 #[derive(Clone, PartialEq, Debug)]
@@ -102,20 +124,14 @@ fn clip(a: Rect, b: Rect) -> Option<Rect> {
 /// the slot is too small for it), a clipped tab for a slot in a stack (none when outside the strip).
 pub fn handles(tree: &Layout, area: Rect) -> Vec<Handle> {
     let solved = tree.solve(area);
-    let min = CHIP_H + 2.0 * CHIP_INSET;
     let mut out = Vec::new();
     for pane in all_panes(tree, &solved) {
         match pane {
             Pane::Slot { element, rect: r } => {
-                if r.w >= min && r.h >= min {
+                if let Some(rect) = chip_rect(r) {
                     out.push(Handle {
                         element: element.to_string(),
-                        rect: Rect::new(
-                            r.x + CHIP_INSET,
-                            r.y + CHIP_INSET,
-                            CHIP_W.min(r.w - 2.0 * CHIP_INSET),
-                            CHIP_H,
-                        ),
+                        rect,
                         tab: false,
                     });
                 }
@@ -142,6 +158,7 @@ pub fn handles(tree: &Layout, area: Rect) -> Vec<Handle> {
 }
 
 /// The element whose handle holds the point.
+#[cfg(test)]
 pub fn handle_at(tree: &Layout, area: Rect, x: f32, y: f32) -> Option<String> {
     handles(tree, area)
         .into_iter()

@@ -18,6 +18,10 @@ pub const DRAG_THRESHOLD: f32 = 4.0;
 const BANNER_TEXT: &str =
     "Editing layout: right-click a pane to change it, drag its name to move it";
 const CONFIRM_TEXT: &str = "Reset to the default layout? Undo can bring this one back.";
+pub(super) const NO_POINTER: (f32, f32) = (-1.0e6, -1.0e6);
+const CHIP_FONT: f32 = 12.0;
+const CHIP_PAD: f32 = 7.0;
+const CHIP_TEXT_X: f32 = CHIP_PAD + 7.0 + CHIP_PAD;
 
 // ---- the layout menu's commands ----
 // The simple ones are small numbers; one that names a catalog element is `kind << 8 | index`.
@@ -69,6 +73,13 @@ pub enum BannerBtn {
     Cancel,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChipState {
+    Rest,
+    Hover,
+    Held,
+}
+
 /// What `paint` needs of the mode, gathered before the painter borrows the bitmap.
 pub struct EditView {
     pub banner: Rect,
@@ -77,9 +88,7 @@ pub struct EditView {
     pub hover: Option<BannerBtn>,
     pub pressed: Option<BannerBtn>,
     pub frames: Vec<Rect>,
-    /// Each chip's rect and title, and whether it is drawn full (hovered, pressed or dragged)
-    /// rather than faint.
-    pub chips: Vec<(Rect, String, bool)>,
+    pub chips: Vec<(Rect, String, ChipState)>,
     pub preview: Option<Rect>,
 }
 
@@ -108,6 +117,7 @@ impl App {
         self.pls_cancel();
         self.rename_cancel();
         self.editing = true;
+        self.measure_playlist_chip();
         // The panes of hosted elements show their names while the elements are hidden.
         self.dui.catalog();
         self.playlist_keys = false;
@@ -115,6 +125,10 @@ impl App {
         self.hover_tab = None;
         self.edit_chip_hover = None;
         self.relayout();
+        // The chip takes the strip's start: the active tab may have been pushed off its end.
+        self.reveal_active_tab();
+        // The pointer did not move to enter the mode: a chip under it lights at once.
+        self.edit_chip_refresh();
     }
 
     /// Leaves the mode and forgets everything it held: the menu, a drag, the confirmation, the
@@ -139,10 +153,22 @@ impl App {
         self.relayout();
     }
 
-    /// The main area moved (the banner came or went): the playlist reads the rows it now shows.
+    /// The viewport moved, not its scroll offset: read the new visible range from the same top.
     fn relayout(&mut self) {
         self.reload_playlist();
         self.dirty = true;
+    }
+
+    /// Raw element rect, and whether it uses a chip band instead of layout tab handles.
+    pub(super) fn edit_element(&self, element: &str) -> Option<(Rect, bool)> {
+        let r = self.lay.element_rect(self.main_rect(), element)?;
+        Some((r, self.editing && self.lay.stack_of(element).is_none()))
+    }
+
+    /// The fixed title's width is also used by playlist-tab hit testing, before the next paint.
+    pub(super) fn measure_playlist_chip(&mut self) {
+        let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+        self.edit_playlist_width = chip_width(&mut p, Slot::new(crate::playlist::ELEMENT).title());
     }
 
     /// The area the banner takes.
@@ -459,6 +485,8 @@ impl App {
     pub fn close_edit_menu(&mut self) {
         if self.edit_menu.take().is_some() {
             self.dirty = true;
+            // The hover was held while the menu was open: find it again where the pointer is.
+            self.edit_chip_refresh();
         }
         self.right_armed = false;
     }
@@ -468,6 +496,9 @@ impl App {
             return;
         };
         self.edit_command(&element, id);
+        // A command refused or changing nothing moved no pane: the hover is found here all the
+        // same, as the menu is gone.
+        self.edit_chip_refresh();
         self.dirty = true;
     }
 
@@ -564,8 +595,12 @@ impl App {
         const VK_Z: u32 = 0x5A;
         match vk {
             VK_ESCAPE => {
-                if self.edit_drag.take().is_some() || self.abort_split_drag() {
+                if self.edit_drag.take().is_some() {
+                    // The pane was let go where the pointer still is: its chip is lit again.
+                    self.edit_chip_refresh();
                     self.dirty = true;
+                } else if self.abort_split_drag() {
+                    // The divider went back, and the hover with it.
                 } else if self.confirm_reset {
                     self.confirm_reset = false;
                     self.dirty = true;
@@ -598,24 +633,63 @@ impl App {
             self.edit_hover = over;
             self.dirty = true;
         }
-        self.edit_chip_update(x, y);
+        self.edit_chip_refresh();
     }
 
-    /// The chip under the pointer, if any; a repaint only when it changes (D-011).
-    fn edit_chip_update(&mut self, x: f32, y: f32) {
-        let main = self.main_rect();
-        let over = if self.banner_rect().contains(x, y) {
+    /// Finds the chip under the pointer's last place, and repaints only when it changes (D-011).
+    /// Called on a move, at a release, after a drag ends or is abandoned, on entering the mode
+    /// and whenever the panes move under a still pointer: an edit, an undo or redo, a resize
+    /// (D-055). While a pane, a divider, the volume, the seek bar or the scrollbar is held, or
+    /// a dialog is open, no chip is lit: the release finds it again. While the layout menu is
+    /// open the hover is held as it was, and closing the menu, however, finds it again.
+    pub(super) fn edit_chip_refresh(&mut self) {
+        if !self.editing || self.edit_menu.is_some() {
+            return;
+        }
+        let (x, y) = self.last_pointer;
+        let over = if self.edit_pointer_modal()
+            || self.edit_drag.is_some()
+            || self.split_drag.is_some()
+            || self.vol_drag
+            || self.seek_drag.is_some()
+            || self.playlist.is_dragging()
+            || !self.main_rect().contains(x, y)
+        {
             None
         } else {
-            dock::handles(&self.lay, main)
+            self.edit_handles()
                 .into_iter()
-                .find(|h| !h.tab && h.rect.contains(x, y))
-                .map(|h| h.element)
+                .find(|(h, _)| !h.tab && h.rect.contains(x, y))
+                .map(|(h, _)| h.element)
         };
         if over != self.edit_chip_hover {
             self.edit_chip_hover = over;
             self.dirty = true;
         }
+    }
+
+    /// Identical geometry for input and paint: measure the visible names with the window's font.
+    pub(super) fn edit_handles(&mut self) -> Vec<(Handle, String)> {
+        let handles = dock::handles(&self.lay, self.main_rect());
+        let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+        handles
+            .into_iter()
+            .map(|mut h| {
+                let title = if h.tab {
+                    String::new()
+                } else {
+                    let title = dui::slot_title(&self.dui, &Slot::new(h.element.clone()));
+                    let width = if h.element == crate::playlist::ELEMENT {
+                        self.edit_playlist_width
+                    } else {
+                        chip_width(&mut p, &title)
+                    };
+                    h.rect.w = h.rect.w.min(width);
+                    title
+                };
+                (h, title)
+            })
+            .collect()
     }
 
     /// A left press while editing. True when the mode took it; false lets the toolbar, the seekbar
@@ -647,9 +721,13 @@ impl App {
         if solved.splitter_at(x, y).is_some() {
             return false;
         }
-        if let Some(element) = dock::handle_at(&self.lay, main, x, y) {
+        if let Some((h, _)) = self
+            .edit_handles()
+            .into_iter()
+            .find(|(h, _)| h.rect.contains(x, y))
+        {
             self.edit_drag = Some(EditDrag {
-                element,
+                element: h.element,
                 press: (x, y),
                 active: false,
                 target: None,
@@ -657,6 +735,7 @@ impl App {
             });
             self.hover_tab = None;
             self.dirty = true;
+            return true;
         }
         // Anything else in a pane is the mode's too: the playlist selects nothing.
         true
@@ -696,9 +775,6 @@ impl App {
             } else if let Some(tab) = drag.tab {
                 self.activate_tab(&tab);
             }
-            // The hover was not followed during the drag, and Windows sends no move after a
-            // release in place: find the chip under the pointer here.
-            self.edit_chip_update(x, y);
             return true;
         }
         if let Some(pressed) = self.edit_press.take() {
@@ -748,7 +824,7 @@ impl App {
     // ---- painting ----
 
     /// Everything `paint` draws for the mode, as owned data.
-    pub(super) fn edit_view(&self) -> Option<EditView> {
+    pub(super) fn edit_view(&mut self) -> Option<EditView> {
         if !self.editing {
             return None;
         }
@@ -756,17 +832,11 @@ impl App {
         let solved = self.lay.solve(main);
         let mut frames = Vec::new();
         pane_frames(self.lay.root(), &solved, &mut frames);
-        let chips = dock::handles(&self.lay, main)
+        let chips = self
+            .edit_handles()
             .into_iter()
-            .filter(|h: &Handle| !h.tab)
-            .map(|h| {
-                let title = dui::slot_title(&self.dui, &Slot::new(h.element.clone()));
-                let full = match &self.edit_drag {
-                    Some(d) => d.element == h.element,
-                    None => self.edit_chip_hover.as_deref() == Some(h.element.as_str()),
-                };
-                (h.rect, title, full)
-            })
+            .filter(|(h, _)| !h.tab)
+            .map(|(h, title)| (h.rect, title, self.edit_chip_state(&h.element)))
             .collect();
         let preview = self
             .edit_drag
@@ -788,6 +858,17 @@ impl App {
             chips,
             preview,
         })
+    }
+
+    pub(super) fn edit_chip_state(&self, element: &str) -> ChipState {
+        if self.edit_pointer_modal() {
+            return ChipState::Rest;
+        }
+        match &self.edit_drag {
+            Some(d) if d.element == element => ChipState::Held,
+            None if self.edit_chip_hover.as_deref() == Some(element) => ChipState::Hover,
+            _ => ChipState::Rest,
+        }
     }
 
     /// The level `k` of the layout menu, for the tests and shots.
@@ -856,9 +937,42 @@ fn stroke(p: &mut Painter, r: Rect, w: f32, c: Rgb) {
     p.fill(Rect::new(r.right() - w, r.y + w, w, r.h - 2.0 * w), c);
 }
 
-/// A faint chip's background alpha, and its outline's.
-const CHIP_FAINT_BG: f32 = 0.35;
-const CHIP_FAINT_LINE: f32 = 0.45;
+pub(super) fn chip_width(p: &mut Painter, title: &str) -> f32 {
+    CHIP_TEXT_X + p.measure(Face::Ui, CHIP_FONT, title).ceil() + CHIP_PAD
+}
+
+fn paint_chip(p: &mut Painter, r: Rect, title: &str, state: ChipState, pal: &Palette, radius: f32) {
+    let (fill, ink) = match state {
+        ChipState::Rest => (pal.press, pal.muted),
+        ChipState::Hover => (mix(pal.press, pal.accent, 0.18), pal.text),
+        ChipState::Held => (pal.accent, pal.on_accent),
+    };
+    p.rbox(r, radius, fill);
+    // Draw dots, not a glyph; start the name a full pad after the grip.
+    for col in 0..2 {
+        for row in 0..3 {
+            let x = r.x + CHIP_PAD + col as f32 * 4.0;
+            let y = r.cy() - 5.5 + row as f32 * 4.0;
+            p.rbox(Rect::new(x, y, 3.0, 3.0), 1.5, ink);
+        }
+    }
+    let clip = p.clip(Rect::new(
+        r.x + CHIP_TEXT_X,
+        r.y,
+        (r.w - CHIP_TEXT_X - CHIP_PAD).max(0.0),
+        r.h,
+    ));
+    p.text(
+        Face::Ui,
+        CHIP_FONT,
+        r.x + CHIP_TEXT_X,
+        r.cy(),
+        title,
+        ink,
+        (r.w - CHIP_TEXT_X - CHIP_PAD).max(0.0),
+    );
+    p.restore(clip);
+}
 
 /// A border of `w` logical px inside `r`, its corners rounded to `radius` (the card's, with
 /// Cards): rings one device pixel wide, each inside the last.
@@ -873,55 +987,13 @@ fn round_stroke(p: &mut Painter, r: Rect, radius: f32, w: f32, c: Rgb) {
 
 /// The frames, chips and preview over the panes, then the banner. `round` is the panes'
 /// corner radius: 0 for square panes, the card's with Cards, which the frames follow.
-pub(super) fn paint_edit(p: &mut Painter, v: &EditView, pal: &Palette, round: f32) {
+pub(super) fn paint_edit(p: &mut Painter, v: &EditView, pal: &Palette, round: f32, radius: f32) {
     for f in &v.frames {
         if round > 0.0 {
             round_stroke(p, f.inset(1.0), (round - 1.0).max(0.0), 2.0, pal.accent);
         } else {
             stroke(p, f.inset(1.0), 2.0, pal.accent);
         }
-    }
-    for (r, title, full) in &v.chips {
-        if *full {
-            p.frame(*r, 4.0, pal.bar, pal.accent);
-        } else {
-            // Faint: the pane reads through it. The fill is rounded like the full chip's; the
-            // outline is straight strips between the corners (no alpha ring in the painter).
-            p.rbox_a(*r, 4.0, pal.bar, CHIP_FAINT_BG);
-            let (w, k) = (p.px(), 4.0);
-            let a = CHIP_FAINT_LINE;
-            p.fill_a(Rect::new(r.x + k, r.y, r.w - 2.0 * k, w), pal.accent, a);
-            p.fill_a(
-                Rect::new(r.x + k, r.bottom() - w, r.w - 2.0 * k, w),
-                pal.accent,
-                a,
-            );
-            p.fill_a(Rect::new(r.x, r.y + k, w, r.h - 2.0 * k), pal.accent, a);
-            p.fill_a(
-                Rect::new(r.right() - w, r.y + k, w, r.h - 2.0 * k),
-                pal.accent,
-                a,
-            );
-        }
-        // The grip: two columns of three dots.
-        for col in 0..2 {
-            for row in 0..3 {
-                let (x, y) = (
-                    r.x + 7.0 + col as f32 * 4.0,
-                    r.cy() - 5.0 + row as f32 * 4.0,
-                );
-                p.rbox(Rect::new(x, y, 2.0, 2.0), 1.0, pal.muted);
-            }
-        }
-        p.text(
-            Face::Ui,
-            12.0,
-            r.x + 20.0,
-            r.cy(),
-            title,
-            if *full { pal.text } else { pal.muted },
-            (r.w - 26.0).max(0.0),
-        );
     }
     if let Some(r) = v.preview {
         if round > 0.0 {
@@ -932,6 +1004,11 @@ pub(super) fn paint_edit(p: &mut Painter, v: &EditView, pal: &Palette, round: f3
             p.fill_a(r, pal.accent, 0.28);
             stroke(p, r, 2.0, pal.accent);
         }
+    }
+
+    // Labels stay legible even over the drop preview.
+    for (r, title, state) in &v.chips {
+        paint_chip(p, *r, title, *state, pal, radius);
     }
 
     let b = v.banner;

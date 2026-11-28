@@ -1855,3 +1855,33 @@ gives the same on 16bad82's code (pin 95bbf87) as on 7ba4db6.
 
 Would overturn it: the owner wanting the custom colour kept without choosing it (D-048's rule),
 or shared's Apply and Cancel.
+
+## D-055. Edit chips are solid labels in a band of their own, and the hover follows the panes
+
+**2026-11-28.** Replaces D-023's faint chip, and the part of D-023 that accepted a stale hover after
+an undo, a reset, a resize or a divider drag. A chip is one opaque rounded label inside the pane's
+frame, as wide as its grip and its name: the `press` tone with muted ink at rest, its fill tinted
+with the accent under the pointer, the accent with its own ink while pressed or dragged. Only the
+colours change. No outline and no plate behind the name. While editing, every plain pane puts its
+body below a 32 px band that holds its chip: D-023's own named fallback ("the content moves down
+while editing"), taken here; the owner kept it (2026-11-28). The playlist's tabs sit in that band
+beside the chip, their middle on the chip's, and the active tab is scrolled back into the narrower
+strip on entering the mode and on a resize while editing. A pane in a tab stack keeps its tab as
+its handle and gets no band. Leaving the mode takes the band away and keeps the scroll offset.
+
+The hover is found again from the pointer's last place on entering the mode, after an edit, an undo
+or redo, a resize or a new scale, and after a release (which carries its own point), a lost capture
+or Esc ending a drag. While the Look dialog or the command palette is open no chip lights, and
+closing either looks again. As in D-023, a pane, divider, seek, volume or scrollbar drag lights no
+chip while it is held. While the layout menu is open the hover is held as it was; every close of
+the menu (Esc, a click outside, deactivation, a command run, refused or changing nothing) finds it
+again where the pointer now is. A pointer that has left the window lights nothing. The playlist
+still takes no presses while editing (D-022).
+
+Why: the pane's text ran through the faint label; a plate behind the name was tried next and still
+read as a broken field cutting across the tabs. A solid label in its own band leaves the whole first
+album header and the rest of each pane visible. A fresh hover says what can be dragged now, without
+another move.
+
+Would change it: the owner, looking at it, finding the labels or the band too costly in small panes,
+or the three states hard to tell apart on one of the looks.

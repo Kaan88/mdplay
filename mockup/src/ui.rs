@@ -368,6 +368,9 @@ pub struct App {
     right_armed: bool,
     /// Layout Editing Mode (D-022) and what it holds; all of it is dropped when it is left.
     editing: bool,
+    /// MOCKUP: the pointer's last place in logical px, as the component keeps it, so a layout
+    /// change under a still pointer finds the chip it is over again (D-055).
+    last_pointer: (f32, f32),
     history: History,
     /// An element cut from the tree, waiting for a Paste.
     clipboard: Option<String>,
@@ -380,6 +383,7 @@ pub struct App {
     edit_hover: Option<BannerBtn>,
     /// The element whose name chip the pointer is over while editing; that chip is drawn full.
     edit_chip_hover: Option<String>,
+    edit_playlist_width: f32,
     edit_press: Option<BannerBtn>,
     status_override: Option<String>,
     status: String,
@@ -407,6 +411,8 @@ impl App {
     fn row_drag_cancel(&mut self) -> bool {
         false
     }
+    /// MOCKUP: no playlists' tab strip (D-037), so no active tab to keep in sight.
+    fn reveal_active_tab(&mut self) {}
     /// MOCKUP: a file drag over the view (D-051) is the component's too; the shared `edit.rs`
     /// drops its marker when Layout Editing Mode is entered.
     fn files_drag_leave(&mut self) {}
@@ -442,6 +448,7 @@ impl App {
             ctx_gen: 0,
             right_armed: false,
             editing: false,
+            last_pointer: edit::NO_POINTER,
             history: History::new(),
             clipboard: None,
             dui: dui::Hosted,
@@ -450,6 +457,7 @@ impl App {
             confirm_reset: false,
             edit_hover: None,
             edit_chip_hover: None,
+            edit_playlist_width: 0.0,
             edit_press: None,
             status_override: None,
             status: STATUS_STOPPED.into(),
@@ -470,6 +478,12 @@ impl App {
         // logical coordinates no longer mean the same pixels (D-020).
         self.close_context();
         self.edit_menu = None;
+        let rescaled = self.scale != scale;
+        if rescaled {
+            // The pointer stays at its device pixel while the logical place it means moves.
+            let k = self.scale / scale;
+            self.last_pointer = (self.last_pointer.0 * k, self.last_pointer.1 * k);
+        }
         self.scale = scale;
         // A DPI change makes the next load ask for covers at the new pixel size; the thumbnails
         // already held draw scaled meanwhile (D-021 §4.4).
@@ -482,7 +496,14 @@ impl App {
         // A new size or DPI moves the slot's edges and changes how many rows fit: the window the
         // view keeps no longer matches it, so it is read again here rather than left blank.
         self.reload_playlist();
+        // A new size or scale moves the panes and their chips under a still pointer.
+        self.edit_chip_refresh();
         self.dirty = true;
+    }
+
+    // MOCKUP: it has no modal Look form or command palette.
+    fn edit_pointer_modal(&self) -> bool {
+        false
     }
 
     pub fn bitmap(&self) -> &Bitmap {
@@ -514,6 +535,8 @@ impl App {
         self.split_drag = None;
         self.hover_split = None;
         self.hover_tab = None;
+        // The panes moved under a pointer that did not: the chip it is over is found again.
+        self.edit_chip_refresh();
         // The tree that just arrived may show the playlist where it was not shown before.
         self.reload_playlist();
         self.dirty = true;
@@ -551,12 +574,24 @@ impl App {
 
     /// The area the playlist view is drawn in: the slot named `playlist`, if the layout has one.
     fn playlist_rect(&self) -> Option<Rect> {
-        self.lay.element_rect(self.main_rect(), playlist::ELEMENT)
+        self.edit_element(playlist::ELEMENT).map(|(r, band)| {
+            if band {
+                crate::layout::dock::slot_body(r)
+            } else {
+                r
+            }
+        })
     }
 
     /// Reads the playlist rows the view shows now; true when something drawn changed.
     fn reload_playlist(&mut self) -> bool {
-        self.playlist.load(self.playlist_rect())
+        let rect = self.playlist_rect();
+        if self.ex.sections_mode
+            && let Some(r) = rect
+        {
+            self.ex.sections.set_rect(r);
+        }
+        self.playlist.load(rect)
     }
 
     /// What the cursor should be where the pointer is: a splitter says how it moves (win.rs
@@ -824,6 +859,7 @@ impl App {
         // over (or dragging) drawn brighter on top (D-014).
         let solved = self.lay.solve(main);
         let mut cx = Elements {
+            editing: self.editing,
             pl: &self.playlist,
             pal: &pal,
             skin: &skin,
@@ -849,7 +885,13 @@ impl App {
         style::cast(&mut p, 0.0, w, main.y, false);
         style::cast(&mut p, 0.0, w, lay.status.y, true);
         if let Some(v) = &edit_view {
-            edit::paint_edit(&mut p, v, &pal, 0.0);
+            edit::paint_edit(
+                &mut p,
+                v,
+                &pal,
+                0.0,
+                style::radius().min(style::menu_look().radius),
+            );
         }
 
         // Status bar.
@@ -972,6 +1014,12 @@ impl App {
 
     /// Abandons any drag or press in progress (capture lost, button no longer down).
     pub fn cancel_drag(&mut self) {
+        let had_drag = self.edit_drag.is_some()
+            || self.split_drag.is_some()
+            || self.vol_drag
+            || self.seek_drag.is_some()
+            || self.playlist.is_dragging();
+        self.ex.knob.release();
         // A right button released where no capture brings its up (outside the window) opens
         // nothing later.
         self.right_armed = false;
@@ -995,6 +1043,9 @@ impl App {
             self.hover_split = None;
             self.dirty = true;
             self.finish_split_drag(drag);
+        }
+        if had_drag {
+            self.edit_chip_refresh();
         }
     }
 
@@ -1028,6 +1079,8 @@ impl App {
         }
         self.hover_split = None;
         self.dirty = true;
+        // The tree went back: the chip under the still pointer may be another one.
+        self.edit_chip_refresh();
         true
     }
 
@@ -1035,6 +1088,8 @@ impl App {
     /// means the button-up was missed (capture lost), so no drag may continue.
     pub fn mouse_move(&mut self, px: i32, py: i32, left_down: bool) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        // The last place, so a layout change under a still pointer finds the chip it is over.
+        self.last_pointer = (x, y);
         // A move without the left button means a left button-up was missed. While a right press is
         // waiting for its release there is no left press to abandon, and the jitter between the two
         // messages must not cancel the menu the release asks for (D-020).
@@ -1149,6 +1204,8 @@ impl App {
 
     pub fn mouse_leave(&mut self) {
         self.right_armed = false;
+        // The pointer is gone: a layout change now can find no chip under it.
+        self.last_pointer = edit::NO_POINTER;
         if self.ex.seek_hover.take().is_some() {
             self.dirty = true;
         }
@@ -1183,6 +1240,7 @@ impl App {
 
     pub fn mouse_down(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.last_pointer = (x, y);
         self.right_armed = false;
         // MOCKUP: the menu bar. A press on its own title closes it; outside the menus closes it
         // and does nothing else; inside, the release chooses.
@@ -1286,7 +1344,7 @@ impl App {
             }
             Hit::Playlist => {
                 self.playlist_keys = true;
-                if let Some(r) = solved.element(self.lay.root(), playlist::ELEMENT) {
+                if let Some(r) = self.playlist_rect() {
                     match self.playlist.press(r, x, y) {
                         Some(row) => self.select_row(row),
                         // A press on the scrollbar moved the view even if no drag follows: the
@@ -1299,7 +1357,7 @@ impl App {
                 }
             }
             Hit::Volume => {
-                self.ex.knob.press(lay.volume, x, y);
+                self.vol_drag = self.ex.knob.press(lay.volume, x, y);
             }
             Hit::Seek if self.st.play.playing && self.st.play.seekable => {
                 self.seek_drag = self.seek_pos_at(&lay, x);
@@ -1355,6 +1413,12 @@ impl App {
     }
 
     pub fn mouse_up(&mut self, px: i32, py: i32) {
+        self.last_pointer = (px as f32 / self.scale, py as f32 / self.scale);
+        self.release(px, py);
+        self.edit_chip_refresh();
+    }
+
+    fn release(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         // MOCKUP: a release inside the menu bar's menus chooses.
         if self.ex.bar.as_ref().is_some_and(|(_, c)| c.contains(x, y)) {
@@ -1365,8 +1429,8 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.ex.knob.dragging() {
-            self.ex.knob.release();
+        if self.ex.knob.release() {
+            self.vol_drag = false;
             self.pressed = Hit::None;
             self.dirty = true;
             return;
@@ -1799,8 +1863,10 @@ impl App {
     /// A right release: the menu choice, or the request for a menu at the playlist.
     pub fn right_up(&mut self, px: i32, py: i32, shift: bool) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        self.last_pointer = (x, y);
         if self.editing {
             self.edit_right_up(x, y);
+            self.edit_chip_refresh();
             return;
         }
         let armed = std::mem::replace(&mut self.right_armed, false);
@@ -2104,6 +2170,84 @@ impl App {
     }
 }
 
+#[cfg(test)]
+mod edit_release_tests {
+    use super::*;
+
+    #[test]
+    fn mockup_playlist_rows_move_below_the_chip_without_resetting_scroll() {
+        crate::shim::install();
+        host::fake::reset();
+        host::fake::with(|h| h.pl.resize(2_000, "Track".into()));
+        let mut a = App::new(1.0, 1100, 700);
+        a.ex.sections_mode = false;
+        let before = a.playlist_rect().unwrap();
+        assert!(a.playlist.scroll_by(20.25, before));
+        let scroll = a.playlist.scroll();
+        a.enter_edit();
+        let raw = a
+            .lay
+            .element_rect(a.main_rect(), playlist::ELEMENT)
+            .unwrap();
+        let body = a.playlist_rect().unwrap();
+        assert_eq!(body.y, raw.y + crate::layout::dock::CHIP_BAND);
+        // The rows still take no press while editing (D-022).
+        a.mouse_down((body.x + 40.0) as i32, body.y as i32 + 1);
+        assert!(
+            !a.pending
+                .iter()
+                .any(|act| matches!(act, Action::PlSelect(_)))
+        );
+        a.leave_edit();
+        assert_eq!(a.playlist_rect(), Some(before));
+        assert_eq!(a.playlist.scroll(), scroll);
+    }
+
+    #[test]
+    fn mockup_releases_refresh_chip_hover_for_volume_seek_and_scrollbar() {
+        for drag in ["volume", "seek", "scrollbar"] {
+            crate::shim::install();
+            host::fake::reset();
+            host::fake::play(20.0, 120.0, false);
+            host::fake::with(|h| h.pl.resize(2_000, "Track".into()));
+            let mut a = App::new(1.0, 1100, 700);
+            let lay = layout(a.w, a.h);
+            let r = match drag {
+                "volume" => lay.volume,
+                "seek" => lay.seek,
+                _ => a.playlist_rect().expect("playlist"),
+            };
+            let (x, y) = if drag == "scrollbar" {
+                (r.right() - 4.0, r.y + 5.0)
+            } else {
+                (r.cx(), r.cy())
+            };
+            a.mouse_down(x as i32, y as i32);
+            assert!(
+                match drag {
+                    "volume" => a.vol_drag && a.ex.knob.dragging(),
+                    "seek" => a.seek_drag.is_some(),
+                    _ => a.playlist.is_dragging(),
+                },
+                "{drag} started"
+            );
+            a.enter_edit();
+            let (chip, _) = a
+                .edit_handles()
+                .into_iter()
+                .find(|(h, _)| h.element == "album-art")
+                .expect("Album art chip");
+            let (x, y) = (chip.rect.cx() as i32, chip.rect.cy() as i32);
+            a.mouse_move(x, y, true);
+            assert!(a.edit_chip_hover.is_none(), "{drag} still held");
+            a.mouse_up(x, y);
+            assert!(!a.vol_drag && a.seek_drag.is_none() && !a.playlist.is_dragging());
+            assert!(!a.ex.knob.dragging());
+            assert_eq!(a.edit_chip_hover.as_deref(), Some("album-art"), "{drag}");
+        }
+    }
+}
+
 #[derive(PartialEq, Clone, Copy, Debug)]
 enum MenuKind {
     Order,
@@ -2196,7 +2340,24 @@ fn paint_layout(
     cx: &mut Elements,
 ) {
     match (node, &s.kind) {
-        (Node::Slot(slot), SolvedKind::Slot) => element(p, Some(slot), s.rect, cx),
+        (Node::Slot(slot), SolvedKind::Slot) => {
+            let body = if cx.editing {
+                crate::layout::dock::slot_body(s.rect)
+            } else {
+                s.rect
+            };
+            if body != s.rect {
+                p.fill(
+                    Rect::new(s.rect.x, s.rect.y, s.rect.w, body.y - s.rect.y),
+                    cx.pal.bar,
+                );
+                let clip = p.clip(body);
+                element(p, Some(slot), body, cx);
+                p.restore(clip);
+            } else {
+                element(p, Some(slot), body, cx);
+            }
+        }
         (
             Node::Tabs(t),
             SolvedKind::Tabs {
@@ -2296,6 +2457,7 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, cx: &mut Elements) {
 
 /// MOCKUP: what the elements are drawn from.
 struct Elements<'a> {
+    editing: bool,
     pl: &'a Playlist,
     pal: &'a Palette,
     skin: &'a Skin,

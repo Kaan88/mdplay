@@ -82,36 +82,82 @@ const CMD_NEW: u32 = 1;
 const CMD_RENAME: u32 = 2;
 const CMD_REMOVE: u32 = 3;
 
-/// The playlist element's rect split into the strip, when it shows, and the rows under it.
-pub(super) fn strip_split(r: Rect, pls: &Playlists) -> (Option<Rect>, Rect) {
+/// The tabs and the rows share this geometry in paint and input. In a chipped slot
+/// the tabs start beside the label; the rows start below the entire label band.
+pub(super) fn strip_split(
+    r: Rect,
+    pls: &Playlists,
+    chip_width: Option<f32>,
+) -> (Option<Rect>, Rect) {
     let tab = crate::layout::TAB_H;
-    if pls.strip_shown() && r.h > tab {
-        (
-            Some(Rect::new(r.x, r.y, r.w, tab)),
-            Rect::new(r.x, r.y + tab, r.w, r.h - tab),
-        )
+    let chip = chip_width.and_then(|width| {
+        let mut chip = crate::layout::dock::chip_rect(r)?;
+        chip.w = chip.w.min(width);
+        Some(chip)
+    });
+    let strip = (pls.strip_shown() && r.h > tab).then(|| match chip {
+        // Beside the chip, the tabs' middle on the chip's (D-055): the strip still ends inside
+        // the band, so the rows below it start where every other pane's body does.
+        Some(c) => {
+            let x = (c.right() + crate::layout::dock::CHIP_INSET).min(r.right());
+            let y = (c.cy() - tab / 2.0).max(r.y);
+            Rect::new(x, y, r.right() - x, tab)
+        }
+        None => Rect::new(r.x, r.y, r.w, tab),
+    });
+    let body = if chip.is_some() {
+        crate::layout::dock::slot_body(r)
     } else {
-        (None, r)
-    }
+        r
+    };
+    let y = strip.map_or(body.y, |s| body.y.max(s.bottom()));
+    (
+        strip.filter(|s| s.w > 0.0),
+        Rect::new(r.x, y, r.w, (r.bottom() - y).max(0.0)),
+    )
 }
 
 impl App {
     // ---- where things are ----
 
-    /// The playlist element's whole rect: its strip and its rows.
+    /// The strip narrowed or moved (the mode's chip came, a resize while editing): the active
+    /// playlist's tab is scrolled back into it whole (D-055).
+    pub(super) fn reveal_active_tab(&mut self) {
+        if let (Some(s), Some(a)) = (self.pls_strip_rect(), self.playlists.active()) {
+            self.playlists.reveal_tab(s, a);
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn playlist_element_rect(&self) -> Option<Rect> {
         self.lay.element_rect(self.main_rect(), playlist::ELEMENT)
     }
 
+    /// The playlist element split into its strip, when it shows, and its rows; while editing,
+    /// beside and under its chip (D-055).
+    pub(super) fn playlist_areas(&self) -> Option<(Option<Rect>, Rect)> {
+        let (r, band) = self.edit_element(playlist::ELEMENT)?;
+        Some(strip_split(
+            r,
+            &self.playlists,
+            band.then_some(self.edit_playlist_width),
+        ))
+    }
+
     /// The tab strip over the playlist view, while it shows.
     pub(super) fn pls_strip_rect(&self) -> Option<Rect> {
-        self.playlist_element_rect()
-            .and_then(|r| strip_split(r, &self.playlists).0)
+        self.playlist_areas().and_then(|(strip, _)| strip)
     }
 
     /// The playlist manager's rect, when the layout has one.
     pub(super) fn pls_list_rect(&self) -> Option<Rect> {
-        self.lay.element_rect(self.main_rect(), playlists::ELEMENT)
+        self.edit_element(playlists::ELEMENT).map(|(r, band)| {
+            if band {
+                crate::layout::dock::slot_body(r)
+            } else {
+                r
+            }
+        })
     }
 
     /// What a logical point is over, in the strip or the manager.
