@@ -77,7 +77,9 @@ function Sample($p, $name) {
 }
 
 if (@(Main $md).Count -or @(Main $du).Count) { throw "a foobar2000 from $md or $du is running; close it first" }
-$log = Join-Path $env:TEMP "mdplay-vs-dui.log"
+# One log per testbed: runs of the same script on other testbeds at the same time must not mix
+# their timing lines into this one's.
+$log = Join-Path (Resolve-Path $Dir) "mdplay-vs-dui.log"
 # The Default UI copy is deleted only when it is this script's: it carries a marker of its own,
 # written when it is made.
 function Remove-Copy {
