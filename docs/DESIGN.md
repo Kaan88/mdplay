@@ -51,10 +51,11 @@ and `show_now_playing` forward to Rust. `query_capability` answers no to everyth
 
 `host.cpp` holds the wrappers. Every `mdp_host_*` runs under `MDP_TRY`/`MDP_CATCH`: a C++ exception
 is reported with `console::complain` and the function returns a safe default (D-007). Compiled
-title-format scripts are cached in a file-scope map shared by the status bar, the window title, the
-columns and the group key: looked up by `string_view` (no allocation for a hit), a script that does
+title-format scripts for the window title, columns and group key share a file-scope map:
+looked up by `string_view` (no allocation for a hit), a script that does
 not compile kept as a null entry (one compile, not one per row per frame), bounded at 256 entries
-with a wholesale clear as the last resort, and cleared at shutdown. It registers two
+with a wholesale clear as the last resort. The status bar keeps one draft and one fallback
+separately, so editing cannot evict column scripts. All are cleared at shutdown. The shim registers
 callbacks, both forwarding to `mdp_ui_event`: a `play_callback_static` (new track, stop, pause,
 seek, time, volume, dynamic info, edited) and, between `initquit::on_init` and `on_quit`,
 `playlist_callback_single` handlers for the playback order and for the active playlist
@@ -302,8 +303,8 @@ prototype.
   to its minimum or break the text click run. Real captured moves still reach the form.
   The Custom accent row uses `show_as_colour_with_confirmation` (D-056). The picker previews
   the draft in its own swatch and hex field. A primary press outside is consumed and saves a
-  changed draft only if the opening row held a valid hex. Otherwise mdplay restores the
-  original row text and drops the change that the toolkit reports against its grey fallback.
+  changed draft, including when the opening row held incomplete hex (D-075). In that case
+  mdplay restores the original row text if the draft still matches the opening grey.
   Cancel and Escape discard the draft without writing. Apply or Enter picks Custom even
   when the hex is unchanged. Applied or directly typed valid colours choose Custom in
   `look_outcome` (`set_accent` also updates the Accent row); `Look::set` itself still keeps
@@ -1325,10 +1326,33 @@ D-040. `spectrum.rs` (pure: the bands, the levels and their motion, the drawing)
 
 ## The status bar
 
-Left-aligned muted text. While playing, the title-format
-`%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]`
-formatted by foobar2000; "Playback stopped." otherwise. foobar2000 can override it (menu hints:
-`override_statusbar_text`), and the override wins until it reverts. The window title is
+D-074. The left segment is foobar2000's title formatting (the default remains
+`%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]`),
+or “Playback stopped.” The host's playback time, seek and track events update it, not mdplay's
+seekbar timer. The right segment counts and totals the selection when at least two items are
+selected, otherwise the active playlist; unknown lengths do not add to the total. While a sum is
+pending, only the count is shown. It also shows a lock and Stop after current when set, and the
+non-default playback order only if the toolbar is not displaying it. A foobar2000 menu hint
+(`override_statusbar_text`) replaces both sides until it reverts. On narrow bars the right side
+gets space first, within a cap that leaves room for the track text.
+
+Look > Status bar stores three switches (playing track, playlist/selection and indicators) and
+the single-line title-format script with the look. At most 512 UTF-8 bytes (1536 escaped),
+plus the other fields and an escaped 1 KiB allowance for unknown keys, fit the 4 KiB look
+limit. The status field decodes only `%25`, `%0A` and `%0D`, leaving hand-written fields such
+as `%date%` alone. Clearing the script restores the default;
+if foobar2000 cannot run a custom script, the default is tried. The Look field uses the shared
+form's existing text input, menu and caret routes.
+
+The shim caches two totals for the active playlist. Item changes and playlist switches invalidate
+both; a selection change invalidates only the selected total. The current scope's handle snapshot
+is read on the main thread. Sums up to 256 items run inline even if a large job is pending;
+larger sums run on a single below-normal worker. Changes invalidate the affected version before
+notifying the UI; a late result cannot overwrite a newer scope. A failed sum is not cached, and
+if the worker cannot post completion, the next request can start a new job.
+Paint only reads the cached text and the toolbar geometry, never playlist handles. Lock events
+use `MDP_EV_PLAYLISTS`; the Stop after current config notification triggers a read from playback
+control. The window title is
 "`[%artist% - ]%title% [mdplay]`" while a track plays or is paused, and "mdplay" when stopped or when
 the title is empty.
 

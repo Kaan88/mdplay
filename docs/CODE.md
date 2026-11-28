@@ -57,6 +57,8 @@ on the first run.
 `build.ps1` runs `fetch_sdk.ps1`, then `cargo build --release` in `ui-rs/`, then MSBuild on
 `component/foo_ui_mdplay.vcxproj` (`/p:Configuration=Release /p:Platform=x64`), then packages
 `dist\foo_ui_mdplay.fb2k-component` with the DLL under `x64\` so an x86 foobar2000 ignores it.
+Cargo and MSBuild use `ui-rs/target` by default. If `CARGO_TARGET_DIR` is set, both use it;
+a relative path is resolved from `ui-rs/`.
 Debug is not offered: a Debug MSBuild configuration would mix `/MTd` with the release Rust lib.
 
 `scripts/check_dll.ps1` runs `dumpbin /dependents` on the DLL, fails if anything imports the C++

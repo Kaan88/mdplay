@@ -1142,7 +1142,7 @@ fn sync_timer() {
 
 /// The event kinds that are latched, in the order they are delivered: the playlist first, since
 /// it re-reads everything the others do.
-const LATCHED: [(i32, f64); 6] = [
+const LATCHED: [(i32, f64); 8] = [
     (host::EV_PLAYLIST, 0.0),
     (host::EV_GROUPS, 0.0),
     (host::EV_SELECTION, 0.0),
@@ -1152,6 +1152,8 @@ const LATCHED: [(i32, f64); 6] = [
     (host::EV_ART, 0.0),
     // The playlists are read again only after their event (D-037).
     (host::EV_PLAYLISTS, 0.0),
+    (host::EV_STATUS_TOTAL, 0.0),
+    (host::EV_STATUS_FLAGS, 0.0),
 ];
 
 /// Remembers an event the app could not take now. Selection focus has its own slot; other values

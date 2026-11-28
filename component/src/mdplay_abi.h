@@ -51,6 +51,8 @@ enum mdp_event {
     MDP_EV_TRACK_INFO = 14, // the playing item's info changed (a tag or statistics write, a stream
                             // title): re-read what is drawn; the item itself is the same one, so
                             // nothing follows it (D-050). value unused (0)
+    MDP_EV_STATUS_TOTAL = 15, // a worker completed: read the current count and duration again
+    MDP_EV_STATUS_FLAGS = 16, // Stop after current configuration changed
 };
 // MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
 #define MDP_EV_SELECTION_FOCUS 1
@@ -73,6 +75,8 @@ void    mdp_host_order_set(int32_t index);
 
 // Formats `script` against the now-playing track (compiled scripts are cached). -1: nothing playing.
 int32_t mdp_host_format_playing(const char* script, char* buf, int32_t cap);
+// As above, but uses the status editor's own draft and fallback cache slots.
+int32_t mdp_host_format_status(const char* script, int32_t fallback, char* buf, int32_t cap);
 
 // ---- the active playlist (the playlist view) -----------------------------------------------
 // Read index by index, so the view asks only for the rows it draws. A playlist item's text is
@@ -80,6 +84,12 @@ int32_t mdp_host_format_playing(const char* script, char* buf, int32_t cap);
 int32_t mdp_host_pl_count(void);                            // items in the active playlist, 0 if none
 int32_t mdp_host_pl_focus(void);                            // the focused item, -1 when none
 int32_t mdp_host_pl_playing(void);                          // the item playing in the active playlist, -1
+// For the status bar, not the paint path: 1 for a selection of two or more, 0 for the whole
+// active playlist, -1 for no active playlist or failure. The count is immediate; seconds is
+// -1 until the total is ready (or on failure). A large total runs on a worker.
+int32_t mdp_host_status_total(int32_t* count, double* seconds);
+// Bit 0: the active playlist has a lock; bit 1: Stop after current is on.
+uint32_t mdp_host_status_flags(void);
 // ---- columns and album groups (Phase 3 slice 2a, D-017, D-018) --------------------------------
 #define MDP_ROW_SCRIPTS_MAX 16      // scripts one mdp_host_pl_format_row call takes at most
 #define MDP_CELL_MAX        1024    // bytes one formatted text may take in a row, its NUL included

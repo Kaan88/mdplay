@@ -11,6 +11,9 @@ use mdshared_ui::textfield::{ContextAction, EditLabels};
 
 pub(super) type TextMenu = Cascade<ContextAction>;
 
+// The pinned form starts an unparsable colour row's picker on this fallback.
+const PICKER_FALLBACK: Rgb = [128; 3];
+
 /// Form exposes the confirmation geometry but not the picker's focused part. Follow its
 /// documented focus order to request caret frames only when the hex field has the keyboard.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -119,8 +122,8 @@ impl App {
         };
         let open_row = f.colour_open();
         let inside = f.picker_rect().contains(x, y);
-        // The toolkit can treat the fallback grey as a change when the row isn't a colour.
-        // With invalid opening text, require explicit confirmation and keep the row as typed.
+        // When the opening row is invalid, the toolkit reports even its unchanged fallback
+        // as a change. Save a real edit, but keep the row text if the draft still matches grey.
         let restore = open_row
             .filter(|&id| !inside && f.colour(id).is_none())
             .and_then(|id| f.value(id).map(|value| (id, value)));
@@ -134,7 +137,8 @@ impl App {
         let picker_closed = open_row.is_some() && f.colour_open().is_none();
         if picker_closed
             && let Some((id, value)) = restore
-            && matches!(out, Outcome::Changed { id: changed, .. } if changed == id)
+            && matches!(&out, Outcome::Changed { id: changed, value: Value::Text(draft) }
+                if *changed == id && crate::look::parse_hex(draft) == Some(PICKER_FALLBACK))
         {
             f.set_value(id, value);
             out = Outcome::Redraw;
@@ -414,6 +418,15 @@ impl App {
                 if changed {
                     host::look_set(&self.look.to_text());
                     self.apply_look();
+                    if matches!(
+                        id,
+                        crate::look::ID_STATUS_TRACK
+                            | crate::look::ID_STATUS_SUMMARY
+                            | crate::look::ID_STATUS_MARKS
+                            | crate::look::ID_STATUS_FORMAT
+                    ) {
+                        self.status_settings_changed();
+                    }
                 }
                 self.dirty = true;
             }
@@ -453,6 +466,7 @@ impl App {
         self.look = look;
         host::look_set(&self.look.to_text());
         self.apply_look();
+        self.status_settings_changed();
         self.look_close_text_menu();
         self.look_held = false;
         self.reset_picker_input();

@@ -30,6 +30,7 @@ mod motion;
 mod pltabs;
 mod rowdrag;
 mod seek;
+mod status;
 mod toolmenu;
 mod vis;
 pub use caption::NcHit;
@@ -37,8 +38,7 @@ use edit::{BannerBtn, EditDrag};
 use mdshared_ui::chrome::WinButton;
 use motion::{MenuKey, Moving};
 
-pub const STATUS_PLAYING: &str =
-    "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
+pub const STATUS_PLAYING: &str = crate::look::DEFAULT_STATUS_SCRIPT;
 pub const STATUS_STOPPED: &str = "Playback stopped.";
 const TITLE_SCRIPT: &str = "[%artist% - ]%title%";
 /// The now-playing strip's title and artist, a tab between (L3).
@@ -687,7 +687,7 @@ pub struct App {
     /// The saved layouts and what the banner asks of them (D-070).
     lays: layouts::Layouts,
     status_override: Option<String>,
-    status: String,
+    status: status::Status,
     pub title: String,
     /// Windows has the window maximized: the maximize button shows Restore (L6).
     maximized: bool,
@@ -806,7 +806,7 @@ impl App {
             edit_press: None,
             lays: layouts::Layouts::load(),
             status_override: None,
-            status: STATUS_STOPPED.into(),
+            status: status::Status::default(),
             title: "mdplay".into(),
             pending: Vec::new(),
             dirty: true,
@@ -844,6 +844,8 @@ impl App {
         app.bar = Bar::new(&host::mm_titles());
         app.resize(w_px, h_px, scale);
         app.refresh();
+        app.read_status_summary();
+        app.read_status_flags();
         // foobar2000's UI configuration is mdplay's from the start (D-057): a window started
         // minimized or to the tray paints nothing, and core dialogs ask before any frame.
         app.send_theme();
@@ -1084,7 +1086,9 @@ impl App {
 
     /// The status bar text: foobar2000's override while it has one, else ours.
     fn status_text(&self) -> &str {
-        self.status_override.as_deref().unwrap_or(&self.status)
+        self.status_override
+            .as_deref()
+            .unwrap_or(&self.status.track)
     }
 
     pub fn set_status_override(&mut self, text: Option<String>) {
@@ -1098,7 +1102,7 @@ impl App {
         self.read_state(false);
     }
 
-    /// The seekbar timer's read: what moves while playing (the position, the status bar), not
+    /// The seekbar timer's read: what moves while playing (the position), not
     /// what changes only with an event (the strip's text: a new track, its dynamic info and a
     /// stop all come as events).
     pub fn tick(&mut self) {
@@ -1142,17 +1146,9 @@ impl App {
             self.st = st;
             self.dirty = true;
         }
-        let status = if play.playing {
-            host::format_playing(STATUS_PLAYING).unwrap_or_default()
-        } else {
-            STATUS_STOPPED.to_string()
-        };
-        if status != self.status {
-            self.status = status;
-            self.dirty = true;
-        }
         // The strip's title and artist, never on a tick.
         if !tick {
+            self.read_status_track(play.playing);
             self.read_np(play.playing);
         }
         let title = window_title(
@@ -1196,6 +1192,23 @@ impl App {
     /// for a playlist change, 1 says only the items' info changed (a tag or statistics write), and
     /// the open right-click menu stays then, as a native one would (D-020).
     pub fn event(&mut self, kind: i32, value: f64) {
+        match kind {
+            host::EV_STATUS_TOTAL => {
+                self.read_status_summary();
+                return;
+            }
+            host::EV_STATUS_FLAGS => {
+                self.read_status_flags();
+                return;
+            }
+            host::EV_PLAYLIST => {
+                self.read_status_summary();
+                self.read_status_flags();
+            }
+            host::EV_SELECTION if value != host::EV_SELECTION_FOCUS => self.read_status_summary(),
+            host::EV_PLAYLISTS | host::EV_NEW_TRACK | host::EV_STOP => self.read_status_flags(),
+            _ => {}
+        }
         // A hosted element asked to be shown: its tab comes to the front. Nothing else changed.
         if kind == host::EV_DUI_ACTIVATE {
             self.dui_activate(value);
@@ -1262,6 +1275,7 @@ impl App {
         // alone; a switch of the active one comes with its own EV_PLAYLIST.
         if kind == host::EV_TIME {
             self.tick();
+            self.read_status_track(self.st.play.playing);
         } else if kind == host::EV_PLAYLISTS {
             self.sync_playlists();
         } else {
@@ -1390,6 +1404,7 @@ impl App {
             .seek_drag
             .unwrap_or_else(|| self.shown_position(seek_at));
         let status = self.status_text().to_string();
+        let status_right = self.status_right(lay.order.w > 0.0);
         let (w, h) = (self.w, self.h);
         let kind = self.menu_kind();
         let edit_view = self.edit_view();
@@ -1733,15 +1748,7 @@ impl App {
         if !cards {
             p.fill(Rect::new(0.0, lay.status.y, w, 1.0 / self.scale), pal.line);
         }
-        p.text(
-            Face::Ui,
-            12.0,
-            10.0,
-            lay.status.cy() + 0.5,
-            &status,
-            pal.muted,
-            w - 20.0,
-        );
+        status::paint(&mut p, lay.status, &pal, &status, &status_right);
 
         // The chrome is drawn and nothing is over it yet: it is marked for the backdrop (L7).
         let marked = frost::mark_chrome(&mut p, &chrome);

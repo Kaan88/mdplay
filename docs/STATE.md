@@ -2,10 +2,9 @@
 
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
-`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-28, through D-055 (edit chips),
-D-056 (text fields and colour confirmation) and D-057 (Phase 6: Spotify hosted; hosted elements
-opaque under a backdrop and in mdplay's scheme) and D-070 to D-072 (saved layouts, a layout file,
-hidden panes, locked dividers), with shared `main` 01d2213 pinned.
+`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Updated 2026-11-28: `main` includes D-057 (Phase 6 hosting)
+and D-074/D-075 (status bar); `mdplay-layouts` adds D-070 to D-072 (saved layouts, a layout file, hidden
+panes, locked dividers). Shared `main` 01d2213 is pinned.
 
 ## Branches
 
@@ -13,9 +12,8 @@ The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phases 1 to 
 view), the releases machinery, Layout Editing Mode, the look's steps L1 to L7 (D-024 to D-034) and
 D-035 to D-051 (below), each committed once an Opus review passed it, then pushed (the goal).
 The Shift ranges (aa08da4, 660a48c; D-052) and PR #4's pin to 48eedb8
-are merged; D-053 sits on both. `ui-rs` and `mockup/` pin shared `main` at 01d2213 (D-053). No local `[patch]`; CI does
-not build `mockup/`: check it by hand. `main` includes D-055 (014a05d); `mdplay-text-fields` adds D-056;
-`mdplay-spotify` adds D-057 (3680b49, f76b5fd, 3ddd7e3); `mdplay-layouts` D-070 to D-072 (511fdb9, a242f06, `main` merged).
+are merged; D-053 sits on both. `ui-rs` and `mockup/` pin shared `main` at 01d2213 (D-053). No local `[patch]`;
+CI does not build `mockup/`: check it by hand. `main` includes D-055 and D-056 as well as D-057. `mdplay-layouts` adds D-070 to D-072 (511fdb9, a242f06, e56a675).
 
 ## What is built
 
@@ -61,7 +59,7 @@ measured to 100 000 items.
 the old one was in sight or "cursor follows playback" is on. **A file drag's marker** (D-051).
 **Shared text fields** (D-053, D-056): click runs survive capture release and edge scroll
 keeps its frame with playback; edit menus, I-beams and focus-only system caret blink. **The
-Look picker** reopens on the square; an outside press saves a changed draft only for a valid opening hex.
+Look picker** reopens on the square; an outside press saves a changed draft even from incomplete hex (D-075).
 **Phase 6, Spotify** (D-057): foo_librespot's own Spotify element, hosted as any other, unchanged;
 under Mica or Acrylic every hosted element's window is a layered child at full opacity (they showed
 the backdrop through before); foobar2000's `ui_config_manager` is answered by mdplay
@@ -70,20 +68,21 @@ the keyboard gets it back on activation.
 **Saved layouts, a layout file, panes** (D-070 to D-072): the banner's Layouts button switches
 (one undo step), saves, renames, deletes, exports and imports (common item dialog) layouts kept in
 their own `cfg_string`; ☰ > Panes hides a pane (layout text version 2) and locks the dividers.
+**Status bar** (D-074): event-driven track text, playlist or selection total and indicators;
+Look saves segments and script. Small scopes do not wait on large sums; failed sums are retryable.
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
 album, collapsing, an art column setting, rows dragged out of mdplay, keyboard access to the tabs.
-**Checks:** 985 UI tests, 169 shot states and the shim's `pure_test`. **Releases**: never run (D-013).
+**Releases**: never run (D-013).
 
 ## What was verified, and what was not
+Combined D-057/D-074/D-075: fmt, release Clippy, 951 UI and 238 mockup tests, all 26 shim check groups, DLL and imports; all 176 shots byte-identical to the status branch before the merge. No live testbed rerun or new startup, memory or idle samples.
 Merged D-055/D-056: fmt, clippy, 935 UI and 236 mockup tests, hover reversion probes, both builds and shim. Shots: 145 unchanged, 10 edit views changed, five added; warm edit paint 1.10/1.04 ms, at 150% 2.46/2.20 ms.
 Merged testbed: edit strip and posted Look open/close; 0 ms stopped CPU in 15 s, 13.3 MiB private, one `ui_init` 34.15 ms. The testbed process bound UDP 1900 and 55950 (`foo_out_upnp`, now left out of the testbed); no TCP listener seen.
-D-055 before merge: 908 tests and reversion probes, 155 shots, `build.ps1`, `mockup/` (234 tests); the owner kept the band. D-054: 883 tests, reversion probes and build.
-D-056 before merge: 909 tests and reversion probes, 155 unchanged shots, shim and both builds. Posted Cancel (including a late Space) preserved Album art and outside dismissal preserved `#12`.
-D-056 warm paint before/after: palette blink 1.95/3.43 ms, Look picker at 150% 6.73/7.29 ms; live caret, hosted cursor and clipboard not tested.
-D-056 15 s CPU before/after (ms): stopped 0/0, paused 16/16, stopped/minimized 16/0; stopped private 13.4/13.7 MiB; `ui_init` 13.13/11.71 ms (one start each).
+D-056 before merge: posted Cancel (including a late Space) preserved Album art and an untouched outside dismissal preserved `#12`. Warm paint before/after: palette blink 1.95/3.43 ms, picker at 150% 6.73/7.29 ms.
 D-057 before merge: 914 tests and `pure_test` (`opaque_decide`, `cfg_listeners`, `theme_cycle`), each fix probed by reverting it, 155 shots, both builds; in the testbed (foo_librespot 0.3.1 with its bridge, no account, `APPDATA` redirected) the Phase 6 checks, a `PrintWindow` survey of five elements under Off, Mica, Acrylic and the whole window, Spotify and the Console in Dark and Light before and after, private bytes with the backdrop on and off (no change). Not: by eye on a desktop, a real Alt+Tab or click activation, a resize by hand, core dialogs, foo_librespot 0.4.0, Wine.
-D-070 to D-072: 947 tests before merge (fixes probed), `vs-dui.ps1` (below); merged, the name field wired as D-056's (5 tests probed, shot `layouts-name-menu`): 985 tests, 169 shots, `build.ps1`, `mockup/` 254. Not run in foobar2000 (dialog, export, import, presets, Panes, the field's menu and blink).
+D-070 to D-072: 947 tests before merge (fixes probed), `vs-dui.ps1` (below); merged, the name field wired as D-056's (5 tests probed, shot `layouts-name-menu`): 985 tests, 169 shots, `build.ps1`, `mockup/` 254; merged with D-074/D-075: 995 tests, 185 shots, `build.ps1`, `test-shim.ps1`, `mockup/` 256. Not run in foobar2000 (dialog, export, import, presets, Panes, the field's menu and blink).
+D-074/D-075 before merge: 945 tests and reversion probes, 176 shots, DLL and shim checked. Posted selection, Stop after current, custom status text and picker save checked, including restart. At 20,000 items, pre-/post-review: window 26–50/30–48 ms, stopped private 15.5/15.5 MiB, stopped/playing/paused CPU 0/141/16 vs 0/78/0 ms per 20 s, snapshot 0.30/0.59 ms main, sum 0.80/1.37 ms worker.
 D-053 (Rust 1.99.1): 880 tests probed, 150 shots, `pure_test`, `build.ps1`, `check_dll.ps1`, `vs-dui.ps1`; not its input in foobar2000, the system clipboard's items. D-050/D-051: 851 tests probed, OLE in the testbed. D-043 to D-049: 816 tests, CPU in the testbed, the Console kept across a restart, Acrylic's flicker gone by the owner. **Rule 7 breaches:** a posted maximize (L6), `/runcmd` (tabs).
 
 Not verified:
