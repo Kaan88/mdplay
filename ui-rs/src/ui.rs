@@ -134,6 +134,27 @@ pub enum Action {
     /// Show what plays (D-050): the playlist it plays from becomes the active one and its playing
     /// row is brought into view.
     ShowNowPlaying,
+    /// Open foobar2000's own picture viewer (D-120): a double click on a cover.
+    ArtView(ArtView),
+}
+
+/// The picture a double click opens in foobar2000's viewer (D-120).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArtView {
+    /// The Album art pane's track, at the kind it showed.
+    Track(host::ArtTrack, host::ArtKind),
+    /// An album's first item, from the playlist's cover column: its front cover.
+    Item(usize),
+}
+
+impl ArtView {
+    /// Asks the shim to open it.
+    pub fn open(self) -> bool {
+        match self {
+            ArtView::Track(which, kind) => host::art_view_track(which, kind),
+            ArtView::Item(item) => host::art_view_item(item, host::ArtKind::Front),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -766,6 +787,9 @@ pub struct App {
     pane_right: bool,
     /// The Album art pane's menu is the one `ctx` shows, and how many have opened.
     pane_menu: bool,
+    /// A double click's second press is going through `mouse_down_mods`: the Album art pane's
+    /// cycle is not run again for it (D-120).
+    art_second_press: bool,
     pane_menu_gen: u32,
     pub pending: Vec<Action>,
     pub dirty: bool,
@@ -885,6 +909,7 @@ impl App {
             panes: Default::default(),
             pane_right: false,
             pane_menu: false,
+            art_second_press: false,
             pane_menu_gen: 0,
         };
         // Grouped as chosen before the first load, so the start builds the groups once (D-058).
@@ -2459,6 +2484,12 @@ impl App {
             self.open_bar(i, false);
             return;
         }
+        // The Album art pane: its next picture (D-120). Not in Layout Editing Mode, which took
+        // its presses above.
+        if h == Hit::None && !self.art_second_press && self.pane_left_down(x, y) {
+            self.pressed = Hit::None;
+            return;
+        }
         if h != Hit::Playlist {
             self.playlist_keys = false;
         }
@@ -2536,6 +2567,8 @@ impl App {
         if self.closing_click {
             return;
         }
+        // The second press does not cycle the Album art pane's picture again (D-120).
+        self.art_second_press = true;
         self.reset_caret();
         if self.look_form.is_some() {
             self.look_press(px as f32 / self.scale, py as f32 / self.scale, mods, 2);
@@ -2551,10 +2584,15 @@ impl App {
             return;
         }
         self.mouse_down_mods(px, py, mods);
+        self.art_second_press = false;
         if self.editing || self.popup_open() {
             return;
         }
         if self.pls_double_click(x, y) {
+            return;
+        }
+        // On the Album art pane: foobar2000's viewer (D-120).
+        if self.pane_double_click(x, y) {
             return;
         }
         if self.pressed != Hit::Playlist {
@@ -2565,6 +2603,12 @@ impl App {
         };
         // The scrollbar is not a row: a double click on it scrolls, it does not play.
         if self.playlist.on_scrollbar(r, x, y) {
+            return;
+        }
+        // On an album's cover: foobar2000's viewer for it, not the row beside it played (D-120).
+        if let Some(item) = self.playlist.cover_at(r, x, y) {
+            self.pending.push(Action::ArtView(ArtView::Item(item)));
+            self.dirty = true;
             return;
         }
         if let Some(row) = self.playlist.row_at(r, x, y) {
@@ -2796,6 +2840,9 @@ impl App {
             return;
         }
         if self.pls_wheel(x, y, notches) {
+            return;
+        }
+        if !self.editing && self.pane_wheel(x, y, notches) {
             return;
         }
         if self.hit(x, y) == Hit::Volume {
@@ -3520,6 +3567,9 @@ impl App {
                         {
                             host::ctx_close(generation);
                         }
+                    }
+                    Action::ArtView(v) => {
+                        v.open();
                     }
                     _ => {}
                 }

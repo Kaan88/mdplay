@@ -752,6 +752,33 @@ static void check_art() {
     CHECK(!r.has(3) && r.size() == 0);
 }
 
+// The kinds a track's job tries (D-120): the kind asked then the front cover; a cycle through
+// all four from the kind asked, forwards or backwards, wrapping; nothing for a kind or a step out
+// of range. And the kind found travels with the result.
+static void check_art_kinds() {
+    int32_t o[k_art_kinds] = {-1, -1, -1, -1};
+    CHECK(art_kind_order(0, 0, o) == 1 && o[0] == 0);
+    CHECK(art_kind_order(1, 0, o) == 2 && o[0] == 1 && o[1] == 0);
+    CHECK(art_kind_order(3, 0, o) == 2 && o[0] == 3 && o[1] == 0);
+    CHECK(art_kind_order(2, 1, o) == 4 && o[0] == 2 && o[1] == 3 && o[2] == 0 && o[3] == 1);
+    CHECK(art_kind_order(1, -1, o) == 4 && o[0] == 1 && o[1] == 0 && o[2] == 3 && o[3] == 2);
+    CHECK(art_kind_order(0, -1, o) == 4 && o[0] == 0 && o[1] == 3);
+    CHECK(art_kind_order(4, 0, o) == 0 && art_kind_order(-1, 1, o) == 0);
+    CHECK(art_kind_order(0, 2, o) == 0 && art_kind_order(0, -2, o) == 0);
+    CHECK(art_kind_order(0, 0, nullptr) == 0);
+
+    art_results r;
+    int32_t w = 0, h = 0, kind = -1;
+    uint8_t buf[4];
+    r.art(5, std::vector<uint8_t>{1, 2, 3, 4}, 1, 1, 2);
+    CHECK(r.take(5, buf, sizeof buf, &w, &h, &kind) == 1 && kind == 2);
+    r.none(6);
+    kind = -1;
+    CHECK(r.take(6, buf, sizeof buf, &w, &h, &kind) == 0 && kind == -1);  // left alone
+    r.art(7, std::vector<uint8_t>{1, 2, 3, 4}, 1, 1);
+    CHECK(r.take(7, buf, sizeof buf, &w, &h, &kind) == 1 && kind == 0);   // the front by default
+}
+
 // A GUID's text both ways (D-039): the Default UI's Console as a sample; upper case read too;
 // braces, a missing dash, a short or long text and a bad digit refused and `out` left alone.
 static void check_guid_text() {
@@ -1082,6 +1109,7 @@ int main() {
     check_vis();
     check_mm_order();
     check_art();
+    check_art_kinds();
     check_opaque_decide();
     check_cfg_listeners();
     check_theme_cycle();

@@ -60,6 +60,7 @@ static_assert(k_ctx_command == MDP_CTX_COMMAND && k_ctx_popup == MDP_CTX_POPUP &
 static_assert(k_art_size_max == MDP_ART_SIZE_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_art_bytes_max == MDP_ART_BYTES_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_art_queue_max == MDP_ART_QUEUE_MAX, "pure.h and mdplay_abi.h disagree");
+static_assert(k_art_kinds == MDP_ART_KINDS, "pure.h and mdplay_abi.h disagree");
 static_assert(k_ctx_checked == MDP_CTX_CHECKED && k_ctx_disabled == MDP_CTX_DISABLED && k_ctx_radio == MDP_CTX_RADIO,
 	"pure.h and mdplay_abi.h disagree");
 // The SDK's node types and display flags, as pure.h holds them without the SDK.
@@ -1214,6 +1215,7 @@ struct art_reply {
 	bool ok = false;
 	std::vector<uint8_t> rgba;  // w * h * 4 bytes, rows packed
 	int32_t w = 0, h = 0;
+	int32_t kind = 0;           // the kind of picture found (D-120)
 	size_t bytes = 0;           // the picture's own size, for the timing line
 	double fetch_ms = 0;        // open + query
 	double total_ms = 0;        // everything the job did
@@ -1224,6 +1226,7 @@ struct art_t {
 	art_results results;                         // every id the UI may still ask about
 	std::map<int32_t, metadb_handle_ptr> items;  // the handle per waiting id
 	std::map<int32_t, int32_t> sizes;            // the size per waiting id
+	std::map<int32_t, std::vector<int32_t>> kinds;  // the kinds to try per waiting id (none: front)
 	int32_t last_id = 0;                         // the last id handed out (0: none yet)
 	bool running = false;                        // one job at a time
 	std::shared_ptr<abort_callback_impl> abort;  // the running job's, to cancel it
@@ -1233,7 +1236,17 @@ static art_t g_art;
 
 static void art_start();
 static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
-	std::shared_ptr<abort_callback_impl> abort, uint32_t job);
+	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint32_t job);
+
+// The SDK's identifier of each mdp_art_kind (D-120).
+static const GUID& art_kind_guid(int32_t kind) {
+	switch (kind) {
+	case MDP_ART_BACK: return album_art_ids::cover_back;
+	case MDP_ART_DISC: return album_art_ids::disc;
+	case MDP_ART_ARTIST: return album_art_ids::artist;
+	default: return album_art_ids::cover_front;
+	}
+}
 
 static double ms_since(std::chrono::steady_clock::time_point t0) {
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1244,6 +1257,7 @@ static void art_forget(int32_t id) {
 	g_art.results.forget(id);
 	g_art.items.erase(id);
 	g_art.sizes.erase(id);
+	g_art.kinds.erase(id);
 }
 
 // A finished job, on the main thread. A job started before cancel_all, or replaced by a newer one,
@@ -1257,7 +1271,7 @@ static void art_complete(uint32_t job, std::shared_ptr<art_reply> reply) {
 		if (reply->ok && !reply->rgba.empty()) {
 			mdplay_timing("mdplay timing: art %zu bytes %dx%d %.2f ms (fetch %.2f ms)", reply->bytes,
 				reply->w, reply->h, reply->total_ms, reply->fetch_ms);
-			g_art.results.art(reply->id, std::move(reply->rgba), reply->w, reply->h);
+			g_art.results.art(reply->id, std::move(reply->rgba), reply->w, reply->h, reply->kind);
 		} else {
 			mdplay_timing("mdplay timing: art none %.2f ms", reply->total_ms);
 			g_art.results.none(reply->id);
@@ -1283,6 +1297,12 @@ static void art_start() {
 			size = it->second;
 			g_art.sizes.erase(it);
 		}
+		std::vector<int32_t> kinds;
+		if (auto it = g_art.kinds.find(id); it != g_art.kinds.end()) {
+			kinds = std::move(it->second);
+			g_art.kinds.erase(it);
+		}
+		if (kinds.empty()) kinds.push_back(MDP_ART_FRONT);
 		if (!item.is_valid() || size <= 0) {
 			if (g_art.results.has(id)) {
 				g_art.results.none(id);
@@ -1296,7 +1316,7 @@ static void art_start() {
 		const uint32_t job = ++g_art.job;
 		try {
 			fb2k::splitTask(pfc::thread::argWinPriority(THREAD_PRIORITY_BELOW_NORMAL),
-				[item, size, id, abort, job] { art_worker(item, size, id, abort, job); });
+				[item, size, id, kinds, abort, job] { art_worker(item, size, id, kinds, abort, job); });
 			return;
 		} catch (...) {
 			// No thread: the job answers no art rather than never.
@@ -1314,7 +1334,7 @@ static void art_start() {
 // It touches no globals: the handle, the size, the id and the abort pointer are its own, and the
 // result goes back through fb2k::inMainThread.
 static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
-	std::shared_ptr<abort_callback_impl> abort, uint32_t job) {
+	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint32_t job) {
 	auto reply = std::make_shared<art_reply>();
 	reply->id = id;
 	const auto t0 = std::chrono::steady_clock::now();
@@ -1324,20 +1344,26 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 		try {
 			// The album's first item, as the group's own key is read: foobar2000's rules for an
 			// embedded picture, a folder picture and other components' fallbacks all apply here.
+			// The kinds are tried in order and the first found is the answer (D-120): a missing
+			// one is not found, and the next is tried.
 			metadb_handle_list items;
 			items.add_item(item);
 			pfc::list_t<GUID> ids;
-			ids.add_item(album_art_ids::cover_front);
+			for (int32_t k : kinds) ids.add_item(art_kind_guid(k));
 			auto inst = album_art_manager_v2::get()->open(items, ids, *abort);
-			if (inst.is_valid()) {
-				album_art_data_ptr data = inst->query(album_art_ids::cover_front, *abort);
-				if (data.is_valid()) {
-					const size_t n = data->get_size();
-					const void* p = data->get_ptr();
-					if (p && n > 0 && n <= k_art_bytes_max) {
-						const uint8_t* b = static_cast<const uint8_t*>(p);
-						bytes.assign(b, b + n);
+			for (size_t i = 0; inst.is_valid() && i < kinds.size() && bytes.empty(); ++i) {
+				try {
+					album_art_data_ptr data = inst->query(art_kind_guid(kinds[i]), *abort);
+					if (data.is_valid()) {
+						const size_t n = data->get_size();
+						const void* p = data->get_ptr();
+						if (p && n > 0 && n <= k_art_bytes_max) {
+							const uint8_t* b = static_cast<const uint8_t*>(p);
+							bytes.assign(b, b + n);
+							reply->kind = kinds[i];
+						}
 					}
+				} catch (exception_album_art_not_found const&) {
 				}
 			}
 		} catch (exception_album_art_not_found const&) {
@@ -1380,8 +1406,10 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 	}
 }
 
-// Queues a job for `h` at `size` and starts the worker if none runs; the job's id.
-static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size) {
+// Queues a job for `h` at `size` (the front cover, or the `kinds` given, in the order to try them)
+// and starts the worker if none runs; the job's id.
+static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size,
+	std::vector<int32_t> kinds = {}) {
 	const int32_t id = art_id_next(g_art.last_id);
 	g_art.last_id = id;
 	g_art.results.running(id);
@@ -1394,6 +1422,7 @@ static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size) {
 	}
 	g_art.items[id] = h;
 	g_art.sizes[id] = size;
+	if (!kinds.empty()) g_art.kinds[id] = std::move(kinds);
 	const int32_t dropped = g_art.queue.push(id);
 	if (dropped) art_forget(dropped);
 	art_start();
@@ -1409,25 +1438,73 @@ int32_t mdp_host_art_request(int32_t item, int32_t size) { MDP_TRY
 	return art_enqueue(h, size);
 MDP_CATCH(0)
 }
-// The panes' track: the one playing (paused counts), or the active playlist's focused item.
-int32_t mdp_host_art_request_track(int32_t which, int32_t size) { MDP_TRY
-	if (!art_size_ok(size)) return 0;
+// The panes' track: the one playing (paused counts), or the active playlist's focused item. An
+// invalid handle when there is none or `which` is neither.
+static metadb_handle_ptr art_track(int32_t which) {
 	metadb_handle_ptr h;
 	if (which == MDP_ART_PLAYING) {
-		if (!playback_control::get()->get_now_playing(h)) return 0;
+		if (!playback_control::get()->get_now_playing(h)) return metadb_handle_ptr();
 	} else if (which == MDP_ART_FOCUS) {
-		if (!has_active_playlist()) return 0;
-		if (!playlist_manager::get()->activeplaylist_get_focus_item_handle(h)) return 0;
+		if (!has_active_playlist()) return metadb_handle_ptr();
+		if (!playlist_manager::get()->activeplaylist_get_focus_item_handle(h)) return metadb_handle_ptr();
 	} else {
-		return 0;
+		return metadb_handle_ptr();
 	}
+	return h;
+}
+int32_t mdp_host_art_request_track(int32_t which, int32_t size) { MDP_TRY
+	if (!art_size_ok(size)) return 0;
+	metadb_handle_ptr h = art_track(which);
 	if (!h.is_valid()) return 0;
 	return art_enqueue(h, size);
+MDP_CATCH(0)
+}
+int32_t mdp_host_art_request_track_kind(int32_t which, int32_t size, int32_t kind, int32_t step) { MDP_TRY
+	if (!art_size_ok(size)) return 0;
+	int32_t order[k_art_kinds] = {};
+	const int32_t n = art_kind_order(kind, step, order);
+	if (n <= 0) return 0;
+	metadb_handle_ptr h = art_track(which);
+	if (!h.is_valid()) return 0;
+	return art_enqueue(h, size, std::vector<int32_t>(order, order + n));
+MDP_CATCH(0)
+}
+
+// foobar2000's own picture viewer for `h`'s picture of `kind` (D-120): what Default UI's album art
+// element opens on a double click. The viewer loads the picture itself. Nothing for a path that is
+// not on this machine: looking beside it could reach the network (D-079).
+static int32_t art_view(metadb_handle_ptr const& h, int32_t kind) {
+	if (!h.is_valid() || kind < 0 || kind >= k_art_kinds) return 0;
+	if (filesystem::g_is_remote_or_unrecognized(h->get_path())) return 0;
+	fb2k::imageViewer::ptr viewer;
+	if (!fb2k::imageViewer::tryGet(viewer) || viewer.is_empty()) return 0;
+	metadb_handle_list items;
+	items.add_item(h);
+	viewer->load_and_show(core_api::get_main_window(), items, art_kind_guid(kind), 0);
+	return 1;
+}
+int32_t mdp_host_art_view_track(int32_t which, int32_t kind) { MDP_TRY
+	return art_view(art_track(which), kind);
+MDP_CATCH(0)
+}
+int32_t mdp_host_art_view_item(int32_t item, int32_t kind) { MDP_TRY
+	if (item < 0 || !has_active_playlist()) return 0;
+	auto pm = playlist_manager::get();
+	if ((t_size)item >= pm->activeplaylist_get_item_count()) return 0;
+	metadb_handle_ptr h;
+	if (!pm->activeplaylist_get_item_handle(h, (t_size)item)) return 0;
+	return art_view(h, kind);
 MDP_CATCH(0)
 }
 int32_t mdp_host_art_take(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h) { MDP_TRY
 	if (!rgba || !w || !h || cap <= 0) return -1;
 	return g_art.results.take(id, rgba, static_cast<size_t>(cap), w, h);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_art_take_kind(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h,
+	int32_t* kind) { MDP_TRY
+	if (!rgba || !w || !h || !kind || cap <= 0) return -1;
+	return g_art.results.take(id, rgba, static_cast<size_t>(cap), w, h, kind);
 MDP_CATCH(-1)
 }
 void mdp_host_art_cancel_all(void) { MDP_TRY
@@ -1441,6 +1518,7 @@ void mdp_host_art_cancel_all(void) { MDP_TRY
 	g_art.results.clear();
 	g_art.items.clear();
 	g_art.sizes.clear();
+	g_art.kinds.clear();
 MDP_CATCH_VOID
 }
 

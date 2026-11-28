@@ -83,6 +83,18 @@ unsafe extern "C" {
     fn mdp_host_art_request_track(which: i32, size: i32) -> i32;
     fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
     fn mdp_host_art_cancel_all();
+    // The kinds of picture and foobar2000's own viewer (D-120).
+    fn mdp_host_art_request_track_kind(which: i32, size: i32, kind: i32, step: i32) -> i32;
+    fn mdp_host_art_take_kind(
+        id: i32,
+        rgba: *mut u8,
+        cap: i32,
+        w: *mut i32,
+        h: *mut i32,
+        kind: *mut i32,
+    ) -> i32;
+    fn mdp_host_art_view_track(which: i32, kind: i32) -> i32;
+    fn mdp_host_art_view_item(item: i32, kind: i32) -> i32;
     fn mdp_host_cmd(cmd: i32);
     fn mdp_host_key(vk: u32) -> i32;
     fn mdp_host_cfg_get(buf: *mut c_char, cap: i32) -> i32;
@@ -963,6 +975,97 @@ pub fn art_take(id: u32, buf: &mut [u8]) -> (Taken, u32, u32) {
 pub fn art_cancel_all() {
     unsafe { mdp_host_art_cancel_all() }
 }
+
+/// A track's pictures by kind (`mdp_art_kind`, D-120), in the order a click on the Album art
+/// pane cycles through them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ArtKind {
+    #[default]
+    Front = 0,
+    Back = 1,
+    Disc = 2,
+    Artist = 3,
+}
+
+impl ArtKind {
+    /// Every kind, in the cycle's order (`MDP_ART_KINDS` of them).
+    pub const ALL: [ArtKind; 4] = [
+        ArtKind::Front,
+        ArtKind::Back,
+        ArtKind::Disc,
+        ArtKind::Artist,
+    ];
+
+    /// The kind numbered `n` (`mdp_art_kind`); None out of range.
+    pub fn from_i32(n: i32) -> Option<ArtKind> {
+        usize::try_from(n)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+    }
+
+    /// The kind `step` places on in the cycle, wrapping.
+    pub fn offset(self, step: i32) -> ArtKind {
+        let n = Self::ALL.len() as i32;
+        Self::ALL[(self as i32 + step).rem_euclid(n) as usize]
+    }
+
+    /// Its name in the look's text.
+    pub fn name(self) -> &'static str {
+        match self {
+            ArtKind::Front => "front",
+            ArtKind::Back => "back",
+            ArtKind::Disc => "disc",
+            ArtKind::Artist => "artist",
+        }
+    }
+}
+
+/// Queues a fetch of `which` track's picture of `kind`, as `art_request_track` does for the front
+/// cover. `step` 0: that kind, else the front cover when the track has none of it; 1 or -1: the
+/// first the track has from `kind` on, forwards or backwards, wrapping (a cycle). The kind found
+/// comes with [`art_take_kind`].
+pub fn art_request_track_kind(which: ArtTrack, size: u32, kind: ArtKind, step: i32) -> Option<u32> {
+    let size = i32::try_from(size).ok()?;
+    let id = unsafe { mdp_host_art_request_track_kind(which as i32, size, kind as i32, step) };
+    u32::try_from(id).ok().filter(|id| *id != 0)
+}
+
+/// [`art_take`], and with a thumbnail the kind of picture it is.
+pub fn art_take_kind(id: u32, buf: &mut [u8]) -> (Taken, u32, u32, Option<ArtKind>) {
+    let (mut w, mut h, mut kind) = (0i32, 0i32, -1i32);
+    let code = i32::try_from(id)
+        .ok()
+        .map(|id| unsafe {
+            mdp_host_art_take_kind(
+                id,
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+                &mut w,
+                &mut h,
+                &mut kind,
+            )
+        })
+        .unwrap_or(-1);
+    let taken = match code {
+        1 | 0 => Taken::Done(code),
+        -2 => Taken::Running,
+        -3 => Taken::Small,
+        _ => Taken::Unknown,
+    };
+    let kind = (code == 1).then(|| ArtKind::from_i32(kind)).flatten();
+    (taken, w.max(0) as u32, h.max(0) as u32, kind)
+}
+
+/// Opens foobar2000's own picture viewer for `which` track's picture of `kind` (D-120); false
+/// when the shim did not (no such track, a path not on this machine, no viewer).
+pub fn art_view_track(which: ArtTrack, kind: ArtKind) -> bool {
+    unsafe { mdp_host_art_view_track(which as i32, kind as i32) != 0 }
+}
+
+/// Opens foobar2000's own picture viewer for item `item` of the active playlist (D-120).
+pub fn art_view_item(item: usize, kind: ArtKind) -> bool {
+    i32::try_from(item).is_ok_and(|i| unsafe { mdp_host_art_view_item(i, kind as i32) != 0 })
+}
 pub fn cmd(cmd: i32) {
     unsafe { mdp_host_cmd(cmd) }
 }
@@ -1150,6 +1253,14 @@ pub mod fake {
         pub np_art: Option<Vec<u8>>,
         /// Every `art_request_track` made: (which, size, id).
         pub track_art_calls: Vec<(i32, i32, i32)>,
+        /// The pictures of other kinds than the front (D-120), by kind: the playing track's,
+        /// and each playlist item's. The front is `np_art` and `art` as before.
+        pub np_art_kinds: HashMap<i32, Vec<u8>>,
+        pub art_kinds: HashMap<(usize, i32), Vec<u8>>,
+        /// Every `art_request_track_kind` made: (which, size, kind, step, id).
+        pub kind_art_calls: Vec<(i32, i32, i32, i32, i32)>,
+        /// The kind each `art_request_track_kind` job found, by id.
+        pub art_found: HashMap<u32, i32>,
         /// Track jobs made under `art_pending`: running until it goes off.
         pub track_pending: Vec<u32>,
         /// What `format_playing` answers for a script, before the title text.
@@ -2016,6 +2127,120 @@ pub mod fake {
                 h.track_pending.push(id);
             }
             id as i32
+        })
+    }
+    /// The shim's kind request (D-120): the kinds in `art_kind_order`'s order (the kind, then
+    /// the front; or all four from the kind, wrapping), the first the track has answering, as
+    /// `mdp_host_art_request_track` answers otherwise.
+    pub unsafe fn mdp_host_art_request_track_kind(
+        which: i32,
+        size: i32,
+        kind: i32,
+        step: i32,
+    ) -> i32 {
+        with(|h| {
+            let id = h.art_next;
+            h.art_next += 1;
+            h.kind_art_calls.push((which, size, kind, step, id as i32));
+            if size < 1 || size as u32 > ART_SIZE_MAX || !(0..4).contains(&kind) {
+                return 0;
+            }
+            let order: Vec<i32> = match step {
+                0 if kind == 0 => vec![0],
+                0 => vec![kind, 0],
+                1 | -1 => (0..4).map(|i| (kind + step * i).rem_euclid(4)).collect(),
+                _ => return 0,
+            };
+            let item = match which {
+                0 => {
+                    if h.state & 1 == 0 {
+                        return 0;
+                    }
+                    usize::try_from(h.pl_playing).ok()
+                }
+                1 => match usize::try_from(h.pl_focus).ok().filter(|i| *i < h.pl.len()) {
+                    Some(i) => Some(i),
+                    None => return 0,
+                },
+                _ => return 0,
+            };
+            let picture = |k: i32| -> Option<Vec<u8>> {
+                if k == 0 {
+                    if which == 0
+                        && let Some(b) = &h.np_art
+                    {
+                        return Some(b.clone());
+                    }
+                    return item.and_then(|i| h.art.get(&i).cloned());
+                }
+                if which == 0
+                    && let Some(b) = h.np_art_kinds.get(&k)
+                {
+                    return Some(b.clone());
+                }
+                item.and_then(|i| h.art_kinds.get(&(i, k)).cloned())
+            };
+            let found = order.iter().find_map(|k| {
+                picture(*k)
+                    .and_then(|b| crate::art::decode(&b, size as u32))
+                    .map(|d| (*k, d))
+            });
+            let result = match found {
+                Some((k, (px, w, hh))) => {
+                    h.art_found.insert(id, k);
+                    FakeArt::Art(px, w, hh)
+                }
+                None => FakeArt::None,
+            };
+            h.art_results.insert(id, result);
+            if h.art_pending {
+                h.track_pending.push(id);
+            }
+            id as i32
+        })
+    }
+    /// `mdp_host_art_take`, and the kind found (the front for a job that asked no kind).
+    pub unsafe fn mdp_host_art_take_kind(
+        id: i32,
+        rgba: *mut u8,
+        cap: i32,
+        out_w: *mut i32,
+        out_h: *mut i32,
+        kind: *mut i32,
+    ) -> i32 {
+        if kind.is_null() {
+            return -1;
+        }
+        let code = unsafe { mdp_host_art_take(id, rgba, cap, out_w, out_h) };
+        if code == 1 {
+            let k = with(|h| {
+                u32::try_from(id)
+                    .ok()
+                    .and_then(|id| h.art_found.remove(&id))
+                    .unwrap_or(0)
+            });
+            // SAFETY: checked non-null above; the caller passes a writable int.
+            unsafe { kind.write(k) };
+        }
+        code
+    }
+    /// The viewer opens for a track while it plays or is focused (D-120): noted in `calls`.
+    pub unsafe fn mdp_host_art_view_track(which: i32, kind: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("art_view_track {which} {kind}"));
+            let there = match which {
+                0 => h.state & 1 != 0,
+                1 => usize::try_from(h.pl_focus).is_ok_and(|i| i < h.pl.len()),
+                _ => false,
+            };
+            i32::from(there && (0..4).contains(&kind))
+        })
+    }
+    /// The viewer opens for an item of the active playlist (D-120): noted in `calls`.
+    pub unsafe fn mdp_host_art_view_item(item: i32, kind: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("art_view_item {item} {kind}"));
+            i32::from(usize::try_from(item).is_ok_and(|i| i < h.pl.len()) && (0..4).contains(&kind))
         })
     }
     pub unsafe fn mdp_host_art_take(

@@ -148,7 +148,8 @@ component's commands, Spotify via foo_librespot.
   - [ ] Playlist tabs reordered by a drag; check a middle click closes and a double click on the
         empty strip makes a new playlist
   - [ ] The tab strip hidden when there is one playlist (Default UI's option)
-  - [ ] Album art: a double click opens foobar2000's viewer; front, back and disc art cycled
+  - [x] Album art: a double click opens foobar2000's viewer; front, back and disc art cycled
+        (D-120: and the artist picture; from the pane's menu, a click and the wheel)
   - [ ] The window title from foobar2000's own title format setting (check, then fix)
   - [ ] The seek bar: a tooltip with the time under the pointer; check the wheel on the volume
 
