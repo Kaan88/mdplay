@@ -1,11 +1,65 @@
-//! The Look dialog (D-024): the shared settings form over the window. Every choice applies and is
-//! saved as it changes; there is no OK or Cancel. While it is open it takes the pointer, the wheel
-//! and the keys, and nothing reaches the window under it.
+//! The shared Look form (D-024) over the window. Choices save as they change, except for the
+//! colour picker's draft (D-056). The form, its picker and its text edit menu take input here.
 
 use super::*;
 use mdshared_ui::appearance::AccentFrom;
+use mdshared_ui::colour_picker::ConfirmationLayout;
 use mdshared_ui::keys::{KeyName, Mods as KeyMods};
-use mdshared_ui::settings::{Form, Outcome, Value};
+use mdshared_ui::settings::{Outcome, Value};
+use mdshared_ui::submenu::{Cascade, Outcome as MenuOutcome};
+use mdshared_ui::textfield::{ContextAction, EditLabels};
+
+pub(super) type TextMenu = Cascade<ContextAction>;
+
+/// Form exposes the confirmation geometry but not the picker's focused part. Follow its
+/// documented focus order to request caret frames only when the hex field has the keyboard.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PickerFocus {
+    #[default]
+    Square,
+    Hue,
+    Hex,
+    Apply,
+    Cancel,
+}
+
+impl PickerFocus {
+    fn tab(self, reverse: bool) -> Self {
+        use PickerFocus::*;
+        match (self, reverse) {
+            (Square, false) | (Hex, true) => Hue,
+            (Hue, false) | (Apply, true) => Hex,
+            (Hex, false) | (Cancel, true) => Apply,
+            (Apply, false) | (Square, true) => Cancel,
+            (Cancel, false) | (Hue, true) => Square,
+        }
+    }
+
+    fn press(self, layout: &ConfirmationLayout, x: f32, y: f32) -> Self {
+        let inside = |r: Rect| r.w > 0.0 && r.h > 0.0 && r.contains(x, y);
+        let picker = layout.picker;
+        // The toolkit's hit extends four logical px past the square and hue strip.
+        let colour_hit = |r: Rect| r.w > 0.0 && inside(r.inset(-4.0));
+        if inside(layout.apply) {
+            Self::Apply
+        } else if inside(layout.cancel) {
+            Self::Cancel
+        } else if picker.hex.bottom() <= picker.square.y {
+            self
+        } else if colour_hit(picker.square) {
+            Self::Square
+        } else if colour_hit(picker.hue) {
+            Self::Hue
+        } else if inside(picker.hex) {
+            Self::Hex
+        } else if inside(picker.old) && matches!(self, Self::Apply | Self::Cancel) {
+            // Resetting the preview clears the button focus; the square was behind it.
+            Self::Square
+        } else {
+            self
+        }
+    }
+}
 
 impl App {
     /// Opens the dialog, built from the look as it is now.
@@ -14,7 +68,9 @@ impl App {
         self.close_context();
         self.close_edit_menu();
         self.look_form = Some(crate::look::form(&self.look));
-        self.look_colour_kept = None;
+        self.look_held = false;
+        self.look_text_menu = None;
+        self.reset_picker_input();
         self.edit_chip_refresh();
         self.dirty = true;
     }
@@ -34,6 +90,10 @@ impl App {
     /// row or in the colour picker's hex field (wherever the pointer is), the hover.
     pub(super) fn look_pointer(&mut self, x: f32, y: f32, mods: Mods) {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+        if let Some(menu) = &mut self.look_text_menu {
+            self.dirty |= menu.pointer(x, y, now);
+            return;
+        }
         let Some(f) = &mut self.look_form else {
             return;
         };
@@ -46,14 +106,42 @@ impl App {
     /// Shift, a press in their padding, and count their own clicks (a double click a word, a
     /// triple one everything); every other control answers as `press` does.
     pub(super) fn look_press(&mut self, x: f32, y: f32, mods: Mods, clicks: u8) {
+        if let Some(menu) = &mut self.look_text_menu {
+            let out = menu.click(x, y);
+            self.look_menu_answer(out);
+            self.closing_click = true;
+            return;
+        }
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         let scale = self.scale;
         let Some(f) = &mut self.look_form else {
             return;
         };
-        let out = f.pointer_press((x, y), key_mods(mods), clicks, now, &mut self.gfx, scale);
-        self.closing_click = matches!(out, Outcome::Closed);
-        self.look_outcome(out);
+        let open_row = f.colour_open();
+        let inside = f.picker_rect().contains(x, y);
+        // The toolkit can treat the fallback grey as a change when the row isn't a colour.
+        // With invalid opening text, require explicit confirmation and keep the row as typed.
+        let restore = open_row
+            .filter(|&id| !inside && f.colour(id).is_none())
+            .and_then(|id| f.value(id).map(|value| (id, value)));
+        self.look_apply_held = false;
+        if inside && let Some(layout) = &f.picker_confirmation_layout() {
+            self.look_picker_focus = self.look_picker_focus.press(layout, x, y);
+            self.look_apply_held =
+                layout.apply.w > 0.0 && layout.apply.h > 0.0 && layout.apply.contains(x, y);
+        }
+        let mut out = f.pointer_press((x, y), key_mods(mods), clicks, now, &mut self.gfx, scale);
+        let picker_closed = open_row.is_some() && f.colour_open().is_none();
+        if picker_closed
+            && let Some((id, value)) = restore
+            && matches!(out, Outcome::Changed { id: changed, .. } if changed == id)
+        {
+            f.set_value(id, value);
+            out = Outcome::Redraw;
+        }
+        self.closing_click = matches!(out, Outcome::Closed) || picker_closed;
+        self.look_held = !self.closing_click;
+        self.look_picker_outcome(open_row.is_some(), out, false);
     }
 
     /// When a text drag held past a field's end scrolls next (a frame, D-043); none while
@@ -73,16 +161,6 @@ impl App {
         }
     }
 
-    /// Whether the open form has a number value in hand (a drag under way). The form has no
-    /// query for it, but `cursor_at` answers `Some(ResizeEw)` all through a drag wherever the
-    /// pointer is and `None` off the form otherwise, so a point far off the card is `Some` only
-    /// while a value is in hand.
-    pub(super) fn look_dragging(&self) -> bool {
-        self.look_form
-            .as_ref()
-            .is_some_and(|f| f.cursor_at(-1.0e6, -1.0e6).is_some())
-    }
-
     /// Whether the open form has a colour picker open in it. Its square and hue strip follow a
     /// held pointer, so the far-off leave point must not reach them (D-048).
     pub(super) fn look_colour_open(&self) -> bool {
@@ -91,11 +169,19 @@ impl App {
             .is_some_and(|f| f.colour_open().is_some())
     }
 
-    /// A press in the dialog that lost its release (capture lost, a button-up missed): the
-    /// shared form's `cancel`, so a scrollbar or text drag does not carry on with the button up,
-    /// a pressed control does not act and a dropdown's pressed item is not chosen. A value in
-    /// hand keeps what it was dragged to, reported as a release reports it.
+    /// A capture change or a move with no button. After an ordinary button-up, the pointer
+    /// route kept the click sequence: don't clear it with `Form::cancel`.
+    pub(super) fn look_let_go(&mut self) {
+        if self.look_held {
+            self.look_cancel();
+        }
+    }
+
+    /// Cancel a lost press, or break the click sequence on actual keyboard focus loss or
+    /// another button. A dragged value stays where it was; a pressed control does not act.
     pub(super) fn look_cancel(&mut self) {
+        self.look_held = false;
+        self.look_apply_held = false;
         if let Some(f) = &mut self.look_form {
             let out = f.cancel();
             self.look_outcome(out);
@@ -103,15 +189,26 @@ impl App {
     }
 
     pub(super) fn look_release(&mut self, x: f32, y: f32) {
+        if !std::mem::take(&mut self.look_held) {
+            return;
+        }
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         let Some(f) = &mut self.look_form else {
             return;
         };
+        let was_open = f.colour_open().is_some();
+        let apply = std::mem::take(&mut self.look_apply_held)
+            && f.picker_confirmation_layout()
+                .is_some_and(|l| l.apply.contains(x, y));
         let out = f.pointer_release((x, y), now, &mut self.gfx);
-        self.look_outcome(out);
+        self.look_picker_outcome(was_open, out, apply);
     }
 
     pub(super) fn look_wheel(&mut self, x: f32, y: f32, notches: f32) {
+        if let Some(menu) = &mut self.look_text_menu {
+            self.dirty |= menu.wheel(x, y, -notches * 32.0);
+            return;
+        }
         // The form scrolls by logical px, positive towards its end; a notch up is +1.
         if let Some(f) = &mut self.look_form
             && f.wheel(x, y, -notches * 32.0)
@@ -129,7 +226,15 @@ impl App {
         const VK_F10: u32 = 0x79;
         // F10 and Alt chords (not AltGr, which is Ctrl+Alt and types) are the system's: the
         // form never sees them.
-        if vk == VK_F10 || (mods.alt && !mods.ctrl) {
+        if (vk == VK_F10 && mods.shift || vk == 0x5D)
+            && !mods.ctrl
+            && !mods.alt
+            && self.look_text_menu.is_none()
+            && self.look_keyboard_menu()
+        {
+            return true;
+        }
+        if (vk == VK_F10 && self.look_text_menu.is_none()) || (mods.alt && !mods.ctrl) {
             return false;
         }
         let name = if mods.ctrl && (0x41..=0x5A).contains(&vk) {
@@ -140,11 +245,26 @@ impl App {
         let Some(name) = name else {
             return true;
         };
+        if let Some(menu) = &mut self.look_text_menu {
+            let answer = menu.key(&name);
+            self.look_menu_answer(answer);
+            return true;
+        }
         let Some(f) = &mut self.look_form else {
             return false;
         };
+        let was_picker = f.colour_open().is_some();
+        let apply = was_picker
+            && (name == KeyName::Enter
+                || (name == KeyName::Space
+                    && !mods.ctrl
+                    && !mods.alt
+                    && self.look_picker_focus == PickerFocus::Apply));
+        if was_picker && name == KeyName::Tab {
+            self.look_picker_focus = self.look_picker_focus.tab(mods.shift);
+        }
         let out = f.key(&name, key_mods(mods), None);
-        self.look_outcome(out);
+        self.look_picker_outcome(was_picker, out, apply);
         true
     }
 
@@ -167,7 +287,7 @@ impl App {
         let Some(f) = &mut self.look_form else {
             return false;
         };
-        if ch.is_control() {
+        if ch.is_control() || self.look_text_menu.is_some() {
             return true;
         }
         let typed = ch.to_string();
@@ -175,6 +295,101 @@ impl App {
         let out = f.key(&name, KeyMods::default(), Some(&typed));
         self.look_outcome(out);
         true
+    }
+
+    pub(super) fn look_right_press(&mut self, x: f32, y: f32) {
+        self.look_close_text_menu();
+        self.look_cancel();
+        self.look_open_text_menu(Some((x, y)), (x, y));
+    }
+
+    pub(super) fn look_close_text_menu(&mut self) {
+        self.dirty |= self.look_text_menu.take().is_some();
+    }
+
+    pub(super) fn look_keyboard_menu(&mut self) -> bool {
+        let Some(f) = &self.look_form else {
+            return false;
+        };
+        let at = if f.colour_open().is_some() {
+            f.picker_layout().map(|p| p.hex)
+        } else {
+            f.rows()
+                .iter()
+                .position(|r| r.id().is_some() && r.id() == f.focus_id())
+                .map(|i| f.control_rect(i))
+        };
+        at.is_some_and(|r| self.look_open_text_menu(None, (r.right(), r.bottom())))
+    }
+
+    fn look_open_text_menu(&mut self, field: Option<(f32, f32)>, at: (f32, f32)) -> bool {
+        let Some(f) = &mut self.look_form else {
+            return false;
+        };
+        let Some(mut items) = f.context_menu(field) else {
+            return false;
+        };
+        // This pin's Form has no label setter, unlike FieldInput and Palette.
+        for item in &mut items {
+            EditLabels::ENGLISH
+                .label(item.id)
+                .clone_into(&mut item.label);
+        }
+        if f.colour_open().is_some() {
+            self.look_picker_focus = PickerFocus::Hex;
+        }
+        self.look_text_menu = Some(Cascade::at(
+            items.into_iter().map(Into::into).collect(),
+            at.0,
+            at.1,
+        ));
+        self.dirty = true;
+        true
+    }
+
+    fn look_menu_answer(&mut self, out: MenuOutcome<ContextAction>) {
+        match out {
+            MenuOutcome::Chosen(action) => {
+                self.look_close_text_menu();
+                if let Some(f) = &mut self.look_form {
+                    let out = f.apply_context_action(action);
+                    self.look_outcome(out);
+                }
+            }
+            MenuOutcome::Close | MenuOutcome::Outside => self.look_close_text_menu(),
+            MenuOutcome::Changed => self.dirty = true,
+            MenuOutcome::Nothing | MenuOutcome::Ignored => {}
+        }
+    }
+
+    fn reset_picker_input(&mut self) {
+        self.look_picker_focus = PickerFocus::Square;
+        self.look_apply_held = false;
+    }
+
+    /// Press, release and key can open or close the picker. Start each session at Square
+    /// and leave no previous focus behind. Explicit Apply also chooses the same hex.
+    fn look_picker_outcome(&mut self, was_open: bool, out: Outcome, explicit_apply: bool) {
+        let open = self.look_colour_open();
+        if was_open != open {
+            self.reset_picker_input();
+        }
+        if was_open
+            && !open
+            && explicit_apply
+            && matches!(out, Outcome::Redraw)
+            && let Some(value @ Value::Text(_)) = self
+                .look_form
+                .as_ref()
+                .and_then(|f| f.value(crate::look::ID_CUSTOM))
+        {
+            self.look_outcome(Outcome::Changed {
+                id: crate::look::ID_CUSTOM,
+                value,
+            });
+        } else {
+            self.look_outcome(out);
+        }
     }
 
     pub(super) fn look_outcome(&mut self, out: Outcome) {
@@ -204,61 +419,13 @@ impl App {
             }
             Outcome::Closed => {
                 self.look_form = None;
+                self.look_held = false;
+                self.reset_picker_input();
+                self.look_close_text_menu();
                 self.edit_chip_refresh();
                 self.dirty = true;
             }
         }
-        self.look_colour_restore();
-    }
-
-    /// Follows the Custom accent's picker opening and closing (D-048). It opens on the row's
-    /// text, which need not be a colour: a pick then changes the look at once, and a cancel puts
-    /// the text back, which `Look::set` ignores when it is not a colour, so the colour the look
-    /// had when the picker opened is put back here. Called after every form call that may open
-    /// or close a picker.
-    fn look_colour_restore(&mut self) {
-        // A form that is gone says nothing about its row: a pick already made and saved must not
-        // be undone as if the row held no colour.
-        if self.look_form.is_none() {
-            self.look_colour_kept = None;
-            return;
-        }
-        let open = self
-            .look_form
-            .as_ref()
-            .is_some_and(|f| f.colour_open().is_some());
-        if open {
-            if self.look_colour_kept.is_none() {
-                self.look_colour_kept = Some((self.look.custom, self.look.base.accent));
-            }
-            return;
-        }
-        let Some((kept, accent)) = self.look_colour_kept.take() else {
-            return;
-        };
-        // Nothing was picked, or the picks were cancelled: the look holds the colour the picker
-        // opened with again. The accent a pick made Custom goes back to what it was (D-054).
-        if kept == self.look.custom {
-            if self.set_accent(accent) {
-                host::look_set(&self.look.to_text());
-                self.apply_look();
-                self.dirty = true;
-            }
-            return;
-        }
-        // A picker closed over a row that holds a colour has put it into the look already.
-        let colour = self
-            .look_form
-            .as_ref()
-            .and_then(|f| f.colour(crate::look::ID_CUSTOM));
-        if colour.is_some() {
-            return;
-        }
-        self.look.custom = kept;
-        self.set_accent(accent);
-        host::look_set(&self.look.to_text());
-        self.apply_look();
-        self.dirty = true;
     }
 
     /// Makes `accent` the look's accent and shows it in the open dialog's Accent row; true when
@@ -286,6 +453,9 @@ impl App {
         self.look = look;
         host::look_set(&self.look.to_text());
         self.apply_look();
+        self.look_close_text_menu();
+        self.look_held = false;
+        self.reset_picker_input();
         if let Some(f) = &mut self.look_form {
             f.set_rows(crate::look::form(&self.look).rows().to_vec());
         }
@@ -390,12 +560,4 @@ pub(super) fn key_name(vk: u32) -> Option<KeyName> {
         0x70..=0x7B => KeyName::F((vk - 0x6F) as u8),
         _ => return None,
     })
-}
-
-/// The dialog drawn over the window, last.
-pub(super) fn paint_look(p: &mut Painter, form: Option<&mut Form>, pal: &Palette, w: f32, h: f32) {
-    if let Some(f) = form {
-        // No caret blink: a blinking caret would need a timer (D-011).
-        f.draw(p, pal, Rect::new(0.0, 0.0, w, h), true);
-    }
 }

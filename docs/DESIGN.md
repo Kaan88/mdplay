@@ -21,7 +21,7 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 
 | File | What it holds |
 |---|---|
-| `component/src/ui.cpp` | the `user_interface_v2` service |
+| `component/src/ui.cpp` | the `user_interface_v3` service (D-057) |
 | `component/src/host.cpp` | SDK wrappers behind the C ABI, the callbacks, the album groups |
 | `component/src/mdplay_abi.h` | the C ABI, both directions |
 | `component/src/pure.h` | the shim's SDK-free arithmetic: UTF-8 cut, row packing, key hash, group starts, the group state machine |
@@ -44,7 +44,7 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 
 ## The shim
 
-`ui.cpp` is a `user_interface_v2` with a fixed GUID. `init` calls `mdp_ui_init` and throws if the
+`ui.cpp` is a `user_interface_v3` with a fixed GUID; its `get_config_manager` answers foobar2000's UI configuration from `dui.cpp` (D-057). `init` calls `mdp_ui_init` and throws if the
 window could not be made; `shutdown` calls `mdp_ui_shutdown` and then `mdp_host_shutdown` (releases
 the cached compiled title-format scripts). `activate`, `hide`, `is_visible`, the status bar override
 and `show_now_playing` forward to Rust. `query_capability` answers no to everything.
@@ -148,7 +148,7 @@ logical px (pixels divided by the scale). `WM_DPICHANGED` applies the suggested 
 `WM_GETMINMAXINFO` enforces a minimum size (660x260 logical). Per-monitor awareness comes from
 foobar2000.exe's manifest. Only 100% has been seen on a real display.
 
-**The timer** (D-011): there is none while stopped, paused or minimized. `sync_timer` (called from
+**The playback timer** (D-011): there is none while stopped, paused or minimized. `sync_timer` (called from
 `sync_window`, which every path ends in) starts a 200 ms timer only when a track plays, is not
 paused, and the window is visible and not minimized; it stops it otherwise. The tick re-reads the
 position; between reads the bar runs on by itself (D-043, "Motion" below).
@@ -276,31 +276,42 @@ prototype.
   in mdplay's form style (`look::form_style`: the card's corners are the look's + 2 with the soft
   shadow, the chosen segment a neutral pill, headings in small capitals, the window dimmed at 35% of the classic backdrop), restyled when the look
   changes while it is open.
-  Each change applies and saves at once; Escape, its close button or a click outside shuts it (that
+  Changes apply and save at once except the colour picker's draft. Escape, its close button or a click outside shuts it (that
   click, double click included, goes no further). While it is open it has the pointer, the wheel
-  and every key, so foobar2000's shortcuts wait; F10 and Alt chords go to Windows alone
-  (`DefWindowProc`), AltGr types, Ctrl with a letter reaches its text field. Its caret does not
-  blink (no timer, D-011). It offers only what is drawn, the title bar (L6) and the backdrop
+  and every key, so foobar2000's shortcuts wait; bare F10 and Alt chords go to Windows alone
+  (`DefWindowProc`), AltGr types, and Ctrl with a letter reaches its text field.
+  It offers only what is drawn, the title bar (L6) and the backdrop
   (L7) included.
   The pointer takes the form's opt-in pointer route (D-053): `look_press` is
   `Form::pointer_press` (the event's time from the frames' clock, `gfx`, the scale),
   `look_pointer` `pointer_motion`, `look_release` `pointer_release`, so a text row and the open
   colour picker's hex field place the caret by the shaped text, take Shift and a press in their
   padding, and count their own clicks (a triple click selects all); a text drag held past a
-  field's end scrolls on frames (`look_next`, `look_frame`). A press the window lost is
-  `Form::cancel` (`look_cancel`, from `cancel_drag`). The form's edit menu is not offered.
+  field's end scrolls on frames (`look_next`, `look_frame`). `look_let_go` cancels a held press
+  on capture loss, but leaves the click count alone after a normal release. Losing keyboard
+  focus always calls `look_cancel`. Right-click, Shift+F10 or the Menu key asks
+  `Form::context_menu` for the row's or picker's hex edit actions (D-056). A shared
+  `Cascade` draws them above the form, takes presses and keys first, and dispatches through
+  `Form::apply_context_action`; Escape or an outside press closes only the edit menu.
+  The host supplies the English `EditLabels` on this pin, whose form has no label setter.
   Its number rows (`look::DRAGGABLE`) are dragged by their value (D-047): a move goes to
   `pointer_motion` with the mouse message's Shift and Ctrl (`pointer_with` for a number), each
-  step a `Changed`; the cursor is `Form::cursor_at` at `last_pointer` (nothing over the open
-  colour picker, D-049); a leave while a value is in hand is not passed
-  on (`look_dragging`), or the far-off point would set the row's minimum.
-  The Custom accent row is a colour row (`show_as_colour`, D-048): a swatch and the shared
-  picker under it, whose picks come as the row's text; a leave while the picker is open is not
-  passed on either (`look_colour_open`). A colour given to that row, picked or typed, also makes
-  the accent Custom (`set_accent`, which sets the Accent row with `Form::set_value`, D-054), so
-  the window shows it whatever accent was chosen before; `Look::set` itself still keeps the
-  accent. `look_colour_kept` holds the colour and the accent the picker opened on: when it closes
-  on that colour again (nothing picked, or Escape), the accent goes back too.
+  step a `Changed`; `Form::pointer_cursor_at` at `last_pointer` gives resize over a draggable
+  number and the I-beam over text, including the hex field in the open picker. A positionless
+  window leave during a held press is not forwarded as a far-off move: it would jump a number
+  to its minimum or break the text click run. Real captured moves still reach the form.
+  The Custom accent row uses `show_as_colour_with_confirmation` (D-056). The picker previews
+  the draft in its own swatch and hex field. A primary press outside is consumed and saves a
+  changed draft only if the opening row held a valid hex. Otherwise mdplay restores the
+  original row text and drops the change that the toolkit reports against its grey fallback.
+  Cancel and Escape discard the draft without writing. Apply or Enter picks Custom even
+  when the hex is unchanged. Applied or directly typed valid colours choose Custom in
+  `look_outcome` (`set_accent` also updates the Accent row); `Look::set` itself still keeps
+  the chosen accent. Leave is not forwarded to the
+  open picker, so a held square or strip cannot jump to an edge. The form exposes the picker's
+  layout but not its focused part, so the host follows its five confirmation focus stops for
+  the hex caret and the unchanged-colour Apply case. The press, release and key routes share
+  one transition handler that resets the tracked focus on both open and close.
 - **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
   (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
   foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
@@ -366,8 +377,10 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
 `travel` 167 point to point, `page` 250 decelerating) and what menus need between frames.
 
 - **The frame loop.** `paint` begins an animator frame, asks for each moving value by name, and
-  ends the frame, which gives when the next is due (`Moving::next`: the earliest of the animator,
-  the row drag, the spectrum and the seek bar). After the blit win.rs (`sync_frame`,
+  saves its deadline separately. Full paints, partial paints and spectrum ticks that did not
+  repaint all use `update_frame_deadline`: the earliest of the animator, row drag, spectrum,
+  seek bar and shared fields' scroll deadlines. The caret deadline joins at `next_frame`.
+  After the blit win.rs (`sync_frame`,
   `frame_source`) gives a frame due within `CLOCK_WITHIN` (25 ms) to the frame clock and a later
   one to `ANIM_ID` (3), one-shot, clamped to 1..1000 ms; nothing moving, neither runs. A frame only
   marks what changed. A frame that painted nothing (`after_frame`: no update region) asks for the
@@ -709,8 +722,13 @@ numbering: `CMD_SAVE_AS` 0x20 to `CMD_LOCK` 0x23, `KIND_USE` 7, `KIND_RENAME` 8,
 
 `Layouts` on `App` holds the list (read once in `App::new`), the question (`Ask::Name(None)` to
 save, `Ask::Name(Some(old))` to rename, `Ask::Delete`), its name field (a shared `TextField` with
-`FieldInput`: press, drag, release, lost press, deadline, keys, characters, drawn after the banner
-and kept as its `FieldArea`) and a note. While a question is asked the banner's line is it (or the
+`FieldInput` wired as the rename field is (D-056): press, drag, release, a lost press, the deadline,
+keys and characters through the input; a right press on it, Shift+F10 or the menu key opens the
+English Cut/Copy/Paste/Select all menu, drawn last, which takes clicks, keys, typing and the wheel
+first, closes on a press elsewhere, a middle press or the window's deactivation; the I-beam over
+the field, the arrow over the menu; the caret blinks on the shared `text_caret` cycle
+(`Field::Name`) while it has no selection and no menu; drawn after the banner and kept as its
+`FieldArea`) and a note. While a question is asked the banner's line is it (or the
 note, which says why a name was refused), the field sits after the line, and the buttons are
 Save/Replace/Rename/Delete and Cancel; Enter accepts, Escape drops the question. A switch or an
 import goes through `install`: the layout shown already is no change; otherwise the text before
@@ -844,12 +862,15 @@ over a header or a pad row to the item nearest that way, so the focus always lan
 view then scrolls the same page, so the focused row keeps its place on screen and the list moves a
 page under it, and at the ends `reveal` brings the row in and the movement is shorter than a page.
 The list keys go to the playlist only after it has been clicked or scrolled (or after any press
-inside it); a press anywhere else gives them back to foobar2000's shortcut manager. Only a bare key
-is a list key: with Shift, Ctrl or Alt held (read with `GetKeyState`; `WM_SYSKEYDOWN` counts as Alt)
-it is left to the shortcut manager, and Shift with the arrows or the pages extends no selection
-(D-050). A key that only scrolls back to the focus reads the selection of the rows it brings in, as
-a divider drag that resizes the playlist does. A press on a divider still wins over the element
-inside its 5 px grab band, so a splitter next to the playlist can be taken hold of.
+inside it); a press anywhere else gives them back to foobar2000's shortcut manager. Ctrl and
+Alt chords are left to the shortcut manager. Shift with arrows, pages, Home/End or a click
+extends the inclusive range from `sel_anchor` to the new focus (D-052); a Shift double-click
+also selects without playing. `select_span` draws that range immediately and queues one
+`Action::PlRange`. Structural changes or a focus move from foobar2000 drop the anchor, not a
+callback reporting mdplay's own move. A key that only scrolls back to the focus reads the
+selection of the rows it brings in, as a divider drag that resizes the playlist does.
+A press on a divider still wins over the element inside its 5 px grab band, so a splitter
+next to the playlist can be taken hold of.
 
 **Events while the app is borrowed.** `win::event` reaches the app through `with_app`, which does
 nothing while the app is already borrowed (a call back from the host inside one of the app's own
@@ -965,10 +986,11 @@ the caret by the shaped text, Shift, a press in the padding at the nearer end, t
 count of clicks, so a double click selects a word and a triple one the name), a held press's
 moves wherever the pointer is (`rename_drag_move`) and its release (`rename_release`); a drag held
 past an end scrolls on frames (`rename_next`, `rename_frame`), and `cancel_drag` lets go of it
-(`rename_let_go`). A right or middle press inside places the caret and nothing more
-(`rename_press_outside`: the run of clicks broken before and the press let go after); the
-input's edit menu is never opened. The rename takes
-keys and characters before anything but the Look dialog; F10 and Alt chords commit it and go on
+(`rename_let_go`). `FieldInput::secondary_press` opens the shared edit menu without
+losing a selection; Shift+F10 and the Menu key open it at the caret. `FieldInput` takes the
+menu's input first; Escape or an outside press dismisses it without ending the rename.
+The rename takes keys and characters before anything but the Look dialog and palette;
+bare F10 and Alt chords commit it and go on
 to their usual handlers (`rename_key` returns false, `alt_char` commits too). It commits on a
 press outside, Alt, a right press, the wheel and deactivation, is cancelled by Layout Editing
 Mode, and is drawn clipped to its strip or list (`rename_rect` gives both), its tab or row
@@ -980,7 +1002,8 @@ is hidden and the release pushes `PlsSend`.
 Painting: `paint_strip` draws the layout's tab style (the hover shade `pls-tab-hover`, the
 sliding indicator `pls-tab-on`, the accent-tinted drop target, the playing triangle, the name
 clipped, the gap line); `paint_list` draws rows as the playlist view does (hover, the active one
-selected, the drop target, the count muted right); the rename field is painted over the layout.
+selected, the drop target, the count muted right); the rename field is painted over the layout,
+and its toolkit menu is drawn last, outside the strip or row's clip.
 
 The shim (`host.cpp`): `mdp_host_pls_*` over `playlist_manager`. `create` uses
 `create_playlist_autoname` and activates it; `rename` refuses an empty or unchanged name and a
@@ -1148,8 +1171,9 @@ key no popup used to nothing while a dialog holds the keyboard, then to `host::k
 calls `show_palette` (neither copy builds while one is open), which keeps the generation in `PaletteOpen` (or the caller releases it
 when there is no command). `App`'s input entry points hand everything to the palette while it
 is open, after the Look dialog, on the palette's shared pointer route (D-053): `palette_key`
-(named keys and Ctrl+letters to `Palette::key_with_menu`, so an open edit menu takes them first
-and Shift+F10 opens it; an unused key closes the palette when it is the opener, and an unnamed
+(named keys and Ctrl+letters to `Palette::key_with_menu`, so an open edit menu takes them first.
+Shift+F10 and the Menu key open it at the caret; Windows' system Shift+F10 without Alt is
+routed as an edit key. An unused key closes the palette when it is the opener, and an unnamed
 key or chord is held unless Alt is down), `palette_char` (`key_with_menu` with the text),
 `palette_pointer` (`pointer_motion`), `palette_press`/`palette_release` (`pointer_press` with
 the press's modifiers and `clicks` for the card, `pointer_release`: the query box counts its own
@@ -1166,7 +1190,9 @@ general) eats the rest of a click that closed it or ran a command; `popup_open` 
 double click do nothing under it; `alt_char` and `alt_tap` leave Alt to the system.
 `palette_outcome` queues `CtxRun` for a chosen command (no `CtxClose` before it, which would
 release the menus) and `CtxClose` when it closes. It is painted after the layout and before
-the Look dialog, with the menus' palette, under the title row (`caption_h`).
+the Look dialog, with the menus' palette, under the title row (`caption_h`). The cursor is the
+toolkit's I-beam over the query and its drag; the edit menu keeps the arrow. Unit tests and shots
+redirect clipboard calls to a fixture in the test executable; `palette-edit-menu` starts empty.
 
 ## Hosted Default UI elements
 
@@ -1216,6 +1242,45 @@ foobar2000 catalog's, one submenu per group of elements not already in the layou
 take the focus back (`take_focus`); the shim's `focus_back` gives it to mdplay's window when an
 element holding it is hidden or destroyed, and `request_activation` is refused in Layout Editing
 Mode.
+
+**Under a backdrop, and across activation** (D-057). `App::sync_frost` wraps the window system in
+`Seen`, which notes what `Frost::sync` last set (Off when refused), and keeps it as
+`alpha_window`: true while a backdrop is set on the window, focused or not. When it flips and
+something is hosted, `Hosted::set_opaque` is called there and then, before the next frame;
+`dui_sync` calls it again (a comparison) before any create or place. The shim's `opaque_apply`
+follows pure.h's `opaque_decide` (tested in `pure_test`): it keeps the HWND it made layered
+(`dui_child::layered`), makes the element's window `WS_EX_LAYERED` with
+`SetLayeredWindowAttributes(0, 255, LWA_ALPHA)` unless it is layered of its own accord, makes it
+layered again when the element replaced its extended style (checked with one
+`GetWindowLongPtr` at each `mdp_host_dui_place` while opaque), and on Off clears the style only on
+the window it marked and only while `GetLayeredWindowAttributes` still shows 255 and `LWA_ALPHA`
+alone. Either change redraws a shown window and its children with `RDW_UPDATENOW`, and while opaque
+every place that shows a window draws it the same way, so a resize never shows an unpainted
+surface.
+
+`win.rs` keeps the keyboard's window in `CHILD_FOCUS`, a `KeptFocus` that `WM_ACTIVATE` and
+`WM_SIZE` only feed: `deactivated` keeps the focus window when it is one of mdplay's children;
+`activated` gives it back (`SetFocus`, `DefWindowProc` skipped) unless the activation came
+minimized (kept for `restored`, from `WM_SIZE` while active), came by a click that is not on it
+(`WA_CLICKACTIVE`, the pointer from `GetCursorPos`: `GetMessagePos` there can be the message before the click), or the window is no longer a shown, enabled
+window of a hosted element (`mdp_host_dui_owns`).
+
+**foobar2000's UI configuration** (D-057). The shim's user interface is a `user_interface_v3`, and
+its `get_config_manager` answers foobar2000's `ui_config_manager` from the same theme the element
+callbacks answer from (`theme_color`, `theme_font`): colours, dark mode, Segoe UI and Consolas at
+13 px times the scale; before a theme, no colour and Windows' message font (`system_font`, made once
+and kept). foobar2000 hands that to everything that asks, so an element's own dark mode hooks
+(`fb2k::coreDarkMode`, auto), its scroll bars, edit boxes and buttons, and core dialogs follow
+mdplay's scheme. Its listeners live in pure.h's `cfg_listeners` (once each; a cycle runs over a copy
+and skips one removed meanwhile), on the heap and never freed; a change runs pure.h's `theme_cycle`:
+listeners before elements (a dark mode hook puts a control back to its theme's colours, and the
+element's own must come after it), fonts before colours, the old fonts deleted last. The theme is
+sent when the app is made (`App::new`, `send_theme`) and from every `dui_sync` on a change, hosted
+slot or not. At shutdown mdplay lets go of its config manager's reference (`g_mgr`) and leaves the
+theme and its fonts alive: foobar2000 may still hold them, and no cycle runs after.
+
+foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
+`c8a54f61-2b7d-4e93-910c-5a6e24f83bd7`); nothing in mdplay names it.
 
 ## The spectrum and peak meter
 
@@ -1283,12 +1348,28 @@ Mouse: capture is set on button-down and released only **after** the button-up h
 because `ReleaseCapture` sends `WM_CAPTURECHANGED` synchronously, which would cancel the press that
 is about to complete. A drag or press is cancelled on `WM_CAPTURECHANGED` (capture went elsewhere)
 and by any `WM_MOUSEMOVE` without `MK_LBUTTON` (a missed button-up): `cancel_drag`, which gives the
-shared widgets their own answer to a lost press (`Form::cancel`, `Palette::cancel` while the
-palette holds a press, `FieldInput::cancel` while the rename drags; D-053). mdplay has its own
+shared widgets their own answer to a lost press (`Form::cancel` and `Palette::cancel` only while
+they hold a press, `FieldInput::cancel` while the rename drags). An ordinary button-up clears
+the held flag before capture changes, preserving the click sequence. Real focus loss cancels
+the widgets even between clicks. mdplay has its own
 window loop, so the toolkit host's `Event::PressLost` does not reach it; these messages stand for
 it. The shared text fields' drags held past a field's end step on the frame clock (D-043), each
-asking for a frame only while held there. In test mode, a posted click
-sets a flag so that the button-less move Windows sends on `SetCapture` counts as held.
+asking for a frame only while held there. In test mode (read once per process), a posted press
+sets a flag so the button-less move Windows sends on `SetCapture` counts as held.
+An input-driven cursor update asks Windows for the current hit only if the requested cursor
+changed; it sets the cursor only on mdplay's own `HTCLIENT`, not over the frame or a hosted child.
+If Space closes a popup, its translated character is suppressed even when it arrives after
+key-up, so it cannot edit the field that just regained the keyboard.
+
+The caret (`ui/text_caret.rs`, D-056) takes the system half-period from the toolkit and uses its
+`Animator::blink` independently of the look's motion speed. Its deadline joins the frame clock
+only while a visible text field has the keyboard; no new timer is added. Typing, a caret move
+or a focus change starts it visible. Disabled system blinking shows a steady caret without a
+deadline. Keyboard focus is distinct from activation (a hosted child can own it); Windows
+disarms the caret when focus goes or the window is hidden or minimized. A blink marks the full
+bitmap dirty; a field-only path would have to restore or redraw that field's background and
+respect clipping and overlays before blitting its bounds. The off-screen testbed never takes
+keyboard focus; the unit tests drive the phase with a manual clock.
 
 Keyboard: an open popup consumes only Esc (close), Up and Down (step), Enter (choose) and the bare
 modifier keys; any other key (Alt+F4, a shortcut) closes the popup and passes through to

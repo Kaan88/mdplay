@@ -695,3 +695,140 @@ fn a_press_in_the_name_field_places_the_caret_and_a_double_click_selects_a_word(
         "the presses were the field's"
     );
 }
+
+/// Layout Editing Mode with Save as... asked: the field drawn, "Layout 1" selected.
+fn naming() -> App {
+    let mut a = edit_app();
+    open_layouts(&mut a);
+    pick_label(&mut a, "Save as...");
+    a.paint();
+    a
+}
+
+fn name_box(a: &mut App) -> Rect {
+    a.name_field_rect().expect("the field")
+}
+
+#[test]
+fn the_name_fields_edit_menu_opens_on_a_right_press_and_by_keys_and_closes_without_answering() {
+    let mut a = naming();
+    let f = name_box(&mut a);
+    let (x, y) = (f.cx() as i32, f.cy() as i32);
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    assert!(
+        a.name_menu_open(),
+        "a right press on the field opens its edit menu"
+    );
+    assert!(a.edit_menu.is_none(), "not the layout menu");
+    a.char_in('x');
+    assert_eq!(
+        a.name_typed(),
+        Some("Layout 1"),
+        "the menu takes typed text"
+    );
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(!a.name_menu_open());
+    assert!(
+        a.lays.ask.is_some(),
+        "Escape closed the menu, not the question"
+    );
+    a.key_down(
+        0x79,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    );
+    assert!(a.name_menu_open(), "Shift+F10 opens it");
+    a.mouse_down(4, 4);
+    a.mouse_up(4, 4);
+    assert!(
+        !a.name_menu_open() && a.lays.ask.is_some(),
+        "outside only dismisses"
+    );
+    a.key_down(0x5D, Mods::NONE);
+    assert!(a.name_menu_open(), "the menu key opens it");
+    a.key_down(0x23, Mods::NONE); // End: Select all
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert!(!a.name_menu_open());
+    assert!(
+        a.lays.ask.is_some(),
+        "Enter ran the menu's item, not the save"
+    );
+    assert!(a.lays.presets.is_empty());
+    a.key_down(0x5D, Mods::NONE);
+    a.close_popups_on_deactivate();
+    assert!(!a.name_menu_open(), "losing the window closes it");
+}
+
+#[test]
+fn the_name_fields_edit_menu_copies_cuts_and_pastes() {
+    use mdshared_ui::platform::clipboard_text;
+    crate::test_clipboard::clear();
+    let mut a = naming();
+    let f = name_box(&mut a);
+    let (x, y) = (f.cx() as i32, f.cy() as i32);
+    a.right_down(x, y);
+    a.key_down(0x24, Mods::NONE); // Home: Cut
+    a.key_down(0x28, Mods::NONE); // Down: Copy
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert_eq!(clipboard_text().as_deref(), Some("Layout 1"));
+    assert_eq!(a.name_typed(), Some("Layout 1"), "Copy keeps the text");
+    a.right_down(x, y);
+    a.key_down(0x24, Mods::NONE);
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert_eq!(a.name_typed(), Some(""), "Cut takes the selected name");
+    a.right_down(x, y);
+    a.key_down(0x24, Mods::NONE); // only Paste is enabled
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert_eq!(a.name_typed(), Some("Layout 1"));
+    assert!(a.lays.ask.is_some(), "still asking");
+    crate::test_clipboard::clear();
+}
+
+#[test]
+fn the_name_field_shows_an_ibeam_but_its_menu_an_arrow() {
+    let mut a = naming();
+    let f = name_box(&mut a);
+    let (x, y) = (f.cx() as i32, f.cy() as i32);
+    a.mouse_move(x, y, false);
+    assert_eq!(a.cursor(), Cursor::Text);
+    a.mouse_move(x, y + 200, false);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+    a.mouse_move(x, y, false);
+    a.right_down(x, y);
+    assert_eq!(a.cursor(), Cursor::Arrow, "over the open menu");
+}
+
+#[test]
+fn the_name_fields_caret_blinks_only_with_no_selection_and_stops_with_the_question() {
+    let mut a = naming();
+    a.caret_period_for_test(Some(std::time::Duration::from_millis(500)));
+    a.paint();
+    assert_eq!(a.caret_next(), None, "a selection has no caret");
+    a.key_down(0x27, Mods::NONE); // Right: a lone caret
+    a.paint();
+    assert!(a.caret_next().is_some(), "the caret blinks");
+    let on = a.bitmap().pixels.clone();
+    a.moving.clock.advance_ms(500);
+    a.frame_due();
+    assert!(a.dirty);
+    a.paint();
+    assert_ne!(a.bitmap().pixels, on, "the off phase is drawn");
+    a.key_down(VK_ESCAPE, Mods::NONE);
+    a.paint();
+    assert_eq!(a.next_frame(), None, "the question gone, nothing waits");
+}
+
+#[test]
+fn a_middle_press_closes_the_name_fields_menu() {
+    let mut a = naming();
+    let f = name_box(&mut a);
+    let (x, y) = (f.cx() as i32, f.cy() as i32);
+    a.right_down(x, y);
+    assert!(a.name_menu_open());
+    a.middle_down(600, 400);
+    assert!(!a.name_menu_open());
+    assert!(a.lays.ask.is_some());
+}

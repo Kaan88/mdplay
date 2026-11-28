@@ -14,7 +14,7 @@ use super::*;
 use crate::ctxmenu::{Cascade, Entry, Level, Node as MenuNode};
 use crate::layout::presets::{self, Presets, Refused};
 use mdshared_ui::keys::KeyName;
-use mdshared_ui::textfield::{FieldArea, FieldColors, FieldHit, FieldInput, TextField};
+use mdshared_ui::textfield::{EditLabels, FieldArea, FieldColors, FieldHit, FieldInput, TextField};
 
 // ---- the commands, in the layout menu's numbering (`edit::element_cmd`) ----
 pub const CMD_SAVE_AS: u32 = 0x20;
@@ -43,7 +43,7 @@ pub enum Ask {
 /// The name typed in the banner: the shared field, wired whole (`FieldInput`).
 pub struct NameField {
     field: TextField,
-    input: FieldInput,
+    pub(super) input: FieldInput,
     /// The box and its text area as last drawn, for the pointer; `None` before the first paint.
     area: Option<FieldArea>,
 }
@@ -355,7 +355,7 @@ impl App {
         self.ask(Ask::Name(old));
         self.lays.field = Some(NameField {
             field,
-            input: FieldInput::new(),
+            input: FieldInput::new().labels(EditLabels::ENGLISH),
             area: None,
         });
     }
@@ -500,30 +500,72 @@ impl App {
             .filter(|a| a.contains((x, y)))
     }
 
-    /// A left press while a name is asked for: inside the field it is the field's (true).
+    /// A left press while a name is asked for: inside the field, or anywhere while its edit menu
+    /// is open (the menu takes it), it is the field's (true).
     pub(super) fn name_press(&mut self, x: f32, y: f32, mods: Mods) -> bool {
-        let Some(area) = self.name_hit(x, y) else {
+        let hit = self.name_hit(x, y);
+        let Some(f) = self.lays.field.as_mut() else {
+            return false;
+        };
+        let Some(area) = hit.or_else(|| f.area.filter(|_| f.input.menu_open())) else {
             return false;
         };
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
-        if let Some(f) = self.lays.field.as_mut() {
-            f.input.press(
-                &mut f.field,
-                &mut self.gfx,
-                area,
-                (x, y),
-                lookform::key_mods(mods),
-                now,
-            );
-        }
+        self.closing_click = f.input.menu_open();
+        f.input.press(
+            &mut f.field,
+            &mut self.gfx,
+            area,
+            (x, y),
+            lookform::key_mods(mods),
+            now,
+        );
         self.dirty = true;
         true
     }
 
-    /// The pointer moved with a press in the field held. True when it was the field's.
+    /// A right press while a name is asked for: on the field it opens the edit menu (Cut, Copy,
+    /// Paste, Select all); elsewhere with the menu open it only closes it. True when it was the
+    /// field's.
+    pub(super) fn name_right_press(&mut self, x: f32, y: f32) -> bool {
+        let hit = self.name_hit(x, y);
+        let Some(f) = self.lays.field.as_mut() else {
+            return false;
+        };
+        let Some(area) = hit else {
+            if f.input.close_menu() {
+                self.dirty = true;
+                return true;
+            }
+            return false;
+        };
+        let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+        f.input
+            .secondary_press(&mut f.field, &mut self.gfx, area, (x, y), now);
+        self.dirty = true;
+        true
+    }
+
+    /// A middle press: it closes the field's edit menu, as a press of another button does.
+    pub(super) fn name_middle_press(&mut self, x: f32, y: f32) -> bool {
+        let Some(f) = self.lays.field.as_mut() else {
+            return false;
+        };
+        let out = f.input.other_press((x, y));
+        self.dirty |= out.redraw() || out.taken();
+        out.taken()
+    }
+
+    /// The pointer moved with a press in the field held, or over its open edit menu. True when
+    /// it was the field's.
     pub(super) fn name_drag_move(&mut self, x: f32, y: f32) -> bool {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
-        let Some(f) = self.lays.field.as_mut().filter(|f| f.input.is_dragging()) else {
+        let Some(f) = self
+            .lays
+            .field
+            .as_mut()
+            .filter(|f| f.input.is_dragging() || f.input.menu_open())
+        else {
             return false;
         };
         let Some(area) = f.area else {
@@ -538,10 +580,16 @@ impl App {
         true
     }
 
-    /// The button went up with a press in the field held. True when it was the field's.
+    /// The button went up with a press in the field held, or on its open edit menu (a choice).
+    /// True when it was the field's.
     pub(super) fn name_release(&mut self, x: f32, y: f32) -> bool {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
-        let Some(f) = self.lays.field.as_mut().filter(|f| f.input.is_dragging()) else {
+        let Some(f) = self
+            .lays
+            .field
+            .as_mut()
+            .filter(|f| f.input.is_dragging() || f.input.menu_open())
+        else {
             return false;
         };
         let Some(area) = f.area else {
@@ -556,12 +604,54 @@ impl App {
         true
     }
 
-    /// A press the window lost: a drag in the field ends where it is.
+    /// A press the window lost, or the keyboard gone: a drag ends where it is and the edit menu
+    /// closes; the name typed stays.
     pub(super) fn name_let_go(&mut self) {
-        if let Some(f) = self.lays.field.as_mut().filter(|f| f.input.is_dragging()) {
-            f.input.cancel();
-            self.dirty = true;
+        if let Some(f) = self.lays.field.as_mut() {
+            self.dirty |= f.input.is_dragging();
+            self.dirty |= f.input.cancel();
         }
+    }
+
+    /// The I-beam over the field and through a drag in it, the arrow over its open edit menu.
+    pub(super) fn name_cursor(&self, at: (f32, f32)) -> Option<Cursor> {
+        let f = self.lays.field.as_ref()?;
+        if f.input.menu_open() {
+            return Some(Cursor::Arrow);
+        }
+        if f.input.is_dragging() || self.name_hit(at.0, at.1).is_some() {
+            return Some(Cursor::Text);
+        }
+        None
+    }
+
+    /// The wheel over the field's open edit menu scrolls it. True when it was the menu's.
+    pub(super) fn name_menu_wheel(&mut self, x: f32, y: f32, notches: f32) -> bool {
+        let Some(f) = &mut self.lays.field else {
+            return false;
+        };
+        let out = f.input.wheel((x, y), -notches * 32.0);
+        self.dirty |= out.redraw();
+        out.taken()
+    }
+
+    pub(super) fn name_menu_open(&self) -> bool {
+        self.lays
+            .field
+            .as_ref()
+            .is_some_and(|f| f.input.menu_open())
+    }
+
+    pub(super) fn name_field_open(&self) -> bool {
+        self.lays.field.is_some()
+    }
+
+    /// Whether the field shows a blinking caret: open, drawn, with no selection and no menu.
+    pub(super) fn name_caret_shown(&self) -> bool {
+        self.lays
+            .field
+            .as_ref()
+            .is_some_and(|f| f.area.is_some() && !f.input.menu_open() && !f.field.has_selection())
     }
 
     /// When a drag held past an end of the field scrolls its text next.
@@ -585,34 +675,56 @@ impl App {
         }
     }
 
-    /// A key while the banner asks something: Enter accepts, Escape drops the question, the
-    /// field takes its editing keys. Every other key is held while a name is typed, so
-    /// foobar2000's shortcuts wait. False when no question is asked.
+    /// A key while the banner asks something: the field and its edit menu first (Shift+F10 and
+    /// the menu key open the menu, Escape closes it, Ctrl+A, C, X, V, the editing keys), then
+    /// Enter accepts and Escape drops the question. Every other key is held while a name is
+    /// typed, so foobar2000's shortcuts wait. False when no question is asked.
     pub(super) fn layouts_key(&mut self, vk: u32, mods: Mods) -> bool {
+        const VK_F10: u32 = 0x79;
+        const VK_APPS: u32 = 0x5D;
         if self.lays.ask.is_none() {
             return false;
         }
-        let name = if mods.ctrl && (0x41..=0x5A).contains(&vk) {
+        let open_menu = (vk == VK_F10 && mods.shift || vk == VK_APPS) && !mods.ctrl && !mods.alt;
+        let name = if open_menu {
+            Some(KeyName::F(10))
+        } else if mods.ctrl && (0x41..=0x5A).contains(&vk) {
             Some(KeyName::Char(char::from(vk as u8).to_ascii_lowercase()))
         } else {
             lookform::key_name(vk)
         };
+        if let Some(f) = &mut self.lays.field
+            && let Some(area) = f.area
+            && let Some(name) = &name
+        {
+            let mut shared = lookform::key_mods(mods);
+            shared.shift |= open_menu;
+            let out = f
+                .input
+                .key(&mut f.field, &mut self.gfx, area, name, shared, None);
+            self.dirty |= out.redraw();
+            if out.taken() {
+                return true;
+            }
+        }
         let ends = matches!(name, Some(KeyName::Enter | KeyName::Escape));
         match name {
             Some(KeyName::Enter) => self.layouts_accept(),
             Some(KeyName::Escape) => {
                 self.layouts_cancel();
             }
-            Some(name) => {
+            // Asked before its first frame, the field has no area yet: the keys go to it alone.
+            Some(name) if !open_menu => {
                 if let Some(f) = self.lays.field.as_mut()
-                    && f.field
-                        .handle_key(&name, lookform::key_mods(mods), None, true)
-                        .is_some()
+                    && f.area.is_none()
                 {
-                    self.dirty = true;
+                    self.dirty |= f
+                        .field
+                        .handle_key(&name, lookform::key_mods(mods), None, true)
+                        .is_some();
                 }
             }
-            None => {}
+            _ => {}
         }
         // A question with no field (a delete) holds only Enter and Escape.
         self.lays.field.is_some() || ends
@@ -623,7 +735,7 @@ impl App {
         let Some(f) = self.lays.field.as_mut() else {
             return false;
         };
-        if !ch.is_control() && f.field.insert(&ch.to_string()) {
+        if !ch.is_control() && f.input.text(&mut f.field, &ch.to_string()).redraw() {
             self.dirty = true;
         }
         true
@@ -637,8 +749,15 @@ impl App {
 }
 
 /// The name field drawn in the banner: a page-coloured box framed in the accent, the name with
-/// its selection and caret. The box and its text area are kept for the pointer.
-pub(super) fn paint_name(p: &mut Painter, f: &mut NameField, at: Rect, skin: &Skin) {
+/// its selection and caret (`caret_on`, the shared blink). The box and its text area are kept
+/// for the pointer.
+pub(super) fn paint_name(
+    p: &mut Painter,
+    f: &mut NameField,
+    at: Rect,
+    skin: &Skin,
+    caret_on: bool,
+) {
     let pal = &skin.pal;
     let clip = p.clip(at);
     p.frame(at, skin.radius.min(4.0), pal.page, pal.accent);
@@ -650,7 +769,7 @@ pub(super) fn paint_name(p: &mut Painter, f: &mut NameField, at: Rect, skin: &Sk
         caret: pal.text,
     };
     f.field
-        .draw(p, area, Face::Ui, 12.0, &colors, "", true, true);
+        .draw(p, area, Face::Ui, 12.0, &colors, "", true, caret_on);
     f.area = Some(FieldArea::new(
         at,
         FieldHit {

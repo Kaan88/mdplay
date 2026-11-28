@@ -14,6 +14,21 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 No version has been released yet: rename this section when the first one is, and start a new empty
 `## Unreleased` above it.
 
+### Changed
+
+- The Look colour picker previews a draft (D-056). Apply or Enter chooses Custom even if the
+  colour is unchanged. An outside click applies only a changed draft opened from a valid hex;
+  incomplete hex text is preserved. Cancel or Escape discards the draft.
+  Reopening the picker starts on the colour square without a stray caret blink.
+- Playlist rename and the Look dialog's hex fields now have Cut, Copy, Paste and Select all.
+  Those fields and the command palette show an I-beam and blink the caret at the system rate
+  only while focused for editing. Shift+F10 and the Menu key open the palette's edit menu.
+  Keyboard actions no longer replace the cursor over the window frame or a hosted element.
+- Double and triple clicks in Look survive normal Windows capture release and window-leave
+  notifications. Edge scrolling keeps its next frame while the spectrum plays.
+  Shift-double-click extends the playlist range without playing (D-052); plain double-click
+  still plays.
+
 ### Added
 
 - The component itself: `foo_ui_mdplay.dll`, an x64 foobar2000 user interface module, chosen in
@@ -83,10 +98,10 @@ No version has been released yet: rename this section when the first one is, and
 - Look...'s numbers (corners, shadows, menu rows, the panes' backdrop, the submenu delay) drag
   left and right by their value, a step every 4 px, finer with Shift; Escape puts the value back.
 - The custom accent (Look..., Custom accent) has a colour picker: a click on its swatch opens a
-  saturation and value square, a hue strip and a hex field; Enter keeps the pick, Escape undoes it.
+  saturation and value square, a hue strip and a hex field with Apply and Cancel.
 - The Look dialog's colour field shows no caret while the picker is open: the keys are the
   picker's.
-- The look is a setting: ☰ > Look... opens a dialog that changes it live and saves it. Four
+- The look is a setting: ☰ > Look... opens a dialog that applies and saves changes. Four
   themes (Dark, Light, Warm, Cool, the title bar following), the accent from the theme, from
   Windows, from the playing album's cover or a colour of your own, corners, shadows, the bars'
   shadows on the panes, menus joined to the field or button that opens them, the menu rows'
@@ -166,16 +181,24 @@ No version has been released yet: rename this section when the first one is, and
   drag that scrolls at the ends, a triple click for everything, Shift+click, and a click in the
   box's margin; a right click in the palette's search offers Cut, Copy, Paste and Select all.
   Text is drawn with its horizontal strokes on whole pixels, which makes it crisper.
-- Picking or typing a custom accent colour in Look... now makes it the accent at once, whatever
-  accent was chosen before; Escape in the picker puts the old colour and accent back.
+- Applying or typing a custom accent colour in Look... makes it the accent, whatever
+  accent was chosen before.
+- Hosted elements (foo_librespot's Spotify panel, the Console, Spectrum, Album List, Selection
+  Properties and the rest) are drawn solid and in mdplay's colours with Mica or Acrylic on: they
+  showed the backdrop through their background and text before. A hosted element that had the
+  keyboard (the Spotify panel's search box, say) gets it back when the window is activated again
+  after Alt+Tab, or restored from the taskbar, instead of mdplay's own window taking it.
+- Hosted elements' scroll bars, edit boxes and buttons, and foobar2000's own dialogs, follow
+  mdplay's Light or Dark rather than Windows' setting: mdplay now answers foobar2000's interface
+  colours, dark mode and fonts.
 - Saved layouts: in Layout Editing Mode the banner's Layouts button saves the layout under a
   name, switches to a saved one (one undo step), renames and deletes them, and exports the layout
   to a `.mdlayout` file or imports one, picked in Windows' file dialog; a file that is not a layout
   is refused and nothing changes.
 - Panes in the main menu: hide or show a pane without editing the layout, remembered across a
   restart, and Lock dividers, which stops the dividers moving outside Layout Editing Mode.
-- 947 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws 163 interface states to PNG without a
+- 985 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws 169 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
@@ -192,6 +215,9 @@ No version has been released yet: rename this section when the first one is, and
   left of what it shows, and is drawn solid when the pointer is over it.
 - WebView panels run in foo_webview2, hosted like any Default UI element; mdplay's own WebView
   element, once planned, was dropped (D-041).
+- Spotify is foo_librespot's: its Spotify panel is offered under Media Library Viewers in the
+  layout menu and hosted like any Default UI element. With foo_librespot removed, its pane says
+  "This element is not installed" and its tab "Missing element".
 - The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
   yet. Tracks cannot be dragged out of mdplay; a left click on a header does not select its
   album and albums cannot be collapsed; the playing row is not scrolled into view. A cover changed
