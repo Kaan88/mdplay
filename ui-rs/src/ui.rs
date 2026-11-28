@@ -27,6 +27,7 @@ mod find;
 mod frost;
 mod layouts;
 mod motion;
+mod plhead;
 mod pltabs;
 mod rowdrag;
 mod seek;
@@ -37,6 +38,7 @@ pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
 use mdshared_ui::chrome::WinButton;
 use motion::{MenuKey, Moving};
+pub use plhead::run_sort;
 
 pub const STATUS_PLAYING: &str = crate::look::DEFAULT_STATUS_SCRIPT;
 pub const STATUS_STOPPED: &str = "Playback stopped.";
@@ -73,6 +75,8 @@ pub enum Action {
     PlCtxSelect(usize, usize),
     /// Move the selection to before an item (the item count: the end), as a drop does (D-036).
     PlMove(usize),
+    /// Sort the active playlist by a column, descending when true: a click on its header (D-058).
+    PlSort(usize, bool),
     /// Add dropped files or folders before an item (D-036).
     PlAdd(Vec<String>, usize),
     /// Make a playlist the active one (D-037).
@@ -732,6 +736,19 @@ pub struct App {
     tool_menu_gen: u32,
     /// A right press on the toolbar, for its release.
     tool_right: Option<Option<ToolItem>>,
+    /// A press on the playlist's column header (D-058): the column it is held on, when it sorts.
+    head_press: Option<usize>,
+    /// A right press on the column header, for its release: the column (none: no column there).
+    head_right: Option<Option<usize>>,
+    /// The column header's menu when `ctx` shows it: the column it was opened for.
+    head_menu: Option<Option<usize>>,
+    /// How many header menus have opened (its motion's key).
+    head_menu_gen: u32,
+    /// What the status bar says instead of the playback status after a refused sort, until the
+    /// next press or change of the playlist (D-058).
+    sort_note: Option<&'static str>,
+    /// The playlist view's own choices, as saved (D-058).
+    view: crate::playlist::view::View,
     /// A middle press on a playlist, for its release.
     pls_middle: Option<usize>,
     /// The command palette, while it is open (D-038).
@@ -831,11 +848,19 @@ impl App {
             tool_menu: None,
             tool_menu_gen: 0,
             tool_right: None,
+            head_press: None,
+            head_right: None,
+            head_menu: None,
+            head_menu_gen: 0,
+            sort_note: None,
+            view: crate::playlist::view::View::parse(&host::view_get()),
             pls_middle: None,
             palette: None,
             dui: dui::Hosted::default(),
             vis: vis::Vis::default(),
         };
+        // Grouped as chosen before the first load, so the start builds the groups once (D-058).
+        app.playlist.set_grouping(app.view.grouping);
         app.skin = app.look.skin(app.system_accent, None);
         app.lay.set_gap(app.skin.depth.split_gap());
         app.read_reduced_motion();
@@ -981,7 +1006,8 @@ impl App {
     /// The area the playlist view is drawn in: the slot named `playlist`, if the layout has one.
     /// The playlist view's rows: its element, under the playlists' tab strip when that shows.
     pub(crate) fn playlist_rect(&self) -> Option<Rect> {
-        self.playlist_areas().map(|(_, rows)| rows)
+        self.playlist_areas()
+            .map(|(_, rows)| playlist::split_head(rows).1)
     }
 
     /// Reads the playlist rows the view shows now; true when something drawn changed.
@@ -1088,6 +1114,7 @@ impl App {
     fn status_text(&self) -> &str {
         self.status_override
             .as_deref()
+            .or(self.sort_note)
             .unwrap_or(&self.status.track)
     }
 
@@ -1219,6 +1246,7 @@ impl App {
             && self.bar_menu.is_none()
             && self.pls_menu.is_none()
             && self.tool_menu.is_none()
+            && self.head_menu.is_none()
         {
             match kind {
                 // The menu describes a selection that is gone: its commands would act on another.
@@ -1232,6 +1260,15 @@ impl App {
         match kind {
             host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => {
                 self.row_drag_cancel();
+                // The items moved or another playlist came: the order the arrow named is gone, and
+                // so is the reason a sort was refused (D-058). The sort's own reorder comes inside
+                // the sort, before its answer sets the arrow.
+                if self.playlist.set_sorted(None) {
+                    self.dirty = true;
+                }
+                if self.sort_note.take().is_some() {
+                    self.dirty = true;
+                }
             }
             // The focus alone moving (the cursor following playback) leaves the selection.
             host::EV_SELECTION if value != host::EV_SELECTION_FOCUS && self.row_dragging() => {
@@ -1684,6 +1721,7 @@ impl App {
             pls: &self.playlists,
             pv: pls_view,
             edit_playlist_width: self.editing.then_some(self.edit_playlist_width),
+            head_press: self.head_press,
             dui: &self.dui,
             vis: &self.vis.levels,
             dui_hidden: self.editing || self.look_form.is_some(),
@@ -1928,6 +1966,9 @@ impl App {
         if self.ctx.is_some() && self.tool_menu.is_some() {
             return Some(MenuKey::ToolItems(self.tool_menu_gen));
         }
+        if self.ctx.is_some() && self.head_menu.is_some() {
+            return Some(MenuKey::Head(self.head_menu_gen));
+        }
         if self.ctx.is_some() {
             return Some(match self.bar_menu {
                 Some(i) => MenuKey::Bar(i, self.ctx_gen),
@@ -2002,6 +2043,10 @@ impl App {
         self.pls_right = None;
         self.pls_middle = None;
         self.tool_right = None;
+        self.head_right = None;
+        if self.head_press.take().is_some() {
+            self.dirty = true;
+        }
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -2235,6 +2280,10 @@ impl App {
         self.last_pointer = (x, y);
         self.right_armed = false;
         self.closing_click = false;
+        // A refused sort's note has been read: the next press takes it away (D-058).
+        if self.sort_note.take().is_some() {
+            self.dirty = true;
+        }
         if self.look_form.is_some() {
             self.look_press(x, y, mods, 1);
             return;
@@ -2314,6 +2363,10 @@ impl App {
             return;
         }
         if self.pls_mouse_down(x, y) {
+            return;
+        }
+        if self.head_mouse_down(x, y) {
+            self.pressed = Hit::None;
             return;
         }
         let h = self.hit(x, y);
@@ -2539,6 +2592,10 @@ impl App {
             return;
         }
         if self.pls_release() {
+            self.pressed = Hit::None;
+            return;
+        }
+        if self.head_release(x, y) {
             self.pressed = Hit::None;
             return;
         }
@@ -2953,6 +3010,7 @@ impl App {
         // A right press whose release was never seen is not this one's.
         self.pls_right = None;
         self.tool_right = None;
+        self.head_right = None;
         if self.rename_right_press(x, y) || self.name_right_press(x, y) {
             return;
         }
@@ -3002,7 +3060,7 @@ impl App {
         {
             return;
         }
-        if self.pls_right_down(x, y) || self.tool_right_down(x, y) {
+        if self.pls_right_down(x, y) || self.tool_right_down(x, y) || self.head_right_down(x, y) {
             return;
         }
         let Some(r) = self.playlist_rect() else {
@@ -3068,7 +3126,7 @@ impl App {
             }
             return;
         }
-        if self.pls_right_up(x, y) || self.tool_right_up(x, y) {
+        if self.pls_right_up(x, y) || self.tool_right_up(x, y) || self.head_right_up(x, y) {
             return;
         }
         if !armed {
@@ -3161,6 +3219,7 @@ impl App {
         self.ctx_gen = generation;
         self.pls_menu = None;
         self.tool_menu = None;
+        self.head_menu = None;
         self.menu = None;
         self.dirty = true;
         true
@@ -3169,7 +3228,10 @@ impl App {
     /// Closes the menu and releases the one the shim keeps.
     pub fn close_context(&mut self) {
         // The playlists' and the toolbar's own menus: nothing of them is the shim's.
-        if self.pls_menu.take().is_some() || self.tool_menu.take().is_some() {
+        if self.pls_menu.take().is_some()
+            || self.tool_menu.take().is_some()
+            || self.head_menu.take().is_some()
+        {
             if self.ctx.take().is_some() {
                 self.dirty = true;
             }
@@ -3199,6 +3261,11 @@ impl App {
         if let Some(target) = self.tool_menu.take() {
             self.ctx = None;
             self.run_tool_menu(target, id);
+            return;
+        }
+        if let Some(col) = self.head_menu.take() {
+            self.ctx = None;
+            self.run_head_menu(col, id);
             return;
         }
         self.ctx = None;
@@ -3249,6 +3316,27 @@ impl App {
                     }
                     Action::PlAdd(paths, to) => {
                         host::pl_add_paths(paths, *to);
+                    }
+                    Action::PlSort(col, desc) => {
+                        // foobar2000 reports the reorder from inside the sort, where the app is
+                        // not borrowed in win.rs but is here: the event is latched as win.rs
+                        // would latch one, and `run_sort` delivers it as there.
+                        let latched = std::cell::Cell::new(false);
+                        let answer = plhead::run_sort(
+                            *col,
+                            *desc,
+                            || {
+                                if latched.take() {
+                                    self.event(host::EV_PLAYLIST, 0.0);
+                                }
+                            },
+                            |s, d| {
+                                let a = host::pl_sort(s, d);
+                                latched.set(a == host::Sorted::Done);
+                                a
+                            },
+                        );
+                        self.sort_done(*col, *desc, answer);
                     }
                     Action::PlsActivate(i) => host::pls_activate(*i),
                     Action::PlsCreate(at) => {
@@ -3895,6 +3983,8 @@ struct Elems<'a> {
     pls: &'a Playlists,
     pv: pltabs::PlsView,
     edit_playlist_width: Option<f32>,
+    /// The column header's column held by a press (D-058).
+    head_press: Option<usize>,
     /// The hosted elements (D-039), and whether they are hidden (Layout Editing Mode, the Look
     /// dialog), when their panes show their names instead.
     dui: &'a dui::Hosted,
@@ -3914,6 +4004,11 @@ fn paint_playlist(
     let (strip, rows) = pltabs::strip_split(r, el.pls, chip_width);
     if let Some(strip) = strip.filter(|r| r.w > 0.0) {
         pltabs::paint_strip(p, strip, el.pls, &el.pv, skin, m);
+    }
+    // The column header over the rows, when they have room for it (D-058).
+    let (head, rows) = playlist::split_head(rows);
+    if let Some(head) = head {
+        el.pl.paint_head(p, head, rows, skin, el.head_press);
     }
     if chip_width.is_some() {
         // Even an empty playlist's centred message must stay in a short body.

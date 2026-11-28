@@ -832,3 +832,38 @@ fn a_middle_press_closes_the_name_fields_menu() {
     assert!(!a.name_menu_open());
     assert!(a.lays.ask.is_some());
 }
+
+#[test]
+fn a_hidden_playlist_pane_hides_its_column_header_too() {
+    let mut a = app();
+    let head = a.playlist_head_rect().expect("the header shows");
+    let mut l = a.lay.clone();
+    assert!(l.set_hidden("playlist", true));
+    a.set_layout(l);
+    a.paint();
+    assert_eq!(a.playlist_head_rect(), None, "no header without its pane");
+    assert_eq!(a.head_at(head.x + 40.0, head.cy()), None);
+    a.pending.clear();
+    click(&mut a, head.x + 40.0, head.cy());
+    assert!(
+        !fake::with(|h| h.calls.clone())
+            .iter()
+            .any(|c| c.contains("sort")),
+        "a click where it was sorts nothing"
+    );
+    let mut l = a.lay.clone();
+    assert!(l.set_hidden("playlist", false));
+    a.set_layout(l);
+    assert!(
+        a.playlist_head_rect().is_some(),
+        "shown again with the pane"
+    );
+    a.paint();
+    click(&mut a, head.x + 40.0, head.cy());
+    assert!(
+        fake::with(|h| h.calls.clone())
+            .iter()
+            .any(|c| c.contains("sort")),
+        "shown, the same click sorts"
+    );
+}

@@ -90,6 +90,8 @@ playlist made active, its row shown, D-050) and `mdp_ui_event(kind, value)`. The
 keyboard shortcuts through `keyboard_shortcut_manager::on_keydown_auto`), `cfg_get/cfg_set` (the
 saved placement), `cfg_cursor_follows` (foobar2000's own "cursor follows playback", D-050),
 `layout_get/layout_set` (the saved layout tree, its own `cfg_string`, D-015),
+`view_get/view_set` (the playlist view's grouping, its own `cfg_string`, D-059),
+`pl_sort(script, descending)` (1 sorted, 0 nothing to sort, -1 locked, -2 failed, D-058),
 `log` (the console) and `shutdown`, plus the active playlist's `pl_count`, `pl_focus`,
 `pl_playing`, `pl_format_row`, `pl_groups`, `pl_group_text`, `pl_selection(first, buf, cap)` (one
 byte per item, for the window the view shows) and the actions `pl_select(item)` and `pl_play(item)`, the
@@ -107,11 +109,12 @@ three answer otherwise:
   bytes and to what leaves room for the NULs after it. It returns the bytes written with every NUL
   included, or -1. `host::split_cells` parses the reply and refuses anything that is not exactly
   `count` pieces ending in a NUL, with no path that can panic.
-- `pl_groups(script, starts, cap)` returns the number of album groups and writes the first `cap`
-  start items (a NULL `starts` or `cap` <= 0 asks the count only); 0 for an empty or absent
+- `pl_groups(script, starts, blank, cap)` returns the number of album groups and writes the first
+  `cap` start items and, when `blank` is not NULL, one byte per group, 1 where its key formatted
+  empty (D-060) (a NULL `starts` or `cap` <= 0 asks the count only); 0 for an empty or absent
   playlist, -1 for no groups (no script, one that does not compile, a failed build), and -2 while a
   build runs on the worker, after which `MDP_EV_GROUPS` (10) says to ask again. `host::pl_groups`
-  answers `Groups::Ready(starts)`, `Pending` or `Off`, and `Off` unless its second call (the fill)
+  answers `Groups::Ready(starts, blank)`, `Pending` or `Off`, and `Off` unless its second call (the fill)
   answers the count its first one did.
 
 `pl_group_text(index, script, buf, cap)` formats the group script for one item exactly as the key
@@ -601,7 +604,7 @@ the whole split (a hidden child between keeps its own), `set_active_shown` count
 `set_hidden` refuses the last pane shown; when an edit leaves only hidden panes the list is cleared.
 `split_mut` writes the whole tree and does not prune again: only tests use it now. A hosted Default UI element in a hidden pane is not in the drawn tree, so
 `dui_sync` destroys it after saving its configuration and makes it again when the pane shows; one
-in an inactive tab that is not hidden is kept. `set_active_shown` refuses the drawn active tab
+in an inactive tab that is not hidden is kept. A hidden playlist takes its column header (D-058) with it: the header is laid out from the playlist's drawn rect, so it neither draws nor takes a click. `set_active_shown` refuses the drawn active tab
 even when the whole tree's active one is hidden (nothing is written for a click that changes
 nothing drawn); `set_hidden` and `set_locked` refuse a change whose text would pass `MAX_TEXT`
 (the node and id limits keep the largest tree under it). Builds before D-070 refuse a version 2
@@ -746,26 +749,55 @@ question and the note.
 ## The playlist view
 
 The element in the slot named `playlist` is the active playlist, drawn from foobar2000's own data
-(D-016), in columns (D-017) under a header row per album group (D-018). It is in
-`ui-rs/src/playlist.rs`, with the column model in `playlist/columns.rs` and the row map in
-`playlist/rows.rs`, state and geometry only; the one place that reads the host is
+(D-016), in columns (D-017) under a header row per group (D-018, D-059), below a column header
+that sorts (D-058). It is in `ui-rs/src/playlist.rs`, with the column model in
+`playlist/columns.rs`, the row map in `playlist/rows.rs` and the grouping and its saved text in
+`playlist/view.rs`, state and geometry only; the header's input is `ui/plhead.rs`. The one place
+that reads the host is
 `Playlist::load` (and `reveal`, which formats rows it scrolls into view), and painting reads what
 they read, so a paint never calls into foobar2000.
 
 **Columns.** The model is fixed and not stored: Default UI's stock five, Playing (24 px, the
 playing mark), Artist/album `[%album artist%][ - %album%]` (flex 1.0), Track no
-`[%discnumber%.]%tracknumber%` (44 px, right), Title / track artist `%title%[ // %track artist%]`
-(flex 1.4) and Duration `[%length%]` (56 px, right). `columns::spans` gives each its span across
+`$if(%tracknumber%,[%discnumber%.]%tracknumber%)` (60 px, right; nothing, not `?`, without a
+number, D-060), Title / track artist `%title%[ '//' %track artist%]` (flex 1.4; the `//` quoted, as foobar2000 otherwise reads a comment, D-058) and Duration
+`[%length%]` (64 px, right; both widened from 44 and 56 for their header names, D-058). Each but Playing has a sort script (`Column::sort`, D-058). `columns::spans` gives each its span across
 the row less the scrollbar gutter: the fixed ones their width, the rest shared by weight with each
 flexible one at least `FLEX_MIN` = 48 px, left to right, cut at the right edge and never negative.
 `columns::text_x` places a cell's text `PAD` = 6 px inside its span; right-aligned text that does
 not fit is laid out as left-aligned, so it is elided at its own right and never drawn over the
-column to its left. A file with no track number shows `?` in Track no, as Default UI's stock column
-does. Both are pure, so a resize re-formats nothing.
+column to its left. Both are pure, so a resize re-formats nothing.
 
-**Groups.** The group script, `[%album artist% - ]['['%date%']' ]%album%`, is the key and the
-header text. The shim answers the start items (`pl_groups`); `RowMap` turns them into rows: a
-header row above each start, `rows()` = items + groups, and `row(r)`, `row_of(item)` and
+**The column header** (D-058). `playlist::split_head` takes `HEAD_H` = 24 px off the top of the
+rows' area (under the tab strip or the edit band) when it has room for that and one row;
+`App::playlist_rect` is the rows below it and `playlist_head_rect` the header. `paint_head` lays the
+names out with the rows' own `column_layout` (the cover column's width, the scrollbar's band, the
+spans), so a name sits over its cells: 12 px muted, right-aligned where the cells are, a hairline
+between columns and under the header, the pressed column shaded, the sorted one in the text colour
+under a triangle at the middle of its top edge (up ascending). A press on a column with a sort script is held
+(`head_press`, let go by `cancel_drag`); its release on the same column queues
+`Action::PlSort(col, desc)`, desc when the view is sorted ascending by it already. `ui::run_sort`
+(win.rs's and the tests' one path) delivers the latched events, calls `mdp_host_pl_sort` (stable
+`sort_by_format_get_order`; an order already in place leaves no undo step; else one undo step and
+the reorder; -1 for `filter_reorder` or a refused reorder; a `sort` timing line), delivers again
+(the reorder's own `MDP_EV_PLAYLIST` came inside the call), then `sort_done` sets the arrow, or on a refusal `sort_note`, which the status bar
+shows until the next press or structural playlist change. A structural `MDP_EV_PLAYLIST` clears the
+arrow. A right press and release on the header opens its menu on `ctx` (`head_menu`, its own
+`MenuKey::Head`): Sort by <column> either way, Group by.
+
+**Groups.** The key and header script is the grouping's (D-059, `Grouping::script`): Artist /
+album by default, `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']'
+]%album%)`, or Album, Artist, Directory, Date; None asks for no groups. It is read from its own
+configuration key at `App::new`, before the first load, and changed from the header's menu or the
+layout menu (`App::set_grouping`: saved, header texts dropped, groups asked again, the rows drawn
+flat while the new key's build is pending on the worker, `regrouping`). The text is read one byte
+past its limit so a longer one is refused whole, and an unknown `group` value is written back.
+**For the owner:** a cover is keyed by its header's text (D-021), and fetched from the group's
+first item, so under Artist or Date grouping a group's cover is its first item's album's, and two
+groups with the same key (the same artist apart, the same year) share one cover. The shim
+answers the start items and, per group, whether its key formatted empty (`pl_groups`); `RowMap`
+turns them into rows: a header row above each start but a blank group's (D-060: no header, no
+pads; a map of blank groups only is flat), and `row(r)`, `row_of(item)` and
 `is_start(item)` each a binary search, so nothing is per item (100 000 items in 8 000 albums is
 64 KB of starts). A header row is `ROW_H` like an item row, so the scroll limit, the scrollbar and
 hit testing count rows and stay uniform. A map that is not valid (not from 0, not strictly
@@ -783,7 +815,8 @@ below-normal `fb2k::splitTask` worker, whose result is installed through `fb2k::
 if its generation is still current, and announced with `MDP_EV_GROUPS`. Both paths read infos with
 `metadb_v2::queryMulti_` in chunks of 4096 (an abort check between chunks), falling back to
 `get_info_ref` per item when `metadb_v2` is absent, hash each key with FNV-1a 64 into its index
-(infos arrive in any order), and take a start wherever a key differs from the one before. Both go
+(infos arrive in any order; an empty key is exactly 0, `group_key_value`), and take a start
+wherever a key differs from the one before, with a blank byte per group (`group_blanks`). Both go
 through `group_fsm`: a full change aborts a running build; an info-only change while one runs lets
 it finish and its completion asks again, so a burst of `on_items_modified` costs one rebuild. A
 record whose info is not loaded yet is keyed against empty info, and the `on_items_modified` that

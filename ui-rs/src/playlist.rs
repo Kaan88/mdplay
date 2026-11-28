@@ -1,5 +1,6 @@
 //! The playlist view: the active playlist's rows, drawn with the Painter (D-016), in columns
-//! (D-017) under a header row per album group (D-018).
+//! (D-017) under a header row per album group (D-018), below a column header that sorts the
+//! playlist and whose menu chooses the grouping (D-058).
 //!
 //! Virtualised: [`Playlist::load`] asks foobar2000 for the rows a view of a given rectangle shows
 //! and nothing else — no cell is formatted before it can be seen, and a 100 000-track playlist
@@ -14,13 +15,14 @@
 
 pub mod columns;
 pub mod rows;
+pub mod view;
 
 use crate::art::{ArtCache, REQUESTS_PER_LOAD};
 use crate::host::{self, Groups};
 use crate::theme::{Rows, Scrollbars, Skin};
-use columns::{COLUMNS, GROUP, PAD, SCRIPTS};
+use columns::{COLUMNS, PAD, SCRIPTS};
 use mdshared_ui::anim::Animator;
-use mdshared_ui::gfx::{Face, LIGHT_SHADOW, Painter, Path, Rect, Rgb, Shade};
+use mdshared_ui::gfx::{Face, LIGHT_SHADOW, Painter, Path, Rect, Rgb, Shade, mix};
 use mdshared_ui::scroll;
 use mdshared_ui::theme::Palette;
 use rows::{Row, RowMap};
@@ -28,11 +30,30 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use view::Grouping;
 
 /// The element id the layout names this view by.
 pub const ELEMENT: &str = "playlist";
 /// One row's height in logical px; a header row is one row too, so all the arithmetic is uniform.
 pub const ROW_H: f32 = 22.0;
+/// The column header's height over the rows, in logical px (D-058).
+pub const HEAD_H: f32 = 24.0;
+/// The column header's text size: the layout chips' 12 px, a step under the rows' 13.
+const HEAD_TEXT: f32 = 12.0;
+/// The sort arrow's width, over the middle of its column's name, in logical px.
+const ARROW_W: f32 = 8.0;
+
+/// The playlist element's area split into its column header and its rows (D-058): the header
+/// across the top when the area has room for it and a row, else no header and every pixel rows.
+pub fn split_head(r: Rect) -> (Option<Rect>, Rect) {
+    if r.w <= 0.0 || r.h < HEAD_H + ROW_H || !r.h.is_finite() {
+        return (None, r);
+    }
+    (
+        Some(Rect::new(r.x, r.y, r.w, HEAD_H)),
+        Rect::new(r.x, r.y + HEAD_H, r.w, r.h - HEAD_H),
+    )
+}
 /// Rows one wheel notch moves.
 pub const WHEEL_ROWS: f32 = 3.0;
 /// What the empty playlist says.
@@ -148,6 +169,14 @@ pub struct Playlist {
     art: ArtCache,
     /// The Painter scale the art size is asked in (a DPI change asks for the new size).
     scale: f32,
+    /// How the rows are grouped (D-059): the key script the groups are asked for by.
+    grouping: Grouping,
+    /// The grouping changed and its groups have not arrived: the headers drawn are the old key's,
+    /// so a build still running draws the rows flat rather than keep them (D-059).
+    regrouping: bool,
+    /// The column the playlist was last sorted by here and whether descending, drawn as an arrow
+    /// in its header until the playlist's items change (D-058).
+    sorted: Option<(usize, bool)>,
 }
 
 impl Default for Playlist {
@@ -172,6 +201,9 @@ impl Default for Playlist {
             insert: None,
             art: ArtCache::default(),
             scale: 1.0,
+            grouping: Grouping::ArtistAlbum,
+            regrouping: false,
+            sorted: None,
         }
     }
 }
@@ -253,16 +285,27 @@ impl Playlist {
             } else {
                 0
             };
-            let answer = host::pl_groups(GROUP);
+            // No grouping asks the shim for nothing: the rows are the flat list (D-058).
+            let answer = match self.grouping.script() {
+                Some(script) => host::pl_groups(script),
+                None => Groups::Off,
+            };
             // A build still running means the rows drawn are not the ones that will be: a row
             // asked to be shown now would land elsewhere when they arrive (D-050).
             self.groups_pending = matches!(answer, Groups::Pending);
+            let regrouping = self.regrouping;
+            self.regrouping = self.groups_pending && regrouping;
             let new = match answer {
-                Groups::Ready(starts) => RowMap::grouped(self.count, starts, min_rows)
-                    .unwrap_or_else(|| RowMap::flat(self.count)),
+                Groups::Ready(starts, blank) => {
+                    RowMap::with_blanks(self.count, starts, &blank, min_rows)
+                        .unwrap_or_else(|| RowMap::flat(self.count))
+                }
                 // The headers already drawn stay while the item count is the same (re-formatted
                 // for the new items): an info burst on a large playlist moves no row.
-                Groups::Pending if self.map.count() == self.count => self.map.clone(),
+                // Not after a change of grouping: those headers are another key's (D-059).
+                Groups::Pending if self.map.count() == self.count && !regrouping => {
+                    self.map.clone()
+                }
                 Groups::Pending | Groups::Off => RowMap::flat(self.count),
             };
             if self.set_map(new) {
@@ -565,7 +608,11 @@ impl Playlist {
             let map = self.map();
             // The playing album's text too, on screen or not: it is the key its cover, and so the
             // accent taken from it (D-024), is fetched by.
-            let mut v: Vec<usize> = groups.filter_map(|g| map.group_start(g)).collect();
+            // A blank group has no header and no key to show or fetch a cover by (D-058).
+            let mut v: Vec<usize> = groups
+                .filter(|g| map.is_headed(*g))
+                .filter_map(|g| map.group_start(g))
+                .collect();
             if let Some(s) = self.playing_start()
                 && !v.contains(&s)
             {
@@ -590,13 +637,149 @@ impl Playlist {
                 fresh = true;
             }
         }
+        let Some(script) = self.grouping.script() else {
+            return fresh;
+        };
         for s in starts {
             if let std::collections::hash_map::Entry::Vacant(e) = self.heads.entry(s) {
-                e.insert(host::pl_group_text(s, GROUP).unwrap_or_default());
+                e.insert(host::pl_group_text(s, script).unwrap_or_default());
                 fresh = true;
             }
         }
         fresh
+    }
+
+    /// How the rows are grouped (D-058).
+    pub fn grouping(&self) -> Grouping {
+        self.grouping
+    }
+
+    /// Groups the rows by `g` from the next load on; the header texts formatted for the old key
+    /// are dropped (the covers, kept by key, stay). Returns whether it changed anything.
+    pub fn set_grouping(&mut self, g: Grouping) -> bool {
+        if self.grouping == g {
+            return false;
+        }
+        self.grouping = g;
+        self.heads.clear();
+        self.groups_stale = true;
+        self.regrouping = true;
+        true
+    }
+
+    /// The column the playlist was sorted by here, and whether descending (D-058).
+    pub fn sorted(&self) -> Option<(usize, bool)> {
+        self.sorted
+    }
+
+    /// Records the sort the header's arrow shows (None: no arrow); whether that changed it.
+    pub fn set_sorted(&mut self, sorted: Option<(usize, bool)>) -> bool {
+        std::mem::replace(&mut self.sorted, sorted) != sorted
+    }
+
+    /// The cover column's width, the scrollbar's band and the columns' spans in a view of `list`:
+    /// the one geometry the rows and the column header share, so a header sits over its cells.
+    fn column_layout(&self, list: Rect) -> (f32, f32, Vec<(f32, f32)>) {
+        let gutter = if self.bar(list).is_some() {
+            GUTTER
+        } else {
+            0.0
+        };
+        let art_col = self.art_col(list);
+        let spans = columns::spans(
+            &COLUMNS,
+            list.x + art_col,
+            (list.w - art_col - gutter).max(0.0),
+        );
+        (art_col, gutter, spans)
+    }
+
+    /// The column whose header is at `x`, over a view of `list`: none over the cover column, the
+    /// scrollbar's band or a column cut to nothing.
+    pub fn head_column_at(&self, list: Rect, x: f32) -> Option<usize> {
+        let (_, _, spans) = self.column_layout(list);
+        spans
+            .iter()
+            .position(|&(sx, sw)| sw > 0.0 && x >= sx && x < sx + sw)
+    }
+
+    /// The column header in `head`, over the rows of `list` (D-058): each column's name sized and
+    /// aligned as its cells, a hairline between columns and under the header, the pressed column
+    /// shaded and the sorted one's name in the text colour under an arrow, up for ascending.
+    pub fn paint_head(
+        &self,
+        p: &mut Painter,
+        head: Rect,
+        list: Rect,
+        skin: &Skin,
+        pressed: Option<usize>,
+    ) {
+        let pal = &skin.pal;
+        if head.w < 2.0 || head.h < 2.0 {
+            return;
+        }
+        p.fill(head, pal.page);
+        let hair = p.px();
+        let (_, _, spans) = self.column_layout(list);
+        let clip = p.clip(head);
+        for (k, (col, &(sx, sw))) in COLUMNS.iter().zip(&spans).enumerate() {
+            if sw <= 0.0 {
+                continue;
+            }
+            let cell = Rect::new(sx, head.y, sw, head.h - hair);
+            if pressed == Some(k) && col.sort.is_some() {
+                p.fill(cell, mix(pal.page, pal.text, 0.08));
+            }
+            if k + 1 < COLUMNS.len() {
+                p.fill(
+                    Rect::new(sx + sw - hair, head.y + 5.0, hair, (head.h - 10.0).max(0.0)),
+                    pal.line,
+                );
+            }
+            // The playing mark's column has no name to show: Default UI's is blank too.
+            if matches!(col.cell, columns::Cell::Playing) {
+                continue;
+            }
+            let arrow = self.sorted.filter(|s| s.0 == k).map(|s| s.1);
+            let colour = if arrow.is_some() { pal.text } else { pal.muted };
+            let w = p.measure(Face::Ui, HEAD_TEXT, col.name);
+            let (x, max) = columns::text_x(col.align, sx, sw, w);
+            let old = p.clip(Rect::new(sx, head.y, sw, head.h));
+            p.text(
+                Face::Ui,
+                HEAD_TEXT,
+                x,
+                head.cy() + 1.0,
+                col.name,
+                colour,
+                max,
+            );
+            // The sort arrow sits over the name, in the middle of the column's top edge, as
+            // Windows' own list headers draw it: it takes none of the name's width.
+            if let Some(desc) = arrow {
+                let (cx, top) = (sx + sw / 2.0, head.y + 1.5);
+                let tri = if desc {
+                    [
+                        (cx - ARROW_W / 2.0, top),
+                        (cx + ARROW_W / 2.0, top),
+                        (cx, top + 4.0),
+                    ]
+                } else {
+                    [
+                        (cx - ARROW_W / 2.0, top + 4.0),
+                        (cx + ARROW_W / 2.0, top + 4.0),
+                        (cx, top),
+                    ]
+                };
+                p.polygon(&tri, pal.text);
+            }
+            p.restore(old);
+        }
+        p.restore(clip);
+        p.fill(
+            Rect::new(head.x, head.bottom() - hair, head.w, hair),
+            pal.line,
+        );
     }
 
     pub fn count(&self) -> usize {
@@ -1045,13 +1228,11 @@ impl Playlist {
             self.wscale.set(p.scale);
         }
         let bar = self.bar(r);
-        let gutter = if bar.is_some() { GUTTER } else { 0.0 };
         let map = self.map();
         // A grouped view keeps a column at the left for the album covers; every track and pad row
         // starts its five columns right of it, and nothing selected or played crosses into it.
-        let art_col = self.art_col(r);
         // Pure geometry, so a resize re-formats nothing.
-        let spans = columns::spans(&COLUMNS, r.x + art_col, (r.w - art_col - gutter).max(0.0));
+        let (art_col, gutter, spans) = self.column_layout(r);
         let (first, shown) = visible_rows(r, self.scroll);
         let last = (first + shown).min(map.rows());
         let clip = p.clip(r);
@@ -1123,7 +1304,7 @@ impl Playlist {
     /// A skin with [`Skin::soft_covers`] draws it with rounded corners over a soft shadow
     /// instead, both cut to the art column and the album's rows below its header.
     fn paint_cover(&self, p: &mut Painter, list: Rect, map: &RowMap, g: usize, skin: &Skin) {
-        let Some(start) = map.group_start(g) else {
+        let Some(start) = map.group_start(g).filter(|_| map.is_headed(g)) else {
             return;
         };
         let art = match self.art.get(self.head(start)) {

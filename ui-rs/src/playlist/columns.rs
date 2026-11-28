@@ -1,7 +1,8 @@
 //! The playlist view's columns (D-017): the shipped model, Default UI's stock five, and the pure
 //! geometry that lays them out across a row. Nothing here calls the host or draws.
 //!
-//! The model is fixed in this slice: there is no editor, so nothing is stored.
+//! The model is fixed: there is no editor, so nothing of it is stored. Each column has a name the
+//! column header shows and a sort script a click on that header sorts the playlist by (D-058).
 
 use std::ffi::CStr;
 
@@ -30,11 +31,14 @@ pub enum Width {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Column {
-    #[allow(dead_code)] // the column title bar is a later slice (§10); the name is the model's
+    /// What the column header shows (D-058).
     pub name: &'static str,
     pub cell: Cell,
     pub width: Width,
     pub align: Align,
+    /// What a click on its header sorts the playlist by, formatted from each item's own info; None
+    /// for a column that does not sort (the playing mark).
+    pub sort: Option<&'static CStr>,
 }
 
 /// The shipped model: Default UI's five columns.
@@ -44,43 +48,54 @@ pub const COLUMNS: [Column; 5] = [
         cell: Cell::Playing,
         width: Width::Fixed(24.0),
         align: Align::Left,
+        sort: None,
     },
     Column {
         name: "Artist/album",
         cell: Cell::Text(c"[%album artist%][ - %album%]"),
         width: Width::Flex(1.0),
         align: Align::Left,
+        // As shown, then an album's own order: its disc and track numbers.
+        sort: Some(
+            c"[%album artist%] | [%album%] | [%discnumber%] | $num(%tracknumber%,4) | [%title%]",
+        ),
     },
     Column {
         name: "Track no",
-        cell: Cell::Text(c"[%discnumber%.]%tracknumber%"),
-        width: Width::Fixed(44.0),
+        cell: Cell::Text(TRACK),
+        width: Width::Fixed(60.0),
         align: Align::Right,
+        // As numbers, so 10 comes after 9.
+        sort: Some(c"[%discnumber%] | $num(%tracknumber%,4)"),
     },
     Column {
         name: "Title / track artist",
-        cell: Cell::Text(c"%title%[ // %track artist%]"),
+        cell: Cell::Text(c"%title%[ '//' %track artist%]"),
         width: Width::Flex(1.4),
         align: Align::Left,
+        sort: Some(c"%title%[ '//' %track artist%]"),
     },
     Column {
         name: "Duration",
         cell: Cell::Text(c"[%length%]"),
-        width: Width::Fixed(56.0),
+        width: Width::Fixed(64.0),
         align: Align::Right,
+        // In seconds, as numbers; a stream's unknown length sorts first.
+        sort: Some(c"$num(%length_seconds%,8)"),
     },
 ];
+
+/// The track number column: nothing for an item with no track number (a stream, an untagged
+/// file), where Default UI's `[%discnumber%.]%tracknumber%` shows `?` (D-060).
+pub const TRACK: &CStr = c"$if(%tracknumber%,[%discnumber%.]%tracknumber%)";
 
 /// The `Text` scripts of [`COLUMNS`] in order: what one `pl_format_row` call takes per row.
 pub const SCRIPTS: [&CStr; 4] = [
     c"[%album artist%][ - %album%]",
-    c"[%discnumber%.]%tracknumber%",
-    c"%title%[ // %track artist%]",
+    TRACK,
+    c"%title%[ '//' %track artist%]",
     c"[%length%]",
 ];
-
-/// The album group key and the header's text, one script (D-018).
-pub const GROUP: &CStr = c"[%album artist% - ]['['%date%']' ]%album%";
 
 /// The space between a cell's text and its column's edges, in logical px.
 pub const PAD: f32 = 6.0;

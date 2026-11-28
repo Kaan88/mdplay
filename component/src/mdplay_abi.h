@@ -108,7 +108,8 @@ int32_t mdp_host_pl_format_row(int32_t index, const char* const* scripts, int32_
 // The active playlist's album groups by `script`: item 0 starts a group, and item i starts one when
 // `script` formatted from its own static info differs from item i-1's. Returns the number of groups
 // and writes the first `cap` start indices, ascending, to `starts` (`starts` NULL or `cap` <= 0
-// asks the count only). The first call after a playlist change, or with another script than the
+// asks the count only), and when `blank` is not NULL one byte per group to it, 1 where the group's
+// key formatted empty (a stream, an untagged file: the view draws no header for it, D-060), else 0. The first call after a playlist change, or with another script than the
 // last call, builds them: on the main thread before returning when the playlist is small enough,
 // otherwise on a worker, and then it returns -2 until MDP_EV_GROUPS says they are ready (a playlist
 // change on the way cancels the build, and its MDP_EV_PLAYLIST is the signal instead; a change of
@@ -116,7 +117,7 @@ int32_t mdp_host_pl_format_row(int32_t index, const char* const* scripts, int32_
 // groups (a NULL or empty script, one that does not compile, a build that failed); asked again
 // after the next playlist change. 0: an empty playlist, or none active. Calling it again before a
 // change reads the groups built, it does not build again.
-int32_t mdp_host_pl_groups(const char* script, int32_t* starts, int32_t cap);
+int32_t mdp_host_pl_groups(const char* script, int32_t* starts, uint8_t* blank, int32_t cap);
 
 // The text a group header shows: `script` formatted for item `index` exactly as the group key is
 // (static info, no playlist or playback fields), so the header always reads as its key. Cut at a
@@ -135,6 +136,17 @@ void    mdp_host_pl_select(int32_t index);
 // is used when it is inside the clamped range and `first` when it is not.
 void    mdp_host_pl_select_range(int32_t first, int32_t count, int32_t focus);
 void    mdp_host_pl_play(int32_t index);
+
+// ---- the column header (D-058) ----------------------------------------------------------------
+// Sorts the active playlist by `script` (a column's sort script, formatted from each item's own
+// info as metadb_handle_list_helper sorts), ascending, or descending when `descending` != 0, as one
+// undo step. The sort is stable, so items that format the same keep their order. 1 sorted (an order
+// that is the one it had changes nothing and leaves no undo step); 0 nothing to sort (no active
+// playlist, fewer than two items); -1 refused: the playlist is locked against reordering (checked
+// first: nothing changes, no undo step), or foobar2000 refused the reorder itself (the undo step
+// taken before it stays, and restores the same order); -2 failed (a NULL or empty script, one that
+// does not compile, an exception).
+int32_t mdp_host_pl_sort(const char* script, int32_t descending);
 
 // ---- dragging in the playlist (Phase 3, D-036) ----------------------------------------------
 // Moves the active playlist's selection, in its order, to before item `to` as the list is now
@@ -360,6 +372,9 @@ void    mdp_host_layout_set(const char* value);             // called when a dra
 // ---- the look (D-024): colours, shapes and their choices as text, its own cfg_var ---------------
 int32_t mdp_host_look_get(char* buf, int32_t cap);          // the stored look, "" when none
 void    mdp_host_look_set(const char* value);               // called when a choice changes
+// ---- the playlist view's own choices (D-059): its grouping, as text, its own cfg_var ------------
+int32_t mdp_host_view_get(char* buf, int32_t cap);          // the stored text, "" when none
+void    mdp_host_view_set(const char* value);               // called when a choice changes
 // The open (save 0) or save (save 1) dialog for a look file (D-042), modal over foobar2000's
 // window: the chosen path in UTF-8 and its length, 0 when cancelled, -1 on failure.
 int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap);

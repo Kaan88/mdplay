@@ -104,6 +104,40 @@ static void check_group_starts() {
     CHECK((out == std::vector<int32_t>{0}));
 }
 
+static void check_is_identity() {
+    const size_t same[4] = {0, 1, 2, 3};
+    const size_t moved[4] = {0, 2, 1, 3};
+    CHECK(is_identity(same, 4));
+    CHECK(!is_identity(moved, 4));
+    CHECK(is_identity(nullptr, 0));
+    CHECK(!is_identity(nullptr, 2));
+    CHECK(is_identity(moved, 1));
+}
+
+static void check_group_blanks() {
+    // An empty key is the blank key, and only an empty one: no text hashes to it.
+    CHECK(group_key_value("", 0) == k_blank_key);
+    CHECK(group_key_value(nullptr, 3) == k_blank_key);
+    CHECK(group_key_value("?", 1) != k_blank_key);
+    CHECK(group_key_value("a", 1) == key_hash("a", 1));
+    CHECK(group_key_value("ab", 1) == group_key_value("a", 1));
+
+    // Two streams, an album of two, one untagged file: the blank runs are groups of their own.
+    const uint64_t keys[5] = {0, 0, 9, 9, 0};
+    std::vector<int32_t> starts;
+    group_starts(keys, 5, starts);
+    CHECK((starts == std::vector<int32_t>{0, 2, 4}));
+    std::vector<uint8_t> blank;
+    group_blanks(keys, 5, starts, blank);
+    CHECK((blank == std::vector<uint8_t>{1, 0, 1}));
+
+    // A start outside the keys is not blank; no keys, nothing blank.
+    group_blanks(keys, 5, std::vector<int32_t>{0, 7, -1}, blank);
+    CHECK((blank == std::vector<uint8_t>{1, 0, 0}));
+    group_blanks(nullptr, 0, starts, blank);
+    CHECK((blank == std::vector<uint8_t>{0, 0, 0}));
+}
+
 static void check_group_fsm() {
     {   // a completion with an older generation is ignored
         group_fsm f;
@@ -1030,6 +1064,8 @@ int main() {
     check_utf8_cut();
     check_pack_row();
     check_group_starts();
+    check_group_blanks();
+    check_is_identity();
     check_group_fsm();
     check_ctx_flags();
     check_ctx_select_plan();

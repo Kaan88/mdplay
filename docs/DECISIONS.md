@@ -2034,6 +2034,132 @@ Would change it: an element that cannot live as a layered child (then that eleme
 plain opaque host window of mdplay's instead), the owner seeing flicker on a resize, or foobar2000
 dialogs found wrong in mdplay's scheme.
 
+## D-058. A column header over the playlist; a click sorts the playlist through foobar2000
+
+**2026-11-28.** Phase 3's column title bar and sorting, which D-017 left for later. The owner asked
+for them on their own playlists ("sorting and categories are still missing?").
+
+- **What:** a header row, `HEAD_H` = 24 logical px, across the top of the playlist element under
+  the tab strip (or the edit band), whenever the element has room for it and one row. Each
+  column's name, 12 px in the muted ink, is laid out by the cells' own `columns::spans` and
+  `text_x` (the numbers' names right-aligned), over the cover column's blank place, clear of the
+  scrollbar's band; the playing mark's column has no name, as Default UI's has none. Page fill,
+  a hairline between columns and one under the header, light and dark from the palette. Track no
+  and Duration grow from D-017's 44 and 56 px to 60 and 64, so their names fit whole.
+- **Sorting:** a left press and release on the same column queues `Action::PlSort`, which calls
+  the new `mdp_host_pl_sort(script, descending)`: the column's sort script (`Column::sort`) run
+  through `metadb_handle_list_helper::sort_by_format_get_order` (stable, the direction asked),
+  then `playlist_undo_backup` and `playlist_reorder_items`, one undo step, as Default UI's own
+  column sort. The first click sorts ascending, a click on the column already sorted ascending
+  here sorts descending, and the next ascending again. The sort scripts: Artist/album
+  `[%album artist%] | [%album%] | [%discnumber%] | $num(%tracknumber%,4) | [%title%]` (as shown,
+  then each album in its own order), Track no `[%discnumber%] | $num(%tracknumber%,4)`, Title its
+  display script, Duration `$num(%length_seconds%,8)`; the playing mark does not sort. An order
+  that is the one the playlist has (`is_identity`) changes nothing and leaves no undo step
+  (foobar2000's `playlist_reorder_items` answers true for it, seen in the testbed). A reorder
+  foobar2000 refuses answers -1, as a lock does; the undo step taken before it stays and restores
+  the same order. The sort runs on the main thread, as Default UI's does: at 20 000 items 18.8 ms
+  (Title) to 73.8 ms (Artist/album's longer script), at 100 000 items 75.7–78.2 ms (Title) and
+  195–220 ms (Artist/album); an order already in place still costs its formatting (25–102 ms).
+- **Title / track artist** is `%title%[ '//' %track artist%]`, Default UI's own, quoted: D-017's
+  unquoted `[ // %track artist%]` was cut off as a comment in foobar2000 2.26 (testbed: `%title%[ //
+  %artist%]` gave the title alone, the quoted form `Title // Artist`), so the track artist never
+  showed.
+- **The arrow:** the sorted column's name in the text colour under a small triangle at the middle
+  of its top edge, up for ascending, as Windows' own list headers draw it, so it takes none of the
+  name's width. It is kept by the view and cleared by the next structural
+  `MDP_EV_PLAYLIST` (items added, removed, moved, another playlist), not by an info-only one. The
+  sort's own reorder event comes from inside the call; `ui::run_sort`, which win.rs and the tests
+  both run, delivers what was latched before and during the sort, and only then is the arrow set,
+  so that event does not take it away.
+- **A locked playlist:** the shim checks `playlist_lock::filter_reorder` before anything is
+  formatted and answers -1 with no undo step; mdplay draws no arrow and the status bar says "This
+  playlist is locked: foobar2000 does not let it be sorted." until the next press or structural
+  playlist change. No beep (tests are silent).
+- **The header's menu** (right press and release on it): Sort by <column>, Sort by <column>,
+  descending, and Group by (D-059). mdplay's own menu on `ctx`, as the tabs' and the toolbar's are;
+  it acts on no selection, so a selection or playlist event leaves it open.
+- **Not done:** selection-only sort (not asked for); column widths dragged on the header and column
+  order. They would take a column model with an id per column and a stored width and order (the
+  view text of D-059 is where they would go: `columns <ids>`, `width <id> <px>`), a divider hit and
+  drag on the header with the resize cursor, `columns::spans` taking stored widths over the shipped
+  ones, and the mockup's fork following; no new ABI.
+
+Why: D-008, foobar2000 sorts its own playlist, with its own undo; D-017's fixed model already has
+the names. A header the same height as the tab strip's rhythm, in the chips' size, reads as part of
+the list rather than a second toolbar.
+
+Would overturn it: the owner wanting Default UI's descending-first columns, a sort that keeps the
+selection only, or the header drawn some other way once they have looked at it.
+
+## D-059. Grouping presets, chosen from the header's menu and the layout menu, stored in their own key
+
+**2026-11-28.** Replaces D-018's one fixed group script with a choice; D-018's build (the shim's
+starts, the 2000-item threshold, the worker, the generation counter, `group_fsm`) is unchanged and
+takes whichever script the view asks with.
+
+- **What:** `playlist::view::Grouping`, Default UI's presets: None; Artist / album (the default);
+  Album `[%album%]`; Artist `[%album artist%]`; Directory
+  `$if($strcmp($left(%_path_raw%,4),file),$directory_path(%path%))` (only a local file, whose raw
+  path is `file://` or `file-relative://`, has one; a stream has none). No script holds an
+  unquoted `//`: foobar2000 2.26 reads it as the start of a comment inside a bracket or a
+  function's arguments (not after a space at the top level: `%title% // %artist%` formats whole),
+  and a first `$strstr(%path%,://)` was cut there, so every key formatted empty; checked in the
+  testbed, where `$strstr(%path%,'://')` (quoted) answers and `%path%` is the plain file path. Date `[%date%]`. Artist /
+  album is D-018's `Artist - [date] Album` written so a missing part gives no `?` and no dangling
+  dash: `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']' ]%album%)`.
+  None asks the shim for no groups at all: the flat list, no cover column.
+- **Where it is chosen:** the header's menu (Group by, the one in use checked) and the layout
+  menu on the playlist's pane in Layout Editing Mode (Group by, after Remove). The layout menu's
+  choice is the view's, not the layout's: no undo step is recorded for it.
+- **Stored:** in a new `cfg_string` of its own (`guid_cfg_view`), as the shared settings text
+  `mdplay-view 1` / `group <key>` (`none`, `artist-album`, `album`, `artist`, `directory`,
+  `date`), through the new `mdp_host_view_get` and `mdp_host_view_set`; unknown keys are kept and
+  written back, anything unreadable is the default. Read once in `App::new` before the first load,
+  so a start builds the groups once, by the chosen key. One per mdplay instance (one profile); not
+  per playlist and not in the look, so a look file never carries it.
+- **On a change:** the header texts are dropped (the covers stay, cached by key), the groups are
+  asked for again; the shim sees another script, invalidates and builds, on the worker above 2000
+  items, and the rows are drawn flat until that build's groups arrive (never the old key's headers).
+  Measured at 20 000 items on the worker: Artist / album 17.6–20.8 ms, Album 5.1–7.7, Artist 6.5,
+  Directory 30.1–32.1, Date 4.5–5.1.
+- **The text:** read one byte past its 4096-byte limit, so a longer stored text is refused whole
+  (the default) rather than read cut; a `group` value this version does not know is written back as
+  it came until a grouping is chosen here.
+
+Why: the owner asked for "categories"; Default UI's are presets of one script each, and the build
+D-018 measured already takes a script. A key of its own keeps the view's choices apart from the
+look, the layout and the placement, as those are kept apart from each other (D-015, D-024).
+
+Would overturn it: a grouping per playlist, a script typed by the user (then the menu gains an
+editor and the text a `script` key), or collapsible groups (D-018's own named overturn).
+
+## D-060. A group whose key is empty has no header; the track number column shows nothing when there is none
+
+**2026-11-28.** The owner's radio playlist of internet streams showed an empty header band (a
+header with no text) and `?` in Track no. Of the two ways the brief offered (one header with a
+fallback text, or no header for an empty key) this takes the second.
+
+- **What:** the shim keys an empty formatted text as the blank key 0, exactly and only then
+  (`group_key_value`; a text whose hash is 0 is moved to 1), and answers with the starts one byte
+  per group, 1 where the key is blank (`mdp_host_pl_groups` gained a `uint8_t* blank`). The row map
+  (`RowMap::with_blanks`) draws a blank group with no header row and no pad rows, its items right
+  after the rows before it; a map whose every group is blank is the flat view, so a playlist of
+  streams has no headers and no cover column. A blank group asks for no header text and no cover.
+  The presets' scripts (D-059) put every field in brackets or under `$if`, so an untagged item
+  formats empty rather than `?` and falls into a blank group.
+- **Track no** is `$if(%tracknumber%,[%discnumber%.]%tracknumber%)` (`columns::TRACK`): nothing
+  for an item with no track number, where Default UI's stock `[%discnumber%.]%tracknumber%` shows
+  `?`.
+
+Why: a fallback text ("?", "(no album)", the folder) would put a band over every run of streams
+that says nothing the rows do not; a flat run reads as the radio list it is. Exact emptiness (not
+a hash compared with the empty string's) cannot merge a real album into the blank runs.
+
+Would overturn it: the owner wanting a header over untagged runs after all (then a fallback text,
+`$if2(<key>,<fallback>)`, and `blank` is ignored), or a stream's own info (its station name) wanted
+as its group.
+
 ## D-070. Saved layouts, and a layout exported to a file and imported from one
 
 **2026-11-28.** Changes D-015's "exporting and importing the text as a file is dropped for now",

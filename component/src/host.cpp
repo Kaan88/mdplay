@@ -42,6 +42,12 @@ static cfg_string g_cfg_look(guid_cfg_look, "");
 static const GUID guid_cfg_layout_presets = { 0x3e9d5a71, 0x2c84, 0x4f1b, { 0xb6, 0xe0, 0x8a, 0x47, 0xd1, 0x9c, 0x2f, 0x65 } };
 static cfg_string g_cfg_layout_presets(guid_cfg_layout_presets, "");
 
+// The playlist view's own choices as text (D-059): its grouping. Its own key, beside the look's, so a
+// look file never carries how a playlist is grouped.
+// {5D0B7E21-8A4C-4F3E-B6D9-2C71E9A04F58}
+static const GUID guid_cfg_view = { 0x5d0b7e21, 0x8a4c, 0x4f3e, { 0xb6, 0xd9, 0x2c, 0x71, 0xe9, 0xa0, 0x4f, 0x58 } };
+static cfg_string g_cfg_view(guid_cfg_view, "");
+
 // pure.h carries its own copies of the two row limits so it builds without the ABI header; this is
 // where the two are held together.
 static_assert(k_row_scripts_max == MDP_ROW_SCRIPTS_MAX, "pure.h and mdplay_abi.h disagree");
@@ -101,6 +107,7 @@ struct groups_t {
 	std::string script;                          // the script the state below is for
 	group_fsm fsm;                               // gen, state, dirty
 	std::vector<int32_t> starts;                 // ascending; starts[0] == 0 when ready and non-empty
+	std::vector<uint8_t> blank;                  // one per start: 1 where the key is empty (D-060)
 	std::shared_ptr<abort_callback_impl> abort;  // the running build's, if any
 	t_size playlist = pfc::infinite_size;        // the playlist those starts describe
 	t_size count = 0;                            // its item count when the build began
@@ -236,7 +243,7 @@ static bool keys_for(metadb_handle_list_cref items, const titleformat_object::pt
 					metadb_handle_ptr h = items[base + idx];
 					pfc::string8 text;
 					group_key(h->get_location(), *info, obj, text);
-					keys[base + idx] = key_hash(text.c_str(), strlen(text.c_str()));
+					keys[base + idx] = group_key_value(text.c_str(), strlen(text.c_str()));
 				} catch (...) {
 					failed.store(true, std::memory_order_relaxed);
 				}
@@ -250,7 +257,7 @@ static bool keys_for(metadb_handle_list_cref items, const titleformat_object::pt
 			metadb_handle_ptr h = items[i];
 			metadb_info_container::ptr info = h->get_info_ref();
 			group_key(h->get_location(), info->info(), obj, out);
-			keys[i] = key_hash(out.c_str(), strlen(out.c_str()));
+			keys[i] = group_key_value(out.c_str(), strlen(out.c_str()));
 		}
 	}
 	return true;
@@ -265,6 +272,8 @@ static void groups_invalidate(bool info_only) {
 		if (!g_groups.fsm.invalidate(info_only)) return;
 		g_groups.starts.clear();
 		g_groups.starts.shrink_to_fit();
+		g_groups.blank.clear();
+		g_groups.blank.shrink_to_fit();
 		if (g_groups.abort) {
 			g_groups.abort->abort();
 			g_groups.abort.reset();
@@ -278,6 +287,7 @@ static void groups_fail() {
 		g_groups.fsm.st = group_fsm::failed;
 		g_groups.fsm.dirty = false;
 		g_groups.starts.clear();
+		g_groups.blank.clear();
 		if (g_groups.abort) {
 			g_groups.abort->abort();
 			g_groups.abort.reset();
@@ -285,26 +295,41 @@ static void groups_fail() {
 	} catch (...) {}
 }
 
-// The answer to a ready state: the count of groups, and the first cap of them when asked for.
-static int32_t groups_answer(int32_t* starts, int32_t cap) {
+// The answer to a ready state: the count of groups, and the first cap of them (and of their blank
+// bytes) when asked for. A blank byte the build has none for is 0.
+static int32_t groups_answer(int32_t* starts, uint8_t* blank, int32_t cap) {
 	const size_t n = g_groups.starts.size();
-	if (starts && cap > 0) {
+	if (cap > 0) {
 		const size_t k = (std::min)((size_t)cap, n);
-		if (k) memcpy(starts, g_groups.starts.data(), k * sizeof(int32_t));
+		if (starts && k) memcpy(starts, g_groups.starts.data(), k * sizeof(int32_t));
+		if (blank) {
+			for (size_t g = 0; g < k; ++g) blank[g] = g < g_groups.blank.size() ? g_groups.blank[g] : 0;
+		}
 	}
 	return (int32_t)n;
 }
 
+// What one build makes: the starts and, for each, whether its key is empty.
+struct group_result {
+	std::vector<int32_t> starts;
+	std::vector<uint8_t> blank;
+};
+
 // Main thread. The worker's result arrives here; only a build whose generation is still the current
 // one installs, and an aborted one is dropped without a word.
 static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t gen,
-	std::shared_ptr<std::vector<int32_t>> res, bool ok, size_t items, bool worker, bool batch,
+	std::shared_ptr<group_result> res, bool ok, size_t items, bool worker, bool batch,
 	bool first, std::chrono::steady_clock::time_point t0) {
 	if (abort && abort->is_aborting()) return;
 	switch (g_groups.fsm.complete(gen, ok)) {
 	case group_fsm::install:
-		if (res) g_groups.starts = std::move(*res);
-		else g_groups.starts.clear();
+		if (res) {
+			g_groups.starts = std::move(res->starts);
+			g_groups.blank = std::move(res->blank);
+		} else {
+			g_groups.starts.clear();
+			g_groups.blank.clear();
+		}
 		g_groups.abort.reset();
 		groups_log(items, g_groups.starts.size(), worker, batch, first, t0);
 		mdp_ui_event(MDP_EV_GROUPS, 0);
@@ -313,11 +338,13 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 		// An info-only change came while the build ran: its item list is still the playlist's, its
 		// infos may not be, so one new build follows and the view asks again.
 		g_groups.starts.clear();
+		g_groups.blank.clear();
 		g_groups.abort.reset();
 		mdp_ui_event(MDP_EV_GROUPS, 0);
 		break;
 	case group_fsm::fail:
 		g_groups.starts.clear();
+		g_groups.blank.clear();
 		g_groups.abort.reset();
 		break;
 	case group_fsm::ignore:
@@ -336,10 +363,11 @@ static void groups_worker(std::shared_ptr<metadb_handle_list> items, titleformat
 	try {
 		std::vector<uint64_t> keys(n, 0);
 		const bool ok = keys_for(*items, obj, batch, *abort, keys.data());
-		std::shared_ptr<std::vector<int32_t>> res;
+		std::shared_ptr<group_result> res;
 		if (ok) {
-			res = std::make_shared<std::vector<int32_t>>();
-			group_starts(keys.data(), n, *res);
+			res = std::make_shared<group_result>();
+			group_starts(keys.data(), n, res->starts);
+			group_blanks(keys.data(), n, res->starts, res->blank);
 		}
 		fb2k::inMainThread([abort, gen, res, ok, n, batch, first, t0] {
 			try { groups_complete(abort, gen, res, ok, n, true, batch, first, t0); } catch (...) {}
@@ -636,7 +664,7 @@ int32_t mdp_host_pl_format_row(int32_t index, const char* const* scripts, int32_
 	return pack_row(texts, count, buf, cap);
 MDP_CATCH(-1)
 }
-int32_t mdp_host_pl_groups(const char* script, int32_t* starts, int32_t cap) {
+int32_t mdp_host_pl_groups(const char* script, int32_t* starts, uint8_t* blank, int32_t cap) {
 	try {
 		if (!g_group_env_read) groups_read_env();
 		if (!script || !*script) return -1;
@@ -644,7 +672,7 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, int32_t cap) {
 			groups_invalidate(false);
 			g_groups.script = script;
 		}
-		if (g_groups.fsm.st == group_fsm::ready) return groups_answer(starts, cap);
+		if (g_groups.fsm.st == group_fsm::ready) return groups_answer(starts, blank, cap);
 		if (g_groups.fsm.st == group_fsm::building) return -2;
 		if (g_groups.fsm.st == group_fsm::failed) return -1;
 
@@ -652,6 +680,7 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, int32_t cap) {
 		if (!has_active_playlist()) {
 			g_groups.fsm.st = group_fsm::ready;
 			g_groups.starts.clear();
+			g_groups.blank.clear();
 			g_groups.playlist = pfc::infinite_size;
 			g_groups.count = 0;
 			return 0;
@@ -662,6 +691,7 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, int32_t cap) {
 		if (n == 0) {
 			g_groups.fsm.st = group_fsm::ready;
 			g_groups.starts.clear();
+			g_groups.blank.clear();
 			g_groups.playlist = pl;
 			g_groups.count = 0;
 			return 0;
@@ -691,16 +721,18 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, int32_t cap) {
 				groups_fail();
 				return -1;
 			}
-			std::vector<int32_t> res;
-			group_starts(keys.data(), count, res);
+			group_result res;
+			group_starts(keys.data(), count, res.starts);
+			group_blanks(keys.data(), count, res.starts, res.blank);
 			// The pass finishes through the same state machine a worker's does, so an info-only change
 			// raised while it ran is not lost: that leaves the state stale and the next ask rebuilds.
 			// The map is the playlist's own either way, so it is answered now in both cases.
 			const group_fsm::done done = g_groups.fsm.complete(gen, true);
 			if (done == group_fsm::install || done == group_fsm::ask_again) {
-				g_groups.starts = std::move(res);
+				g_groups.starts = std::move(res.starts);
+				g_groups.blank = std::move(res.blank);
 				groups_log(count, g_groups.starts.size(), false, batch, first, t0);
-				return groups_answer(starts, cap);
+				return groups_answer(starts, blank, cap);
 			}
 			// Out of date: the playlist was replaced under the pass and its own event asks again.
 			return -1;
@@ -804,6 +836,41 @@ int32_t mdp_host_pl_move_selection(int32_t to) { MDP_TRY
 	pm->activeplaylist_undo_backup();
 	return pm->activeplaylist_reorder_items(order.data(), n) ? 1 : -1;
 MDP_CATCH(-1)
+}
+
+int32_t mdp_host_pl_sort(const char* script, int32_t descending) { MDP_TRY
+	if (!script || !*script) return -2;
+	if (!has_active_playlist()) return 0;
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	// A locked playlist is refused before anything is formatted, and leaves no undo step (D-058).
+	if (pm->playlist_lock_get_filter_mask(pl) & playlist_lock::filter_reorder) return -1;
+	metadb_handle_list items;
+	pm->playlist_get_all_items(pl, items);
+	const t_size n = items.get_count();
+	if (n < 2) return 0;
+	auto obj = tf_cached(script);
+	if (!obj.is_valid()) return -2;
+	const auto t0 = std::chrono::steady_clock::now();
+	// Default UI's own column sort: the order from the script over each item's info, stable, in the
+	// direction asked; then one undo step and one reorder, which raises the playlist's own callback.
+	pfc::array_t<t_size> order;
+	order.set_size(n);
+	metadb_handle_list_helper::sort_by_format_get_order(items, order.get_ptr(), obj, nullptr, descending ? -1 : 1);
+	const double order_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	// Already in that order: sorted, with no undo step and no reorder (D-058).
+	if (is_identity(order.get_ptr(), n)) {
+		mdplay_timing("mdplay timing: sort %zu items %.2f ms (in order already)", (size_t)n, order_ms);
+		return 1;
+	}
+	// The undo step is taken first, as Default UI does; a reorder foobar2000 then refuses (a lock
+	// another component holds, say) leaves that step behind, restoring the order it had.
+	pm->playlist_undo_backup(pl);
+	const bool done = pm->playlist_reorder_items(pl, order.get_ptr(), n);
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	mdplay_timing("mdplay timing: sort %zu items %.2f ms (order %.2f ms)", (size_t)n, ms, order_ms);
+	return done ? 1 : -1;
+MDP_CATCH(-2)
 }
 
 
@@ -1392,6 +1459,13 @@ int32_t mdp_host_look_get(char* buf, int32_t cap) { MDP_TRY
 MDP_CATCH(-1)
 }
 void mdp_host_look_set(const char* v) { MDP_TRY g_cfg_look.set(v ? v : ""); MDP_CATCH_VOID
+}
+int32_t mdp_host_view_get(char* buf, int32_t cap) { MDP_TRY
+	pfc::string8 v = g_cfg_view.get();
+	return copy_out(v.c_str(), v.length(), buf, cap);
+MDP_CATCH(-1)
+}
+void mdp_host_view_set(const char* v) { MDP_TRY g_cfg_view.set(v ? v : ""); MDP_CATCH_VOID
 }
 int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap) { MDP_TRY
 	pfc::string8 path;

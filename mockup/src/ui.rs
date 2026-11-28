@@ -76,6 +76,17 @@ mod layouts {
     }
 }
 
+impl App {
+    /// MOCKUP: the layout menu's Group by (D-059) groups the mockup's playlist; nothing is saved
+    /// (the real one is `ui/plhead.rs`'s, which this fork does not take).
+    pub fn set_grouping(&mut self, g: crate::playlist::view::Grouping) {
+        if self.playlist.set_grouping(g) {
+            self.reload_playlist();
+            self.dirty = true;
+        }
+    }
+}
+
 pub const STATUS_PLAYING: &str =
     "%codec% | %bitrate% kbps | %samplerate% Hz | %channels% | %playback_time%[ / %length%]";
 pub const STATUS_STOPPED: &str = "Playback stopped.";

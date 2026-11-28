@@ -199,14 +199,25 @@ No version has been released yet: rename this section when the first one is, and
 - Hosted elements' scroll bars, edit boxes and buttons, and foobar2000's own dialogs, follow
   mdplay's Light or Dark rather than Windows' setting: mdplay now answers foobar2000's interface
   colours, dark mode and fonts.
+- A column header over the playlist, each column's name over its cells. A click on one sorts the
+  playlist by that column through foobar2000, as one undo step, and a second click sorts it the
+  other way; an arrow marks the sorted column until the playlist changes. A locked playlist is not
+  sorted and the status bar says so.
+- Grouping choices: right-click the column header (or the playlist's pane in Layout Editing Mode)
+  and choose Group by: None, Artist / album (as before), Album, Artist, Directory or Date. The
+  choice is kept across restarts.
+- Internet streams and untagged files get no empty header band above them, and the track number
+  column shows nothing for them instead of `?`.
+- The Title / track artist column now shows a guest track artist after `//`; foobar2000 had been
+  cutting that part of its script off.
 - Saved layouts: in Layout Editing Mode the banner's Layouts button saves the layout under a
   name, switches to a saved one (one undo step), renames and deletes them, and exports the layout
   to a `.mdlayout` file or imports one, picked in Windows' file dialog; a file that is not a layout
   is refused and nothing changes.
 - Panes in the main menu: hide or show a pane without editing the layout, remembered across a
   restart, and Lock dividers, which stops the dividers moving outside Layout Editing Mode.
-- 985 unit tests over a fake foobar2000 host, a separate test program for the shim's own
-  arithmetic, a shot runner that draws 169 interface states to PNG without a
+- 1021 unit tests over a fake foobar2000 host, a separate test program for the shim's own
+  arithmetic, a shot runner that draws 199 interface states to PNG without a
   window, and CI on Windows that runs fmt, clippy, the tests, the shim's tests, the shots and the whole component build, and
   fails if the DLL imports the C++ runtime.
 
@@ -226,8 +237,8 @@ No version has been released yet: rename this section when the first one is, and
 - Spotify is foo_librespot's: its Spotify panel is offered under Media Library Viewers in the
   layout menu and hosted like any Default UI element. With foo_librespot removed, its pane says
   "This element is not installed" and its tab "Missing element".
-- The playlist's five columns are fixed: no column title bar, no resizing, sorting or column editor
-  yet. Tracks cannot be dragged out of mdplay; a left click on a header does not select its
+- The playlist's five columns are fixed: they cannot be resized or reordered from the header, and
+  there is no column editor yet. Tracks cannot be dragged out of mdplay; a left click on a header does not select its
   album and albums cannot be collapsed; the playing row is not scrolled into view. A cover changed
   on disk while foobar2000 runs shows after a restart, and the art column has no setting to hide or
   resize it.

@@ -99,19 +99,24 @@ fn type_text(a: &mut App, s: &str) {
 
 #[test]
 fn the_strip_shows_over_the_rows_with_two_playlists_or_more() {
+    let head = crate::playlist::HEAD_H;
     let a = tabs_app(1);
     assert_eq!(a.pls_strip_rect(), None);
+    let e = a.playlist_element_rect().expect("a playlist");
+    // The column header and the rows take it all (D-058).
+    assert_eq!(a.playlist_head_rect().map(|h| h.y), Some(e.y));
     assert_eq!(
         a.playlist_rect(),
-        a.playlist_element_rect(),
-        "the rows take it all"
+        Some(Rect::new(e.x, e.y + head, e.w, e.h - head)),
+        "the rows take the rest"
     );
     let a = tabs_app(2);
     let e = a.playlist_element_rect().expect("a playlist");
     let s = strip(&a);
     let r = a.playlist_rect().expect("rows");
     assert_eq!((s.y, s.h), (e.y, TAB_H));
-    assert_eq!((r.y, r.h), (e.y + TAB_H, e.h - TAB_H));
+    assert_eq!(a.playlist_head_rect().map(|h| h.y), Some(e.y + TAB_H));
+    assert_eq!((r.y, r.h), (e.y + TAB_H + head, e.h - TAB_H - head));
 }
 
 #[test]
@@ -128,8 +133,9 @@ fn a_second_playlist_brings_the_strip_and_the_rows_move_under_it() {
     a.mouse_down(x, y);
     a.mouse_up(x, y);
     assert_eq!(queued(&a).first().map(String::as_str), Some("PlSelect(0)"));
-    // And the first row's old place is the strip's now.
-    assert!(a.pls_hit(r.x + 60.0, r0.y + 4.0).is_some());
+    // And the column header's old place, at the element's top, is the strip's now (D-058).
+    let top = a.playlist_element_rect().expect("a playlist").y;
+    assert!(a.pls_hit(r.x + 60.0, top + 4.0).is_some());
 }
 
 #[test]
@@ -1243,7 +1249,11 @@ fn the_strip_going_on_its_own_event_reads_the_rows_it_uncovers() {
     assert_eq!(a.playlist.item_rect(r, 0).map(|t| t.y), Some(r.y));
     let (first, n) = crate::playlist::visible_rows(r, a.playlist.scroll());
     let shown: Vec<usize> = (first..first + n).collect();
-    assert!(shown.len() >= 18, "{shown:?}");
+    // Every row the view now has room for, under its column header (D-058).
+    assert!(
+        shown.len() as f32 >= (r.h / ROW_H).floor() && shown.len() >= 17,
+        "{shown:?}"
+    );
     for i in shown {
         assert!(a.playlist.is_selected(i), "item {i} was read");
     }
@@ -1319,8 +1329,10 @@ fn a_strip_that_comes_under_a_row_drag_is_aimed_at_where_the_pointer_is() {
     a.mouse_move(x, y, false);
     a.mouse_down(x, y);
     a.mouse_move(x, y + 10, true);
-    // To where the second tab will be: the rows' top, a tab and a half in.
-    let (tx, ty) = ((r.x + playlists::TAB_W * 1.5) as i32, (r.y + 6.0) as i32);
+    // To where the second tab will be: the element's top, over the column header (D-058), a
+    // tab and a half in.
+    let top = a.playlist_element_rect().expect("a playlist").y;
+    let (tx, ty) = ((r.x + playlists::TAB_W * 1.5) as i32, (top + 6.0) as i32);
     a.mouse_move(tx, ty, true);
     assert!(a.row_dragging());
     // A second playlist made elsewhere: the strip comes under the pointer.
