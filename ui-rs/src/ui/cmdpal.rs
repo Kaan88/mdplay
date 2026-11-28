@@ -12,6 +12,7 @@ use super::*;
 use crate::host::{CtxKind, CtxRow};
 use mdshared_ui::keys::KeyName;
 use mdshared_ui::palette::{Entry, Outcome, Palette as CmdPalette};
+use mdshared_ui::textfield::EditLabels;
 
 /// The open palette and the generation of the menus its ids name.
 pub(super) struct PaletteOpen {
@@ -107,6 +108,7 @@ impl App {
             return false;
         }
         let mut palette = CmdPalette::new();
+        palette.set_edit_labels(EditLabels::ENGLISH);
         palette.set_placeholder("Type a command");
         palette.set_entries(list);
         palette.open("");

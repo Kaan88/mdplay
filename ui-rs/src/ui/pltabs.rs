@@ -8,8 +8,8 @@
 use super::*;
 use crate::ctxmenu::{Entry, Level, Node as MenuNode};
 use crate::playlists::{self, Playlists};
-use mdshared_ui::keys::{KeyName, Mods as KeyMods};
-use mdshared_ui::textfield::{FieldArea, FieldColors, FieldHit, FieldInput, TextField};
+use mdshared_ui::keys::KeyName;
+use mdshared_ui::textfield::{EditLabels, FieldArea, FieldColors, FieldHit, FieldInput, TextField};
 
 /// What a point of the strip or the manager is over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,10 +53,8 @@ pub(super) struct Rename {
     pub(super) index: usize,
     pub(super) strip: bool,
     pub(super) field: TextField,
-    /// The field's mouse: the click, Shift, the double and triple click, the drag and its edge
-    /// scroll (the shared `FieldInput`). Its edit menu is never opened here: a right press
-    /// places the caret, as before.
-    input: FieldInput,
+    /// The field's pointer, keys and edit menu.
+    pub(super) input: FieldInput,
     /// The field's box and its text area as last drawn, for the pointer; `None` before the
     /// first paint.
     area: Option<FieldArea>,
@@ -315,6 +313,11 @@ impl App {
     /// A middle press: the playlist under it, for the release to remove.
     pub fn middle_down(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.look_form.is_some() {
+            self.look_close_text_menu();
+            self.look_cancel();
+            return;
+        }
         // The palette has the pointer: a middle press outside its card closes it, as any does;
         // inside, it closes the query box's edit menu, as a press of another button does.
         if self.palette.is_some() {
@@ -325,7 +328,15 @@ impl App {
             }
             return;
         }
-        self.rename_press_outside(x, y);
+        if let Some(r) = &mut self.rename
+            && r.input.other_press((x, y)).taken()
+        {
+            self.dirty = true;
+            return;
+        }
+        if self.rename_hit(x, y).is_none() {
+            self.rename_commit();
+        }
         self.pls_middle = self.pls_hit(x, y).and_then(PlsHit::index);
     }
 
@@ -476,7 +487,7 @@ impl App {
             index: i,
             strip,
             field,
-            input: FieldInput::new(),
+            input: FieldInput::new().labels(EditLabels::ENGLISH),
             area: None,
             shown: Rect::new(0.0, 0.0, 0.0, 0.0),
         });
@@ -519,47 +530,45 @@ impl App {
     /// box's padding goes to the nearer end, and a press held is a drag. Anywhere else it ends
     /// the edit, keeping the name typed, and the press goes on (false).
     pub(super) fn rename_press(&mut self, x: f32, y: f32, mods: Mods) -> bool {
-        let Some(area) = self.rename_hit(x, y) else {
+        let hit = self.rename_hit(x, y);
+        let Some(r) = self.rename.as_mut() else {
+            return false;
+        };
+        let Some(area) = hit.or_else(|| r.area.filter(|_| r.input.menu_open())) else {
             self.rename_commit();
             return false;
         };
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
-        if let Some(r) = self.rename.as_mut() {
-            r.input.press(
-                &mut r.field,
-                &mut self.gfx,
-                area,
-                (x, y),
-                lookform::key_mods(mods),
-                now,
-            );
-        }
+        self.closing_click = r.input.menu_open();
+        r.input.press(
+            &mut r.field,
+            &mut self.gfx,
+            area,
+            (x, y),
+            lookform::key_mods(mods),
+            now,
+        );
         self.dirty = true;
         true
     }
 
-    /// A right or middle press while a name is edited: inside the field it places the caret and
-    /// nothing more (true), no drag, no word, no edit menu; anywhere else it ends the edit,
-    /// keeping the name typed, and the press goes on (false).
-    pub(super) fn rename_press_outside(&mut self, x: f32, y: f32) -> bool {
+    /// A right press on the visible field opens its edit menu. With a menu open, a press
+    /// elsewhere just dismisses it; otherwise a press elsewhere commits the rename.
+    pub(super) fn rename_right_press(&mut self, x: f32, y: f32) -> bool {
         let Some(area) = self.rename_hit(x, y) else {
+            if let Some(r) = &mut self.rename
+                && r.input.close_menu()
+            {
+                self.dirty = true;
+                return true;
+            }
             self.rename_commit();
             return false;
         };
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         if let Some(r) = self.rename.as_mut() {
-            // Not a click of a run (a left click just before must not make it a double), and
-            // nothing held after it.
-            r.input.cancel();
-            r.input.press(
-                &mut r.field,
-                &mut self.gfx,
-                area,
-                (x, y),
-                KeyMods::default(),
-                now,
-            );
-            r.input.cancel();
+            r.input
+                .secondary_press(&mut r.field, &mut self.gfx, area, (x, y), now);
         }
         self.dirty = true;
         true
@@ -569,7 +578,11 @@ impl App {
     /// it is. True when it was the field's.
     pub(super) fn rename_drag_move(&mut self, x: f32, y: f32) -> bool {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
-        let Some(r) = self.rename.as_mut().filter(|r| r.input.is_dragging()) else {
+        let Some(r) = self
+            .rename
+            .as_mut()
+            .filter(|r| r.input.is_dragging() || r.input.menu_open())
+        else {
             return false;
         };
         let Some(area) = r.area else {
@@ -588,7 +601,11 @@ impl App {
     /// it was the field's.
     pub(super) fn rename_release(&mut self, x: f32, y: f32) -> bool {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
-        let Some(r) = self.rename.as_mut().filter(|r| r.input.is_dragging()) else {
+        let Some(r) = self
+            .rename
+            .as_mut()
+            .filter(|r| r.input.is_dragging() || r.input.menu_open())
+        else {
             return false;
         };
         let Some(area) = r.area else {
@@ -610,6 +627,34 @@ impl App {
             r.input.cancel();
             self.dirty = true;
         }
+    }
+
+    pub(super) fn rename_cursor(&self, at: (f32, f32)) -> Option<Cursor> {
+        let r = self.rename.as_ref()?;
+        if r.input.menu_open() {
+            return Some(Cursor::Arrow);
+        }
+        if r.input.is_dragging() || self.rename_hit(at.0, at.1).is_some() {
+            return Some(Cursor::Text);
+        }
+        None
+    }
+
+    pub(super) fn rename_menu_wheel(&mut self, x: f32, y: f32, notches: f32) -> bool {
+        let Some(r) = &mut self.rename else {
+            return false;
+        };
+        let out = r.input.wheel((x, y), -notches * 32.0);
+        self.dirty |= out.redraw();
+        out.taken()
+    }
+
+    pub(super) fn rename_menu_open(&self) -> bool {
+        self.rename.as_ref().is_some_and(|r| r.input.menu_open())
+    }
+
+    pub fn rename_open(&self) -> bool {
+        self.rename.is_some()
     }
 
     /// When a drag held past an end of the field scrolls its text next (a frame, D-043); none
@@ -640,30 +685,50 @@ impl App {
     /// false: they then do what they do anywhere (the menu bar, a shortcut of foobar2000's).
     pub(super) fn rename_key(&mut self, vk: u32, mods: Mods) -> bool {
         const VK_F10: u32 = 0x79;
-        if vk == VK_F10 || (mods.alt && !mods.ctrl) {
+        const VK_APPS: u32 = 0x5D;
+        let open_menu = (vk == VK_F10 && mods.shift || vk == VK_APPS) && !mods.ctrl && !mods.alt;
+        if (vk == VK_F10 && !open_menu && !self.rename_menu_open()) || (mods.alt && !mods.ctrl) {
             self.rename_commit();
             return false;
         }
-        let name = if mods.ctrl && (0x41..=0x5A).contains(&vk) {
+        let name = if open_menu {
+            Some(KeyName::F(10))
+        } else if mods.ctrl && (0x41..=0x5A).contains(&vk) {
             Some(KeyName::Char(char::from(vk as u8).to_ascii_lowercase()))
         } else {
             lookform::key_name(vk)
         };
+        if let Some(r) = &mut self.rename
+            && let Some(area) = r.area
+            && let Some(name) = &name
+        {
+            let mut shared_mods = lookform::key_mods(mods);
+            shared_mods.shift |= open_menu;
+            let out = r
+                .input
+                .key(&mut r.field, &mut self.gfx, area, name, shared_mods, None);
+            self.dirty |= out.redraw();
+            if out.taken() {
+                return true;
+            }
+        }
         match name {
             Some(KeyName::Enter) => self.rename_commit(),
             Some(KeyName::Escape) => {
                 self.rename_cancel();
             }
-            Some(name) => {
-                if let Some(r) = self.rename.as_mut()
-                    && r.field
-                        .handle_key(&name, lookform::key_mods(mods), None, true)
-                        .is_some()
+            // The edit can start before its first frame, so it has no FieldArea yet.
+            Some(name) if !open_menu => {
+                if let Some(r) = &mut self.rename
+                    && r.area.is_none()
                 {
-                    self.dirty = true;
+                    self.dirty |= r
+                        .field
+                        .handle_key(&name, lookform::key_mods(mods), None, true)
+                        .is_some();
                 }
             }
-            None => {}
+            _ => {}
         }
         true
     }
@@ -673,7 +738,7 @@ impl App {
         let Some(r) = self.rename.as_mut() else {
             return false;
         };
-        if !ch.is_control() && r.field.insert(&ch.to_string()) {
+        if !ch.is_control() && r.input.text(&mut r.field, &ch.to_string()).redraw() {
             self.dirty = true;
         }
         true
@@ -725,6 +790,7 @@ pub(super) fn paint_rename(
     r: &mut Rename,
     (at, within): (Rect, Rect),
     skin: &Skin,
+    caret_on: bool,
 ) {
     let pal = &skin.pal;
     // Never over the pane beside it: held to the strip or the manager.
@@ -740,7 +806,7 @@ pub(super) fn paint_rename(
         caret: pal.text,
     };
     r.field
-        .draw(p, area, Face::Ui, 12.0, &colors, "", true, true);
+        .draw(p, area, Face::Ui, 12.0, &colors, "", true, caret_on);
     // The whole box takes a press (its padding at the nearer end of the text), the text placed
     // as it was just shaped.
     r.area = Some(FieldArea::new(

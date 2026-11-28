@@ -830,6 +830,7 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 /// Puts `c` on the window now and remembers it.
 fn set_cursor(c: Cursor) {
     let id = match c {
+        Cursor::Text => IDC_IBEAM,
         Cursor::Arrow => IDC_ARROW,
         Cursor::SizeWe => IDC_SIZEWE,
         Cursor::SizeNs => IDC_SIZENS,
@@ -852,6 +853,9 @@ fn mouse_mods(wp: WPARAM) -> crate::ui::Mods {
 /// changes a hover, so the move that changes it sets the cursor too instead of showing the
 /// previous one until the next message.
 fn sync_cursor() {
+    if offscreen() {
+        return;
+    }
     if let Some(c) = with_app(|a| a.cursor())
         && LAST_CURSOR.get() != c
     {
@@ -1339,6 +1343,18 @@ fn sync_window() {
     // The backdrop behind the bars follows the look and the focus (L7): one comparison while
     // it is Off.
     deliver_focus();
+    // Activation (used by frost) is not keyboard focus: a hosted child can own the latter.
+    if let Some(disarm) = with_app(|a| {
+        let keyboard = a.text_fields_open()
+            && !offscreen()
+            && is_visible()
+            && unsafe { GetFocus() == hwnd as HWND };
+        a.set_caret_window(keyboard).then(|| a.next_frame())
+    })
+    .flatten()
+    {
+        sync_frame(hwnd as HWND, disarm.filter(|_| is_visible()));
+    }
     with_app(|a| a.sync_frost(&mut mdshared_ui::frost::WindowSystem(Some(hwnd))));
     // Borrowed (re-entrant call): leave the title and repaint to the next sync.
     let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
@@ -1933,7 +1949,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                         let paint = [r.left, r.top, r.right, r.bottom];
                         blit(hdc, app.bitmap(), cuts.as_deref().unwrap_or(&[]), paint);
                         blit_frosted(hdc, app, paint);
-                        sync_frame(hwnd, app.next_frame());
+                        sync_frame(hwnd, app.next_frame().filter(|_| is_visible()));
                         true
                     } else {
                         false
@@ -1974,6 +1990,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     a.resize(w, h, s);
                 });
             }
+            if wp as u32 == SIZE_MINIMIZED {
+                sync_frame(hwnd, None);
+            }
             // Minimized or restored: the timer follows (sync_timer).
             sync_window();
             Some(0)
@@ -2003,6 +2022,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             with_app(|a| {
                 a.system_changed();
                 a.read_reduced_motion();
+                a.read_caret_period();
             });
             sync_window();
             None
@@ -2069,9 +2089,11 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         // Something is moving: its next frame (one shot; the paint arms the next, if any).
         WM_TIMER if wp == ANIM_ID => {
             unsafe { KillTimer(hwnd, ANIM_ID) };
-            with_app(|a| a.frame_due());
-            sync_window();
-            after_frame(hwnd);
+            if is_visible() {
+                with_app(|a| a.frame_due());
+                sync_window();
+                after_frame(hwnd);
+            }
             Some(0)
         }
         // The pointer rested on a row long enough: its submenu opens (one shot, nothing repeats).
@@ -2159,6 +2181,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             alt(AltKeys::other_input);
             with_app(|a| a.right_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
+            sync_cursor();
             Some(0)
         }
         // The middle button removes the playlist it clicks (D-037). No capture: it acts on its
@@ -2168,6 +2191,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             alt(AltKeys::other_input);
             with_app(|a| a.middle_down(lo_i16(lp), hi_i16(lp)));
             run_actions();
+            sync_cursor();
             Some(0)
         }
         WM_MBUTTONUP => {
@@ -2216,6 +2240,11 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         // The typed character, as the layout produced it (a Turkish Q layout's `i` key types `i`
         // and is not VK_I), which is what an access key is matched against.
+        WM_CHAR if wp == usize::from(b' ') && SWALLOW.get() == Some(u32::from(VK_SPACE)) => {
+            // Space chose a menu item or a confirmation button. TranslateMessage must not
+            // also type it into the field that just regained the keyboard.
+            Some(0)
+        }
         WM_CHAR => {
             let consumed = char::from_u32(wp as u32).is_some_and(typed);
             if consumed {
@@ -2264,6 +2293,29 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         // A popup closes when the window stops being the place the pointer acts on, and the frame
         // taking the press does the same; the default handling still runs.
+        WM_KILLFOCUS => {
+            if let Some((disarm, dirty)) = with_app(|a| {
+                a.text_focus_lost();
+                (a.set_caret_window(false).then(|| a.next_frame()), a.dirty)
+            }) {
+                if let Some(next) = disarm {
+                    sync_frame(hwnd, next.filter(|_| is_visible()));
+                }
+                if dirty {
+                    unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+                }
+            }
+            None
+        }
+        WM_SHOWWINDOW if wp == 0 => {
+            with_app(|a| a.set_caret_window(false));
+            sync_frame(hwnd, None);
+            None
+        }
+        WM_SETFOCUS | WM_SHOWWINDOW => {
+            sync_window();
+            None
+        }
         WM_ACTIVATE => {
             // Heard by the app at the sync below (or the next one, if it is borrowed now).
             let active = (wp as u32 & 0xffff) != WA_INACTIVE;
@@ -2368,17 +2420,23 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // Alt alone so far, or another key with it (which makes its release no tap); Ctrl
             // with it is AltGr or a Ctrl+Alt chord, never a tap.
             alt(|k| k.down(vk, repeat, held(VK_CONTROL)));
+            let shift = held(VK_SHIFT);
+            let owns_edit = || with_app(|a| a.look_open() || a.rename_open()).unwrap_or(false);
             let mods = crate::ui::Mods {
-                shift: held(VK_SHIFT),
+                shift,
                 ctrl: held(VK_CONTROL),
-                alt: msg == WM_SYSKEYDOWN || held(VK_MENU),
+                alt: held(VK_MENU)
+                    || (msg == WM_SYSKEYDOWN && !(vk == u32::from(VK_F10) && shift && owns_edit())),
             };
             let open = with_app(|a| a.popup_open()).unwrap_or(false);
+            let depth = with_app(|a| a.text_popup_depth()).unwrap_or(0);
             // The Look dialog and the command palette hold the keyboard: none of their keys is
             // one of foobar2000's shortcuts.
             let dialog = with_app(|a| a.look_open() || a.palette_open()).unwrap_or(false);
             let consumed = with_app(|a| a.key_down(vk, mods)).unwrap_or(false);
-            if open && !with_app(|a| a.popup_open()).unwrap_or(true) {
+            if (open && !with_app(|a| a.popup_open()).unwrap_or(true))
+                || (depth > 0 && with_app(|a| a.text_popup_depth()).is_some_and(|now| now < depth))
+            {
                 SWALLOW.set(Some(vk));
             }
             if msg == WM_SYSKEYDOWN && consumed {
@@ -2386,6 +2444,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             if consumed {
                 run_actions();
+                sync_cursor();
                 return Some(0);
             }
             sync_window(); // the popup may just have been closed by a key we pass through
@@ -3069,6 +3128,16 @@ mod tests {
         assert!(!swallow_repeat(Some(0x0D), 0x0D, false));
         assert!(!swallow_repeat(Some(0x0D), 0x1B, true), "another key");
         assert!(!swallow_repeat(None, 0x0D, true), "nothing to swallow");
+    }
+
+    #[test]
+    fn space_that_closed_a_text_popup_does_not_also_type_into_the_field() {
+        let null = std::ptr::null_mut();
+        let space = usize::from(b' ');
+        SWALLOW.set(Some(u32::from(VK_SPACE)));
+        assert_eq!(handle(null, WM_CHAR, space, 0), Some(0));
+        SWALLOW.set(None);
+        assert_eq!(handle(null, WM_CHAR, space, 0), None);
     }
 
     /// An app over the fake host with a grouped playlist, installed where `with_app` finds it.

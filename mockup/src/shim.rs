@@ -536,20 +536,55 @@ pub unsafe extern "C" fn mdp_host_pl_select(index: i32) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_select_range(first: i32, count: i32, focus: i32) {
     with(|s| {
-        let (f, n) = (first.max(0) as usize, count.max(0) as usize);
-        for (i, x) in s.selected.iter_mut().enumerate() {
-            *x = i >= f && i < f + n;
+        let (Ok(start), Ok(len)) = (usize::try_from(first), usize::try_from(count)) else {
+            return;
+        };
+        if len == 0 || start >= s.selected.len() {
+            return;
         }
-        if n > 0 && f < s.selected.len() {
-            s.focus = if focus >= 0 && (focus as usize) < s.selected.len() {
-                focus
-            } else {
-                first
-            };
+        let range = start..start + len.min(s.selected.len() - start);
+        for (i, selected) in s.selected.iter_mut().enumerate() {
+            *selected = range.contains(&i);
         }
+        s.focus = if usize::try_from(focus).is_ok_and(|i| range.contains(&i)) {
+            focus
+        } else {
+            first
+        };
         s.events.push((EV_SELECTION, 0.0));
     });
 }
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn a_range_is_clipped_to_the_playlist_and_never_focuses_outside_it() {
+        install();
+        with(|s| s.selected = vec![false; 6]);
+        unsafe { mdp_host_pl_select_range(3, i32::MAX, 2) };
+        with(|s| {
+            assert_eq!(s.selected, [false, false, false, true, true, true]);
+            assert_eq!(s.focus, 3, "out-of-range focus falls back to first");
+        });
+        assert_eq!(take_events(), [(EV_SELECTION, 0.0)]);
+        unsafe { mdp_host_pl_select_range(3, 2, 4) };
+        assert_eq!(with(|s| s.focus), 4, "in-range focus is kept");
+    }
+
+    #[test]
+    fn invalid_ranges_keep_the_selection_and_focus_and_post_no_event() {
+        install();
+        let before = with(|s| (s.selected.clone(), s.focus));
+        for (first, count) in [(before.0.len() as i32, 1), (-1, 2), (0, 0), (0, -1)] {
+            unsafe { mdp_host_pl_select_range(first, count, 0) };
+            assert_eq!(with(|s| (s.selected.clone(), s.focus)), before);
+            assert!(take_events().is_empty());
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_play(index: i32) {
     if let Ok(i) = usize::try_from(index) {

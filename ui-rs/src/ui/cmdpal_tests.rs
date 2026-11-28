@@ -590,6 +590,107 @@ fn a_press_held_in_the_query_box_is_let_go_when_the_press_is_lost() {
 }
 
 #[test]
+fn the_query_uses_an_ibeam_only_over_the_box_and_while_dragging() {
+    let mut a = opened();
+    let field = a.palette.as_ref().unwrap().palette.field_rect();
+    let (x, y) = (field.cx() as i32, field.cy() as i32);
+    a.mouse_move(x, y, false);
+    assert_eq!(a.cursor(), Cursor::Text);
+    a.mouse_move(4, 4, false);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+    a.mouse_down(x, y);
+    a.mouse_move(4, 4, true);
+    assert_eq!(a.cursor(), Cursor::Text);
+    a.mouse_up(4, 4);
+    assert_eq!(a.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn a_lost_capture_lets_go_of_the_palettes_scrollbar_thumb() {
+    for lose in [App::cancel_drag, App::text_focus_lost] {
+        let mut a = app();
+        let rows = (0..150)
+            .map(|id| CtxRow {
+                kind: CtxKind::Command(id),
+                depth: 0,
+                checked: false,
+                radio: false,
+                enabled: true,
+                label: format!("Command {id}"),
+            })
+            .collect();
+        assert!(a.show_palette(1, rows));
+        a.paint();
+        let list = a.palette.as_ref().unwrap().palette.list_rect();
+        let (x, y) = ((list.right() - 6.0) as i32, (list.y + 6.0) as i32);
+        a.mouse_down(x, y);
+        a.mouse_move(x, y + 60, true);
+        let held = a.palette.as_ref().unwrap().palette.scroll();
+        assert!(held > 0.0, "the thumb is held: the list scrolled");
+        lose(&mut a);
+        // Say the button is still down so this move can't mask a missed cancellation.
+        a.mouse_move(x, y + 200, true);
+        a.mouse_move(x, y + 220, false);
+        assert_eq!(a.palette.as_ref().unwrap().palette.scroll(), held);
+        assert!(a.pending.is_empty(), "no command was chosen");
+    }
+}
+
+#[test]
+fn the_query_caret_blinks_at_the_configured_rate_and_typing_restarts_it() {
+    use mdshared_ui::anim::Clock;
+    use std::time::Duration;
+    let mut a = opened();
+    let half = Duration::from_millis(530);
+    a.caret_period_for_test(Some(half));
+    a.paint();
+    let on = a.bitmap().pixels.clone();
+    assert_eq!(a.next_frame(), Some(a.moving.clock.now() + half));
+    a.moving.clock.advance_ms(300);
+    a.frame_due();
+    assert!(!a.dirty, "no frames between blink edges");
+    a.moving.clock.advance_ms(230);
+    a.frame_due();
+    assert!(a.dirty);
+    a.paint();
+    assert_ne!(a.bitmap().pixels, on, "the query draws the off phase");
+    a.char_in('p');
+    a.paint();
+    assert_eq!(a.caret_next(), Some(a.moving.clock.now() + half));
+    let typed = a.bitmap().pixels.clone();
+    a.caret_period_for_test(None);
+    a.paint();
+    assert_eq!(a.bitmap().pixels, typed, "typing turned the caret on");
+    assert_eq!(a.next_frame(), None, "the system can disable blinking");
+    a.caret_period_for_test(Some(half));
+    a.paint();
+    assert!(a.caret_next().is_some());
+    a.key_down(0x1B, Mods::NONE);
+    assert_eq!(a.next_frame(), None);
+}
+
+#[test]
+fn the_query_edit_menu_uses_a_fixed_clipboard_fixture() {
+    use mdshared_ui::platform::set_clipboard_text;
+    let mut a = opened();
+    let (_, right, y) = query_box(&a);
+    crate::test_clipboard::clear();
+    let probes = crate::test_clipboard::probes();
+    a.right_down(right - 20, y);
+    assert_eq!(crate::test_clipboard::probes(), probes + 1);
+    a.key_down(0x24, Mods::NONE); // No enabled row when query and clipboard are empty.
+    a.key_down(0x0D, Mods::NONE);
+    assert!(edit_menu_open(&a));
+    assert!(set_clipboard_text("play"));
+    a.right_down(right - 20, y);
+    a.key_down(0x24, Mods::NONE); // Paste is now the only enabled row.
+    a.key_down(0x0D, Mods::NONE);
+    assert_eq!(query(&a), "play");
+    assert!(!edit_menu_open(&a));
+    crate::test_clipboard::clear();
+}
+
+#[test]
 fn a_right_press_on_the_query_box_opens_its_edit_menu_and_escape_closes_only_the_menu() {
     let mut a = opened();
     type_text(&mut a, "play");

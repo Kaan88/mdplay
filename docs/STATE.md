@@ -2,15 +2,15 @@
 
 Where mdplay stands: what `main` has, what is built, what is next, what is known to be wrong.
 Rewritten in place, never appended to; under 150 lines. The plan is `docs/PLAN.md`, the choices are
-`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-28, through D-054 (a picked
-custom colour is the accent), with shared `main` 01d2213 pinned.
+`docs/DECISIONS.md`, the code map is `docs/CODE.md`. Written 2026-11-28, through D-056 (text fields
+and colour confirmation), with shared `main` 01d2213 pinned.
 
 ## Branches
 
 The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phases 1 to 3 (the playlist
 view), the releases machinery, Layout Editing Mode, the look's steps L1 to L7 (D-024 to D-034) and
 D-035 to D-051 (below), each committed once an Opus review passed it, then pushed (the goal).
-The Shift ranges (aa08da4, 660a48c, cited as D-052, no entry yet) and PR #4's pin to 48eedb8
+The Shift ranges (aa08da4, 660a48c; D-052) and PR #4's pin to 48eedb8
 are merged; D-053 sits on both. `ui-rs` and `mockup/` pin shared `main` at 01d2213 (D-053). No local `[patch]`; CI does
 not build `mockup/`: check it by hand. An older clone must not be pushed.
 
@@ -33,7 +33,7 @@ split, tab, cut and paste, remove); drags onto a side or a tab; undo up to 64 te
 side. No timer, no host calls.
 
 **The look, L1** (D-024 to D-027). `look.rs`, its own `cfg_string`; ☰ > Look... opens the shared
-`settings::Form`, each change applied and saved at once: four themes (the title bar through DWM),
+`settings::Form`: four themes (the title bar through DWM),
 accents from the theme, Windows, the playing cover or a hex; corners, shadows, joined menus, rows.
 
 **L2 to L4** (D-028, D-029, D-031). The menu bar: foobar2000's main menu as the `ctxmenu` cascade
@@ -60,21 +60,24 @@ foobar2000's "cursor follows playback" is on, never for a tag write, a repeat, a
 change or a held view; `show_now_playing` activates the playing playlist and centres its row. **The
 marker a file drag shows** (D-051, D-036's gap): the window is OLE's drop target, so a drag from
 Explorer lands where the marker shows and holds the view.
-**Shared fields' pointer route** (D-053): drag, edge scroll, triple click, `cancel`; the palette's
-box has shared's edit menu. **A picked or typed custom colour is the accent** (D-054).
+**Shared text fields** (D-053, D-056): click runs survive capture release and edge scroll
+keeps its frame with playback; edit menus, I-beams and focus-only system caret blink. **The
+Look picker** stages changes; Apply, Enter or a changed outside press selects Custom.
 
 **Not built yet:** a column title bar, resizing, sorting and editor, a header click selecting its
 album, collapsing, an art column setting, rows dragged out of mdplay, keyboard access to the tabs.
-**Tests: 883**, the shot runner (150 states), the shim's `pure_test`. **Releases**: never run (D-013).
+**Tests: 903**, the shot runner (155 states), the shim's `pure_test`. **Releases**: never run (D-013).
 
 ## What was verified, and what was not
-
-D-054: 883 tests (three new, probed), shots unchanged, `build.ps1`; not seen in foobar2000.
+Review: 903 tests, 155 identical shots, reversion probes, shim and both builds passed.
+Posted triple-click then typing replaced both Look hex fields off-screen. Live caret, cursor and system clipboard not tested.
+15 s CPU before/after (ms): stopped 0/31, paused 62/0, stopped/minimized 31/16; stopped private 13.3/13.2 MiB.
+One `ui_init`: 10.95/19.50 ms, not cold-start; warm `look-colour-150`: 10.75/6.80 ms. D-056 records the earlier picker checks.
 D-053 (2026-11-28, Rust 1.99.1): fmt, clippy, 880 tests (the ten new probed by reverting their
 fixes), 150 shots (149 as at 48eedb8 byte for byte; all differ from 95bbf87's by shared's hinting),
 `pure_test`, `build.ps1`, `check_dll.ps1`, `mockup/` builds, `vs-dui.ps1` (below). **Not verified:**
 D-053's input in foobar2000 (no posted drag, triple click or right press), the edit menu's clipboard
-items, the text change by eye beyond one magnified crop. D-050/D-051: 851 tests probed, OLE's
+items on the system clipboard, the text change by eye beyond one magnified crop. D-050/D-051: 851 tests probed, OLE's
 properties on the window in the testbed. D-043 to D-049: 816 tests, the toolbar's menus and CPU in
 the testbed, keying off-screen, the Console kept across a restart, Acrylic's flicker gone by the
 owner. **Rule 7 breaches:** a posted maximize (L6), `/runcmd` (tabs).
@@ -105,7 +108,6 @@ Not verified:
   **`override_statusbar_text`**, **placement restore**, **the look file's dialogs**: unchecked.
 
 ## Budgets (`docs/PLAN.md`)
-
 | Budget | Target | Measured |
 |---|---|---|
 | Startup time | under 50 ms | shim's `ui_init`; the first paint is not in it and was not timed before D-046. D-046 at 100 000 items (probe build): the first paint 21–30 ms, nearly all the first text's font lookup, so `ui_init` plus it was 46–58 ms; with the lookup on a worker the first paint is 5.8–9.1 ms and the two 32–44 ms (entry to first blit 64–94 ms, 31–50 ms between them not attributed); the released build's `ui_init` 26.1–29.1 ms warm (29.26 with the join), 48.2 on the first start after installing it, over 50 with the first paint (a cold page cache). D-046, against Default UI (hidden desktop, two runs: two starts at 40 000, three at 100 000): 40 000 items `ui_init` 16.5–20.7 ms, the window up 33–71 ms against 74–182; 100 000 items 23.8–42.7 ms, about 11 ms of it the first `pl_count` in a probe build, probably foobar2000 loading the playlist (not confirmed), the window 28–132 ms against 77–147; groups on the worker 35–58 ms. Before, 2 items: the window up 38–46 ms after start with mdplay, 67–89 ms with Default UI. D-043: 9.61–17.53 ms (nothing at start but a clock thread waiting). Look file: 8.60–9.48 ms (three; nothing at start). Spectrum: 8.14 and 9.85 ms (two starts; nothing at start). L2: 7.93–10.95 ms warm (28–37 ms before the titles' measure moved to the first paint, which loads the font as before L2). 2a, cold: empty 5.6–6.3 ms; 2000 items 10.5–16.2 ms; 20 000 items 10.1–17.1 ms (groups on the worker). 2b, empty: 4.28 ms. 2c, 24 items with covers: 6.06–10.78 ms warm, 44.24 ms on the first start after installing the DLL (cold page cache); requests are only queued in `init`, nothing decodes on the main thread. L1: 7.54–9.28 ms. L3: 7.77–8.84 ms. L6: 6.66–7.94 ms (three warm starts). L7: 6.74–7.38 ms (four). Type-to-find: 7.67–8.96 ms (four; it adds nothing at start). Drag and drop: 7.20–8.28 ms (three; `DragAcceptFiles` is its one call at start). Playlist tabs: 7.27–9.41 ms (three, before the review's fixes; one read of the playlists at start). Palette: 7.16–10.83 ms (three; nothing at start); opening it builds 75 rows in 0.78–4.41 ms. Hosted elements: 7.57 and 8.55 ms (two starts) with a Console in the layout (the catalogue read and the instance made at the first paint, not in `init`). L4 not timed: it adds an animator and a clock read, no host call D-050/D-051 at fd043d7 (testbed-p7, `vs-dui.ps1 -Items 20000 -Seconds 20 -Starts 3 -Runs 2`, two runs of three warm starts): `ui_init` 19.87/18.48/20.43 and 20.24/17.20/16.48 ms, 1.2–5.6 above D-049's 14.8/15.3 and within run-to-run noise, D-051's `OleInitialize` and `RegisterDragDrop` the only launch-path addition; the window up 26–58 ms against Default UI's 56–688; groups on the worker 32–43 ms (the first, cold, 254); no cold first start captured. D-053 (01d2213, `vs-dui.ps1` at 20 000 items, two runs of three warm starts): `ui_init` 12.15/12.50/12.97 and 13.51/13.09/25.36 ms, the window up 19–42 ms against 46–201. |
@@ -129,11 +131,10 @@ Not verified:
   (D-025). **The system accent's registry read**: a bad value gives the theme's.
 - **Playing costs more since D-043**: 1.4–2.0% with the Spectrum shown, 0.6% at 30 frames before,
   both with 2 s tracks (0.1–0.5% with 240 s tracks, D-046); on real audio the spectrum paints every
-  frame. **No caret blink** (Look dialog, rename). **Motion left for later** (D-031): menu rows'
+  frame. **Motion left for later** (D-031): menu rows'
   hover fade, the bar row growing, the old pane fading, the scrollbar, the dialog's entrance. **The
   look file has no fonts** (D-042). **Still open in shared** (D-049): an IME's composition while the
-  colour picker is open, and the hover it keeps while it opens. **No edit menu on the rename or
-  the Look dialog's text, no I-beam; the palette's edit menu is in shared's look** (D-053).
+  colour picker is open, and the hover it keeps while it opens.
 - **The menu stays inside mdplay's window**; **radio items show a check**; **the order dropdown and
   main menu stay open on focus loss.** **The palette at 150% is over the frame budget** (D-038; a
   one-line shared fix awaits the owner). **Rows cannot be dragged out**; **testbed captures lag**.
@@ -143,7 +144,6 @@ Not verified:
 
 ## Next
 
-0. **Write D-052** (Shift ranges) after their review; review D-053's input changes.
-1. **The owner looks** at D-054 (a pick sets the accent), D-053 (the crisper text, the palette's edit menu), D-050, D-051, D-043,
-   D-041, D-042, D-044, D-045, D-047 and D-048.
+1. **The owner looks** at D-056 (colour confirmation, field menus, I-beam and blink), D-053
+   (crisper text), D-050, D-051, D-043, D-041, D-042, D-044, D-045 and D-047.
 2. `theme.fth` waits; Wine deferred: `defer/wine-phase8` (its D-047 to be renumbered).
