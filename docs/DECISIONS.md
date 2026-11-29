@@ -2817,3 +2817,41 @@ default becomes 60).
 
 Would change it: the owner wanting a value the menu does not offer (the look file takes it now),
 or the settings in the Look dialog instead.
+
+## D-149. "mdplay tap": the audio before the DSP chain, by a pass-through DSP the owner adds
+
+**2026-11-29.** Phase 7; the owner's answer 1 (D-141).
+
+- **The DSP** (`component/src/tap.cpp`): "mdplay tap" in Preferences > Playback > DSP Manager,
+  no settings. It returns every chunk as it came (it only reads it; `get_latency` 0,
+  `need_track_change_mark` false), so it changes nothing that is heard. The owner puts it first
+  in the chain; mdplay never edits the chain. It sees the audio after ReplayGain (D-140), whose
+  scale it reads once per track and the reader divides out.
+- **It copies only while asked**: while the visualizer reads before DSP (each read moves a 2 s
+  deadline on), into a ring of 2^20 floats (4 MiB: about 10 s of 48 kHz stereo, made at the first
+  such read, never otherwise) and 1024 chunk heads, one writer and one reader with atomic
+  indices (`pure.h` `tap_ring`): on the playback thread, a copy and nothing else. A chunk with no
+  room is dropped and the next marked a gap.
+- **Heard by the position** (`tap_clock`): the tap runs ahead of what is heard by the output's
+  buffer (D-140: up to 3.3 s in the testbed), so each chunk is held until the playing position
+  reaches it. A run of chunks begins with the chain (a playback start), a new track without a
+  flush (gapless), or a flush (a seek); a flush's run is heard from the seek the main thread was
+  told of, a start's or a track's from 0 once the main thread was told of the new track; a run
+  whose event does not come within 3 s is taken up anyway.
+- **Live or not**: the reader reads the chain at most once a second; the tap is live when it is
+  first and has seen a chunk in the last 2 s. Otherwise the visualizer reads the stream and the
+  pane says so (D-141): "not first in the DSP chain", or "add mdplay tap first".
+- **Checked**: `pure_test` (the input is the same bit for bit after a write, NaN, infinities and
+  -0 included; the ring's order across its end, its drop and gap; the clock's runs). In the
+  testbed with the tap put first in its chain by an uncommitted probe (as the owner would by
+  hand) and a -6 dB ReplayGain preamp: the visualizer read the tap (the clicks' times exact,
+  0.5000 s), the -114 dBFS clicks shown 0.1 to 25.5 ms after the position passed them, at the
+  display's 144 Hz (D-148).
+
+Not checked: a seek or a gapless change with the tap live in foobar2000 (the probe did not seek;
+the clock's rules are unit-tested); the tap's sync after a seek is only as exact as the decoder's
+seek (an MP3 frame); with an output buffer longer than the ring holds, the oldest audio is
+dropped and the track's figures marked partial.
+
+Would change it: the owner preferring mdplay to put the tap in the chain itself, or a reason to
+read before ReplayGain without dividing it out.

@@ -253,7 +253,8 @@ pub fn lufs_level(l: Option<f64>) -> f32 {
 
 fn value(v: Option<f64>, digits: usize) -> String {
     match v {
-        Some(v) if v.is_finite() => format!("{v:.digits$}"),
+        // A loudness of near silence (-673 LUFS for a click a second) reads as none.
+        Some(v) if v.is_finite() && v > -99.0 => format!("{v:.digits$}"),
         _ => "\u{2013}".into(),
     }
 }

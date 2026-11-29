@@ -8,6 +8,7 @@
 // sizes. `ctx_flatten` and `select_playlist_range` can call SDK methods, so the shim runs them
 // inside `MDP_TRY`.
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -748,6 +749,135 @@ inline void vis_convert(const T* in, size_t n, double scale, float* out) {
         const double v = in ? static_cast<double>(in[i]) * (ok ? scale : 0.0) : 0.0;
         out[i] = (v == v && v < 1e30 && v > -1e30) ? static_cast<float>(v) : 0.0f;
     }
+}
+
+// ---- the tap: audio before the DSP chain (D-149) -------------------------------------------------
+
+// Why a run of the tap's audio began.
+enum tap_reason : uint32_t {
+    k_tap_start = 0,  // a new chain (a playback start)
+    k_tap_track = 1,  // a new track without a flush (gapless)
+    k_tap_flush = 2,  // a flush (a seek)
+};
+
+// One chunk the tap copied: its place in the ring and in its run.
+struct tap_head {
+    uint32_t epoch = 0;     // the run (changes with each start, track or flush)
+    uint32_t reason = 0;    // tap_reason of the run
+    uint32_t rate = 0, channels = 0, mask = 0;
+    uint64_t start = 0;     // frames of the run before this chunk
+    uint32_t frames = 0;
+    uint64_t at = 0;        // the ring's sample index of its first sample
+    float rg_scale = 1.0f;  // the ReplayGain scale applied before the chain (divided out on reading)
+    bool gap = false;       // chunks were dropped just before this one (the ring was full)
+};
+
+// A ring of the tap's samples and their chunks: one writer (the playback thread), one reader (the
+// main thread). The writer publishes a chunk's head after its samples; the reader takes heads in
+// order. Indices only grow; positions are them modulo the capacities.
+struct tap_ring {
+    std::vector<float> samples;
+    std::vector<tap_head> heads;
+    std::atomic<uint64_t> s_write{0}, s_read{0};
+    std::atomic<uint64_t> h_write{0}, h_read{0};
+    bool dropped = false;  // writer's: a chunk was dropped since the last written
+
+    void reset_storage(size_t sample_cap, size_t head_cap) {
+        samples.assign(sample_cap, 0.0f);
+        heads.assign(head_cap, tap_head{});
+        s_write = s_read = h_write = h_read = 0;
+        dropped = false;
+    }
+    bool ready() const { return !samples.empty() && !heads.empty(); }
+
+    // The writer: a chunk of `frames` interleaved frames copied in, or dropped (and the next marked
+    // a gap) when there is no room. `in` is only read.
+    template <typename T>
+    bool write(const T* in, uint32_t frames, tap_head h) {
+        if (!ready() || !in) return false;
+        const uint64_t n = static_cast<uint64_t>(frames) * h.channels;
+        const uint64_t sw = s_write.load(std::memory_order_relaxed);
+        const uint64_t hw = h_write.load(std::memory_order_relaxed);
+        if (n == 0 || n > samples.size() || sw + n - s_read.load(std::memory_order_acquire) > samples.size() ||
+            hw - h_read.load(std::memory_order_acquire) >= heads.size()) {
+            dropped = true;
+            return false;
+        }
+        const size_t cap = samples.size();
+        for (uint64_t i = 0; i < n; ++i) samples[(sw + i) % cap] = static_cast<float>(in[i]);
+        h.at = sw;
+        h.frames = frames;
+        h.gap = dropped;
+        dropped = false;
+        heads[hw % heads.size()] = h;
+        s_write.store(sw + n, std::memory_order_release);
+        h_write.store(hw + 1, std::memory_order_release);
+        return true;
+    }
+
+    // The reader: the oldest head not yet taken, or none.
+    const tap_head* front() const {
+        const uint64_t hr = h_read.load(std::memory_order_relaxed);
+        if (hr == h_write.load(std::memory_order_acquire)) return nullptr;
+        return &heads[hr % heads.size()];
+    }
+    // `frames` frames of the front chunk taken: the chunk goes when it is all taken.
+    void take(const tap_head& h, uint32_t from, uint32_t frames) {
+        const uint64_t end = h.at + static_cast<uint64_t>(from + frames) * h.channels;
+        s_read.store(end, std::memory_order_release);
+        if (from + frames >= h.frames) h_read.store(h_read.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    }
+    // Everything written so far dropped (a stop, a reader that was away).
+    void drain() {
+        s_read.store(s_write.load(std::memory_order_acquire), std::memory_order_release);
+        h_read.store(h_write.load(std::memory_order_acquire), std::memory_order_release);
+    }
+    float at(uint64_t i) const { return samples[i % samples.size()]; }
+};
+
+// When a run of the tap's audio is heard (D-149): a run begun by a flush from the position of the
+// seek the main thread was told of after the run before was taken up; one begun by a start or a
+// track from 0, once the main thread was told of a new track. Until then it is not heard yet.
+struct tap_clock {
+    bool have = false;
+    uint32_t epoch = 0;
+    double base = 0;          // the track's time at the run's frame 0
+    uint32_t seeks = 0, tracks = 0;  // the main thread's counts when the run was taken up
+};
+
+// Whether the run of `h` can be taken up now, given the main thread's counts of seeks and new
+// tracks and the last seek's target; sets the clock's base when it can.
+inline bool tap_adopt(tap_clock& c, const tap_head& h, uint32_t seeks, uint32_t tracks, double seek_to) {
+    if (c.have && c.epoch == h.epoch) return true;
+    bool ok = false;
+    double base = 0;
+    if (!c.have) {
+        // The first run seen: a flush's from the last seek, a start's or a track's from 0.
+        ok = true;
+        base = h.reason == k_tap_flush ? seek_to : 0.0;
+    } else if (h.reason == k_tap_flush) {
+        ok = seeks != c.seeks;
+        base = seek_to;
+    } else {
+        ok = tracks != c.tracks;
+    }
+    if (!ok) return false;
+    c.have = true;
+    c.epoch = h.epoch;
+    c.base = base;
+    c.seeks = seeks;
+    c.tracks = tracks;
+    return true;
+}
+
+// How many frames of `h`, from frame `from`, are heard at track time `now` under clock `c`.
+inline uint32_t tap_heard(const tap_clock& c, const tap_head& h, uint32_t from, double now) {
+    if (h.rate == 0 || from >= h.frames) return 0;
+    const double t0 = c.base + static_cast<double>(h.start + from) / h.rate;
+    if (now <= t0) return 0;
+    const double n = (now - t0) * h.rate;
+    const uint32_t left = h.frames - from;
+    return n >= left ? left : static_cast<uint32_t>(n);
 }
 
 // What to do with a hosted element's window for the compositor (D-057), from what is known now:

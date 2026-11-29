@@ -1090,6 +1090,78 @@ static void check_vis_plan() {
     CHECK(out[0] == 0.0f);
 }
 
+// The tap (D-149): what it copies leaves its input as it was, bit for bit; the ring keeps chunks in
+// order across its end, drops one it has no room for and marks the next a gap; a run is heard from
+// its base by the position, a flush's from the seek the main thread was told of, a track's once a
+// new track was told.
+static void check_tap() {
+    // Bit for bit: the input after a write is the input before, every bit of every double,
+    // NaN and infinities and negative zero included.
+    std::vector<double> in = {0.5, -0.25, std::nan(""), -0.0, std::numeric_limits<double>::infinity(),
+                              1e-300, -1.0, 0.123456789012345678};
+    const std::vector<double> before = in;
+    tap_ring ring;
+    ring.reset_storage(16, 4);
+    tap_head h;
+    h.epoch = 1;
+    h.rate = 48000;
+    h.channels = 2;
+    CHECK(ring.write(in.data(), 4, h));
+    CHECK(std::memcmp(in.data(), before.data(), in.size() * sizeof(double)) == 0);
+    // In order, across the ring's end.
+    const tap_head* f = ring.front();
+    CHECK(f && f->frames == 4 && f->at == 0 && !f->gap);
+    CHECK(ring.at(0) == 0.5f && ring.at(1) == -0.25f);
+    ring.take(*f, 0, 3);
+    CHECK(ring.front() == f);  // a frame of it is left
+    ring.take(*f, 3, 1);
+    CHECK(ring.front() == nullptr);
+    std::vector<double> six(12, 0.75);
+    h.start = 4;
+    CHECK(ring.write(six.data(), 6, h));  // samples 8..19: past the end of 16
+    f = ring.front();
+    CHECK(f && f->at == 8 && ring.at(f->at + 11) == 0.75f);
+    // No room for 6 more frames (12 samples while 12 are unread): dropped, the next marked a gap.
+    CHECK(!ring.write(six.data(), 6, h));
+    ring.take(*f, 0, 6);
+    CHECK(ring.write(six.data(), 2, h));
+    f = ring.front();
+    CHECK(f && f->gap);
+    ring.drain();
+    CHECK(ring.front() == nullptr);
+    tap_ring empty;
+    CHECK(!empty.write(in.data(), 1, h));
+
+    // The clock.
+    tap_clock c;
+    tap_head run;
+    run.epoch = 5;
+    run.reason = k_tap_flush;
+    run.rate = 1000;
+    run.frames = 100;
+    run.start = 0;
+    CHECK(tap_adopt(c, run, 1, 1, 12.0));  // the first seen: from the last seek
+    CHECK(c.base == 12.0);
+    CHECK(tap_heard(c, run, 0, 11.9) == 0);
+    CHECK(tap_heard(c, run, 0, 12.05) == 50);
+    CHECK(tap_heard(c, run, 50, 13.0) == 50);
+    CHECK(tap_heard(c, run, 100, 13.0) == 0);
+    tap_head next = run;
+    next.epoch = 6;
+    next.reason = k_tap_flush;
+    CHECK(!tap_adopt(c, next, 1, 1, 12.0));  // no seek told yet: not heard
+    CHECK(tap_adopt(c, next, 2, 1, 40.0));
+    CHECK(c.base == 40.0 && c.epoch == 6);
+    tap_head gapless = run;
+    gapless.epoch = 7;
+    gapless.reason = k_tap_track;
+    CHECK(!tap_adopt(c, gapless, 2, 1, 40.0));  // the new track not told yet
+    CHECK(tap_adopt(c, gapless, 2, 2, 40.0));
+    CHECK(c.base == 0.0);
+    tap_head none;
+    CHECK(tap_heard(c, none, 0, 5.0) == 0);  // no rate
+}
+
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -1115,6 +1187,7 @@ int main() {
     check_dui_cfgs();
     check_vis();
     check_vis_plan();
+    check_tap();
     check_mm_order();
     check_art();
     check_opaque_decide();

@@ -143,8 +143,13 @@ impl Vis {
                 self.click_logged = true;
                 let pos = host::pb_position();
                 host::timing(&format!(
-                    "mdplay: visualizer click at {at:.4} s shown at position {pos:.4} s: {:.1} ms",
-                    (pos - at) * 1000.0
+                    "mdplay: visualizer click at {at:.4} s shown at position {pos:.4} s: {:.1} ms ({})",
+                    (pos - at) * 1000.0,
+                    if self.source.tap_live {
+                        "before DSP, the tap"
+                    } else {
+                        "after DSP, the stream"
+                    }
                 ));
             } else if self.out.peaks[0] == 0.0 && self.click_logged {
                 self.click = None;
@@ -197,7 +202,7 @@ impl Vis {
     /// The note the pane writes over its plot: the source it reads, when it is not the one asked
     /// for (D-141: no tap in the chain reads after DSP, and says so).
     pub(super) fn note(&self) -> Option<&'static str> {
-        if self.settings.source != VisSource::BeforeDsp || self.source.tap {
+        if self.settings.source != VisSource::BeforeDsp || self.source.tap_live {
             return None;
         }
         Some(if self.source.tap_late {
