@@ -32,6 +32,9 @@ pub struct Node {
     pub radio: bool,
     /// A rule is drawn above this item.
     pub sep_before: bool,
+    /// A chosen access key (ui-rs's field, shared by the edit menu); the mockup's menus keep
+    /// their automatic keys and do not read it.
+    pub access: Option<u8>,
     pub kind: Entry,
 }
 
@@ -99,6 +102,7 @@ pub fn tree(rows: &[CtxRow]) -> Option<Level> {
             checked: row.checked,
             radio: row.radio,
             sep_before: *pending.get(d)?,
+            access: None,
             kind: if popup {
                 Entry::Sub(Level::default())
             } else {

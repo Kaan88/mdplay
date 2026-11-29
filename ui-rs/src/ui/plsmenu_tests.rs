@@ -385,18 +385,24 @@ fn a_locked_tab_and_row_leave_room_for_the_lock_mark() {
 }
 
 #[test]
-fn lock_reordering_is_a_checked_toggle_kept_in_the_layout_and_stops_drags() {
+fn lock_reordering_is_a_checked_toggle_of_its_own_and_stops_drags_and_moves() {
     let mut a = tabs_app(3);
     right_tab(&mut a, 1);
+    let layout = a.lay.to_text();
     a.choose_context(CMD_ORDER_LOCK);
-    assert!(a.lay.order_locked());
+    assert!(a.view.reorder_locked);
+    // Saved as the view's own setting; the layout is not touched (its text, its saved layouts'
+    // match), and a layout installed later leaves it on.
     assert!(
-        calls()
-            .iter()
-            .any(|c| c.starts_with("layout set") && c.contains("(order-locked)")),
-        "saved: {:?}",
-        calls()
+        fake::with(|h| h.view.contains("playlists-order")),
+        "saved: {}",
+        fake::with(|h| h.view.clone())
     );
+    assert!(!calls().iter().any(|c| c.starts_with("layout set")));
+    assert_eq!(a.lay.to_text(), layout);
+    a.set_layout(Layout::default_layout());
+    assert!(a.view.reorder_locked);
+    a.refresh();
     let level = a
         .pls_menu_level(Some(1), true, &host::PlsMenuData::default())
         .0;
@@ -405,6 +411,22 @@ fn lock_reordering_is_a_checked_toggle_kept_in_the_layout_and_stops_drags() {
         .find(|r| r.1 == Some(CMD_ORDER_LOCK))
         .expect("Lock reordering");
     assert!(toggle.2, "checked while on");
+    // Move left and right are greyed, and refused if chosen anyway.
+    let state = |id| {
+        rows(&level)
+            .into_iter()
+            .find(|r| r.1 == Some(id))
+            .map(|r| r.3)
+    };
+    assert_eq!(state(CMD_LEFT), Some(false));
+    assert_eq!(state(CMD_RIGHT), Some(false));
+    right_tab(&mut a, 1);
+    a.choose_context(CMD_RIGHT);
+    assert!(
+        !queued(&a).iter().any(|q| q.starts_with("PlsMove")),
+        "{:?}",
+        queued(&a)
+    );
     // A drag of a tab activates it and moves nothing.
     a.pending.clear();
     let (fx, fy) = tab(&a, 1);
@@ -421,7 +443,7 @@ fn lock_reordering_is_a_checked_toggle_kept_in_the_layout_and_stops_drags() {
     a.event(host::EV_PLAYLISTS, 0.0);
     right_tab(&mut a, 1);
     a.choose_context(CMD_ORDER_LOCK);
-    assert!(!a.lay.order_locked());
+    assert!(!a.view.reorder_locked);
     a.pending.clear();
     let (fx, fy) = tab(&a, 0);
     let (tx, _) = tab(&a, 2);
@@ -449,7 +471,7 @@ fn the_managers_menu_is_default_uis_with_its_contents() {
             "&Rename",
             "R&emove",
             "&Create new",
-            "&Lock reordering",
+            "Loc&k reordering",
             "C&ontents"
         ]
     );
@@ -504,4 +526,150 @@ fn the_menus_read_lists_at_most_the_cap_and_builds_nothing_for_the_empty_part() 
     assert_eq!(data.lock, None);
     // No contents for the empty part: nothing was built.
     assert!(!calls().iter().any(|c| c.starts_with("pls_ctx_build")));
+}
+
+#[test]
+fn a_main_menu_shown_over_the_playlists_menu_runs_its_own_commands() {
+    let mut a = tabs_app(3);
+    right_tab(&mut a, 1);
+    assert!(a.pls_menu.is_some());
+    let (generation, rows) = host::mm_build(0, false).expect("File");
+    assert!(a.show_bar_menu(0, generation, rows, false));
+    assert!(a.pls_menu.is_none(), "the bar's menu took its place");
+    a.pending.clear();
+    a.choose_context(CMD_REMOVE);
+    assert_eq!(
+        queued(&a),
+        [format!(
+            "CtxRun {{ generation: {generation}, id: {CMD_REMOVE} }}"
+        )]
+    );
+}
+
+#[test]
+fn the_contents_menu_shares_the_shims_slot_but_not_the_track_menus_rows() {
+    let mut a = tabs_app(3);
+    fake::fake_menu();
+    contents_of_1();
+    let track = fake::with(|h| h.ctx_rows.clone());
+    right_tab(&mut a, 1);
+    // The slot holds the contents now; the track menu's own rows are as they were.
+    assert_eq!(fake::with(|h| h.ctx_slot.len()), 3);
+    assert_eq!(fake::with(|h| h.ctx_rows.clone()), track);
+    a.close_context();
+    a.apply_actions();
+    let (_, rows) = host::ctx_build(false).expect("the track menu");
+    assert_eq!(rows.len(), track.len());
+    // Each build is logged once, as itself.
+    let builds: Vec<String> = calls()
+        .into_iter()
+        .filter(|c| c.contains("build"))
+        .collect();
+    assert_eq!(builds, ["pls_ctx_build 1 0", "ctx_build 0"]);
+}
+
+#[test]
+fn a_menu_asked_for_a_playlist_whose_index_now_names_another_is_refused() {
+    // Playlist 0 removed elsewhere after the click on tab 1 and before the menu opens: index 1
+    // is still in range, but names List 2 now.
+    let remove_first = || {
+        fake::with(|h| {
+            h.pls.remove(0);
+            h.pls_active = 0;
+        })
+    };
+    // The app has read the change: the list's edits moved on.
+    let mut a = tabs_app(3);
+    contents_of_1();
+    let (x, y) = tab(&a, 1);
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    remove_first();
+    a.event(host::EV_PLAYLISTS, 0.0);
+    a.apply_actions();
+    assert!(a.pls_menu.is_none() && !a.popup_open());
+    assert_eq!(fake::with(|h| h.ctx_kept), None, "nothing kept");
+    // The app has not read it yet: foobar2000's name at that index tells, and nothing is built
+    // for the other playlist.
+    let mut a = tabs_app(3);
+    fake::with(|h| {
+        h.pls_ctx
+            .insert(2, vec![(CTX_COMMAND, 0, 0, 7, "Play".into())])
+    });
+    let (x, y) = tab(&a, 1);
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    remove_first();
+    fake::with(|h| h.calls.clear());
+    a.apply_actions();
+    assert!(a.pls_menu.is_none() && !a.popup_open());
+    assert!(
+        !calls().iter().any(|c| c.starts_with("pls_ctx_build")),
+        "{:?}",
+        calls()
+    );
+    // Two playlists of one name: the one clicked removed, the other takes its index and name;
+    // only the list's edit count tells them apart.
+    let mut a = tabs_app(3);
+    fake::with(|h| h.pls[2].name = "List 1".into());
+    a.event(host::EV_PLAYLISTS, 0.0);
+    let (x, y) = tab(&a, 1);
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    fake::with(|h| {
+        h.pls.remove(1);
+    });
+    a.event(host::EV_PLAYLISTS, 0.0);
+    a.apply_actions();
+    assert!(
+        a.pls_menu.is_none(),
+        "the other List 1 is not the one clicked"
+    );
+    // A rename in between is a change too.
+    let mut a = tabs_app(3);
+    let (x, y) = tab(&a, 1);
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    fake::with(|h| h.pls[1].name = "Renamed".into());
+    a.event(host::EV_PLAYLISTS, 0.0);
+    a.apply_actions();
+    assert!(a.pls_menu.is_none());
+}
+
+#[test]
+fn a_lock_whose_name_cannot_be_read_still_has_its_row() {
+    let mut a = tabs_app(3);
+    fake::with(|h| h.pls[1].locks = host::PLS_LOCKED);
+    a.event(host::EV_PLAYLISTS, 0.0);
+    let data = host::pls_menu_read(Some(1));
+    assert_eq!(data.lock, None, "the name is not to be had");
+    let level = a.pls_menu_level(Some(1), true, &data).0;
+    let lock = rows(&level)
+        .into_iter()
+        .find(|r| r.1 == Some(CMD_LOCK_SHOW))
+        .expect("the lock's row");
+    assert_eq!(lock, ("Locked".into(), Some(CMD_LOCK_SHOW), true, true));
+}
+
+#[test]
+fn lock_reorderings_access_key_is_the_same_in_every_playlists_menu() {
+    let mut a = manager_app(3);
+    let key = |a: &App| {
+        labels(a, 0)
+            .into_iter()
+            .find(|l| l.replace('&', "") == "Lock reordering")
+            .expect("Lock reordering")
+    };
+    right_tab(&mut a, 1);
+    let on_tab = key(&a);
+    a.close_context();
+    let s = a.pls_strip_rect().expect("the strip");
+    right(&mut a, ((s.right() - 20.0) as i32, s.cy() as i32));
+    let on_strip = key(&a);
+    a.close_context();
+    right_row(&mut a, 1);
+    let on_row = key(&a);
+    assert_eq!(on_tab, "Loc&k reordering");
+    assert_eq!(on_strip, on_tab);
+    assert_eq!(on_row, on_tab);
 }

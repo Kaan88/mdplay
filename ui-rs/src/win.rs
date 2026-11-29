@@ -1022,21 +1022,18 @@ fn run_actions() {
                 Action::PlsSend(i) => {
                     host::pls_send(i);
                 }
-                Action::PlsMenu {
-                    target,
-                    strip,
-                    x,
-                    y,
-                } => {
+                Action::PlsMenu(ask) => {
                     // As CtxOpen: latched events first, then the build, with the app unborrowed
-                    // (the contents menu runs other components' code, D-080).
+                    // (the contents menu runs other components' code, D-080). Nothing is built
+                    // for a playlist foobar2000 no longer has at that index.
                     deliver_latched();
-                    let data = host::pls_menu_read(target);
-                    let generation = data.contents.as_ref().map_or(0, |c| c.0);
-                    if !with_app(|a| a.show_pls_menu(target, strip, x, y, data)).unwrap_or(false)
-                        && generation != 0
-                    {
-                        host::ctx_close(generation);
+                    if let Some(data) = host::pls_menu_read_for(ask.named()) {
+                        let generation = data.contents.as_ref().map_or(0, |c| c.0);
+                        if !with_app(|a| a.show_pls_menu(&ask, data)).unwrap_or(false)
+                            && generation != 0
+                        {
+                            host::ctx_close(generation);
+                        }
                     }
                 }
                 // foobar2000's dialogs and a lock's own interface: modal, so mdplay lets go of the

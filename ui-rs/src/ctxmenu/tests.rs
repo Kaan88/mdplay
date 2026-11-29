@@ -653,3 +653,27 @@ fn right_opens_a_submenu_only_from_an_enabled_submenu_row() {
     c.pointer(x, y);
     assert!(!c.hover_opens_sub(), "Play is a command");
 }
+
+#[test]
+fn a_chosen_access_key_is_taken_first_and_the_others_go_round_it() {
+    let keys = |labels: &[&str], fixed: &[Option<u8>]| {
+        let v: Vec<String> = labels.iter().map(|s| s.to_string()).collect();
+        auto_access_with(&v, fixed)
+    };
+    // Lock's chosen K wins over its word starts; Load before it keeps its L.
+    assert_eq!(
+        keys(&["Load", "Lock reordering"], &[None, Some(b'k')]),
+        ["&Load", "Loc&k reordering"]
+    );
+    // An item before it that would have taken the key goes round it.
+    assert_eq!(
+        keys(&["Kick", "Keep"], &[None, Some(b'k')]),
+        ["K&ick", "&Keep"]
+    );
+    // A key the label does not hold leaves it to the rule; with none chosen it is `auto_access`.
+    assert_eq!(
+        keys(&["Play", "Stop"], &[None, Some(b'z')]),
+        ["&Play", "&Stop"]
+    );
+    assert_eq!(keys(&["Play", "Pause"], &[]), ["&Play", "P&ause"]);
+}

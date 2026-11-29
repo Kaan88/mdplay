@@ -251,30 +251,32 @@ fn the_largest_tree_hidden_and_locked_still_fits_the_text_limit() {
 }
 
 #[test]
-fn lock_reordering_is_an_option_of_its_own_written_and_read_back() {
-    let d = Layout::default_layout();
-    let mut l = d.clone();
-    assert!(l.set_order_locked(true));
-    assert!(!l.set_order_locked(true), "already so");
-    let text = l.to_text();
+fn an_option_this_version_does_not_know_is_passed_over_not_refused() {
+    // A newer build's options, before and after one this version knows, nested forms included.
+    let text = "(mdplay-layout 2 (order-locked) (locked) (future-x 1 (a b) c) \
+        (split h 1 0 1 0 (slot a) (slot b)))";
+    let l = layout(text);
+    assert!(l.locked());
+    assert_eq!(l.shown_elements(), ["a", "b"]);
+    // Not written back: the text is this version's own.
     assert!(
-        text.starts_with("(mdplay-layout 2\n  (order-locked)\n"),
-        "{text}"
+        l.to_text().starts_with("(mdplay-layout 2\n  (locked)\n"),
+        "{}",
+        l.to_text()
     );
-    let back = layout(&text);
-    assert!(back.order_locked() && !back.locked());
-    assert_eq!(back.to_text(), text);
-    // With the dividers' lock: both, each once.
-    assert!(l.set_locked(true));
-    let both = layout(&l.to_text());
-    assert!(both.order_locked() && both.locked());
-    assert!(Layout::parse("(mdplay-layout 2 (order-locked) (order-locked) (slot a))").is_none());
-    assert!(Layout::parse("(mdplay-layout 2 (order-locked x) (slot a))").is_none());
-    // An edit of the tree keeps it.
-    let mut next = Layout::parse(THREE).expect("three");
-    next.keep_options(&l);
-    assert!(next.order_locked());
-    // Off: the text is version 1 again, byte for byte.
-    assert!(l.set_order_locked(false) && l.set_locked(false));
-    assert_eq!(l.to_text(), d.to_text());
+    // An unknown option alone is still an option: version 2's one-option rule holds.
+    let only = layout("(mdplay-layout 2 (order-locked) (slot a))");
+    assert!(!only.locked());
+    assert!(only.to_text().starts_with("(mdplay-layout 1\n"));
+    // Still refused: a malformed one, a name that is no id, a known option twice, and an
+    // unknown form that never ends.
+    for bad in [
+        "(mdplay-layout 2 (order-locked (slot a))",
+        "(mdplay-layout 2 (a/b) (slot a))",
+        "(mdplay-layout 2 (()) (slot a))",
+        "(mdplay-layout 2 (locked) (locked) (slot a))",
+        "(mdplay-layout 2 (x (((((((((((((((((((((((((((((y)))))))))))))))))))))))))))))) (slot a))",
+    ] {
+        assert!(Layout::parse(bad).is_none(), "{bad}");
+    }
 }

@@ -23,8 +23,7 @@ pub mod presets;
 pub const FORMAT: &str = "mdplay-layout";
 pub const VERSION: u32 = 1;
 /// The version a tree is written in when it carries an option (locked dividers, hidden panes,
-/// D-070; playlists locked against reordering, D-080); a tree without one is still written as
-/// `VERSION`, byte for byte as before.
+/// D-070); a tree without one is still written as `VERSION`, byte for byte as before.
 pub const VERSION_OPTIONS: u32 = 2;
 
 /// The width a splitter is drawn at, and how far either side of it a grab counts (logical px).
@@ -190,9 +189,6 @@ pub struct Layout {
     hidden: Vec<String>,
     /// The dividers do not move outside Layout Editing Mode (D-072).
     locked: bool,
-    /// The tabs and the manager's rows are not dragged to reorder the playlists (D-080): Default
-    /// UI's Lock reordering.
-    order_locked: bool,
     /// The tree as drawn: `root` without its hidden elements. `None` when nothing is hidden (the
     /// tree is drawn as it is) or when hiding would leave nothing (then everything shows).
     shown: Option<Node>,
@@ -205,7 +201,6 @@ impl Layout {
             gap: SPLIT_W,
             hidden: Vec::new(),
             locked: false,
-            order_locked: false,
             shown: None,
         }
     }
@@ -301,29 +296,10 @@ impl Layout {
         true
     }
 
-    /// Whether a drag of a tab or a manager row is refused (D-080).
-    pub fn order_locked(&self) -> bool {
-        self.order_locked
-    }
-
-    /// False when it already was so.
-    pub fn set_order_locked(&mut self, on: bool) -> bool {
-        if self.order_locked == on {
-            return false;
-        }
-        self.order_locked = on;
-        if self.to_text().len() > MAX_TEXT {
-            self.order_locked = !on;
-            return false;
-        }
-        true
-    }
-
-    /// Takes the options (hidden elements, the locks) of `from` onto this tree, keeping only the
+    /// Takes the options (hidden elements, the lock) of `from` onto this tree, keeping only the
     /// hidden elements it still holds: what an edit of the tree does with them.
     pub(crate) fn keep_options(&mut self, from: &Layout) {
         self.locked = from.locked;
-        self.order_locked = from.order_locked;
         self.hidden = from.hidden.clone();
         self.refresh();
     }
@@ -508,15 +484,12 @@ impl Layout {
     /// The text format, versioned (`FORMAT` and `VERSION` first).
     pub fn to_text(&self) -> String {
         let mut out = String::new();
-        if !self.locked && !self.order_locked && self.hidden.is_empty() {
+        if !self.locked && self.hidden.is_empty() {
             let _ = writeln!(&mut out, "({FORMAT} {VERSION}");
         } else {
             let _ = writeln!(&mut out, "({FORMAT} {VERSION_OPTIONS}");
             if self.locked {
                 out.push_str("  (locked)\n");
-            }
-            if self.order_locked {
-                out.push_str("  (order-locked)\n");
             }
             if !self.hidden.is_empty() {
                 let _ = writeln!(&mut out, "  (hidden {})", self.hidden.join(" "));
@@ -549,8 +522,10 @@ impl Layout {
             return None;
         }
         // Version 2 is version 1 with options before the tree: at least one, each once (D-070).
+        // An option this version does not know, `(name ...)` with a name that is no node's, is
+        // passed over whole and not written back (D-080): a newer build's option does not make
+        // the layout, and every saved layout with it, unreadable here.
         let mut locked = false;
-        let mut order_locked = false;
         let mut hidden: Vec<&str> = Vec::new();
         if version == VERSION_OPTIONS {
             let mut options = 0;
@@ -560,11 +535,6 @@ impl Layout {
                         p.at += 2;
                         p.close()?;
                         locked = true;
-                    }
-                    Some(Tok::Atom("order-locked")) if !order_locked => {
-                        p.at += 2;
-                        p.close()?;
-                        order_locked = true;
                     }
                     Some(Tok::Atom("hidden")) if hidden.is_empty() => {
                         p.at += 2;
@@ -580,8 +550,13 @@ impl Layout {
                             return None;
                         }
                     }
-                    Some(Tok::Atom("locked" | "order-locked" | "hidden")) => return None,
-                    _ => break,
+                    Some(Tok::Atom("locked" | "hidden")) => return None,
+                    Some(Tok::Atom("slot" | "tabs" | "split")) => break,
+                    Some(Tok::Atom(name)) if valid_id(name) => {
+                        p.at += 2;
+                        p.skip_rest()?;
+                    }
+                    _ => return None,
                 }
                 options += 1;
             }
@@ -600,7 +575,6 @@ impl Layout {
         }
         let mut l = Layout::new(root);
         l.locked = locked;
-        l.order_locked = order_locked;
         l.hidden = hidden.iter().map(|h| h.to_string()).collect();
         l.refresh();
         Some(l)
@@ -1082,6 +1056,25 @@ impl<'t, 'a> Parser<'t, 'a> {
 
     fn close(&mut self) -> Option<()> {
         (self.next()? == Tok::Close).then_some(())
+    }
+
+    /// Passes over the rest of a form whose `(` and name were read, its own forms included, to
+    /// its `)`; at most `MAX_DEPTH` deep.
+    fn skip_rest(&mut self) -> Option<()> {
+        let mut depth = 1usize;
+        while depth > 0 {
+            match self.next()? {
+                Tok::Open => {
+                    depth += 1;
+                    if depth > MAX_DEPTH {
+                        return None;
+                    }
+                }
+                Tok::Close => depth -= 1,
+                Tok::Atom(_) => {}
+            }
+        }
+        Some(())
     }
 
     fn atom(&mut self) -> Option<&'a str> {

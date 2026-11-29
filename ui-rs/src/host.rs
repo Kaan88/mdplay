@@ -802,6 +802,20 @@ pub struct PlsMenuData {
     pub recycled: Vec<(u32, String)>,
 }
 
+/// `pls_menu_read` for the playlist a menu was asked for, `(index, name)` when it was clicked:
+/// `None`, with nothing built, when foobar2000's playlist at that index is no longer of that
+/// name (one was made, removed or moved before the menu could open, D-080).
+pub fn pls_menu_read_for(target: Option<(usize, &str)>) -> Option<PlsMenuData> {
+    if let Some((i, name)) = target {
+        let i32_i = i32::try_from(i).ok()?;
+        let now = read(|b, cap| unsafe { mdp_host_pls_name(i32_i, b, cap) })?;
+        if now != name {
+            return None;
+        }
+    }
+    Some(pls_menu_read(target.map(|(i, _)| i)))
+}
+
 /// Reads what the playlists' menu for playlist `target` (none: the empty part) shows. Builds the
 /// contents menu, which runs other components' code: never with the app borrowed.
 pub fn pls_menu_read(target: Option<usize>) -> PlsMenuData {
@@ -1201,8 +1215,12 @@ pub mod fake {
         pub pl_groups_raw: Option<Vec<i32>>,
         /// The script `pl_groups` was last asked with.
         pub pl_group_script: String,
-        /// The playlist menu the shim last built: kind, depth, flags, command id, label.
+        /// The playlist menu `ctx_build` builds: kind, depth, flags, command id, label.
         pub ctx_rows: Vec<FakeRow>,
+        /// The rows of the menu kept in the shim's one slot, whichever build filled it (the
+        /// playlist's, a main menu, the palette, a playlist's contents): what `ctx_row` reads and
+        /// `ctx_run` runs. The builds' sources (`ctx_rows`, `mm_menus`, `pls_ctx`) are left as set.
+        pub ctx_slot: Vec<FakeRow>,
         /// Makes `ctx_build` answer -1 and keep nothing.
         pub ctx_build_fails: bool,
         /// Makes `ctx_row` answer -1 for that row.
@@ -1211,8 +1229,8 @@ pub mod fake {
         pub ctx_gen: u32,
         /// The kept menu's generation, if one is kept.
         pub ctx_kept: Option<u32>,
-        /// The main menus' titles, and each one's rows as `ctx_rows` holds them; `mm_build` copies
-        /// the menu asked for into `ctx_rows`, as the shim keeps either kind in the one slot.
+        /// The main menus' titles, and each one's rows as `ctx_rows` holds them; `mm_build` keeps
+        /// the menu asked for in `ctx_slot`, as the shim keeps either kind in the one slot.
         pub mm_titles: Vec<String>,
         pub mm_menus: Vec<Vec<FakeRow>>,
         /// The picture bytes each playlist item answers with (an album's first item carries its
@@ -1262,7 +1280,7 @@ pub mod fake {
         pub pls_active: i32,
         pub pls_playing: i32,
         /// Each playlist's contents menu (D-080), as `ctx_rows` holds a menu; a playlist with no
-        /// entry, or no items, has none. `pls_ctx_build` copies it into `ctx_rows`.
+        /// entry, or no items, has none. `pls_ctx_build` keeps it in `ctx_slot`.
         pub pls_ctx: HashMap<usize, Vec<FakeRow>>,
         /// The locks' names, by playlist.
         pub pls_lock_names: HashMap<usize, String>,
@@ -1966,15 +1984,7 @@ pub mod fake {
                 .and_then(|k| h.pls_ctx.get(&k).cloned())
                 .unwrap_or_default()
         });
-        with(|h| h.ctx_rows = rows);
-        // The rest is the playlist menu's build: a new generation, the slot released and refilled.
-        let n = unsafe { mdp_host_ctx_build(view, generation) };
-        with(|h| {
-            if h.calls.last().is_some_and(|c| c.starts_with("ctx_build")) {
-                h.calls.pop();
-            }
-        });
-        n
+        keep(rows, generation)
     }
     pub unsafe fn mdp_host_pls_lock_name(i: i32, buf: *mut c_char, cap: i32) -> i32 {
         let name = with(|h| pls_at(h, i).and_then(|k| h.pls_lock_names.get(&k).cloned()));
@@ -2310,8 +2320,16 @@ pub mod fake {
         });
     }
     pub unsafe fn mdp_host_ctx_build(view: i32, generation: *mut u32) -> i32 {
-        with(|h| {
+        let rows = with(|h| {
             h.calls.push(format!("ctx_build {view}"));
+            h.ctx_rows.clone()
+        });
+        keep(rows, generation)
+    }
+    /// Every build's common part, as the shim's: a new generation, the slot released, then filled
+    /// with `rows` unless they are none (or `ctx_build_fails`).
+    fn keep(rows: Vec<FakeRow>, generation: *mut u32) -> i32 {
+        with(|h| {
             h.ctx_gen = h.ctx_gen.wrapping_add(1);
             if h.ctx_gen == 0 {
                 h.ctx_gen = 1;
@@ -2322,7 +2340,8 @@ pub mod fake {
                 // SAFETY: the wrapper passes room for one generation.
                 unsafe { generation.write(0) };
             }
-            if h.ctx_build_fails || h.ctx_rows.is_empty() {
+            h.ctx_slot.clear();
+            if h.ctx_build_fails || rows.is_empty() {
                 return if h.ctx_build_fails { -1 } else { 0 };
             }
             if !generation.is_null() {
@@ -2330,7 +2349,8 @@ pub mod fake {
                 unsafe { generation.write(h.ctx_gen) };
             }
             h.ctx_kept = Some(h.ctx_gen);
-            h.ctx_rows.len() as i32
+            h.ctx_slot = rows;
+            h.ctx_slot.len() as i32
         })
     }
     pub unsafe fn mdp_host_dui_count() -> i32 {
@@ -2487,16 +2507,7 @@ pub mod fake {
                 .and_then(|m| h.mm_menus.get(m).cloned())
                 .unwrap_or_default()
         });
-        with(|h| h.ctx_rows = rows);
-        // The rest is the playlist menu's build: a new generation, the slot released and refilled.
-        let n = unsafe { mdp_host_ctx_build(view, generation) };
-        with(|h| {
-            // Its call is the main menu's, not a playlist menu's.
-            if h.calls.last().is_some_and(|c| c.starts_with("ctx_build")) {
-                h.calls.pop();
-            }
-        });
-        n
+        keep(rows, generation)
     }
     pub unsafe fn mdp_host_mm_build_all(view: i32, generation: *mut u32) -> i32 {
         let rows = with(|h| {
@@ -2513,14 +2524,7 @@ pub mod fake {
             }
             rows
         });
-        with(|h| h.ctx_rows = rows);
-        let n = unsafe { mdp_host_ctx_build(view, generation) };
-        with(|h| {
-            if h.calls.last().is_some_and(|c| c.starts_with("ctx_build")) {
-                h.calls.pop();
-            }
-        });
-        n
+        keep(rows, generation)
     }
     pub unsafe fn mdp_host_ctx_row(
         i: i32,
@@ -2539,7 +2543,7 @@ pub mod fake {
             if h.ctx_row_fails == Some(i) {
                 return None;
             }
-            h.ctx_rows.get(i).cloned()
+            h.ctx_slot.get(i).cloned()
         });
         let Some((k, d, f, idv, text)) = row else {
             return -1;
@@ -2568,7 +2572,7 @@ pub mod fake {
             }
             h.ctx_kept = None;
             let command = h
-                .ctx_rows
+                .ctx_slot
                 .iter()
                 .any(|(k, _, _, i, _)| *k == CTX_COMMAND && *i == id);
             i32::from(command)

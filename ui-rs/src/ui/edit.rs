@@ -64,6 +64,7 @@ pub(super) fn grouping_menu(now: crate::playlist::view::Grouping, base: u32) -> 
                 // One grouping of several: the radio dot (D-063).
                 radio: true,
                 sep_before: k == 1,
+                access: None,
                 kind: Entry::Command(base + k as u32),
             })
             .collect(),
@@ -438,6 +439,7 @@ impl App {
             checked: false,
             radio: false,
             sep_before: sep,
+            access: None,
             kind: Entry::Command(id),
         };
         let free_list = |kind: u32| Level {
@@ -462,6 +464,7 @@ impl App {
             checked: false,
             radio: false,
             sep_before: sep,
+            access: None,
             kind: Entry::Sub(level),
         };
         // foobar2000's elements the tree does not show, a submenu per group, after mdplay's own.

@@ -688,6 +688,7 @@ impl App {
             // One of several: the toolkit's radio dot (D-063).
             radio: true,
             sep_before: sep,
+            access: None,
             kind: Entry::Command(id),
         };
         let sub = |label: &str, nodes: Vec<MenuNode>, sep: bool| MenuNode {
@@ -697,6 +698,7 @@ impl App {
             checked: false,
             radio: false,
             sep_before: sep,
+            access: None,
             kind: Entry::Sub(Level { nodes }),
         };
         match element {
@@ -805,6 +807,7 @@ impl App {
             // One of several: the toolkit's radio dot (D-063).
             radio: true,
             sep_before: sep,
+            access: None,
             kind: Entry::Command(id),
         };
         let nodes = self.follow_nodes(self.look.art_follows, &cmd);

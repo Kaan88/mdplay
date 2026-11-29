@@ -650,10 +650,16 @@ fn the_tabs_menu_makes_renames_and_removes_playlists() {
     }
     assert!(a.popup_open());
     a.apply_actions();
-    assert!(
-        !fake::with(|h| h.calls.iter().any(|c| c.starts_with("ctx"))),
-        "nothing of it is the shim's"
-    );
+    // The shim is asked for this playlist's contents menu (D-080) and for no track menu: the
+    // rows above it are mdplay's own.
+    let shim: Vec<String> = fake::with(|h| {
+        h.calls
+            .iter()
+            .filter(|c| c.starts_with("ctx") || c.starts_with("pls_ctx"))
+            .cloned()
+            .collect()
+    });
+    assert_eq!(shim, ["pls_ctx_build 1 0"]);
     // Default UI's tab menu, in its order, each with the access key it has there (D-080).
     assert_eq!(
         top_labels(&a),
@@ -666,7 +672,7 @@ fn the_tabs_menu_makes_renames_and_removes_playlists() {
             "&Save all playlists...",
             "Sa&ve playlist...",
             "&Load playlist...",
-            "Lo&ck reordering"
+            "Loc&k reordering"
         ]
     );
     // New: after the playlist it was opened on.
@@ -740,7 +746,7 @@ fn the_menu_on_the_empty_strip_or_a_locked_playlist_offers_only_what_can_be_done
             "&Add new playlist",
             "&Save all playlists...",
             "&Load playlist...",
-            "Lock &reordering"
+            "Loc&k reordering"
         ]
     );
     assert_eq!(enabled(&a), [true, true, true, true]);

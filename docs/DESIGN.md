@@ -1018,8 +1018,8 @@ no other event). `on_init` posts `MDP_EV_PLAYLISTS` before `MDP_EV_PLAYLIST` for
 reason. A rename is committed when another playlist made active scrolls the strip, and a press
 outside its visible part (`shown`) is not the field's. `MDP_EV_PLAYLISTS` runs it
 alone; other events through `refresh`. Input: `pls_mouse_down` (activate, start a press), `pls_drag_move`
-(the gap inside the strip or the list, filtered by `move_to`; never started while the layout's
-`order-locked` option is on, D-080), `pls_release` (`PlsMove`),
+(the gap inside the strip or the list, filtered by `move_to`; never started while the view's
+`reorder_locked` is on, D-080), `pls_release` (`PlsMove`),
 `middle_down`/`middle_up` (`PlsRemove` on the same playlist), `pls_double_click` (rename, or
 create on the empty part), `pls_wheel`, `pls_right_down`/`pls_right_up` and `open_pls_menu`
 (queues `PlsMenu`; the menu itself is below), `run_pls_menu`. The rename (`Rename`: the index, the field, its shared `FieldInput`
@@ -1081,19 +1081,23 @@ desktop (each popup's `HMENU` read through `MN_GETHMENU`; the reading script is 
   Default UI adds for a locked playlist (no component in the testbed installs one).
 
 **mdplay's menu** follows it (`pltabs.rs`, `pls_menu_level`): a tab's and the strip's rows as
-above in that order, with the same access keys (the cascade's automatic ones come out as Default
-UI's); a manager row's Activate, Rename, Remove, Create new, Restore ▸, then Lock reordering (one
+above in that order, with foobar2000's automatic access keys, Lock reordering's fixed to K
+(`Node::access`, placed before the automatic ones by `ctxmenu::auto_access_with`); a manager
+row's Activate, Rename, Remove, Create new, Restore ▸, then Lock reordering (one
 setting for the strip and the manager) and Contents ▸, Activate/Rename/Remove greyed below the
-rows. A playlist with a lock gets a checked row `Locked: <the lock's name>` that asks the
-lock to show its own interface (`playlist_lock::show_ui`). Left out: the manager's Cut, Copy and
+rows. A playlist with a lock gets a checked row `Locked: <the lock's name>` (`Locked` when
+the name cannot be read) that asks the lock to show its own interface (`playlist_lock::show_ui`). Left out: the manager's Cut, Copy and
 Paste of playlists. New is made after the playlist the menu was opened on, at the end from the
 empty part.
 
-How it opens: the right release queues `Action::PlsMenu { target, strip, x, y }`; `run_actions`
-(win.rs, and `apply_actions` in the tests) delivers latched events, calls `host::pls_menu_read`
-with the app unborrowed (it builds the contents menu, which runs other components' code; reads the
-lock's name and up to 64 removed playlists), then `show_pls_menu`, which refuses a playlist that
-went in between, builds the level, and keeps `PlsMenu { target, strip, contents, recycled }` in
+How it opens: the right release queues `Action::PlsMenu(PlsMenuAsk)`: the point, the strip or
+the manager, the playlist's index and name and `Playlists::edits` (a count of reads that changed
+the names or their order). `run_actions` (win.rs, and `apply_actions` in the tests) delivers
+latched events, calls `host::pls_menu_read_for` with the app unborrowed (`None`, nothing built,
+when foobar2000's playlist at that index has another name; else it builds the contents menu,
+which runs other components' code, and reads the lock's name and up to 64 removed playlists),
+then `show_pls_menu`, which refuses when the edit count or the name no longer match, builds the
+level, and keeps `PlsMenu { target, strip, contents, recycled }` in
 `pls_menu`. The contents menu lives in the shim's one kept slot under its generation: its rows'
 ids carry `CMD_CONTENTS` (bit 31) and run as `CtxRun`; closing the menu, choosing one of mdplay's
 rows, or another menu taking its place (`forget_pls_menu`) queues `CtxClose`; rows that do not
@@ -1101,9 +1105,11 @@ make a menu are let go of at once. mdplay's own rows queue `PlsActivate`, `PlsCr
 `PlsRemove`, `PlsMove(i, i - 1)`/`PlsMove(i, i + 2)`, `PlsSave`, `PlsSaveAll`, `PlsLoad`,
 `PlsRestore(id)` (by foobar2000's recycler id, not its place), `PlsRecycledClear`,
 `PlsLockShow`; the dialogs and the lock's interface release mdplay's mouse capture first, as any
-third-party command does. Lock reordering is the layout's `(order-locked)` option, changed as
-D-072's lock is (`change_options`: saved outside the mode, an undo step in it). `MenuKey::Playlists(gen)`
-is still its entrance.
+third-party command does. Lock reordering is `View::reorder_locked` (the playlist view's stored
+text, key `playlists-order`), saved at once with `view_set`; Move left and Move right are greyed
+and refused while it is on. `MenuKey::Playlists(gen)` is still its entrance. Any other menu put in
+`ctx` (`show_context_menu`, `show_bar_menu`, the pane's, the header's, the toolbar's) clears
+`pls_menu`, so its choice is never routed to `run_pls_menu`.
 
 The shim (`host.cpp`): `mdp_host_pls_*` over `playlist_manager`. `locks` answers
 `pure.h`'s `pls_lock_bits`: what the lock refuses, and `MDP_PLS_LOCKED` whenever one is present.

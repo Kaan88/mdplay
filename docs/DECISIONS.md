@@ -2532,26 +2532,54 @@ locks say"); D-037 stands otherwise. The owner: "Can't lock a playlist from nati
   through its own commands, which reach a playlist's menu through the contents menu, mdplay's now
   as Default UI's. Default UI's one "lock" row is Lock reordering, which stops tabs being dragged.
   So the owner's report is answered by both: whichever lock was meant, it is now in mdplay's menu.
-- **mdplay's menu** has those rows in that order and with the same access keys, built by mdplay
-  and drawn by its cascade (as D-020 does for the track menu); the contents menu is built by the
-  shim into the menu slot D-020 keeps, when the menu opens, never before. Rename, Remove and New
-  keep their behaviour; their order and names are now Default UI's.
+- **mdplay's menu** has those rows in that order, built by mdplay and drawn by its cascade (as
+  D-020 does for the track menu); the contents menu is built by the shim into the menu slot D-020
+  keeps, when the menu opens, never before. Rename, Remove and New keep their behaviour; their
+  order and names are now Default UI's. Access keys follow foobar2000's automatic rule (as the
+  cascade marks every menu it draws; Default UI's own keys were not compared), except Lock
+  reordering's, fixed to K so it is one key in the tab's, the empty strip's and the manager's
+  menus.
+- **A menu is for the playlist that was clicked.** The click records the playlist's index, its
+  name and the list's count of edits; the menu is not opened when foobar2000's playlist at that
+  index has another name (nothing is built for it), or when mdplay has read an edit of the list
+  (a playlist made, removed, renamed or moved) in between.
 - **A locked playlist shows it twice:** a padlock at the end of its tab and before its manager
   row's count (whatever the lock refuses), and, in its menu, a checked row `Locked: <the lock's
-  name>` that opens the lock's own interface. Chosen over a check alone because the tab shows it
-  without opening anything; the check row is where the lock can be reached.
-- **Lock reordering** is a layout option, `(order-locked)` (layout text version 2, as D-072's
-  `(locked)`), one setting for the tabs and the manager rows, offered in both menus (Default UI
-  has it on the tabs only). A press still activates; nothing is dragged.
+  name>` (`Locked` when the name cannot be read) that opens the lock's own interface. Chosen over
+  a check alone because the tab shows it without opening anything; the check row is where the
+  lock can be reached.
+- **Lock reordering** is a setting of its own, kept with the playlist view's choices (D-059's
+  text, the key `playlists-order`, written only when on), one setting for the tabs and the
+  manager rows, offered in both menus (Default UI has it on the tabs only). A press still
+  activates; nothing is dragged; Move left and Move right are greyed while it is on (whether
+  Default UI greys them was not checked: Default UI is not run in a testbed without the
+  coordinator). Not in the layout, as this branch first had it (`(order-locked)`): a saved
+  layout, a layout file or a reset would have turned it on or off, and turning it on made the
+  layout stop matching its saved layout.
+- **A layout option this version does not know** is passed over from now on, not refused
+  (`Layout::parse`: `(name ...)` before the tree whose name is no node's, nested forms included;
+  not written back). Builds from D-070 up to this one refuse such a layout; their
+  `Presets::parse` then reads the whole list of saved layouts as unreadable, shows none, and the
+  next save writes the list without them. Only this branch's first build wrote one
+  (`(order-locked)`, never released); a layout or a saved-layout list it saved and an older build
+  opens is lost in that way.
 - **Left out:** the manager's Cut, Copy and Paste of whole playlists (foobar2000 has no SDK call
   for its playlist clipboard; mdplay would need a format of its own).
-- **Cost:** nothing at rest or at start. Opening the menu builds the contents menu once: 46 rows in
-  11.5 ms the first time in a testbed's foobar2000 (12 items), 7.4 ms the second, then 0.32 to
-  0.41 ms; one string read per removed playlist (64 at most) and the lock's name. The DLL is about
-  34 KB larger than the main checkout's (not a clean baseline). No new dependency.
+- **Cost:** nothing at rest or at start. Opening the menu builds the contents menu once, on the
+  main thread (copying the playlist's handles and asking every context menu item about them):
+  46 rows in 11.5 ms the first time in a testbed's foobar2000 (12 items), 7.4 ms the second, then
+  0.32 to 0.41 ms; 10 000 items 6.1 ms the first time, then 1.1 to 1.2 ms; 100 000 items 4.9 to
+  5.7 ms (three opens each, testbed, `MDPLAY_LOG_TIMING`). Those playlists hold one file over and
+  over; 100 000 distinct files were not measured, and an item that inspects each track (a tag
+  read, a path check) could cost more there. Within a menu's open, so it is built when the menu
+  opens rather than when its submenu does. One string read per removed playlist (64 at most) and
+  the lock's name. The DLL is about 34 KB larger than the main checkout's (not a clean baseline).
+  No new dependency.
 
 Would change it: the owner wanting mdplay to lock playlists itself (a `playlist_lock` of its own,
-kept across restarts), the playlists' Cut/Copy/Paste, or Lock reordering per view.
+kept across restarts), the playlists' Cut/Copy/Paste, Lock reordering per view, or a playlist
+of many distinct files whose contents menu is slow to build (then it is built when its submenu
+first opens).
 
 ## D-081. foobar2000's Console and Properties are not hosted by default
 

@@ -96,12 +96,7 @@ pub enum Action {
     PlsSend(usize),
     /// Read what the playlists' menu shows for a playlist (none: the empty part), in the strip
     /// or the manager, and open it at a logical point (D-080).
-    PlsMenu {
-        target: Option<usize>,
-        strip: bool,
-        x: f32,
-        y: f32,
-    },
+    PlsMenu(pltabs::PlsMenuAsk),
     /// Save a playlist to a file, foobar2000's dialog (D-080).
     PlsSave(usize),
     /// foobar2000's Save all playlists... and Load playlist... (D-080).
@@ -3500,16 +3495,12 @@ impl App {
                     Action::PlsSend(i) => {
                         host::pls_send(*i);
                     }
-                    Action::PlsMenu {
-                        target,
-                        strip,
-                        x,
-                        y,
-                    } => {
-                        let data = host::pls_menu_read(*target);
-                        let generation = data.contents.as_ref().map_or(0, |c| c.0);
-                        if !self.show_pls_menu(*target, *strip, *x, *y, data) && generation != 0 {
-                            host::ctx_close(generation);
+                    Action::PlsMenu(ask) => {
+                        if let Some(data) = host::pls_menu_read_for(ask.named()) {
+                            let generation = data.contents.as_ref().map_or(0, |c| c.0);
+                            if !self.show_pls_menu(ask, data) && generation != 0 {
+                                host::ctx_close(generation);
+                            }
                         }
                     }
                     Action::PlsSave(i) => {

@@ -75,6 +75,26 @@ pub(super) struct PlsView {
     pub(super) renaming: Option<(bool, usize)>,
 }
 
+/// A playlists' menu asked for and not yet open (D-080): where, for which playlist as it was
+/// when clicked (its index, its name, and the list's edit count then), so a change before it opens
+/// is refused rather than shown for another playlist.
+#[derive(Clone, Debug)]
+pub struct PlsMenuAsk {
+    pub(super) target: Option<usize>,
+    pub(super) strip: bool,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    name: String,
+    edits: u32,
+}
+
+impl PlsMenuAsk {
+    /// The playlist as the shim is asked to check it: index and name.
+    pub fn named(&self) -> Option<(usize, &str)> {
+        self.target.map(|i| (i, self.name.as_str()))
+    }
+}
+
 /// The playlists' menu while it is open (D-080).
 #[derive(Debug)]
 pub(super) struct PlsMenu {
@@ -114,6 +134,7 @@ fn pls_cmd(label: &str, enabled: bool, checked: bool, id: u32, sep: bool) -> Men
         checked,
         radio: false,
         sep_before: sep,
+        access: None,
         kind: Entry::Command(id),
     }
 }
@@ -126,6 +147,7 @@ fn pls_sub(label: &str, level: Level, sep: bool) -> MenuNode {
         checked: false,
         radio: false,
         sep_before: sep,
+        access: None,
         kind: Entry::Sub(level),
     }
 }
@@ -346,7 +368,7 @@ impl App {
         };
         if !p.started {
             // Lock reordering (D-080): a press activates, and never becomes a move.
-            if self.lay.order_locked() {
+            if self.view.reorder_locked {
                 return true;
             }
             let (dx, dy) = (x - p.from.0, y - p.from.1);
@@ -527,12 +549,18 @@ impl App {
     /// part): what foobar2000 adds to it (the contents menu, the lock, the removed playlists) is
     /// read with the app unborrowed, then `show_pls_menu` opens it (D-080).
     pub(super) fn open_pls_menu(&mut self, target: Option<usize>, strip: bool, x: f32, y: f32) {
-        self.pending.push(Action::PlsMenu {
+        let name = target
+            .and_then(|i| self.playlists.get(i))
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        self.pending.push(Action::PlsMenu(PlsMenuAsk {
             target,
             strip,
             x,
             y,
-        });
+            name,
+            edits: self.playlists.edits(),
+        }));
         self.dirty = true;
     }
 
@@ -554,10 +582,12 @@ impl App {
                 nodes.push(pls_cmd("Rename playlist", rename, false, CMD_RENAME, false));
                 nodes.push(pls_cmd("Remove playlist", remove, false, CMD_REMOVE, false));
                 nodes.push(pls_cmd("Add new playlist", true, false, CMD_NEW, false));
-                nodes.push(pls_cmd("Move left", i > 0, false, CMD_LEFT, true));
+                // Greyed too while the order is locked: a lock that a menu row walks round is none.
+                let free = !self.view.reorder_locked;
+                nodes.push(pls_cmd("Move left", free && i > 0, false, CMD_LEFT, true));
                 nodes.push(pls_cmd(
                     "Move right",
-                    i + 1 < pls.count(),
+                    free && i + 1 < pls.count(),
                     false,
                     CMD_RIGHT,
                     false,
@@ -598,23 +628,28 @@ impl App {
                 .push(pls_cmd("Clear history", true, false, CMD_CLEAR, true));
             nodes.push(pls_sub("Restore", level, !strip));
         }
-        nodes.push(pls_cmd(
+        let mut order = pls_cmd(
             "Lock reordering",
             true,
-            self.lay.order_locked(),
+            self.view.reorder_locked,
             CMD_ORDER_LOCK,
             true,
-        ));
-        // The lock a component put on it: checked, and its row opens the lock's own interface.
-        let lock = target.and(data.lock.as_ref());
+        );
+        // One key in the strip's, the empty part's and the manager's menus alike, whatever the
+        // rows around it take: K, which no other row of them uses.
+        order.access = Some(b'k');
+        nodes.push(order);
+        // The lock a component put on it: checked, and its row opens the lock's own interface. A
+        // lock whose name cannot be read is still shown, as the padlock on its tab shows it.
+        let marked = info.is_some_and(|p| p.locks & host::PLS_LOCKED != 0);
+        let lock = target.and(data.lock.as_deref()).or(marked.then_some(""));
         if let Some(name) = lock {
-            nodes.push(pls_cmd(
-                &format!("Locked: {name}"),
-                true,
-                true,
-                CMD_LOCK_SHOW,
-                true,
-            ));
+            let label = if name.is_empty() {
+                "Locked".to_string()
+            } else {
+                format!("Locked: {name}")
+            };
+            nodes.push(pls_cmd(&label, true, true, CMD_LOCK_SHOW, true));
         }
         let mut contents = false;
         if let (Some(p), Some((_, rows))) = (info, data.contents.as_ref())
@@ -634,16 +669,23 @@ impl App {
 
     /// Opens the playlists' menu with what foobar2000 gave for it. False when it was not opened
     /// (the playlist is gone, or nothing could be shown): the caller releases the contents menu.
-    pub fn show_pls_menu(
-        &mut self,
-        target: Option<usize>,
-        strip: bool,
-        x: f32,
-        y: f32,
-        data: host::PlsMenuData,
-    ) -> bool {
-        // A change between the click and now may have taken the playlist away.
-        if target.is_some_and(|i| i >= self.playlists.count()) {
+    pub fn show_pls_menu(&mut self, ask: &PlsMenuAsk, data: host::PlsMenuData) -> bool {
+        let PlsMenuAsk {
+            target,
+            strip,
+            x,
+            y,
+            ..
+        } = *ask;
+        // A change between the click and now (a playlist made, removed, renamed or moved) may
+        // have put another playlist at that index: the menu is not shown for it.
+        if target.is_some()
+            && (self.playlists.edits() != ask.edits
+                || target
+                    .and_then(|i| self.playlists.get(i))
+                    .map(|p| p.name.as_str())
+                    != Some(ask.name.as_str()))
+        {
             return false;
         }
         let (level, contents) = self.pls_menu_level(target, strip, &data);
@@ -718,16 +760,21 @@ impl App {
             (CMD_RENAME, Some(i)) => self.start_rename(i, strip),
             (CMD_REMOVE, Some(i)) => self.pending.push(Action::PlsRemove(i)),
             (CMD_ACTIVATE, Some(i)) => self.pending.push(Action::PlsActivate(i)),
-            (CMD_LEFT, Some(i)) if i > 0 => self.pending.push(Action::PlsMove(i, i - 1)),
-            (CMD_RIGHT, Some(i)) if i + 1 < count => self.pending.push(Action::PlsMove(i, i + 2)),
+            (CMD_LEFT, Some(i)) if i > 0 && !self.view.reorder_locked => {
+                self.pending.push(Action::PlsMove(i, i - 1))
+            }
+            (CMD_RIGHT, Some(i)) if i + 1 < count && !self.view.reorder_locked => {
+                self.pending.push(Action::PlsMove(i, i + 2))
+            }
             (CMD_SAVE_ALL, _) => self.pending.push(Action::PlsSaveAll),
             (CMD_SAVE, Some(i)) => self.pending.push(Action::PlsSave(i)),
             (CMD_LOAD, _) => self.pending.push(Action::PlsLoad),
             (CMD_CLEAR, _) => self.pending.push(Action::PlsRecycledClear),
             (CMD_LOCK_SHOW, Some(i)) => self.pending.push(Action::PlsLockShow(i)),
             (CMD_ORDER_LOCK, _) => {
-                let on = !self.lay.order_locked();
-                self.change_options(|l| l.set_order_locked(on));
+                let on = !self.view.reorder_locked;
+                self.view.reorder_locked = on;
+                host::view_set(&self.view.to_text());
                 // A press held on a tab or a row does not start moving any more.
                 if on {
                     self.pls_press = None;

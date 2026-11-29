@@ -169,6 +169,7 @@ impl App {
             checked: false,
             radio: false,
             sep_before: sep,
+            access: None,
             kind,
         };
         let any = self.playlist.count() > 1;

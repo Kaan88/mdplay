@@ -1843,9 +1843,7 @@ fn render_every_shot() {
             })
             .collect();
     });
-    let mut locked = a.lay.clone();
-    locked.set_order_locked(true);
-    a.set_layout(locked);
+    a.view.reorder_locked = true;
     a.refresh();
     a.paint();
     let t = tab_of(&a, 1);

@@ -11,6 +11,9 @@ pub const MAX_TEXT: usize = 4096;
 const NAME: &str = "mdplay-view";
 const VERSION: u32 = 1;
 const GROUP_KEY: &str = "group";
+/// Lock reordering's key and its one value (D-080); any other value is kept as an unknown key.
+const REORDER_KEY: &str = "playlists-order";
+const LOCKED: &str = "locked";
 
 /// How the rows are grouped under headers: Default UI's presets. Each is one title-format script,
 /// formatted from an item's own info; a group is a run of items whose script formats the same,
@@ -85,6 +88,10 @@ impl Grouping {
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub grouping: Grouping,
+    /// The playlist tabs and the manager's rows are not dragged to reorder the playlists, and
+    /// their menus' Move left and Move right are greyed (D-080): Default UI's Lock reordering. A
+    /// setting of its own, not the layout's, so a saved layout, an import or a reset leaves it.
+    pub reorder_locked: bool,
     /// A `group` value this version does not know (a newer mdplay's preset), written back as it
     /// came while the grouping is not chosen here; the view groups by the default meanwhile.
     unknown_group: Option<String>,
@@ -96,6 +103,7 @@ impl Default for View {
     fn default() -> View {
         View {
             grouping: Grouping::ArtistAlbum,
+            reorder_locked: false,
             unknown_group: None,
             extra: Vec::new(),
         }
@@ -110,6 +118,10 @@ impl View {
             None => self.grouping.key().to_string(),
         };
         let mut pairs = vec![(GROUP_KEY.to_string(), group)];
+        // Written only when on, so the text of a view that never set it is as it was.
+        if self.reorder_locked {
+            pairs.push((REORDER_KEY.to_string(), LOCKED.to_string()));
+        }
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
     }
@@ -137,6 +149,8 @@ impl View {
                     Some(g) => view.grouping = *g,
                     None => view.unknown_group = Some(v),
                 }
+            } else if k == REORDER_KEY && v.trim() == LOCKED {
+                view.reorder_locked = true;
             } else if view.extra.len() < 32 {
                 view.extra.push((k, v));
             }

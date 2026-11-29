@@ -2154,3 +2154,21 @@ fn a_changed_grouping_still_building_draws_flat_not_the_old_headers() {
         "the same key's map is kept while it rebuilds"
     );
 }
+
+#[test]
+fn lock_reordering_is_kept_in_the_view_text_only_when_on() {
+    let v = view::View::parse("");
+    assert!(!v.reorder_locked);
+    let plain = v.to_text();
+    assert!(!plain.contains("playlists-order"), "{plain}");
+    let mut on = v.clone();
+    on.reorder_locked = true;
+    let text = on.to_text();
+    let back = view::View::parse(&text);
+    assert!(back.reorder_locked);
+    assert_eq!(back.to_text(), text);
+    // Off again: the text is as it was before, byte for byte.
+    let mut off = back.clone();
+    off.reorder_locked = false;
+    assert_eq!(off.to_text(), plain);
+}
