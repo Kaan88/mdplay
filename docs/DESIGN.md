@@ -1376,46 +1376,86 @@ theme and its fonts alive: foobar2000 may still hold them, and no cycle runs aft
 foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
 `c8a54f61-2b7d-4e93-910c-5a6e24f83bd7`); nothing in mdplay names it.
 
-## The spectrum and peak meter
+## The visualizer
 
-D-040. `spectrum.rs` (pure: the bands, the levels and their motion, the drawing) and `ui/vis.rs`
-(when it reads and paints); the shim's side is `component/src/vis.cpp`.
+D-141 to D-149 (D-040's look and motion stand as its default style). The analysis is
+`ui-rs/src/vispro/` (pure); the pane is `spectrum.rs` (the levels and their motion),
+`spectrum/view.rs` (the views), `spectrum/spectrogram.rs`, `spectrum/settings.rs`; the window's
+side is `ui/vis.rs` (when it reads and paints) and `ui/vismenu.rs` (its menu and hover); the
+shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the tap).
 
-- **The read** (`host::vis_read`, `mdp_host_vis_read`): the stream is made at the first read
-  (`KStreamFlagNewFFT`); `get_absolute_time`, then `get_spectrum_absolute` with `MDP_VIS_FFT`
-  (2048) gives 1024 bins per channel, folded to the loudest (`pure.h` `vis_bins`, NaN and
-  infinities as nothing, clamped to 1), and `get_chunk_absolute` over the last `MDP_VIS_PEAK_S`
-  (1/30 s) gives each channel's peak (`vis_peaks`; mono gives both). The rate comes back with them.
-  `mdp_host_vis_close` releases the stream; so does the shim's shutdown.
-- **The bands** (`spectrum::bands`): bar `b` covers 30 Hz × (16000/30)^(b/48) to the next; its
-  level is the loudest bin from the one its start falls in to the one past its end, in dB between
-  -72 and -12 (`db_level`). Bars above half the rate stay empty. The meters are each peak in dB
-  between -48 and 0.
-- **The levels** (`spectrum::Levels::step`): each frame steps the bars, caps and meters toward the
-  target (or toward nothing) by the prototype's rates, `dt` held to 0..0.05 s; it answers whether
-  anything is still above 0.001.
-- **The frames** (`App::vis_next`, `vis_frame`): due every `FRAME_MS` (16, D-043) while the pane
-  shows (`vis::shown_rect`: a split's slot, or the active tab's page) and it plays or still moves;
-  not in Layout Editing Mode. The frames are shared (`moving.next` is the earliest of the animator,
-  the row drag, the spectrum and the seek bar), so a frame earlier than the slack (half the
-  display's period) is not a step. The rise is by time (`RISE_HZ`), the same at any rate. A step
-  that leaves the drawn levels (bars, caps, meters and theirs) as they were marks nothing to paint
-  and sets `moving.next` to the spectrum's next frame (or the seek bar's step, if sooner) itself.
-  At rest the frames stop and the stream is let go (`vis_rest`, `vis_close`).
-- **The pane alone** (`vis_alone`): when only the spectrum's frame waits (nothing animating, no
-  popup (the Look dialog is one), drag, rename, split hover or Layout Editing Mode), `paint` paints
-  just the pane (`paint_vis`, clipped): the spectrum, then with Cards `card_over` on what holds it
-  (`vis::shown_rect` gives the slot or the whole stack), then `cast_shadows`, then the backdrop's
-  marks inside the pane (`frost::mark_chrome_within`), the order of a whole paint, so the pixels
-  and their alpha are the same. `win.rs` invalidates just its device rectangle (`vis_dirty_px`),
-  and `blit_frosted` keys and sends only the frosted parts inside the paint's update rectangle
-  (`area_in_paint`). Any other change paints the window whole, the spectrum with it.
-- **The drawing** (`spectrum::paint`, as `drawSpec`): the page, in every depth; the canvas 16 px
-  in from the sides and 10 from the top and bottom; bars in the accent at 0.9, top corners of half
-  the look's radius up to 3 and square feet (`stand`), caps 2 px in the muted colour at 0.75; 30,
-  100, 1k and 10k under them at 10 px, where they fall on the scale; at the right a 40 px column with the L and R meters
-  (9 px wide, 14 apart) on a track of 6% white (dark) or black (light), filled in the accent, with
-  muted caps.
+- **The read** (`host::vis_pcm`, `mdp_host_vis_pcm`): each frame while the pane shows and it
+  plays, the audio heard since the last read, as interleaved floats with its rate, channels,
+  channel mask, a track counter, an epoch (a seek, a stop, a restart), a gap flag, the track's
+  time at the first frame and the ReplayGain scale that was divided out. After DSP it is
+  foobar2000's visualisation stream read by sample-exact times from the last read's end
+  (`pure.h` `vis_plan`: a restart 0.2 s back, a gap past 2.5 s, the cap). Before DSP it is the
+  tap's ring (`read_tap`), each chunk held until the playing position reaches it (`tap_clock`:
+  a flush's run from the seek told, a start's or a gapless track's from 0 once the new track is
+  told); the tap is used when it is first in the chain and running (the chain read at most once
+  a second), the stream otherwise, with `MDP_VIS_TAP_LATE` when it is in the chain but not first.
+  The play callbacks (`host.cpp`) tell `vis.cpp` of new tracks (ReplayGain scale read then, "by
+  playback order" resolved by the order's name), seeks and stops.
+- **The tap** (`tap.cpp`, "mdplay tap"): returns every chunk untouched; while a read before DSP
+  happened in the last 2 s it copies the chunk into `g_tap_ring` (2^20 floats, 1024 heads, made
+  at the first such read) with its run (epoch, reason), its frames since the run began and the
+  track's ReplayGain scale; a chunk with no room is dropped and the next marked a gap.
+- **The worker** (`vispro/worker.rs`): one thread, started at the first read, parked while
+  nothing comes, its loop under `catch_unwind`; `push` copies a read into its inbox (a second at
+  most waiting, else a gap), `take` copies out the latest output and appends the spectrogram's
+  columns. `Worker::inline` runs the engine on the caller's thread (tests, shots).
+- **The engine** (`vispro/engine.rs`): per channel a history of the transform's length (8192 at
+  48 kHz by default, doubled at 88.2/96 and 176.4/192, `fft_size`); an analysis every
+  `rate / analyses` samples by a fractional counter (60 a second by default): periodic Hann,
+  `fft::RealFft` (own radix-2, f32), bin powers `(4|X|/n)²` averaged over the channels (Stereo)
+  or of Left, Right, (L+R)/2, (L−R)/2; each bar's band power (`bands::layout`, `band_power`:
+  log-spaced, at least four bins wide, the partial bins weighed, over the window's noise
+  bandwidth) in dBFS; the spectrogram's rows the same way, the loudest of the column's analyses,
+  a column every `rate / px_per_s` samples as half-dB bytes; the first two channels' peaks over
+  a 60th of a second; every sample into `loudness::Meter`. A new rate, channel count or mask
+  starts everything again; a new track starts the meter; a new epoch or a gap empties the history
+  and marks the meter partial.
+- **The meter** (`vispro/loudness.rs`): BS.1770-4 K weighting at any rate, channel weights from
+  the mask, 10 ms sub-blocks into a ring of 300; M over the last 40 and S over the last 300 at
+  each; a gating block every 10 into a 0.1 LU histogram (count and energy), an S value every 10
+  into a 0.05 LU one; integrated with the -70 and -10 LU gates, LRA as Tech 3342 from the second;
+  M max, S max, the true peak (`truepeak.rs`, a polyphase interpolator, 4x to 88.2 kHz, 2x to
+  176.4), PSR over the last 3 s and DR14 (`dr.rs`, 3 s blocks into a histogram).
+- **The levels** (`spectrum::Levels`, up to 256 bars): `bar_levels` maps the bands between the
+  range with the tilt; the column's two bars are M and S on -46 to -6 LUFS (`view::lufs_level`)
+  or the L and R peaks; `step_with` moves them with the settings' motion (D-040's by default).
+- **The frames** (`App::vis_next`, `vis_frame`): due at the display's period or the cap's
+  (`capped_period`), aimed 1.5 ms before DWM's next vertical blank when the window's monitor runs
+  at DWM's rate (`on_grid`, the grid set by `win.rs` `sync_period` and read again every 5 s while
+  frames run); a frame earlier than half the display's period before is not a step. Each step
+  reads, takes the output, lays new columns into the spectrogram's picture (`vis_picture`: its
+  size follows the plot in device pixels and the analysis its rows), refreshes the figures shown
+  at most every 100 ms (`READOUT_EVERY`), and works out what changed (`view::changed`: the bars
+  that moved between their lowest and highest tops and caps, the column, the plot when the
+  picture changed, the pane when the note changed). With nothing changed it paints nothing and
+  asks for the next frame itself. At rest the frames stop and the stream is let go.
+- **The pane alone** (`vis_alone`, `paint_vis`): as D-040's, but clipped to what changed, out to
+  whole device pixels (`vis_paint_rect`), and only that is sent (`vis_dirty_px`).
+- **The drawing** (`view::paint_pane`): the page; the canvas 16 px in, 10 down (the prototype's);
+  the main view (`MAIN_VIEWS`: `Bars`, `Spectrogram`) over the plot and the column (`COLUMNS`:
+  `Loudness`, 118 px; `Peaks`, D-040's 40 px) at the right, 14 apart; the note over the plot; the
+  hover readout last. The bars: D-040's, the grid at the labels' frequencies and every 12 dB
+  when on. The loudness column: the M and S bars on a 6% track with the meters' caps, a target
+  line when set, and M, S, I, LRA and the badge (DR, or PSR and TP) right-aligned, a tilde and the
+  muted colour on what is partial, a dash below -99 or with nothing measured. The spectrogram:
+  the picture's filled columns at the plot's right, 100, 1k and 10k on backings at the left,
+  seconds back under it.
+- **Settings** (`spectrum/settings.rs` `VisSettings`): read and written as `vis-*` keys of the
+  look (`Look::vis`; only what differs from the default is written; `apply_vis_look` makes them
+  the pane's, `vis_settings_changed` tells the worker, lays out the bars, lets the picture go).
+  The menu (`ui/vismenu.rs`): a right press and release on the pane (not its tab) opens `nodes`
+  as the panes' cascade; a choice goes through `pane_command` to `vis_command`, which saves the
+  look and applies it. The hover (`vis_hover`): the pointer over the pane, with no press, popup or
+  editing, paints the window whole with `view::hover_text` (the band's or row's frequency, the
+  nearest note and cents, the level, and on the spectrogram how long ago).
+- **The timing log** (`MDPLAY_LOG_TIMING`): the stream's first read; the latency check's line
+  (`mdplay: visualizer click at T s shown at position P s: X ms`) for a file of silence with a
+  click a second; every 2 s of frames, their intervals' percentiles.
 
 ## The status bar
 

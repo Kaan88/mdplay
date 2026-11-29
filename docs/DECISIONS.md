@@ -2855,3 +2855,38 @@ dropped and the track's figures marked partial.
 
 Would change it: the owner preferring mdplay to put the tap in the chain itself, or a reason to
 read before ReplayGain without dividing it out.
+
+## D-150. The visualizer's cost, measured: what playing at the display's rate costs
+
+**2026-11-29.** Phase 8. `measure.ps1 -Seconds 20` in a testbed of its own, the Spectrum tab
+shown, the silent test file (rule 7: so the bars do not move and the pane paints nothing; what
+it measures is the reads, the analysis on the worker and the frames), a 144 Hz display; `main`
+9aa36ee as before.
+
+| State | Before (D-043's spectrum) | After, at the display's 144 Hz | After, capped at 60 |
+|---|---|---|---|
+| Stopped | 0 ms | 0 ms | 0 ms |
+| Playing | 281 ms (1.41%) | 734 ms (3.67%) | 766 ms (3.83%) |
+| Paused | 16 ms | 16 ms | 0 ms |
+| Playing, minimized | 62 ms | 31 ms | 62 ms |
+| Stopped, minimized | 0 ms | 0 ms | 0 ms |
+| Private memory playing | 22.4 MiB | 23.1 MiB | 23.7 MiB |
+| Private memory stopped, minimized | 15.8 MiB | 17.7 MiB | 17.4 MiB |
+
+- **No CPU at rest** (D-011): stopped, paused and minimized are as before.
+- **Playing costs about 2.3% of a core more**, the same at 60 frames a second as at 144: it is
+  the analysis (60 transforms of 8192 points a second on two channels and the meter, D-142's
+  timing says about 2.4%), not the frames. On real audio the pane also paints what moved, which
+  these runs cannot show (the shot runner: 0.93 to 2.24 ms for the whole window, a frame of the
+  pane alone less). Not measured: real audio's paint cost at 144 Hz (rule 7).
+- **Memory**: +0.7 to 1.3 MiB playing; +1.6 to 1.9 MiB stopped after playing (the worker's
+  engine and buffers are kept once made); +4 MiB more while the tap's ring is in use (before DSP
+  chosen).
+- **Startup**: nothing at start (the worker and the stream are made at the first read): `ui_init`
+  12.0 ms in the testbed's log against 11.5 to 12.1 before; not measured with `vs-dui.ps1`.
+- **Frames** (the timing log, 144 Hz, the grid on): 284 to 289 frames in 2 s, intervals p10
+  5.1 to 5.6 ms, p50 7.0, p90 8.2 to 10.4, the longest 10.2 to 21.9 ms.
+- **The DLL**: 5172 KB against 4958.
+
+Would change it: the owner finding 2.3% of a core while playing too much (then 30 analyses a
+second, or 4096 points, each about half; or a faster FFT, D-141).

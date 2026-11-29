@@ -175,6 +175,11 @@ The owner's look from `mockup/html`, as a setting with their choice as the defau
 - [x] Feed them mdplay's theme through the element callback (colours, fonts, dark mode), so they match (D-039)
 - [x] Built-in spectrum and peak meter drawn with the Painter (Wine-safe replacements for Direct2D visualisations) (D-040)
 - [x] The owner's current WebView panels keep working as-is at this point (D-041; foo_webview2 hosted; off-screen testbed, on screen unverified)
+- [x] Visualizer: the owner's visualizer_pro made native (D-140 to D-149): its own analysis of the audio heard
+      (after DSP from the stream, before DSP from "mdplay tap"), bars by band power, a BS.1770 / EBU R 128 loudness
+      column, a spectrogram, the display's rate aimed at the blank, its settings in the look and the pane's menu
+- [ ] Visualizer, on screen: the owner looks (a 1 kHz -20 dBFS tone sits on -20, a sweep draws a straight line,
+      smoothness at the monitor's rate) and puts mdplay tap first in the DSP chain to see before DSP
 
 ### 5. mdplay WebView element (better visualizer feed): dropped (D-041), foo_webview2 is hosted instead
 Kept as a record of what was dropped, not to be built:

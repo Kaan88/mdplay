@@ -16,6 +16,14 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Changed
 
+- The Spectrum pane is now a visualizer of mdplay's own (D-140 to D-149): it analyses the audio
+  heard itself, every sample once, after the DSP chain (foobar2000's stream) or before it (add the
+  new "mdplay tap" DSP first in the chain). Its bars read each band's level in dBFS; a loudness
+  column (EBU R 128: momentary, short-term, integrated, LRA, DR or PSR and true peak, measured before
+  ReplayGain) takes the L and R meters' place; a spectrogram is a view of its own. It runs at the
+  display's rate, its frames aimed at the refresh, with a cap; a right click on the pane sets it, and
+  the settings are kept in the look. Saved layouts naming the Spectrum keep it.
+
 - The status bar shows the active playlist's count and total time, or the selection's when
   at least two items are selected. It marks locked playlists, Stop after current and a
   non-default playback order not visible in the toolbar. Look > Status bar saves which
