@@ -165,10 +165,13 @@ pub struct Playlist {
     text: HashMap<usize, Vec<Cached>>,
     /// The Painter scale the cached widths were measured at.
     wscale: Cell<f32>,
-    /// A selection made here that the host has not confirmed yet, as (first item, count, focused
-    /// item): a click's one item or Shift's range, drawn as the host's own reply will be, so the
-    /// press or the key shows at once instead of after the round trip (D-052).
-    overlay: Option<(usize, usize, usize)>,
+    /// A selection made here that the host has not confirmed yet: a click's one item, Shift's
+    /// range, a Ctrl+click's toggle or a header's album, drawn as the host's own reply will be, so
+    /// the press or the key shows at once instead of after the round trip (D-052, D-085).
+    overlay: Option<Overlay>,
+    /// The playback queue's marks: each queued item of the active playlist and its first place in
+    /// the queue (0 next), read on the queue's own event and on a change of the items (D-085).
+    queue: HashMap<usize, usize>,
     /// A scrollbar drag in progress: the pointer's distance from the thumb's top.
     drag: Option<f32>,
     /// The drop marker a row drag shows, while one is moving.
@@ -207,6 +210,7 @@ impl Default for Playlist {
             text: HashMap::new(),
             wscale: Cell::new(f32::NAN),
             overlay: None,
+            queue: HashMap::new(),
             drag: None,
             insert: None,
             art: ArtCache::default(),
@@ -844,7 +848,7 @@ impl Playlist {
     /// The focused item as drawn: a click's or a Shift range's own focus until the host confirms
     /// it.
     pub fn focus(&self) -> Option<usize> {
-        self.overlay.map(|o| o.2).or(self.focus)
+        self.overlay.map(|o| o.focus).or(self.focus)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -903,15 +907,28 @@ impl Playlist {
 
     pub fn is_sole_selection(&self, item: usize) -> bool {
         match self.overlay {
-            Some((first, count, _)) => first == item && count == 1,
+            Some(o) if !o.keep => o.first == item && o.count == 1,
+            // A selection added to or toggled here is not known to be one item until the host
+            // answers.
+            Some(_) => false,
             None => self.singleton && self.focus == Some(item),
         }
     }
 
     pub fn is_selected(&self, item: usize) -> bool {
-        if let Some((first, count, _)) = self.overlay {
-            return item >= first && item - first < count;
+        if let Some(o) = self.overlay {
+            if item >= o.first && item - o.first < o.count {
+                return o.on;
+            }
+            if !o.keep {
+                return false;
+            }
         }
+        self.read_selected(item)
+    }
+
+    /// Whether `item` was selected at the last read (the rows on screen only).
+    fn read_selected(&self, item: usize) -> bool {
         item.checked_sub(self.sel_first)
             .and_then(|k| self.sel.get(k))
             .copied()
@@ -965,7 +982,7 @@ impl Playlist {
     /// Shows `item` as the selected and focused one at once; the caller asks the host to match.
     pub fn mark_selected(&mut self, item: usize) {
         if item < self.count {
-            self.overlay = Some((item, 1, item));
+            self.overlay = Some(Overlay::only(item, 1, item));
             self.focus = Some(item);
         }
     }
@@ -975,9 +992,74 @@ impl Playlist {
     /// foobar2000's reply comes back (D-052).
     pub fn mark_range(&mut self, first: usize, count: usize, focus: usize) {
         if first < self.count && count > 0 && focus < self.count {
-            self.overlay = Some((first, count, focus));
+            self.overlay = Some(Overlay::only(first, count, focus));
             self.focus = Some(focus);
         }
+    }
+
+    /// Shows the items `first..first + count` selected (`on`) or not over the selection as read,
+    /// the rest as they were, and `focus` focused: a Ctrl+click's toggle, Ctrl+Shift's added range,
+    /// a Ctrl or Shift press on a header (D-085). The caller asks the host to match.
+    pub fn mark_mod(&mut self, first: usize, count: usize, on: bool, focus: usize) {
+        if first < self.count && count > 0 && focus < self.count {
+            let count = count.min(self.count - first);
+            self.overlay = Some(Overlay {
+                first,
+                count,
+                focus,
+                keep: true,
+                on,
+            });
+            self.focus = Some(focus);
+        }
+    }
+
+    /// Whether any of the items `first..first + count` is selected, when every one of them is
+    /// known here (read with the rows on screen, or drawn by an overlay); None when one is not.
+    pub fn known_any_selected(&self, first: usize, count: usize) -> Option<bool> {
+        let end = first.saturating_add(count).min(self.count);
+        let read = self.sel_first..self.sel_first + self.sel.len();
+        let known = |i: usize| {
+            read.contains(&i)
+                || self
+                    .overlay
+                    .is_some_and(|o| !o.keep || (i >= o.first && i - o.first < o.count))
+        };
+        if (first..end).all(known) {
+            Some((first..end).any(|i| self.is_selected(i)))
+        } else {
+            None
+        }
+    }
+
+    /// The album whose header is at a point: its first item and how many items it holds. None off
+    /// a header (an item, a pad, the scrollbar, outside the view).
+    pub fn header_at(&self, rect: Rect, x: f32, y: f32) -> Option<(usize, usize)> {
+        if self.on_scrollbar(rect, x, y) {
+            return None;
+        }
+        match self.row_kind_at(rect, x, y)? {
+            Row::Header(g) => self.group_range(g).filter(|(_, n)| *n > 0),
+            Row::Item(_) | Row::Pad(_) => None,
+        }
+    }
+
+    /// Takes the playback queue's entries in the active playlist, (item, place) in queue order, as
+    /// the marks drawn: each item marked with its first place. Whether a mark changed.
+    pub fn set_queue(&mut self, entries: &[(usize, usize)]) -> bool {
+        let mut queue: HashMap<usize, usize> = HashMap::new();
+        for &(item, place) in entries {
+            let at = queue.entry(item).or_insert(place);
+            *at = (*at).min(place);
+        }
+        let changed = queue != self.queue;
+        self.queue = queue;
+        changed
+    }
+
+    /// Item `item`'s place in the playback queue (0 next), if it is queued.
+    pub fn queue_place(&self, item: usize) -> Option<usize> {
+        self.queue.get(&item).copied()
     }
 
     /// What the row at a point shows, if the view has one there.
@@ -1561,6 +1643,15 @@ impl Playlist {
                 );
             }
         }
+        // A queued item that is not playing shows its place in foobar2000's queue (1 next) where the
+        // playing mark would be: the Playing column, inside the columns (D-085).
+        if self.playing != Some(i)
+            && let Some(place) = self.queue_place(i)
+            && let Some(&(sx, sw)) = spans.first()
+            && sw > 0.0
+        {
+            paint_queue_mark(p, pal, Rect::new(sx, row.y, sw, row.h), place + 1);
+        }
         let selected = self.is_selected(i);
         if selected {
             let a = if skin.prototype { SELECTED } else { 0.16 };
@@ -1604,6 +1695,53 @@ impl Playlist {
             } else {
                 focus_frame(p, pal, cells, gutter, a);
             }
+        }
+    }
+}
+
+/// The queue mark: the place in the queue in the accent, semibold, centred in the Playing column's
+/// span and cut to it (a place past 99 is elided at the column's width) (D-085).
+fn paint_queue_mark(p: &mut Painter, pal: &Palette, span: Rect, place: usize) {
+    let text = place.to_string();
+    let w = p.measure(Face::Semibold, QUEUE_TEXT, &text);
+    let x = span.x + ((span.w - w) / 2.0).max(1.0);
+    let old = p.clip(span);
+    p.text(
+        Face::Semibold,
+        QUEUE_TEXT,
+        x,
+        span.cy(),
+        &text,
+        pal.accent,
+        span.w - 2.0,
+    );
+    p.restore(old);
+}
+
+/// The queue mark's size: smaller than a cell's 13 so two digits fit the 24 px Playing column.
+const QUEUE_TEXT: f32 = 11.0;
+
+/// A selection drawn before the host has answered (D-052, D-085): items `first..first + count`
+/// are drawn `on` (selected) or not; the rest are drawn unselected (`keep` false: the range is the
+/// whole selection) or as they were read (`keep` true: Ctrl's toggle and added ranges).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Overlay {
+    first: usize,
+    count: usize,
+    focus: usize,
+    keep: bool,
+    on: bool,
+}
+
+impl Overlay {
+    /// The range as the whole selection.
+    fn only(first: usize, count: usize, focus: usize) -> Overlay {
+        Overlay {
+            first,
+            count,
+            focus,
+            keep: false,
+            on: true,
         }
     }
 }

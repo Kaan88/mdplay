@@ -310,16 +310,18 @@ prototype.
   to its minimum or break the text click run. Real captured moves still reach the form.
   The Custom accent row uses `show_as_colour_with_confirmation` (D-056). The picker previews
   the draft in its own swatch and hex field. A primary press outside is consumed and saves a
-  changed draft, including when the opening row held incomplete hex (D-075). In that case
-  mdplay restores the original row text if the draft still matches the opening grey.
+  changed draft, including when the opening row held incomplete hex (D-075). A draft still
+  at the colour the picker opened on (the grey fallback for incomplete hex) changes nothing:
+  the toolkit's own rule since 1fe58d6 (D-090), so mdplay no longer restores the row itself.
   Cancel and Escape discard the draft without writing. Apply or Enter picks Custom even
   when the hex is unchanged. Applied or directly typed valid colours choose Custom in
   `look_outcome` (`set_accent` also updates the Accent row); `Look::set` itself still keeps
   the chosen accent. Leave is not forwarded to the
-  open picker, so a held square or strip cannot jump to an edge. The form exposes the picker's
-  layout but not its focused part, so the host follows its five confirmation focus stops for
-  the hex caret and the unchanged-colour Apply case. The press, release and key routes share
-  one transition handler that resets the tracked focus on both open and close.
+  open picker, so a held square or strip cannot jump to an edge. Which stop has the keyboard
+  is the form's answer, `Form::picker_focus` (D-090): the hex caret blinks only on `Hex`, and
+  Space counts as an explicit Apply only on `Apply`. The press, release and key routes share
+  one transition handler; a press held on Apply (for the unchanged-colour Apply case) does
+  not outlive an open or a close.
 - **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
   (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
   foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
@@ -494,7 +496,7 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
 - **Buttons:** Play is "unpause if paused, else start". Stop and Pause are dimmed while stopped. Play
   is tinted while playing, Pause while paused (two buttons only).
 - **Playback order:** a dropdown of foobar2000's playback orders (`order_names`), opened as a popup
-  menu; the active one has the radio dot (`ctxmenu::radio`, D-063). Its fill is the bar halfway to the page (`Skin.field_fill`),
+  menu; the active one has the toolkit's radio dot (`Item::radio`, `Menu::new_marked`, D-063, D-090). Its fill is the bar halfway to the page (`Skin.field_fill`),
   its line the bar a sixth toward the text (`look::field_line`), its foot on a light scheme 30%
   further toward the text: drawn from the bar, it fits every theme and is part glass under the
   backdrop (D-045). Choosing sends `Action::Order(i)`. `refresh` re-reads the list only
@@ -509,6 +511,8 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
   the knob on top of that only while the pointer is over the seekbar or a drag is in progress. A drag
   shows the position; the seek is sent on release, and a drag only starts while playing a track that
   foobar2000 says is seekable, so a non-seekable stream moves nothing.
+  While the pointer is on the bar, or a drag holds it, the time there shows in a tooltip bubble under
+  the bar, at once and following the pointer (a drag's over the thumb); `tip::seek_tip`, D-131.
 - **Menu (≡):** Edit layout, Look... (the look's dialog), Preferences, Switch to Default UI
   (opens Preferences > Display, because the core has no API to set the module), Exit.
 - Both menus close when the window loses activation, as foobar2000's do (D-062).
@@ -886,9 +890,9 @@ playlist says "The active playlist is empty." centred in `MUTED`.
 next `load` clears) and asks foobar2000 to match through `pl_select`, which clears the old
 selection, selects that item, focuses it and makes foobar2000 show it; a double-click
 (`WM_LBUTTONDBLCLK`) also sends `pl_play`, foobar2000's own default action for that item, unless
-the pointer is on the scrollbar, which scrolls and plays nothing. A press or double click on a
-header row selects and plays nothing (`row_at` answers the *item* at a point, none on a header) but
-still gives the playlist the list keys. The wheel
+the pointer is on the scrollbar, which scrolls and plays nothing. A press on a header row selects
+its album (`header_at`; Shift adds it, Ctrl toggles it) and a double click plays its first item
+(D-086, below); `row_at` still answers the *item* at a point, none on a header. The wheel
 moves three rows a notch; a press on the scrollbar grabs the thumb where it was taken hold of (or
 jumps to the pointer off it) and the drag follows the pointer through
 `scroll::offset_for_thumb`; a press that jumps the view reads the rows it jumped to there and then,
@@ -905,7 +909,8 @@ view then scrolls the same page, so the focused row keeps its place on screen an
 page under it, and at the ends `reveal` brings the row in and the movement is shorter than a page.
 The list keys go to the playlist only after it has been clicked or scrolled (or after any press
 inside it); a press anywhere else gives them back to foobar2000's shortcut manager. Ctrl and
-Alt chords are left to the shortcut manager. Shift with arrows, pages, Home/End or a click
+Alt chords go to the shortcut manager first; the editing ones it leaves alone are mdplay's
+(D-085, below). Shift with arrows, pages, Home/End or a click
 extends the inclusive range from `sel_anchor` to the new focus (D-052); a Shift double-click
 also selects without playing. `select_span` draws that range immediately and queues one
 `Action::PlRange`. Structural changes or a focus move from foobar2000 drop the anchor, not a
@@ -921,9 +926,55 @@ bit per kind, and `sync_window`, which every event and every run of actions ends
 through `deliver_latched`, playlist first, each once; still borrowed, they stay latched for the next
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
-Not part of this slice: a column title bar, resizing, sorting and an editor (and so a stored column
-model), clicking a header to select its album, collapsing groups and playlist tabs; the playing
-row is not scrolled into view on its own.
+Not part of this slice: resizing columns and a column editor (and so a stored column model), and
+collapsing groups.
+
+**Editing** (D-085 to D-088; `ui/pledit.rs`, the shim's `mdp_host_pl_select_mod`, `_remove`,
+`_copy`, `_can_paste`, `_paste`, `_undo`, `_queue`). *Keys:* win.rs sends a key `key_down` first
+(the list keys, popups), then foobar2000's shortcuts (`mdp_host_key`), then `key_unclaimed`, which
+asks `edit_keys`: with the list keys, no popup open at the key (`popup_at_key`), no row or tab
+drag, rename or Layout Editing Mode, no tab strip holding the keyboard (`focused_strip`), a bare Delete queues `PlRemove(false)`, Ctrl+X `PlCopy(true)`,
+Ctrl+C `PlCopy(false)`, Ctrl+V `PlPaste`, Ctrl+Z/Y `PlUndo`, Ctrl+A `PlSelectMod(0, n, Add, None)`.
+A shortcut the user bound to one of them wins. `run_edit` is the one place both runners (win.rs's
+`run_actions`, the tests' `apply_actions`) make the host call; `edit_done` turns a refusal into the
+status bar note a refused sort uses (`sort_note`: locked against removing or adding, the
+clipboard not set), cleared by the next press or structural playlist change. *In the shim:*
+removal, crop and cut are `remove_selected` (`pure.h`): `playlist_undo_backup` then
+`playlist_remove_selection`, after
+`remove_plan` (nothing selected, or a crop of everything: nothing; `filter_remove`: -1 before
+any undo step). Copy is `ole_interaction::create_dataobject` of the selected handles and
+`OleSetClipboard` (no flush: the data object stays foobar2000's, as Default UI's and Columns UI's);
+cut checks the lock first, then copies, then removes as one undo step. `can_paste` and `paste` read
+`OleGetClipboard` and `ole_interaction::check_dataobject`; the paste goes through
+`playlist_incoming_item_filter_v2::process_dropped_files_async` with the same completion as a file
+drop (`insert_notify`, shared with `mdp_host_pl_add_paths`): found again by the playlist's GUID,
+refused if locked against adds, one undo step, selected, the first focused, inserted at
+`paste_at` (after the focus, the end without one). Undo and redo are
+`activeplaylist_undo_restore`/`redo_restore`.
+*Mouse:* in `mouse_down_mods`, a Ctrl press on an item goes to `ctrl_press` before the Shift
+path: alone it toggles the item (`SelMode::Toggle`) and moves the focus and the anchor there;
+with Shift it adds the range from the anchor (`SelMode::Add`), the anchor kept; neither starts a
+row drag. A press on a header (`Playlist::header_at`, not on the scrollbar) goes to
+`header_press`: the album replaces the selection (`Replace`), is added with Shift, toggled with
+Ctrl; its first item is focused and becomes the anchor. A plain double click on a header plays its
+first item (`header_double_click`). `mdp_host_pl_select_mod` is `select_playlist_mode` in `pure.h`:
+one active playlist read, the range clamped, Toggle selecting the range when none of it is
+selected and clearing it otherwise (libPPUI's `ToggleRangeSelection`), the focus set and shown, or
+left for a negative focus. The view draws the change at once through its overlay, now an
+`Overlay { first, count, focus, keep, on }`: `keep` false is the range as the whole selection (a
+click, Shift), true the range drawn `on` or off over the selection as read (Ctrl, Shift on a
+header, Select all); `is_sole_selection` answers false for a kept overlay. *Menu:*
+`with_own_rows` puts Default UI's own rows above foobar2000's in the playlist's menu, in both
+runners' `CtxOpen`: Play; Remove, Crop; Cut Ctrl+X, Copy Ctrl+C, Paste Ctrl+V (only while
+`can_paste`); rules between (folded into `sep_before`). Their ids are `0xFFFF_FF00` and up, above
+any id the shim answers; `choose_context` sends one of them to `own_command`, lets the shim's
+menu go (`CtxClose`) and queues the edit. No rows when foobar2000 built none. *Queue:* the shim's
+`playback_queue_callback` raises `MDP_EV_QUEUE` (latched like the others; the latch is a `u16` now
+that it has nine kinds); `read_queue` (on that event and on a structural `MDP_EV_PLAYLIST`, never
+on a paint, a load or a timer) asks `mdp_host_pl_queue` for the queue's entries in the active
+playlist (`queue_marks` in `pure.h`) and keeps each item's first place
+(`Playlist::set_queue`); `paint_item` draws the place plus one in the accent, semibold 11, centred
+in the Playing column's span, unless the item is playing.
 
 **Type-to-find** (D-035; `ui/find.rs`, `Playlist::find`). win.rs's `WM_CHAR` goes through
 `typed`: `App::char_in` (popups, the menu bar, the Look dialog) first, then, if the key's
@@ -1010,7 +1061,9 @@ reloaded, and the geometry of both views: tabs (`tab_w`, `tab_rect`, `tab_at`, `
 window (`playlists/tests.rs`).
 
 `ui/pltabs.rs` is the window's part. `strip_split` takes the strip (`layout::TAB_H`) off the top
-of the playlist element when `strip_shown`; `playlist_rect` is what is left. `sync_playlists`
+of the playlist element when `strip_shown` (two playlists or more; one too with the layout menu's
+"Hide tabs with one playlist" off, D-132: `Playlists::set_hide_single`, saved as the view's
+`single-tab show`, `App::set_hide_single_tab`); `playlist_rect` is what is left. `sync_playlists`
 loads, and when the names or their order changed closes the tabs' menu and forgets the press,
 the right and middle presses, the rename and the drop target; it reveals the active tab and
 row, and reloads the view when the strip came or went (its rows moved, and a removal may bring
@@ -1209,8 +1262,11 @@ command or separator); separators become a rule on the next item, and edge or do
 dropped. A tab in a name splits it into the label and its shortcut hint. Access keys follow
 foobar2000's `win32_auto_mnemonics` over the `&`-escaped labels of each level. `Cascade` holds one
 mdshared `Menu<usize>` per open level: the top level hangs from the pointer and flips left or up
-once if the window's edge pushes it; a radio-checked row shows `RADIO_DOT` as its icon, not the
-check (D-063, the shared menu has no radio mark); a submenu lines its first row up with its parent row on the
+once if the window's edge pushes it; a radio row is the toolkit's radio item (`ctxmenu::marked`,
+`Menu::new_marked`): chosen, a dot in the accent in the check column, not the check (D-063, D-090);
+only a group (a run of radio rows a rule or another row ends) with a chosen row is made radio,
+since the toolkit keeps the check column for any radio row, so a group with nothing chosen
+reserves no column (`ctxmenu::radio_rows`); and a rebuilt level keeps each row's kind of mark; a submenu lines its first row up with its parent row on the
 parent's right, or on its left when there is no room; the side is decided once, so a repaint
 neither moves nor rebuilds a level and a scrolled level keeps its scroll. A popup row draws a right
 arrow; an empty popup is disabled. The pointer lights rows in the deepest level under it; resting
@@ -1547,7 +1603,17 @@ held button, a popup or dialog, a rename, a drag or while editing) and gives it 
 hide it too. win.rs's `sync_tip` (end of `sync_window`) arms the one-shot `TIP_ID` for
 `tip_deadline`, moves it and kills it when nothing waits (`tip_change`); `WM_TIMER` calls
 `tip_due`. The delay is `SPI_GETMOUSEHOVERTIME`, read at create and on `WM_SETTINGCHANGE`.
-`paint_tip` draws `Bubble::tip` last and keeps its bounds (`tip_drawn`), which `popup_cuts` cuts
-out of the hosted elements; `vis_alone` and `seek_alone` are false while a tip shows. The name and
+`tip::paint_tip` draws `Bubble::tip` last through `Bubble::draw_presence`: the bubble a frame
+wants (`tip_want`: the seek bar's time, D-131, else the tip that shows) goes into a shared
+`anim::Transient` (`tip_fade`) that fades it in and out by the look's `fade` motion (83 ms linear
+at Fluent, scaled by the speed; Off shows and hides it in one paint), D-130. Its frames are the
+animator's, so a timer runs only while it fades. It keeps the bounds drawn (`tip_drawn`, the
+presence bounds), which `popup_cuts` cuts out of the hosted elements while the bubble is alive;
+`seek_alone` is false while one is drawn or shows (`tip_over_window`), `vis_alone` only while one
+lies over the spectrum's pane (`tip_over_pane`), D-133. With a popup or the Look dialog open a
+bubble still fading out is dropped (`Transient::clear`). `tip_hide` also quiets the seek bar's time
+(`seek_tip_quiet`), as does `cancel_drag` dropping a seek drag, until the next pointer move over
+the bar; a move along the bar repaints only when the time or its place changes
+(`seek_tip_moved`), and the hosted elements' cuts are sent only when they change (`Hosted::sync`). The name and
 room each paint uses are shared with the tip (`pltabs::tab_label`, `list_label`,
 `stack_tab_label`), so a tip shows exactly when the text is cut.

@@ -1347,3 +1347,62 @@ fn a_strip_that_comes_under_a_row_drag_is_aimed_at_where_the_pointer_is() {
         "the tab under the pointer is lit"
     );
 }
+
+// ---- the strip over one playlist (D-132) ----
+
+fn single_menu_checked(a: &App) -> Option<bool> {
+    a.build_edit_menu(playlist::ELEMENT)
+        .nodes
+        .iter()
+        .find(
+            |n| matches!(n.kind, crate::ctxmenu::Entry::Command(id) if id == edit::CMD_SINGLE_TAB),
+        )
+        .map(|n| n.checked)
+}
+
+#[test]
+fn the_layout_menu_shows_the_strip_over_one_playlist_saves_it_and_hides_it_again() {
+    let mut a = tabs_app(1);
+    a.paint();
+    assert_eq!(
+        a.pls_strip_rect(),
+        None,
+        "hidden over one playlist, as before"
+    );
+    assert_eq!(
+        single_menu_checked(&a),
+        Some(true),
+        "the playlist pane's menu has it, on"
+    );
+    let rows = a.playlist_rect().expect("the rows");
+    a.edit_command(playlist::ELEMENT, edit::CMD_SINGLE_TAB);
+    let s = a
+        .pls_strip_rect()
+        .expect("the strip shows over the one playlist");
+    assert!(
+        a.playlist_rect().expect("the rows").y >= s.bottom(),
+        "the rows move under it"
+    );
+    assert!(a.playlist_rect().expect("the rows").y > rows.y);
+    assert_eq!(single_menu_checked(&a), Some(false));
+    let saved = fake::with(|h| h.view.clone());
+    assert!(
+        !crate::playlist::view::View::parse(&saved).hide_single_tab,
+        "{saved}"
+    );
+    // A new start reads it.
+    let b = App::new(1.0, 1100, 700);
+    assert!(!b.playlists.hides_single());
+    a.edit_command(playlist::ELEMENT, edit::CMD_SINGLE_TAB);
+    assert_eq!(a.pls_strip_rect(), None);
+    assert_eq!(a.playlist_rect(), Some(rows));
+}
+
+#[test]
+fn only_the_playlist_pane_offers_the_single_tab_choice() {
+    let a = tabs_app(1);
+    let menu = a.build_edit_menu(super::panes::ART_ELEMENT);
+    assert!(!menu.nodes.iter().any(
+        |n| matches!(n.kind, crate::ctxmenu::Entry::Command(id) if id == edit::CMD_SINGLE_TAB)
+    ));
+}

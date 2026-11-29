@@ -178,7 +178,7 @@ fn the_pane_menu_offers_the_kinds_and_a_choice_is_saved() {
         .collect();
     assert_eq!(labels, ["Front cover", "Back cover", "Disc", "Artist"]);
     assert!(
-        menu.items[0].icon == crate::ctxmenu::RADIO_DOT && menu.items[2].icon.is_empty(),
+        menu.is_radio(0) && menu.items[0].checked && !menu.items[2].checked,
         "the front has the radio dot"
     );
     a.choose_context(CMD_KIND + ArtKind::Disc as u32);

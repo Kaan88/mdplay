@@ -15,7 +15,7 @@ use mdshared_text::Bitmap;
 use mdshared_ui::anim::{self, Motion};
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, Shade, mix};
 use mdshared_ui::glyph;
-use mdshared_ui::menu::{self, Entrance as MenuEntrance, Item, Menu};
+use mdshared_ui::menu::{self, Entrance as MenuEntrance, Item, MarkedItem, Menu};
 use mdshared_ui::theme::Palette;
 
 mod bar;
@@ -28,6 +28,7 @@ mod frost;
 mod layouts;
 mod motion;
 mod panes;
+mod pledit;
 mod plhead;
 mod pltabs;
 mod rowdrag;
@@ -41,6 +42,7 @@ pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
 use mdshared_ui::chrome::WinButton;
 use motion::{MenuKey, Moving};
+pub use pledit::{run_edit, with_own_rows};
 pub use plhead::run_sort;
 
 pub const STATUS_PLAYING: &str = crate::look::DEFAULT_STATUS_SCRIPT;
@@ -78,6 +80,17 @@ pub enum Action {
     PlCtxSelect(usize, usize),
     /// Move the selection to before an item (the item count: the end), as a drop does (D-036).
     PlMove(usize),
+    /// Change the selection of `count` items from `first` as Ctrl, Shift or a header press does,
+    /// focusing an item of them or leaving the focus (D-085).
+    PlSelectMod(usize, usize, host::SelMode, Option<usize>),
+    /// Remove the selection (true: crop to it), one undo step (D-085).
+    PlRemove(bool),
+    /// Copy the selection to the clipboard in foobar2000's item format (true: cut) (D-085).
+    PlCopy(bool),
+    /// Paste the clipboard's items after the focused item (D-085).
+    PlPaste,
+    /// The playlist's undo (true: redo) (D-085).
+    PlUndo(bool),
     /// Sort the active playlist by a column, descending when true: a click on its header (D-058).
     PlSort(usize, bool),
     /// Add dropped files or folders before an item (D-036).
@@ -625,7 +638,6 @@ pub struct App {
     look_form: Option<mdshared_ui::settings::Form>,
     /// A primary press routed to the form, not its host-owned edit menu.
     look_held: bool,
-    look_picker_focus: lookform::PickerFocus,
     look_apply_held: bool,
     look_text_menu: Option<lookform::TextMenu>,
     caret: text_caret::Blink,
@@ -805,6 +817,12 @@ pub struct App {
     /// What the tooltip shown at the last full paint covers, its shadow included: a hosted
     /// element's window is cut there as under a menu (D-064).
     tip_drawn: Option<Rect>,
+    /// The bubble drawn, fading in and out by the look's motion (D-130): a control's tip or the
+    /// seek bar's time under the pointer.
+    tip_fade: mdshared_ui::anim::Transient<tip::TipDrawn>,
+    /// The seek bar's time is hidden as a tip is (a key, the wheel, a resize, a new track, the
+    /// window losing the focus, a drag lost) until the pointer next moves over the bar (D-133).
+    seek_tip_quiet: bool,
 }
 
 impl App {
@@ -819,7 +837,6 @@ impl App {
             look: crate::look::Look::load(),
             look_form: None,
             look_held: false,
-            look_picker_focus: Default::default(),
             look_apply_held: false,
             look_text_menu: None,
             caret: Default::default(),
@@ -845,6 +862,8 @@ impl App {
             focus: mdshared_ui::focus::Focus::new(),
             popup_at_key: false,
             tip_drawn: None,
+            tip_fade: mdshared_ui::anim::Transient::new(),
+            seek_tip_quiet: false,
             playlist: Playlist::default(),
             playlist_keys: false,
             show_playing_pending: false,
@@ -914,6 +933,8 @@ impl App {
         };
         // Grouped as chosen before the first load, so the start builds the groups once (D-058).
         app.playlist.set_grouping(app.view.grouping);
+        // The tab strip over one playlist, as chosen (D-132).
+        app.playlists.set_hide_single(app.view.hide_single_tab);
         app.skin = app.look.skin(app.system_accent, None);
         // The look's cover column (D-076), before the first load maps the groups for it.
         app.playlist.set_art_side(f32::from(app.look.art_column));
@@ -926,6 +947,8 @@ impl App {
         app.refresh();
         app.read_status_summary();
         app.read_status_flags();
+        // The queue's marks, read once here and then on its event only (D-088).
+        app.read_queue();
         // foobar2000's UI configuration is mdplay's from the start (D-057): a window started
         // minimized or to the tray paints nothing, and core dialogs ask before any frame.
         app.send_theme();
@@ -1371,6 +1394,9 @@ impl App {
                     // The items moved: the anchor names another item now (D-052).
                     self.sel_anchor = None;
                     self.md_focus = None;
+                    // The queue's items are named by index, and another playlist has other
+                    // queued items (D-085).
+                    self.read_queue();
                 }
             }
             // A stopped player's next track is a new start, not the same one announced again.
@@ -1388,6 +1414,8 @@ impl App {
             }
             // A new track's cover is read again, the same file's too (D-077).
             host::EV_NEW_TRACK => self.panes_new_track(),
+            // foobar2000's playback queue changed: its marks are read again (D-085).
+            host::EV_QUEUE => self.read_queue(),
             _ => {}
         }
         // The time's own event moves the position and the status bar, as the tick does. The
@@ -1524,6 +1552,9 @@ impl App {
         let seek_pos = self
             .seek_drag
             .unwrap_or_else(|| self.shown_position(seek_at));
+        // The bubble this frame: the seek bar's time under the pointer, else a control's tip.
+        let tip_want = self.tip_want(&lay);
+        let popup = self.popup_open();
         let status = self.status_text().to_string();
         let status_right = self.status_right(lay.order.w > 0.0);
         let (w, h) = (self.w, self.h);
@@ -2025,8 +2056,20 @@ impl App {
             // A saved layout's name field's edit menu (D-070).
             f.input.draw_menu(&mut p, &skin.menu_pal, window);
         }
-        // A tooltip over everything (D-064); it never shows with a popup or dialog open.
-        self.tip_drawn = App::paint_tip(&mut p, &self.tip, &pal, w, h);
+        // A tooltip over everything (D-064); it never shows with a popup or dialog open, and one
+        // still fading out goes at once when one opens (D-133).
+        if popup {
+            self.tip_fade.clear();
+        }
+        self.tip_drawn = tip::paint_tip(
+            &mut p,
+            anim,
+            &mut self.tip_fade,
+            tip_want,
+            mo.fade,
+            &pal,
+            (w, h),
+        );
         if self
             .moving
             .ghost
@@ -2146,6 +2189,10 @@ impl App {
         if self.head_press.take().is_some() {
             self.dirty = true;
         }
+        // A seek drag lost takes its time with it until the pointer moves over the bar (D-133).
+        if self.seek_drag.is_some() {
+            self.seek_tip_quiet = true;
+        }
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -2225,6 +2272,9 @@ impl App {
         // Always the real last place, so `cursor` answers on the next WM_SETCURSOR whether or not
         // the Look dialog is open.
         self.last_pointer = (x, y);
+        // Quieted before this move, not by it (a drag this move abandons stays quiet until the
+        // next one, D-133).
+        let was_quiet = self.seek_tip_quiet;
         // A move without the left button means a left button-up was missed. While a right press is
         // waiting for its release there is no left press to abandon, and the jitter between the two
         // messages must not cancel the menu the release asks for (D-020).
@@ -2279,6 +2329,7 @@ impl App {
         if self.seek_drag.is_some() {
             self.seek_glide = None;
             self.seek_drag = self.seek_pos_at(&lay, x);
+            self.seek_tip_quiet &= !was_quiet;
             self.dirty = true;
             return;
         }
@@ -2322,6 +2373,14 @@ impl App {
             self.hover_split = split;
             self.hover_tab = tab;
             self.dirty = true;
+        }
+        // The seek bar's time under the pointer follows it along the bar (D-131): a paint only
+        // when what it says or where it stands changes (D-133).
+        if h == Hit::Seek {
+            self.seek_tip_quiet &= !was_quiet;
+            if self.seek_tip_moved(&lay) {
+                self.dirty = true;
+            }
         }
     }
 
@@ -2511,8 +2570,24 @@ impl App {
             Hit::Playlist => {
                 self.playlist_keys = true;
                 if let Some(r) = self.playlist_rect() {
+                    // A Ctrl click toggles its row, and with Shift adds the range from the anchor;
+                    // neither starts a drag (D-085).
+                    if mods.ctrl
+                        && !self.playlist.on_scrollbar(r, x, y)
+                        && let Some(item) = self.playlist.row_at(r, x, y)
+                    {
+                        self.ctrl_press(item, mods.shift);
+                        self.pressed = Hit::None;
+                        return;
+                    }
+                    // A press on an album's header selects the album (Shift adds it, Ctrl
+                    // toggles it) (D-085).
+                    if let Some((first, count)) = self.playlist.header_at(r, x, y) {
+                        self.header_press(first, count, mods);
+                        return;
+                    }
                     // A Shift click extends from the anchor as the keys do, and starts no drag
-                    // (D-052). On the scrollbar and on a header it is no row's press: as before.
+                    // (D-052). On the scrollbar it is no row's press: as before.
                     if mods.shift
                         && !self.playlist.on_scrollbar(r, x, y)
                         && let Some(item) = self.playlist.row_at(r, x, y)
@@ -2532,8 +2607,8 @@ impl App {
                         Some(row) => self.row_press(row, x, y),
                         // A press on the scrollbar moved the view even if no drag follows: the
                         // rows that came in are read now, not on the next event, and a playing
-                        // row asked for earlier is no longer wanted (D-050). A press on a group
-                        // header selects nothing (and still gives the view the keys).
+                        // row asked for earlier is no longer wanted (D-050). A header was taken
+                        // above (D-085).
                         None => {
                             self.cancel_show_playing();
                             self.reload_playlist();
@@ -2613,10 +2688,18 @@ impl App {
         if self.playlist.on_scrollbar(r, x, y) {
             return;
         }
+        // A header's double click plays its album's first item; with Shift or Ctrl it only
+        // selected, as an item's Shift double click does (D-052, D-085).
+        if !mods.shift && !mods.ctrl && self.header_double_click(r, x, y) {
+            return;
+        }
         // On an album's cover: foobar2000's viewer for it, not the row beside it played (D-120).
         if let Some(item) = self.playlist.cover_at(r, x, y) {
             self.pending.push(Action::ArtView(ArtView::Item(item)));
             self.dirty = true;
+            return;
+        }
+        if mods.ctrl {
             return;
         }
         if let Some(row) = self.playlist.row_at(r, x, y) {
@@ -3438,6 +3521,17 @@ impl App {
             self.run_head_menu(col, id);
             return;
         }
+        // Default UI's own rows at the top of the playlist's menu: mdplay's actions, and the menu
+        // foobar2000 built is let go (D-085).
+        if self.bar_menu.is_none()
+            && let Some(act) = self.own_command(id)
+        {
+            self.ctx = None;
+            self.pending.push(Action::CtxClose(self.ctx_gen));
+            self.pending.push(act);
+            self.dirty = true;
+            return;
+        }
         self.ctx = None;
         if self.bar_menu.take().is_some() {
             self.bar.shown = false;
@@ -3492,6 +3586,22 @@ impl App {
                     }
                     Action::PlAdd(paths, to) => {
                         host::pl_add_paths(paths, *to);
+                    }
+                    Action::PlSelectMod(..)
+                    | Action::PlRemove(_)
+                    | Action::PlCopy(_)
+                    | Action::PlPaste
+                    | Action::PlUndo(_) => {
+                        let len = host::pl_count();
+                        let answer = pledit::run_edit(act);
+                        // foobar2000 reports a change of the items from inside the call; the fake
+                        // does not, so it is delivered here as win.rs would deliver it.
+                        if host::pl_count() != len || matches!(act, Action::PlUndo(_)) {
+                            self.event(host::EV_PLAYLIST, 0.0);
+                        }
+                        if let Some((kind, answer)) = answer {
+                            self.edit_done(kind, answer);
+                        }
                     }
                     Action::PlSort(col, desc) => {
                         // foobar2000 reports the reorder from inside the sort, where the app is
@@ -3554,7 +3664,13 @@ impl App {
                         keyboard,
                     } => {
                         if let Some((generation, rows)) = host::ctx_build(*full)
-                            && !self.show_context_menu(generation, rows, *x, *y, *keyboard)
+                            && !self.show_context_menu(
+                                generation,
+                                pledit::with_own_rows(rows, host::pl_can_paste()),
+                                *x,
+                                *y,
+                                *keyboard,
+                            )
                         {
                             host::ctx_close(generation);
                         }
@@ -3671,11 +3787,9 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, n)| {
-                // One order of several: a dot, not a check (D-063).
-                ctxmenu::radio(
-                    Item::new(Choice::Order(i as i32), n.clone()),
-                    i as i32 == self.st.order_active,
-                )
+                // One order of several: the toolkit's radio dot, not a check (D-063, D-090).
+                Item::new(Choice::Order(i as i32), n.clone())
+                    .radio(i as i32 == self.st.order_active)
             })
             .collect();
         self.menu = Some(self.toolbar_menu(items, lay.order, false));
@@ -3691,17 +3805,23 @@ impl App {
             Item::new(Choice::Panes, "Panes"),
             Item::new(Choice::Exit, "Exit").sep().icon(glyph::POWER),
         ];
+        let items = items.into_iter().map(Into::into).collect();
         self.menu = Some(self.toolbar_menu(items, lay.menu, true));
     }
 
     /// A menu a toolbar control opens: flush under it when menus are joined (it is then drawn as
     /// the menu's tab), else 4 px below it, at its left or (`right`) its right edge.
-    fn toolbar_menu(&self, items: Vec<Item<Choice>>, control: Rect, right: bool) -> Menu<Choice> {
+    fn toolbar_menu(
+        &self,
+        items: Vec<MarkedItem<Choice>>,
+        control: Rect,
+        right: bool,
+    ) -> Menu<Choice> {
         let x = if right { control.right() } else { control.x };
         let menu = if self.skin.joined {
-            Menu::new(items, x, control.bottom(), right).around(control)
+            Menu::new_marked(items, x, control.bottom(), right).around(control)
         } else {
-            Menu::new(items, x, control.bottom() + 4.0, right)
+            Menu::new_marked(items, x, control.bottom() + 4.0, right)
         };
         menu.with_look(self.skin.menu)
     }

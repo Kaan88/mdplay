@@ -33,7 +33,7 @@ The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
 |---|---|
 | Rust | 1.99.1, `x86_64-pc-windows-msvc` (`README.md`, and `RUST_TOOLCHAIN` in `.github/workflows/ci.yml`). There is no `rust-toolchain` file: the installed toolchain is used, and this checkout has 1.99.1. |
 | Rust edition | 2024 (`ui-rs/Cargo.toml`). |
-| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app`, `rev = 01d2213d0196c9c8d3259cbc73e92789db4a535a` on `Kaan88/markdown-shared-rs`, all at the same commit (D-005): shared `main` of 2026-11-28, with `textfield::FieldInput`, the palette's and the settings forms' pointer routes and `cancel` (D-053); `mockup/` pins the same. A local `[patch]` in a repository-root `.cargo/config.toml` (ignored by git) can stand in for an unpushed shared branch while both sides are built; none is in use. |
+| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app`, `rev = 1fe58d6870485f71e969d47f60e77c8606ebc405` on `Kaan88/markdown-shared-rs`, all at the same commit (D-005): shared `main` of 2026-11-29 (PR #88), with `textfield::FieldInput`, the palette's and the settings forms' pointer routes and `cancel` (D-053), the colour picker's `Form::picker_focus` and the menus' radio mark (D-090); `mockup/` pins the same. A local `[patch]` in a repository-root `.cargo/config.toml` (ignored by git) can stand in for an unpushed shared branch while both sides are built; none is in use. |
 | windows-sys | 0.59, features: Foundation, Dwm, Gdi, LibraryLoader, HiDpi, KeyboardAndMouse, WindowsAndMessaging. |
 | Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
 | Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |
@@ -287,14 +287,19 @@ element): `dui-editing` Layout Editing Mode over a layout with a Peak meter and 
 named while its element is hidden; `dui-missing` a slot whose element is not installed and one
 that could not be made; `dui-edit-menu` the layout menu's Replace with open on Playback
 visualisation, foobar2000's elements grouped as foobar2000 groups them.
-Menus, tooltips and the tabs by keyboard (D-063 to D-065), nine states: `menubar-radio`
+Menus, tooltips and the tabs by keyboard (D-063 to D-065), ten states: `menubar-radio`
 Playback's Order submenu, Shuffle (tracks) with the radio dot beside Stop after current's check;
+`menubar-radio-none` the same with no order chosen, its labels at the plain lead, no mark column
+(D-090);
 `tip-button` the Next button's tip; `tip-tab` a playlist's cut name whole under its tab;
 `tip-stack-tab` Now playing whole under its tab in a narrow stack; `tip-cell` a cut title whole
 under its cell (700x500); `focus-ring-playlists` the ring on the active playlist tab after Tab;
 `focus-ring-stack` Tab again and Right, Spectrum chosen and ringed; `tip-head` Artist/album cut by
 the column header in a 300 px window, whole under it; `tip-status` the playing track's line cut by the
-playlist's total in a 500 px window, whole above the status bar. `order-open` shows the dot too.
+playlist's total in a 500 px window, whole above the status bar. `seek-tip` the seek bar's time
+under the pointer at a third of a playing track, in the tip's bubble under the bar (D-131);
+`playlist-single-tab` the tab strip over the one playlist, with the layout menu's "Hide tabs with
+one playlist" unchecked (D-132). `order-open` shows the dot too.
 `playlist-grouped` shows the column empty (its albums have no art), and
 `playlist-grouped-narrow` has none (too narrow for it and the columns).
 
