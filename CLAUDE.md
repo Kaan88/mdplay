@@ -52,6 +52,7 @@ with its own audio engine, replaced by the component.
    existing test.
 3. **fmt and clippy are clean before a push**, in `ui-rs`: `cargo fmt --all --check` and
    `cargo clippy --release --workspace --all-targets -- -D warnings`.
+   In `mockup/` too: `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`, `cargo test --release`.
 4. **There is CI** (`.github/workflows/ci.yml`, `docs/CI.md`): fmt, clippy, tests and shots for
    `ui-rs`, and the C++ component built with MSBuild. Run everything yourself first, then let it
    confirm. Start a run once and do not poll it.

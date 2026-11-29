@@ -34,18 +34,22 @@ otherwise.
 1. `actions/checkout@v7`.
 2. `dtolnay/rust-toolchain@master` with `toolchain: ${{ env.RUST_TOOLCHAIN }}` (1.99.1),
    `targets: x86_64-pc-windows-msvc`, `components: rustfmt, clippy`.
-3. `Swatinem/rust-cache@v2`, `workspaces: ui-rs`, `key: ui-rs`.
+3. `Swatinem/rust-cache@v2`, `workspaces: ui-rs` and `mockup` (one cache for both), `key: ui-rs`.
 4. `cargo fmt --all --check`.
 5. `cargo clippy --release --workspace --all-targets -- -D warnings`.
 6. `cargo test --release --workspace --no-fail-fast` - the 172 unit tests, and the shot-runner test,
    which here writes no PNG (no `MDPLAY_SHOTS_DIR`). The target and rustflags come from
    `ui-rs/.cargo/config.toml`: `x86_64-pc-windows-msvc`, `+crt-static`, `windows_raw_dylib`.
-7. **Shot runner (smoke test)** — `if: ${{ !cancelled() }}`, `working-directory: .` (the repository
+7. **Mockup fmt, clippy, tests** — three steps in `mockup/`: `cargo fmt --check`,
+   `cargo clippy --release --all-targets -- -D warnings`, `cargo test --release`. The mockup is its
+   own workspace and compiles `ui-rs/src` files directly, so a change there can break it. It has no
+   `.cargo/config.toml`: the runner's own MSVC target, without `ui-rs`'s rustflags.
+8. **Shot runner (smoke test)** — `if: ${{ !cancelled() }}`, `working-directory: .` (the repository
    root, overriding the job default), `shell: pwsh`, `./tests/shots.ps1`. It renders the twenty-eight
    states into `ui-rs/target/shots`, checks every named PNG exists and is a PNG, and prints each
    state's warm paint time. Because of the `!cancelled()` condition it runs even after fmt, clippy
    or the tests failed, so a broken check still produces pictures to look at.
-8. `actions/upload-artifact@v7`, `if: ${{ !cancelled() }}`, artifact `shots-windows`, path
+9. `actions/upload-artifact@v7`, `if: ${{ !cancelled() }}`, artifact `shots-windows`, path
    `ui-rs/target/shots/*.png`, `if-no-files-found: warn`, `retention-days: 14`.
 
 ## Job `component`
@@ -144,6 +148,10 @@ cd ui-rs
 cargo fmt --all --check
 cargo clippy --release --workspace --all-targets -- -D warnings
 cargo test --release --workspace --no-fail-fast
+cd ..\mockup
+cargo fmt --check
+cargo clippy --release --all-targets -- -D warnings
+cargo test --release
 cd ..
 .\tests\shots.ps1
 .\scripts\build.ps1
