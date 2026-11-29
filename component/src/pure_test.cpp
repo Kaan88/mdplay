@@ -1069,6 +1069,143 @@ static void check_theme_cycle() {
     CHECK(theme_cycle(false, false).empty());
 }
 
+// ---- editing the playlist (D-085) ----
+static void check_select_playlist_mode() {
+    constexpr size_t no_playlist = std::numeric_limits<size_t>::max();
+    // A playlist of 10 whose setter applies (affected, value) masks, as playlist_set_selection does.
+    struct mask { size_t first = 0, len = 0; bool all = false; bool val = false; bool is_range = false;
+        bool at(size_t i, const std::vector<bool>&) const { return all || (i >= first && i - first < len); } };
+    struct fake_playlist {
+        size_t active = 0;
+        std::vector<bool> sel = std::vector<bool>(10, false);
+        size_t focused = 99, scrolled = 99;
+        size_t get_active_playlist() { return active; }
+        size_t playlist_get_item_count(size_t) { return sel.size(); }
+        bool playlist_is_item_selected(size_t, size_t i) { return sel[i]; }
+        void playlist_set_selection(size_t, const mask& affected, const mask& status) {
+            for (size_t i = 0; i < sel.size(); ++i)
+                if (affected.at(i, sel)) sel[i] = status.is_range ? status.at(i, sel) : status.val;
+        }
+        void playlist_set_focus_item(size_t, size_t i) { focused = i; }
+        void playlist_ensure_visible(size_t, size_t i) { scrolled = i; }
+    };
+    const auto range = [](size_t f, size_t l) { mask m; m.first = f; m.len = l; m.is_range = true; return m; };
+    const auto all = [] { mask m; m.all = true; m.val = true; return m; };
+    const auto val = [](bool v) { mask m; m.val = v; return m; };
+    fake_playlist pm;
+    pm.sel[0] = true;
+    // Replace: the range alone, the focus inside it.
+    CHECK(select_playlist_mode(pm, no_playlist, 2, 3, k_sel_replace, 3, range, all, val));
+    CHECK(!pm.sel[0] && pm.sel[2] && pm.sel[3] && pm.sel[4] && !pm.sel[5] && pm.focused == 3 && pm.scrolled == 3);
+    // Add keeps the rest; a focus outside the range takes its first item.
+    CHECK(select_playlist_mode(pm, no_playlist, 7, 9, k_sel_add, 0, range, all, val));
+    CHECK(pm.sel[2] && pm.sel[7] && pm.sel[8] && pm.sel[9] && pm.focused == 7);
+    // Toggle: a range with something selected in it is cleared, the rest kept.
+    CHECK(select_playlist_mode(pm, no_playlist, 4, 2, k_sel_toggle, 5, range, all, val));
+    CHECK(pm.sel[2] && pm.sel[3] && !pm.sel[4] && !pm.sel[5] && pm.sel[7] && pm.focused == 5);
+    // ... and one with nothing selected is selected (a Ctrl+click on an unselected row).
+    CHECK(select_playlist_mode(pm, no_playlist, 5, 1, k_sel_toggle, 5, range, all, val));
+    CHECK(pm.sel[5] && pm.sel[2] && pm.sel[7]);
+    CHECK(select_playlist_mode(pm, no_playlist, 5, 1, k_sel_toggle, 5, range, all, val));
+    CHECK(!pm.sel[5] && pm.sel[2]);
+    // A negative focus leaves the focus where it is (select all).
+    pm.focused = 3;
+    CHECK(select_playlist_mode(pm, no_playlist, 0, INT32_MAX, k_sel_add, -1, range, all, val));
+    CHECK(pm.focused == 3);
+    for (bool b : pm.sel) CHECK(b);
+    // Nothing for an out-of-range start, no count, an unknown mode or no playlist.
+    CHECK(!select_playlist_mode(pm, no_playlist, 10, 1, k_sel_add, 0, range, all, val));
+    CHECK(!select_playlist_mode(pm, no_playlist, -1, 1, k_sel_add, 0, range, all, val));
+    CHECK(!select_playlist_mode(pm, no_playlist, 0, 0, k_sel_add, 0, range, all, val));
+    CHECK(!select_playlist_mode(pm, no_playlist, 0, 1, 3, 0, range, all, val));
+    pm.active = no_playlist;
+    CHECK(!select_playlist_mode(pm, no_playlist, 0, 1, k_sel_replace, 0, range, all, val));
+}
+
+static void check_remove_plan() {
+    CHECK(remove_plan(true, 5, 2, false, false) == 1);
+    CHECK(remove_plan(true, 5, 2, false, true) == -1);   // locked: refused before anything
+    CHECK(remove_plan(true, 5, 0, false, true) == 0);    // nothing selected: nothing, no note
+    CHECK(remove_plan(false, 0, 0, false, false) == 0);  // no active playlist
+    CHECK(remove_plan(true, 5, 5, true, false) == 0);    // a crop of everything removes nothing
+    CHECK(remove_plan(true, 5, 4, true, true) == -1);
+    CHECK(remove_plan(true, 5, 5, false, false) == 1);
+}
+
+static void check_paste_at() {
+    CHECK(paste_at(0, 5) == 1);
+    CHECK(paste_at(4, 5) == 5);
+    CHECK(paste_at(std::numeric_limits<size_t>::max(), 5) == 5);  // no focus: the end
+    CHECK(paste_at(0, 0) == 0);
+}
+
+static void check_queue_marks() {
+    struct entry { size_t m_playlist, m_item; };
+    const entry q[] = {{1, 4}, {0, 2}, {1, 0}, {1, 4}, {std::numeric_limits<size_t>::max(), 3}};
+    int32_t items[8] = {}, places[8] = {};
+    CHECK(queue_marks(q, 5, 1, items, places, 8) == 3);
+    CHECK(items[0] == 4 && places[0] == 0 && items[1] == 0 && places[1] == 2 && items[2] == 4 && places[2] == 3);
+    // The count alone, and a short buffer written only to its room.
+    CHECK(queue_marks(q, 5, 1, nullptr, nullptr, 0) == 3);
+    int32_t one[1] = {-7}, onep[1] = {-7};
+    CHECK(queue_marks(q, 5, 1, one, onep, 1) == 3 && one[0] == 4 && onep[0] == 0);
+    CHECK(queue_marks(q, 5, 2, items, places, 8) == 0);
+    CHECK(queue_marks<entry>(nullptr, 5, 1, items, places, 8) == 0);
+}
+
+static void check_remove_selected() {
+    constexpr size_t none = std::numeric_limits<size_t>::max();
+    struct fake_playlist {
+        size_t active = 0, n = 5, selected = 2;
+        uint32_t mask = 0;
+        std::vector<std::string> calls;
+        size_t get_active_playlist() { return active; }
+        size_t playlist_get_item_count(size_t) { return n; }
+        size_t playlist_get_selection_count(size_t, size_t) { return selected; }
+        uint32_t playlist_lock_get_filter_mask(size_t) { return mask; }
+        void playlist_undo_backup(size_t) { calls.push_back("backup"); }
+        void playlist_remove_selection(size_t, bool crop) { calls.push_back(crop ? "crop" : "remove"); }
+    };
+    int copies = 0;
+    auto copy_ok = [&] { ++copies; return 1; };
+    // Removal: one undo step, then the removal.
+    fake_playlist pm;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, false) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"backup", "remove"}) && copies == 0);
+    // Locked: refused before any undo step, and a cut copies nothing.
+    pm = {};
+    pm.mask = 4;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, false) == -1);
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, true) == -1);
+    CHECK(pm.calls.empty() && copies == 0);
+    // Another lock bit does not refuse it.
+    pm = {};
+    pm.mask = 2;
+    CHECK(remove_selected(pm, none, true, 4u, copy_ok, false) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"backup", "crop"}));
+    // A cut copies first, then the undo step and the removal.
+    pm = {};
+    std::vector<std::string>* log = &pm.calls;
+    auto copy_logged = [&] { log->push_back("copy"); return 1; };
+    CHECK(remove_selected(pm, none, false, 4u, copy_logged, true) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"copy", "backup", "remove"}));
+    // A clipboard that was not set: nothing removed, no undo step, its answer returned.
+    pm = {};
+    CHECK(remove_selected(pm, none, false, 4u, [] { return -2; }, true) == -2);
+    CHECK(pm.calls.empty());
+    // Nothing selected, a crop of everything, no playlist: nothing.
+    pm = {};
+    pm.selected = 0;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, true) == 0);
+    pm = {};
+    pm.selected = 5;
+    CHECK(remove_selected(pm, none, true, 4u, copy_ok, false) == 0);
+    pm = {};
+    pm.active = none;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, false) == 0);
+    CHECK(pm.calls.empty() && copies == 0);
+}
+
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -1099,6 +1236,11 @@ int main() {
     check_opaque_decide();
     check_cfg_listeners();
     check_theme_cycle();
+    check_select_playlist_mode();
+    check_remove_plan();
+    check_paste_at();
+    check_queue_marks();
+    check_remove_selected();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

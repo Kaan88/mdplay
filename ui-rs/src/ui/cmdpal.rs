@@ -337,6 +337,10 @@ impl App {
         if self.tab_keys_unclaimed(vk, mods) {
             return true;
         }
+        // The playlist's editing keys, which foobar2000 binds to nothing by default (D-085).
+        if self.edit_keys(vk, mods) {
+            return true;
+        }
         if !is_opener(vk, mods) {
             return false;
         }

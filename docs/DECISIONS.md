@@ -2515,6 +2515,284 @@ activation re-reads); both stand otherwise. From an Opus review of ecc39ce.
 Would change it: the owner wanting covers re-read on every activation; a cheaper way to know a
 file changed (its time stamp read by the shim) if a re-read after 5 s away proves too costly.
 
+## D-085. The playlist's editing keys: foobar2000's shortcuts first, then Default UI's own
+
+**2026-11-29.** Gap analysis batch A, goals 1 and 3. Checked first in the testbed (foobar2000
+2.26, a fresh profile, mdplay at 96e7af9): foobar2000's default keyboard shortcuts bind none of
+the playlist's editing keys. The menus mdplay draws show each command's shortcut, and Edit >
+Undo, Redo, Select all, Selection > Remove and Crop, and the playlist menu's Add to playback queue,
+Copy, Copy name and Collect (the last three in the Shift menu) show none (File's Ctrl+O, Ctrl+U,
+Ctrl+N, Ctrl+S, Ctrl+P and Edit's Ctrl+F do). A posted bare Delete removed nothing. The Ctrl chords
+could not be posted (the shortcut manager reads `GetKeyState`), so what Ctrl+Z, Y, A, X, C, V and Q
+did is read from those menus: nothing. Default UI's own list does these itself (libPPUI's
+`CListControlWithSelection::OnKeyDown`: Delete, Ctrl+A), and its playlist menu, read off a Default
+UI instance on a hidden desktop, starts Play / Remove, Crop, Sort... / Cut Ctrl+X, Copy Ctrl+C.
+
+- **What:** with the list keys (the playlist pressed), no popup open at the key and nothing held
+  (a row or tab drag, a rename, Layout Editing Mode), a bare Delete removes the selection; Ctrl+X
+  cuts, Ctrl+C copies, Ctrl+V pastes, Ctrl+A selects all (the focus stays), Ctrl+Z and Ctrl+Y undo
+  and redo. Each only after foobar2000's shortcut manager passed on the key, so a shortcut the user
+  binds to one of them runs instead. Ctrl+Q is not bound: neither Default UI nor foobar2000 binds it.
+- **Through foobar2000:** removal is `playlist_undo_backup` and `playlist_remove_selection` (one
+  undo step); undo and redo are the playlist's own; Select all is one selection call. The clipboard
+  is foobar2000's own data object (`ole_interaction::create_dataobject` of the selected handles,
+  `OleSetClipboard`), what Default UI's and Columns UI's Copy put there, so items go between
+  playlists, other UIs and Explorer; it is not flushed (no file is read for it). A cut checks the
+  lock first, copies, then removes as one undo step. A paste reads `OleGetClipboard` through
+  `ole_interaction::check_dataobject` and `process_dropped_files_async` (foobar2000's own format
+  at once, files in the background with its progress dialog) and inserts **after the focused item**
+  (at the end with none), selected, the first focused, one undo step, into the playlist that was
+  active (by GUID) if it still takes adds: Columns UI's `paste_at_focused_item`; Default UI's own
+  paste could not be checked without touching the owner's clipboard.
+- **A lock:** a removal, a crop or a cut on a playlist locked against removing items, a paste on one
+  locked against adding, is refused before anything changes (no undo step) and the status bar says
+  so ("This playlist is locked: foobar2000 does not let items be removed." / "...added.") until the
+  next press or structural change, as a refused sort does (D-058). A clipboard foobar2000 could not
+  set says "The items could not be put on the clipboard." No beep.
+- **The latch:** `MDP_EV_QUEUE` (D-088) is the ninth latched event kind; the latch's bits were a
+  `u8`, so it became a `u16`. The existing test caught the overflow only by accident (the ninth
+  bit wrapped onto the first); a test now latches every kind and a const assert keeps `LATCHED`
+  within the latch's bits.
+- **After review:** a tab strip with the keyboard (D-065) keeps every editing chord off the
+  playlist (a bare Delete there gives the keyboard back to the view and acts, as every plain key
+  does). A held Delete or Ctrl+Z repeats; only a key of mdplay's that opened something (the
+  palette) has its repeats held off. An exception inside foobar2000 answers -2, said as "foobar2000
+  could not change the playlist.", never as a lock. The lock is asked before the undo step, and a
+  cut copies before it (`remove_selected` in `pure.h`, tested). Not covered: a paste whose insert
+  foobar2000 refuses for a reason other than the add lock (another component's lock appearing
+  while the files are read) leaves an empty undo step, as the file drop's completion it shares
+  (`insert_notify`) and Default UI's own sort do; the lock is asked again just before.
+- **Measured** (D-085 to D-088 together, `vs-dui.ps1 -Items 20000 -Seconds 20 -Starts 3 -Runs 2`,
+  one testbed, the build before then after): `ui_init` 13.50–15.47 ms before, 14.42–21.46 after,
+  with Default UI's window slower in the second pair too (46–80 against 52–87 ms); nothing is added
+  to the launch path. Private memory stopped 15.5–15.9 / 15.4–15.8 MiB; CPU over 20 s stopped 0/0
+  against 16/0 ms, paused 16/16 against 31/0, playing 109/63 against 156/156 (Default UI 359–719).
+  Nothing here runs without a key, a press, a queue event or a playlist event.
+
+Why: D-008 (foobar2000 removes, keeps the undo and owns the clipboard format), the owner's
+Default UI habits, and rule 1 (nothing runs without a key).
+
+Would overturn it: foobar2000 binding these keys by default (then its shortcuts already win), the
+owner wanting mdplay's keys before user shortcuts, or Default UI's paste position proving to be
+before the focus.
+
+## D-086. Ctrl and Shift clicks, and an album header's click, as Default UI's list does
+
+**2026-11-29.** Batch A, goals 2 and 4. Replaces the "a press on a header selects nothing" of D-016's
+view (DESIGN, "Input") and of STATE's "not built" list.
+
+- **What:** Ctrl+click toggles one item's selection and moves the focus and the anchor (D-052) to
+  it; Ctrl+Shift+click adds the range from the anchor to it, the anchor kept; neither starts a row
+  drag (libPPUI's `OnButtonDown`: Ctrl starts a selection rectangle, not a drag). A press on an
+  album's header makes the album the selection, with Shift adds it, with Ctrl toggles it (selected
+  when none of it is, else cleared); its first item is focused and becomes the anchor. A plain
+  double click on a header plays its first item (foobar2000's default action); a Ctrl press on a
+  header whose album is not wholly on screen draws nothing before foobar2000 answers (the toggle
+  depends on items not read); with Shift or Ctrl
+  it only selects, as an item's Shift double click (D-052). A header press starts no drag (a drag
+  of an album from its header is the queued "rows dragged out" work's, which owns `ui/rowdrag.rs`).
+- **How:** one new call, `mdp_host_pl_select_mod(first, count, mode, focus)` (Replace, Add,
+  Toggle; a negative focus leaves the focus), `select_playlist_mode` in `pure.h`. The view draws
+  the change before the host answers through its overlay, which can now draw a range on or off
+  over the selection as read.
+
+Why: the owner's Default UI habits; libPPUI's list is the reference, foobar2000 owns the selection.
+
+Would overturn it: the owner wanting a header press to start a drag, or Ctrl+drag selection
+rectangles (libPPUI has them; mdplay has no rubber band).
+
+## D-087. Default UI's own rows at the top of the playlist's menu
+
+**2026-11-29.** Batch A, goal 3's menu. Amends D-020 ("foobar2000's menu, drawn by mdplay"): above
+the rows foobar2000's `contextmenu_manager` builds, mdplay puts Default UI's own: Play; Remove,
+Crop; Cut Ctrl+X, Copy Ctrl+C, and Paste Ctrl+V while the clipboard holds items foobar2000 can read
+(checked once per opening, `mdp_host_pl_can_paste`); rules between. Default UI's Sort... (a dialog
+of its own) is left out. Their ids sit above any the shim answers (`0xFFFF_FF00` and up); choosing
+one lets the shim's menu go and runs the edit of D-085. When foobar2000 builds no menu, none is
+shown, as before; after review, an empty playlist's (no rows of foobar2000's) offers Paste alone
+while the clipboard holds items. The clipboard is read before the app is borrowed: reading it can
+pump sent messages into the window procedure.
+
+Why: Default UI's menu, read off a Default UI instance in the testbed on a hidden desktop, starts
+with exactly these (Paste was absent there because the clipboard held no items).
+
+Would overturn it: the owner not wanting them, or a Default UI version that drops them.
+
+## D-088. Queue marks: the place in foobar2000's playback queue, read on its event
+
+**2026-11-29.** Batch A, goal 5. A queued item of the active playlist shows its place in
+foobar2000's playback queue (1 is next) in the Playing column, in the accent, semibold 11 px; an
+item queued twice shows its first place; the playing row keeps the playing mark. The shim
+registers a `playback_queue_callback` that raises `MDP_EV_QUEUE`; the view reads the queue's
+entries in the active playlist (`mdp_host_pl_queue`, `queue_marks` in `pure.h`) on that event and
+on a structural playlist change (indexes move, another playlist is active), and once when the app
+is made; never on a paint, a load or a timer.
+
+Why: rule 1 (no polling) and D-008 (the queue is foobar2000's). The Playing column is the one
+Default UI's `%queue_index%` users put it in, and it is empty on every row but one.
+
+Would overturn it: a column model with custom columns (`%queue_indexes%` there instead), or the
+owner wanting all of an item's places.
+
+## D-090. Shared moved to 1fe58d6: the picker's focus and outside press, and the menus' radio mark, are the toolkit's
+
+**2026-11-29.** Moves the pin from 01d2213 (D-053) to 1fe58d6 (shared PR #88, its `main`), the
+way D-049 moved it to 95bbf87. **Replaces** the host's mirror of the picker's focus stops and its
+grey-fallback restore (D-056's "Blink" paragraph and D-075's "keeps its text" mechanism; the
+behaviour of both stands), and **replaces D-063's mechanism** (the dot as the item's icon); D-063's
+rule, a radio item shows a dot and not a check, stands.
+
+- **The pin:** `ui-rs` and `mockup/` move to 1fe58d6870485f71e969d47f60e77c8606ebc405; each
+  `Cargo.lock` changes only the three `mdshared-*` revs, no new crate. 01d2213..1fe58d6 deprecates
+  nothing mdplay calls: clippy at the new pin gave no warning before any change here.
+- **The picker's focus:** `Form::picker_focus()` says which stop has the keyboard. The hex caret
+  blinks only on `Some(PickerFocus::Hex)` (`text_caret.rs`), and Space counts as an explicit Apply
+  only on `Some(PickerFocus::Apply)`, read before the key. mdplay's own `PickerFocus`, its Tab
+  order, its press hit-testing and the Hex set on the edit menu are gone. The press held on Apply
+  (`look_apply_held`, so that applying the same hex still chooses Custom, D-056) stays mdplay's:
+  the toolkit reports no change when the hex is the same, and that rule is mdplay's.
+- **The outside press:** the toolkit now applies, on an outside press, only a colour other than
+  the one the picker opened on (the grey fallback for text that is no colour). That is D-075's
+  rule exactly: a draft changed from incomplete text like `#12` is saved, a draft still grey (or
+  brought back to grey) keeps the text, and a row that held a colour behaves as before. So
+  `PICKER_FALLBACK` and the restore in `look_press` are gone; nothing of mdplay's sits on top.
+- **The radio mark:** `ctxmenu::marked` gives a radio row as the toolkit's `Item::radio(checked)`,
+  levels are made with `Menu::new_marked`, and a level rebuilt at the window's edge keeps each
+  row's kind (`Menu::is_radio`). The toolbar's order dropdown is `Item::radio` through
+  `Menu::new_marked`. The dot is drawn by the toolkit in the accent, in the check column, the
+  check's place; `RADIO_DOT` and `ctxmenu::radio` are gone. `mockup/`'s fork of `ctxmenu.rs`
+  follows, and its order dropdown too.
+- **A group with nothing chosen:** the toolkit keeps the check column for every radio row, chosen
+  or not, so a radio group with no chosen row (Layouts after a divider drag, an art size not in
+  the list) would gain an empty column. `ctxmenu::radio_rows` makes a row radio only when its
+  group (a run of radio rows ended by a rule or a row that is not one) has a chosen row; such a
+  group is plain rows and reserves no column, as before. Tests
+  `a_radio_group_with_nothing_chosen_keeps_no_mark_column` and `a_rule_ends_a_radio_group` (both
+  fail with every radio row marked); shots `menubar-radio` and `menubar-radio-none`.
+- **Opt-ins in the range, and which mdplay takes:** `Form::picker_focus` and the radio marks
+  (`Item::radio`, `MarkedItem`, `Menu::new_marked`, `Menu::is_radio`, `MarkedNode`,
+  `Cascade::new_marked`): taken. The palette's card shadow that skips what the card covers
+  (08d9f03): taken with the pin, no call. Not taken: `edit_menu_bounds` (mdplay repaints the
+  window, not damage rectangles), `controls` (buttons, framed field, check boxes, radio groups,
+  chips, display), `Bubble::tip_wrapped`, `fixed_fonts` / `Gfx::with_fonts`, the parts and runs
+  filing, the single-instance and AppImage fixes: nothing mdplay draws or does needs them yet.
+- **Tests:** the four that read `RADIO_DOT` now read `Menu::is_radio` with `checked` (the dot) and
+  `!is_radio` with `checked` (the check): `a_checked_radio_item_shows_the_dot_not_the_check`,
+  `the_order_dropdown_lists_the_orders_dots_the_active_one_and_sends_the_chosen_index`,
+  `the_banner_saves_the_layout_under_a_name_typed`,
+  `the_panes_and_lock_dividers_are_toggles_with_a_check_not_a_dot`. New:
+  `a_radio_row_keeps_its_dot_when_the_level_is_flipped_at_the_window_edge`, and
+  `space_on_apply_with_the_same_hex_chooses_custom_and_writes_once` (fails when Space never
+  counts as Apply). The picker's tests
+  are unchanged and pass through the toolkit. Probed by reverting: Space applying from any stop
+  fails `reopening_after_an_outside_press_does_not_turn_cancel_into_apply`; blinking on any stop
+  fails two blink tests; a radio row made a check fails the radio and order tests; a rebuild
+  that drops the kind fails the new test. The outside-press rule is now the toolkit's, tested
+  there (`an_outside_press_on_an_untouched_picker_of_incomplete_text_changes_nothing`) and here
+  by `outside_dismissal_preserves_unparsable_custom_text_when_the_fallback_is_unchanged`, which
+  failed at 01d2213 without mdplay's restore (D-075). 1097 tests, fmt and clippy clean.
+- **Shots:** 207 of 221 byte-identical with `main` at 01d2213. The 14 that changed differ only in
+  an 8x8 px box, the dot: `order-open`, `look-order-light`, `backdrop-order-light`,
+  `backdrop-menu`, `motion-closing`, `motion-drop`, `motion-unfold`, `look-menus-apart` (the
+  order dropdown), `menubar-radio` (foobar2000's Playback > Order), `layouts-menu` (the saved
+  layout shown), `layout-edit-menu-group` and `playlist-head-menu` (Group by), `panes-art-menu`
+  and `panes-column-menu` (the panes' choices). The picker's shots and `palette-150` are
+  byte-identical (the shadow fix changes no pixel).
+- **Measured.** `palette-150` warm paint 8.47 and 8.07 ms at 01d2213, 3.68 and 4.24 ms at
+  1fe58d6 (two alternating runs each, release, no LTO tests build): inside the 8 ms budget, which
+  closes D-038's open item. `look-colour-150` 6.70 to 7.11 ms against 6.71 to 6.81. The testbed
+  (`vs-dui.ps1`'s mdplay side only, on its hidden desktop, 20 000 items, three starts, 20 s a
+  state; the Default UI side was not run, at the coordinator's instruction): `ui_init` 13.8,
+  12.4, 15.1 ms (D-049: 53.8 cold, 14.8, 15.3); the window up after 37, 26, 27 ms (D-049: 75, 43,
+  43); private memory 13.2 MiB stopped (D-049: 15.9), 21.0 playing (22.6), 20.9 paused (22.5);
+  CPU over 20 s stopped 0 ms (16), playing 63 (156), paused 47 (0). No same-session run at the old
+  pin. The DLL 4970 KB.
+
+Would change it: the toolkit's radio mark or picker answering differently; the owner wanting
+the dot muted or in the icons' column again.
+
+## D-130. Tooltips fade in and out, very fast, by the look's motion
+
+**2026-11-29.** Changes D-064's "a fade, left out to keep a tip one paint": the owner asked for
+a fade, "very fast and subtle". The bubble is the shared `overlay::Bubble::tip`, drawn through
+`Bubble::draw_presence` (opacity only, no rise) from a shared `anim::Transient` that holds it while
+it leaves. The motion is the look's `fade` (`fluent::FASTER`, 83 ms, linear; the toolkit's
+`anim::document::TIP` is the same 83 ms linear fade), scaled by the look's speed; Off, and the
+system's wish for less motion, show and hide it in one paint as before. A neighbour's tip that
+shows at once takes the bubble's place with no new entrance. At rest the pixels are D-064's, so
+the existing tip shots are unchanged. Cost: the frames are the animator's (`end_frame`), so the
+one-shot frame timer runs only for the 83 ms each way and is not armed once it has settled
+(tested: `a_tip_fades_in_and_out_quickly_and_no_frame_is_asked_once_it_has`). While a bubble is
+drawn or leaving, the hosted elements stay cut under it and neither the spectrum nor the seek bar
+paints alone. Would change it: the owner wanting no fade, or a slower one apart from the menus'
+speed.
+
+## D-131. The seek bar's time under the pointer; the volume's wheel checked
+
+**2026-11-29.** The roadmap's "a tooltip with the time under the pointer" (D-064 named it as what
+would extend tips). While a track plays that foobar2000 calls seekable and has a length, the
+pointer on the bar shows the time a click there would seek to (`fmt_time` of `seek_pos_at`, the
+press's own map) in the tooltip's bubble, under the bar (above at the window's foot), at once, with
+no hover wait (a readout, as players show it), following the pointer along the track. A drag shows
+the time it holds, placed over the thumb rather than at the pointer, so a pointer outside the
+window (or a leave posted while the button drags) keeps it where the seek will go; it goes with the
+release. None while stopped, over a stream with no length, with a popup or dialog open, in Layout
+Editing Mode or during a volume drag. It fades as D-130's. Not the shared `seek::SeekBar`:
+mdplay's bar is its own (D-043) and the time must be the press's; the placement is
+`seek::hover_tip`'s (a 1 px anchor at the pointer). Cost: a whole paint per pointer move over the
+bar, input only; while it shows the bar's steps are whole-window paints at least `WHOLE_STEP` apart,
+as under any tip (D-064). No timer.
+
+The volume's wheel was checked in the testbed: three notches down took 0 dB to -6.0 dB, 2 dB a
+notch as the toolbar's rule says. Nothing to fix. The toolkit's `Slider::wheel` at the pin has no
+finer step with Shift, so none is added here.
+
+## D-132. The tab strip over one playlist, a choice in the layout menu
+
+**2026-11-29.** Default UI's playlist tabs can hide when there is one playlist. D-037 always hid
+mdplay's strip over one playlist; that stays the default, so nothing anyone sees changes. The
+layout menu on the playlist's pane (Layout Editing Mode) has "Hide tabs with one playlist", checked
+by default, after Group by; unchecked, the strip shows over a single playlist too (a tab, the
+playing triangle, its menu; the only playlist is still never removed). It is the view's choice, as
+the grouping is (D-059): no undo step, saved in `mdplay-view` as `single-tab show` only when off,
+so an older text reads back the same and anything else is the default. The rows move under the
+strip and are read again when it comes or goes. Would change it: the owner wanting the strip shown
+over one playlist by default (the brief said "default off"; it would flip `View::default` and
+`Playlists::new`, and change every one-playlist shot), or the choice in the tabs' own menu as well.
+
+## D-133. The fade and the seek bar's time, after review: quiet, cheap and under popups
+
+**2026-11-29.** Amends D-130 and D-131 (an Opus review of 03c5b5a); both stand otherwise.
+
+- **The spectrum's frames stay its own beside a bubble.** D-130 made every spectrum frame a
+  whole-window paint while any bubble was drawn, so the seek bar's time (D-131) held the window at
+  the spectrum's rate. Now only a bubble whose drawn bounds meet the spectrum's pane (or one about
+  to be drawn, place not yet known) does (`tip_over_pane`). Measured with the fake host at
+  1100x700, scale 1, release: a frame of the pane alone 0.13 ms median (p95 0.22), the whole
+  window 0.94 ms (p95 1.33). The seek bar's own steps under a bubble stay whole paints at least
+  `WHOLE_STEP` apart (D-064), unchanged.
+- **D-064's hide rules hold for the seek time.** What hides a tip (a key, the wheel, a resize,
+  foobar2000's structural events such as a new track, the window losing the focus) and a seek drag
+  lost (`cancel_drag`) quiet the seek bar's time until the pointer next moves over the bar (or the
+  drag); a drag abandoned by a move with the button up is quiet until the move after it.
+- **A move along the bar paints only when the time or its place changes** (`seek_tip_moved`), so
+  nothing is painted for moves where no time shows (Layout Editing Mode, say). The
+  hosted elements' cuts were already sent only when they change (`Hosted::sync` compares what it
+  placed); a bubble that moves over an element still recuts it once per move that moves it. Checked
+  with the fake host's calls, not in a testbed.
+- **A bubble still fading out goes at once when a popup or the Look dialog opens**, rather than
+  fade over it (it is drawn last).
+- **Known, kept:** while a bubble fades over a hosted element, the element's window is cut at the
+  bubble's full bounds from the first frame, so the hole (mdplay's own pixels under it) shows
+  before the bubble has faded in, and after it has faded out until its last frame: 83 ms each
+  way. The same as the menu ghost (D-039). A cut that grows with the presence would let the
+  element's window cover the bubble instead; not worth it at 83 ms.
+- `single-tab` (D-132): a value this version does not know is kept and written back as it came,
+  read as the default, until the choice is made here, as an unknown `group` value is.
+
+Would change it: the hole seen and disliked by the owner; a frame time where a whole paint under a
+bubble beside the pane costs more than D-049 allows.
+
 ## D-080. The playlists' right-click menu is Default UI's, its contents menu built by foobar2000
 
 **2026-11-29.** Replaces D-037's menu clause ("New playlist, Rename, Remove, each greyed as the

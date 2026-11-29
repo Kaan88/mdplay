@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 226] = [
+const NAMES: [&str; 234] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -56,6 +56,11 @@ const NAMES: [&str; 226] = [
     "playlist-page-down",
     "playlist-now-playing",
     "playlist-shift-range",
+    "playlist-ctrl-toggle",
+    "playlist-header-album",
+    "playlist-queue",
+    "playlist-menu-paste",
+    "playlist-remove-locked",
     "playlist-head-light",
     "playlist-head-150",
     "playlist-sorted-asc",
@@ -229,6 +234,7 @@ const NAMES: [&str; 226] = [
     "playlist-art-hidden",
     "playlist-art-large",
     "menubar-radio",
+    "menubar-radio-none",
     "tip-button",
     "tip-tab",
     "tip-stack-tab",
@@ -237,6 +243,8 @@ const NAMES: [&str; 226] = [
     "focus-ring-stack",
     "tip-head",
     "tip-status",
+    "seek-tip",
+    "playlist-single-tab",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -762,6 +770,10 @@ fn frames_for(a: &mut App, ms: u64) {
     }
 }
 
+/// The rows mdplay puts above foobar2000's in the playlist's menu (D-085): a row of the fixture's
+/// is found below them.
+const OWN: usize = super::pledit::OWN_ROWS;
+
 /// The menu that is open, for the shots that reach into its rows.
 fn cascade(a: &App) -> &crate::ctxmenu::Cascade {
     a.ctx.as_ref().expect("a playlist menu is open")
@@ -811,31 +823,41 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
 
     // foobar2000's Playback menu with its Order submenu open (D-063): Stop after current checked
     // (a toggle: the check), the orders radio items (one of several: the dot), Shuffle chosen.
-    bar_host();
-    fake::with(|h| {
-        use crate::host::{CTX_CHECKED as C, CTX_COMMAND, CTX_POPUP, CTX_RADIO as R};
-        h.mm_menus[3] = vec![
-            (CTX_COMMAND, 0, 0, 0, "Play".into()),
-            (CTX_COMMAND, 0, 0, 1, "Stop".into()),
-            (CTX_COMMAND, 0, C, 2, "Stop after current".into()),
-            (CTX_POPUP, 0, 0, -1, "Order".into()),
-            (CTX_COMMAND, 1, R, 3, "Default".into()),
-            (CTX_COMMAND, 1, R, 4, "Repeat (playlist)".into()),
-            (CTX_COMMAND, 1, R | C, 5, "Shuffle (tracks)".into()),
-            (CTX_COMMAND, 1, R, 6, "Random".into()),
-        ];
-    });
-    let mut a = bar_app(MenuBar::Row, 1100, 700, 1.0);
-    let r = title_at(&a, 3);
-    click_at(&mut a, r.cx(), r.cy());
-    a.apply_actions();
-    a.paint();
-    let row = cascade(&a).menu(0).expect("Playback").row_rect(3);
-    a.mouse_move(row.cx() as i32, row.cy() as i32, false);
-    a.dwell_elapsed();
-    a.paint();
-    assert_eq!(cascade(&a).levels(), 2, "Order opened");
-    shot("menubar-radio", &mut a);
+    // Then the same with no order chosen: a radio group with nothing chosen keeps no mark column
+    // (D-090), as Layouts after a divider drag.
+    for (chosen, name) in [(true, "menubar-radio"), (false, "menubar-radio-none")] {
+        bar_host();
+        fake::with(|h| {
+            use crate::host::{CTX_CHECKED as C, CTX_COMMAND, CTX_POPUP, CTX_RADIO as R};
+            h.mm_menus[3] = vec![
+                (CTX_COMMAND, 0, 0, 0, "Play".into()),
+                (CTX_COMMAND, 0, 0, 1, "Stop".into()),
+                (CTX_COMMAND, 0, C, 2, "Stop after current".into()),
+                (CTX_POPUP, 0, 0, -1, "Order".into()),
+                (CTX_COMMAND, 1, R, 3, "Default".into()),
+                (CTX_COMMAND, 1, R, 4, "Repeat (playlist)".into()),
+                (
+                    CTX_COMMAND,
+                    1,
+                    if chosen { R | C } else { R },
+                    5,
+                    "Shuffle (tracks)".into(),
+                ),
+                (CTX_COMMAND, 1, R, 6, "Random".into()),
+            ];
+        });
+        let mut a = bar_app(MenuBar::Row, 1100, 700, 1.0);
+        let r = title_at(&a, 3);
+        click_at(&mut a, r.cx(), r.cy());
+        a.apply_actions();
+        a.paint();
+        let row = cascade(&a).menu(0).expect("Playback").row_rect(3);
+        a.mouse_move(row.cx() as i32, row.cy() as i32, false);
+        a.dwell_elapsed();
+        a.paint();
+        assert_eq!(cascade(&a).levels(), 2, "Order opened");
+        shot(name, &mut a);
+    }
 
     // Tooltips (D-064), each after the pointer rested the wait on what has one.
     let rest = |a: &mut App, x: f32, y: f32| {
@@ -997,6 +1019,30 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
     let bar = a.geom().status;
     rest(&mut a, bar.x + 60.0, bar.cy());
     shot("tip-status", &mut a);
+    // The seek bar's time under the pointer (D-131): over the bar at a third of the track, at
+    // once, under the bar and following the pointer.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    let seek = a.geom().seek;
+    let track = seek.inset(6.0);
+    hover_at(&mut a, track.x + track.w / 3.0, seek.cy());
+    assert!(a.tip_fade_shows(), "the seek time shows");
+    shot("seek-tip", &mut a);
+    // The tab strip over one playlist, with the layout menu's option off (D-132).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(&["Albums"], 0, 0);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    assert_eq!(a.pls_strip_rect(), None, "hidden by default, as before");
+    a.edit_command(crate::playlist::ELEMENT, super::edit::CMD_SINGLE_TAB);
+    assert!(
+        a.pls_strip_rect().is_some(),
+        "the strip over the one playlist"
+    );
+    shot("playlist-single-tab", &mut a);
 }
 
 /// Paints a state and returns the time of a second, warm paint in milliseconds (the first one
@@ -1421,6 +1467,83 @@ fn render_every_shot() {
     a.reload_playlist();
     shot("playlist-shift-range", &mut a);
 
+    // Ctrl+click (D-085): item 1 clicked, then items 4 and 13 toggled on with Ctrl, so three rows
+    // apart are selected, the focus frame on the last one toggled.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[], -1, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a
+        .playlist_rect()
+        .expect("the default layout has a playlist");
+    let ctrl = crate::ui::Mods {
+        shift: false,
+        ctrl: true,
+        alt: false,
+    };
+    for (item, mods) in [(1, Mods::NONE), (4, ctrl), (13, ctrl)] {
+        let row = a.playlist.item_rect(r, item).expect("the row");
+        let (px, py) = (row.x as i32 + 40, row.cy() as i32);
+        a.mouse_move(px, py, false);
+        a.mouse_down_mods(px, py, mods);
+        a.mouse_up(px, py);
+        a.apply_actions();
+    }
+    assert_eq!(a.playlist.focus(), Some(13));
+    assert!(a.playlist.is_selected(1) && a.playlist.is_selected(4) && a.playlist.is_selected(13));
+    shot("playlist-ctrl-toggle", &mut a);
+
+    // A press on an album's header (D-085): Low's album, the second, selected whole, its first
+    // item focused.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[], -1, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a
+        .playlist_rect()
+        .expect("the default layout has a playlist");
+    let header = (0..40)
+        .map(|k| r.y + (k as f32 + 0.5) * crate::playlist::ROW_H)
+        .find(|&y| {
+            a.playlist.row_kind_at(r, r.x + 40.0, y) == Some(crate::playlist::rows::Row::Header(1))
+        })
+        .expect("Low's header is on screen");
+    click_actions(&mut a, r.x + 40.0, header);
+    assert_eq!(a.playlist.focus(), Some(10));
+    shot("playlist-header-album", &mut a);
+
+    // The playback queue's marks (D-085): items 3, 5 and 14 queued (shown 1, 2 and 3), 5 queued a
+    // second time (it keeps its first place), and the playing item 12 queued too, where the
+    // playing mark wins.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[], 5, 12);
+    fake::with(|h| h.queue = vec![(3, 0), (5, 1), (14, 2), (5, 3), (12, 4)]);
+    let mut a = new_app(1100, 700, 1.0);
+    a.event(host::EV_QUEUE, 0.0);
+    assert_eq!(a.playlist.queue_place(5), Some(1));
+    shot("playlist-queue", &mut a);
+
+    // The playlist's menu with items on the clipboard (D-085): Default UI's own rows on top,
+    // Paste among them.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    fake::fake_menu();
+    fake::with(|h| h.clip = vec!["Copied".into()]);
+    let mut a = new_app(1100, 700, 1.0);
+    open_menu_at(&mut a, 12);
+    let paste = cascade(&a).menu(0).expect("the top level").row_rect(OWN);
+    hover_at(&mut a, paste.cx(), paste.cy());
+    shot("playlist-menu-paste", &mut a);
+
+    // Delete on a locked playlist (D-085): nothing removed, the status bar says why.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14], 14, 12);
+    fake::with(|h| h.pl_locked = true);
+    let mut a = new_app(1100, 700, 1.0);
+    a.playlist_keys = true;
+    assert!(a.key_unclaimed(0x2E, Mods::NONE));
+    a.apply_actions();
+    assert_eq!(a.status_text(), super::pledit::REMOVE_LOCKED);
+    shot("playlist-remove-locked", &mut a);
+
     // The column header (D-058) on the light scheme: each column's name over its cells, the
     // numbers' names right-aligned as the numbers are, the cover column's header blank.
     host(Some((61.0, 245.0, false)));
@@ -1570,7 +1693,10 @@ fn render_every_shot() {
     fake::fake_menu();
     let mut a = new_app(1100, 700, 1.0);
     open_menu_at(&mut a, 12);
-    let sort = cascade(&a).menu(0).expect("the top level").row_rect(3);
+    let sort = cascade(&a)
+        .menu(0)
+        .expect("the top level")
+        .row_rect(OWN + 3);
     hover_at(&mut a, sort.cx(), sort.cy());
     shot("playlist-menu", &mut a);
 
@@ -1581,9 +1707,12 @@ fn render_every_shot() {
     fake::fake_menu();
     let mut a = new_app(1100, 700, 1.0);
     open_menu_left(&mut a, 12);
-    // The tree folds the two rules away, so the menu's row 4 is Utilities, and its own row 0 is
-    // ReplayGain.
-    let utilities = cascade(&a).menu(0).expect("the top level").row_rect(4);
+    // The tree folds the two rules away, so the fixture's row 4 is Utilities (under mdplay's own
+    // rows), and its own row 0 is ReplayGain.
+    let utilities = cascade(&a)
+        .menu(0)
+        .expect("the top level")
+        .row_rect(OWN + 4);
     click_actions(&mut a, utilities.cx(), utilities.cy());
     a.paint();
     assert_eq!(cascade(&a).levels(), 2, "Utilities opened");
@@ -1623,7 +1752,10 @@ fn render_every_shot() {
         top.bottom() <= r.bottom() - 5.0,
         "it stands above the pointer"
     );
-    let sort = cascade(&a).menu(0).expect("the top level").row_rect(3);
+    let sort = cascade(&a)
+        .menu(0)
+        .expect("the top level")
+        .row_rect(OWN + 3);
     click_actions(&mut a, sort.cx(), sort.cy());
     a.paint();
     let sub = cascade(&a).menu(1).expect("Sort").rect();
@@ -1631,7 +1763,11 @@ fn render_every_shot() {
     let first = cascade(&a).menu(1).expect("Sort").row_rect(0);
     assert_eq!(
         first.y,
-        cascade(&a).menu(0).expect("the top level").row_rect(3).y,
+        cascade(&a)
+            .menu(0)
+            .expect("the top level")
+            .row_rect(OWN + 3)
+            .y,
         "its first row lines up with Sort"
     );
     hover_at(&mut a, first.cx(), first.cy());
@@ -1656,7 +1792,10 @@ fn render_every_shot() {
     fake::fake_menu();
     let mut a = new_app(1650, 1050, 1.5);
     open_menu_at(&mut a, 12);
-    let sort = cascade(&a).menu(0).expect("the top level").row_rect(3);
+    let sort = cascade(&a)
+        .menu(0)
+        .expect("the top level")
+        .row_rect(OWN + 3);
     hover_at(&mut a, sort.cx(), sort.cy());
     shot("playlist-menu-150", &mut a);
 
@@ -2738,7 +2877,10 @@ fn render_every_shot() {
     a.reload_playlist();
     open_menu_at(&mut a, 12);
     frames_for(&mut a, 400);
-    let row = cascade(&a).menu(0).expect("the top level").row_rect(3);
+    let row = cascade(&a)
+        .menu(0)
+        .expect("the top level")
+        .row_rect(OWN + 3);
     hover_at(&mut a, row.cx(), row.cy());
     a.dwell_elapsed();
     a.paint();
