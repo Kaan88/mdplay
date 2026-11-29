@@ -1074,6 +1074,36 @@ impl Playlist {
         self.map().row((offset / ROW_H).floor() as usize)
     }
 
+    /// The first item of the album whose cover is drawn at a point (D-120): inside the cover's
+    /// picture in the art column, for an album with a cover held; None anywhere else.
+    pub fn cover_at(&self, rect: Rect, x: f32, y: f32) -> Option<usize> {
+        if self.art_col(rect) <= 0.0 || !rect.contains(x, y) {
+            return None;
+        }
+        let map = self.map();
+        let (first, shown) = visible_rows(rect, self.scroll);
+        self.visible_groups(first, shown).find_map(|g| {
+            let start = map.group_start(g).filter(|_| map.is_headed(g))?;
+            let rows = map.group_rows(g);
+            if rows.is_empty() {
+                return None;
+            }
+            let art = self.art.get(self.head(start))?;
+            let side = self.art_side;
+            let (fw, fh) = crate::art::contain(art.w, art.h, side);
+            // The square as `paint_cover` places it, cut at the album's rows and the list.
+            let top = rect.y + (rows.start + 1) as f32 * ROW_H - self.scroll + ART_PAD;
+            let pic = Rect::new(
+                rect.x + ART_PAD + (side - fw) / 2.0,
+                top + (side - fh) / 2.0,
+                fw,
+                fh,
+            );
+            let bottom = rect.y + rows.end as f32 * ROW_H - self.scroll;
+            (pic.contains(x, y) && y < bottom).then_some(start)
+        })
+    }
+
     /// The item at a point, if the view has one there: none on a header.
     pub fn row_at(&self, rect: Rect, x: f32, y: f32) -> Option<usize> {
         match self.row_kind_at(rect, x, y)? {

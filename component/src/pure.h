@@ -530,6 +530,39 @@ inline constexpr size_t k_art_queue_max = 16;
 
 inline bool art_size_ok(int32_t size) { return size >= 1 && size <= k_art_size_max; }
 
+// The kinds of picture a track's job may ask for (D-120), MDP_ART_FRONT.. in mdplay_abi.h: front,
+// back, disc, artist, the order a click on the Album art pane cycles through.
+inline constexpr int32_t k_art_kinds = 4;
+
+// The kinds a job tries, in order, written to `out` (k_art_kinds at most); their count, 0 for a
+// kind or step out of range. Step 0: `kind`, then the front cover when that is not it (a track
+// without a back cover shows its front). Step 1 or -1: every kind from `kind` on, forwards or
+// backwards, wrapping, so the first the track has is the one shown (a click's or a wheel's cycle).
+inline int32_t art_kind_order(int32_t kind, int32_t step, int32_t* out) {
+    if (!out || kind < 0 || kind >= k_art_kinds || step < -1 || step > 1) return 0;
+    if (step == 0) {
+        out[0] = kind;
+        if (kind == 0) return 1;
+        out[1] = 0;
+        return 2;
+    }
+    for (int32_t i = 0; i < k_art_kinds; ++i)
+        out[i] = ((kind + step * i) % k_art_kinds + k_art_kinds) % k_art_kinds;
+    return k_art_kinds;
+}
+
+// The kind a job answers with (D-120): the first of `kinds` (`n` of them) that `fetch(kind)` finds
+// (true: its bytes are kept by the caller) and `decode()` makes a thumbnail of. A kind found that
+// does not decode (a broken back cover) is passed over, so the next, the front, is shown. -1 when
+// none is.
+template <class Fetch, class Decode>
+inline int32_t art_first_shown(const int32_t* kinds, int32_t n, Fetch&& fetch, Decode&& decode) {
+    if (!kinds) return -1;
+    for (int32_t i = 0; i < n; ++i)
+        if (fetch(kinds[i]) && decode()) return kinds[i];
+    return -1;
+}
+
 // Job ids: from 1, never 0, and an int32 wrap goes back to 1 (never 0 or negative).
 inline int32_t art_id_next(int32_t id) { return id >= INT32_MAX ? 1 : id + 1; }
 
@@ -574,16 +607,18 @@ struct art_results {
         art_state st = art_running;
         std::vector<uint8_t> rgba;  // the thumbnail: rows packed, RGBA, w * h * 4 bytes
         int32_t w = 0, h = 0;
+        int32_t kind = 0;           // the kind of picture found (D-120)
     };
     std::map<int32_t, entry> m;
 
     void running(int32_t id) { m[id] = entry{}; }
-    void art(int32_t id, std::vector<uint8_t> rgba, int32_t w, int32_t h) {
+    void art(int32_t id, std::vector<uint8_t> rgba, int32_t w, int32_t h, int32_t kind = 0) {
         entry e;
         e.st = art_done_art;
         e.rgba = std::move(rgba);
         e.w = w;
         e.h = h;
+        e.kind = kind;
         m[id] = std::move(e);
     }
     void none(int32_t id) {
@@ -597,8 +632,10 @@ struct art_results {
     size_t size() const { return m.size(); }
     // What mdp_host_art_take answers: 1 art copied, 0 no art, -1 unknown id or a null buffer, -2
     // not finished, -3 cap too small (the result is kept for a bigger one). A taken id is
-    // forgotten; a running or refused one is not.
-    int32_t take(int32_t id, uint8_t* out, size_t cap, int32_t* w, int32_t* h) {
+    // forgotten; a running or refused one is not. `kind`, when given, gets the picture's kind
+    // with art (1) and is left alone otherwise.
+    int32_t take(int32_t id, uint8_t* out, size_t cap, int32_t* w, int32_t* h,
+                 int32_t* kind = nullptr) {
         if (!out || !w || !h) return -1;
         auto it = m.find(id);
         if (it == m.end()) return -1;
@@ -613,6 +650,7 @@ struct art_results {
             if (!it->second.rgba.empty()) memcpy(out, it->second.rgba.data(), it->second.rgba.size());
             *w = it->second.w;
             *h = it->second.h;
+            if (kind) *kind = it->second.kind;
             m.erase(it);
             return 1;
         }

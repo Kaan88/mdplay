@@ -2869,3 +2869,85 @@ the layout menu as any hosted element (D-039). mdplay does not build its own Con
 Properties for now either.
 
 Would change it: the owner asking for either, stock or mdplay's own.
+## D-120. The Album art pane shows a track's front, back, disc or artist picture, and a double click opens foobar2000's viewer
+
+**2026-11-29.** Default UI's album art element cycles its picture types by a click, chooses one
+from its menu, and opens foobar2000's own picture viewer on a double click. mdplay's pane now does
+the same; the art column's cover opens the viewer too.
+
+- **Kinds.** Front cover, back cover, disc and artist (`album_art_ids::cover_front`, `cover_back`,
+  `disc`, `artist`; the SDK's icon type is left out). The pane's right-click menu lists the four
+  first, radio dots (D-063), then the track it follows (D-076). The choice is the look's
+  `art-kind front|back|disc|artist`, written only when it is not the front, so a look saved before
+  this reads and writes the same. There is one Album art pane in a layout, so "per pane" is the look.
+- **A track without the chosen kind shows its front cover** and the choice stays: the next track
+  that has it shows it. The shim's job tries the kinds in order (`art_kind_order`: the kind, then
+  the front) and answers the first it finds with its kind (`mdp_host_art_request_track_kind`,
+  `mdp_host_art_take_kind`); one job, one open of `album_art_manager_v2` for both.
+- **A click cycles** to the next kind the track has after the one shown, the wheel down forwards
+  and up backwards, wrapping; a missing kind is skipped in the same job (all four tried), so a click
+  never lands on nothing. The kind it lands on becomes the choice and is saved. A track with only a
+  front cover stays on it (an answer with the same pixels installs nothing, D-079). The wheel over
+  the pane is the pane's: it does not scroll the playlist.
+- **Off the main thread as before.** The kinds add no work to the main thread: the worker, the
+  queue, the sizes and D-079's remote-path refusal are D-021's and D-076's. Only the front cover is
+  ever read for the accent (D-025): while the pane shows another kind of the playing track and no
+  other cover gives the accent, a 64 px front is asked for it, its pixels not kept.
+- **The viewer is foobar2000's** (`fb2k::imageViewer::load_and_show`, since 1.6.2, what Default UI
+  opens), parented to the main window, for the kind the pane showed, or the front cover of the album
+  whose cover was double-clicked in the art column (its first item). It loads the picture itself;
+  mdplay draws no viewer of its own. A path that is not on this machine opens nothing (D-079). A
+  double click on the art column's cover no longer plays the row beside it; anywhere else on the
+  row it still does.
+- **A double click takes its first click back.** Windows sends the first press of a double click
+  as a click, which cycles. The second press does not cycle again; it puts the choice back to what
+  it was before the first press, drops that cycle's answer if it has not come (a job marked unwanted
+  is still taken from the shim, so nothing is left there), and opens the viewer on the kind that
+  was shown. A cycle that had already answered shows its picture for the moment between the two
+  presses. No timer waits out the double-click time: that would cost a timer per click and delay
+  every single click by it.
+
+Not checked against Default UI itself: that a click cycles and a double click opens the viewer is
+Default UI's behaviour as remembered, not seen in a testbed (Default UI is not run there). The
+viewer was seen to open (its "foobar2000 picture viewer" window, on a desktop never shown).
+
+Would change it: Default UI found to do otherwise; the owner preferring the click to do nothing
+(the menu and the wheel would remain), or a delayed single click without the moment's flash,
+which needs the timer this avoids; the viewer placed or sized by mdplay (the SDK takes only a
+parent).
+
+## D-121. The Album art pane's kinds after review: what is shown decides, a choice is not overridden, a notch is a notch
+
+**2026-11-29.** Corrects D-120 where review found it wrong; D-120 otherwise stands.
+
+- **What the pane shows decides, not what was chosen.** The viewer opens on the kind of the
+  picture held for this track, and on the front when none is in yet or the track lacks the kind
+  chosen (D-120 passed the chosen kind, so a track with only a front opened the viewer on its
+  back cover). A cycle starts from that kind too. The accent's 64 px front (D-120) is asked only
+  once the pane holds another kind for the playing track: a front shown in place of a missing
+  kind gives the accent itself, and no second front is fetched for it at each track change.
+- **A kind chosen from the menu wins** over a cycle still on its way: the cycle's answer is
+  dropped, as a double click drops one (`cancel_cycle`), instead of landing and being saved over
+  the choice.
+- **The wheel cycles once per notch** (120 units, `WHEEL_DELTA`): its turns add up over the pane
+  and a turn the other way starts again, so a precision touchpad's swipe of small turns no longer
+  cycles at every one of them (and saves the look at each).
+- **A cycle is not lost.** One the shim refused or lost (its queue full) stays asked, and the next
+  ask (every foobar2000 event's refresh) sends it.
+- **The double click is only a double click.** The flag that keeps the second press from cycling
+  is set only around the press that reaches the pane, so a double click taken by the Look dialog,
+  the palette or a rename field leaves the next click on the pane cycling; and the pane's last
+  click is forgotten by any other press, so a later double click does not take an old click back.
+- **A picture found that does not decode is passed over** (`art_first_shown` in `pure.h`): a
+  broken back cover shows the front, as a missing one does, instead of "no art".
+
+Seen on a testbed (on a desktop of its own, never shown): a broken `back.jpg` beside a good
+`cover.jpg` answered with the front; foobar2000's viewer (`load_and_show`) opened its window for a
+track with no picture at all, of any kind (what it draws inside was not looked at); and a double
+click's second press, the viewer opening on a 2000 x 2000 back cover, left the main thread answering
+a message within about 2 ms, so the viewer does not load the picture on the main thread in a way
+that blocks it.
+
+Would change it: the owner wanting the viewer on the kind chosen even when the track lacks it;
+a
+touchpad user finding a whole notch's swipe too long for one picture.

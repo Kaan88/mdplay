@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::ctxmenu::{Entry, Level, Node as MenuNode};
-use crate::host::{ArtTrack, Taken};
+use crate::host::{ArtKind, ArtTrack, Taken};
 use crate::look::{ART_COLUMN_DEFAULT, ArtFollows};
 use mdshared_text::image::Image;
 use mdshared_ui::picture::Picture;
@@ -80,10 +80,23 @@ pub const COLUMN_SIZES: [(u16, &str); 3] = [
     (128, "Large"),
 ];
 pub const CMD_COLUMN_SIZE: u32 = 0x111;
+/// The Album art pane's kinds of picture (D-120): this plus the kind's number.
+pub const CMD_KIND: u32 = 0x120;
+/// The kinds as the pane's menu names them, in the cycle's order.
+pub const KIND_LABELS: [(ArtKind, &str); 4] = [
+    (ArtKind::Front, "Front cover"),
+    (ArtKind::Back, "Back cover"),
+    (ArtKind::Disc, "Disc"),
+    (ArtKind::Artist, "Artist"),
+];
+
+/// The wheel's turn a notch is, as Windows counts it (`WHEEL_DELTA`).
+const WHEEL_NOTCH: i32 = 120;
 
 /// Whether a layout or pane menu command is one of these.
 pub fn is_pane_cmd(id: u32) -> bool {
     (CMD_FOLLOW_PLAYING..CMD_COLUMN_SIZE + COLUMN_SIZES.len() as u32).contains(&id)
+        || (CMD_KIND..CMD_KIND + KIND_LABELS.len() as u32).contains(&id)
 }
 
 /// A cover as a pane holds it: the picture (shared `Picture`, which owns the only copy of the
@@ -94,6 +107,8 @@ pub struct Held {
     pic: Option<RefCell<Picture>>,
     pub w: u32,
     pub h: u32,
+    /// Which of the track's pictures it is (D-120).
+    pub kind: ArtKind,
     accent: Option<Rgb>,
     sum: u64,
 }
@@ -103,6 +118,7 @@ impl std::fmt::Debug for Held {
         f.debug_struct("Held")
             .field("w", &self.w)
             .field("h", &self.h)
+            .field("kind", &self.kind)
             .field("pixels", &self.pic.is_some())
             .finish()
     }
@@ -110,7 +126,8 @@ impl std::fmt::Debug for Held {
 
 impl PartialEq for Held {
     fn eq(&self, o: &Held) -> bool {
-        (self.w, self.h, self.sum, self.pic.is_some()) == (o.w, o.h, o.sum, o.pic.is_some())
+        (self.w, self.h, self.kind, self.sum, self.pic.is_some())
+            == (o.w, o.h, o.kind, o.sum, o.pic.is_some())
     }
 }
 
@@ -139,8 +156,35 @@ fn album_of(key: &str) -> &str {
     key.split_once('\t').map_or(key, |(a, _)| a)
 }
 
-/// One job asked of the shim: its id, the track, the size, and whether it answers a re-read.
-type Job = (u32, String, u32, bool);
+/// One job asked of the shim (D-120 added the last two).
+struct Job {
+    id: u32,
+    /// The track it is for.
+    key: String,
+    size: u32,
+    /// Whether it answers a re-read.
+    reread: bool,
+    /// The kind it asked for (a cycle's: the kind it started from); None once it is no longer
+    /// wanted (a double click took its click back): taken, and dropped.
+    kind: Option<ArtKind>,
+    /// 0 for the kind (else the front); 1 or -1 for a cycle from it.
+    step: i32,
+}
+
+impl Job {
+    /// A front cover's job as it was before D-120: (id, track, size, re-read).
+    #[cfg(test)]
+    pub fn front(id: u32, key: &str, size: u32, reread: bool) -> Job {
+        Job {
+            id,
+            key: key.into(),
+            size,
+            reread,
+            kind: Some(ArtKind::Front),
+            step: 0,
+        }
+    }
+}
 
 /// One track's cover as a pane holds it: the track it is about now (`KEY_*`), what the worker
 /// last answered and for which track, and the jobs on their way.
@@ -152,6 +196,14 @@ pub struct TrackArt {
     held: Option<(String, Option<Held>)>,
     /// The device size `held` was asked at.
     held_size: u32,
+    /// The kind `held` answers (its picture may be the front: the kind was missing).
+    held_asked: ArtKind,
+    /// The kind of picture wanted (D-120): the front unless the Album art pane's choice.
+    kind: ArtKind,
+    /// A cycle asked for and not yet sent: its step (1 or -1).
+    cycle: Option<i32>,
+    /// The kind a cycle's answer landed on, for the look to keep; taken by `take_cycled`.
+    cycled: Option<ArtKind>,
     /// Jobs asked and not answered.
     pending: Vec<Job>,
     /// Ask again even for the track held (a new track's start, the window activated again).
@@ -187,9 +239,59 @@ impl TrackArt {
     /// A job for the track already on its way is that fresh answer, so nothing more is asked.
     pub fn reread(&mut self) {
         let key = self.key.as_deref();
-        if !self.pending.iter().any(|j| Some(j.1.as_str()) == key) {
+        if !self.pending.iter().any(|j| Some(j.key.as_str()) == key) {
             self.reread = true;
         }
+    }
+
+    /// The kind of picture wanted from now on (D-120). The picture held stays until the new
+    /// kind's answer comes, so a change does not flash an empty square.
+    pub fn set_kind(&mut self, kind: ArtKind) {
+        self.kind = kind;
+    }
+
+    /// The kind of the picture held for this track, once its answer is in: None while none is
+    /// (another track's picture, or no picture at all).
+    pub fn held_kind(&self) -> Option<ArtKind> {
+        match (&self.held, &self.key) {
+            (Some((k, Some(h))), Some(key)) if k == key => Some(h.kind),
+            _ => None,
+        }
+    }
+
+    /// The kind of the picture drawn now, for foobar2000's viewer and a cycle's start: the held
+    /// one's for this track, else the front, which every track that has a picture has first (a
+    /// kind wanted but not yet in may be one the track lacks).
+    pub fn shown_kind(&self) -> ArtKind {
+        self.held_kind().unwrap_or(ArtKind::Front)
+    }
+
+    /// The next `ask` asks for the next picture the track has after the one shown, forwards
+    /// (`step` 1) or backwards (-1), wrapping (D-120). False when there is no track.
+    pub fn cycle(&mut self, step: i32) -> bool {
+        if self.key.is_none() {
+            return false;
+        }
+        self.cycle = Some(step.signum());
+        true
+    }
+
+    /// The kind the last cycle landed on, once: the look keeps it as the pane's choice.
+    pub fn take_cycled(&mut self) -> Option<ArtKind> {
+        self.cycled.take()
+    }
+
+    /// A cycle asked for and not answered is taken back (a double click's first click): its
+    /// answer is dropped when it comes, and the kind is `kind` again.
+    pub fn cancel_cycle(&mut self, kind: ArtKind) {
+        self.cycle = None;
+        self.cycled = None;
+        for j in &mut self.pending {
+            if j.step != 0 {
+                j.kind = None;
+            }
+        }
+        self.kind = kind;
     }
 
     /// Whether the pixels are wanted (a pane shows them). When not, they are let go now and any
@@ -209,8 +311,40 @@ impl TrackArt {
             return false;
         };
         let size = size.clamp(1, host::ART_SIZE_MAX);
+        // A cycle on its way answers whatever is asked now (D-120).
+        if self
+            .pending
+            .iter()
+            .any(|j| j.key == key && j.step != 0 && j.kind.is_some())
+        {
+            return false;
+        }
+        if let Some(step) = self.cycle.take() {
+            let from = self.shown_kind().offset(step);
+            let reread = std::mem::take(&mut self.reread);
+            return match host::art_request_track_kind(which, size, from, step) {
+                Some(id) => {
+                    self.pending.push(Job {
+                        id,
+                        key,
+                        size,
+                        reread,
+                        kind: Some(from),
+                        step,
+                    });
+                    true
+                }
+                None => {
+                    // Refused (the queue full): the cycle stays asked for the next `ask`.
+                    self.reread = reread;
+                    self.cycle = Some(step);
+                    false
+                }
+            };
+        }
         let held_ok = self.held.as_ref().is_some_and(|(k, a)| {
             *k == key
+                && self.held_asked == self.kind
                 && match a {
                     None => true,
                     Some(h) => self.held_size >= size && (h.pic.is_some() || !self.keep_pixels),
@@ -219,13 +353,29 @@ impl TrackArt {
         if held_ok && !self.reread {
             return false;
         }
-        if self.pending.iter().any(|j| j.1 == key && j.2 >= size) {
+        if self
+            .pending
+            .iter()
+            .any(|j| j.key == key && j.size >= size && j.kind == Some(self.kind) && j.step == 0)
+        {
             return false;
         }
         let reread = std::mem::take(&mut self.reread);
-        match host::art_request_track(which, size) {
+        // The front cover is the job it always was; another kind asks for itself, then the front.
+        let id = match self.kind {
+            ArtKind::Front => host::art_request_track(which, size),
+            k => host::art_request_track_kind(which, size, k, 0),
+        };
+        match id {
             Some(id) => {
-                self.pending.push((id, key, size, reread));
+                self.pending.push(Job {
+                    id,
+                    key,
+                    size,
+                    reread,
+                    kind: Some(self.kind),
+                    step: 0,
+                });
                 true
             }
             None => {
@@ -243,32 +393,69 @@ impl TrackArt {
     pub fn take(&mut self) -> bool {
         let mut changed = false;
         let mut still = Vec::new();
-        for (id, key, size, reread) in std::mem::take(&mut self.pending) {
+        for job in std::mem::take(&mut self.pending) {
+            let Job {
+                id,
+                key,
+                size,
+                reread,
+                kind,
+                step,
+            } = job;
             let need = size as usize * size as usize * 4;
             if self.scratch.len() < need {
                 self.scratch.resize(need, 0);
             }
-            let (taken, w, h) = host::art_take(id, &mut self.scratch[..need]);
+            let (taken, w, h, found) = host::art_take_kind(id, &mut self.scratch[..need]);
             let current = self.key.as_deref() == Some(key.as_str());
-            let larger_held =
-                matches!(&self.held, Some((k, Some(_))) if *k == key) && size < self.held_size;
+            // A job for a kind no longer wanted, or taken back, is dropped (D-120).
+            let wanted = match kind {
+                None => false,
+                Some(_) if step != 0 => true,
+                Some(k) => k == self.kind,
+            };
+            let larger_held = step == 0
+                && self.held_asked == self.kind
+                && matches!(&self.held, Some((k, Some(_))) if *k == key)
+                && size < self.held_size;
             match taken {
-                Taken::Running => still.push((id, key, size, reread)),
-                _ if !current || (larger_held && !reread) => {}
+                Taken::Running => still.push(Job {
+                    id,
+                    key,
+                    size,
+                    reread,
+                    kind,
+                    step,
+                }),
+                _ if !current || !wanted || (larger_held && !reread) => {}
                 Taken::Done(1) => {
                     let n = w as usize * h as usize * 4;
                     if w == 0 || h == 0 || n > need {
                         continue;
                     }
+                    let found = found.unwrap_or_default();
+                    // A cycle's answer is the pane's choice from now on.
+                    if step != 0 {
+                        self.kind = found;
+                        self.cycled = Some(found);
+                    }
+                    let asked = if step != 0 { found } else { self.kind };
                     let rgba = &self.scratch[..n];
                     let sum = pixel_sum(rgba);
                     if let Some((k, Some(old))) = &self.held
                         && *k == key
                         && old.sum == sum
+                        && old.kind == found
                         && (old.pic.is_some() || !self.keep_pixels)
                     {
-                        // The same picture again (a re-read of an unchanged file).
-                        self.held_size = self.held_size.max(size);
+                        // The same picture again (a re-read of an unchanged file, a cycle on a
+                        // track with one picture, a kind missing that shows the front again).
+                        self.held_size = if self.held_asked == asked {
+                            self.held_size.max(size)
+                        } else {
+                            size
+                        };
+                        self.held_asked = asked;
                         continue;
                     }
                     let accent = mdshared_ui::cover::colors(rgba, w, h).map(|c| c.accent);
@@ -281,21 +468,29 @@ impl TrackArt {
                         pic,
                         w,
                         h,
+                        kind: found,
                         accent,
                         sum,
                     };
                     self.held = Some((key, Some(held)));
                     self.held_size = size;
+                    self.held_asked = asked;
                     changed = true;
                 }
                 Taken::Done(0) => {
                     let had = !matches!(&self.held, Some((k, None)) if *k == key);
                     self.held = Some((key, None));
                     self.held_size = size;
+                    self.held_asked = self.kind;
                     changed |= had;
                 }
-                // One the shim lost: asked again if still wanted.
-                _ => {}
+                // One the shim lost: asked again if still wanted. A cycle's is asked again by
+                // the next `ask` (D-120), unless another click asked one meanwhile.
+                _ => {
+                    if step != 0 && wanted && self.cycle.is_none() {
+                        self.cycle = Some(step);
+                    }
+                }
             }
         }
         self.pending = still;
@@ -317,7 +512,7 @@ impl TrackArt {
                 if h.pic.is_some()
                     && (k == key
                         || album_of(k) == album_of(key)
-                            && self.pending.iter().any(|j| j.1 == *key)) =>
+                            && self.pending.iter().any(|j| j.key == *key)) =>
             {
                 Shown::Art(h)
             }
@@ -328,10 +523,17 @@ impl TrackArt {
     /// The accent once the track's answer is in, by its album (D-025, D-077: read again only when
     /// the album changes): the album's key, and the cover's accent (None: no colourful area, or no
     /// cover).
+    /// Only a front cover gives it: a back cover or an artist's picture shown in the Album art
+    /// pane gives none (D-120), and the last accent stays.
     pub fn accent(&self) -> Option<(&str, Option<Rgb>)> {
         let key = self.key.as_deref()?;
         match &self.held {
-            Some((k, a)) if k == key => Some((album_of(key), a.as_ref().and_then(|h| h.accent))),
+            Some((k, Some(h))) if k == key && h.kind == ArtKind::Front => {
+                Some((album_of(key), h.accent))
+            }
+            Some((k, None)) if k == key && self.held_asked == ArtKind::Front => {
+                Some((album_of(key), None))
+            }
             _ => None,
         }
     }
@@ -388,6 +590,13 @@ pub struct Panes {
     /// When the window last lost the keyboard: a short trip away re-reads nothing, and the first
     /// report (the window's creation, with no time away) none either (D-079).
     away_since: Option<std::time::Instant>,
+    /// The last click on the Album art pane, which cycled its picture (D-120): the kind chosen
+    /// and the kind shown before it. A double click takes that cycle back and opens the viewer
+    /// on what was shown.
+    art_click: Option<(ArtKind, ArtKind)>,
+    /// The wheel's turn over the Album art pane not yet a whole notch, in `WHEEL_DELTA` units
+    /// (120 a notch): a precision touchpad sends a swipe as many small turns (D-120).
+    art_wheel: i32,
 }
 
 impl Panes {
@@ -396,6 +605,30 @@ impl Panes {
         match self.subject? {
             ArtTrack::Playing => Some(self.playing.shown()),
             ArtTrack::Focus => Some(self.focus.shown()),
+        }
+    }
+
+    /// Forgets the Album art pane's last click: a press that is not a double click's second
+    /// (D-120).
+    pub fn forget_art_click(&mut self) {
+        self.art_click = None;
+    }
+
+    /// The Album art pane's last click, taken while a double click's second press is placed.
+    pub(super) fn take_art_click(&mut self) -> Option<(ArtKind, ArtKind)> {
+        self.art_click.take()
+    }
+
+    /// Puts back what [`take_art_click`](Self::take_art_click) took.
+    pub(super) fn put_art_click(&mut self, click: Option<(ArtKind, ArtKind)>) {
+        self.art_click = click;
+    }
+
+    /// The Album art pane's cover, for what it shows now.
+    fn art_pane_track(&mut self) -> Option<&mut TrackArt> {
+        match self.subject? {
+            ArtTrack::Playing => Some(&mut self.playing),
+            ArtTrack::Focus => Some(&mut self.focus),
         }
     }
 
@@ -595,7 +828,28 @@ impl App {
             && self.look.uses_cover()
             && self.playlist.playing_cover().is_none()
             && !self.playlist.playing_cover_asked();
+        // The Album art pane's kind of picture (D-120); the accent's and the Now playing pane's
+        // covers are always the front.
+        let kind = self.look.art_kind;
+        // The kind the pane holds for this track, not the kind chosen: a track without the chosen
+        // kind shows its front, which gives the accent itself. Asked once the answer is in.
+        let other_kind = subject == Some(ArtTrack::Playing)
+            && self
+                .panes
+                .playing
+                .held_kind()
+                .is_some_and(|k| k != ArtKind::Front)
+            && now_side.is_none()
+            && self.look.uses_cover()
+            && self.playlist.playing_cover().is_none()
+            && !self.playlist.playing_cover_asked();
         let p = &mut self.panes;
+        p.playing.set_kind(if subject == Some(ArtTrack::Playing) {
+            kind
+        } else {
+            ArtKind::Front
+        });
+        p.focus.set_kind(kind);
         p.playing.keep_pixels(subject == Some(ArtTrack::Playing));
         p.focus.keep_pixels(subject == Some(ArtTrack::Focus));
         p.now_art.keep_pixels(now_side.is_some());
@@ -609,6 +863,10 @@ impl App {
         }
         if let Some(s) = now_side {
             p.now_art.ask(ArtTrack::Playing, ask_size(s, scale));
+        } else if other_kind {
+            // The art pane shows the playing track's back cover, say: the accent still comes
+            // from its front, a small one asked here, its pixels not kept.
+            p.now_art.ask(ArtTrack::Playing, ACCENT_SIZE);
         }
     }
 
@@ -617,6 +875,20 @@ impl App {
         let a = self.panes.playing.take();
         let b = self.panes.focus.take();
         let c = self.panes.now_art.take();
+        // A cycle landed on a kind: it is the pane's choice from now on, saved (D-120).
+        let cycled = self.panes.playing.take_cycled();
+        let cycled = self.panes.focus.take_cycled().or(cycled);
+        if let Some(k) = cycled
+            && k != self.look.art_kind
+        {
+            self.look.art_kind = k;
+            host::look_set(&self.look.to_text());
+        }
+        if cycled.is_some() {
+            // The accent's front cover, when the pane left it or came back to it. (The event's
+            // own refresh asks too, a cycle still waiting and the accent's 64 px front included.)
+            self.panes_ask();
+        }
         a || b || c
     }
 
@@ -746,11 +1018,24 @@ impl App {
 
     /// Runs a pane command from either menu: the look changes, is saved and applied.
     pub(super) fn pane_command(&mut self, id: u32) {
-        let before = (self.look.art_follows, self.look.art_column);
+        let before = (
+            self.look.art_follows,
+            self.look.art_column,
+            self.look.art_kind,
+        );
         match id {
             CMD_FOLLOW_PLAYING => self.look.art_follows = ArtFollows::Playing,
             CMD_FOLLOW_SELECTION => self.look.art_follows = ArtFollows::Selection,
             CMD_COLUMN_OFF => self.look.art_column = 0,
+            _ if (CMD_KIND..CMD_KIND + KIND_LABELS.len() as u32).contains(&id) => {
+                if let Some(k) = ArtKind::from_i32((id - CMD_KIND) as i32) {
+                    self.look.art_kind = k;
+                    self.panes.art_click = None;
+                    // A cycle on its way does not land over the kind chosen here.
+                    self.panes.playing.cancel_cycle(k);
+                    self.panes.focus.cancel_cycle(k);
+                }
+            }
             _ => {
                 if let Some((side, _)) = id
                     .checked_sub(CMD_COLUMN_SIZE)
@@ -760,7 +1045,12 @@ impl App {
                 }
             }
         }
-        if (self.look.art_follows, self.look.art_column) == before {
+        if (
+            self.look.art_follows,
+            self.look.art_column,
+            self.look.art_kind,
+        ) == before
+        {
             return;
         }
         host::look_set(&self.look.to_text());
@@ -796,8 +1086,95 @@ impl App {
         true
     }
 
-    /// The Album art pane's own menu: which track it shows (Default UI's album art element has
-    /// the same choice in its menu).
+    /// Whether a point is on the Album art pane (not on a tab of its stack).
+    fn on_art_pane(&self, x: f32, y: f32) -> bool {
+        self.pane_rect(ART_ELEMENT)
+            .is_some_and(|r| r.contains(x, y))
+            && self.tab_at(x, y).is_none()
+    }
+
+    /// A left press on the Album art pane: its next picture, as a click on Default UI's album art
+    /// does (D-120). True when the press was the pane's (with a track to show or not).
+    pub(super) fn pane_left_down(&mut self, x: f32, y: f32) -> bool {
+        if !self.on_art_pane(x, y) {
+            return false;
+        }
+        self.panes.art_click = None;
+        let chosen = self.look.art_kind;
+        if let Some(t) = self.panes.art_pane_track() {
+            let shown = t.shown_kind();
+            if t.cycle(1) {
+                self.panes.art_click = Some((chosen, shown));
+                self.panes_ask();
+            }
+        }
+        true
+    }
+
+    /// The second press of a double click on the Album art pane: the first press's cycle is
+    /// taken back and foobar2000's own viewer opens on the picture that was shown (D-120). True
+    /// when the press was the pane's.
+    pub(super) fn pane_double_click(&mut self, x: f32, y: f32) -> bool {
+        if !self.on_art_pane(x, y) {
+            return false;
+        }
+        let Some(which) = self.panes.subject else {
+            return true;
+        };
+        let shown_now = self
+            .panes
+            .art_pane_track()
+            .map_or(ArtKind::Front, |t| t.shown_kind());
+        let (chosen, shown) = self
+            .panes
+            .art_click
+            .take()
+            .unwrap_or((self.look.art_kind, shown_now));
+        if let Some(t) = self.panes.art_pane_track() {
+            t.cancel_cycle(chosen);
+        }
+        if self.look.art_kind != chosen {
+            self.look.art_kind = chosen;
+            host::look_set(&self.look.to_text());
+        }
+        self.panes_ask();
+        self.pending
+            .push(Action::ArtView(ArtView::Track(which, shown)));
+        self.dirty = true;
+        true
+    }
+
+    /// The wheel over the Album art pane: the next picture down, the one before up (D-120).
+    /// True when the wheel was the pane's.
+    pub(super) fn pane_wheel(&mut self, x: f32, y: f32, notches: f32) -> bool {
+        if !self.on_art_pane(x, y) {
+            return false;
+        }
+        self.panes.art_click = None;
+        // Once per whole notch: the turns add up, and a turn the other way starts again.
+        let units = (notches * WHEEL_NOTCH as f32).round() as i32;
+        let acc = self.panes.art_wheel;
+        let acc = if acc.signum() * units.signum() < 0 {
+            units
+        } else {
+            acc.saturating_add(units)
+        };
+        if acc.abs() < WHEEL_NOTCH {
+            self.panes.art_wheel = acc;
+            return true;
+        }
+        self.panes.art_wheel = acc % WHEEL_NOTCH;
+        let step = if acc < 0 { 1 } else { -1 };
+        if let Some(t) = self.panes.art_pane_track()
+            && t.cycle(step)
+        {
+            self.panes_ask();
+        }
+        true
+    }
+
+    /// The Album art pane's own menu: its kinds of picture and which track it shows (Default
+    /// UI's album art element has the same choices in its menu).
     fn open_pane_menu(&mut self, x: f32, y: f32) {
         let cmd = |label: &str, checked: bool, id: u32, sep: bool| MenuNode {
             label: label.to_string(),
@@ -810,7 +1187,17 @@ impl App {
             access: None,
             kind: Entry::Command(id),
         };
-        let nodes = self.follow_nodes(self.look.art_follows, &cmd);
+        // The kinds of picture first, as Default UI's album art menu has them (D-120), then the
+        // track it follows.
+        let mut nodes: Vec<MenuNode> = KIND_LABELS
+            .iter()
+            .map(|(k, label)| cmd(label, self.look.art_kind == *k, CMD_KIND + *k as u32, false))
+            .collect();
+        let mut follow = self.follow_nodes(self.look.art_follows, &cmd);
+        if let Some(first) = follow.first_mut() {
+            first.sep_before = true;
+        }
+        nodes.extend(follow);
         let Some(cascade) = ctxmenu::Cascade::new(Level { nodes }, x, y, false)
             .map(|c| c.with_look(self.skin.menu))
         else {
@@ -967,3 +1354,7 @@ pub(super) fn paint_now(p: &mut Painter, r: Rect, panes: &Panes, playing: bool, 
 #[cfg(test)]
 #[path = "panes_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "art_tests.rs"]
+mod art_tests;

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 234] = [
+const NAMES: [&str; 236] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -230,6 +230,8 @@ const NAMES: [&str; 234] = [
     "panes-stopped-empty",
     "panes-stopped-empty-light",
     "panes-art-menu",
+    "panes-back-cover",
+    "panes-art-menu-back",
     "panes-column-menu",
     "playlist-art-hidden",
     "playlist-art-large",
@@ -3409,6 +3411,27 @@ fn render_every_shot() {
     right_click_at(&mut a, r.cx(), r.cy(), false);
     assert!(a.pane_menu);
     shot("panes-art-menu", &mut a);
+    // The back cover shown, chosen from that menu (D-120), and the menu with it chosen.
+    let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
+    fake::with(|h| {
+        h.np_art_kinds.insert(
+            crate::host::ArtKind::Back as i32,
+            crate::art::fixtures::GREY.to_vec(),
+        )
+    });
+    a.pane_command(super::panes::CMD_KIND + crate::host::ArtKind::Back as u32);
+    a.event(host::EV_ART, 0.0);
+    assert!(matches!(
+        a.panes.playing.shown(),
+        super::panes::Shown::Art(h) if h.kind == crate::host::ArtKind::Back
+    ));
+    shot("panes-back-cover", &mut a);
+    let r = a
+        .pane_rect(super::panes::ART_ELEMENT)
+        .expect("the art pane");
+    right_click_at(&mut a, r.cx(), r.cy(), false);
+    assert!(a.pane_menu);
+    shot("panes-art-menu-back", &mut a);
     // The layout menu on the playlist's pane, its Album art column submenu open.
     let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
     a.enter_edit();

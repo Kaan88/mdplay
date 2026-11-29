@@ -431,6 +431,25 @@ int32_t mdp_host_art_request(int32_t item, int32_t size);
 enum mdp_art_track { MDP_ART_PLAYING = 0, MDP_ART_FOCUS = 1 };
 int32_t mdp_host_art_request_track(int32_t which, int32_t size);
 
+// ---- the kinds of picture, and foobar2000's own viewer (D-120) ----
+// A track's pictures by kind, in the order a click on the Album art pane cycles through them.
+enum mdp_art_kind { MDP_ART_FRONT = 0, MDP_ART_BACK = 1, MDP_ART_DISC = 2, MDP_ART_ARTIST = 3 };
+#define MDP_ART_KINDS 4
+// Main thread. mdp_host_art_request_track for a kind of picture. `step` 0: `kind`, else the front
+// cover when the track has none of that kind. `step` 1 or -1: the first the track has of `kind`,
+// `kind` + step, ... (wrapping, all four tried): a cycle. The kind found comes with
+// mdp_host_art_take_kind. 0 as mdp_host_art_request_track, and for a kind or step out of range.
+int32_t mdp_host_art_request_track_kind(int32_t which, int32_t size, int32_t kind, int32_t step);
+// Main thread. mdp_host_art_take, and with art (1) the kind of the picture in *kind (else left).
+int32_t mdp_host_art_take_kind(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h,
+                               int32_t* kind);
+// Main thread. foobar2000's own picture viewer (fb2k::imageViewer, what Default UI opens on a
+// double click) for the picture of `kind` of `which` track, or of item `item` of the active
+// playlist; it loads the picture itself. 1 when asked to open; 0 for no such track or item, a
+// kind out of range, a path that is not on this machine (D-079), or no viewer in this foobar2000.
+int32_t mdp_host_art_view_track(int32_t which, int32_t kind);
+int32_t mdp_host_art_view_item(int32_t item, int32_t kind);
+
 // Main thread. A finished job's result, then forgotten. 1: the thumbnail, `*w` x `*h` (each 1..size,
 // at least one of them == size unless the picture is smaller), RGBA straight alpha, rows packed
 // (stride w*4), copied into `rgba` (cap bytes, at least size*size*4). 0: no art (none found,

@@ -1176,6 +1176,14 @@ fn run_actions() {
                 }
                 Action::LookFile(save) => look_file(save),
                 Action::LayoutFile(save) => layout_file(save),
+                Action::ArtView(v) => {
+                    // foobar2000's viewer window opens: mdplay lets go of the mouse first (D-120).
+                    let hwnd = HWND_MAIN.get() as HWND;
+                    if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
+                        unsafe { ReleaseCapture() };
+                    }
+                    v.open();
+                }
                 Action::Frame(on) => {
                     CUSTOM_FRAME.set(on);
                     let hwnd = HWND_MAIN.get() as HWND;

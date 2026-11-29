@@ -160,6 +160,27 @@ pub enum Action {
     /// Show what plays (D-050): the playlist it plays from becomes the active one and its playing
     /// row is brought into view.
     ShowNowPlaying,
+    /// Open foobar2000's own picture viewer (D-120): a double click on a cover.
+    ArtView(ArtView),
+}
+
+/// The picture a double click opens in foobar2000's viewer (D-120).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArtView {
+    /// The Album art pane's track, at the kind it showed.
+    Track(host::ArtTrack, host::ArtKind),
+    /// An album's first item, from the playlist's cover column: its front cover.
+    Item(usize),
+}
+
+impl ArtView {
+    /// Asks the shim to open it.
+    pub fn open(self) -> bool {
+        match self {
+            ArtView::Track(which, kind) => host::art_view_track(which, kind),
+            ArtView::Item(item) => host::art_view_item(item, host::ArtKind::Front),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -791,6 +812,9 @@ pub struct App {
     pane_right: bool,
     /// The Album art pane's menu is the one `ctx` shows, and how many have opened.
     pane_menu: bool,
+    /// A double click's second press is going through `mouse_down_mods`: the Album art pane's
+    /// cycle is not run again for it (D-120).
+    art_second_press: bool,
     pane_menu_gen: u32,
     pub pending: Vec<Action>,
     pub dirty: bool,
@@ -917,6 +941,7 @@ impl App {
             panes: Default::default(),
             pane_right: false,
             pane_menu: false,
+            art_second_press: false,
             pane_menu_gen: 0,
         };
         // Grouped as chosen before the first load, so the start builds the groups once (D-058).
@@ -2430,6 +2455,10 @@ impl App {
     /// dialog's draggable number rows (Shift starts a drag at the fine pace).
     pub fn mouse_down_mods(&mut self, px: i32, py: i32, mods: Mods) {
         self.reset_caret();
+        // The Album art pane's last click is a double click's first only up to its second press.
+        if !self.art_second_press {
+            self.panes.forget_art_click();
+        }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_press(x, y);
         // A pointer press puts the keyboard back on the list and hides the focus ring (D-065).
@@ -2531,6 +2560,12 @@ impl App {
             self.open_bar(i, false);
             return;
         }
+        // The Album art pane: its next picture (D-120). Not in Layout Editing Mode, which took
+        // its presses above.
+        if h == Hit::None && !self.art_second_press && self.pane_left_down(x, y) {
+            self.pressed = Hit::None;
+            return;
+        }
         if h != Hit::Playlist {
             self.playlist_keys = false;
         }
@@ -2624,6 +2659,8 @@ impl App {
         if self.closing_click {
             return;
         }
+        // The Album art pane's last click, kept only for a second press that reaches the pane.
+        let art_click = self.panes.take_art_click();
         self.reset_caret();
         if self.look_form.is_some() {
             self.look_press(px as f32 / self.scale, py as f32 / self.scale, mods, 2);
@@ -2638,11 +2675,20 @@ impl App {
         if self.rename_press(x, y, mods) {
             return;
         }
+        // The second press does not cycle the Album art pane's picture again (D-120); set only
+        // around this call, so a double click taken above leaves the next single click cycling.
+        self.art_second_press = true;
+        self.panes.put_art_click(art_click);
         self.mouse_down_mods(px, py, mods);
+        self.art_second_press = false;
         if self.editing || self.popup_open() {
             return;
         }
         if self.pls_double_click(x, y) {
+            return;
+        }
+        // On the Album art pane: foobar2000's viewer (D-120).
+        if self.pane_double_click(x, y) {
             return;
         }
         if self.pressed != Hit::Playlist {
@@ -2658,6 +2704,12 @@ impl App {
         // A header's double click plays its album's first item; with Shift or Ctrl it only
         // selected, as an item's Shift double click does (D-052, D-085).
         if !mods.shift && !mods.ctrl && self.header_double_click(r, x, y) {
+            return;
+        }
+        // On an album's cover: foobar2000's viewer for it, not the row beside it played (D-120).
+        if let Some(item) = self.playlist.cover_at(r, x, y) {
+            self.pending.push(Action::ArtView(ArtView::Item(item)));
+            self.dirty = true;
             return;
         }
         if mods.ctrl {
@@ -2892,6 +2944,9 @@ impl App {
             return;
         }
         if self.pls_wheel(x, y, notches) {
+            return;
+        }
+        if !self.editing && self.pane_wheel(x, y, notches) {
             return;
         }
         if self.hit(x, y) == Hit::Volume {
@@ -3180,6 +3235,7 @@ impl App {
 
     /// A right press: the selection it makes, and the arming whose release asks for the menu.
     pub fn right_down(&mut self, px: i32, py: i32) {
+        self.panes.forget_art_click();
         self.tip_press(px as f32 / self.scale, py as f32 / self.scale);
         self.tab_focus_pointer();
         self.reset_caret();
@@ -3681,6 +3737,9 @@ impl App {
                         {
                             host::ctx_close(generation);
                         }
+                    }
+                    Action::ArtView(v) => {
+                        v.open();
                     }
                     _ => {}
                 }

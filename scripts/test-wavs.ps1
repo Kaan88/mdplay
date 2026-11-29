@@ -18,6 +18,11 @@
 #                                                 # one (over MAX_PIXELS on purpose, so it must not
 #                                                 # appear), albums 5 a greyscale one, and albums 3
 #                                                 # and 6 none at all
+#   .\scripts\test-wavs.ps1 -Count 12 -Albums 3 -Kinds
+#                                                 # every album folder with a large front AND back
+#                                                 # cover (cover.jpg, back.jpg, 2000x2000 each) and
+#                                                 # album 1 also disc.jpg and artist.jpg (D-120): the
+#                                                 # Album art pane's kinds, and their memory
 #
 # Then, with a testbed already running off-screen (scripts\start-testbed.ps1):
 #   .\testbed\foobar2000.exe /add .\testbed\tracks\*.wav
@@ -28,9 +33,11 @@ param(
     [int]$Count = 12,
     [int]$Albums = 0,
     [ValidateRange(1, 3600)][int]$Seconds = 2,
-    [switch]$Covers
+    [switch]$Covers,
+    [switch]$Kinds
 )
 $ErrorActionPreference = "Stop"
+if ($Kinds) { $Covers = $true }
 $root = Split-Path -Parent $PSScriptRoot
 if (-not [System.IO.Path]::IsPathRooted($Dir)) { $Dir = Join-Path $root $Dir }
 New-Item -ItemType Directory -Force $Dir | Out-Null
@@ -129,6 +136,19 @@ public static class Cover {
 }
 "@
     $cover = Join-Path $albumDir "cover.jpg"
+    if ($Kinds) {
+        # foobar2000's own file names for each kind: a large front and back for every album, and
+        # the first album's disc and artist pictures too.
+        $c = [System.Drawing.Color]
+        [Cover]::Write($cover, 2000, 2000, $c::FromArgb(214, 64, 64), $c::FromArgb(64, 160, 96), $false)
+        [Cover]::Write((Join-Path $albumDir "back.jpg"), 2000, 2000, $c::FromArgb(40, 60, 200), $c::FromArgb(230, 230, 90), $false)
+        if ($album -eq 0) {
+            [Cover]::Write((Join-Path $albumDir "disc.jpg"), 600, 600, $c::FromArgb(150, 150, 150), $c::FromArgb(30, 30, 30), $true)
+            [Cover]::Write((Join-Path $albumDir "artist.jpg"), 500, 700, $c::FromArgb(120, 40, 160), $c::FromArgb(250, 160, 40), $false)
+        }
+        Write-Host "cover.jpg and back.jpg in $(Split-Path -Leaf $albumDir)"
+        return
+    }
     switch ($album % 6) {
         0 { [Cover]::Write($cover, 300, 300, [System.Drawing.Color]::FromArgb(214, 64, 64), [System.Drawing.Color]::FromArgb(64, 160, 96), $false) }
         1 { [Cover]::Write($cover, 400, 200, [System.Drawing.Color]::FromArgb(40, 44, 52), [System.Drawing.Color]::FromArgb(90, 200, 200), $false) }

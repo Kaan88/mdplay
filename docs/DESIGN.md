@@ -1232,11 +1232,19 @@ Nothing is stored across restarts. `mark_stale` (on the window's activation, D-0
 held wanted again: drawn as it is, asked again when next on screen, its answer replacing it (a
 `Missing` replacing an `Art` gives its bytes back).
 
+**The viewer (D-120).** A double click inside an album's drawn cover (`Playlist::cover_at`: the
+fitted picture in the art column, cut at the album's rows) queues `Action::ArtView(Item(first
+item))`; `run_actions` lets go of the mouse and calls `mdp_host_art_view_item(item, front)`, which
+opens foobar2000's own picture viewer (`fb2k::imageViewer::load_and_show`) on the main window. It
+does not play the row beside it; a double click elsewhere on the row still does.
+
 ## The Album art and Now playing panes
 
-D-076 to D-079. Code: `ui-rs/src/ui/panes.rs` (state, reads, menus, paint), its tests in
-`ui/panes_tests.rs`; `art.rs` (`contain`, `ArtCache::mark_stale`, its budget); the shim's
-`mdp_host_art_request_track` in `host.cpp`.
+D-076 to D-079, D-120. Code: `ui-rs/src/ui/panes.rs` (state, reads, menus, paint), its tests in
+`ui/panes_tests.rs` and `ui/art_tests.rs` (the kinds and the viewer); `art.rs` (`contain`,
+`ArtCache::mark_stale`, its budget); the shim's `mdp_host_art_request_track`,
+`mdp_host_art_request_track_kind`, `mdp_host_art_take_kind` and `mdp_host_art_view_*` in `host.cpp`,
+`art_kind_order` in `pure.h`.
 
 **State.** `Panes` holds three `TrackArt`s: the playing track's at the Album art pane's size (also
 the accent's when nothing else gives one), the playing track's at the Now playing pane's size, and
@@ -1268,9 +1276,32 @@ track" with no subject. `paint_now`: the page, a 110 px cover 14 px down and 16 
 text would have under 140 px), then the five lines at 17 semibold, 13, and three of 12 muted, each
 elided; "Nothing playing" when stopped.
 
+**Kinds of picture (D-120).** Each `TrackArt` has a kind wanted (the Album art pane's
+`art-kind` for its subject, the front for the accent's and the Now playing pane's) and remembers the
+kind its answer was asked for (`held_asked`) and the kind it shows (`Held::kind`); a held answer for
+another kind is asked again, and drawn meanwhile. The front is asked as before
+(`mdp_host_art_request_track`); another kind with `mdp_host_art_request_track_kind(which, size,
+kind, 0)`, which the worker answers with the first of that kind and the front that it finds and
+decodes (`art_first_shown`: a found picture that does not decode is passed over). A left press on
+the pane (`pane_left_down`) or the wheel (`pane_wheel`, whose turns add up in `art_wheel` to one
+cycle per whole notch of 120, so a touchpad's small turns do not cycle at each) marks a cycle: the
+next `ask` sends step 1 or -1 from the kind after the one shown (`shown_kind`: the kind of the
+picture held for this track, else the front), the worker tries all four from there and answers the
+first found; the answer's kind is the choice, written to the look (`panes_art_finished`). A cycle
+the shim refused or lost (its queue full) stays asked for the next `ask` (every foobar2000 event's
+refresh asks, `MDP_EV_ART`'s included). A job carries its kind and step; an answer for a kind no longer wanted is dropped, and a
+kind chosen from the menu marks a cycle on its way unwanted (`cancel_cycle`). Only a front cover
+gives the accent: while the pane holds another kind of the playing track (not merely chose one: a
+front shown in its place gives the accent itself) and nothing else gives one, `now_art` asks a 64
+px front for it, once that answer is in. A double click's first press cycles; the second
+(`pane_double_click`, with `art_second_press` set only around its `mouse_down_mods` so that press
+does not cycle again) restores the choice from before the first press (`art_click`, which any other
+press forgets), marks an unanswered cycle unwanted (`cancel_cycle`), and queues
+`Action::ArtView(Track(subject, kind shown))` for foobar2000's viewer.
+
 **Menus.** A right click on the Album art pane opens its own menu (`pane_menu`, a cascade in `ctx`
-like the toolbar's): the playing track (selected when stopped) or the selected track, the chosen one
-with the radio dot (D-063); tooltips stay quiet while it is open, as for any menu. The layout menu
+like the toolbar's): Front cover, Back cover, Disc and Artist (D-120), then the playing track
+(selected when stopped) or the selected track, each chosen one with the radio dot (D-063); tooltips stay quiet while it is open, as for any menu. The layout menu
 adds, before Undo, "Album art shows" on that pane and "Album art column" (Hidden, Small 64, Medium
 88, Large 128, radio dots) on the playlist's, after its "Group by" (D-059). Both write the look and
 save it (`pane_command`). A pane hidden from ☰ Panes (D-071) is hidden like one behind another
