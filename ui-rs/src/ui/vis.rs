@@ -1,5 +1,5 @@
 //! When mdplay's own visualizer reads and moves (D-040, D-144): only while its pane shows, playing
-//! or settling, at `spectrum::FRAME_MS`; and a frame of it alone paints and sends what changed in
+//! or settling, at the display's rate (D-148); and a frame of it alone paints and sends what changed in
 //! its pane alone (D-145). Each frame while it plays reads the audio heard since the last
 //! (`host::vis_pcm`), hands it to the analysis's worker and takes the worker's latest output; the
 //! bars step toward it by time.
@@ -55,6 +55,19 @@ pub struct Vis {
     pub dirty: Option<Rect>,
     /// The note last drawn over the plot.
     note_drawn: Option<&'static str>,
+    /// The display's vertical blanks: one blank's time and the period (D-148); none where DWM cannot
+    /// say (Wine), or the window is on a display of another rate.
+    pub grid: Option<(Instant, Duration)>,
+    /// The frames' intervals in ms, for the timing log's histogram (D-148), and when it was last
+    /// written.
+    intervals: Vec<f32>,
+    intervals_at: Option<Instant>,
+    /// A right press on the pane waits for its release (D-147).
+    #[allow(dead_code)]
+    pub right: bool,
+    /// The pointer over the pane, for the hover readout (D-147).
+    #[allow(dead_code)]
+    pub hover: Option<(f32, f32)>,
 }
 
 impl Default for Vis {
@@ -87,6 +100,11 @@ impl Default for Vis {
             pending: false,
             dirty: None,
             note_drawn: None,
+            grid: None,
+            intervals: Vec::new(),
+            intervals_at: None,
+            right: false,
+            hover: None,
         }
     }
 }
@@ -205,6 +223,50 @@ impl Vis {
     }
 }
 
+/// How long before a vertical blank a frame is aimed: time to read, paint the pane and send it.
+pub const GRID_LEAD: Duration = Duration::from_micros(1500);
+
+/// The visualizer's frame period for a display period and a cap (D-148): the display's own, half
+/// its rate, or at most 60 a second.
+pub fn capped_period(display: Duration, cap: crate::spectrum::settings::RateCap) -> Duration {
+    use crate::spectrum::settings::RateCap;
+    let display = if display.is_zero() {
+        Duration::from_micros(16_667)
+    } else {
+        display
+    };
+    match cap {
+        RateCap::Display => display,
+        RateCap::Half => display * 2,
+        RateCap::Sixty => display.max(Duration::from_micros(16_667)),
+    }
+}
+
+/// The first frame time on the display's grid of vertical blanks (`anchor` plus whole periods
+/// `p`, less `lead` to paint and send before the blank) that is no earlier than half a period
+/// before `due` (D-148). `due` itself without a grid, or with a period that is not one.
+pub fn on_grid(due: Instant, grid: Option<(Instant, Duration)>, lead: Duration) -> Instant {
+    let Some((anchor, p)) = grid.filter(|(_, p)| *p >= Duration::from_millis(2)) else {
+        return due;
+    };
+    let p_s = p.as_secs_f64();
+    // Signed seconds from the anchor to the earliest time the frame may take.
+    let earliest = due.checked_sub(p / 2).unwrap_or(due);
+    let from = if earliest >= anchor {
+        earliest.duration_since(anchor).as_secs_f64()
+    } else {
+        -anchor.duration_since(earliest).as_secs_f64()
+    } + lead.as_secs_f64();
+    let k = (from / p_s).ceil();
+    let at = k * p_s - lead.as_secs_f64();
+    if at >= 0.0 {
+        anchor + Duration::from_secs_f64(at)
+    } else {
+        anchor
+            .checked_sub(Duration::from_secs_f64(-at))
+            .unwrap_or(due)
+    }
+}
 /// Where the slot `element` shows in the solved tree: a split's slot, or a stack's active tab
 /// (its page); and the rectangle of what holds it (the slot, or the whole stack), which is the
 /// card with Cards. None when it is not in the tree or is a tab behind another.
@@ -267,7 +329,7 @@ impl App {
         }
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         Some(match self.vis.last {
-            Some(t) => t + Duration::from_millis(spectrum::FRAME_MS),
+            Some(t) => on_grid(t + self.vis_period(), self.vis.grid, GRID_LEAD),
             None => now,
         })
     }
@@ -283,9 +345,12 @@ impl App {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         // The timer is shared: a frame another motion asked for, before this one's is due, is not
         // a step (the bars rise by a share of the way each step).
-        if self.vis.last.is_some_and(|t| {
-            now + self.moving.slack < t + Duration::from_millis(spectrum::FRAME_MS)
-        }) {
+        let (period, grid) = (self.vis_period(), self.vis.grid);
+        if self
+            .vis
+            .last
+            .is_some_and(|t| now + self.moving.slack < on_grid(t + period, grid, GRID_LEAD))
+        {
             return;
         }
         let dt = self
@@ -293,6 +358,9 @@ impl App {
             .last
             .map(|t| now.saturating_duration_since(t).as_secs_f32())
             .unwrap_or(spectrum::FRAME_MS as f32 / 1000.0);
+        if self.vis.last.is_some() {
+            self.vis_log_interval(now, dt);
+        }
         let mut meters = None;
         if self.vis_live() {
             self.vis.open = true;
@@ -379,6 +447,47 @@ impl App {
         self.vis.columns = cols;
         self.vis.columns.clear();
         redraw.then_some(g.plot)
+    }
+
+    /// The visualizer's frame period now (D-148).
+    pub(super) fn vis_period(&self) -> Duration {
+        capped_period(self.moving.slack * 2, self.vis.settings.rate_cap)
+    }
+
+    /// The display's vertical blanks, from the window (D-148): a blank's time and the period.
+    pub fn set_vis_grid(&mut self, grid: Option<(Instant, Duration)>) {
+        self.vis.grid = grid;
+    }
+
+    /// The timing log's frame histogram (D-148): every two seconds of frames, their intervals'
+    /// 10th, 50th and 90th percentile and the longest, against the period asked for.
+    fn vis_log_interval(&mut self, now: Instant, dt: f32) {
+        if !host::timing_on() {
+            return;
+        }
+        if self.vis.intervals.len() < 1024 {
+            self.vis.intervals.push(dt * 1000.0);
+        }
+        let since = *self.vis.intervals_at.get_or_insert(now);
+        if now.saturating_duration_since(since) < Duration::from_secs(2) {
+            return;
+        }
+        let mut v = std::mem::take(&mut self.vis.intervals);
+        v.sort_by(f32::total_cmp);
+        let at = |p: f32| v[((v.len() - 1) as f32 * p).round() as usize];
+        host::timing(&format!(
+            "mdplay: visualizer frames: {} in 2 s, period {:.2} ms, intervals p10 {:.2} p50 {:.2} p90 {:.2} max {:.2} ms, grid {}",
+            v.len(),
+            self.vis_period().as_secs_f32() * 1000.0,
+            at(0.1),
+            at(0.5),
+            at(0.9),
+            at(1.0),
+            if self.vis.grid.is_some() { "on" } else { "off" },
+        ));
+        v.clear();
+        self.vis.intervals = v;
+        self.vis.intervals_at = Some(now);
     }
 
     /// The look's visualizer settings, when they are not the pane's yet (a look loaded, a look

@@ -11,7 +11,7 @@ use mdshared_ui::gfx::Rgb;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
@@ -1336,27 +1336,111 @@ fn sync_frame(hwnd: HWND, next: Option<Instant>) {
     }
 }
 
-/// The display's refresh rate, as DWM composes it; None where it cannot say (Wine).
-fn display_hz() -> Option<f64> {
+/// DWM's composition rate and its last vertical blank as an `Instant` with the period (D-148);
+/// None where DWM cannot say (Wine).
+fn dwm_timing() -> Option<(f64, Option<(Instant, Duration)>)> {
     use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
     let mut info: DWM_TIMING_INFO = unsafe { std::mem::zeroed() };
     info.cbSize = size_of::<DWM_TIMING_INFO>() as u32;
     if unsafe { DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut info) } < 0 {
         return None;
     }
     let r = info.rateRefresh;
-    (r.uiDenominator != 0).then(|| f64::from(r.uiNumerator) / f64::from(r.uiDenominator))
+    if r.uiDenominator == 0 {
+        return None;
+    }
+    let hz = f64::from(r.uiNumerator) / f64::from(r.uiDenominator);
+    let (mut now, mut freq) = (0i64, 0i64);
+    let now_i = Instant::now();
+    let ok = unsafe {
+        QueryPerformanceCounter(&mut now) != 0 && QueryPerformanceFrequency(&mut freq) != 0
+    };
+    let grid = (ok && freq > 0 && info.qpcRefreshPeriod > 0 && info.qpcVBlank > 0).then(|| {
+        let ago = (now - info.qpcVBlank as i64).max(0) as f64 / freq as f64;
+        let period = info.qpcRefreshPeriod as f64 / freq as f64;
+        let at = now_i
+            .checked_sub(Duration::from_secs_f64(ago))
+            .unwrap_or(now_i);
+        (at, Duration::from_secs_f64(period))
+    });
+    Some((hz, grid))
 }
 
-/// The frame clock and the animator take the display's period (at least 60 a second).
-fn sync_period() {
-    let period = crate::frameclock::period(display_hz());
+/// The refresh rate of the monitor the window is on, from its display mode (whole Hz); None
+/// where it cannot be read.
+fn monitor_hz(hwnd: HWND) -> Option<f64> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsExW, GetMonitorInfoW,
+        MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
+    };
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if mon.is_null() {
+            return None;
+        }
+        let mut mi: MONITORINFOEXW = std::mem::zeroed();
+        mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(mon, (&mut mi as *mut MONITORINFOEXW).cast::<MONITORINFO>()) == 0 {
+            return None;
+        }
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsExW(mi.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm, 0) == 0 {
+            return None;
+        }
+        let hz = dm.dmDisplayFrequency;
+        // 0 and 1 mean the hardware's default: not a rate.
+        (hz > 1).then_some(f64::from(hz))
+    }
+}
+
+/// The rate the window's frames follow (D-148): the monitor the window is on, as DWM gives it
+/// exactly when that is the rate DWM composes at (then its blanks are the grid), else the
+/// monitor's whole Hz with no grid; DWM's where the monitor cannot be read.
+fn frame_timing(hwnd: HWND) -> (Option<f64>, Option<(Instant, Duration)>) {
+    let dwm = dwm_timing();
+    match (monitor_hz(hwnd), dwm) {
+        (Some(m), Some((d, grid))) if (m - d).abs() < 1.5 => (Some(d), grid),
+        (Some(m), _) => (Some(m), None),
+        (None, Some((d, grid))) => (Some(d), grid),
+        (None, None) => (None, None),
+    }
+}
+
+/// The frame clock and the animator take the rate of the monitor the window is on (at least 60
+/// a second), the visualizer its blanks.
+fn sync_period(hwnd: HWND) {
+    let (hz, grid) = frame_timing(hwnd);
+    let period = crate::frameclock::period(hz);
     CLOCK.with(|c| {
         if let Some(c) = c.borrow().as_ref() {
             c.set_period(period);
         }
     });
-    with_app(|a| a.set_frame_period(period));
+    with_app(|a| {
+        a.set_frame_period(period);
+        a.set_vis_grid(grid);
+    });
+    GRID_AT.set(Some(Instant::now()));
+}
+
+thread_local! {
+    /// When the blanks were last read: they are read again every few seconds while frames run,
+    /// as DWM's and the clock's periods drift apart.
+    static GRID_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Reads the blanks again when they were read more than 5 s ago.
+fn refresh_grid(hwnd: HWND) {
+    if GRID_AT
+        .get()
+        .is_none_or(|t| t.elapsed() > Duration::from_secs(5))
+    {
+        sync_period(hwnd);
+    }
 }
 
 /// Starts the frame clock for a window: its frames are `WM_FRAME` posted to it.
@@ -1365,7 +1449,7 @@ fn start_clock(hwnd: HWND) {
     let post = Box::new(move || unsafe { PostMessageW(target as HWND, WM_FRAME, 0, 0) != 0 });
     let clock = crate::frameclock::FrameClock::new(crate::frameclock::period(None), post);
     CLOCK.with(|c| *c.borrow_mut() = Some(clock));
-    sync_period();
+    sync_period(hwnd);
 }
 
 /// The frame clock goes with the window: its thread is stopped and waited for.
@@ -2320,6 +2404,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     c.taken();
                 }
             });
+            refresh_grid(hwnd);
             let now = Instant::now();
             let half = CLOCK.with(|c| c.borrow().as_ref().map(|c| c.period() / 2));
             let Some(next) = with_app(|a| a.next_frame()) else {
@@ -2340,7 +2425,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_DISPLAYCHANGE => {
-            sync_period();
+            sync_period(hwnd);
             None
         }
         // Something is moving: its next frame (one shot; the paint arms the next, if any).
@@ -2771,6 +2856,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_EXITSIZEMOVE => {
             unsafe { save_placement(hwnd) };
+            // Moved to another monitor, perhaps: its rate (D-148).
+            sync_period(hwnd);
             None
         }
         _ => None,

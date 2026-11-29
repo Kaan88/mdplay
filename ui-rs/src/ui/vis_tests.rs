@@ -166,22 +166,23 @@ fn a_silent_spectrum_tick_preserves_the_earlier_field_scroll_deadline() {
 #[test]
 fn a_frame_within_half_a_period_of_the_step_is_the_step() {
     // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
-    // the frame would change nothing and the next step wait for a timer.
+    // the frame would change nothing and the next step wait for a timer. Its steps come at the
+    // display's period since D-148 (16 ms at any rate before).
     let mut a = playing(spectrum_layout());
     frame(&mut a, 0);
     a.paint();
     calls();
-    frame(&mut a, spectrum::FRAME_MS - 8);
-    assert_eq!(calls(), ["vis_read"], "8 ms early at 60 Hz: the step");
+    frame(&mut a, 9);
+    assert_eq!(calls(), ["vis_read"], "7.7 ms early at 60 Hz: the step");
     a.paint();
     calls();
     a.set_frame_period(std::time::Duration::from_secs_f64(1.0 / 144.0));
-    frame(&mut a, spectrum::FRAME_MS - 6);
+    frame(&mut a, 3);
     assert!(
         calls().is_empty(),
-        "at 144 Hz the next frame is nearer than 6 ms is early"
+        "at 144 Hz 3.9 ms early is more than half a period"
     );
-    frame(&mut a, 3);
+    frame(&mut a, 1);
     assert_eq!(calls(), ["vis_read"]);
 }
 
@@ -549,4 +550,58 @@ fn one_bar_moving_repaints_its_own_column_between_its_old_and_new_top() {
     // The loudness figures refreshed: the column too.
     let col = view::changed(r, &s, &before, &before, true).expect("the column");
     assert_eq!(col, g.col);
+}
+
+#[test]
+fn a_frame_is_aimed_just_before_the_blank_nearest_its_time() {
+    use super::vis::{GRID_LEAD, on_grid};
+    use std::time::{Duration, Instant};
+    let anchor = Instant::now();
+    let p = Duration::from_micros(6944);
+    let grid = Some((anchor, p));
+    for due_us in [0u64, 3000, 6944, 10_000, 20_000, 1_000_000] {
+        let due = anchor + Duration::from_micros(due_us);
+        let at = on_grid(due, grid, GRID_LEAD);
+        // On the grid, a lead before a blank.
+        let k = (at + GRID_LEAD).duration_since(anchor).as_secs_f64() / p.as_secs_f64();
+        assert!((k - k.round()).abs() < 1e-3, "{due_us}: {k}");
+        // No earlier than half a period before the time asked for, no later than a period after.
+        assert!(at + p / 2 >= due && at <= due + p, "{due_us}");
+    }
+    assert_eq!(
+        on_grid(anchor, None, GRID_LEAD),
+        anchor,
+        "no grid: the time itself"
+    );
+}
+
+#[test]
+fn the_frame_rate_is_the_displays_unless_capped() {
+    use super::vis::capped_period;
+    use crate::spectrum::settings::RateCap;
+    use std::time::Duration;
+    let p144 = Duration::from_micros(6944);
+    assert_eq!(capped_period(p144, RateCap::Display), p144);
+    assert_eq!(capped_period(p144, RateCap::Half), p144 * 2);
+    assert_eq!(
+        capped_period(p144, RateCap::Sixty),
+        Duration::from_micros(16_667)
+    );
+    let p50 = Duration::from_millis(20);
+    assert_eq!(
+        capped_period(p50, RateCap::Sixty),
+        p50,
+        "never faster than the display"
+    );
+    // The pane's frames follow the cap.
+    let mut a = playing(spectrum_layout());
+    a.set_frame_period(p144);
+    frame(&mut a, 0);
+    let first = a.vis_next().unwrap();
+    a.vis.settings.rate_cap = RateCap::Sixty;
+    let capped = a.vis_next().unwrap();
+    assert!(
+        capped > first,
+        "60 a second: later than the display's next blank"
+    );
 }

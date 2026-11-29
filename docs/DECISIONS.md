@@ -1338,6 +1338,8 @@ is open. All are fixed, each with a test that fails with it reverted.
 Would overturn it: the owner finding 60 frames a second not worth its CPU while playing (then a
 frame rate in Look... or the spectrum at 30), or a display where the clock's frames fall out of
 step with its refresh visibly (then a wait on DWM's vertical blank).
+Replaced in part by D-148 (the visualizer's 16 ms step; the rate of the window's own monitor; frames aimed at the blank).
+
 
 ## D-044. The backdrop through the whole window, the panes and the playlist letting through less
 
@@ -2757,3 +2759,31 @@ Frame time: `spectrogram` 1.02 ms, the palettes 0.97 to 0.98, `-light` 0.98, `-1
 
 Would change it: the owner wanting a frequency range of its own for the spectrogram, or columns
 kept across a resize.
+
+## D-148. The visualizer at the display's own rate, its frames aimed at the vertical blank
+
+**2026-11-29.** Phase 5; the owner's answer 4. Amends D-043: its "The spectrum steps every
+16 ms" is replaced, and its "the rate is the primary display's" and "frames are not locked to the
+vertical blank" (Known) are answered. The frame clock, its one-shot frames and D-011 stand.
+
+- **The monitor the window is on**: its display mode's rate (`MonitorFromWindow`,
+  `EnumDisplaySettingsExW`, whole Hz), read at start, on `WM_DISPLAYCHANGE` and at the end of a
+  move or resize (`WM_EXITSIZEMOVE`); DWM's exact rate when it is that one. Every motion's period
+  follows it (60 to 240 Hz, D-043's bounds), not only the visualizer's.
+- **The visualizer steps at that period**, or a cap's (a setting: the display's, half of it, 60
+  a second), instead of every 16 ms.
+- **Aimed at the blank**: where DWM gives its last vertical blank and its period
+  (`DwmGetCompositionTimingInfo`'s `qpcVBlank`, placed in time with `QueryPerformanceCounter`)
+  and the window's monitor runs at DWM's rate, each visualizer frame is aimed 1.5 ms before the
+  blank nearest its time (`on_grid`: never earlier than half a period before it), so frames do
+  not beat against the refresh. The blanks are read again every 5 s while frames run. Where DWM
+  cannot say (Wine) or the window is on a monitor of another rate, frames run by time as before.
+  No `DwmFlush`, no DXGI.
+- **The timing log** (MDPLAY_LOG_TIMING) writes, every 2 s of frames, their intervals' 10th, 50th
+  and 90th percentile and the longest against the period asked for.
+- `windows-sys` gains the `Win32_System_Performance` feature (QueryPerformanceCounter): the same
+  crate, nothing new in `Cargo.lock`.
+
+Would change it: frames that still beat visibly (then `DwmFlush` on the clock thread while the
+visualizer moves), or the cost at a high rate past what the owner accepts (then the cap's
+default becomes 60).
