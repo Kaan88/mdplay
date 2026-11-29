@@ -20,8 +20,9 @@ mod real {
     pub mod look;
     pub mod playlist;
     pub mod theme;
+    pub mod tray;
 }
-use real::{art, host, layout, look, playlist, theme};
+use real::{art, host, layout, look, playlist, theme, tray};
 
 mod covers;
 mod ctxmenu;
