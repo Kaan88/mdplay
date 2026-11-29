@@ -2137,13 +2137,15 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, n)| {
+                // One order of several: the toolkit's radio dot, not a check, as ui-rs's (D-090).
                 Item::new(Choice::Order(i as i32), n.clone())
-                    .checked(i as i32 == self.st.order_active)
+                    .radio(i as i32 == self.st.order_active)
             })
-            .collect();
+            .collect::<Vec<_>>();
         // MOCKUP: flush under the field, so the two are drawn as one piece.
         self.menu = Some(
-            Menu::new(items, lay.order.x, lay.order.bottom(), false).with_look(style::menu_look()),
+            Menu::new_marked(items, lay.order.x, lay.order.bottom(), false)
+                .with_look(style::menu_look()),
         );
     }
 

@@ -3,66 +3,13 @@
 
 use super::*;
 use mdshared_ui::appearance::AccentFrom;
-use mdshared_ui::colour_picker::ConfirmationLayout;
+use mdshared_ui::colour_picker::PickerFocus;
 use mdshared_ui::keys::{KeyName, Mods as KeyMods};
 use mdshared_ui::settings::{Outcome, Value};
 use mdshared_ui::submenu::{Cascade, Outcome as MenuOutcome};
 use mdshared_ui::textfield::{ContextAction, EditLabels};
 
 pub(super) type TextMenu = Cascade<ContextAction>;
-
-// The pinned form starts an unparsable colour row's picker on this fallback.
-const PICKER_FALLBACK: Rgb = [128; 3];
-
-/// Form exposes the confirmation geometry but not the picker's focused part. Follow its
-/// documented focus order to request caret frames only when the hex field has the keyboard.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum PickerFocus {
-    #[default]
-    Square,
-    Hue,
-    Hex,
-    Apply,
-    Cancel,
-}
-
-impl PickerFocus {
-    fn tab(self, reverse: bool) -> Self {
-        use PickerFocus::*;
-        match (self, reverse) {
-            (Square, false) | (Hex, true) => Hue,
-            (Hue, false) | (Apply, true) => Hex,
-            (Hex, false) | (Cancel, true) => Apply,
-            (Apply, false) | (Square, true) => Cancel,
-            (Cancel, false) | (Hue, true) => Square,
-        }
-    }
-
-    fn press(self, layout: &ConfirmationLayout, x: f32, y: f32) -> Self {
-        let inside = |r: Rect| r.w > 0.0 && r.h > 0.0 && r.contains(x, y);
-        let picker = layout.picker;
-        // The toolkit's hit extends four logical px past the square and hue strip.
-        let colour_hit = |r: Rect| r.w > 0.0 && inside(r.inset(-4.0));
-        if inside(layout.apply) {
-            Self::Apply
-        } else if inside(layout.cancel) {
-            Self::Cancel
-        } else if picker.hex.bottom() <= picker.square.y {
-            self
-        } else if colour_hit(picker.square) {
-            Self::Square
-        } else if colour_hit(picker.hue) {
-            Self::Hue
-        } else if inside(picker.hex) {
-            Self::Hex
-        } else if inside(picker.old) && matches!(self, Self::Apply | Self::Cancel) {
-            // Resetting the preview clears the button focus; the square was behind it.
-            Self::Square
-        } else {
-            self
-        }
-    }
-}
 
 impl App {
     /// Opens the dialog, built from the look as it is now.
@@ -121,28 +68,15 @@ impl App {
             return;
         };
         let open_row = f.colour_open();
-        let inside = f.picker_rect().contains(x, y);
-        // When the opening row is invalid, the toolkit reports even its unchanged fallback
-        // as a change. Save a real edit, but keep the row text if the draft still matches grey.
-        let restore = open_row
-            .filter(|&id| !inside && f.colour(id).is_none())
-            .and_then(|id| f.value(id).map(|value| (id, value)));
-        self.look_apply_held = false;
-        if inside && let Some(layout) = &f.picker_confirmation_layout() {
-            self.look_picker_focus = self.look_picker_focus.press(layout, x, y);
-            self.look_apply_held =
-                layout.apply.w > 0.0 && layout.apply.h > 0.0 && layout.apply.contains(x, y);
-        }
-        let mut out = f.pointer_press((x, y), key_mods(mods), clicks, now, &mut self.gfx, scale);
+        // An outside press on a picker left as it opened changes nothing, even on text that is
+        // no colour (the toolkit's, from 1fe58d6; D-075 and D-090). A press held on Apply is
+        // remembered: its release applies the same hex too (D-056).
+        self.look_apply_held = f.picker_rect().contains(x, y)
+            && f.picker_confirmation_layout().is_some_and(|layout| {
+                layout.apply.w > 0.0 && layout.apply.h > 0.0 && layout.apply.contains(x, y)
+            });
+        let out = f.pointer_press((x, y), key_mods(mods), clicks, now, &mut self.gfx, scale);
         let picker_closed = open_row.is_some() && f.colour_open().is_none();
-        if picker_closed
-            && let Some((id, value)) = restore
-            && matches!(&out, Outcome::Changed { id: changed, value: Value::Text(draft) }
-                if *changed == id && crate::look::parse_hex(draft) == Some(PICKER_FALLBACK))
-        {
-            f.set_value(id, value);
-            out = Outcome::Redraw;
-        }
         self.closing_click = matches!(out, Outcome::Closed) || picker_closed;
         self.look_held = !self.closing_click;
         self.look_picker_outcome(open_row.is_some(), out, false);
@@ -258,15 +192,13 @@ impl App {
             return false;
         };
         let was_picker = f.colour_open().is_some();
+        // The form says which stop has the keyboard (D-090): Space applies only on Apply.
         let apply = was_picker
             && (name == KeyName::Enter
                 || (name == KeyName::Space
                     && !mods.ctrl
                     && !mods.alt
-                    && self.look_picker_focus == PickerFocus::Apply));
-        if was_picker && name == KeyName::Tab {
-            self.look_picker_focus = self.look_picker_focus.tab(mods.shift);
-        }
+                    && f.picker_focus() == Some(PickerFocus::Apply)));
         let out = f.key(&name, key_mods(mods), None);
         self.look_picker_outcome(was_picker, out, apply);
         true
@@ -339,9 +271,6 @@ impl App {
                 .label(item.id)
                 .clone_into(&mut item.label);
         }
-        if f.colour_open().is_some() {
-            self.look_picker_focus = PickerFocus::Hex;
-        }
         self.look_text_menu = Some(Cascade::at(
             items.into_iter().map(Into::into).collect(),
             at.0,
@@ -367,12 +296,11 @@ impl App {
     }
 
     fn reset_picker_input(&mut self) {
-        self.look_picker_focus = PickerFocus::Square;
         self.look_apply_held = false;
     }
 
-    /// Press, release and key can open or close the picker. Start each session at Square
-    /// and leave no previous focus behind. Explicit Apply also chooses the same hex.
+    /// Press, release and key can open or close the picker: no held Apply outlives it.
+    /// Explicit Apply also chooses the same hex (D-056).
     fn look_picker_outcome(&mut self, was_open: bool, out: Outcome, explicit_apply: bool) {
         let open = self.look_colour_open();
         if was_open != open {
