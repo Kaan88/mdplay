@@ -505,6 +505,10 @@ int32_t mdp_host_format_status(const char* script, int32_t fallback, char* buf, 
 	return script ? format_now_playing(g_tf_cache.get_status(script, fallback != 0, tf_compile), buf, cap) : -1;
 MDP_CATCH(-1)
 }
+int32_t mdp_host_format_own(const char* script, int32_t slot, char* buf, int32_t cap) { MDP_TRY
+	return script ? format_now_playing(g_tf_cache.get_own(script, slot, tf_compile), buf, cap) : -1;
+MDP_CATCH(-1)
+}
 
 // ---- the active playlist (the playlist view) -------------------------------------------------
 

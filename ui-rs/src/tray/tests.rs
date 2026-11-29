@@ -131,3 +131,111 @@ fn mdplays_own_icon_is_an_accent_disc_clear_at_its_corners() {
     assert_eq!(icon.pixel(0, 0).map(|p| p[3]), Some(0));
     assert_eq!(icon.pixel(15, 15).map(|p| p[3]), Some(0));
 }
+
+#[test]
+fn the_icon_is_made_dropped_or_given_as_the_look_and_the_window_want() {
+    use IconStep::*;
+    use TrayShow::{Always, WhenHidden};
+    // (show, hidden, up, making, may_try)
+    assert_eq!(icon_step(Always, false, true, false, true), Give);
+    assert_eq!(icon_step(WhenHidden, true, true, false, true), Give);
+    assert_eq!(icon_step(WhenHidden, false, true, false, true), Drop);
+    assert_eq!(icon_step(WhenHidden, false, false, false, true), Nothing);
+    assert_eq!(icon_step(Always, false, false, false, true), Make);
+    assert_eq!(icon_step(WhenHidden, true, false, false, true), Make);
+    // One being made is waited for, never made twice.
+    assert_eq!(icon_step(Always, false, false, true, true), Nothing);
+    assert_eq!(icon_step(WhenHidden, true, false, true, false), Nothing);
+}
+
+#[test]
+fn a_refused_icon_is_not_asked_for_again_on_every_event() {
+    use std::time::{Duration, Instant};
+    // Refused just now: the window in sight waits for the back-off, no thread, no window, no
+    // NIM_ADD and no console line on each mouse move.
+    assert_eq!(
+        icon_step(TrayShow::Always, false, false, false, false),
+        IconStep::Nothing
+    );
+    let refused = Instant::now();
+    assert!(may_try(None, refused));
+    assert!(!may_try(Some(refused), refused));
+    assert!(!may_try(Some(refused), refused + Duration::from_secs(1)));
+    assert!(may_try(Some(refused), refused + RETRY_AFTER));
+    // A clock read before the refusal (another thread's) is not a retry either.
+    assert!(!may_try(Some(refused + Duration::from_secs(1)), refused));
+}
+
+#[test]
+fn a_hidden_window_whose_icon_cannot_be_made_is_shown_again() {
+    // After Explorer restarted and the shell refused the icon again: the window comes back,
+    // never left hidden with nothing to bring it back from.
+    assert_eq!(
+        icon_step(TrayShow::WhenHidden, true, false, false, false),
+        IconStep::Restore
+    );
+    assert_eq!(
+        icon_step(TrayShow::Always, true, false, false, false),
+        IconStep::Restore
+    );
+}
+
+#[test]
+fn hiding_waits_for_an_icon_and_minimizes_when_there_is_none() {
+    assert_eq!(hide_plan(true, false, false), HidePlan::Hide);
+    assert_eq!(hide_plan(false, false, true), HidePlan::MakeAndWait);
+    assert_eq!(hide_plan(false, true, false), HidePlan::MakeAndWait);
+    // Refused within the back-off: minimized at once, no wait.
+    assert_eq!(hide_plan(false, false, false), HidePlan::Minimize);
+    // After the wait the icon is up or it is not.
+    assert_eq!(hide_plan(true, false, false), HidePlan::Hide);
+}
+
+#[test]
+fn a_window_minimized_by_the_system_hides_only_when_minimize_hides_and_an_icon_can_be_had() {
+    use WindowClose::*;
+    assert!(minimized_hides(MinimizeHides, HidePlan::Hide, false));
+    assert!(minimized_hides(MinimizeHides, HidePlan::MakeAndWait, false));
+    assert!(!minimized_hides(Exits, HidePlan::Hide, false));
+    assert!(!minimized_hides(CloseHides, HidePlan::Hide, false));
+    // The minimize that stood in for a refused icon stays a minimize: no loop.
+    assert!(!minimized_hides(MinimizeHides, HidePlan::Minimize, false));
+    assert!(!minimized_hides(MinimizeHides, HidePlan::MakeAndWait, true));
+}
+
+#[test]
+fn close_hides_or_exits_as_the_look_says() {
+    assert_eq!(close_route(WindowClose::CloseHides), CloseRoute::Hide);
+    assert_eq!(close_route(WindowClose::Exits), CloseRoute::Exit);
+    assert_eq!(close_route(WindowClose::MinimizeHides), CloseRoute::Exit);
+}
+
+#[test]
+fn activating_brings_the_window_back_from_wherever_it_is() {
+    use ActivateStep::*;
+    // (hidden to the icon, off screen, minimized, visible)
+    assert_eq!(activate_step(true, false, false, false), FromIcon);
+    // Hidden to the icon wins even in a test off screen and over minimized.
+    assert_eq!(activate_step(true, true, true, false), FromIcon);
+    assert_eq!(activate_step(false, true, true, false), Nothing);
+    assert_eq!(activate_step(false, false, true, true), Restore);
+    assert_eq!(activate_step(false, false, false, false), Show);
+    assert_eq!(activate_step(false, false, false, true), Front);
+}
+
+#[test]
+fn a_double_click_on_the_icon_acts_once() {
+    use std::time::{Duration, Instant};
+    let within = Duration::from_millis(500);
+    let t = Instant::now();
+    let mut gate = ClickGate::default();
+    assert!(gate.pass(t, within));
+    // The double click's second NIN_SELECT: no Hide after the Restore.
+    assert!(!gate.pass(t + Duration::from_millis(200), within));
+    // A click of its own afterwards acts.
+    assert!(gate.pass(t + Duration::from_millis(600), within));
+    // Two in the same batch of events.
+    let mut gate = ClickGate::default();
+    assert!(gate.pass(t, within));
+    assert!(!gate.pass(t, within));
+}

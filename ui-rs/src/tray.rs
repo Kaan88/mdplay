@@ -95,6 +95,153 @@ pub fn icon_wanted(show: TrayShow, hidden: bool) -> bool {
     show == TrayShow::Always || hidden
 }
 
+/// What the window does about the icon now, from what the look wants and how the icon stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconStep {
+    /// Nothing to do (or an icon is being made and its answer is awaited).
+    Nothing,
+    /// Make the icon (off the main thread: the shell can hang).
+    Make,
+    /// Take the icon away.
+    Drop,
+    /// The icon is up and wanted: give it a changed tooltip or menu.
+    Give,
+    /// The window is hidden with no icon and none can be made now: show the window again, so it
+    /// is never left where nothing can bring it back.
+    Restore,
+}
+
+/// [`IconStep`] for the look's `show`, the window `hidden` to the icon, the icon `up`, one
+/// being `making`, and whether the shell may be asked again (`may_try`: no refusal within the
+/// back-off, or Explorer has started since).
+pub fn icon_step(show: TrayShow, hidden: bool, up: bool, making: bool, may_try: bool) -> IconStep {
+    match (icon_wanted(show, hidden), up) {
+        (true, true) => IconStep::Give,
+        (false, true) => IconStep::Drop,
+        (false, false) => IconStep::Nothing,
+        (true, false) if making => IconStep::Nothing,
+        (true, false) if may_try => IconStep::Make,
+        (true, false) if hidden => IconStep::Restore,
+        (true, false) => IconStep::Nothing,
+    }
+}
+
+/// How long a refused icon is not asked for again, unless Explorer starts (`TaskbarCreated`).
+pub const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether the shell may be asked for the icon at `now`, after a refusal at `refused`.
+pub fn may_try(refused: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    refused.is_none_or(|t| now.saturating_duration_since(t) >= RETRY_AFTER)
+}
+
+/// How the window hides to the icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HidePlan {
+    /// The icon is up: hide.
+    Hide,
+    /// Make the icon (or let the one being made finish), wait for it a moment, then plan again.
+    MakeAndWait,
+    /// No icon and none may be asked for now: minimize instead (D-110).
+    Minimize,
+}
+
+/// [`HidePlan`] for the icon `up`, one `making`, and whether the shell `may_try`.
+pub fn hide_plan(up: bool, making: bool, may_try: bool) -> HidePlan {
+    if up {
+        HidePlan::Hide
+    } else if making || may_try {
+        HidePlan::MakeAndWait
+    } else {
+        HidePlan::Minimize
+    }
+}
+
+/// Whether a window minimized some other way than its button (Win+M, Win+Down, a taskbar
+/// click) hides to the icon: when minimize hides, and the icon is up or can be asked for now.
+/// Never while an icon is still being made (it was waited for already) nor after a refusal, so
+/// the minimize that stands in for hiding is not hidden again.
+pub fn minimized_hides(close: WindowClose, plan: HidePlan, making: bool) -> bool {
+    close.minimize_hides()
+        && match plan {
+            HidePlan::Hide => true,
+            HidePlan::MakeAndWait => !making,
+            HidePlan::Minimize => false,
+        }
+}
+
+/// What the window's close (`WM_CLOSE`) does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseRoute {
+    /// Hide the window to the icon.
+    Hide,
+    /// Exit foobar2000.
+    Exit,
+}
+
+pub fn close_route(close: WindowClose) -> CloseRoute {
+    if close.close_hides() {
+        CloseRoute::Hide
+    } else {
+        CloseRoute::Exit
+    }
+}
+
+/// What foobar2000's `activate` (the program started again, a shortcut) does to the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivateStep {
+    /// Hidden to the icon: shown again from there.
+    FromIcon,
+    /// Off screen in a test: nothing.
+    Nothing,
+    /// Minimized: restored and brought forward.
+    Restore,
+    /// Hidden some other way: shown and brought forward.
+    Show,
+    /// In sight: brought forward.
+    Front,
+}
+
+pub fn activate_step(
+    hidden_to_icon: bool,
+    offscreen: bool,
+    iconic: bool,
+    visible: bool,
+) -> ActivateStep {
+    if hidden_to_icon {
+        ActivateStep::FromIcon
+    } else if offscreen {
+        ActivateStep::Nothing
+    } else if iconic {
+        ActivateStep::Restore
+    } else if !visible {
+        ActivateStep::Show
+    } else {
+        ActivateStep::Front
+    }
+}
+
+/// A double click on the icon comes as two clicks: the second, within the system's double click
+/// time of the one acted on, is the same click and does nothing (it would hide the window the
+/// first had just shown).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClickGate {
+    last: Option<std::time::Instant>,
+}
+
+impl ClickGate {
+    /// Whether a click at `now` acts, `within` being the double click time.
+    pub fn pass(&mut self, now: std::time::Instant, within: std::time::Duration) -> bool {
+        if self
+            .last
+            .is_some_and(|t| now.saturating_duration_since(t) < within)
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
 /// What the person asked of the icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {

@@ -79,6 +79,8 @@ void    mdp_host_order_set(int32_t index);
 int32_t mdp_host_format_playing(const char* script, char* buf, int32_t cap);
 // As above, but uses the status editor's own draft and fallback cache slots.
 int32_t mdp_host_format_status(const char* script, int32_t fallback, char* buf, int32_t cap);
+// As above, with a slot of its own for the window title's script (0) and the icon's tooltip's (1).
+int32_t mdp_host_format_own(const char* script, int32_t slot, char* buf, int32_t cap);
 
 // ---- the active playlist (the playlist view) -----------------------------------------------
 // Read index by index, so the view asks only for the rows it draws. A playlist item's text is

@@ -1506,15 +1506,37 @@ the title is empty; read on events only.
 `tray.rs` is pure: the look's choices (`WindowClose`, `TrayShow`), whether the icon is wanted
 (`icon_wanted`: always, or while the window is hidden to it), what a click, a middle click and each
 menu item do (`TrayAction`), the menu (`menu`), the tooltip (`tooltip`) and mdplay's own icon for a
-foobar2000 that gives none. `win/notify_icon.rs` holds the toolkit's `mdshared_ui::tray::Tray` while it
-is wanted: `sync` (from every `sync_window`) makes or drops it and gives it a changed tooltip
+foobar2000 that gives none. It also decides, for `win.rs` to do (D-114): what the window does about
+the icon (`icon_step`: make, drop, give, nothing, or show a hidden window that can have no icon),
+whether a refused icon may be asked for again (`may_try`: after `RETRY_AFTER`, 10 s, or when
+Explorer starts), how hiding goes (`hide_plan`: hide, make and wait, or minimize), whether a window
+the system minimized hides (`minimized_hides`), what close does (`close_route`), what foobar2000's
+`activate` does (`activate_step`), and the click that a double click repeats (`ClickGate`, within
+the system's double click time).
+
+`win/notify_icon.rs` holds the toolkit's `mdshared_ui::tray::Tray` while it is wanted. It is made
+on a thread of its own (`mdplay-tray-make`; foobar2000's icon is read before, on the main thread),
+whose answer comes back as `WM_TRAY` `MADE`: the shell can hang on `NIM_ADD`, and the toolkit's
+`Tray::new` waits for it. A refusal is remembered and said on the console once. Dropped icons are
+dropped on a thread too (their drop waits for `NIM_DELETE`); every such thread is joined at
+shutdown. `sync` (from every `sync_window`) does `icon_step` and gives a changed tooltip
 (`App::tray_tip`, read with the title on events, D-111) or menu (on a change of playing, paused or
-visible); `hide_to_tray` makes the icon first and then `SW_HIDE`s, or minimizes when the shell
-refuses one; `restore` shows the window (`SW_SHOWNOACTIVATE` off screen in a test); `message` runs
-on `WM_TRAY`, which the icon's thread posts when something waits, and `init` posts once (`wParam`
-1) so a first icon is made after `init`. `WM_SYSCOMMAND`'s `SC_MINIMIZE` and `WM_CLOSE` hide when the
-look says so (D-110); foobar2000's `hide` always does, its `activate` shows a hidden window again.
-The icon's own window procedure and menu are the toolkit's (D-112).
+visible); `hide_to_tray` hides when the icon is up, else starts one and waits for it up to a second,
+else minimizes; `restore` shows the window (`SW_SHOWNOACTIVATE` off screen in a test); `message`
+runs on `WM_TRAY`: events (`wParam` 0), ready (1, posted once by `init`, so a first icon is made
+after it), made (2), minimized (3). mdplay's window registers `TaskbarCreated`, lets it through
+`ChangeWindowMessageFilterEx` (an elevated foobar2000), and on it drops the icon and makes a new
+one, not trusting the toolkit's own re-add, whose failure nobody hears; refused while hidden, the
+window comes back. `WM_CLOSE` and `SC_MINIMIZE` decide from `WINDOW_LOOK`, the look's choices as the
+last `sync_window` read them, never from the app, which a re-entrant close finds borrowed.
+`WM_SIZE` `SIZE_MINIMIZED` (Win+M, Win+Down) posts `MINIMIZED`, which hides when minimize hides and
+an icon can be had. foobar2000's `hide` always hides, its `activate` shows a hidden window again.
+The icon's own window procedure and menu are the toolkit's (D-112). The window title's and the
+tooltip's scripts are compiled in slots of their own in the shim (`mdp_host_format_own`), so the
+Look dialog's drafts never evict a column's script from the shared cache.
+
+Windows 11 may keep an icon it accepted in the taskbar's overflow (`^`), out of sight. The window
+is still never lost: starting foobar2000 again calls `activate`, which brings it back.
 
 ## Placement
 

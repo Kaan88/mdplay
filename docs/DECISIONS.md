@@ -2770,3 +2770,27 @@ was, `[%artist% - ]%title% [mdplay]`; set, the title is the script's text as it 
 plays or is paused, and "mdplay" when stopped or when the text is empty. The title is now read only
 on events, no longer on each seek bar tick, so a script with `%playback_time%` does not run. The
 look's text keeps `%` in these scripts as it does the status bar's.
+
+## D-114. The icon is made off the main thread, a refusal waits, and Explorer's restart makes it anew
+
+**2026-11-29.** Replaces part of D-110 (how the icon is made and how close and minimize decide).
+Review of D-110 to D-113 found: a refused icon (no Explorer, a hung shell) was asked for again on
+every `sync_window`, each time a thread, a window, `NIM_ADD` and a console line, with the main
+thread waiting in the toolkit's `Tray::new` while `NIM_ADD` hung; after an Explorer restart the
+toolkit's re-add could fail unheard, leaving a hidden window with no icon; a double click on the
+icon restored then hid; and `WM_CLOSE` read "Close hides" from the app, which a re-entrant close
+finds borrowed, and then exited foobar2000.
+
+Now: the icon is made on a thread of mdplay's own and its answer posted back; hiding waits for it
+up to a second, then minimizes. A refusal is remembered: asked again after 10 s or on
+`TaskbarCreated`, which mdplay's own window registers and lets through the message filter; the
+console hears it once until an icon is made. On `TaskbarCreated` the icon is dropped and made anew;
+a hidden window whose icon cannot be made is shown. A second click within the double click time
+does nothing. Close and minimize decide from the look's choices kept in a `Cell` at each
+`sync_window`. A window minimized without `SC_MINIMIZE` (Win+M, Win+Down) hides when minimize hides,
+posted after the minimize, and never when the icon was refused (the minimize stands in for it).
+The title's and tooltip's scripts have their own cache slots in the shim.
+
+Would change it: the toolkit making its icon without blocking, reporting a lost icon as an event,
+and catching panics in its window procedure (asked of it), after which mdplay's own thread and
+`TaskbarCreated` handling can go.

@@ -608,7 +608,10 @@ fn scripted_title(script: &str, playing: bool) -> String {
                 .flatten(),
         );
     }
-    match playing.then(|| host::format_playing(script)).flatten() {
+    match playing
+        .then(|| host::format_own(script, host::OwnScript::Title))
+        .flatten()
+    {
         Some(t) if !t.trim().is_empty() => t,
         _ => "mdplay".to_string(),
     }
@@ -1203,7 +1206,7 @@ impl App {
         }
         let own = self.look.window.tray_script();
         let own = (!own.is_empty() && playing)
-            .then(|| host::format_playing(own))
+            .then(|| host::format_own(own, host::OwnScript::Tooltip))
             .flatten();
         self.tray_tip = crate::tray::tooltip(own, &self.title);
     }

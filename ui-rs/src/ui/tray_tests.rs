@@ -48,20 +48,57 @@ fn the_tooltip_has_a_script_of_its_own() {
 #[test]
 fn a_tick_reads_no_title() {
     let mut a = playing_with_look("mdplay-look 1\ntitle-format %title% (own)\n");
-    fake::with(|h| h.formats.clear());
+    fake::with(|h| {
+        h.formats.clear();
+        h.own_formats.clear();
+    });
     a.tick();
-    let asked = fake::with(|h| h.formats.clone());
+    let (asked, own) = fake::with(|h| (h.formats.clone(), h.own_formats.clone()));
     assert!(
         !asked
             .iter()
             .any(|s| s == "%title% (own)" || s == TITLE_SCRIPT),
         "{asked:?}"
     );
+    assert!(own.is_empty(), "{own:?}");
     a.refresh();
     assert!(fake::with(|h| h
-        .formats
+        .own_formats
         .iter()
-        .any(|s| s == "%title% (own)")));
+        .any(|(_, s)| s == "%title% (own)")));
+}
+
+#[test]
+fn the_title_and_tooltip_scripts_have_slots_of_their_own_not_the_columns_cache() {
+    // Each draft typed in the Look dialog is formatted: through the shared cache it could push a
+    // column's script out (D-111, D-113).
+    let mut a = playing_with_look("");
+    a.open_look();
+    fake::with(|h| {
+        h.formats.clear();
+        h.own_formats.clear();
+    });
+    for draft in ["%title% (own)", "%artist% only"] {
+        a.look_outcome(Outcome::Changed {
+            id: ID_TITLE_FORMAT,
+            value: Value::Text(draft.into()),
+        });
+        a.look_outcome(Outcome::Changed {
+            id: ID_TRAY_FORMAT,
+            value: Value::Text(draft.into()),
+        });
+    }
+    let (shared, own) = fake::with(|h| (h.formats.clone(), h.own_formats.clone()));
+    assert!(
+        !shared
+            .iter()
+            .any(|s| s == "%title% (own)" || s == "%artist% only"),
+        "{shared:?}"
+    );
+    for draft in ["%title% (own)", "%artist% only"] {
+        assert!(own.contains(&(0, draft.to_string())), "{own:?}");
+        assert!(own.contains(&(1, draft.to_string())), "{own:?}");
+    }
 }
 
 #[test]

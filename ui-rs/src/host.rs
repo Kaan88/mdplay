@@ -25,6 +25,7 @@ unsafe extern "C" {
         buf: *mut c_char,
         cap: i32,
     ) -> i32;
+    fn mdp_host_format_own(script: *const c_char, slot: i32, buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_status_total(count: *mut i32, seconds: *mut f64) -> i32;
     fn mdp_host_status_flags() -> u32;
     fn mdp_host_pl_count() -> i32;
@@ -514,6 +515,20 @@ pub fn format_playing(script: &str) -> Option<String> {
 pub fn format_status(script: &str, fallback: bool) -> Option<String> {
     let s = c(script);
     read(|b, cap| unsafe { mdp_host_format_status(s.as_ptr(), i32::from(fallback), b, cap) })
+}
+
+/// The look's own scripts, each compiled in a slot of its own in the shim, so a draft typed in
+/// the Look dialog never pushes a column's script out of the shared cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnScript {
+    Title = 0,
+    Tooltip = 1,
+}
+
+/// `script` formatted against the playing track in its own slot; None when nothing plays.
+pub fn format_own(script: &str, slot: OwnScript) -> Option<String> {
+    let s = c(script);
+    read(|b, cap| unsafe { mdp_host_format_own(s.as_ptr(), slot as i32, b, cap) })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1277,6 +1292,8 @@ pub mod fake {
         pub np_texts: HashMap<String, String>,
         /// Every script `format_playing` was asked for, in order.
         pub formats: Vec<String>,
+        /// The scripts formatted in their own slots (`format_own`), with the slot.
+        pub own_formats: Vec<(i32, String)>,
         /// The next art job's id.
         pub art_next: u32,
         /// The jobs the fake holds: what each will answer when it is asked for.
@@ -1473,6 +1490,27 @@ pub mod fake {
             } else {
                 h.title_text.clone()
             };
+            (h.state & 1 != 0, t)
+        });
+        if playing { put(&text, buf, cap) } else { -1 }
+    }
+    pub unsafe fn mdp_host_format_own(
+        script: *const c_char,
+        slot: i32,
+        buf: *mut c_char,
+        cap: i32,
+    ) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let script = unsafe { CStr::from_ptr(script) }
+            .to_string_lossy()
+            .into_owned();
+        let (playing, text) = with(|h| {
+            h.own_formats.push((slot, script.clone()));
+            let t = h
+                .np_texts
+                .get(&script)
+                .cloned()
+                .unwrap_or_else(|| h.title_text.clone());
             (h.state & 1 != 0, t)
         });
         if playing { put(&text, buf, cap) } else { -1 }
