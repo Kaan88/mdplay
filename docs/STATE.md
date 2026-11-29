@@ -7,7 +7,7 @@ D-074/D-075 (status bar) and D-058 to D-060 (column header, sorting, grouping pr
 `mdplay-layouts` adds D-070 to D-072 (saved layouts, a layout file, hidden panes, locked dividers);
 `mdplay-menus` adds D-062 to D-066 (menus, tooltips, tabs by keyboard) merged with all of it. `mdplay-panes` adds D-076 to D-079 (the Album art and Now playing panes, the art column's setting, covers re-read). `mdplay-pledit` (from 96e7af9, uncommitted) adds D-085 to D-088 (playlist editing as Default UI's). `mdplay-tabmenu` adds D-080 and D-081 (the playlists' menu as Default UI's; Console and Properties not hosted by default), merged with `main`.
 
-`main` pins shared 01d2213; `mdplay-pin` moves `ui-rs` and `mockup/` to shared `main` 1fe58d6 (D-090).
+`main` pins shared 1fe58d6 in `ui-rs` and `mockup/` (D-090).
 
 ## Branches
 
@@ -15,7 +15,7 @@ The repository is private on GitHub (`Kaan88/mdplay`). `main` holds Phases 1 to 
 view), the releases machinery, Layout Editing Mode, the look's steps L1 to L7 (D-024 to D-034) and
 D-035 to D-051 (below), each committed once an Opus review passed it, then pushed (the goal).
 The Shift ranges (aa08da4, 660a48c; D-052) and PR #4's pin to 48eedb8
-are merged; D-053 sits on both. `ui-rs` and `mockup/` pin shared `main` at 01d2213 (D-053). No local `[patch]`;
+are merged; D-053 sits on both. `ui-rs` and `mockup/` pin shared `main` at 1fe58d6 (D-090). No local `[patch]`;
 CI's `ui-rs` job also checks `mockup/` (fmt, clippy, tests). `main` includes D-055 and D-056 as well as D-057.
 D-058 to D-060 are on `mdplay-playlist`, merged with that `main`. `mdplay-layouts` adds D-070 to D-072 (511fdb9, a242f06, e56a675, fd290aa). D-080/D-081 on `mdplay-tabmenu` (from 96e7af9), not committed. D-062 to D-066 on `mdplay-menus`. D-076 to D-079 on `mdplay-panes` (ecc39ce, 926bff7), merged with that `main`.
 
