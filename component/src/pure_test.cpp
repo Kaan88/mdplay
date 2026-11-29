@@ -767,6 +767,23 @@ static void check_art_kinds() {
     CHECK(art_kind_order(0, 2, o) == 0 && art_kind_order(0, -2, o) == 0);
     CHECK(art_kind_order(0, 0, nullptr) == 0);
 
+    // The first kind found that decodes: a back cover that does not decode gives the front.
+    {
+        const int32_t back_then_front[2] = {1, 0};
+        int32_t fetched = -1, tried = 0;
+        auto all = [&](int32_t k) { fetched = k; ++tried; return true; };
+        auto front_only = [&] { return fetched == 0; };
+        CHECK(art_first_shown(back_then_front, 2, all, front_only) == 0 && tried == 2);
+        auto none = [&] { return false; };
+        CHECK(art_first_shown(back_then_front, 2, all, none) == -1);
+        auto any = [&] { return true; };
+        tried = 0;
+        CHECK(art_first_shown(back_then_front, 2, all, any) == 1 && tried == 1);
+        auto missing_back = [&](int32_t k) { fetched = k; return k == 0; };
+        CHECK(art_first_shown(back_then_front, 2, missing_back, any) == 0);
+        CHECK(art_first_shown(nullptr, 2, all, any) == -1);
+    }
+
     art_results r;
     int32_t w = 0, h = 0, kind = -1;
     uint8_t buf[4];

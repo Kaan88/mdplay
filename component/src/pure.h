@@ -439,6 +439,18 @@ inline int32_t art_kind_order(int32_t kind, int32_t step, int32_t* out) {
     return k_art_kinds;
 }
 
+// The kind a job answers with (D-120): the first of `kinds` (`n` of them) that `fetch(kind)` finds
+// (true: its bytes are kept by the caller) and `decode()` makes a thumbnail of. A kind found that
+// does not decode (a broken back cover) is passed over, so the next, the front, is shown. -1 when
+// none is.
+template <class Fetch, class Decode>
+inline int32_t art_first_shown(const int32_t* kinds, int32_t n, Fetch&& fetch, Decode&& decode) {
+    if (!kinds) return -1;
+    for (int32_t i = 0; i < n; ++i)
+        if (fetch(kinds[i]) && decode()) return kinds[i];
+    return -1;
+}
+
 // Job ids: from 1, never 0, and an int32 wrap goes back to 1 (never 0 or negative).
 inline int32_t art_id_next(int32_t id) { return id >= INT32_MAX ? 1 : id + 1; }
 

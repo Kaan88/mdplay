@@ -1340,52 +1340,68 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 	const auto t0 = std::chrono::steady_clock::now();
 	try {
 		std::vector<uint8_t> bytes;
+		std::vector<uint8_t> out;
+		int32_t w = 0, h = 0, found = -1;
+		double decode_ms = 0;
 		const auto t1 = std::chrono::steady_clock::now();
 		try {
 			// The album's first item, as the group's own key is read: foobar2000's rules for an
 			// embedded picture, a folder picture and other components' fallbacks all apply here.
-			// The kinds are tried in order and the first found is the answer (D-120): a missing
-			// one is not found, and the next is tried.
+			// The kinds are tried in order and the first found that decodes is the answer
+			// (D-120): a missing one is not found, a broken one does not decode, and the next is
+			// tried.
 			metadb_handle_list items;
 			items.add_item(item);
 			pfc::list_t<GUID> ids;
 			for (int32_t k : kinds) ids.add_item(art_kind_guid(k));
 			auto inst = album_art_manager_v2::get()->open(items, ids, *abort);
-			for (size_t i = 0; inst.is_valid() && i < kinds.size() && bytes.empty(); ++i) {
-				try {
-					album_art_data_ptr data = inst->query(art_kind_guid(kinds[i]), *abort);
-					if (data.is_valid()) {
-						const size_t n = data->get_size();
-						const void* p = data->get_ptr();
-						if (p && n > 0 && n <= k_art_bytes_max) {
-							const uint8_t* b = static_cast<const uint8_t*>(p);
-							bytes.assign(b, b + n);
-							reply->kind = kinds[i];
+			if (inst.is_valid()) {
+				auto fetch = [&](int32_t k) -> bool {
+					bytes.clear();
+					try {
+						album_art_data_ptr data = inst->query(art_kind_guid(k), *abort);
+						if (data.is_valid()) {
+							const size_t n = data->get_size();
+							const void* p = data->get_ptr();
+							if (p && n > 0 && n <= k_art_bytes_max) {
+								const uint8_t* b = static_cast<const uint8_t*>(p);
+								bytes.assign(b, b + n);
+							}
 						}
+					} catch (exception_album_art_not_found const&) {
 					}
-				} catch (exception_album_art_not_found const&) {
-				}
+					return !bytes.empty();
+				};
+				auto decode = [&]() -> bool {
+					if (abort->is_aborting()) return false;
+					const auto td = std::chrono::steady_clock::now();
+					out.assign(static_cast<size_t>(size) * static_cast<size_t>(size) * 4, 0);
+					w = 0;
+					h = 0;
+					const bool ok =
+						mdp_ui_art_decode(bytes.data(), bytes.size(), size, out.data(), out.size(), &w, &h) &&
+						w > 0 && h > 0 && static_cast<size_t>(w) * static_cast<size_t>(h) * 4 <= out.size();
+					decode_ms += ms_since(td);
+					return ok;
+				};
+				found = art_first_shown(kinds.data(), static_cast<int32_t>(kinds.size()), fetch, decode);
 			}
 		} catch (exception_album_art_not_found const&) {
-			bytes.clear();
+			found = -1;
 		} catch (exception_aborted const&) {
 			throw;
 		} catch (...) {
-			bytes.clear();
+			found = -1;
 		}
-		reply->fetch_ms = ms_since(t1);
-		reply->bytes = bytes.size();
-		if (!bytes.empty() && !abort->is_aborting()) {
-			std::vector<uint8_t> out(static_cast<size_t>(size) * static_cast<size_t>(size) * 4);
-			int32_t w = 0, h = 0;
-			if (mdp_ui_art_decode(bytes.data(), bytes.size(), size, out.data(), out.size(), &w, &h) &&
-				w > 0 && h > 0 && static_cast<size_t>(w) * static_cast<size_t>(h) * 4 <= out.size()) {
-				out.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
-				reply->rgba = std::move(out);
-				reply->w = w;
-				reply->h = h;
-				reply->ok = true;
-			}
+		reply->fetch_ms = ms_since(t1) - decode_ms;
+		reply->bytes = found >= 0 ? bytes.size() : 0;
+		if (found >= 0 && !abort->is_aborting()) {
+			out.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+			reply->rgba = std::move(out);
+			reply->w = w;
+			reply->h = h;
+			reply->kind = found;
+			reply->ok = true;
 		}
 		reply->total_ms = ms_since(t0);
 		fb2k::inMainThread([job, reply] {

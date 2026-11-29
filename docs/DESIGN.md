@@ -1160,15 +1160,22 @@ elided; "Nothing playing" when stopped.
 kind its answer was asked for (`held_asked`) and the kind it shows (`Held::kind`); a held answer for
 another kind is asked again, and drawn meanwhile. The front is asked as before
 (`mdp_host_art_request_track`); another kind with `mdp_host_art_request_track_kind(which, size,
-kind, 0)`, which the worker answers with that kind or else the front. A left press on the pane
-(`pane_left_down`) or the wheel (`pane_wheel`) marks a cycle: the next `ask` sends step 1 or -1 from
-the kind after the one shown, the worker tries all four from there and answers the first found; the
-answer's kind is the choice, written to the look (`panes_art_finished`). A job carries its kind and
-step; an answer for a kind no longer wanted is dropped. Only a front cover gives the accent: while
-the pane shows another kind of the playing track and nothing else gives one, `now_art` asks a 64 px
-front for it. A double click's first press cycles; the second (`pane_double_click`, with
-`art_second_press` keeping `mouse_down_mods` from cycling again) restores the choice from before
-the first press (`art_click`), marks an unanswered cycle unwanted (`cancel_cycle`), and queues
+kind, 0)`, which the worker answers with the first of that kind and the front that it finds and
+decodes (`art_first_shown`: a found picture that does not decode is passed over). A left press on
+the pane (`pane_left_down`) or the wheel (`pane_wheel`, whose turns add up in `art_wheel` to one
+cycle per whole notch of 120, so a touchpad's small turns do not cycle at each) marks a cycle: the
+next `ask` sends step 1 or -1 from the kind after the one shown (`shown_kind`: the kind of the
+picture held for this track, else the front), the worker tries all four from there and answers the
+first found; the answer's kind is the choice, written to the look (`panes_art_finished`). A cycle
+the shim refused or lost (its queue full) stays asked for the next `ask` (every foobar2000 event's
+refresh asks, `MDP_EV_ART`'s included). A job carries its kind and step; an answer for a kind no longer wanted is dropped, and a
+kind chosen from the menu marks a cycle on its way unwanted (`cancel_cycle`). Only a front cover
+gives the accent: while the pane holds another kind of the playing track (not merely chose one: a
+front shown in its place gives the accent itself) and nothing else gives one, `now_art` asks a 64
+px front for it, once that answer is in. A double click's first press cycles; the second
+(`pane_double_click`, with `art_second_press` set only around its `mouse_down_mods` so that press
+does not cycle again) restores the choice from before the first press (`art_click`, which any other
+press forgets), marks an unanswered cycle unwanted (`cancel_cycle`), and queues
 `Action::ArtView(Track(subject, kind shown))` for foobar2000's viewer.
 
 **Menus.** A right click on the Album art pane opens its own menu (`pane_menu`, a cascade in `ctx`

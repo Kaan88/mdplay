@@ -2383,6 +2383,10 @@ impl App {
     /// dialog's draggable number rows (Shift starts a drag at the fine pace).
     pub fn mouse_down_mods(&mut self, px: i32, py: i32, mods: Mods) {
         self.reset_caret();
+        // The Album art pane's last click is a double click's first only up to its second press.
+        if !self.art_second_press {
+            self.panes.forget_art_click();
+        }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_press(x, y);
         // A pointer press puts the keyboard back on the list and hides the focus ring (D-065).
@@ -2567,8 +2571,8 @@ impl App {
         if self.closing_click {
             return;
         }
-        // The second press does not cycle the Album art pane's picture again (D-120).
-        self.art_second_press = true;
+        // The Album art pane's last click, kept only for a second press that reaches the pane.
+        let art_click = self.panes.take_art_click();
         self.reset_caret();
         if self.look_form.is_some() {
             self.look_press(px as f32 / self.scale, py as f32 / self.scale, mods, 2);
@@ -2583,6 +2587,10 @@ impl App {
         if self.rename_press(x, y, mods) {
             return;
         }
+        // The second press does not cycle the Album art pane's picture again (D-120); set only
+        // around this call, so a double click taken above leaves the next single click cycling.
+        self.art_second_press = true;
+        self.panes.put_art_click(art_click);
         self.mouse_down_mods(px, py, mods);
         self.art_second_press = false;
         if self.editing || self.popup_open() {
@@ -3131,6 +3139,7 @@ impl App {
 
     /// A right press: the selection it makes, and the arming whose release asks for the menu.
     pub fn right_down(&mut self, px: i32, py: i32) {
+        self.panes.forget_art_click();
         self.tip_press(px as f32 / self.scale, py as f32 / self.scale);
         self.tab_focus_pointer();
         self.reset_caret();

@@ -90,6 +90,9 @@ pub const KIND_LABELS: [(ArtKind, &str); 4] = [
     (ArtKind::Artist, "Artist"),
 ];
 
+/// The wheel's turn a notch is, as Windows counts it (`WHEEL_DELTA`).
+const WHEEL_NOTCH: i32 = 120;
+
 /// Whether a layout or pane menu command is one of these.
 pub fn is_pane_cmd(id: u32) -> bool {
     (CMD_FOLLOW_PLAYING..CMD_COLUMN_SIZE + COLUMN_SIZES.len() as u32).contains(&id)
@@ -247,12 +250,20 @@ impl TrackArt {
         self.kind = kind;
     }
 
-    /// The kind of the picture drawn now: the held one's for this track, else the kind wanted.
-    pub fn shown_kind(&self) -> ArtKind {
+    /// The kind of the picture held for this track, once its answer is in: None while none is
+    /// (another track's picture, or no picture at all).
+    pub fn held_kind(&self) -> Option<ArtKind> {
         match (&self.held, &self.key) {
-            (Some((k, Some(h))), Some(key)) if k == key => h.kind,
-            _ => self.kind,
+            (Some((k, Some(h))), Some(key)) if k == key => Some(h.kind),
+            _ => None,
         }
+    }
+
+    /// The kind of the picture drawn now, for foobar2000's viewer and a cycle's start: the held
+    /// one's for this track, else the front, which every track that has a picture has first (a
+    /// kind wanted but not yet in may be one the track lacks).
+    pub fn shown_kind(&self) -> ArtKind {
+        self.held_kind().unwrap_or(ArtKind::Front)
     }
 
     /// The next `ask` asks for the next picture the track has after the one shown, forwards
@@ -324,7 +335,9 @@ impl TrackArt {
                     true
                 }
                 None => {
+                    // Refused (the queue full): the cycle stays asked for the next `ask`.
                     self.reread = reread;
+                    self.cycle = Some(step);
                     false
                 }
             };
@@ -471,8 +484,13 @@ impl TrackArt {
                     self.held_asked = self.kind;
                     changed |= had;
                 }
-                // One the shim lost: asked again if still wanted.
-                _ => {}
+                // One the shim lost: asked again if still wanted. A cycle's is asked again by
+                // the next `ask` (D-120), unless another click asked one meanwhile.
+                _ => {
+                    if step != 0 && wanted && self.cycle.is_none() {
+                        self.cycle = Some(step);
+                    }
+                }
             }
         }
         self.pending = still;
@@ -576,6 +594,9 @@ pub struct Panes {
     /// and the kind shown before it. A double click takes that cycle back and opens the viewer
     /// on what was shown.
     art_click: Option<(ArtKind, ArtKind)>,
+    /// The wheel's turn over the Album art pane not yet a whole notch, in `WHEEL_DELTA` units
+    /// (120 a notch): a precision touchpad sends a swipe as many small turns (D-120).
+    art_wheel: i32,
 }
 
 impl Panes {
@@ -585,6 +606,22 @@ impl Panes {
             ArtTrack::Playing => Some(self.playing.shown()),
             ArtTrack::Focus => Some(self.focus.shown()),
         }
+    }
+
+    /// Forgets the Album art pane's last click: a press that is not a double click's second
+    /// (D-120).
+    pub fn forget_art_click(&mut self) {
+        self.art_click = None;
+    }
+
+    /// The Album art pane's last click, taken while a double click's second press is placed.
+    pub(super) fn take_art_click(&mut self) -> Option<(ArtKind, ArtKind)> {
+        self.art_click.take()
+    }
+
+    /// Puts back what [`take_art_click`](Self::take_art_click) took.
+    pub(super) fn put_art_click(&mut self, click: Option<(ArtKind, ArtKind)>) {
+        self.art_click = click;
     }
 
     /// The Album art pane's cover, for what it shows now.
@@ -794,8 +831,14 @@ impl App {
         // The Album art pane's kind of picture (D-120); the accent's and the Now playing pane's
         // covers are always the front.
         let kind = self.look.art_kind;
+        // The kind the pane holds for this track, not the kind chosen: a track without the chosen
+        // kind shows its front, which gives the accent itself. Asked once the answer is in.
         let other_kind = subject == Some(ArtTrack::Playing)
-            && self.look.art_kind != ArtKind::Front
+            && self
+                .panes
+                .playing
+                .held_kind()
+                .is_some_and(|k| k != ArtKind::Front)
             && now_side.is_none()
             && self.look.uses_cover()
             && self.playlist.playing_cover().is_none()
@@ -842,7 +885,8 @@ impl App {
             host::look_set(&self.look.to_text());
         }
         if cycled.is_some() {
-            // The accent's front cover, when the pane left it or came back to it.
+            // The accent's front cover, when the pane left it or came back to it. (The event's
+            // own refresh asks too, a cycle still waiting and the accent's 64 px front included.)
             self.panes_ask();
         }
         a || b || c
@@ -985,6 +1029,9 @@ impl App {
                 if let Some(k) = ArtKind::from_i32((id - CMD_KIND) as i32) {
                     self.look.art_kind = k;
                     self.panes.art_click = None;
+                    // A cycle on its way does not land over the kind chosen here.
+                    self.panes.playing.cancel_cycle(k);
+                    self.panes.focus.cancel_cycle(k);
                 }
             }
             _ => {
@@ -1072,11 +1119,15 @@ impl App {
         let Some(which) = self.panes.subject else {
             return true;
         };
+        let shown_now = self
+            .panes
+            .art_pane_track()
+            .map_or(ArtKind::Front, |t| t.shown_kind());
         let (chosen, shown) = self
             .panes
             .art_click
             .take()
-            .unwrap_or((self.look.art_kind, self.look.art_kind));
+            .unwrap_or((self.look.art_kind, shown_now));
         if let Some(t) = self.panes.art_pane_track() {
             t.cancel_cycle(chosen);
         }
@@ -1098,9 +1149,21 @@ impl App {
             return false;
         }
         self.panes.art_click = None;
-        let step = if notches < 0.0 { 1 } else { -1 };
-        if notches != 0.0
-            && let Some(t) = self.panes.art_pane_track()
+        // Once per whole notch: the turns add up, and a turn the other way starts again.
+        let units = (notches * WHEEL_NOTCH as f32).round() as i32;
+        let acc = self.panes.art_wheel;
+        let acc = if acc.signum() * units.signum() < 0 {
+            units
+        } else {
+            acc.saturating_add(units)
+        };
+        if acc.abs() < WHEEL_NOTCH {
+            self.panes.art_wheel = acc;
+            return true;
+        }
+        self.panes.art_wheel = acc % WHEEL_NOTCH;
+        let step = if acc < 0 { 1 } else { -1 };
+        if let Some(t) = self.panes.art_pane_track()
             && t.cycle(step)
         {
             self.panes_ask();

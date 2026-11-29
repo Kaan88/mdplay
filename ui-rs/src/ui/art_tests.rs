@@ -360,3 +360,195 @@ fn an_answer_for_a_kind_chosen_away_from_is_dropped() {
         "the late back cover is dropped"
     );
 }
+
+#[test]
+fn a_double_click_taken_by_the_look_dialog_leaves_the_next_click_on_the_pane_cycling() {
+    let mut a = playing_with(Some(fixtures::RGB), &[(ArtKind::Back, fixtures::GREY)]);
+    let (x, y) = art_point(&a);
+    // A double click that a dialog in front takes, before it reaches the pane.
+    a.open_look();
+    assert!(a.look_form.is_some());
+    a.double_click(x, y);
+    a.mouse_up(x, y);
+    a.look_form = None;
+    // A single click on the pane still cycles.
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(shown_kind(&a), Some(ArtKind::Back));
+}
+
+#[test]
+fn a_kind_chosen_from_the_menu_is_not_overridden_by_a_cycle_on_its_way() {
+    let mut a = playing_with(
+        Some(fixtures::RGB),
+        &[
+            (ArtKind::Back, fixtures::GREY),
+            (ArtKind::Disc, fixtures::GREY),
+        ],
+    );
+    let (x, y) = art_point(&a);
+    fake::with(|h| h.art_pending = true);
+    // A click cycles towards the back cover; before it answers, the menu chooses the disc.
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.pane_command(CMD_KIND + ArtKind::Disc as u32);
+    fake::with(|h| h.art_pending = false);
+    a.event(host::EV_ART, 0.0);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(a.look.art_kind, ArtKind::Disc, "the menu's choice stays");
+    assert!(
+        fake::with(|h| h.look.contains("art-kind disc")),
+        "and is saved"
+    );
+    assert_eq!(shown_kind(&a), Some(ArtKind::Disc));
+}
+
+#[test]
+fn a_touchpad_swipe_of_small_turns_cycles_once_per_notch() {
+    let mut a = playing_with(
+        Some(fixtures::RGB),
+        &[
+            (ArtKind::Back, fixtures::GREY),
+            (ArtKind::Disc, fixtures::GREY),
+        ],
+    );
+    let (x, y) = art_point(&a);
+    let cycles = || fake::with(|h| h.kind_art_calls.iter().filter(|c| c.3 != 0).count());
+    // Twelve turns of 10 units (a precision touchpad): one notch, one cycle.
+    for _ in 0..11 {
+        a.wheel(x, y, -10.0 / 120.0);
+        a.event(host::EV_ART, 0.0);
+    }
+    assert_eq!(cycles(), 0, "less than a notch");
+    a.wheel(x, y, -10.0 / 120.0);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(cycles(), 1);
+    assert_eq!(shown_kind(&a), Some(ArtKind::Back));
+    // A turn the other way starts again: half a notch back does nothing.
+    a.wheel(x, y, -60.0 / 120.0);
+    a.wheel(x, y, 60.0 / 120.0);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(cycles(), 1);
+    // A mouse's whole notch still cycles at once.
+    a.wheel(x, y, -1.0);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(cycles(), 2);
+    assert_eq!(shown_kind(&a), Some(ArtKind::Disc));
+}
+
+#[test]
+fn a_cycle_the_shim_lost_is_asked_again() {
+    let mut a = playing_with(Some(fixtures::RGB), &[(ArtKind::Back, fixtures::GREY)]);
+    let (x, y) = art_point(&a);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    // The shim lost the job (its queue was full): the take answers unknown.
+    fake::with(|h| h.art_drop = true);
+    a.event(host::EV_ART, 0.0);
+    fake::with(|h| h.art_drop = false);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(shown_kind(&a), Some(ArtKind::Back), "the cycle asked again");
+    assert_eq!(a.look.art_kind, ArtKind::Back);
+}
+
+#[test]
+fn a_second_click_while_a_cycle_answers_no_art_is_sent_when_it_does() {
+    // A track with no picture at all: each cycle answers "no art".
+    let mut a = playing_with(None, &[]);
+    let (x, y) = art_point(&a);
+    let cycles = || fake::with(|h| h.kind_art_calls.iter().filter(|c| c.3 != 0).count());
+    fake::with(|h| h.art_pending = true);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    assert_eq!(cycles(), 1, "the second waits for the first");
+    fake::with(|h| h.art_pending = false);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(cycles(), 2, "sent once the first answered");
+}
+
+#[test]
+fn the_viewer_opens_on_the_front_a_track_shows_for_a_kind_it_lacks() {
+    let mut a = playing_with(Some(fixtures::RGB), &[]);
+    a.pane_command(CMD_KIND + ArtKind::Back as u32);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(shown_kind(&a), Some(ArtKind::Front), "the front stands in");
+    let (x, y) = art_point(&a);
+    // Long after any click: the double click's second press alone reaches the pane.
+    a.double_click(x, y);
+    a.mouse_up(x, y);
+    a.apply_actions();
+    let c = calls();
+    assert!(c.contains(&"art_view_track 0 0".to_string()), "{c:?}");
+    // Not yet in (another track's picture held): the front too, not the kind chosen.
+    fake::with(|h| {
+        h.calls.clear();
+        h.art_pending = true;
+        h.np_texts
+            .insert(KEY_SCRIPT.into(), "Another album\tC:\\b.flac|0".into());
+    });
+    a.event(host::EV_NEW_TRACK, 0.0);
+    a.refresh();
+    a.double_click(x, y);
+    a.mouse_up(x, y);
+    a.apply_actions();
+    let c = calls();
+    assert!(c.contains(&"art_view_track 0 0".to_string()), "{c:?}");
+}
+
+#[test]
+fn a_front_shown_for_a_missing_kind_asks_no_second_front_for_the_accent() {
+    let mut a = playing_with(Some(fixtures::RGB), &[(ArtKind::Back, fixtures::GREY)]);
+    a.set_layout(
+        Layout::parse("(mdplay-layout 1 (split h 0.7 0 0.3 0 (slot playlist) (slot album-art)))")
+            .expect("a layout"),
+    );
+    a.pane_command(CMD_KIND + ArtKind::Back as u32);
+    a.event(host::EV_ART, 0.0);
+    // The next track has a front cover only: the pane shows it, and it gives the accent.
+    fake::with(|h| {
+        h.np_art_kinds.clear();
+        h.track_art_calls.clear();
+        h.np_texts
+            .insert(KEY_SCRIPT.into(), "Another album\tC:\\b.flac|0".into());
+    });
+    a.event(host::EV_NEW_TRACK, 0.0);
+    a.event(host::EV_ART, 0.0);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(shown_kind(&a), Some(ArtKind::Front));
+    let small = fake::with(|h| {
+        h.track_art_calls
+            .iter()
+            .any(|c| c.0 == 0 && c.1 == ACCENT_SIZE as i32)
+    });
+    assert!(!small, "no 64 px front beside the front shown");
+    assert!(a.pane_accent().is_some_and(|(_, c)| c.is_some()));
+}
+
+#[test]
+fn a_pane_click_long_ago_is_not_taken_back_by_a_later_double_click() {
+    let mut a = playing_with(Some(fixtures::RGB), &[(ArtKind::Back, fixtures::GREY)]);
+    let (x, y) = art_point(&a);
+    // A click on the pane cycles to the back cover; then a click elsewhere.
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(a.look.art_kind, ArtKind::Back);
+    let r = a.playlist_rect().expect("a playlist");
+    let (ox, oy) = (r.x as i32 + 20, r.y as i32 + 20);
+    a.mouse_down(ox, oy);
+    a.mouse_up(ox, oy);
+    // A later double click's second press on the pane (its first press went elsewhere, or
+    // was taken): it does not take the old click's cycle back.
+    a.double_click(x, y);
+    a.mouse_up(x, y);
+    a.apply_actions();
+    assert_eq!(a.look.art_kind, ArtKind::Back, "the old click stands");
+    assert!(
+        calls().contains(&"art_view_track 0 1".to_string()),
+        "{:?}",
+        calls()
+    );
+}

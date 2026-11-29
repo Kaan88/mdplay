@@ -2561,3 +2561,39 @@ Would change it: Default UI found to do otherwise; the owner preferring the clic
 (the menu and the wheel would remain), or a delayed single click without the moment's flash,
 which needs the timer this avoids; the viewer placed or sized by mdplay (the SDK takes only a
 parent).
+
+## D-121. The Album art pane's kinds after review: what is shown decides, a choice is not overridden, a notch is a notch
+
+**2026-11-29.** Corrects D-120 where review found it wrong; D-120 otherwise stands.
+
+- **What the pane shows decides, not what was chosen.** The viewer opens on the kind of the
+  picture held for this track, and on the front when none is in yet or the track lacks the kind
+  chosen (D-120 passed the chosen kind, so a track with only a front opened the viewer on its
+  back cover). A cycle starts from that kind too. The accent's 64 px front (D-120) is asked only
+  once the pane holds another kind for the playing track: a front shown in place of a missing
+  kind gives the accent itself, and no second front is fetched for it at each track change.
+- **A kind chosen from the menu wins** over a cycle still on its way: the cycle's answer is
+  dropped, as a double click drops one (`cancel_cycle`), instead of landing and being saved over
+  the choice.
+- **The wheel cycles once per notch** (120 units, `WHEEL_DELTA`): its turns add up over the pane
+  and a turn the other way starts again, so a precision touchpad's swipe of small turns no longer
+  cycles at every one of them (and saves the look at each).
+- **A cycle is not lost.** One the shim refused or lost (its queue full) stays asked, and the next
+  ask (every foobar2000 event's refresh) sends it.
+- **The double click is only a double click.** The flag that keeps the second press from cycling
+  is set only around the press that reaches the pane, so a double click taken by the Look dialog,
+  the palette or a rename field leaves the next click on the pane cycling; and the pane's last
+  click is forgotten by any other press, so a later double click does not take an old click back.
+- **A picture found that does not decode is passed over** (`art_first_shown` in `pure.h`): a
+  broken back cover shows the front, as a missing one does, instead of "no art".
+
+Seen on a testbed (on a desktop of its own, never shown): a broken `back.jpg` beside a good
+`cover.jpg` answered with the front; foobar2000's viewer (`load_and_show`) opened its window for a
+track with no picture at all, of any kind (what it draws inside was not looked at); and a double
+click's second press, the viewer opening on a 2000 x 2000 back cover, left the main thread answering
+a message within about 2 ms, so the viewer does not load the picture on the main thread in a way
+that blocks it.
+
+Would change it: the owner wanting the viewer on the kind chosen even when the track lacks it;
+a
+touchpad user finding a whole notch's swipe too long for one picture.
