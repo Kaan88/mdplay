@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 236] = [
+const NAMES: [&str; 241] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -209,6 +209,11 @@ const NAMES: [&str; 236] = [
     "dui-editing",
     "dui-missing",
     "dui-edit-menu",
+    "tab-sub-layout",
+    "tab-sub-layout-edit",
+    "tab-rename",
+    "tab-split-menu",
+    "dui-instances-edit",
     "spectrum",
     "spectrum-light",
     "spectrum-cards",
@@ -3211,8 +3216,9 @@ fn render_every_shot() {
     a.dui_sync();
     shot("dui-missing", &mut a);
 
-    // The layout menu's Replace with: mdplay's own free elements, then foobar2000's by group, the
-    // Playback visualisation group open (the Peak meter in use is left out).
+    // The layout menu's Replace with: mdplay's own free elements (the empty one always, D-104),
+    // then foobar2000's by group, the Playback visualisation group open (the Peak meter in use is
+    // offered again, as another instance, D-101).
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
     offer();
@@ -3225,13 +3231,95 @@ fn render_every_shot() {
     let replace = a.edit_cascade().menu(0).expect("the top level").row_rect(0);
     click_actions(&mut a, replace.cx(), replace.cy());
     a.paint();
-    let group = a.edit_cascade().menu(1).expect("Replace with").row_rect(4);
+    let group = a.edit_cascade().menu(1).expect("Replace with").row_rect(5);
     click_actions(&mut a, group.cx(), group.cy());
     a.paint();
     assert_eq!(a.edit_cascade().levels(), 3, "the group opened");
-    let spectrum = a.edit_cascade().menu(2).expect("the group").row_rect(0);
+    let spectrum = a.edit_cascade().menu(2).expect("the group").row_rect(1);
     hover_at(&mut a, spectrum.cx(), spectrum.cy());
     shot("dui-edit-menu", &mut a);
+
+    // A tab holding a sub-layout (D-100), tabs with the owner's names (D-103) and an empty pane
+    // (D-104): the right-hand stack's first tab, "Track", is Now playing over Album art; its
+    // second, "Meters", the spectrum; an empty pane under the playlist.
+    let gaps = Layout::parse(
+        "(mdplay-layout 3
+          (split h 0.7 240 0.3 150
+            (split v 0.8 200 0.2 60 (slot playlist) (slot empty))
+            (tabs 0
+              (tab \"Track\" (split v 0.5 100 0.5 100 (slot now-playing) (slot album-art)))
+              (tab \"Meters\" (slot spectrum))
+              (slot console))))",
+    )
+    .expect("the format");
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(gaps.clone());
+    shot("tab-sub-layout", &mut a);
+    // In Layout Editing Mode: the sub-layout's panes have their chips; the tab holding them has
+    // none (it is chosen, not dragged).
+    a.enter_edit();
+    shot("tab-sub-layout-edit", &mut a);
+    // The banner asks for the "Meters" tab's name.
+    a.edit_command("spectrum", super::edit::CMD_RENAME_TAB);
+    a.paint();
+    shot("tab-rename", &mut a);
+    // The layout menu on a tab that is one pane: Split inside the tab, its sides open.
+    a.layouts_cancel();
+    a.set_layout(gaps);
+    let (path, i) = a.lay.stack_of("console").expect("a tab");
+    assert!(a.lay.set_active(&path, i));
+    a.paint();
+    let r = a.lay.element_rect(a.main_rect(), "console").expect("shown");
+    right_click_at(&mut a, r.x + 120.0, r.y + 120.0, false);
+    a.paint();
+    let labels: Vec<String> = a
+        .edit_cascade()
+        .menu(0)
+        .expect("the top level")
+        .items
+        .iter()
+        .map(|i| i.label.clone())
+        .collect();
+    let row = labels
+        .iter()
+        .position(|l| l.replace('&', "") == "Split inside the tab")
+        .expect("the row");
+    let split = a
+        .edit_cascade()
+        .menu(0)
+        .expect("the top level")
+        .row_rect(row);
+    click_actions(&mut a, split.cx(), split.cy());
+    a.paint();
+    let right = a.edit_cascade().menu(1).expect("the sides").row_rect(1);
+    hover_at(&mut a, right.cx(), right.cy());
+    a.paint();
+    shot("tab-split-menu", &mut a);
+
+    // Two instances of foobar2000's Console side by side in one tab (D-101), in the mode: their
+    // chips say which is which.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    offer();
+    let two = Layout::parse(&format!(
+        "(mdplay-layout 3
+          (split h 0.6 240 0.4 200
+            (slot playlist)
+            (tabs 0
+              (tab \"Consoles\" (split h 0.5 100 0.5 100 (slot {c}) (slot {c}.2)))
+              (slot spectrum))))",
+        c = dui::slot_id(CONSOLE)
+    ))
+    .expect("the format");
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(two);
+    a.paint();
+    a.dui_sync();
+    a.enter_edit();
+    a.dui_sync();
+    shot("dui-instances-edit", &mut a);
 
     // mdplay's own spectrum and peak meter (D-040), its tab the one showing: a track's spectrum,
     // louder a moment ago, so the caps hold above the bars and the meters' above theirs; Light,

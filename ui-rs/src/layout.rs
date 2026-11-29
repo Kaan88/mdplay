@@ -25,6 +25,10 @@ pub const VERSION: u32 = 1;
 /// The version a tree is written in when it carries an option (locked dividers, hidden panes,
 /// D-070); a tree without one is still written as `VERSION`, byte for byte as before.
 pub const VERSION_OPTIONS: u32 = 2;
+/// The version a tree is written in when it needs what versions 1 and 2 cannot say: a tab
+/// holding more than one element (a split inside a tab), a tab's own name, or an element's
+/// settings (D-100 to D-103). Anything else is still written as 1 or 2, byte for byte as before.
+pub const VERSION_TABS: u32 = 3;
 
 /// The width a splitter is drawn at, and how far either side of it a grab counts (logical px).
 pub const SPLIT_W: f32 = 1.0;
@@ -39,6 +43,22 @@ const MAX_NODES: usize = 256;
 /// The longest text `parse` accepts; the window reads no more than this from the configuration.
 pub const MAX_TEXT: usize = 64 * 1024;
 const MAX_ID: usize = 64;
+/// The longest a layout file may be (D-102): a file carries its elements' settings, which the
+/// stored text does not, so it may be longer than `MAX_TEXT`.
+pub const MAX_FILE: usize = 1024 * 1024;
+/// The most bytes one element's settings may take in a file (D-102).
+pub const MAX_SETTING: usize = 64 * 1024;
+/// The most tokens a text may have: what `MAX_NODES` nodes take (a node is at most six of its
+/// own: a stack's or split's open, name, number and close, a named tab's four, a split child's
+/// two numbers), the options (`hidden` naming each element, a `settings` line of four for each),
+/// and room to spare. Tokenizing stops past it, so a long hostile text (1 MiB of `(`) is never
+/// turned into millions of tokens before the limits apply (D-102).
+const MAX_TOKENS: usize = 32 * MAX_NODES;
+/// The most characters a tab's own name may have (D-103).
+pub const MAX_TAB_NAME: usize = 64;
+
+/// Elements' settings as a layout file carries them (D-102): each element's id and its bytes.
+pub type Settings = Vec<(String, Vec<u8>)>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dir {
@@ -109,17 +129,93 @@ impl Slot {
             "console" => "Console",
             "properties" => "Properties",
             "playlists" => "Playlists",
+            other if edit::instance_of(other).0 == edit::EMPTY => "Empty",
             other => other,
         }
     }
 }
 
-/// A stack of element slots with one showing. Only slots sit in a stack: a split inside a tab is
-/// not a thing the layout offers.
+/// One tab of a stack: what it shows (one element, or a whole sub-layout, D-100) and the name the
+/// owner gave it (D-103), `None` for mdplay's own (its element's name).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tab {
+    pub name: Option<String>,
+    pub node: Node,
+}
+
+impl Tab {
+    /// A tab showing one element, with mdplay's name.
+    pub fn slot(element: impl Into<String>) -> Tab {
+        Tab {
+            name: None,
+            node: Node::Slot(Slot::new(element)),
+        }
+    }
+
+    /// The element the tab shows when it shows one; `None` for a sub-layout.
+    pub fn element(&self) -> Option<&str> {
+        match &self.node {
+            Node::Slot(s) => Some(&s.element),
+            _ => None,
+        }
+    }
+
+    /// The tab's slot when it shows one element.
+    pub fn as_slot(&self) -> Option<&Slot> {
+        match &self.node {
+            Node::Slot(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The first element of what the tab shows, depth first: what names a sub-layout's tab.
+    pub fn first_element(&self) -> Option<&str> {
+        first_element(&self.node)
+    }
+}
+
+/// A stack of tabs with one showing. A tab holds an element or a whole sub-layout (D-100).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Tabs {
-    pub children: Vec<Slot>,
+    pub children: Vec<Tab>,
     pub active: usize,
+}
+
+impl Tabs {
+    /// A stack of one element per tab, each with mdplay's name.
+    pub fn of(slots: Vec<Slot>, active: usize) -> Tabs {
+        Tabs {
+            children: slots
+                .into_iter()
+                .map(|s| Tab {
+                    name: None,
+                    node: Node::Slot(s),
+                })
+                .collect(),
+            active,
+        }
+    }
+}
+
+/// The first element under `node`, depth first.
+pub fn first_element(node: &Node) -> Option<&str> {
+    match node {
+        Node::Slot(s) => Some(&s.element),
+        Node::Tabs(t) => t.children.iter().find_map(|c| first_element(&c.node)),
+        Node::Split(sp) => sp.children.iter().find_map(first_element),
+    }
+}
+
+/// The node at `path` from `root`: a step into a split is a child, a step into a stack a tab.
+pub fn node_at<'a>(root: &'a Node, path: &[usize]) -> Option<&'a Node> {
+    match path.split_first() {
+        None => Some(root),
+        Some((&i, rest)) => match root {
+            Node::Split(s) => node_at(s.children.get(i)?, rest),
+            Node::Tabs(t) => node_at(&t.children.get(i)?.node, rest),
+            Node::Slot(_) => None,
+        },
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -327,16 +423,9 @@ impl Layout {
             return self.set_active(path, index);
         }
         // The drawn active tab may stand for a hidden active one: choosing it changes nothing.
-        let mut drawn = self.root();
-        for &v in path {
-            match drawn {
-                Node::Split(s) => match s.children.get(v) {
-                    Some(c) => drawn = c,
-                    None => return false,
-                },
-                _ => return false,
-            }
-        }
+        let Some(drawn) = node_at(self.root(), path) else {
+            return false;
+        };
         if matches!(drawn, Node::Tabs(t) if t.active == index) {
             return false;
         }
@@ -344,6 +433,15 @@ impl Layout {
             return false;
         };
         self.set_active(&full, i)
+    }
+
+    /// A tab as a solve of the drawn tree names it, in the whole tree (D-071's hidden panes are
+    /// not counted in a hit): its stack's path and its index.
+    pub fn tab_full(&self, hit: &TabHit) -> Option<(Vec<usize>, usize)> {
+        match self.to_full(&hit.path, Some(hit.index))? {
+            (path, Some(i)) => Some((path, i)),
+            _ => None,
+        }
     }
 
     /// Puts the drawn divider after child `index` of the drawn split at `path` (as a solve gives
@@ -398,23 +496,26 @@ impl Layout {
     fn to_full(&self, path: &[usize], tab: Option<usize>) -> Option<(Vec<usize>, Option<usize>)> {
         let mut node = &self.root;
         let mut out = Vec::with_capacity(path.len());
+        // The `v`th child of a split, or tab of a stack, that has anything shown.
+        let shown_nth = |node: &Node, v: usize| -> Option<usize> {
+            match node {
+                Node::Split(s) => (0..s.children.len())
+                    .filter(|&i| prune(&s.children[i], &self.hidden).is_some())
+                    .nth(v),
+                Node::Tabs(t) => (0..t.children.len())
+                    .filter(|&i| prune(&t.children[i].node, &self.hidden).is_some())
+                    .nth(v),
+                Node::Slot(_) => None,
+            }
+        };
         for &v in path {
-            let Node::Split(s) = node else {
-                return None;
-            };
-            let i = (0..s.children.len())
-                .filter(|&i| prune(&s.children[i], &self.hidden).is_some())
-                .nth(v)?;
+            let i = shown_nth(node, v)?;
             out.push(i);
-            node = s.children.get(i)?;
+            node = node_at(node, &[i])?;
         }
         let tab = match (tab, node) {
             (None, _) => None,
-            (Some(v), Node::Tabs(t)) => Some(
-                (0..t.children.len())
-                    .filter(|&i| !self.hidden.contains(&t.children[i].element))
-                    .nth(v)?,
-            ),
+            (Some(v), Node::Tabs(_)) => Some(shown_nth(node, v)?),
             (Some(_), _) => return None,
         };
         Some((out, tab))
@@ -435,14 +536,14 @@ impl Layout {
                     mins: vec![200.0, 100.0],
                     children: vec![
                         Node::Slot(Slot::new("playlist")),
-                        Node::Tabs(Tabs {
-                            children: vec![
+                        Node::Tabs(Tabs::of(
+                            vec![
                                 Slot::new("now-playing"),
                                 Slot::new("spectrum"),
                                 Slot::new("console"),
                             ],
-                            active: 0,
-                        }),
+                            0,
+                        )),
                     ],
                 }),
             ],
@@ -481,19 +582,77 @@ impl Layout {
         true
     }
 
-    /// The text format, versioned (`FORMAT` and `VERSION` first).
+    /// The text format, versioned (`FORMAT` and `VERSION` first): the lowest version that says
+    /// what the tree holds.
     pub fn to_text(&self) -> String {
+        self.text_with(&[])
+    }
+
+    /// A layout file's text (D-102): the tree as `to_text` writes it, with each element's
+    /// settings in `settings` that the tree holds and that fit (at most `MAX_SETTING` bytes each,
+    /// the whole under `MAX_FILE`; one that does not fit is left out, and that element starts
+    /// from what it saved itself).
+    pub fn to_file_text(&self, settings: &[(String, Vec<u8>)]) -> String {
+        let mut all = Vec::new();
+        every_element(&self.root, &mut all);
+        let mut keep: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut room = MAX_FILE.saturating_sub(self.text_with(&[]).len() + 64);
+        for (id, bytes) in settings {
+            let cost = id.len() + 2 * bytes.len() + 32;
+            if all.contains(id)
+                && bytes.len() <= MAX_SETTING
+                && cost <= room
+                && !keep.iter().any(|(k, _)| k == id)
+            {
+                room -= cost;
+                keep.push((id.clone(), bytes.clone()));
+            }
+        }
+        self.text_with(&keep)
+    }
+
+    /// Whether the tree needs version 3 to be written (D-100, D-103): a tab holding a
+    /// sub-layout, or a tab with a name of its own.
+    fn needs_tabs_version(&self) -> bool {
+        fn walk(n: &Node) -> bool {
+            match n {
+                Node::Slot(_) => false,
+                Node::Tabs(t) => t
+                    .children
+                    .iter()
+                    .any(|c| c.name.is_some() || !matches!(c.node, Node::Slot(_)) || walk(&c.node)),
+                Node::Split(sp) => sp.children.iter().any(walk),
+            }
+        }
+        walk(&self.root)
+    }
+
+    fn text_with(&self, settings: &[(String, Vec<u8>)]) -> String {
         let mut out = String::new();
-        if !self.locked && self.hidden.is_empty() {
-            let _ = writeln!(&mut out, "({FORMAT} {VERSION}");
+        let options = self.locked || !self.hidden.is_empty();
+        let version = if self.needs_tabs_version() || !settings.is_empty() {
+            VERSION_TABS
+        } else if options {
+            VERSION_OPTIONS
         } else {
-            let _ = writeln!(&mut out, "({FORMAT} {VERSION_OPTIONS}");
-            if self.locked {
-                out.push_str("  (locked)\n");
+            VERSION
+        };
+        let _ = writeln!(&mut out, "({FORMAT} {version}");
+        if self.locked {
+            out.push_str("  (locked)\n");
+        }
+        if !self.hidden.is_empty() {
+            let _ = writeln!(&mut out, "  (hidden {})", self.hidden.join(" "));
+        }
+        for (id, bytes) in settings {
+            let _ = write!(&mut out, "  (settings {id}");
+            if !bytes.is_empty() {
+                out.push(' ');
+                for b in bytes {
+                    let _ = write!(&mut out, "{b:02x}");
+                }
             }
-            if !self.hidden.is_empty() {
-                let _ = writeln!(&mut out, "  (hidden {})", self.hidden.join(" "));
-            }
+            out.push_str(")\n");
         }
         write_node(&self.root, 1, &mut out);
         out.push_str("\n)\n");
@@ -501,36 +660,78 @@ impl Layout {
     }
 
     /// Reads what `to_text` wrote. `None` for anything else: a different format or version, a
-    /// malformed form, an id that is not a plain token, too deep or too many nodes.
+    /// malformed form, an id that is not a plain token, too deep or too many nodes. Settings a
+    /// file carries are read and left out (`parse_file` keeps them).
     pub fn parse(text: &str) -> Option<Layout> {
         if text.len() > MAX_TEXT {
             return None;
         }
-        let toks = tokenize(text);
+        Layout::parse_any(text).map(|(l, _)| l)
+    }
+
+    /// Reads a layout file (D-102): what `to_file_text` wrote, up to `MAX_FILE` bytes, and the
+    /// settings it carries for its elements, in the file's order.
+    pub fn parse_file(text: &str) -> Option<(Layout, Settings)> {
+        if text.len() > MAX_FILE {
+            return None;
+        }
+        Layout::parse_any(text)
+    }
+
+    fn parse_any(text: &str) -> Option<(Layout, Settings)> {
+        let toks = tokenize(text, MAX_TOKENS)?;
         let mut p = Parser {
             toks: &toks,
             at: 0,
             nodes: 0,
             ids: Vec::new(),
+            tabs: false,
         };
         p.open()?;
         if p.atom()? != FORMAT {
             return None;
         }
         let version = p.atom()?.parse::<u32>().ok()?;
-        if version != VERSION && version != VERSION_OPTIONS {
+        if version != VERSION && version != VERSION_OPTIONS && version != VERSION_TABS {
             return None;
         }
+        p.tabs = version == VERSION_TABS;
         // Version 2 is version 1 with options before the tree: at least one, each once (D-070).
+        // Version 3 may have options or none, and settings among them (D-102).
         // An option this version does not know, `(name ...)` with a name that is no node's, is
         // passed over whole and not written back (D-080): a newer build's option does not make
         // the layout, and every saved layout with it, unreadable here.
         let mut locked = false;
         let mut hidden: Vec<&str> = Vec::new();
-        if version == VERSION_OPTIONS {
+        let mut settings: Vec<(&str, Vec<u8>)> = Vec::new();
+        let mut setting_bytes = 0usize;
+        if version != VERSION {
             let mut options = 0;
             while p.peek() == Some(Tok::Open) {
                 match p.toks.get(p.at + 1) {
+                    Some(Tok::Atom("settings")) if p.tabs => {
+                        p.at += 2;
+                        let id = p.atom()?;
+                        if !valid_id(id)
+                            || settings.iter().any(|(k, _)| *k == id)
+                            || settings.len() >= MAX_NODES
+                        {
+                            return None;
+                        }
+                        let bytes = match p.peek()? {
+                            Tok::Atom(h) => {
+                                p.at += 1;
+                                unhex(h)?
+                            }
+                            _ => Vec::new(),
+                        };
+                        setting_bytes += bytes.len();
+                        if bytes.len() > MAX_SETTING || setting_bytes > MAX_FILE {
+                            return None;
+                        }
+                        p.close()?;
+                        settings.push((id, bytes));
+                    }
                     Some(Tok::Atom("locked")) if !locked => {
                         p.at += 2;
                         p.close()?;
@@ -550,7 +751,7 @@ impl Layout {
                             return None;
                         }
                     }
-                    Some(Tok::Atom("locked" | "hidden")) => return None,
+                    Some(Tok::Atom("locked" | "hidden" | "settings")) => return None,
                     Some(Tok::Atom("slot" | "tabs" | "split")) => break,
                     Some(Tok::Atom(name)) if valid_id(name) => {
                         p.at += 2;
@@ -560,7 +761,7 @@ impl Layout {
                 }
                 options += 1;
             }
-            if options == 0 {
+            if options == 0 && version == VERSION_OPTIONS {
                 return None;
             }
         }
@@ -569,15 +770,24 @@ impl Layout {
         if p.at != toks.len() {
             return None;
         }
-        // A hidden id the tree does not hold is never written: such a text is not this format.
-        if hidden.iter().any(|h| !p.ids.contains(h)) {
+        // A hidden id, or one with settings, that the tree does not hold is never written: such a
+        // text is not this format.
+        if hidden.iter().any(|h| !p.ids.contains(h))
+            || settings.iter().any(|(k, _)| !p.ids.contains(k))
+        {
             return None;
         }
         let mut l = Layout::new(root);
         l.locked = locked;
         l.hidden = hidden.iter().map(|h| h.to_string()).collect();
         l.refresh();
-        Some(l)
+        Some((
+            l,
+            settings
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        ))
     }
 
     /// The saved layout if it was readable, else the one mdplay ships with.
@@ -587,33 +797,39 @@ impl Layout {
 }
 
 /// Every element id under `node`, depth-first, a stack's slots in order.
-fn every_element(node: &Node, out: &mut Vec<String>) {
+pub(crate) fn every_element(node: &Node, out: &mut Vec<String>) {
     match node {
         Node::Slot(s) => out.push(s.element.clone()),
-        Node::Tabs(t) => out.extend(t.children.iter().map(|s| s.element.clone())),
+        Node::Tabs(t) => t.children.iter().for_each(|c| every_element(&c.node, out)),
         Node::Split(sp) => sp.children.iter().for_each(|c| every_element(c, out)),
     }
 }
 
-/// `node` without the elements in `hidden`: a stack keeps its shown slots (its active one, or
-/// the first shown when the active one is hidden), a split its children with anything left. A
+/// `node` without the elements in `hidden`: a stack keeps its tabs with anything shown (its active
+/// one, or the first shown when the active one is hidden), a split its children with anything
+/// left. A
 /// split or stack keeps its kind even with one child left, so a path into this tree maps onto
 /// the whole one child by child. `None` when nothing of the node is shown.
 fn prune(node: &Node, hidden: &[String]) -> Option<Node> {
     match node {
         Node::Slot(s) => (!hidden.contains(&s.element)).then(|| node.clone()),
         Node::Tabs(t) => {
-            let keep: Vec<usize> = (0..t.children.len())
-                .filter(|&i| !hidden.contains(&t.children[i].element))
-                .collect();
+            let mut keep = Vec::new();
+            let mut children = Vec::new();
+            for (i, c) in t.children.iter().enumerate() {
+                if let Some(node) = prune(&c.node, hidden) {
+                    keep.push(i);
+                    children.push(Tab {
+                        name: c.name.clone(),
+                        node,
+                    });
+                }
+            }
             if keep.is_empty() {
                 return None;
             }
             let active = keep.iter().position(|&i| i == t.active).unwrap_or(0);
-            Some(Node::Tabs(Tabs {
-                children: keep.iter().map(|&i| t.children[i].clone()).collect(),
-                active,
-            }))
+            Some(Node::Tabs(Tabs { children, active }))
         }
         Node::Split(sp) => {
             let mut sizes = Vec::new();
@@ -643,18 +859,19 @@ fn prune(node: &Node, hidden: &[String]) -> Option<Node> {
     }
 }
 
-/// A layout file's text (D-070): at most `MAX_TEXT` bytes (no more is read), UTF-8, a byte order
-/// mark dropped. `None` when it cannot be opened or read, is longer, or is not UTF-8.
+/// A layout file's text (D-070): at most `MAX_FILE` bytes (no more is read; D-102, a file carries
+/// its elements' settings), UTF-8, a byte order mark dropped. `None` when it cannot be opened or
+/// read, is longer, or is not UTF-8.
 pub fn read_file(path: &std::path::Path) -> Option<String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
-        .take(MAX_TEXT as u64 + 4)
+        .take(MAX_FILE as u64 + 4)
         .read_to_end(&mut bytes)
         .ok()?;
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-    if bytes.len() > MAX_TEXT {
+    if bytes.len() > MAX_FILE {
         return None;
     }
     String::from_utf8(bytes.to_vec()).ok()
@@ -666,7 +883,8 @@ fn node_mut<'a>(node: &'a mut Node, path: &[usize]) -> Option<&'a mut Node> {
     };
     match node {
         Node::Split(s) => node_mut(s.children.get_mut(i)?, rest),
-        _ => None,
+        Node::Tabs(t) => node_mut(&mut t.children.get_mut(i)?.node, rest),
+        Node::Slot(_) => None,
     }
 }
 
@@ -695,6 +913,9 @@ pub enum SolvedKind {
         tabs: Vec<Rect>,
         content: Rect,
         active: usize,
+        /// The active tab's own node solved in `content` (D-100): a path through the stack goes
+        /// on into it by the active index.
+        inner: Box<Solved>,
     },
     Split {
         dir: Dir,
@@ -731,6 +952,8 @@ impl Solved {
             None => Some(self),
             Some((&i, rest)) => match &self.kind {
                 SolvedKind::Split { children, .. } => children.get(i)?.find(rest),
+                // Only the active tab is solved: a path names it by its index.
+                SolvedKind::Tabs { active, inner, .. } if i == *active => inner.find(rest),
                 _ => None,
             },
         }
@@ -744,6 +967,11 @@ impl Solved {
     }
 
     fn collect_splitters(&self, path: &mut Vec<usize>, out: &mut Vec<Splitter>) {
+        if let SolvedKind::Tabs { active, inner, .. } = &self.kind {
+            path.push(*active);
+            inner.collect_splitters(path, out);
+            path.pop();
+        }
         if let SolvedKind::Split {
             dir,
             splitters,
@@ -789,13 +1017,23 @@ impl Solved {
 
     fn tab_at_in(&self, path: &mut Vec<usize>, x: f32, y: f32) -> Option<TabHit> {
         match &self.kind {
-            SolvedKind::Tabs { tabs, .. } => {
-                tabs.iter()
-                    .position(|r| r.contains(x, y))
-                    .map(|index| TabHit {
+            SolvedKind::Tabs {
+                tabs,
+                active,
+                inner,
+                ..
+            } => {
+                if let Some(index) = tabs.iter().position(|r| r.contains(x, y)) {
+                    return Some(TabHit {
                         path: path.clone(),
                         index,
-                    })
+                    });
+                }
+                // A stack inside the active tab's sub-layout.
+                path.push(*active);
+                let hit = inner.tab_at_in(path, x, y);
+                path.pop();
+                hit
             }
             SolvedKind::Split { children, .. } => {
                 for (i, child) in children.iter().enumerate() {
@@ -817,14 +1055,8 @@ impl Solved {
     pub fn element(&self, tree: &Node, element: &str) -> Option<Rect> {
         match (tree, &self.kind) {
             (Node::Slot(slot), _) => (slot.element == element).then_some(self.rect),
-            (
-                Node::Tabs(t),
-                SolvedKind::Tabs {
-                    content, active, ..
-                },
-            ) => {
-                let slot = t.children.get(*active)?;
-                (slot.element == element).then_some(*content)
+            (Node::Tabs(t), SolvedKind::Tabs { active, inner, .. }) => {
+                inner.element(&t.children.get(*active)?.node, element)
             }
             (Node::Split(sp), SolvedKind::Split { children, .. }) => sp
                 .children
@@ -861,6 +1093,13 @@ fn solve_node(node: &Node, area: Rect, gap: f32) -> Solved {
                 .map(|i| Rect::new(area.x + i as f32 * w, strip.y, w, strip_h))
                 .collect();
             let active = t.active.min(n.saturating_sub(1));
+            let inner = match t.children.get(active) {
+                Some(c) => solve_node(&c.node, content, gap),
+                None => Solved {
+                    rect: content,
+                    kind: SolvedKind::Slot,
+                },
+            };
             Solved {
                 rect: area,
                 kind: SolvedKind::Tabs {
@@ -868,6 +1107,7 @@ fn solve_node(node: &Node, area: Rect, gap: f32) -> Solved {
                     tabs,
                     content,
                     active,
+                    inner: Box::new(inner),
                 },
             }
         }
@@ -959,8 +1199,18 @@ fn write_node(node: &Node, depth: usize, out: &mut String) {
             let _ = write!(out, "(tabs {}", t.active);
             for child in &t.children {
                 out.push('\n');
-                out.push_str(&"  ".repeat(depth + 1));
-                write_slot(child, out);
+                match &child.name {
+                    // A named tab (D-103): `(tab "name" node)`, its node one level in.
+                    Some(name) => {
+                        out.push_str(&"  ".repeat(depth + 1));
+                        out.push_str("(tab ");
+                        write_string(name, out);
+                        out.push('\n');
+                        write_node(&child.node, depth + 2, out);
+                        out.push(')');
+                    }
+                    None => write_node(&child.node, depth + 1, out),
+                }
             }
             out.push(')');
         }
@@ -988,18 +1238,81 @@ fn write_slot(s: &Slot, out: &mut String) {
     let _ = write!(out, "(slot {})", s.element);
 }
 
+/// A string in double quotes, `"` and `\` escaped with a backslash (D-103).
+fn write_string(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        if c == '"' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+}
+
+/// Bytes from lowercase or uppercase hex, two digits a byte; `None` for anything else.
+fn unhex(h: &str) -> Option<Vec<u8>> {
+    let b = h.as_bytes();
+    if !b.len().is_multiple_of(2) {
+        return None;
+    }
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    b.chunks(2)
+        .map(|p| Some(digit(*p.first()?)? << 4 | digit(*p.get(1)?)?))
+        .collect()
+}
+
+/// A tab's name as it may be kept (D-103): trimmed, 1 to `MAX_TAB_NAME` characters, no control
+/// characters. `None` for anything else.
+pub fn clean_tab_name(name: &str) -> Option<String> {
+    let t = name.trim();
+    (!t.is_empty() && t.chars().count() <= MAX_TAB_NAME && !t.chars().any(char::is_control))
+        .then(|| t.to_string())
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tok<'a> {
     Open,
     Close,
     Atom(&'a str),
+    /// A quoted string, as it is between the quotes (escapes still in).
+    Str(&'a str),
 }
 
-fn tokenize(s: &str) -> Vec<Tok<'_>> {
+/// The text's tokens; `None` for a string left open, or more than `max` tokens.
+fn tokenize(s: &str, max: usize) -> Option<Vec<Tok<'_>>> {
     let mut out = Vec::new();
     let mut start = None;
+    // The byte a string opened at, and whether the last character was its escape.
+    let mut string: Option<(usize, bool)> = None;
     for (i, c) in s.char_indices() {
+        if out.len() > max {
+            return None;
+        }
+        if let Some((b, escaped)) = string {
+            match c {
+                _ if escaped => string = Some((b, false)),
+                '\\' => string = Some((b, true)),
+                '"' => {
+                    out.push(Tok::Str(&s[b + 1..i]));
+                    string = None;
+                }
+                _ => {}
+            }
+            continue;
+        }
         match c {
+            '"' => {
+                if let Some(b) = start.take() {
+                    out.push(Tok::Atom(&s[b..i]));
+                }
+                string = Some((i, false));
+            }
             '(' | ')' => {
                 if let Some(b) = start.take() {
                     out.push(Tok::Atom(&s[b..i]));
@@ -1018,8 +1331,26 @@ fn tokenize(s: &str) -> Vec<Tok<'_>> {
             }
         }
     }
+    if string.is_some() {
+        return None;
+    }
     if let Some(b) = start {
         out.push(Tok::Atom(&s[b..]));
+    }
+    (out.len() <= max).then_some(out)
+}
+
+/// A string's text with its escapes taken out.
+fn unescape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut escaped = false;
+    for c in raw.chars() {
+        if !escaped && c == '\\' {
+            escaped = true;
+            continue;
+        }
+        escaped = false;
+        out.push(c);
     }
     out
 }
@@ -1037,6 +1368,8 @@ struct Parser<'t, 'a> {
     nodes: usize,
     /// Every element id read so far, so a second one for the same element is refused.
     ids: Vec<&'a str>,
+    /// Version 3: a tab may hold any node and have a name (D-100, D-103).
+    tabs: bool,
 }
 
 impl<'t, 'a> Parser<'t, 'a> {
@@ -1071,7 +1404,7 @@ impl<'t, 'a> Parser<'t, 'a> {
                     }
                 }
                 Tok::Close => depth -= 1,
-                Tok::Atom(_) => {}
+                Tok::Atom(_) | Tok::Str(_) => {}
             }
         }
         Some(())
@@ -1114,10 +1447,36 @@ impl<'t, 'a> Parser<'t, 'a> {
                 let active = self.atom()?.parse::<usize>().ok()?;
                 let mut children = Vec::new();
                 while self.peek() == Some(Tok::Open) {
-                    match self.node(depth + 1)? {
-                        Node::Slot(s) => children.push(s),
-                        _ => return None,
+                    // `(tab "name" node)`: a tab with its own name (version 3).
+                    if self.toks.get(self.at + 1) == Some(&Tok::Atom("tab")) {
+                        if !self.tabs {
+                            return None;
+                        }
+                        self.nodes += 1;
+                        if self.nodes > MAX_NODES || depth + 1 > MAX_DEPTH {
+                            return None;
+                        }
+                        self.at += 2;
+                        let Tok::Str(raw) = self.next()? else {
+                            return None;
+                        };
+                        let raw = unescape(raw);
+                        // Only a name as `clean_tab_name` keeps it is ever written.
+                        let name = clean_tab_name(&raw).filter(|n| *n == raw)?;
+                        let node = self.node(depth + 2)?;
+                        self.close()?;
+                        children.push(Tab {
+                            name: Some(name),
+                            node,
+                        });
+                        continue;
                     }
+                    let node = self.node(depth + 1)?;
+                    // A sub-layout in a tab is version 3's (D-100).
+                    if !self.tabs && !matches!(node, Node::Slot(_)) {
+                        return None;
+                    }
+                    children.push(Tab { name: None, node });
                 }
                 self.close()?;
                 if children.is_empty() || active >= children.len() {
@@ -1177,5 +1536,7 @@ impl<'t, 'a> Parser<'t, 'a> {
 
 #[cfg(test)]
 mod hide_tests;
+#[cfg(test)]
+mod tabs_tests;
 #[cfg(test)]
 mod tests;

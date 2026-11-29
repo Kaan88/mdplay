@@ -58,11 +58,16 @@ enum Pane<'a> {
         rect: Rect,
     },
     Stack {
-        elements: Vec<&'a str>,
+        /// One per tab: its element, `None` for a tab holding a sub-layout (D-100), which has no
+        /// handle (its panes have theirs).
+        elements: Vec<Option<&'a str>>,
         active: usize,
         rect: Rect,
         strip: Rect,
         tabs: &'a [Rect],
+        /// The active tab is one element, so the stack is where a drop lands; with a sub-layout
+        /// showing, its own panes are.
+        target: bool,
     },
 }
 
@@ -70,6 +75,13 @@ impl Pane<'_> {
     fn rect(&self) -> Rect {
         match self {
             Pane::Slot { rect, .. } | Pane::Stack { rect, .. } => *rect,
+        }
+    }
+
+    fn is_target(&self) -> bool {
+        match self {
+            Pane::Slot { .. } => true,
+            Pane::Stack { target, .. } => *target,
         }
     }
 }
@@ -87,15 +99,24 @@ fn panes<'a>(node: &'a Node, solved: &'a Solved, out: &mut Vec<Pane<'a>>) {
                 strip,
                 tabs,
                 active,
+                inner,
                 ..
             },
-        ) => out.push(Pane::Stack {
-            elements: t.children.iter().map(|s| s.element.as_str()).collect(),
-            active: *active,
-            rect: solved.rect,
-            strip: *strip,
-            tabs,
-        }),
+        ) => {
+            let shown = t.children.get(*active);
+            let target = shown.is_some_and(|c| c.element().is_some());
+            out.push(Pane::Stack {
+                elements: t.children.iter().map(|c| c.element()).collect(),
+                active: *active,
+                rect: solved.rect,
+                strip: *strip,
+                tabs,
+                target,
+            });
+            if let Some(c) = shown.filter(|_| !target) {
+                panes(&c.node, inner, out);
+            }
+        }
         (Node::Split(sp), SolvedKind::Split { children, .. }) => {
             for (n, s) in sp.children.iter().zip(children) {
                 panes(n, s, out);
@@ -143,6 +164,9 @@ pub fn handles(tree: &Layout, area: Rect) -> Vec<Handle> {
                 ..
             } => {
                 for (element, tab) in elements.iter().zip(tabs) {
+                    let Some(element) = element else {
+                        continue;
+                    };
                     if let Some(rect) = clip(*tab, strip) {
                         out.push(Handle {
                             element: element.to_string(),
@@ -175,29 +199,29 @@ pub fn dock_at(tree: &Layout, area: Rect, dragged: &str, x: f32, y: f32) -> Opti
     let panes = all_panes(tree, &solved);
     let holds = |p: &Pane| match p {
         Pane::Slot { element, .. } => *element == dragged,
-        Pane::Stack { elements, .. } => elements.contains(&dragged),
+        Pane::Stack { elements, .. } => elements.contains(&Some(dragged)),
     };
     if !panes.iter().any(holds) {
         return None;
     }
-    let pane = panes.iter().find(|p| p.rect().contains(x, y))?;
+    let pane = panes
+        .iter()
+        .find(|p| p.is_target() && p.rect().contains(x, y))?;
     let (target, own) = match pane {
         Pane::Slot { element, .. } => (*element, *element == dragged),
         Pane::Stack {
             elements, active, ..
         } => {
-            let active = *elements.get(*active)?;
+            let active = (*elements.get(*active)?)?;
             // Dragging a stack's own active tab: the target is another member, since an element
-            // cannot be moved beside itself.
+            // cannot be moved beside itself (one that is a whole tab: a sub-layout's tab names
+            // no single pane).
             let target = if active == dragged {
-                elements.iter().copied().find(|e| *e != dragged)
+                elements.iter().flatten().copied().find(|e| *e != dragged)
             } else {
                 Some(active)
             };
-            (
-                target.unwrap_or(active),
-                elements.contains(&dragged) && elements.len() < 2,
-            )
+            (target.unwrap_or(active), target.is_none())
         }
     };
     if own {

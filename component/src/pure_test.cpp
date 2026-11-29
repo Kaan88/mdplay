@@ -861,6 +861,159 @@ static void check_vis() {
     CHECK(pk[0] == 0.4f && pk[1] == 0.3f);
 }
 
+// The instances past the first (D-101): kept apart from instance 1, "MDE1" written as before with
+// instance 1 alone, "MDE2" with the rest, both read back with their instances; an instance out of
+// range, in either direction, refused.
+static void check_dui_cfgs_more() {
+    pure_guid a;
+    a.d1 = 7;
+    std::vector<dui_cfg> cfgs;
+    dui_cfgs_set(cfgs, a, {1});
+    dui_cfgs_set(cfgs, a, {2, 2}, 2);
+    dui_cfgs_set(cfgs, a, {3, 3, 3}, 3);
+    dui_cfgs_set(cfgs, a, {9}, 2);  // replaces instance 2's only
+    CHECK(cfgs.size() == 3 && cfgs[0].data == std::vector<uint8_t>({1}));
+    CHECK(cfgs[1].instance == 2 && cfgs[1].data == std::vector<uint8_t>({9}));
+    // "MDE1" holds instance 1 alone, byte for byte as before D-101.
+    const std::vector<uint8_t> first = dui_cfgs_write(dui_cfgs_first(cfgs));
+    CHECK(first.size() == 8 + 20 + 1 && memcmp(first.data(), "MDE1", 4) == 0);
+    std::vector<dui_cfg> back;
+    CHECK(dui_cfgs_parse(first.data(), first.size(), back));
+    CHECK(back.size() == 1 && back[0].instance == 1 && back[0].guid == a);
+    // "MDE2" holds the others.
+    const std::vector<uint8_t> more = dui_cfgs_write_more(cfgs);
+    CHECK(more.size() == 8 + 24 + 1 + 24 + 3 && memcmp(more.data(), "MDE2", 4) == 0);
+    CHECK(dui_cfgs_parse(more.data(), more.size(), back));
+    CHECK(back.size() == 2 && back[0].instance == 2 && back[1].instance == 3);
+    CHECK(back[0].data == std::vector<uint8_t>({9}) && back[1].data.size() == 3);
+    // An instance of 1, or past the most, is not "MDE2"'s.
+    std::vector<uint8_t> bad = more;
+    bad[8 + 16] = 1;
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+    bad = more;
+    bad[8 + 16] = 100;
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+    // A record cut short.
+    bad = more;
+    bad.pop_back();
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+}
+
+// Both stores as the shim keeps them (D-101, D-106): read into one list with their instances, found
+// by GUID and instance, a store that failed to read never written back, a full store refusing a
+// new record, a dropped or pruned instance gone, a live element saved before it is read, and
+// imported settings kept only once the element was made with them.
+static void check_dui_store() {
+    pure_guid a, b;
+    a.d1 = 1;
+    b.d1 = 2;
+    std::vector<dui_cfg> cfgs;
+    dui_cfgs_set(cfgs, a, {1});
+    dui_cfgs_set(cfgs, a, {2}, 2);
+    dui_cfgs_set(cfgs, b, {3}, 3);
+    const std::vector<uint8_t> first = dui_cfgs_write(dui_cfgs_first(cfgs));
+    const std::vector<uint8_t> more = dui_cfgs_write_more(cfgs);
+
+    // cfgs_read: "MDE2" merged after "MDE1", each record with its instance.
+    dui_store s;
+    dui_store_read(s, first.data(), first.size(), more.data(), more.size());
+    CHECK(!s.first_failed && !s.more_failed && s.cfgs.size() == 3);
+    // cfg_find(guid, instance): the instance asked, no other.
+    CHECK(dui_store_find(s, a, 1) && dui_store_find(s, a, 1)->data == std::vector<uint8_t>({1}));
+    CHECK(dui_store_find(s, a, 2) && dui_store_find(s, a, 2)->data == std::vector<uint8_t>({2}));
+    CHECK(dui_store_find(s, b, 3) && !dui_store_find(s, b, 1) && !dui_store_find(s, a, 3));
+    // Written back as they were read.
+    std::vector<uint8_t> w1, w2;
+    CHECK(dui_store_write_first(s, w1) && w1 == first);
+    CHECK(dui_store_write_more(s, w2) && w2 == more);
+    // No store at all is no failure.
+    dui_store none;
+    dui_store_read(none, nullptr, 0, nullptr, 0);
+    CHECK(!none.first_failed && !none.more_failed && none.cfgs.empty());
+
+    // "MDE2" unreadable: instance 1 still read, and "MDE2" never rewritten (empty) by a save.
+    std::vector<uint8_t> bad = more;
+    bad.pop_back();
+    dui_store f;
+    dui_store_read(f, first.data(), first.size(), bad.data(), bad.size());
+    CHECK(!f.first_failed && f.more_failed && f.cfgs.size() == 1);
+    CHECK(dui_store_set(f, a, {9}, 1));
+    CHECK(dui_store_write_first(f, w1) && !dui_store_write_more(f, w2));
+    // "MDE1" unreadable: the others still read, "MDE1" never rewritten.
+    bad = first;
+    bad[0] = 'X';
+    dui_store g;
+    dui_store_read(g, bad.data(), bad.size(), more.data(), more.size());
+    CHECK(g.first_failed && !g.more_failed && g.cfgs.size() == 2);
+    CHECK(!dui_store_write_first(g, w1) && dui_store_write_more(g, w2));
+
+    // A full store refuses a new record (never dropped at the write unseen); a record it holds
+    // is still replaced, and the other store is not full.
+    dui_store full;
+    for (uint32_t i = 0; i < k_dui_cfg_count; ++i) {
+        pure_guid k;
+        k.d1 = 1000 + i;
+        CHECK(dui_store_set(full, k, {1}, 2));
+    }
+    pure_guid extra;
+    extra.d1 = 99;
+    CHECK(!dui_store_set(full, extra, {1}, 2));
+    CHECK(full.cfgs.size() == k_dui_cfg_count);
+    pure_guid first_k;
+    first_k.d1 = 1000;
+    CHECK(dui_store_set(full, first_k, {7}, 2) && full.cfgs[0].data == std::vector<uint8_t>({7}));
+    CHECK(dui_store_set(full, extra, {1}, 1));
+    CHECK(!dui_store_set(full, extra, {1}, 0) && !dui_store_set(full, extra, {1}, 100));
+
+    // A dropped instance is gone; instance 1 of the same element is not.
+    dui_store d = s;
+    CHECK(dui_store_drop(d, a, 2) && !dui_store_find(d, a, 2) && dui_store_find(d, a, 1));
+    CHECK(!dui_store_drop(d, a, 2));
+
+    // Prune: what the kept layouts name stays, instance 1 always stays.
+    char ta[37], tb[37];
+    guid_text(a, ta);
+    guid_text(b, tb);
+    std::vector<dui_ref> keep;
+    const std::string list = std::string(tb) + ".3  " + ta + ".7";
+    CHECK(dui_refs_parse(list.c_str(), keep) && keep.size() == 2 && keep[0].instance == 3);
+    dui_store p = s;
+    CHECK(dui_store_prune(p, keep) == 1);
+    CHECK(dui_store_find(p, a, 1) && !dui_store_find(p, a, 2) && dui_store_find(p, b, 3));
+    CHECK(dui_refs_parse("", keep) && keep.empty());
+    CHECK(dui_store_prune(p, keep) == 1 && p.cfgs.size() == 1);
+    for (const std::string& t : {std::string(ta) + ".1", std::string(ta) + ".100", std::string(ta),
+                                 std::string(ta) + ".", std::string(ta) + ".2x", std::string("zz.2")}) {
+        CHECK(!dui_refs_parse(t.c_str(), keep) && keep.empty());
+    }
+    CHECK(!dui_refs_parse(nullptr, keep));
+
+    // config_get: the live element saved first, so what is read is what it holds now.
+    dui_store c = s;
+    int saves = 0;
+    const dui_cfg* now = dui_store_current(c, a, 2, [&] {
+        ++saves;
+        dui_store_set(c, a, {0x22}, 2);
+    });
+    CHECK(saves == 1 && now && now->data == std::vector<uint8_t>({0x22}));
+
+    // Making an element: imported bytes first, then saved, then the default; kept only once made
+    // with them.
+    const std::vector<dui_from> order = dui_create_order(true, true);
+    CHECK(order.size() == 3 && order[0] == dui_from::imported && order[1] == dui_from::saved &&
+          order[2] == dui_from::defaults);
+    CHECK(dui_create_order(false, false).size() == 1);
+    CHECK(dui_create_order(false, true)[0] == dui_from::saved);
+    dui_store m = s;
+    const std::vector<uint8_t> imported{0xBA, 0xD0};
+    CHECK(!dui_store_made(m, a, 2, dui_from::saved, imported));
+    CHECK(dui_store_find(m, a, 2)->data == std::vector<uint8_t>({2}));
+    CHECK(!dui_store_made(m, a, 2, dui_from::defaults, imported));
+    CHECK(dui_store_find(m, a, 2)->data == std::vector<uint8_t>({2}));
+    CHECK(dui_store_made(m, a, 2, dui_from::imported, imported));
+    CHECK(dui_store_find(m, a, 2)->data == imported);
+}
+
 // The saved configurations (D-039): written and read back, one per GUID, an empty one kept; a
 // wrong mark, a count over the bound, a size running past the end, a cut record and bytes left
 // over all refused with nothing read.
@@ -1274,6 +1427,8 @@ int main() {
     check_mm_all();
     check_guid_text();
     check_dui_cfgs();
+    check_dui_cfgs_more();
+    check_dui_store();
     check_vis();
     check_mm_order();
     check_art();

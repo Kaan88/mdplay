@@ -66,7 +66,8 @@ fn version_2_refuses_what_it_does_not_write() {
         // The options belong to version 2 only.
         "(mdplay-layout 1 (locked) (slot a))",
         "(mdplay-layout 1 (hidden a) (split h 1 0 1 0 (slot a) (slot b)))",
-        "(mdplay-layout 3 (locked) (slot a))",
+        // Version 3 exists now (D-100); a version past it is refused.
+        "(mdplay-layout 4 (locked) (slot a))",
     ];
     for text in bad {
         assert!(Layout::parse(text).is_none(), "{text:?} must be refused");

@@ -146,6 +146,18 @@ unsafe extern "C" {
         cap: i32,
     ) -> i32;
     fn mdp_host_dui_create(handle: u32, guid: *const c_char) -> i32;
+    // Another instance of an element, and an element's saved settings (D-101, D-102).
+    fn mdp_host_dui_create_instance(handle: u32, guid: *const c_char, instance: u32) -> i32;
+    fn mdp_host_dui_config_get(guid: *const c_char, instance: u32, buf: *mut u8, cap: i32) -> i32;
+    fn mdp_host_dui_create_with(
+        handle: u32,
+        guid: *const c_char,
+        instance: u32,
+        data: *const u8,
+        len: i32,
+    ) -> i32;
+    fn mdp_host_dui_config_drop(guid: *const c_char, instance: u32) -> i32;
+    fn mdp_host_dui_config_prune(keep: *const c_char) -> i32;
     #[allow(clippy::too_many_arguments)]
     fn mdp_host_dui_place(
         handle: u32,
@@ -394,6 +406,81 @@ pub fn dui_create(handle: u32, guid: &str) -> DuiMade {
         0 => DuiMade::Not,
         _ => DuiMade::Failed,
     }
+}
+
+/// Instance `instance` (2 or more) of element `guid`, with that instance's own saved settings
+/// (D-101). Instance 1 is `dui_create`'s.
+pub fn dui_create_instance(handle: u32, guid: &str, instance: u32) -> DuiMade {
+    let g = c(guid);
+    match unsafe { mdp_host_dui_create_instance(handle, g.as_ptr(), instance) } {
+        1 => DuiMade::Made,
+        0 => DuiMade::Not,
+        _ => DuiMade::Failed,
+    }
+}
+
+/// The most bytes of an element's settings read back (D-102): a layout file carries no more.
+pub const DUI_CONFIG_MAX: usize = crate::layout::MAX_SETTING;
+
+/// What instance `instance` of element `guid` would start from (D-102): a live one's settings
+/// as it gives them now, else the ones saved for it. `None` when there are none, or they are
+/// over `DUI_CONFIG_MAX`.
+pub fn dui_config_get(guid: &str, instance: u32) -> Option<Vec<u8>> {
+    let g = c(guid);
+    let mut buf = vec![0u8; DUI_CONFIG_MAX];
+    let n = unsafe {
+        mdp_host_dui_config_get(
+            g.as_ptr(),
+            instance,
+            buf.as_mut_ptr(),
+            DUI_CONFIG_MAX as i32,
+        )
+    };
+    let n = usize::try_from(n).ok().filter(|n| *n <= DUI_CONFIG_MAX)?;
+    buf.truncate(n);
+    Some(buf)
+}
+
+/// Instance `instance` of element `guid` made with settings an import hands over (D-102,
+/// D-106): they become its saved settings only once the element was made with them.
+pub fn dui_create_with(handle: u32, guid: &str, instance: u32, data: &[u8]) -> DuiMade {
+    if data.len() > DUI_CONFIG_MAX {
+        return DuiMade::Not;
+    }
+    let g = c(guid);
+    match unsafe {
+        mdp_host_dui_create_with(
+            handle,
+            g.as_ptr(),
+            instance,
+            data.as_ptr(),
+            data.len() as i32,
+        )
+    } {
+        1 => DuiMade::Made,
+        0 => DuiMade::Not,
+        _ => DuiMade::Failed,
+    }
+}
+
+/// Forgets instance `instance` (2 or more) of element `guid`'s saved settings (D-106): a new
+/// instance of that number starts from the element's default. Whether there were any.
+pub fn dui_config_drop(guid: &str, instance: u32) -> bool {
+    let g = c(guid);
+    unsafe { mdp_host_dui_config_drop(g.as_ptr(), instance) == 1 }
+}
+
+/// Forgets the saved settings of every instance past the first that `keep` (each `(guid,
+/// instance)` some kept layout names) does not name (D-106). How many went; `None` refused.
+pub fn dui_config_prune(keep: &[(&str, u32)]) -> Option<usize> {
+    let text = keep
+        .iter()
+        .filter(|(_, n)| *n >= 2)
+        .map(|(g, n)| format!("{g}.{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let t = c(&text);
+    usize::try_from(unsafe { mdp_host_dui_config_prune(t.as_ptr()) }).ok()
 }
 
 /// A rect in physical pixels of the client area: x, y, w, h.
@@ -1512,6 +1599,14 @@ pub mod fake {
         pub dui_fails: Vec<String>,
         /// The hosted instances the fake holds: handle and GUID.
         pub dui_live: Vec<(u32, String)>,
+        /// The elements' saved settings: GUID, instance, bytes (D-102).
+        pub dui_configs: Vec<(String, u32, Vec<u8>)>,
+        /// What each live instance holds now, as the shim's elements do (D-106): handle,
+        /// instance, settings. Made from imported bytes, else the saved ones, else empty (its
+        /// default); saved into `dui_configs` when it is destroyed or its settings are read.
+        pub dui_held: Vec<(u32, u32, Vec<u8>)>,
+        /// Settings an element throws on when made with them: it is made from the next ones.
+        pub dui_rejects: Vec<Vec<u8>>,
         /// What the visualisation stream gives (D-040): bins, peaks, rate; None while it has
         /// nothing.
         pub vis: Option<(Vec<f32>, [f32; 2], u32)>,
@@ -2885,6 +2980,65 @@ pub mod fake {
         unsafe { *group.add(gl as usize) = 0 };
         put(&n, name, cap)
     }
+    /// Makes a fake element as the shim does (D-106): `imported` first, then the instance's
+    /// saved settings, then its default; imported bytes saved only once it was made with them.
+    fn fake_dui_make(
+        h: &mut Host,
+        handle: u32,
+        g: String,
+        instance: u32,
+        imported: Option<Vec<u8>>,
+    ) -> i32 {
+        if handle == 0 || h.dui_live.iter().any(|(k, _)| *k == handle) {
+            return 0;
+        }
+        if h.dui_fails.contains(&g) {
+            return -1;
+        }
+        if !h.dui.iter().any(|(k, _, _)| *k == g) {
+            return 0;
+        }
+        let saved = h
+            .dui_configs
+            .iter()
+            .find(|(k, n, _)| *k == g && *n == instance)
+            .map(|(_, _, d)| d.clone());
+        let mut held = Vec::new();
+        for (from_import, bytes) in [(true, imported), (false, saved)] {
+            let Some(bytes) = bytes else { continue };
+            if h.dui_rejects.contains(&bytes) {
+                continue;
+            }
+            if from_import {
+                fake_dui_keep(h, &g, instance, bytes.clone());
+            }
+            held = bytes;
+            break;
+        }
+        h.dui_live.push((handle, g));
+        h.dui_held.push((handle, instance, held));
+        1
+    }
+    fn fake_dui_keep(h: &mut Host, g: &str, instance: u32, d: Vec<u8>) {
+        h.dui_configs
+            .retain(|(k, n, _)| !(k == g && *n == instance));
+        h.dui_configs.push((g.to_string(), instance, d));
+    }
+    /// A live instance's settings saved, as the shim's cfg_save.
+    fn fake_dui_save(h: &mut Host, handle: u32) {
+        let Some((_, g)) = h.dui_live.iter().find(|(k, _)| *k == handle).cloned() else {
+            return;
+        };
+        let Some((_, n, d)) = h.dui_held.iter().find(|(k, _, _)| *k == handle).cloned() else {
+            return;
+        };
+        fake_dui_keep(h, &g, n, d);
+    }
+    fn fake_dui_close(h: &mut Host, handle: u32) {
+        fake_dui_save(h, handle);
+        h.dui_live.retain(|(k, _)| *k != handle);
+        h.dui_held.retain(|(k, _, _)| *k != handle);
+    }
     pub unsafe fn mdp_host_dui_create(handle: u32, guid: *const c_char) -> i32 {
         // SAFETY: the wrapper passes a NUL-terminated string.
         let g = unsafe { CStr::from_ptr(guid) }
@@ -2892,17 +3046,135 @@ pub mod fake {
             .into_owned();
         with(|h| {
             h.calls.push(format!("dui_create {handle} {g}"));
-            if handle == 0 || h.dui_live.iter().any(|(k, _)| *k == handle) {
+            fake_dui_make(h, handle, g, 1, None)
+        })
+    }
+    pub unsafe fn mdp_host_dui_create_instance(
+        handle: u32,
+        guid: *const c_char,
+        instance: u32,
+    ) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let g = unsafe { CStr::from_ptr(guid) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.calls.push(format!("dui_create {handle} {g} #{instance}"));
+            if instance < 2 {
                 return 0;
             }
-            if h.dui_fails.contains(&g) {
+            fake_dui_make(h, handle, g, instance, None)
+        })
+    }
+    pub unsafe fn mdp_host_dui_config_get(
+        guid: *const c_char,
+        instance: u32,
+        buf: *mut u8,
+        cap: i32,
+    ) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let g = unsafe { CStr::from_ptr(guid) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.calls.push(format!("dui_config_get {g} #{instance}"));
+            // A live instance's settings as it holds them now: saved first (D-102).
+            let live: Vec<u32> = h
+                .dui_live
+                .iter()
+                .filter(|(k, lg)| {
+                    *lg == g
+                        && h.dui_held
+                            .iter()
+                            .any(|(hk, n, _)| hk == k && *n == instance)
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for k in live {
+                fake_dui_save(h, k);
+            }
+            let Some((_, _, d)) = h
+                .dui_configs
+                .iter()
+                .find(|(k, n, _)| *k == g && *n == instance)
+            else {
+                return -1;
+            };
+            if d.len() > cap as usize {
                 return -1;
             }
-            if !h.dui.iter().any(|(k, _, _)| *k == g) {
+            // SAFETY: the caller passes a writable buffer of `cap` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), buf, d.len()) };
+            d.len() as i32
+        })
+    }
+    pub unsafe fn mdp_host_dui_create_with(
+        handle: u32,
+        guid: *const c_char,
+        instance: u32,
+        data: *const u8,
+        len: i32,
+    ) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string and `len` bytes.
+        let g = unsafe { CStr::from_ptr(guid) }
+            .to_string_lossy()
+            .into_owned();
+        let d = if len <= 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(data, len as usize) }.to_vec()
+        };
+        with(|h| {
+            h.calls.push(format!(
+                "dui_create_with {handle} {g} #{instance} {}",
+                d.len()
+            ));
+            if instance < 1 {
                 return 0;
             }
-            h.dui_live.push((handle, g));
-            1
+            fake_dui_make(h, handle, g, instance, Some(d))
+        })
+    }
+    pub unsafe fn mdp_host_dui_config_drop(guid: *const c_char, instance: u32) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let g = unsafe { CStr::from_ptr(guid) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.calls.push(format!("dui_config_drop {g} #{instance}"));
+            let before = h.dui_configs.len();
+            h.dui_configs
+                .retain(|(k, n, _)| !(instance >= 2 && *k == g && *n == instance));
+            i32::from(h.dui_configs.len() != before)
+        })
+    }
+    pub unsafe fn mdp_host_dui_config_prune(keep: *const c_char) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let keep = unsafe { CStr::from_ptr(keep) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.calls.push(format!("dui_config_prune [{keep}]"));
+            let mut kept: Vec<(String, u32)> = Vec::new();
+            for r in keep.split(' ').filter(|r| !r.is_empty()) {
+                let Some((g, n)) = r.rsplit_once('.') else {
+                    return -1;
+                };
+                let Ok(n) = n.parse::<u32>() else {
+                    return -1;
+                };
+                kept.push((g.to_string(), n));
+            }
+            // A live instance's own is kept too, as the shim keeps it.
+            for (k, g) in &h.dui_live {
+                if let Some((_, n, _)) = h.dui_held.iter().find(|(hk, _, _)| hk == k) {
+                    kept.push((g.clone(), *n));
+                }
+            }
+            let before = h.dui_configs.len();
+            h.dui_configs
+                .retain(|(g, n, _)| *n == 1 || kept.iter().any(|(kg, kn)| kg == g && kn == n));
+            (before - h.dui_configs.len()) as i32
         })
     }
     #[allow(clippy::too_many_arguments)]
@@ -2931,13 +3203,16 @@ pub mod fake {
     pub unsafe fn mdp_host_dui_destroy(handle: u32) {
         with(|h| {
             h.calls.push(format!("dui_destroy {handle}"));
-            h.dui_live.retain(|(k, _)| *k != handle);
+            fake_dui_close(h, handle);
         });
     }
     pub unsafe fn mdp_host_dui_destroy_all() {
         with(|h| {
             h.calls.push("dui_destroy_all".to_string());
-            h.dui_live.clear();
+            let all: Vec<u32> = h.dui_live.iter().map(|(k, _)| *k).collect();
+            for k in all {
+                fake_dui_close(h, k);
+            }
         });
     }
     pub unsafe fn mdp_host_dui_theme(

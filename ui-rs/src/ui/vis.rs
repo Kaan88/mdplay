@@ -43,13 +43,19 @@ pub fn shown_rect(node: &Node, s: &Solved, element: &str) -> Option<(Rect, Rect)
         (
             Node::Tabs(t),
             SolvedKind::Tabs {
-                content, active, ..
+                content,
+                active,
+                inner,
+                ..
             },
-        ) => t
-            .children
-            .get(*active)
-            .filter(|slot| slot.element == element)
-            .map(|_| (*content, s.rect)),
+        ) => {
+            let c = t.children.get(*active)?;
+            match c.element() {
+                Some(e) => (e == element).then_some((*content, s.rect)),
+                // In a sub-layout inside the tab (D-100).
+                None => shown_rect(&c.node, inner, element),
+            }
+        }
         (Node::Split(sp), SolvedKind::Split { children, .. }) => sp
             .children
             .iter()

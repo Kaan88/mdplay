@@ -36,6 +36,9 @@ pub const CMD_PASTE_RIGHT: u32 = 0x11;
 pub const CMD_PASTE_ABOVE: u32 = 0x12;
 pub const CMD_PASTE_BELOW: u32 = 0x13;
 pub const CMD_PASTE_TAB: u32 = 0x14;
+/// Names the tab holding the pane (D-103), or gives it mdplay's name back.
+pub const CMD_RENAME_TAB: u32 = 0x15;
+pub const CMD_TAB_DEFAULT_NAME: u32 = 0x16;
 /// The playlist's "Group by" item `k` of `Grouping::ALL` is `CMD_GROUP + k` (D-058).
 pub const CMD_GROUP: u32 = 0x40;
 /// The playlist's "Hide tabs with one playlist" (D-132).
@@ -46,6 +49,11 @@ pub const KIND_RIGHT: u32 = 3;
 pub const KIND_ABOVE: u32 = 4;
 pub const KIND_BELOW: u32 = 5;
 pub const KIND_TAB: u32 = 6;
+/// The tab that is this pane alone splits, the new element beside it inside the tab (D-100).
+pub const KIND_IN_TAB_LEFT: u32 = 11;
+pub const KIND_IN_TAB_RIGHT: u32 = 12;
+pub const KIND_IN_TAB_ABOVE: u32 = 13;
+pub const KIND_IN_TAB_BELOW: u32 = 14;
 
 /// The command that puts element `index` somewhere (`kind` is one of the `KIND_`s): mdplay's own
 /// catalog first, then foobar2000's elements (D-039) from `CATALOG.len()` on.
@@ -171,6 +179,7 @@ impl App {
         self.abort_split_drag();
         self.editing = false;
         self.edit_menu = None;
+        self.edit_tab = None;
         self.edit_drag = None;
         self.edit_press = None;
         self.edit_hover = None;
@@ -180,6 +189,8 @@ impl App {
         self.right_armed = false;
         self.clipboard = None;
         self.history.clear();
+        // No undo can bring a deleted instance back now: its saved settings go (D-106).
+        self.dui_prune();
         self.hover_split = None;
         self.hover_tab = None;
         self.relayout();
@@ -377,6 +388,17 @@ impl App {
                 self.pane_command(id);
                 return;
             }
+            CMD_RENAME_TAB => {
+                if let Some((path, i)) = self.menu_tab(element) {
+                    self.ask_tab_name(path, i);
+                }
+                return;
+            }
+            CMD_TAB_DEFAULT_NAME => {
+                if let Some((path, i)) = self.menu_tab(element) {
+                    self.apply_edit(|l| l.set_tab_name_at(&path, i, None));
+                }
+            }
             CMD_PASTE_LEFT | CMD_PASTE_RIGHT | CMD_PASTE_ABOVE | CMD_PASTE_BELOW
             | CMD_PASTE_TAB => {
                 let Some(clip) = self.clipboard.clone() else {
@@ -396,7 +418,7 @@ impl App {
             _ => {
                 let kind = id >> 16;
                 let index = (id & 0xFFFF) as usize;
-                let new = match CATALOG.get(index) {
+                let base = match CATALOG.get(index) {
                     Some(own) => own.to_string(),
                     None => match self
                         .dui
@@ -407,7 +429,32 @@ impl App {
                         None => return,
                     },
                 };
+                // A hosted or empty element already in the tree gets another instance (D-101,
+                // D-104); there is one of each of mdplay's own.
+                let new = if base == crate::layout::edit::EMPTY || dui::guid_of(&base).is_some() {
+                    match self.lay.fresh_id(&base) {
+                        Some(id) => id,
+                        None => return,
+                    }
+                } else {
+                    base
+                };
                 let new = new.as_str();
+                // A new instance starts from its element's default, not from what one of its
+                // number deleted before it saved (D-106).
+                self.dui.new_instance(new);
+                let in_tab = match kind {
+                    KIND_IN_TAB_LEFT => Some(Side::Left),
+                    KIND_IN_TAB_RIGHT => Some(Side::Right),
+                    KIND_IN_TAB_ABOVE => Some(Side::Top),
+                    KIND_IN_TAB_BELOW => Some(Side::Bottom),
+                    _ => None,
+                };
+                if let Some(side) = in_tab {
+                    self.apply_edit(|l| l.insert_in_tab(element, new, side));
+                    self.dirty = true;
+                    return;
+                }
                 let at = match kind {
                     KIND_LEFT => place(Side::Left),
                     KIND_RIGHT => place(Side::Right),
@@ -471,14 +518,15 @@ impl App {
             access: None,
             kind: Entry::Sub(level),
         };
-        // foobar2000's elements the tree does not show, a submenu per group, after mdplay's own.
+        // foobar2000's elements, a submenu per group, after mdplay's own. One already in the tree
+        // is added as another instance (D-101), so every one is listed while one is left.
         let theirs: Vec<(usize, &host::DuiElement)> = self
             .dui
             .catalog_read()
             .unwrap_or(&[])
             .iter()
             .enumerate()
-            .filter(|(_, e)| !self.lay.contains(&dui::slot_id(&e.guid)))
+            .filter(|(_, e)| self.lay.fresh_id(&dui::slot_id(&e.guid)).is_some())
             .collect();
         let free_list = |kind: u32| {
             let mut level = free_list(kind);
@@ -559,7 +607,46 @@ impl App {
         // The pane's own settings (D-076): before the history.
         let at = nodes.len() - 4;
         nodes.splice(at..at, self.pane_menu_nodes(element));
+        // A pane that is a tab's whole content can be split inside the tab (D-100), and a pane
+        // in a tab names the tab (D-103).
+        let mut tab_rows = Vec::new();
+        if self.lay.stack_of(element).is_some() {
+            let sides = Level {
+                nodes: vec![
+                    with_free("Left", KIND_IN_TAB_LEFT, false),
+                    with_free("Right", KIND_IN_TAB_RIGHT, false),
+                    with_free("Above", KIND_IN_TAB_ABOVE, false),
+                    with_free("Below", KIND_IN_TAB_BELOW, false),
+                ],
+            };
+            tab_rows.push(sub("Split inside the tab", sides, any_free, false));
+        }
+        if let Some((path, i)) = self.menu_tab(element) {
+            tab_rows.push(cmd("Rename tab...", "", true, CMD_RENAME_TAB, false));
+            tab_rows.push(cmd(
+                "Default tab name",
+                "",
+                self.lay.tab_name_at(&path, i).is_some(),
+                CMD_TAB_DEFAULT_NAME,
+                false,
+            ));
+        }
+        if let Some(cut) = nodes.iter().position(|n| n.label == "Cut") {
+            nodes.splice(cut..cut, tab_rows);
+        }
         Level { nodes }
+    }
+
+    /// The tab a tab command names (D-103): the one the menu was opened on, else the innermost
+    /// tab holding `element`. Its stack's path in the whole tree and its index.
+    pub(super) fn menu_tab(&self, element: &str) -> Option<(Vec<usize>, usize)> {
+        self.edit_tab
+            .clone()
+            .filter(|(path, i)| {
+                matches!(crate::layout::node_at(self.lay.full(), path),
+                    Some(Node::Tabs(t)) if *i < t.children.len())
+            })
+            .or_else(|| self.lay.innermost_tab(element))
     }
 
     /// Opens the layout menu for the pane at a logical point; false when no pane is there.
@@ -569,6 +656,9 @@ impl App {
         };
         // foobar2000's elements are listed too: read them once, now.
         self.dui.catalog();
+        // On a tab strip, the tab commands name the tab clicked, which may hold a whole
+        // sub-layout (D-100, D-103); elsewhere the pane's innermost tab.
+        self.edit_tab = self.tab_at(x, y).and_then(|h| self.lay.tab_full(&h));
         let level = self.build_edit_menu(&element);
         let Some(cascade) = Cascade::new(level, x, y, false).map(|c| c.with_look(self.skin.menu))
         else {
@@ -580,6 +670,7 @@ impl App {
     }
 
     pub fn close_edit_menu(&mut self) {
+        self.edit_tab = None;
         if self.edit_menu.take().is_some() {
             self.dirty = true;
             // The hover was held while the menu was open: find it again where the pointer is.
@@ -593,6 +684,7 @@ impl App {
             return;
         };
         self.edit_command(&element, id);
+        self.edit_tab = None;
         // A command refused or changing nothing moved no pane: the hover is found here all the
         // same, as the menu is gone.
         self.edit_chip_refresh();
@@ -990,18 +1082,24 @@ fn element_under(node: &Node, s: &Solved, x: f32, y: f32) -> Option<String> {
                 strip,
                 tabs,
                 active,
+                inner,
                 ..
             },
         ) => {
             if !s.rect.contains(x, y) {
                 return None;
             }
+            // A tab holding a sub-layout stands for its first element (D-100).
             if strip.contains(x, y)
                 && let Some(i) = tabs.iter().position(|r| r.contains(x, y))
             {
-                return t.children.get(i).map(|c| c.element.clone());
+                return t.children.get(i)?.first_element().map(str::to_string);
             }
-            t.children.get(*active).map(|c| c.element.clone())
+            let c = t.children.get(*active)?;
+            match c.element() {
+                Some(e) => Some(e.to_string()),
+                None => element_under(&c.node, inner, x, y),
+            }
         }
         (Node::Split(sp), SolvedKind::Split { children, .. }) => sp
             .children
@@ -1015,9 +1113,12 @@ fn element_under(node: &Node, s: &Solved, x: f32, y: f32) -> Option<String> {
 /// The rect of every pane: a plain slot, or a whole tab stack.
 fn pane_frames(node: &Node, s: &Solved, out: &mut Vec<Rect>) {
     match (node, &s.kind) {
-        (Node::Slot(_), SolvedKind::Slot) | (Node::Tabs(_), SolvedKind::Tabs { .. }) => {
-            out.push(s.rect)
-        }
+        (Node::Slot(_), SolvedKind::Slot) => out.push(s.rect),
+        // A stack showing a sub-layout (D-100): its panes have their own frames.
+        (Node::Tabs(t), SolvedKind::Tabs { active, inner, .. }) => match t.children.get(*active) {
+            Some(c) if c.element().is_none() => pane_frames(&c.node, inner, out),
+            _ => out.push(s.rect),
+        },
         (Node::Split(sp), SolvedKind::Split { children, .. }) => {
             for (c, sc) in sp.children.iter().zip(children.iter()) {
                 pane_frames(c, sc, out);

@@ -2515,6 +2515,151 @@ activation re-reads); both stand otherwise. From an Opus review of ecc39ce.
 Would change it: the owner wanting covers re-read on every activation; a cheaper way to know a
 file changed (its time stamp read by the shim) if a re-read after 5 s away proves too costly.
 
+## D-100. A tab holds a whole sub-layout; the layout text is version 3 only when it needs to be
+
+**2026-11-29.** Replaces D-014's "only slots go in a stack" (the tab stack of D-022). The owner's
+own Default UI layout has a Playlists tab holding Playlist Manager over a WebView2, which mdplay
+could not say. A stack's tab now holds any node: `Tab { name, node }`. A path steps into a split by
+child and into a stack by tab; a solve carries the active tab's node solved in its content, so
+painting, dividers, tab hits, hosted elements, the spectrum and the chips all go on into it.
+Layout Editing Mode makes one from the layout menu of a pane that is a tab's whole content ("Split
+inside the tab", then a side and an element); after that its panes are edited, moved and removed
+like any other, and emptying it back to one pane leaves the tab holding that pane. A tab holding a
+sub-layout is not dragged as a whole (its tab has no handle): moving a whole sub-layout is not
+offered.
+
+The text is written in the lowest version that says the tree: version 1 or 2 byte for byte as
+before, version 3 only for a tab holding a sub-layout, a named tab (D-103) or a file's settings
+(D-102). Versions 1 and 2 refuse what only version 3 says. An older mdplay refuses a version 3 text
+(as builds before D-070 refuse version 2) and draws its shipped layout; it keeps the stored text
+until something there is changed and saved.
+
+Would change it: the owner wanting a whole tab dragged elsewhere, or a tab holding something
+other than one node.
+
+## D-101. More than one instance of a hosted element, each with its own settings
+
+**2026-11-29.** Changes D-039's "one slot and one saved configuration per element GUID". A slot id
+`dui.<guid>.N` (N from 2 to 99) is instance N of the element; the old `dui.<guid>` is instance 1, so
+every saved layout and every saved configuration keeps loading as it was. The layout menu lists
+every foobar2000 element, an element already in the layout added as its next free instance; its
+tab and chip read "<name> N". mdplay's own elements stay one each.
+
+The shim makes instance 1 with `mdp_host_dui_create` as before and the others with
+`mdp_host_dui_create_instance`, each from its own saved configuration. Instance 1's stay in the
+first `cfg_blob` as "MDE1", written exactly as before; instances 2 and up go in a second blob
+(GUID `9B1D4E27-6C3A-4F85-B2E9-7A0C5D8F1E63`) as "MDE2", whose record also carries the instance
+(pure.h, tested in `pure_test`). A build before D-101 reads and writes the first blob unchanged and
+never sees the second.
+
+Would change it: an element that cannot live twice in one window (none seen; Default UI allows any
+element several times), or a need for more than 99.
+
+## D-102. A layout file carries each hosted element's settings
+
+**2026-11-29.** Extends D-070's layout file. Export writes, before the tree, a `(settings id hex)`
+line per hosted element: its `ui_element_config` bytes as it would start from now
+(`mdp_host_dui_config_get`: a live instance saved first, else its saved configuration). Import reads
+them (`Layout::parse_file`), closes each live instance the file names (saving it), replaces its
+saved configuration (`mdp_host_dui_config_set`) and lets the next sync make it again; a file with
+the layout already shown still restores the settings, and says so. So an import brings back which
+page each foo_webview2 shows, ReFacets' facets, and so on.
+
+Bounded and refused cleanly: an element's settings at most 64 KiB, the file at most 1 MiB (it was
+64 KiB; the stored layout text keeps its 64 KiB and never holds settings), hex of even length, each
+id once and held by the tree; anything else refuses the whole file with the banner's note, parsed
+with no path that can panic. Saved layouts (D-070) and the stored text carry no settings: switching
+saved layouts leaves each instance's settings as they are, and an undo of an import brings the tree
+back but not the settings.
+
+Would change it: saved layouts that should each keep their own element settings (they would need a
+store per preset), or an element whose settings outgrow 64 KiB.
+
+## D-103. Tabs named by the owner
+
+**2026-11-29.** A tab may have a name of the owner's: `(tab "name" node)` in version 3, 1 to 64
+characters, no control character, trimmed, in double quotes with `"` and `\` escaped. Without one a
+tab shows its element's name, or its sub-layout's first element's (mdplay's default, as before).
+Layout Editing Mode's layout menu has "Rename tab..." (the banner's name field, one undo step; an
+empty name gives the default back) and "Default tab name" on any pane inside a tab; the innermost
+tab holding the pane is the one named. A stack collapsed to one tab by an edit loses the name with
+the strip.
+
+Would change it: renaming by a double click on the tab, as Default UI's tab container does not
+offer either.
+
+## D-104. An empty element
+
+**2026-11-29.** `empty` is in mdplay's catalog: a pane that shows nothing, its chip and tab reading
+"Empty", as Default UI's Empty UI Element. Any number may be in a tree (`empty`, `empty.2`, ... up
+to 99), so it is always offered in the layout menu's lists; the menu items that place an element
+are therefore no longer disabled when every other element of mdplay's is in use. Version 1 texts
+can name it, so an older mdplay draws it as a placeholder named "empty".
+
+Would change it: the owner wanting a placeholder that says what to put there.
+
+## D-105. No equivalent of Default UI's Toolbar Header
+
+**2026-11-29.** The owner's Default UI layout wraps its main column (the playlist, the waveform
+minibar, the visualiser page) in a "Toolbar Header" container, a third-party element that puts a
+toolbar strip over the element it holds. mdplay has its own toolbar row over the whole layout,
+which the owner arranges (D-045), and anything else wanted over a column is a vertical split with
+that element on top. So no container is built: an imported Default UI layout puts what the header
+held in its place, and the header's own strip is dropped.
+
+Would change it: the owner wanting a foobar2000 toolbar element inside one column only, which a
+split with that element hosted on top would then answer.
+
+## D-106. Element settings: kept only once an element took them, a store never wiped, a bound said
+
+**2026-11-29.** Changes D-101 and D-102 after their review.
+
+- **An import stores nothing before the element was made with it.** D-102 replaced an instance's
+  saved settings (`mdp_host_dui_config_set`) before the element ever read them, so an element that
+  crashes on bad bytes (an access violation is not caught) would crash every later start.
+  `_config_set` is gone. An import hands each element's bytes to the window (`Hosted::import`),
+  which closes it and gives them to `mdp_host_dui_create_with` at the next sync, for that one
+  making: tried first, then the instance's saved settings, then its default (pure.h's
+  `dui_create_order`). They become its saved settings only once `instantiate` returned with them
+  (`dui_store_made`). Settings for an element foobar2000 does not list are left out, and the
+  banner says how many.
+- **A store that could not be read is never written.** Both blobs were rewritten on every save, so
+  an "MDE2" that failed to parse once was written back empty at the next. `dui_store` keeps a
+  read-failed flag per store; a failed one is left in foobar2000's configuration as it is (the
+  console says so at the read).
+- **No record dropped unseen, none left for good.** A store already holding 256 records refuses a
+  new one, and the console says whose settings were not saved. Records of instances past the first
+  that neither the layout nor a saved layout names are forgotten where no undo can bring the
+  instance back: leaving Layout Editing Mode, an import or a deleted saved layout outside it
+  (`mdp_host_dui_config_prune`; a live instance is kept). Instance 1's records stay as they always
+  have: an element added back starts as it was left.
+- **A new instance starts from its element's default.** `fresh_id` gives a new instance the lowest
+  free number, which may be a deleted one's; adding it now forgets that number's saved settings
+  first (`mdp_host_dui_config_drop`, after closing a deleted one not yet closed).
+
+The store's rules are pure.h's (`dui_store_*`), checked in `pure_test`; the fake host keeps each
+live instance's settings and saves them when it closes or is read, as the shim does.
+
+Would change it: an element that should keep a deleted instance's settings for a later one, or a
+need for more than 256 elements' settings.
+
+## D-107. A tab command names the tab clicked; a layout text is tokenized only so far
+
+**2026-11-29.** Changes D-103 and D-102.
+
+- "Rename tab..." and "Default tab name" named the innermost tab holding the pane, so a tab holding
+  a sub-layout (D-100), opened from its own strip, renamed its first element's tab and could never
+  be named itself. The layout menu now keeps the tab it was opened on (`Layout::tab_full` maps the
+  drawn hit to the whole tree), and the commands name that tab
+  (`set_tab_name_at`, `Ask::TabName(path, index)`). Opened on a pane's body, they still name the
+  pane's innermost tab.
+- A 1 MiB import of `(` became a million tokens (some 24 MiB) before the node limit applied. The
+  tokenizer stops past `MAX_TOKENS` (32 per node of `MAX_NODES`, far over what the largest layout
+  with every option and settings line takes) and the text is refused.
+
+Would change it: a tab renamed by a double click on it, which would name the clicked tab the same
+way.
+
 ## D-085. The playlist's editing keys: foobar2000's shortcuts first, then Default UI's own
 
 **2026-11-29.** Gap analysis batch A, goals 1 and 3. Checked first in the testbed (foobar2000

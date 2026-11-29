@@ -8,6 +8,7 @@
 // sizes. `ctx_flatten` and `select_playlist_range` can call SDK methods, so the shim runs them
 // inside `MDP_TRY`.
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -729,7 +730,13 @@ inline constexpr uint32_t k_dui_cfg_max = 4u << 20;
 struct dui_cfg {
     pure_guid guid;
     std::vector<uint8_t> data;
+    // Which instance of the element (D-101): 1 is the one "MDE1" has always held; 2 and up are
+    // kept in a second blob as "MDE2", so a build before D-101 reads the first one unchanged.
+    uint32_t instance = 1;
 };
+
+// The most instances of one element a layout names (mdplay's layout::edit::MAX_INSTANCE).
+inline constexpr uint32_t k_dui_instance_max = 99;
 
 inline void dui_put32(std::vector<uint8_t>& o, uint32_t v) {
     for (int i = 0; i < 4; ++i) o.push_back(static_cast<uint8_t>(v >> (8 * i)));
@@ -758,11 +765,46 @@ inline std::vector<uint8_t> dui_cfgs_write(const std::vector<dui_cfg>& in) {
     return o;
 }
 
-// Reads what dui_cfgs_write wrote. False, with `out` empty, for anything else: a wrong mark, a
-// count or size over the bounds, a record running past the end, bytes left over.
+// The instances past the first (D-101): "MDE2", a count, then per record its GUID as in "MDE1",
+// its instance (2 to k_dui_instance_max), a size and that many bytes. Records of instance 1 are
+// left out: they are "MDE1"'s.
+inline std::vector<uint8_t> dui_cfgs_write_more(const std::vector<dui_cfg>& in) {
+    std::vector<uint8_t> o{'M', 'D', 'E', '2'};
+    auto fits = [](const dui_cfg& c) {
+        return c.instance >= 2 && c.instance <= k_dui_instance_max &&
+               c.data.size() <= k_dui_cfg_max;
+    };
+    uint32_t n = 0;
+    for (const dui_cfg& c : in)
+        if (n < k_dui_cfg_count && fits(c)) ++n;
+    dui_put32(o, n);
+    uint32_t written = 0;
+    for (const dui_cfg& c : in) {
+        if (written == n) break;
+        if (!fits(c)) continue;
+        dui_put32(o, c.guid.d1);
+        o.push_back(static_cast<uint8_t>(c.guid.d2));
+        o.push_back(static_cast<uint8_t>(c.guid.d2 >> 8));
+        o.push_back(static_cast<uint8_t>(c.guid.d3));
+        o.push_back(static_cast<uint8_t>(c.guid.d3 >> 8));
+        o.insert(o.end(), c.guid.d4, c.guid.d4 + 8);
+        dui_put32(o, c.instance);
+        dui_put32(o, static_cast<uint32_t>(c.data.size()));
+        o.insert(o.end(), c.data.begin(), c.data.end());
+        ++written;
+    }
+    return o;
+}
+
+// Reads what dui_cfgs_write ("MDE1", every record instance 1) or dui_cfgs_write_more ("MDE2")
+// wrote. False, with `out` empty, for anything else: a wrong mark, a count, size or instance over
+// the bounds, a record running past the end, bytes left over.
 inline bool dui_cfgs_parse(const uint8_t* p, size_t n, std::vector<dui_cfg>& out) {
     out.clear();
-    if (!p || n < 8 || memcmp(p, "MDE1", 4) != 0) return false;
+    if (!p || n < 8) return false;
+    const bool more = memcmp(p, "MDE2", 4) == 0;
+    if (!more && memcmp(p, "MDE1", 4) != 0) return false;
+    const size_t head = more ? 24 : 20;
     auto get32 = [&](size_t at) {
         return (uint32_t)p[at] | (uint32_t)p[at + 1] << 8 | (uint32_t)p[at + 2] << 16 |
                (uint32_t)p[at + 3] << 24;
@@ -771,7 +813,7 @@ inline bool dui_cfgs_parse(const uint8_t* p, size_t n, std::vector<dui_cfg>& out
     if (count > k_dui_cfg_count) return false;
     size_t at = 8;
     for (uint32_t i = 0; i < count; ++i) {
-        if (n - at < 20) {
+        if (n - at < head) {
             out.clear();
             return false;
         }
@@ -780,8 +822,15 @@ inline bool dui_cfgs_parse(const uint8_t* p, size_t n, std::vector<dui_cfg>& out
         c.guid.d2 = static_cast<uint16_t>(p[at + 4] | p[at + 5] << 8);
         c.guid.d3 = static_cast<uint16_t>(p[at + 6] | p[at + 7] << 8);
         memcpy(c.guid.d4, p + at + 8, 8);
-        const uint32_t size = get32(at + 16);
-        at += 20;
+        if (more) {
+            c.instance = get32(at + 16);
+            if (c.instance < 2 || c.instance > k_dui_instance_max) {
+                out.clear();
+                return false;
+            }
+        }
+        const uint32_t size = get32(at + head - 4);
+        at += head;
         if (size > k_dui_cfg_max || n - at < size) {
             out.clear();
             return false;
@@ -797,14 +846,205 @@ inline bool dui_cfgs_parse(const uint8_t* p, size_t n, std::vector<dui_cfg>& out
     return true;
 }
 
-// Puts `data` as `guid`'s configuration: replaces the one kept, or adds it.
-inline void dui_cfgs_set(std::vector<dui_cfg>& cfgs, const pure_guid& guid, std::vector<uint8_t> data) {
+// Puts `data` as `guid`'s configuration (instance `instance`, D-101): replaces the one kept, or
+// adds it.
+inline void dui_cfgs_set(std::vector<dui_cfg>& cfgs, const pure_guid& guid, std::vector<uint8_t> data,
+                         uint32_t instance = 1) {
     for (dui_cfg& c : cfgs)
-        if (c.guid == guid) {
+        if (c.guid == guid && c.instance == instance) {
             c.data = std::move(data);
             return;
         }
-    cfgs.push_back(dui_cfg{guid, std::move(data)});
+    cfgs.push_back(dui_cfg{guid, std::move(data), instance});
+}
+
+// The records of instance 1 alone, what "MDE1" holds (D-101).
+inline std::vector<dui_cfg> dui_cfgs_first(const std::vector<dui_cfg>& in) {
+    std::vector<dui_cfg> o;
+    for (const dui_cfg& c : in)
+        if (c.instance == 1) o.push_back(c);
+    return o;
+}
+
+// ---- both stores as the shim keeps them (D-101, D-106) -----------------------------------------
+// Every saved configuration, read from "MDE1" (instance 1) and "MDE2" (the others) into one list.
+// A store that was there and could not be read is never written back (D-106): what it held stays
+// in foobar2000's configuration, unread, rather than replaced by nothing at the next save.
+struct dui_store {
+    std::vector<dui_cfg> cfgs;
+    bool first_failed = false;
+    bool more_failed = false;
+};
+
+// Reads both stores into `s` (nothing read before). An empty or absent store is no failure.
+inline void dui_store_read(dui_store& s, const uint8_t* first, size_t first_n, const uint8_t* more,
+                           size_t more_n) {
+    s.cfgs.clear();
+    s.first_failed = first_n > 0 && !dui_cfgs_parse(first, first_n, s.cfgs);
+    std::vector<dui_cfg> rest;
+    s.more_failed = more_n > 0 && !dui_cfgs_parse(more, more_n, rest);
+    for (dui_cfg& c : rest) {
+        bool dup = false;
+        for (dui_cfg& k : s.cfgs)
+            if (k.guid == c.guid && k.instance == c.instance) {
+                k.data = std::move(c.data);
+                dup = true;
+                break;
+            }
+        if (!dup) s.cfgs.push_back(std::move(c));
+    }
+}
+
+inline const dui_cfg* dui_store_find(const dui_store& s, const pure_guid& guid, uint32_t instance) {
+    for (const dui_cfg& c : s.cfgs)
+        if (c.guid == guid && c.instance == instance) return &c;
+    return nullptr;
+}
+
+// Keeps `data` as instance `instance` of `guid`'s configuration. False, nothing changed, for an
+// instance out of range, bytes over k_dui_cfg_max, or a new record where its store already holds
+// k_dui_cfg_count (D-106: refused, so the caller says so; never dropped at the write unseen).
+inline bool dui_store_set(dui_store& s, const pure_guid& guid, std::vector<uint8_t> data,
+                          uint32_t instance) {
+    if (instance < 1 || instance > k_dui_instance_max || data.size() > k_dui_cfg_max) return false;
+    size_t same_store = 0;
+    for (dui_cfg& c : s.cfgs) {
+        if (c.guid == guid && c.instance == instance) {
+            c.data = std::move(data);
+            return true;
+        }
+        if ((c.instance == 1) == (instance == 1)) ++same_store;
+    }
+    if (same_store >= k_dui_cfg_count) return false;
+    s.cfgs.push_back(dui_cfg{guid, std::move(data), instance});
+    return true;
+}
+
+// Forgets instance `instance` of `guid`'s configuration: a new instance of that number starts
+// from the element's default, not from one deleted before it (D-106). Whether there was one.
+inline bool dui_store_drop(dui_store& s, const pure_guid& guid, uint32_t instance) {
+    for (size_t i = 0; i < s.cfgs.size(); ++i)
+        if (s.cfgs[i].guid == guid && s.cfgs[i].instance == instance) {
+            s.cfgs.erase(s.cfgs.begin() + static_cast<std::ptrdiff_t>(i));
+            return true;
+        }
+    return false;
+}
+
+// One instance a layout names: an element's GUID and which instance.
+struct dui_ref {
+    pure_guid guid;
+    uint32_t instance = 1;
+};
+
+// Reads "<guid>.<N> <guid>.<N> ...": every instance (2 to k_dui_instance_max) some layout names,
+// spaces between. False, `out` empty, for anything else; an empty text is an empty list.
+inline bool dui_refs_parse(const char* text, std::vector<dui_ref>& out) {
+    out.clear();
+    if (!text) return false;
+    const char* p = text;
+    while (*p) {
+        if (*p == ' ') {
+            ++p;
+            continue;
+        }
+        char g[37];
+        size_t k = 0;
+        while (p[k] && p[k] != '.' && p[k] != ' ' && k < 36) {
+            g[k] = p[k];
+            ++k;
+        }
+        g[k] = 0;
+        dui_ref r;
+        if (k != 36 || p[k] != '.' || !guid_parse(g, r.guid)) {
+            out.clear();
+            return false;
+        }
+        p += k + 1;
+        uint32_t n = 0;
+        size_t digits = 0;
+        while (*p >= '0' && *p <= '9' && digits < 3) {
+            n = n * 10 + static_cast<uint32_t>(*p - '0');
+            ++p;
+            ++digits;
+        }
+        if (digits == 0 || (*p && *p != ' ') || n < 2 || n > k_dui_instance_max) {
+            out.clear();
+            return false;
+        }
+        r.instance = n;
+        out.push_back(r);
+        if (out.size() > 4096) {
+            out.clear();
+            return false;
+        }
+    }
+    return true;
+}
+
+// Drops every record of an instance past the first that `keep` does not name (D-106): what no
+// layout holds any more, nor ever will again, is not kept. Instance 1's records stay, as they
+// always have: an element added back starts as it was left. How many went.
+inline size_t dui_store_prune(dui_store& s, const std::vector<dui_ref>& keep) {
+    size_t gone = 0;
+    for (size_t i = s.cfgs.size(); i-- > 0;) {
+        const dui_cfg& c = s.cfgs[i];
+        if (c.instance == 1) continue;
+        bool kept = false;
+        for (const dui_ref& r : keep)
+            if (r.guid == c.guid && r.instance == c.instance) {
+                kept = true;
+                break;
+            }
+        if (!kept) {
+            s.cfgs.erase(s.cfgs.begin() + static_cast<std::ptrdiff_t>(i));
+            ++gone;
+        }
+    }
+    return gone;
+}
+
+// What each store is written as now: false for one that is not written (it failed to read).
+inline bool dui_store_write_first(const dui_store& s, std::vector<uint8_t>& out) {
+    if (s.first_failed) return false;
+    out = dui_cfgs_write(dui_cfgs_first(s.cfgs));
+    return true;
+}
+inline bool dui_store_write_more(const dui_store& s, std::vector<uint8_t>& out) {
+    if (s.more_failed) return false;
+    out = dui_cfgs_write_more(s.cfgs);
+    return true;
+}
+
+// What a live instance's settings are read as (D-102): the live one saved into the store first
+// (`save_live`), then found, so a configuration read back is never older than the element's own.
+template <typename SaveLive>
+inline const dui_cfg* dui_store_current(dui_store& s, const pure_guid& guid, uint32_t instance,
+                                        SaveLive save_live) {
+    save_live();
+    return dui_store_find(s, guid, instance);
+}
+
+// Where an element being made takes its configuration from, in the order tried (D-106): settings
+// an import hands over, then the ones saved for the instance, then its default. Imported bytes
+// are only kept once the element was made with them (dui_store_made): an element that cannot
+// take them never finds them again at the next start.
+enum class dui_from : uint8_t { imported, saved, defaults };
+
+inline std::vector<dui_from> dui_create_order(bool imported, bool saved) {
+    std::vector<dui_from> o;
+    if (imported) o.push_back(dui_from::imported);
+    if (saved) o.push_back(dui_from::saved);
+    o.push_back(dui_from::defaults);
+    return o;
+}
+
+// The element was made from `from`: imported bytes become the instance's saved ones now. Whether
+// the store changed (and must be written).
+inline bool dui_store_made(dui_store& s, const pure_guid& guid, uint32_t instance, dui_from from,
+                           const std::vector<uint8_t>& imported) {
+    if (from != dui_from::imported) return false;
+    return dui_store_set(s, guid, imported, instance);
 }
 
 // ---- the visualisation stream (D-040) ----------------------------------------------------------

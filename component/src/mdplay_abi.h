@@ -374,6 +374,30 @@ int32_t mdp_host_dui_info(int32_t i, char* guid, char* name, char* group, int32_
 // `handle`'s child window of mdplay's window, hidden. 1 made; 0 not (no window, handle 0 or in use,
 // an unknown GUID, a GUID text that does not parse); -1 the element failed. Runs its code.
 int32_t mdp_host_dui_create(uint32_t handle, const char* guid);
+// As mdp_host_dui_create, for instance `instance` (2 to 99) of the element (D-101): another copy
+// of it in the same layout, with the configuration saved for that instance (its default when none).
+// 0 for an instance under 2 or over 99.
+int32_t mdp_host_dui_create_instance(uint32_t handle, const char* guid, uint32_t instance);
+// Instance `instance` (1 to 99) of element `guid`'s configuration (D-102): a live instance's as it
+// gives it now (saved first), else the one saved for it. Its bytes into `buf` (cap bytes), their
+// count, or -1 (none saved, more than `cap`, a GUID text that does not parse, a NULL pointer).
+int32_t mdp_host_dui_config_get(const char* guid, uint32_t instance, uint8_t* buf, int32_t cap);
+// As mdp_host_dui_create, for instance `instance` (1 to 99), made with `len` bytes of settings an
+// import hands over (D-102, D-106): tried first, then the instance's saved ones, then its default.
+// The bytes become the instance's saved settings only once the element was made with them, so an
+// element that cannot take them never meets them again at the next start. 0 also for `len` over
+// the most a configuration may be, or a NULL `data` with `len` > 0.
+int32_t mdp_host_dui_create_with(uint32_t handle, const char* guid, uint32_t instance,
+                                 const uint8_t* data, int32_t len);
+// Forgets instance `instance` (2 to 99) of element `guid`'s saved settings (D-106): a new instance
+// that takes the number of one deleted before it starts from the element's default. 1 forgotten;
+// 0 none was kept (or a GUID text that does not parse, an instance out of range).
+int32_t mdp_host_dui_config_drop(const char* guid, uint32_t instance);
+// Forgets every instance past the first whose settings no layout holds (D-106): `keep` is every
+// instance 2 to 99 a layout mdplay keeps names, "<guid>.<N>" with spaces between; a live instance
+// is kept as well. Instance 1's settings stay, as they always have. How many were forgotten, or -1
+// for a `keep` that does not parse (nothing forgotten).
+int32_t mdp_host_dui_config_prune(const char* keep);
 // Puts handle's window at x, y, w x h (physical pixels, mdplay's client area) and shows it (shown
 // != 0) or hides it. `cuts` (count rects of x, y, w, h, the same coordinates; NULL when 0) are cut
 // out of it, so mdplay's own popups drawn there show: count 0 is no cut. An unknown handle: nothing.
