@@ -133,15 +133,16 @@ fn an_element_asking_to_show_brings_every_tab_holding_it_forward() {
 #[test]
 fn an_export_carries_each_hosted_element_s_settings_and_an_import_puts_them_back() {
     let mut a = app();
-    a.set_layout(two_consoles());
-    a.paint();
-    a.dui_sync();
+    // Saved before the elements are made: a live element's settings are its own (D-106).
     fake::with(|h| {
         h.dui_configs = vec![
             (CONSOLE.into(), 1, vec![0xC0, 0x01]),
             (CONSOLE.into(), 2, vec![0xBE, 0xEF]),
         ]
     });
+    a.set_layout(two_consoles());
+    a.paint();
+    a.dui_sync();
     calls();
     let text = a.export_layout_text();
     assert!(
@@ -160,37 +161,37 @@ fn an_export_carries_each_hosted_element_s_settings_and_an_import_puts_them_back
     calls();
     assert!(a.import_layout(&other));
     let c = calls();
-    let destroy = c
-        .iter()
-        .position(|c| c == "dui_destroy 2")
-        .expect("instance 2 closed");
-    let set = c
-        .iter()
-        .position(|c| *c == format!("dui_config_set {CONSOLE} #2 3"))
-        .expect("its settings replaced");
     assert!(
-        destroy < set,
-        "closed (and saved) first, then replaced: {c:?}"
+        c.contains(&"dui_destroy 2".to_string()),
+        "instance 2 closed (and saved): {c:?}"
+    );
+    // Nothing of the file is stored before the element was made with it (D-106): instance 2's
+    // saved settings are still the ones it saved when it closed.
+    assert!(fake::with(|h| h.dui_configs.contains(&(
+        CONSOLE.into(),
+        2,
+        vec![0xBE, 0xEF]
+    ))));
+    assert_eq!(
+        a.layouts_line().as_deref(),
+        Some("That file holds the layout already shown; its elements' settings were read.")
+    );
+    // Made again with them at the next sync, and only then kept.
+    a.leave_edit();
+    a.paint();
+    calls();
+    a.dui_sync();
+    let c = calls();
+    assert!(
+        c.iter()
+            .any(|c| c.starts_with("dui_create_with ") && c.ends_with(&format!("{CONSOLE} #2 3"))),
+        "{c:?}"
     );
     assert!(fake::with(|h| h.dui_configs.contains(&(
         CONSOLE.into(),
         2,
         vec![10, 11, 12]
     ))));
-    assert_eq!(
-        a.layouts_line().as_deref(),
-        Some("That file holds the layout already shown; its elements' settings were read.")
-    );
-    // Made again with them at the next sync.
-    a.leave_edit();
-    a.paint();
-    calls();
-    a.dui_sync();
-    assert!(
-        calls()
-            .iter()
-            .any(|c| c.ends_with(&format!("{CONSOLE} #2")))
-    );
 }
 
 #[test]
@@ -286,4 +287,267 @@ fn the_layout_menu_splits_a_tab_inside_and_adds_empty_panes() {
     let before = a.lay.clone();
     a.edit_command("album-art", element_cmd(KIND_IN_TAB_RIGHT, cat("console")));
     assert_eq!(a.lay, before);
+}
+
+/// The tab under a point of the main area, as the window's own hit test finds it.
+fn tab_point(a: &App, path: &[usize], index: usize) -> (i32, i32) {
+    fn find(s: &Solved, path: &[usize]) -> Option<Vec<Rect>> {
+        match (&s.kind, path.split_first()) {
+            (SolvedKind::Tabs { tabs, .. }, None) => Some(tabs.clone()),
+            (SolvedKind::Tabs { inner, .. }, Some((_, rest))) => find(inner, rest),
+            (SolvedKind::Split { children, .. }, Some((i, rest))) => find(children.get(*i)?, rest),
+            _ => None,
+        }
+    }
+    let solved = a.lay.solve(a.main_rect());
+    let r = find(&solved, path).expect("a drawn stack")[index];
+    ((r.x + r.w / 2.0) as i32, (r.y + r.h / 2.0) as i32)
+}
+
+#[test]
+fn a_tab_holding_a_sub_layout_is_named_from_its_own_strip_not_its_first_element_s_tab() {
+    let mut a = app();
+    a.set_layout(
+        Layout::parse(
+            "(mdplay-layout 3 (tabs 0 (split h 1 0 1 0 (tabs 0 (slot album-art) (slot spectrum)) \
+             (tabs 0 (slot console) (slot properties))) (slot playlist)))",
+        )
+        .expect("the format"),
+    );
+    a.enter_edit();
+    a.paint();
+    // The layout menu opened on the outer stack's first tab, which holds the sub-layout.
+    let (x, y) = tab_point(&a, &[], 0);
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    let element = a
+        .edit_menu
+        .as_ref()
+        .map(|m| m.1.clone())
+        .expect("the layout menu");
+    a.edit_command(&element, CMD_RENAME_TAB);
+    a.paint();
+    a.key_down(0x41, ctrl());
+    for ch in "Outer".chars() {
+        assert!(a.char_in(ch));
+    }
+    assert!(a.key_down(VK_RETURN, Mods::NONE));
+    assert_eq!(a.lay.tab_name_at(&[], 0), Some("Outer"), "the tab clicked");
+    assert_eq!(
+        a.lay.tab_name_at(&[0, 0], 0),
+        None,
+        "not the innermost tab of its first element"
+    );
+    // Its "Default tab name" is offered, and gives the outer tab its own name back.
+    a.close_edit_menu();
+    a.right_down(x, y);
+    a.right_up(x, y, false);
+    let element = a
+        .edit_menu
+        .as_ref()
+        .map(|m| m.1.clone())
+        .expect("the layout menu");
+    let level = a.build_edit_menu(&element);
+    let default = level
+        .nodes
+        .iter()
+        .find(|n| n.label == "Default tab name")
+        .expect("offered");
+    assert!(default.enabled, "the outer tab has a name of the owner's");
+    a.edit_command(&element, CMD_TAB_DEFAULT_NAME);
+    assert_eq!(a.lay.tab_name_at(&[], 0), None);
+    // Opened in a pane's body, the tab commands still name the pane's innermost tab.
+    a.close_edit_menu();
+    a.edit_command("console", CMD_RENAME_TAB);
+    a.paint();
+    a.key_down(0x41, ctrl());
+    for ch in "Inner".chars() {
+        assert!(a.char_in(ch));
+    }
+    assert!(a.key_down(VK_RETURN, Mods::NONE));
+    assert_eq!(a.lay.tab_name_at(&[0, 1], 0), Some("Inner"));
+    assert_eq!(a.lay.tab_name_at(&[], 0), None);
+}
+
+/// The fake's instance (handle) holding `instance` of the Console, and what it holds.
+fn held(instance: u32) -> Option<(u32, Vec<u8>)> {
+    fake::with(|h| {
+        h.dui_held
+            .iter()
+            .find(|(_, n, _)| *n == instance)
+            .map(|(k, _, d)| (*k, d.clone()))
+    })
+}
+
+fn saved(instance: u32) -> Option<Vec<u8>> {
+    fake::with(|h| {
+        h.dui_configs
+            .iter()
+            .find(|(g, n, _)| g == CONSOLE && *n == instance)
+            .map(|(_, _, d)| d.clone())
+    })
+}
+
+#[test]
+fn two_live_instances_keep_their_own_settings_and_an_export_reads_each_as_it_is_now() {
+    let mut a = app();
+    fake::with(|h| {
+        h.dui_configs = vec![(CONSOLE.into(), 1, vec![1]), (CONSOLE.into(), 2, vec![2])]
+    });
+    a.set_layout(two_consoles());
+    a.paint();
+    a.dui_sync();
+    assert_eq!(held(1).map(|h| h.1), Some(vec![1]), "each from its own");
+    assert_eq!(held(2).map(|h| h.1), Some(vec![2]));
+    // Instance 2 changes its settings while it is live: an export reads them as they are now.
+    fake::with(|h| {
+        h.dui_held.iter_mut().for_each(|(_, n, d)| {
+            if *n == 2 {
+                *d = vec![0x22]
+            }
+        })
+    });
+    let text = a.export_layout_text();
+    assert!(
+        text.contains(&format!("(settings {} 22)", con(2))),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("(settings {} 01)", con(1))),
+        "{text}"
+    );
+    // Closed, each saves its own.
+    a.dui_destroy_all();
+    assert_eq!(saved(1), Some(vec![1]));
+    assert_eq!(saved(2), Some(vec![0x22]));
+}
+
+#[test]
+fn imported_settings_are_kept_only_once_an_element_was_made_with_them() {
+    let mut a = app();
+    fake::with(|h| {
+        h.dui_configs = vec![(CONSOLE.into(), 2, vec![2])];
+        // The element throws on these bytes.
+        h.dui_rejects = vec![vec![0xBA, 0xD0]];
+    });
+    a.set_layout(two_consoles());
+    a.paint();
+    a.dui_sync();
+    let other = two_consoles().to_file_text(&[(con(2), vec![0xBA, 0xD0])]);
+    calls();
+    assert!(a.import_layout(&other));
+    assert_eq!(saved(2), Some(vec![2]), "nothing stored at the import");
+    a.paint();
+    a.dui_sync();
+    let c = calls();
+    assert!(
+        c.contains(&format!("dui_create_with 3 {CONSOLE} #2 2")),
+        "{c:?}"
+    );
+    assert_eq!(
+        held(2).map(|h| h.1),
+        Some(vec![2]),
+        "made from its saved ones"
+    );
+    assert_eq!(
+        saved(2),
+        Some(vec![2]),
+        "the bytes it threw on are never stored"
+    );
+    // Once made with them, they are its saved settings.
+    let good = two_consoles().to_file_text(&[(con(2), vec![0x60, 0x0D])]);
+    assert!(a.import_layout(&good));
+    a.paint();
+    a.dui_sync();
+    assert_eq!(saved(2), Some(vec![0x60, 0x0D]));
+}
+
+#[test]
+fn an_import_leaves_out_settings_for_elements_foobar2000_does_not_have_and_says_so() {
+    let mut a = app();
+    const GONE: &str = "00000000-1111-2222-3333-444444444444";
+    let file = format!(
+        "(mdplay-layout 3 (settings dui.{GONE} 0102) (settings {} 0a) \
+         (split h 1 0 1 0 (slot dui.{GONE}) (slot {})))",
+        con(1),
+        con(1)
+    );
+    calls();
+    assert!(a.import_layout(&file));
+    assert_eq!(
+        a.layouts_line().as_deref(),
+        Some("Settings for 1 element foobar2000 does not have were left out.")
+    );
+    a.paint();
+    a.dui_sync();
+    let c = calls();
+    assert!(
+        !c.iter()
+            .any(|c| c.contains(GONE) && c.starts_with("dui_create_with")),
+        "{c:?}"
+    );
+    assert!(
+        c.iter()
+            .any(|c| c.starts_with("dui_create_with ") && c.ends_with(&format!("{CONSOLE} #1 1"))),
+        "{c:?}"
+    );
+    assert_eq!(saved(1), Some(vec![0x0a]));
+}
+
+#[test]
+fn a_new_instance_starts_from_its_default_not_from_a_deleted_one_of_its_number() {
+    let mut a = app();
+    fake::with(|h| h.dui_configs = vec![(CONSOLE.into(), 2, vec![2])]);
+    a.set_layout(two_consoles());
+    a.paint();
+    a.dui_sync();
+    a.enter_edit();
+    a.edit_command(&con(2), edit::CMD_REMOVE);
+    assert!(!a.lay.contains(&con(2)));
+    // The Console added again takes number 2.
+    a.edit_command("playlist", element_cmd(KIND_RIGHT, CATALOG.len()));
+    assert!(a.lay.contains(&con(2)));
+    a.leave_edit();
+    a.paint();
+    a.dui_sync();
+    assert_eq!(held(2).map(|h| h.1), Some(vec![]), "its default");
+}
+
+#[test]
+fn leaving_the_mode_forgets_the_settings_of_instances_no_kept_layout_holds() {
+    let mut a = app();
+    fake::with(|h| {
+        h.dui_configs = vec![
+            (CONSOLE.into(), 1, vec![1]),
+            (CONSOLE.into(), 2, vec![2]),
+            (CONSOLE.into(), 3, vec![3]),
+            (CONSOLE.into(), 4, vec![4]),
+        ]
+    });
+    // A saved layout holds instance 3.
+    let three = Layout::parse(&format!(
+        "(mdplay-layout 1 (split h 1 0 1 0 (slot {}) (slot playlist)))",
+        con(3)
+    ))
+    .expect("the format");
+    a.lays.presets.save("Three", &three).expect("saved");
+    a.set_layout(two_consoles());
+    a.paint();
+    a.dui_sync();
+    a.enter_edit();
+    a.edit_command(&con(2), edit::CMD_REMOVE);
+    // While editing an undo may bring it back: nothing is forgotten yet.
+    assert_eq!(saved(2), Some(vec![2]));
+    calls();
+    a.leave_edit();
+    let c = calls();
+    assert!(c.iter().any(|c| c.starts_with("dui_config_prune")), "{c:?}");
+    assert_eq!(
+        saved(1),
+        Some(vec![1]),
+        "instance 1 keeps its own, as always"
+    );
+    assert_eq!(saved(2), None, "deleted, and no layout holds it");
+    assert_eq!(saved(3), Some(vec![3]), "a saved layout holds it");
+    assert_eq!(saved(4), None);
 }

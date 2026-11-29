@@ -2609,3 +2609,53 @@ held in its place, and the header's own strip is dropped.
 
 Would change it: the owner wanting a foobar2000 toolbar element inside one column only, which a
 split with that element hosted on top would then answer.
+
+## D-106. Element settings: kept only once an element took them, a store never wiped, a bound said
+
+**2026-11-29.** Changes D-101 and D-102 after their review.
+
+- **An import stores nothing before the element was made with it.** D-102 replaced an instance's
+  saved settings (`mdp_host_dui_config_set`) before the element ever read them, so an element that
+  crashes on bad bytes (an access violation is not caught) would crash every later start.
+  `_config_set` is gone. An import hands each element's bytes to the window (`Hosted::import`),
+  which closes it and gives them to `mdp_host_dui_create_with` at the next sync, for that one
+  making: tried first, then the instance's saved settings, then its default (pure.h's
+  `dui_create_order`). They become its saved settings only once `instantiate` returned with them
+  (`dui_store_made`). Settings for an element foobar2000 does not list are left out, and the
+  banner says how many.
+- **A store that could not be read is never written.** Both blobs were rewritten on every save, so
+  an "MDE2" that failed to parse once was written back empty at the next. `dui_store` keeps a
+  read-failed flag per store; a failed one is left in foobar2000's configuration as it is (the
+  console says so at the read).
+- **No record dropped unseen, none left for good.** A store already holding 256 records refuses a
+  new one, and the console says whose settings were not saved. Records of instances past the first
+  that neither the layout nor a saved layout names are forgotten where no undo can bring the
+  instance back: leaving Layout Editing Mode, an import or a deleted saved layout outside it
+  (`mdp_host_dui_config_prune`; a live instance is kept). Instance 1's records stay as they always
+  have: an element added back starts as it was left.
+- **A new instance starts from its element's default.** `fresh_id` gives a new instance the lowest
+  free number, which may be a deleted one's; adding it now forgets that number's saved settings
+  first (`mdp_host_dui_config_drop`, after closing a deleted one not yet closed).
+
+The store's rules are pure.h's (`dui_store_*`), checked in `pure_test`; the fake host keeps each
+live instance's settings and saves them when it closes or is read, as the shim does.
+
+Would change it: an element that should keep a deleted instance's settings for a later one, or a
+need for more than 256 elements' settings.
+
+## D-107. A tab command names the tab clicked; a layout text is tokenized only so far
+
+**2026-11-29.** Changes D-103 and D-102.
+
+- "Rename tab..." and "Default tab name" named the innermost tab holding the pane, so a tab holding
+  a sub-layout (D-100), opened from its own strip, renamed its first element's tab and could never
+  be named itself. The layout menu now keeps the tab it was opened on (`Layout::tab_full` maps the
+  drawn hit to the whole tree), and the commands name that tab
+  (`set_tab_name_at`, `Ask::TabName(path, index)`). Opened on a pane's body, they still name the
+  pane's innermost tab.
+- A 1 MiB import of `(` became a million tokens (some 24 MiB) before the node limit applied. The
+  tokenizer stops past `MAX_TOKENS` (32 per node of `MAX_NODES`, far over what the largest layout
+  with every option and settings line takes) and the text is refused.
+
+Would change it: a tab renamed by a double click on it, which would name the clicked tab the same
+way.

@@ -301,3 +301,79 @@ fn instances_and_the_empty_element() {
             .contains("(slot dui.5b652d25-ce44-4737-99bb-a3ab2c0506ff)")
     );
 }
+
+#[test]
+fn a_tab_holding_a_sub_layout_is_named_by_its_own_path_not_its_first_element_s() {
+    let mut l = layout(
+        "(mdplay-layout 3 (tabs 0 (split h 1 0 1 0 (tabs 0 (slot a) (slot b)) (tabs 0 (slot c) (slot d))) (slot e)))",
+    );
+    // The outer stack's first tab, as a solve of the drawn tree hits it.
+    let hit = l.solve(AREA).tab_at(5.0, 5.0).expect("the outer strip");
+    assert_eq!(
+        hit,
+        TabHit {
+            path: vec![],
+            index: 0
+        }
+    );
+    let (path, i) = l.tab_full(&hit).expect("in the whole tree");
+    assert!(l.set_tab_name_at(&path, i, Some("Both")));
+    assert_eq!(l.tab_name_at(&[], 0), Some("Both"));
+    assert_eq!(l.tab_name("a"), None, "a's own tab keeps mdplay's name");
+    assert_eq!(l.tab_name_at(&[0, 0], 0), None);
+    // A hidden pane is not counted in a drawn hit: the outer stack's second tab, `e`, is drawn
+    // first once the whole sub-layout is hidden.
+    for e in ["a", "b", "c", "d"] {
+        assert!(l.set_hidden(e, true));
+    }
+    let hit = TabHit {
+        path: vec![],
+        index: 0,
+    };
+    assert_eq!(l.tab_full(&hit), Some((vec![], 1)));
+    assert!(l.set_tab_name_at(&[], 1, Some("E")));
+    assert_eq!(l.tab_name("e"), Some("E"));
+    assert!(!l.set_tab_name_at(&[], 2, Some("x")), "no such tab");
+    assert!(!l.set_tab_name_at(&[0], 0, Some("x")), "not a stack");
+}
+
+#[test]
+fn tokenizing_stops_once_a_text_has_more_tokens_than_any_layout_may() {
+    // 1 MiB of `(` would be a million tokens; it stops just past the most.
+    let opens = "(".repeat(MAX_FILE);
+    assert_eq!(tokenize(&opens, MAX_TOKENS), None);
+    assert_eq!(tokenize(&"(".repeat(MAX_TOKENS + 1), MAX_TOKENS), None);
+    assert_eq!(
+        tokenize(&"(".repeat(MAX_TOKENS), MAX_TOKENS).map(|t| t.len()),
+        Some(MAX_TOKENS)
+    );
+    assert_eq!(
+        tokenize(&"a ".repeat(MAX_TOKENS + 1), MAX_TOKENS),
+        None,
+        "atoms too"
+    );
+    assert!(Layout::parse_file(&opens).is_none());
+    // The largest layout the limits allow still reads: every node a slot in one split, each
+    // hidden but one, each with settings.
+    let n = MAX_NODES - 1;
+    let ids: Vec<String> = (0..n).map(|i| format!("dui.e{i}")).collect();
+    let mut text = String::from("(mdplay-layout 3\n(hidden");
+    for id in &ids[1..] {
+        text.push_str(&format!(" {id}"));
+    }
+    text.push_str(")\n");
+    for id in &ids {
+        text.push_str(&format!("(settings {id} 00)\n"));
+    }
+    text.push_str("(split h");
+    for _ in &ids {
+        text.push_str(" 1 0");
+    }
+    for id in &ids {
+        text.push_str(&format!(" (slot {id})"));
+    }
+    text.push_str("))");
+    let (l, settings) = Layout::parse_file(&text).expect("within every limit");
+    assert_eq!(l.elements().len(), n);
+    assert_eq!(settings.len(), n);
+}

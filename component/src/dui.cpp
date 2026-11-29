@@ -221,38 +221,48 @@ public:
 static std::map<uint32_t, std::unique_ptr<dui_child>> g_children;
 
 // ---- the saved configurations ----------------------------------------------------------------
-static std::vector<dui_cfg> g_cfgs;
+// Both stores in one list (pure.h's dui_store): a store that could not be read is never written
+// back (D-106).
+static dui_store g_store;
 static bool g_cfgs_read = false;
 
 static void cfgs_read() {
 	if (g_cfgs_read) return;
 	g_cfgs_read = true;
 	fb2k::memBlockRef b = g_cfg_dui.get();
-	if (b.is_valid() && b->size() > 0 && !dui_cfgs_parse(b->begin(), b->size(), g_cfgs))
-		console::print("mdplay: the saved element settings could not be read and are left out");
-	std::vector<dui_cfg> more;
 	fb2k::memBlockRef m = g_cfg_dui_more.get();
-	if (m.is_valid() && m->size() > 0) {
-		if (dui_cfgs_parse(m->begin(), m->size(), more))
-			for (dui_cfg& c : more) dui_cfgs_set(g_cfgs, c.guid, std::move(c.data), c.instance);
-		else
-			console::print("mdplay: the saved settings of further element instances could not be read and are left out");
-	}
+	const bool hb = b.is_valid() && b->size() > 0, hm = m.is_valid() && m->size() > 0;
+	dui_store_read(g_store, hb ? static_cast<const uint8_t*>(b->begin()) : nullptr, hb ? b->size() : 0,
+	               hm ? static_cast<const uint8_t*>(m->begin()) : nullptr, hm ? m->size() : 0);
+	if (g_store.first_failed)
+		console::print("mdplay: the saved element settings could not be read; they are left out and kept as they are");
+	if (g_store.more_failed)
+		console::print("mdplay: the saved settings of further element instances could not be read; they are left out and kept as they are");
 }
 
 static const dui_cfg* cfg_find(const GUID& guid, uint32_t instance) {
-	const pure_guid p = to_pure(guid);
-	for (const dui_cfg& c : g_cfgs)
-		if (c.guid == p && c.instance == instance) return &c;
-	return nullptr;
+	return dui_store_find(g_store, to_pure(guid), instance);
 }
 
-// Both blobs written from g_cfgs: instance 1 as "MDE1", the rest as "MDE2" (D-101).
+// Both blobs written from the store: instance 1 as "MDE1", the rest as "MDE2" (D-101); a store
+// that failed to read is left as it is (D-106).
 static void cfgs_write() {
-	const std::vector<uint8_t> first = dui_cfgs_write(dui_cfgs_first(g_cfgs));
-	g_cfg_dui.set(first.data(), first.size());
-	const std::vector<uint8_t> more = dui_cfgs_write_more(g_cfgs);
-	g_cfg_dui_more.set(more.data(), more.size());
+	std::vector<uint8_t> bytes;
+	if (dui_store_write_first(g_store, bytes)) g_cfg_dui.set(bytes.data(), bytes.size());
+	if (dui_store_write_more(g_store, bytes)) g_cfg_dui_more.set(bytes.data(), bytes.size());
+}
+
+// A record the store has no room for is said, not dropped unseen (D-106).
+static void cfg_refused(const GUID& guid) {
+	pfc::string8 name;
+	try {
+		ui_element::ptr elem;
+		if (ui_element::g_find(elem, guid)) elem->get_name(name);
+	} catch (...) {
+	}
+	FB2K_console_formatter() << "mdplay: no room to keep the settings of "
+	                         << (name.is_empty() ? "an element" : name.c_str()) << " (" << k_dui_cfg_count
+	                         << " are kept at most); they are not saved";
 }
 
 // Keeps what the instance says its configuration is, and writes the whole set back.
@@ -265,7 +275,10 @@ static void cfg_save(dui_child& c) {
 		const size_t n = cfg->get_data_size();
 		if (n > k_dui_cfg_max || (n > 0 && p == nullptr)) return;
 		cfgs_read();
-		dui_cfgs_set(g_cfgs, to_pure(c.guid), std::vector<uint8_t>(p, p + n), c.instance);
+		if (!dui_store_set(g_store, to_pure(c.guid), std::vector<uint8_t>(p, p + n), c.instance)) {
+			cfg_refused(c.guid);
+			return;
+		}
 		cfgs_write();
 	} catch (std::exception const& e) {
 		mdplay_report_exception(e);
@@ -389,7 +402,11 @@ int32_t mdp_host_dui_info(int32_t i, char* guid, char* name, char* group, int32_
 MDP_CATCH(-1)
 }
 
-static int32_t dui_create(uint32_t handle, const char* text, uint32_t instance) {
+// Makes the element. `imported` (may be null) are settings an import hands over (D-106): tried
+// first, and kept as the instance's saved settings only once the element was made with them, so
+// bytes an element cannot take never reach the next start.
+static int32_t dui_create(uint32_t handle, const char* text, uint32_t instance,
+                          const std::vector<uint8_t>* imported) {
 	if (!g_parent || !IsWindow(g_parent) || handle == 0 || !text) return 0;
 	if (instance < 1 || instance > k_dui_instance_max) return 0;
 	if (g_children.count(handle)) return 0;
@@ -407,28 +424,38 @@ static int32_t dui_create(uint32_t handle, const char* text, uint32_t instance) 
 	child->instance = instance;
 	ui_element_instance::ptr inst;
 	const dui_cfg* saved = cfg_find(guid, instance);
-	if (saved) {
+	dui_from made = dui_from::defaults;
+	for (dui_from from : dui_create_order(imported != nullptr, saved != nullptr)) {
 		try {
-			auto cfg = ui_element_config::g_create(guid, saved->data.data(), saved->data.size());
+			ui_element_config::ptr cfg;
+			if (from == dui_from::imported)
+				cfg = ui_element_config::g_create(guid, imported->data(), imported->size());
+			else if (from == dui_from::saved)
+				cfg = ui_element_config::g_create(guid, saved->data.data(), saved->data.size());
+			else
+				cfg = elem->get_default_configuration();
 			inst = elem->instantiate(g_parent, cfg, child->ui_element_instance_callback_get_ptr());
 		} catch (std::exception const& e) {
-			// A saved configuration the element no longer reads: it starts from its default.
+			// Settings the element does not read: it starts from the next ones.
 			mdplay_report_exception(e);
 			inst.release();
 		}
-	}
-	if (!inst.is_valid()) {
-		try {
-			inst = elem->instantiate(g_parent, elem->get_default_configuration(),
-			                         child->ui_element_instance_callback_get_ptr());
-		} catch (std::exception const& e) {
-			mdplay_report_exception(e);
-			inst.release();
+		if (inst.is_valid()) {
+			made = from;
+			break;
 		}
 	}
 	if (!inst.is_valid() || !inst->get_wnd()) {
 		child->ui_element_instance_callback_release();
 		return -1;
+	}
+	if (imported) {
+		if (made != dui_from::imported)
+			console::print("mdplay: an element did not take the imported layout's settings; it starts from its own");
+		else if (dui_store_made(g_store, pg, instance, made, *imported))
+			cfgs_write();
+		else
+			cfg_refused(guid);
 	}
 	child->inst = inst;
 	ShowWindow(inst->get_wnd(), SW_HIDE);
@@ -438,13 +465,21 @@ static int32_t dui_create(uint32_t handle, const char* text, uint32_t instance) 
 }
 
 int32_t mdp_host_dui_create(uint32_t handle, const char* text) { MDP_TRY
-	return dui_create(handle, text, 1);
+	return dui_create(handle, text, 1, nullptr);
 MDP_CATCH(-1)
 }
 
 int32_t mdp_host_dui_create_instance(uint32_t handle, const char* text, uint32_t instance) { MDP_TRY
 	if (instance < 2) return 0;
-	return dui_create(handle, text, instance);
+	return dui_create(handle, text, instance, nullptr);
+MDP_CATCH(-1)
+}
+
+int32_t mdp_host_dui_create_with(uint32_t handle, const char* text, uint32_t instance,
+                                 const uint8_t* data, int32_t len) { MDP_TRY
+	if (len < 0 || (len > 0 && !data) || (uint32_t)len > k_dui_cfg_max) return 0;
+	const std::vector<uint8_t> bytes(data, data + len);
+	return dui_create(handle, text, instance, &bytes);
 MDP_CATCH(-1)
 }
 
@@ -453,27 +488,40 @@ int32_t mdp_host_dui_config_get(const char* text, uint32_t instance, uint8_t* bu
 	pure_guid pg;
 	if (!guid_parse(text, pg)) return -1;
 	const GUID guid = from_pure(pg);
-	// A live instance's settings as it gives them now: saved first, then read as any other.
-	for (auto& [h, c] : g_children)
-		if (c->guid == guid && c->instance == instance) cfg_save(*c);
 	cfgs_read();
-	const dui_cfg* saved = cfg_find(guid, instance);
+	// A live instance's settings as it gives them now: saved first, then read as any other.
+	const dui_cfg* saved = dui_store_current(g_store, pg, instance, [&] {
+		for (auto& [h, c] : g_children)
+			if (c->guid == guid && c->instance == instance) cfg_save(*c);
+	});
 	if (!saved || saved->data.size() > (size_t)cap) return -1;
 	if (!saved->data.empty()) memcpy(buf, saved->data.data(), saved->data.size());
 	return (int32_t)saved->data.size();
 MDP_CATCH(-1)
 }
 
-int32_t mdp_host_dui_config_set(const char* text, uint32_t instance, const uint8_t* data, int32_t len) { MDP_TRY
-	if (!text || len < 0 || (len > 0 && !data)) return 0;
-	if (instance < 1 || instance > k_dui_instance_max || (uint32_t)len > k_dui_cfg_max) return 0;
+int32_t mdp_host_dui_config_drop(const char* text, uint32_t instance) { MDP_TRY
+	if (!text || instance < 2 || instance > k_dui_instance_max) return 0;
 	pure_guid pg;
 	if (!guid_parse(text, pg)) return 0;
 	cfgs_read();
-	dui_cfgs_set(g_cfgs, pg, std::vector<uint8_t>(data, data + len), instance);
+	if (!dui_store_drop(g_store, pg, instance)) return 0;
 	cfgs_write();
 	return 1;
 MDP_CATCH(0)
+}
+
+int32_t mdp_host_dui_config_prune(const char* keep) { MDP_TRY
+	std::vector<dui_ref> refs;
+	if (!dui_refs_parse(keep, refs)) return -1;
+	// A live instance's own record is kept too: it is saved again when it goes.
+	for (auto& [h, c] : g_children)
+		if (c->instance >= 2) refs.push_back(dui_ref{to_pure(c->guid), c->instance});
+	cfgs_read();
+	const size_t gone = dui_store_prune(g_store, refs);
+	if (gone > 0) cfgs_write();
+	return (int32_t)gone;
+MDP_CATCH(-1)
 }
 
 void mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_t h, int32_t shown,

@@ -48,6 +48,12 @@ const MAX_ID: usize = 64;
 pub const MAX_FILE: usize = 1024 * 1024;
 /// The most bytes one element's settings may take in a file (D-102).
 pub const MAX_SETTING: usize = 64 * 1024;
+/// The most tokens a text may have: what `MAX_NODES` nodes take (a node is at most six of its
+/// own: a stack's or split's open, name, number and close, a named tab's four, a split child's
+/// two numbers), the options (`hidden` naming each element, a `settings` line of four for each),
+/// and room to spare. Tokenizing stops past it, so a long hostile text (1 MiB of `(`) is never
+/// turned into millions of tokens before the limits apply (D-102).
+const MAX_TOKENS: usize = 32 * MAX_NODES;
 /// The most characters a tab's own name may have (D-103).
 pub const MAX_TAB_NAME: usize = 64;
 
@@ -429,6 +435,15 @@ impl Layout {
         self.set_active(&full, i)
     }
 
+    /// A tab as a solve of the drawn tree names it, in the whole tree (D-071's hidden panes are
+    /// not counted in a hit): its stack's path and its index.
+    pub fn tab_full(&self, hit: &TabHit) -> Option<(Vec<usize>, usize)> {
+        match self.to_full(&hit.path, Some(hit.index))? {
+            (path, Some(i)) => Some((path, i)),
+            _ => None,
+        }
+    }
+
     /// Puts the drawn divider after child `index` of the drawn split at `path` (as a solve gives
     /// them) so that child covers `size` of `avail`, as [`Split::set_boundary`]. Hidden children
     /// between the two neighbours keep their fractions.
@@ -664,7 +679,7 @@ impl Layout {
     }
 
     fn parse_any(text: &str) -> Option<(Layout, Settings)> {
-        let toks = tokenize(text)?;
+        let toks = tokenize(text, MAX_TOKENS)?;
         let mut p = Parser {
             toks: &toks,
             at: 0,
@@ -1261,13 +1276,16 @@ enum Tok<'a> {
     Str(&'a str),
 }
 
-/// The text's tokens; `None` for a string left open.
-fn tokenize(s: &str) -> Option<Vec<Tok<'_>>> {
+/// The text's tokens; `None` for a string left open, or more than `max` tokens.
+fn tokenize(s: &str, max: usize) -> Option<Vec<Tok<'_>>> {
     let mut out = Vec::new();
     let mut start = None;
     // The byte a string opened at, and whether the last character was its escape.
     let mut string: Option<(usize, bool)> = None;
     for (i, c) in s.char_indices() {
+        if out.len() > max {
+            return None;
+        }
         if let Some((b, escaped)) = string {
             match c {
                 _ if escaped => string = Some((b, false)),
@@ -1311,7 +1329,7 @@ fn tokenize(s: &str) -> Option<Vec<Tok<'_>>> {
     if let Some(b) = start {
         out.push(Tok::Atom(&s[b..]));
     }
-    Some(out)
+    (out.len() <= max).then_some(out)
 }
 
 /// A string's text with its escapes taken out.

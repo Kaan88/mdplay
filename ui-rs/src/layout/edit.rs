@@ -139,20 +139,38 @@ impl Layout {
         out
     }
 
+    /// The innermost tab holding `element`: its stack's path in the whole tree and its index.
+    pub fn innermost_tab(&self, element: &str) -> Option<(Vec<usize>, usize)> {
+        self.tabs_holding(element).pop()
+    }
+
     /// The name the owner gave the innermost tab holding `element` (D-103); `None` when it has
     /// mdplay's own, or the element is in no tab.
     pub fn tab_name(&self, element: &str) -> Option<&str> {
-        let (path, i) = self.tabs_holding(element).pop()?;
-        match node_ref(&self.root, &path)? {
+        let (path, i) = self.innermost_tab(element)?;
+        self.tab_name_at(&path, i)
+    }
+
+    /// The name the owner gave tab `i` of the stack at `path` (the whole tree's), D-103.
+    pub fn tab_name_at(&self, path: &[usize], i: usize) -> Option<&str> {
+        match node_ref(&self.root, path)? {
             Node::Tabs(t) => t.children.get(i)?.name.as_deref(),
             _ => None,
         }
     }
 
-    /// Names the innermost tab holding `element` (D-103): `None`, or a name that is empty once
-    /// trimmed, gives it mdplay's name back. False when there is no such tab, the name is not one
-    /// a tab may have, or it was already so.
+    /// Names the innermost tab holding `element` (D-103), as `set_tab_name_at`.
     pub fn set_tab_name(&mut self, element: &str, name: Option<&str>) -> bool {
+        match self.innermost_tab(element) {
+            Some((path, i)) => self.set_tab_name_at(&path, i, name),
+            None => false,
+        }
+    }
+
+    /// Names tab `i` of the stack at `path` (the whole tree's), D-103: `None`, or a name that is
+    /// empty once trimmed, gives it mdplay's name back. False when there is no such tab, the name
+    /// is not one a tab may have, or it was already so.
+    pub fn set_tab_name_at(&mut self, path: &[usize], i: usize, name: Option<&str>) -> bool {
         let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
             None => None,
             Some(n) => match clean_tab_name(n) {
@@ -160,11 +178,8 @@ impl Layout {
                 None => return false,
             },
         };
-        let Some((path, i)) = self.tabs_holding(element).pop() else {
-            return false;
-        };
         let mut root = self.root.clone();
-        let Some(Node::Tabs(t)) = node_mut(&mut root, &path) else {
+        let Some(Node::Tabs(t)) = node_mut(&mut root, path) else {
             return false;
         };
         let Some(tab) = t.children.get_mut(i) else {

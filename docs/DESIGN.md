@@ -592,7 +592,8 @@ never trusts input: it refuses a different format or version, an unknown form, a
 plain token (letters, digits, `.`, `-`, `_`, at most 64), a child count that does not match the
 fraction count, an active tab out of range, a non-finite or negative fraction or minimum, a zero
 fraction sum, an element named twice, more than 24 levels of nesting, more than 256 nodes, or more
-than 64 KiB of text (a layout file may be up to 1 MiB, D-102).
+than 64 KiB of text (a layout file may be up to 1 MiB, D-102). The tokenizer stops past
+`MAX_TOKENS` (32 per node allowed), so no text becomes more tokens than a layout may have (D-107).
 Anything refused leaves the caller to `Layout::parse_or_default`, which returns the shipped
 layout. The format is mdplay's own, not Default UI's `.fth`.
 
@@ -678,8 +679,10 @@ removed and moved like any other, and `insert` beside one of its panes stays ins
 split of it and the new element (D-100); `stack_of` answers only for an element that is a tab's
 whole content, `tabs_holding` every stack with a tab holding an element at any depth (what must be
 active for it to show). Normalising a stack normalises each tab's node, drops an empty tab and
-turns a stack of one tab into its node (a name goes with it). `set_tab_name` names the innermost
-tab holding an element, `None` giving mdplay's name back (D-103). `CATALOG` ends with `empty`
+turns a stack of one tab into its node (a name goes with it). `set_tab_name_at(path, index)` names
+a tab of the stack at a path of the whole tree, `None` giving mdplay's name back (D-103, D-107);
+`set_tab_name` and `tab_name` name the innermost tab holding an element; `Layout::tab_full` maps a
+drawn tab hit (hidden panes not counted) to the whole tree. `CATALOG` ends with `empty`
 (D-104), always free: `fresh_id` gives a new instance's id, `empty`, `empty.2`, ..., up to 99.
 
 **`layout/dock.rs`, where a drag lands.** `handles` lists what can be dragged: each slot's chip
@@ -784,8 +787,10 @@ question and the note.
 **Tabs in the mode (D-100, D-103).** The layout menu of a pane that is a tab's whole content has
 "Split inside the tab" (Left, Right, Above, Below, each with the free elements; kinds 11 to 14),
 and of any pane in a tab "Rename tab..." and "Default tab name" (`CMD_RENAME_TAB` 0x15,
-`CMD_TAB_DEFAULT_NAME` 0x16), before Cut. Rename asks in the banner with the same name field
-(`Ask::TabName(element)`, "Rename"), holding the name the tab shows; an empty name gives mdplay's
+`CMD_TAB_DEFAULT_NAME` 0x16), before Cut. They name the tab the menu was opened on, kept as
+`edit_tab` (a tab holding a sub-layout included), or, opened on a pane's body, the pane's innermost
+tab (`menu_tab`, D-107). Rename asks in the banner with the same name field
+(`Ask::TabName(path, index)`, "Rename"), holding the name the tab shows; an empty name gives mdplay's
 back, one a tab cannot have is said in the note with the field kept; the change is one undo step.
 A tab holding a sub-layout has no handle of its own (it is chosen, not dragged); the panes of its
 sub-layout have chips, drop zones and frames like any pane, and a stack showing one is no drop
@@ -1374,10 +1379,17 @@ instance's own saved configuration (the old `dui.<guid>` is instance 1, made and
 The shim keeps instance 1's configurations in the first `cfg_blob` as "MDE1", byte for byte as
 before, and the others in a second blob as "MDE2" (`dui_cfgs_write_more`: a record also carries its
 instance), so a build before D-101 still reads the first. A tab or chip names an instance past the
-first with its number ("WebView2 2"). `mdp_host_dui_config_get` and `_set` read and replace an
-instance's configuration (a live one is saved first on a get); an export writes them into the file
-and an import closes each live instance the file has settings for (saving it), replaces its
-settings and lets the next sync make it again (D-102).
+first with its number ("WebView2 2"). `mdp_host_dui_config_get` reads an instance's configuration
+(a live one is saved first); an export writes them into the file. An import keeps each listed
+element's bytes in `Hosted` (`import`: the live instance closed, saving), and the next sync makes
+it with `mdp_host_dui_create_with`: the bytes first, then its saved ones, then its default, and the
+bytes are stored only once the element was made with them (D-106); settings for an element
+foobar2000 does not list are left out and the banner says so. The shim keeps both blobs in one
+`dui_store` (pure.h): a blob that failed to read is never written back, a full one (256 records)
+refuses a new record with a console line, `mdp_host_dui_config_drop` forgets a number a new
+instance takes (`Hosted::new_instance`), and `mdp_host_dui_config_prune` forgets instances past the
+first that neither the layout nor a saved layout names (`App::dui_prune`: leaving the mode, or an
+import or a deleted saved layout outside it).
 `win.rs`'s `destroy` destroys every instance before the window goes. `win.rs` answers
 `WM_SETCURSOR` only when it is for its own window (`cursor_is_ours`), and its own button presses
 take the focus back (`take_focus`); the shim's `focus_back` gives it to mdplay's window when an

@@ -164,6 +164,9 @@ pub struct Hosted {
     theme: Option<Theme>,
     edit: Option<bool>,
     opaque: Option<bool>,
+    /// Settings an imported layout file carries, by slot (D-102, D-106): handed to the shim when
+    /// the slot's element is next made, and kept there only once it was made with them.
+    imported: Vec<(String, Vec<u8>)>,
 }
 
 impl Hosted {
@@ -238,6 +241,9 @@ impl Hosted {
         }
         self.failed
             .retain(|f| wants.iter().any(|w| &w.element == f));
+        // Imported settings for a slot the layout no longer holds are never used.
+        self.imported
+            .retain(|(e, _)| wants.iter().any(|w| w.element == *e));
         let cuts_px: Vec<PxRect> = cuts.iter().map(|r| to_px(*r, scale)).collect();
         for w in wants {
             if !self.is_live(&w.element) && !self.has_failed(&w.element) {
@@ -245,11 +251,17 @@ impl Hosted {
                     continue;
                 };
                 let handle = self.fresh_handle();
+                // Settings an import handed over go with this one making only (D-106).
+                let imported = self
+                    .imported
+                    .iter()
+                    .position(|(e, _)| *e == w.element)
+                    .map(|k| self.imported.remove(k).1);
                 // Instance 1 is made as it always was; another has its own settings (D-101).
-                let made = if instance == 1 {
-                    host::dui_create(handle, guid)
-                } else {
-                    host::dui_create_instance(handle, guid, instance)
+                let made = match (&imported, instance) {
+                    (Some(bytes), _) => host::dui_create_with(handle, guid, instance, bytes),
+                    (None, 1) => host::dui_create(handle, guid),
+                    (None, _) => host::dui_create_instance(handle, guid, instance),
                 };
                 match made {
                     DuiMade::Made => self.live.push(Child {
@@ -295,6 +307,53 @@ impl Hosted {
             host::dui_destroy(c.handle);
         }
         self.failed.retain(|f| f != element);
+    }
+
+    /// Settings an imported layout file carries for slot `element` (D-102, D-106): its element is
+    /// saved and closed now, and the next sync makes it with them. Nothing is stored until the
+    /// element was made with them, so bytes it cannot take never reach the next start.
+    pub fn import(&mut self, element: &str, bytes: Vec<u8>) {
+        self.forget(element);
+        self.imported.retain(|(e, _)| e != element);
+        self.imported.push((element.to_string(), bytes));
+    }
+
+    /// Slot `element` is a new instance (D-106): what an instance of its number deleted before
+    /// it saved is forgotten, so it starts from the element's default. Instance 1 keeps its
+    /// settings as it always has.
+    pub fn new_instance(&mut self, element: &str) {
+        let Some((guid, n)) = hosted(element) else {
+            return;
+        };
+        if n < 2 {
+            return;
+        }
+        // A deleted one not yet closed is closed (and saves) first, or it would save again after.
+        self.forget(element);
+        self.imported.retain(|(e, _)| e != element);
+        host::dui_config_drop(guid, n);
+    }
+
+    /// The saved settings of instances past the first that no kept layout names are forgotten
+    /// (D-106). `shown` is the layout's elements, `kept` every element a kept layout (the shown one,
+    /// the saved ones) names. An element the layout no longer holds is closed first (saving), as
+    /// the next sync would.
+    pub fn prune(&mut self, shown: &[String], kept: &[String]) {
+        let mut k = 0;
+        while k < self.live.len() {
+            if shown.contains(&self.live[k].element) {
+                k += 1;
+            } else {
+                let c = self.live.remove(k);
+                host::dui_destroy(c.handle);
+            }
+        }
+        let refs: Vec<(&str, u32)> = kept
+            .iter()
+            .filter_map(|e| hosted(e))
+            .filter(|(_, n)| *n >= 2)
+            .collect();
+        host::dui_config_prune(&refs);
     }
 
     /// Every element saved and destroyed: before mdplay's window goes.

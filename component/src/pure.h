@@ -8,6 +8,7 @@
 // sizes. `ctx_flatten` and `select_playlist_range` can call SDK methods, so the shim runs them
 // inside `MDP_TRY`.
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -713,6 +714,187 @@ inline std::vector<dui_cfg> dui_cfgs_first(const std::vector<dui_cfg>& in) {
     for (const dui_cfg& c : in)
         if (c.instance == 1) o.push_back(c);
     return o;
+}
+
+// ---- both stores as the shim keeps them (D-101, D-106) -----------------------------------------
+// Every saved configuration, read from "MDE1" (instance 1) and "MDE2" (the others) into one list.
+// A store that was there and could not be read is never written back (D-106): what it held stays
+// in foobar2000's configuration, unread, rather than replaced by nothing at the next save.
+struct dui_store {
+    std::vector<dui_cfg> cfgs;
+    bool first_failed = false;
+    bool more_failed = false;
+};
+
+// Reads both stores into `s` (nothing read before). An empty or absent store is no failure.
+inline void dui_store_read(dui_store& s, const uint8_t* first, size_t first_n, const uint8_t* more,
+                           size_t more_n) {
+    s.cfgs.clear();
+    s.first_failed = first_n > 0 && !dui_cfgs_parse(first, first_n, s.cfgs);
+    std::vector<dui_cfg> rest;
+    s.more_failed = more_n > 0 && !dui_cfgs_parse(more, more_n, rest);
+    for (dui_cfg& c : rest) {
+        bool dup = false;
+        for (dui_cfg& k : s.cfgs)
+            if (k.guid == c.guid && k.instance == c.instance) {
+                k.data = std::move(c.data);
+                dup = true;
+                break;
+            }
+        if (!dup) s.cfgs.push_back(std::move(c));
+    }
+}
+
+inline const dui_cfg* dui_store_find(const dui_store& s, const pure_guid& guid, uint32_t instance) {
+    for (const dui_cfg& c : s.cfgs)
+        if (c.guid == guid && c.instance == instance) return &c;
+    return nullptr;
+}
+
+// Keeps `data` as instance `instance` of `guid`'s configuration. False, nothing changed, for an
+// instance out of range, bytes over k_dui_cfg_max, or a new record where its store already holds
+// k_dui_cfg_count (D-106: refused, so the caller says so; never dropped at the write unseen).
+inline bool dui_store_set(dui_store& s, const pure_guid& guid, std::vector<uint8_t> data,
+                          uint32_t instance) {
+    if (instance < 1 || instance > k_dui_instance_max || data.size() > k_dui_cfg_max) return false;
+    size_t same_store = 0;
+    for (dui_cfg& c : s.cfgs) {
+        if (c.guid == guid && c.instance == instance) {
+            c.data = std::move(data);
+            return true;
+        }
+        if ((c.instance == 1) == (instance == 1)) ++same_store;
+    }
+    if (same_store >= k_dui_cfg_count) return false;
+    s.cfgs.push_back(dui_cfg{guid, std::move(data), instance});
+    return true;
+}
+
+// Forgets instance `instance` of `guid`'s configuration: a new instance of that number starts
+// from the element's default, not from one deleted before it (D-106). Whether there was one.
+inline bool dui_store_drop(dui_store& s, const pure_guid& guid, uint32_t instance) {
+    for (size_t i = 0; i < s.cfgs.size(); ++i)
+        if (s.cfgs[i].guid == guid && s.cfgs[i].instance == instance) {
+            s.cfgs.erase(s.cfgs.begin() + static_cast<std::ptrdiff_t>(i));
+            return true;
+        }
+    return false;
+}
+
+// One instance a layout names: an element's GUID and which instance.
+struct dui_ref {
+    pure_guid guid;
+    uint32_t instance = 1;
+};
+
+// Reads "<guid>.<N> <guid>.<N> ...": every instance (2 to k_dui_instance_max) some layout names,
+// spaces between. False, `out` empty, for anything else; an empty text is an empty list.
+inline bool dui_refs_parse(const char* text, std::vector<dui_ref>& out) {
+    out.clear();
+    if (!text) return false;
+    const char* p = text;
+    while (*p) {
+        if (*p == ' ') {
+            ++p;
+            continue;
+        }
+        char g[37];
+        size_t k = 0;
+        while (p[k] && p[k] != '.' && p[k] != ' ' && k < 36) {
+            g[k] = p[k];
+            ++k;
+        }
+        g[k] = 0;
+        dui_ref r;
+        if (k != 36 || p[k] != '.' || !guid_parse(g, r.guid)) {
+            out.clear();
+            return false;
+        }
+        p += k + 1;
+        uint32_t n = 0;
+        size_t digits = 0;
+        while (*p >= '0' && *p <= '9' && digits < 3) {
+            n = n * 10 + static_cast<uint32_t>(*p - '0');
+            ++p;
+            ++digits;
+        }
+        if (digits == 0 || (*p && *p != ' ') || n < 2 || n > k_dui_instance_max) {
+            out.clear();
+            return false;
+        }
+        r.instance = n;
+        out.push_back(r);
+        if (out.size() > 4096) {
+            out.clear();
+            return false;
+        }
+    }
+    return true;
+}
+
+// Drops every record of an instance past the first that `keep` does not name (D-106): what no
+// layout holds any more, nor ever will again, is not kept. Instance 1's records stay, as they
+// always have: an element added back starts as it was left. How many went.
+inline size_t dui_store_prune(dui_store& s, const std::vector<dui_ref>& keep) {
+    size_t gone = 0;
+    for (size_t i = s.cfgs.size(); i-- > 0;) {
+        const dui_cfg& c = s.cfgs[i];
+        if (c.instance == 1) continue;
+        bool kept = false;
+        for (const dui_ref& r : keep)
+            if (r.guid == c.guid && r.instance == c.instance) {
+                kept = true;
+                break;
+            }
+        if (!kept) {
+            s.cfgs.erase(s.cfgs.begin() + static_cast<std::ptrdiff_t>(i));
+            ++gone;
+        }
+    }
+    return gone;
+}
+
+// What each store is written as now: false for one that is not written (it failed to read).
+inline bool dui_store_write_first(const dui_store& s, std::vector<uint8_t>& out) {
+    if (s.first_failed) return false;
+    out = dui_cfgs_write(dui_cfgs_first(s.cfgs));
+    return true;
+}
+inline bool dui_store_write_more(const dui_store& s, std::vector<uint8_t>& out) {
+    if (s.more_failed) return false;
+    out = dui_cfgs_write_more(s.cfgs);
+    return true;
+}
+
+// What a live instance's settings are read as (D-102): the live one saved into the store first
+// (`save_live`), then found, so a configuration read back is never older than the element's own.
+template <typename SaveLive>
+inline const dui_cfg* dui_store_current(dui_store& s, const pure_guid& guid, uint32_t instance,
+                                        SaveLive save_live) {
+    save_live();
+    return dui_store_find(s, guid, instance);
+}
+
+// Where an element being made takes its configuration from, in the order tried (D-106): settings
+// an import hands over, then the ones saved for the instance, then its default. Imported bytes
+// are only kept once the element was made with them (dui_store_made): an element that cannot
+// take them never finds them again at the next start.
+enum class dui_from : uint8_t { imported, saved, defaults };
+
+inline std::vector<dui_from> dui_create_order(bool imported, bool saved) {
+    std::vector<dui_from> o;
+    if (imported) o.push_back(dui_from::imported);
+    if (saved) o.push_back(dui_from::saved);
+    o.push_back(dui_from::defaults);
+    return o;
+}
+
+// The element was made from `from`: imported bytes become the instance's saved ones now. Whether
+// the store changed (and must be written).
+inline bool dui_store_made(dui_store& s, const pure_guid& guid, uint32_t instance, dui_from from,
+                           const std::vector<uint8_t>& imported) {
+    if (from != dui_from::imported) return false;
+    return dui_store_set(s, guid, imported, instance);
 }
 
 // ---- the visualisation stream (D-040) ----------------------------------------------------------

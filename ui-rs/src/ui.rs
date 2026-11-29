@@ -683,6 +683,9 @@ pub struct App {
     clipboard: Option<String>,
     /// The layout menu and the element it was opened on, apart from the playlist's `ctx`.
     edit_menu: Option<(ctxmenu::Cascade, String)>,
+    /// The tab the layout menu was opened on (D-103): its stack's path in the whole tree and its
+    /// index; `None` off a tab strip, where a tab command names the pane's innermost tab.
+    edit_tab: Option<(Vec<usize>, usize)>,
     edit_drag: Option<EditDrag>,
     confirm_reset: bool,
     edit_hover: Option<BannerBtn>,
@@ -839,6 +842,7 @@ impl App {
             history: History::new(),
             clipboard: None,
             edit_menu: None,
+            edit_tab: None,
             edit_drag: None,
             confirm_reset: false,
             edit_hover: None,
@@ -915,6 +919,7 @@ impl App {
         // logical coordinates no longer mean the same pixels (D-020).
         self.close_context();
         self.edit_menu = None;
+        self.edit_tab = None;
         let rescaled = self.scale != scale;
         if rescaled {
             // The pointer stays at its device pixel while the logical place it means moves.

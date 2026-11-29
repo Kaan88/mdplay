@@ -176,6 +176,7 @@ impl App {
         self.abort_split_drag();
         self.editing = false;
         self.edit_menu = None;
+        self.edit_tab = None;
         self.edit_drag = None;
         self.edit_press = None;
         self.edit_hover = None;
@@ -185,6 +186,8 @@ impl App {
         self.right_armed = false;
         self.clipboard = None;
         self.history.clear();
+        // No undo can bring a deleted instance back now: its saved settings go (D-106).
+        self.dui_prune();
         self.hover_split = None;
         self.hover_tab = None;
         self.relayout();
@@ -381,11 +384,15 @@ impl App {
                 return;
             }
             CMD_RENAME_TAB => {
-                self.ask_tab_name(element);
+                if let Some((path, i)) = self.menu_tab(element) {
+                    self.ask_tab_name(path, i);
+                }
                 return;
             }
             CMD_TAB_DEFAULT_NAME => {
-                self.apply_edit(|l| l.set_tab_name(element, None));
+                if let Some((path, i)) = self.menu_tab(element) {
+                    self.apply_edit(|l| l.set_tab_name_at(&path, i, None));
+                }
             }
             CMD_PASTE_LEFT | CMD_PASTE_RIGHT | CMD_PASTE_ABOVE | CMD_PASTE_BELOW
             | CMD_PASTE_TAB => {
@@ -428,6 +435,9 @@ impl App {
                     base
                 };
                 let new = new.as_str();
+                // A new instance starts from its element's default, not from what one of its
+                // number deleted before it saved (D-106).
+                self.dui.new_instance(new);
                 let in_tab = match kind {
                     KIND_IN_TAB_LEFT => Some(Side::Left),
                     KIND_IN_TAB_RIGHT => Some(Side::Right),
@@ -591,12 +601,12 @@ impl App {
             };
             tab_rows.push(sub("Split inside the tab", sides, any_free, false));
         }
-        if !self.lay.tabs_holding(element).is_empty() {
+        if let Some((path, i)) = self.menu_tab(element) {
             tab_rows.push(cmd("Rename tab...", "", true, CMD_RENAME_TAB, false));
             tab_rows.push(cmd(
                 "Default tab name",
                 "",
-                self.lay.tab_name(element).is_some(),
+                self.lay.tab_name_at(&path, i).is_some(),
                 CMD_TAB_DEFAULT_NAME,
                 false,
             ));
@@ -607,6 +617,18 @@ impl App {
         Level { nodes }
     }
 
+    /// The tab a tab command names (D-103): the one the menu was opened on, else the innermost
+    /// tab holding `element`. Its stack's path in the whole tree and its index.
+    pub(super) fn menu_tab(&self, element: &str) -> Option<(Vec<usize>, usize)> {
+        self.edit_tab
+            .clone()
+            .filter(|(path, i)| {
+                matches!(crate::layout::node_at(self.lay.full(), path),
+                    Some(Node::Tabs(t)) if *i < t.children.len())
+            })
+            .or_else(|| self.lay.innermost_tab(element))
+    }
+
     /// Opens the layout menu for the pane at a logical point; false when no pane is there.
     fn open_edit_menu(&mut self, x: f32, y: f32) -> bool {
         let Some(element) = self.element_at(x, y) else {
@@ -614,6 +636,9 @@ impl App {
         };
         // foobar2000's elements are listed too: read them once, now.
         self.dui.catalog();
+        // On a tab strip, the tab commands name the tab clicked, which may hold a whole
+        // sub-layout (D-100, D-103); elsewhere the pane's innermost tab.
+        self.edit_tab = self.tab_at(x, y).and_then(|h| self.lay.tab_full(&h));
         let level = self.build_edit_menu(&element);
         let Some(cascade) = Cascade::new(level, x, y, false).map(|c| c.with_look(self.skin.menu))
         else {
@@ -625,6 +650,7 @@ impl App {
     }
 
     pub fn close_edit_menu(&mut self) {
+        self.edit_tab = None;
         if self.edit_menu.take().is_some() {
             self.dirty = true;
             // The hover was held while the menu was open: find it again where the pointer is.
@@ -638,6 +664,7 @@ impl App {
             return;
         };
         self.edit_command(&element, id);
+        self.edit_tab = None;
         // A command refused or changing nothing moved no pane: the hover is found here all the
         // same, as the menu is gone.
         self.edit_chip_refresh();
