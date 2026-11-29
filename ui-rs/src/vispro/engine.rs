@@ -81,8 +81,6 @@ impl Default for Config {
 
 pub const DEFAULT_FFT: usize = 8192;
 pub const DEFAULT_ANALYSES: u32 = 60;
-/// The sizes offered.
-pub const FFT_SIZES: [usize; 4] = [2048, 4096, 8192, 16384];
 /// The largest transform at any rate.
 pub const MAX_FFT: usize = 1 << 15;
 /// Channels kept for the spectrum (the meter takes all).
@@ -255,10 +253,6 @@ impl Engine {
         e
     }
 
-    pub fn config(&self) -> &Config {
-        &self.cfg
-    }
-
     /// A new configuration: the layouts follow; a new size of transform starts the history again.
     pub fn set_config(&mut self, cfg: Config) {
         if cfg == self.cfg {
@@ -321,6 +315,7 @@ impl Engine {
     }
 
     /// The transform's size now.
+    #[cfg(test)]
     pub fn fft_len(&self) -> usize {
         self.n
     }

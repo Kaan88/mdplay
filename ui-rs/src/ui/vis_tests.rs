@@ -605,3 +605,97 @@ fn the_frame_rate_is_the_displays_unless_capped() {
         "60 a second: later than the display's next blank"
     );
 }
+
+#[test]
+fn every_choice_of_the_panes_menu_changes_its_setting_and_shows_checked() {
+    use super::vismenu::{choose, nodes};
+    use crate::ctxmenu::{Entry, Node};
+    use crate::spectrum::settings::VisSettings;
+    fn commands(n: &[Node], out: &mut Vec<(u32, bool)>) {
+        for x in n {
+            match &x.kind {
+                Entry::Command(id) => out.push((*id, x.checked)),
+                Entry::Sub(l) => commands(&l.nodes, out),
+            }
+        }
+    }
+    let s = VisSettings::default();
+    let mut all = Vec::new();
+    commands(&nodes(&s), &mut all);
+    assert!(all.len() > 40, "{}", all.len());
+    for (id, checked) in all {
+        let next = choose(&s, id).expect("the menu's own id");
+        let mut after = Vec::new();
+        commands(&nodes(&next), &mut after);
+        let now = after.iter().find(|(i, _)| *i == id).unwrap().1;
+        // A choice shows checked; a check box turns over; choosing what is checked changes nothing.
+        if checked && now {
+            assert_eq!(next, s, "{id:#x}");
+        } else {
+            assert_ne!(next, s, "{id:#x}");
+            assert_ne!(checked, now, "{id:#x}");
+        }
+    }
+    assert_eq!(choose(&s, 1), None);
+    assert_eq!(choose(&s, super::vismenu::BASE + 31), None);
+}
+
+#[test]
+fn a_right_click_on_the_pane_opens_its_menu_and_a_choice_is_saved_in_the_look() {
+    use crate::spectrum::settings::Mode;
+    let mut a = playing(spectrum_layout());
+    let r = a.vis_rect().unwrap();
+    let (x, y) = (r.cx(), r.cy());
+    a.right_down((x * a.scale) as i32, (y * a.scale) as i32);
+    a.right_up((x * a.scale) as i32, (y * a.scale) as i32, false);
+    assert!(a.ctx.is_some() && a.pane_menu, "the pane's menu");
+    // View > Spectrogram.
+    a.close_context();
+    a.pane_command(super::vismenu::BASE + 1);
+    assert_eq!(a.vis.settings.mode, Mode::Spectrogram);
+    assert_eq!(a.look.vis.mode, Mode::Spectrogram);
+    let saved = fake::with(|h| h.look.clone());
+    assert!(saved.contains("vis-mode spectrogram"), "{saved}");
+    // A look file without the key brings the default back.
+    a.look = crate::look::Look::parse("mdplay-look 1\n");
+    a.apply_vis_look();
+    assert_eq!(a.vis.settings.mode, Mode::Bars);
+}
+
+#[test]
+fn the_hover_readout_says_the_frequency_its_note_and_the_level() {
+    use super::vismenu::note;
+    assert_eq!(note(440.0), Some(("A4".to_string(), 0)));
+    assert_eq!(note(261.63).map(|n| n.0), Some("C4".to_string()));
+    assert_eq!(note(1000.0), Some(("B5".to_string(), 21)));
+    assert_eq!(note(f32::NAN), None);
+    let mut a = playing(spectrum_layout());
+    fake::with(|h| h.vis = Some(fake::FakeVis::tone(1000.0, -18.0)));
+    for _ in 0..10 {
+        frame(&mut a, spectrum::FRAME_MS);
+    }
+    let r = a.vis_rect().unwrap();
+    let s = &a.vis;
+    let scene = crate::spectrum::view::Scene {
+        levels: &s.levels,
+        out: &s.out,
+        readout: &s.readout,
+        settings: &s.settings,
+        spectrogram: Some(&s.picture),
+        note: None,
+        hover: None,
+    };
+    let g = crate::spectrum::view::geom(r, s.levels.count, s.settings.column).unwrap();
+    let x = crate::spectrum::view::freq_x(&g, &s.settings, 1000.0);
+    let t = crate::spectrum::view::hover_text(&g, &scene, x, g.plot.cy(), 1.0).unwrap();
+    assert!(t.contains(" Hz") && t.contains("-18.0 dBFS"), "{t}");
+    assert_eq!(
+        crate::spectrum::view::hover_text(&g, &scene, g.plot.x - 5.0, g.plot.cy(), 1.0),
+        None
+    );
+    // The pointer over the pane shows it; leaving takes it away.
+    a.mouse_move((x * a.scale) as i32, (g.plot.cy() * a.scale) as i32, false);
+    assert!(a.vis.hover.is_some());
+    a.mouse_leave();
+    assert!(a.vis.hover.is_none());
+}

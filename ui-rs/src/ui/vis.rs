@@ -63,10 +63,8 @@ pub struct Vis {
     intervals: Vec<f32>,
     intervals_at: Option<Instant>,
     /// A right press on the pane waits for its release (D-147).
-    #[allow(dead_code)]
     pub right: bool,
     /// The pointer over the pane, for the hover readout (D-147).
-    #[allow(dead_code)]
     pub hover: Option<(f32, f32)>,
 }
 
@@ -218,6 +216,7 @@ impl Vis {
             settings: &self.settings,
             spectrogram: Some(&self.picture),
             note: self.note(),
+            hover: self.hover,
         };
         view::paint_pane(p, r, &scene, skin);
     }

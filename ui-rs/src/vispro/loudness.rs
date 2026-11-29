@@ -21,10 +21,6 @@ pub fn lufs(energy: f64) -> Option<f64> {
     (energy > 0.0 && energy.is_finite()).then(|| -0.691 + 10.0 * energy.log10())
 }
 
-fn energy_of(l: f64) -> f64 {
-    10f64.powf((l + 0.691) / 10.0)
-}
-
 /// A biquad's coefficients, a0 = 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Coeffs {
@@ -95,6 +91,7 @@ impl Biquad {
 pub mod mask {
     pub const FRONT_LEFT: u32 = 1 << 0;
     pub const FRONT_RIGHT: u32 = 1 << 1;
+    #[cfg(test)]
     pub const FRONT_CENTER: u32 = 1 << 2;
     pub const LFE: u32 = 1 << 3;
     pub const BACK_LEFT: u32 = 1 << 4;
@@ -173,13 +170,6 @@ impl Hist {
             n: 0,
             sum: 0.0,
         }
-    }
-
-    fn clear(&mut self) {
-        self.count.iter_mut().for_each(|c| *c = 0);
-        self.energy.iter_mut().for_each(|e| *e = 0.0);
-        self.n = 0;
-        self.sum = 0.0;
     }
 
     /// Adds a value of `energy`; one at or under the absolute gate is not kept.
@@ -322,14 +312,6 @@ impl Meter {
         (j * rate as u64 + 50) / 100
     }
 
-    pub fn rate(&self) -> u32 {
-        self.rate
-    }
-
-    pub fn channels(&self) -> usize {
-        self.channels
-    }
-
     /// A new track: everything starts again (the format stays).
     pub fn new_track(&mut self, chmask: u32) {
         *self = Meter::new(self.rate, self.channels, chmask);
@@ -455,23 +437,6 @@ impl Meter {
             seconds: self.measured as f64 / self.rate as f64,
         }
     }
-
-    /// Clears the whole-track figures (integrated, LRA, maxima, DR14) but not the windows.
-    pub fn clear_track_figures(&mut self) {
-        self.integrated.clear();
-        self.lra.clear();
-        self.m_max = None;
-        self.s_max = None;
-        self.tp_max = 0.0;
-        self.dr = Dr14::new(self.rate, self.channels);
-        self.partial = false;
-        self.measured = 0;
-    }
-}
-
-/// The energy of a loudness, for tests and for drawing a target line.
-pub fn energy(l: f64) -> f64 {
-    energy_of(l)
 }
 
 #[cfg(test)]

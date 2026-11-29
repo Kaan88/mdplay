@@ -82,6 +82,7 @@ impl Worker {
     }
 
     /// Whether a thread of its own runs.
+    #[cfg(test)]
     pub fn has_thread(&self) -> bool {
         matches!(self.run, Run::Thread { .. })
     }
@@ -155,6 +156,7 @@ impl Worker {
     }
 
     /// Nothing plays: the bars read nothing.
+    #[cfg(test)]
     pub fn silence(&mut self) {
         match &mut self.run {
             Run::Idle(_) => {}

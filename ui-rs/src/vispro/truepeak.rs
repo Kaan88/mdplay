@@ -86,10 +86,6 @@ impl Default for TruePeak {
 }
 
 impl TruePeak {
-    pub fn reset(&mut self) {
-        *self = TruePeak::default();
-    }
-
     /// Takes sample `x` and answers the largest magnitude among it and the points between the
     /// two samples at the history's middle (the interpolator looks `TAPS / 2` samples ahead).
     pub fn push(&mut self, x: f32, phases: &[[f32; TAPS]]) -> f32 {

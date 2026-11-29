@@ -20,6 +20,8 @@ pub struct Scene<'a> {
     pub spectrogram: Option<&'a super::spectrogram::Picture>,
     /// A line about the source, when it is not what was asked for.
     pub note: Option<&'a str>,
+    /// The pointer, for the hover readout (D-147).
+    pub hover: Option<(f32, f32)>,
 }
 
 /// Where things are in the pane.
@@ -74,8 +76,6 @@ pub fn geom(r: Rect, count: usize, col: Column) -> Option<Geom> {
 
 /// A view of the pane.
 pub trait View: Sync {
-    /// Its name in the look's text and the menu.
-    fn key(&self) -> &'static str;
     /// Draws into `g`'s area for it.
     fn paint(&self, p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin);
     /// The part of the pane a step from `before` to `after` changed, for a frame of it alone;
@@ -175,10 +175,6 @@ fn grid(p: &mut Painter, g: &Geom, s: &VisSettings, skin: &Skin) {
 }
 
 impl View for Bars {
-    fn key(&self) -> &'static str {
-        "bars"
-    }
-
     fn paint(&self, p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
         let lv = s.levels;
         grid(p, g, s.settings, skin);
@@ -240,10 +236,6 @@ impl View for Bars {
 }
 
 impl View for Spectrogram {
-    fn key(&self) -> &'static str {
-        "spectrogram"
-    }
-
     fn paint(&self, p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
         super::spectrogram::paint(p, g, s, skin);
     }
@@ -267,10 +259,6 @@ fn value(v: Option<f64>, digits: usize) -> String {
 }
 
 impl View for Loudness {
-    fn key(&self) -> &'static str {
-        "loudness"
-    }
-
     fn paint(&self, p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
         let pal = &skin.pal;
         let lv = s.levels;
@@ -354,10 +342,6 @@ impl View for Loudness {
 }
 
 impl View for Peaks {
-    fn key(&self) -> &'static str {
-        "peaks"
-    }
-
     fn paint(&self, p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
         let pal = &skin.pal;
         let lv = s.levels;
@@ -428,6 +412,7 @@ pub fn paint_pane(p: &mut Painter, r: Rect, s: &Scene, skin: &Skin) {
             g.plot.w,
         );
     }
+    paint_hover(p, &g, s, skin);
 }
 
 /// What a step changed in the pane: the main view's part and the column's, as one rectangle;
@@ -484,4 +469,76 @@ pub fn same_figures(a: &Readout, b: &Readout) -> bool {
         && a.psr == b.psr
         && a.true_peak_max == b.true_peak_max
         && a.partial == b.partial
+}
+
+/// What the readout says at `(x, y)` in the plot: the frequency, its note, the level there (and,
+/// on the spectrogram, how long ago); None outside the plot or with nothing measured.
+pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<String> {
+    use crate::ui::vismenu::{hz_text, note};
+    if !g.plot.contains(x, y) {
+        return None;
+    }
+    let set = s.settings;
+    let (hz, db, ago) = match set.mode {
+        Mode::Bars => {
+            let n = s.out.bands.len();
+            if n == 0 {
+                return None;
+            }
+            let b = (((x - g.plot.x) / g.plot.w) * n as f32).floor() as usize;
+            let b = b.min(n - 1);
+            let (lo, hi) = *s.out.layout.get(b)?;
+            ((lo * hi).sqrt(), s.out.bands[b], None)
+        }
+        Mode::Spectrogram => {
+            let pic = s.spectrogram?;
+            let (rows, _) = pic.size();
+            if rows == 0 {
+                return None;
+            }
+            let r = ((y - g.plot.y) * scale).floor().max(0.0) as usize;
+            let back = ((g.plot.right() - x) * scale).floor().max(0.0) as usize;
+            let t = (r as f32 + 0.5) / rows as f32;
+            let hz = set.hi_hz * (set.lo_hz / set.hi_hz).powf(t);
+            let byte = pic.byte_at(r.min(rows - 1), back)?;
+            let ago = back as f32 / set.px_per_s.max(1) as f32;
+            (hz, crate::vispro::engine::byte_db(byte), Some(ago))
+        }
+    };
+    let level = if db <= crate::vispro::bands::SILENT_DB + 1.0 || db <= -127.0 {
+        "silence".to_string()
+    } else {
+        format!("{db:.1} dBFS")
+    };
+    let note = note(hz).map_or(String::new(), |(n, c)| format!("  {n} {c:+}\u{a2}"));
+    let ago = ago.map_or(String::new(), |a| format!("  -{a:.1} s"));
+    Some(format!("{}{note}  {level}{ago}", hz_text(hz)))
+}
+
+/// The hover readout over the plot: a hairline at the pointer and the text in a box beside it.
+fn paint_hover(p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
+    let Some((x, y)) = s.hover else { return };
+    if !s.settings.hover {
+        return;
+    }
+    let r = p.dev_rect(Rect::new(0.0, 0.0, 100.0, 100.0));
+    let scale = (r.2 - r.0) as f32 / 100.0;
+    let Some(text) = hover_text(g, s, x, y, scale) else {
+        return;
+    };
+    let pal = &skin.pal;
+    p.fill_a(
+        Rect::new(x.round(), g.plot.y, 1.0, g.plot.h),
+        pal.text,
+        0.35,
+    );
+    let w = p.measure(Face::Ui, 11.0, &text) + 12.0;
+    let bx = if x + 8.0 + w <= g.plot.right() {
+        x + 8.0
+    } else {
+        (x - 8.0 - w).max(g.plot.x)
+    };
+    let b = Rect::new(bx, g.plot.y, w, 18.0);
+    p.rbox_a(b, 4.0, pal.popup, 0.94);
+    p.text(Face::Ui, 11.0, b.x + 6.0, b.cy(), &text, pal.text, w);
 }

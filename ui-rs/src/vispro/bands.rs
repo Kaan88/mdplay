@@ -28,6 +28,7 @@ impl Band {
     }
 
     /// Where the band's middle is, on the log scale.
+    #[cfg(test)]
     pub fn centre_hz(&self) -> f32 {
         (self.lo_hz * self.hi_hz).sqrt()
     }

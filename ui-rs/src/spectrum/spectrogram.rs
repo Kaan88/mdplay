@@ -191,7 +191,6 @@ impl Picture {
     }
 
     /// The byte at device row `r`, `back` columns from the newest (hover readouts and tests).
-    #[cfg(test)]
     pub fn byte_at(&self, r: usize, back: usize) -> Option<u8> {
         if r >= self.rows || back >= self.filled.min(self.cols) {
             return None;

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 232] = [
+const NAMES: [&str; 235] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -215,6 +215,9 @@ const NAMES: [&str; 232] = [
     "spectrogram-mono",
     "spectrogram-light",
     "spectrogram-150",
+    "spectrum-menu",
+    "spectrum-hover",
+    "spectrogram-hover",
     "toolbar-menu",
     "toolbar-menu-empty",
     "toolbar-menu-default",
@@ -3185,6 +3188,21 @@ fn render_every_shot() {
     shot("spectrogram-light", &mut a);
     let mut a = spectrum(&|_| {}, &spec, &swept, 1650, 1050, 1.5, true);
     shot("spectrogram-150", &mut a);
+    // The pane's own menu (D-147), by a right click on the bars; the hover readout over the bars
+    // and over the spectrogram.
+    let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, true);
+    let r = a.vis_rect().expect("shown");
+    a.right_down((r.x + 120.0) as i32, (r.y + 40.0) as i32);
+    a.right_up((r.x + 120.0) as i32, (r.y + 40.0) as i32, false);
+    shot("spectrum-menu", &mut a);
+    let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, true);
+    let r = a.vis_rect().expect("shown");
+    hover_at(&mut a, r.x + 300.0, r.y + 70.0);
+    shot("spectrum-hover", &mut a);
+    let mut a = spectrum(&|_| {}, &spec, &swept, 1100, 700, 1.0, true);
+    let r = a.vis_rect().expect("shown");
+    hover_at(&mut a, r.x + 420.0, r.y + 60.0);
+    shot("spectrogram-hover", &mut a);
 
     // The toolbar's own menu (D-045): a right click on Play, of a toolbar without Previous and
     // Random, its "Replace with" open on them; a right click on its empty part (Add, Reset).

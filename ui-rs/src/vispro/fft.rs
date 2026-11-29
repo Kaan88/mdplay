@@ -85,6 +85,7 @@ impl RealFft {
         })
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.n
     }

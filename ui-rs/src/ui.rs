@@ -37,6 +37,7 @@ mod tabkeys;
 mod tip;
 mod toolmenu;
 mod vis;
+pub(crate) mod vismenu;
 pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
 use mdshared_ui::chrome::WinButton;
@@ -2195,6 +2196,7 @@ impl App {
         // After the move took effect: a menu it opened or a drag it made has no tip (D-064).
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_pointer(x, y, left_down);
+        self.vis_hover(x, y, left_down);
     }
 
     fn pointer_moved(&mut self, px: i32, py: i32, left_down: bool, mods: Mods) {
@@ -2304,6 +2306,7 @@ impl App {
 
     pub fn mouse_leave(&mut self) {
         self.tip_leave();
+        self.vis_hover(f32::MIN, f32::MIN, false);
         self.right_armed = false;
         // A right or middle release outside the window is never seen: its press is forgotten.
         self.pls_right = None;
@@ -3165,6 +3168,7 @@ impl App {
             || self.tool_right_down(x, y)
             || self.head_right_down(x, y)
             || self.pane_right_down(x, y)
+            || self.vis_right_down(x, y)
         {
             return;
         }
@@ -3235,6 +3239,7 @@ impl App {
             || self.tool_right_up(x, y)
             || self.head_right_up(x, y)
             || self.pane_right_up(x, y)
+            || self.vis_right_up(x, y)
         {
             return;
         }

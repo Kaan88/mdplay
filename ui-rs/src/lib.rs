@@ -18,8 +18,6 @@ mod spectrum;
 mod test_clipboard;
 mod theme;
 mod ui;
-// The settings (D-147) use the rest of what it offers.
-#[allow(dead_code)]
 mod vispro;
 mod warm;
 mod win;

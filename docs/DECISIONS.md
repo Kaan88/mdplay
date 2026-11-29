@@ -2787,3 +2787,33 @@ vertical blank" (Known) are answered. The frame clock, its one-shot frames and D
 Would change it: frames that still beat visibly (then `DwmFlush` on the clock thread while the
 visualizer moves), or the cost at a high rate past what the owner accepts (then the cap's
 default becomes 60).
+
+## D-147. The visualizer's settings: `vis-*` keys in the look and the pane's own menu
+
+**2026-11-29.** Phase 6.
+
+- **Kept in the look's text** (D-042), so a look file carries them: `vis-mode` (bars,
+  spectrogram), `vis-column` (loudness, peaks, none), `vis-source` (after-dsp, before-dsp),
+  `vis-bars`, `vis-hz` (`30..16000`), `vis-db` (`-72..-12`), `vis-fft`, `vis-channel` (stereo,
+  left, right, mid, side), `vis-tilt`, `vis-rise`, `vis-fall`, `vis-hold`, `vis-cap-fall`,
+  `vis-caps`, `vis-grid`, `vis-labels`, `vis-hover` (on, off), `vis-palette` (accent, spek, fire,
+  ice, mono), `vis-spec-db`, `vis-gamma`, `vis-speed` (px a second), `vis-badge` (dr, psr),
+  `vis-target` (none or LUFS), `vis-rate` (display, half, 60), `vis-analyses`. Only what differs
+  from the default is written (the look's text is 4 KiB at most); a value out of reason keeps the
+  default; an unknown `vis-` key is kept for a later version, as the look's other keys are.
+- **The pane's menu** (a right click on the pane, the window's cascade as the Album art pane's,
+  D-076): View, Column, Read (after or before DSP), Bars, Frequencies, Level range, Channels,
+  Resolution, Tilt, Motion, Loudness (badge, target line), Spectrogram (palette, speed), Frame
+  rate, and Caps, Grid, Frequencies and Hover readout as checks. Each choice is saved and applied
+  at once; the menu offers a few values of each, the look file any in range.
+- **The hover readout**: over the bars, the band's middle frequency, its nearest note with the
+  cents off and the band's level in dBFS (untilted); over the spectrogram, the row's frequency,
+  note and level and how long ago; a hairline at the pointer. A move over the pane or out of it
+  paints the window whole (as other hovers do).
+- **Dropped from the page** (D-141): themes and their colours (the scheme and accent colour the
+  pane; "spek", "fire", "ice" and "mono" stay as spectrogram palettes), presets, the bass cut,
+  visual compression, the bin average mode, analysis averages, the resolution scale, scroll
+  pixels an update, the HUD, track text and debug figures, the popup window, radial and centered.
+
+Would change it: the owner wanting a value the menu does not offer (the look file takes it now),
+or the settings in the Look dialog instead.

@@ -9,7 +9,6 @@ use mdshared_ui::gfx::{Painter, Rect, Rgb};
 
 pub mod settings;
 pub mod spectrogram;
-#[allow(dead_code)]
 pub mod view;
 
 /// The slot that shows it (the default layout's Spectrum tab).
@@ -222,6 +221,7 @@ pub fn paint(p: &mut Painter, r: Rect, lv: &Levels, skin: &Skin) {
         settings: &settings,
         spectrogram: None,
         note: None,
+        hover: None,
     };
     view::paint_pane(p, r, &scene, skin);
 }

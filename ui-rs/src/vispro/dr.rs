@@ -124,6 +124,7 @@ impl Dr14 {
         (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
     }
 
+    #[cfg(test)]
     pub fn blocks(&self) -> u64 {
         self.chans.first().map_or(0, |c| c.blocks)
     }

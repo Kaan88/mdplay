@@ -744,6 +744,11 @@ impl App {
 
     /// Runs a pane command from either menu: the look changes, is saved and applied.
     pub(super) fn pane_command(&mut self, id: u32) {
+        // The visualizer's menu runs through here too (D-147).
+        if id >= super::vismenu::BASE {
+            self.vis_command(id);
+            return;
+        }
         let before = (self.look.art_follows, self.look.art_column);
         match id {
             CMD_FOLLOW_PLAYING => self.look.art_follows = ArtFollows::Playing,
