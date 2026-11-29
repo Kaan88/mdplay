@@ -23,7 +23,23 @@ No version has been released yet: rename this section when the first one is, and
   ReplayGain) takes the L and R meters' place; a spectrogram is a view of its own. It runs at the
   display's rate, its frames aimed at the refresh, with a cap; a right click on the pane sets it, and
   the settings are kept in the look. Saved layouts naming the Spectrum keep it.
-
+- The playlist tabs' and the playlist manager's right-click menu is Default UI's (D-080):
+  Rename, Remove and Add new playlist, Move left and right, Save all playlists..., Save
+  playlist..., Load playlist..., Restore (removed playlists, Clear history), Lock reordering, and
+  the playlist's contents menu with foobar2000's and other components' commands for it. A
+  playlist a component has locked shows a padlock on its tab and row, and its menu a checked
+  row naming the lock that opens the lock's own settings. Lock reordering stops tabs and
+  manager rows being dragged and greys Move left and right; it is a setting of its own, not
+  the layout's.
+- A layout option this version does not know no longer makes the layout, and every saved
+  layout, unreadable: it is passed over (D-080).
+- foobar2000's Console and Properties are not put in the default layout; they can still be
+  added from the layout menu (D-081).
+- A chosen radio item in mdplay's menus (the playback order, Group by, the saved layouts, the
+  panes' choices, foobar2000's own radio rows) shows the shared toolkit's radio mark: a dot in
+  the accent colour in the check column, where it showed a muted dot in the icons' column
+  (D-090). The command palette at 150% paints in about 4 ms, inside the 8 ms frame budget (it
+  took about 8 ms), from the toolkit's card shadow fix.
 - The status bar shows the active playlist's count and total time, or the selection's when
   at least two items are selected. It marks locked playlists, Stop after current and a
   non-default playback order not visible in the toolbar. Look > Status bar saves which
@@ -46,6 +62,14 @@ No version has been released yet: rename this section when the first one is, and
   still plays.
 
 ### Added
+- **Playlist editing as in Default UI** (D-085 to D-088): Delete removes the selection, Ctrl+X,
+  Ctrl+C and Ctrl+V cut, copy and paste items in foobar2000's own clipboard format (between
+  playlists, other interfaces and Explorer; a paste goes after the focused item), Ctrl+A selects
+  all, Ctrl+Z and Ctrl+Y undo and redo, each one undo step and each only when no foobar2000
+  shortcut is bound to the key. A locked playlist refuses with a status bar note. Ctrl+click
+  toggles a row, Ctrl+Shift+click adds a range; a click on an album's header selects the album
+  (Shift adds, Ctrl toggles) and a double click plays it. The playlist's menu starts with Play,
+  Remove, Crop, Cut, Copy and Paste. Queued rows show their place in the playback queue.
 
 - The component itself: `foo_ui_mdplay.dll`, an x64 foobar2000 user interface module, chosen in
   Preferences > Display > User interface module. Default UI stays installed as the way back.

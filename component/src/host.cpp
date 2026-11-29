@@ -57,9 +57,13 @@ static_assert(k_ctx_depth_max == MDP_CTX_DEPTH_MAX, "pure.h and mdplay_abi.h dis
 static_assert(k_ctx_label_max == MDP_CTX_LABEL_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_ctx_command == MDP_CTX_COMMAND && k_ctx_popup == MDP_CTX_POPUP && k_ctx_separator == MDP_CTX_SEPARATOR,
 	"pure.h and mdplay_abi.h disagree");
+static_assert(k_pls_no_rename == MDP_PLS_NO_RENAME && k_pls_no_remove == MDP_PLS_NO_REMOVE &&
+	k_pls_no_add == MDP_PLS_NO_ADD && k_pls_locked == MDP_PLS_LOCKED, "pure.h and mdplay_abi.h disagree");
+static_assert(k_pls_recycled_max == MDP_PLS_RECYCLED_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_art_size_max == MDP_ART_SIZE_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_art_bytes_max == MDP_ART_BYTES_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_art_queue_max == MDP_ART_QUEUE_MAX, "pure.h and mdplay_abi.h disagree");
+static_assert(k_art_kinds == MDP_ART_KINDS, "pure.h and mdplay_abi.h disagree");
 static_assert(k_ctx_checked == MDP_CTX_CHECKED && k_ctx_disabled == MDP_CTX_DISABLED && k_ctx_radio == MDP_CTX_RADIO,
 	"pure.h and mdplay_abi.h disagree");
 // The SDK's node types and display flags, as pure.h holds them without the SDK.
@@ -505,6 +509,10 @@ int32_t mdp_host_format_status(const char* script, int32_t fallback, char* buf, 
 	return script ? format_now_playing(g_tf_cache.get_status(script, fallback != 0, tf_compile), buf, cap) : -1;
 MDP_CATCH(-1)
 }
+int32_t mdp_host_format_own(const char* script, int32_t slot, char* buf, int32_t cap) { MDP_TRY
+	return script ? format_now_playing(g_tf_cache.get_own(script, slot, tf_compile), buf, cap) : -1;
+MDP_CATCH(-1)
+}
 
 // ---- the active playlist (the playlist view) -------------------------------------------------
 
@@ -874,20 +882,13 @@ MDP_CATCH(-2)
 }
 
 
-int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to) { MDP_TRY
-	if (!paths || count <= 0 || !has_active_playlist()) return 0;
-	auto pm = playlist_manager::get();
-	// The playlist the add is for, found again by its GUID when foobar2000 is done reading (the
-	// x64 component loads only in 2.0 and later, where every playlist has one).
-	const GUID target = playlist_manager_v5::get()->playlist_get_guid(pm->get_active_playlist());
-	pfc::list_t<const char*> urls;
-	const char* p = paths;
-	for (int32_t i = 0; i < count; ++i) {
-		urls.add_item(p);
-		p += strlen(p) + 1;
-	}
-	const t_size base = to < 0 ? 0 : (t_size)to;
-	auto notify = process_locations_notify::create([target, base](metadb_handle_list_cref items) {
+// The completion of a read foobar2000 does in the background (dropped files, a paste): the items
+// go into the playlist `target` (found again by its GUID: the x64 component loads only in 2.0 and
+// later, where every playlist has one) before item `base` (clamped to its end), unless it is gone
+// or locked against adds, as one undo step, selected, the first focused and shown.
+extern "C++" {
+static process_locations_notify::ptr insert_notify(const GUID& target, t_size base) {
+	return process_locations_notify::create([target, base](metadb_handle_list_cref items) {
 		// Runs on the main thread when the read ends, outside any mdplay call: nothing may escape.
 		try {
 			if (items.get_count() == 0) return;
@@ -908,10 +909,118 @@ int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to) { MD
 		} catch (...) {
 		}
 	});
+}
+
+} // extern "C++"
+
+int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to) { MDP_TRY
+	if (!paths || count <= 0 || !has_active_playlist()) return 0;
+	auto pm = playlist_manager::get();
+	const GUID target = playlist_manager_v5::get()->playlist_get_guid(pm->get_active_playlist());
+	pfc::list_t<const char*> urls;
+	const char* p = paths;
+	for (int32_t i = 0; i < count; ++i) {
+		urls.add_item(p);
+		p += strlen(p) + 1;
+	}
+	const t_size base = to < 0 ? 0 : (t_size)to;
 	playlist_incoming_item_filter_v2::get()->process_locations_async(
-		urls, playlist_incoming_item_filter_v2::op_flag_delay_ui, nullptr, nullptr, core_api::get_main_window(), notify);
+		urls, playlist_incoming_item_filter_v2::op_flag_delay_ui, nullptr, nullptr, core_api::get_main_window(),
+		insert_notify(target, base));
 	return 1;
 MDP_CATCH(-1)
+}
+
+// ---- editing the playlist (D-085) ----------------------------------------------------------------
+
+static_assert(k_sel_replace == MDP_SEL_REPLACE && k_sel_add == MDP_SEL_ADD && k_sel_toggle == MDP_SEL_TOGGLE,
+	"pure.h and mdplay_abi.h disagree");
+
+void mdp_host_pl_select_mod(int32_t first, int32_t count, int32_t mode, int32_t focus) { MDP_TRY
+	select_playlist_mode(*playlist_manager::get(), pfc::infinite_size, first, count, mode, focus,
+		[](size_t start, size_t len) { return bit_array_range(start, len); },
+		[] { return bit_array_true(); },
+		[](bool v) { return bit_array_val(v); });
+MDP_CATCH_VOID
+}
+
+int32_t mdp_host_pl_remove(int32_t crop) { MDP_TRY
+	// Default UI's own: one undo step, then foobar2000's removal (which moves the focus itself).
+	return remove_selected(*playlist_manager::get(), pfc::infinite_size, crop != 0,
+		playlist_lock::filter_remove, [] { return 1; }, false);
+MDP_CATCH(-2)
+}
+
+int32_t mdp_host_pl_copy(int32_t cut) { MDP_TRY
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size) return 0;
+	// foobar2000's own data object: its private format for other playlists and UIs, and the files
+	// for Explorer, as Default UI's and Columns UI's Copy put there.
+	auto copy = [&]() -> int32_t {
+		metadb_handle_list items;
+		pm->playlist_get_selected_items(pl, items);
+		if (items.get_count() == 0) return 0;
+		pfc::com_ptr_t<IDataObject> obj = ole_interaction::get()->create_dataobject(items);
+		if (obj.is_empty() || FAILED(OleSetClipboard(obj.get_ptr()))) return -2;
+		return 1;
+	};
+	if (!cut) return copy();
+	// The lock is asked before anything is copied; one undo step, then the removal.
+	return remove_selected(*pm, pfc::infinite_size, false, playlist_lock::filter_remove, copy, true);
+MDP_CATCH(-2)
+}
+
+extern "C++" {
+// The clipboard's data object when foobar2000 can read items from it, else empty.
+static pfc::com_ptr_t<IDataObject> clip_items() {
+	pfc::com_ptr_t<IDataObject> obj;
+	if (FAILED(OleGetClipboard(obj.receive_ptr())) || obj.is_empty()) return {};
+	DWORD effect = DROPEFFECT_COPY;
+	bool native = false;
+	if (FAILED(ole_interaction::get()->check_dataobject(obj, effect, native))) return {};
+	return obj;
+}
+
+} // extern "C++"
+
+int32_t mdp_host_pl_can_paste(void) { MDP_TRY
+	return clip_items().is_valid() ? 1 : 0;
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_pl_paste(void) { MDP_TRY
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size) return 0;
+	if (pm->playlist_lock_get_filter_mask(pl) & playlist_lock::filter_add) return -1;
+	auto obj = clip_items();
+	if (obj.is_empty()) return 0;
+	const t_size at = paste_at(pm->playlist_get_focus_item(pl), pm->playlist_get_item_count(pl));
+	const GUID target = playlist_manager_v5::get()->playlist_get_guid(pl);
+	playlist_incoming_item_filter_v2::get()->process_dropped_files_async(
+		obj.get_ptr(), playlist_incoming_item_filter_v2::op_flag_delay_ui, core_api::get_main_window(),
+		insert_notify(target, at));
+	return 1;
+MDP_CATCH(-2)
+}
+
+int32_t mdp_host_pl_undo(int32_t redo) { MDP_TRY
+	auto pm = playlist_manager::get();
+	if (!has_active_playlist()) return 0;
+	return (redo ? pm->activeplaylist_redo_restore() : pm->activeplaylist_undo_restore()) ? 1 : 0;
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_pl_queue(int32_t* items, int32_t* places, int32_t cap) { MDP_TRY
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size) return 0;
+	pfc::list_t<t_playback_queue_item> q;
+	pm->queue_get_contents(q);
+	if (q.get_count() == 0) return 0;
+	return queue_marks(q.get_ptr(), q.get_count(), pl, items, places, cap);
+MDP_CATCH(0)
 }
 
 // ---- the playlists: the tabs and the manager (Phase 3, D-037) ------------------------------------
@@ -951,12 +1060,10 @@ MDP_CATCH(-1)
 }
 uint32_t mdp_host_pls_locks(int32_t i) { MDP_TRY
 	if (!pls_valid(i)) return 0;
-	const t_uint32 mask = playlist_manager::get()->playlist_lock_get_filter_mask((t_size)i);
-	uint32_t out = 0;
-	if (mask & playlist_lock::filter_rename) out |= MDP_PLS_NO_RENAME;
-	if (mask & playlist_lock::filter_remove_playlist) out |= MDP_PLS_NO_REMOVE;
-	if (mask & playlist_lock::filter_add) out |= MDP_PLS_NO_ADD;
-	return out;
+	auto pm = playlist_manager::get();
+	const t_uint32 mask = pm->playlist_lock_get_filter_mask((t_size)i);
+	return pls_lock_bits(pm->playlist_lock_is_present((t_size)i), (mask & playlist_lock::filter_rename) != 0,
+		(mask & playlist_lock::filter_remove_playlist) != 0, (mask & playlist_lock::filter_add) != 0);
 MDP_CATCH(0)
 }
 void mdp_host_pls_activate(int32_t i) { MDP_TRY
@@ -1016,6 +1123,62 @@ int32_t mdp_host_pls_send(int32_t target) { MDP_TRY
 MDP_CATCH(-1)
 }
 
+int32_t mdp_host_pls_lock_name(int32_t i, char* buf, int32_t cap) { MDP_TRY
+	if (!buf || cap <= 0 || !pls_valid(i)) return -1;
+	pfc::string8 name;
+	if (!playlist_manager::get()->playlist_lock_query_name((t_size)i, name)) return -1;
+	return copy_out(name.c_str(), utf8_cut(name.c_str(), name.length(), (size_t)(cap - 1)), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_lock_show(int32_t i) { MDP_TRY
+	if (!pls_valid(i)) return 0;
+	return playlist_manager::get()->playlist_lock_show_ui((t_size)i) ? 1 : 0;
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_recycled_count(void) { MDP_TRY
+	return pls_recycled_listed(playlist_manager_v3::get()->recycler_get_count());
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_recycled(int32_t i, uint32_t* id, char* buf, int32_t cap) { MDP_TRY
+	if (!id || !buf || cap <= 0 || i < 0) return -1;
+	auto pm = playlist_manager_v3::get();
+	if (i >= pls_recycled_listed(pm->recycler_get_count())) return -1;
+	pfc::string8 name;
+	pm->recycler_get_name((t_size)i, name);
+	*id = pm->recycler_get_id((t_size)i);
+	return copy_out(name.c_str(), utf8_cut(name.c_str(), name.length(), (size_t)(cap - 1)), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_restore(uint32_t id) { MDP_TRY
+	auto pm = playlist_manager_v3::get();
+	// By id, not by place: a removal between the menu's read and the click moves the places.
+	const t_size at = pm->recycler_find_by_id(id);
+	if (at == pfc::infinite_size) return 0;
+	pm->recycler_restore(at);
+	return 1;
+MDP_CATCH(0)
+}
+void mdp_host_pls_recycled_clear(void) { MDP_TRY
+	playlist_manager_v3::get()->recycler_purge(bit_array_true());
+MDP_CATCH_VOID
+}
+int32_t mdp_host_pls_save(int32_t i) { MDP_TRY
+	if (!pls_valid(i)) return 0;
+	metadb_handle_list items;
+	playlist_manager::get()->playlist_get_all_items((t_size)i, items);
+	if (items.get_count() == 0) return 0;
+	return standard_commands::context_save_playlist(items, contextmenu_item::caller_playlist_manager) ? 1 : 0;
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_save_all(void) { MDP_TRY
+	return standard_commands::main_save_all_playlists() ? 1 : 0;
+MDP_CATCH(0)
+}
+int32_t mdp_host_pls_load(void) { MDP_TRY
+	return standard_commands::main_load_playlist() ? 1 : 0;
+MDP_CATCH(0)
+}
+
 void mdp_host_pl_context_select(int32_t first, int32_t count) { MDP_TRY
 	// With no active playlist the count is 0, which only the clear plan acts on, and the clear does
 	// nothing without a playlist: exactly "nothing changes".
@@ -1048,6 +1211,30 @@ void mdp_host_pl_context_select(int32_t first, int32_t count) { MDP_TRY
 	}
 MDP_CATCH_VOID
 }
+static unsigned ctx_flags(int32_t view) {
+	return contextmenu_manager::flag_show_shortcuts |
+		(view == MDP_CTX_FULL ? contextmenu_manager::flag_view_full : contextmenu_manager::flag_view_reduced);
+}
+// Flattens a built context menu and keeps it under the current generation: the row count, 0 when
+// it has none (nothing kept). Throws on the SDK's errors, so its caller's guard leaves nothing kept.
+static int32_t ctx_keep(service_ptr_t<contextmenu_manager> m, std::chrono::steady_clock::time_point t0,
+	const char* what, uint32_t* gen) {
+	contextmenu_node* root = m->get_root();
+	if (!root || static_cast<int>(root->get_type()) != k_sdk_group) return 0;
+	std::vector<ctx_row> rows;
+	const bool cut = ctx_flatten(root, 0, rows);
+	if (rows.empty()) return 0;
+	if (cut) console::info("mdplay: the menu was cut at its row or depth limit");
+	{
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		mdplay_timing("mdplay timing: %s %zu rows %.2f ms", what, rows.size(), ms);
+	}
+	// Only here, so anything thrown on the way leaves nothing kept.
+	g_ctx = m;
+	g_ctx_rows = std::move(rows);
+	*gen = g_ctx_gen;
+	return (int32_t)g_ctx_rows.size();
+}
 int32_t mdp_host_ctx_build(int32_t view, uint32_t* gen) { MDP_TRY
 	if (!gen) return -1;
 	*gen = 0;
@@ -1058,23 +1245,25 @@ int32_t mdp_host_ctx_build(int32_t view, uint32_t* gen) { MDP_TRY
 	if (!has_active_playlist()) return 0;
 	const auto t0 = std::chrono::steady_clock::now();
 	auto m = contextmenu_manager::g_create();
-	m->init_context_playlist(contextmenu_manager::flag_show_shortcuts |
-		(view == MDP_CTX_FULL ? contextmenu_manager::flag_view_full : contextmenu_manager::flag_view_reduced));
-	contextmenu_node* root = m->get_root();
-	if (!root || static_cast<int>(root->get_type()) != k_sdk_group) return 0;
-	std::vector<ctx_row> rows;
-	const bool cut = ctx_flatten(root, 0, rows);
-	if (rows.empty()) return 0;
-	if (cut) console::info("mdplay: the menu was cut at its row or depth limit");
-	{
-		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-		mdplay_timing("mdplay timing: ctx_build %zu rows %.2f ms", rows.size(), ms);
-	}
-	// Only here, so anything thrown on the way leaves nothing kept.
-	g_ctx = m;
-	g_ctx_rows = std::move(rows);
-	*gen = g_ctx_gen;
-	return (int32_t)g_ctx_rows.size();
+	m->init_context_playlist(ctx_flags(view));
+	return ctx_keep(m, t0, "ctx_build", gen);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pls_ctx_build(int32_t i, int32_t view, uint32_t* gen) { MDP_TRY
+	if (!gen) return -1;
+	*gen = 0;
+	ctx_release();
+	g_ctx_gen = ctx_gen_next(g_ctx_gen);
+	if (!pls_valid(i)) return 0;
+	const auto t0 = std::chrono::steady_clock::now();
+	metadb_handle_list items;
+	playlist_manager::get()->playlist_get_all_items((t_size)i, items);
+	if (items.get_count() == 0) return 0;
+	// What Default UI's tabs and playlist manager ask for (D-080): the playlist's items with the
+	// manager as the caller, so a component's items for a playlist (foo_librespot's Detach) show.
+	auto m = contextmenu_manager::g_create();
+	m->init_context_ex(items, ctx_flags(view), contextmenu_item::caller_playlist_manager);
+	return ctx_keep(m, t0, "pls_ctx_build", gen);
 MDP_CATCH(-1)
 }
 int32_t mdp_host_mm_count(void) { MDP_TRY
@@ -1214,6 +1403,7 @@ struct art_reply {
 	bool ok = false;
 	std::vector<uint8_t> rgba;  // w * h * 4 bytes, rows packed
 	int32_t w = 0, h = 0;
+	int32_t kind = 0;           // the kind of picture found (D-120)
 	size_t bytes = 0;           // the picture's own size, for the timing line
 	double fetch_ms = 0;        // open + query
 	double total_ms = 0;        // everything the job did
@@ -1224,6 +1414,7 @@ struct art_t {
 	art_results results;                         // every id the UI may still ask about
 	std::map<int32_t, metadb_handle_ptr> items;  // the handle per waiting id
 	std::map<int32_t, int32_t> sizes;            // the size per waiting id
+	std::map<int32_t, std::vector<int32_t>> kinds;  // the kinds to try per waiting id (none: front)
 	int32_t last_id = 0;                         // the last id handed out (0: none yet)
 	bool running = false;                        // one job at a time
 	std::shared_ptr<abort_callback_impl> abort;  // the running job's, to cancel it
@@ -1233,7 +1424,17 @@ static art_t g_art;
 
 static void art_start();
 static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
-	std::shared_ptr<abort_callback_impl> abort, uint32_t job);
+	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint32_t job);
+
+// The SDK's identifier of each mdp_art_kind (D-120).
+static const GUID& art_kind_guid(int32_t kind) {
+	switch (kind) {
+	case MDP_ART_BACK: return album_art_ids::cover_back;
+	case MDP_ART_DISC: return album_art_ids::disc;
+	case MDP_ART_ARTIST: return album_art_ids::artist;
+	default: return album_art_ids::cover_front;
+	}
+}
 
 static double ms_since(std::chrono::steady_clock::time_point t0) {
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1244,6 +1445,7 @@ static void art_forget(int32_t id) {
 	g_art.results.forget(id);
 	g_art.items.erase(id);
 	g_art.sizes.erase(id);
+	g_art.kinds.erase(id);
 }
 
 // A finished job, on the main thread. A job started before cancel_all, or replaced by a newer one,
@@ -1257,7 +1459,7 @@ static void art_complete(uint32_t job, std::shared_ptr<art_reply> reply) {
 		if (reply->ok && !reply->rgba.empty()) {
 			mdplay_timing("mdplay timing: art %zu bytes %dx%d %.2f ms (fetch %.2f ms)", reply->bytes,
 				reply->w, reply->h, reply->total_ms, reply->fetch_ms);
-			g_art.results.art(reply->id, std::move(reply->rgba), reply->w, reply->h);
+			g_art.results.art(reply->id, std::move(reply->rgba), reply->w, reply->h, reply->kind);
 		} else {
 			mdplay_timing("mdplay timing: art none %.2f ms", reply->total_ms);
 			g_art.results.none(reply->id);
@@ -1283,6 +1485,12 @@ static void art_start() {
 			size = it->second;
 			g_art.sizes.erase(it);
 		}
+		std::vector<int32_t> kinds;
+		if (auto it = g_art.kinds.find(id); it != g_art.kinds.end()) {
+			kinds = std::move(it->second);
+			g_art.kinds.erase(it);
+		}
+		if (kinds.empty()) kinds.push_back(MDP_ART_FRONT);
 		if (!item.is_valid() || size <= 0) {
 			if (g_art.results.has(id)) {
 				g_art.results.none(id);
@@ -1296,7 +1504,7 @@ static void art_start() {
 		const uint32_t job = ++g_art.job;
 		try {
 			fb2k::splitTask(pfc::thread::argWinPriority(THREAD_PRIORITY_BELOW_NORMAL),
-				[item, size, id, abort, job] { art_worker(item, size, id, abort, job); });
+				[item, size, id, kinds, abort, job] { art_worker(item, size, id, kinds, abort, job); });
 			return;
 		} catch (...) {
 			// No thread: the job answers no art rather than never.
@@ -1314,52 +1522,74 @@ static void art_start() {
 // It touches no globals: the handle, the size, the id and the abort pointer are its own, and the
 // result goes back through fb2k::inMainThread.
 static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
-	std::shared_ptr<abort_callback_impl> abort, uint32_t job) {
+	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint32_t job) {
 	auto reply = std::make_shared<art_reply>();
 	reply->id = id;
 	const auto t0 = std::chrono::steady_clock::now();
 	try {
 		std::vector<uint8_t> bytes;
+		std::vector<uint8_t> out;
+		int32_t w = 0, h = 0, found = -1;
+		double decode_ms = 0;
 		const auto t1 = std::chrono::steady_clock::now();
 		try {
 			// The album's first item, as the group's own key is read: foobar2000's rules for an
 			// embedded picture, a folder picture and other components' fallbacks all apply here.
+			// The kinds are tried in order and the first found that decodes is the answer
+			// (D-120): a missing one is not found, a broken one does not decode, and the next is
+			// tried.
 			metadb_handle_list items;
 			items.add_item(item);
 			pfc::list_t<GUID> ids;
-			ids.add_item(album_art_ids::cover_front);
+			for (int32_t k : kinds) ids.add_item(art_kind_guid(k));
 			auto inst = album_art_manager_v2::get()->open(items, ids, *abort);
 			if (inst.is_valid()) {
-				album_art_data_ptr data = inst->query(album_art_ids::cover_front, *abort);
-				if (data.is_valid()) {
-					const size_t n = data->get_size();
-					const void* p = data->get_ptr();
-					if (p && n > 0 && n <= k_art_bytes_max) {
-						const uint8_t* b = static_cast<const uint8_t*>(p);
-						bytes.assign(b, b + n);
+				auto fetch = [&](int32_t k) -> bool {
+					bytes.clear();
+					try {
+						album_art_data_ptr data = inst->query(art_kind_guid(k), *abort);
+						if (data.is_valid()) {
+							const size_t n = data->get_size();
+							const void* p = data->get_ptr();
+							if (p && n > 0 && n <= k_art_bytes_max) {
+								const uint8_t* b = static_cast<const uint8_t*>(p);
+								bytes.assign(b, b + n);
+							}
+						}
+					} catch (exception_album_art_not_found const&) {
 					}
-				}
+					return !bytes.empty();
+				};
+				auto decode = [&]() -> bool {
+					if (abort->is_aborting()) return false;
+					const auto td = std::chrono::steady_clock::now();
+					out.assign(static_cast<size_t>(size) * static_cast<size_t>(size) * 4, 0);
+					w = 0;
+					h = 0;
+					const bool ok =
+						mdp_ui_art_decode(bytes.data(), bytes.size(), size, out.data(), out.size(), &w, &h) &&
+						w > 0 && h > 0 && static_cast<size_t>(w) * static_cast<size_t>(h) * 4 <= out.size();
+					decode_ms += ms_since(td);
+					return ok;
+				};
+				found = art_first_shown(kinds.data(), static_cast<int32_t>(kinds.size()), fetch, decode);
 			}
 		} catch (exception_album_art_not_found const&) {
-			bytes.clear();
+			found = -1;
 		} catch (exception_aborted const&) {
 			throw;
 		} catch (...) {
-			bytes.clear();
+			found = -1;
 		}
-		reply->fetch_ms = ms_since(t1);
-		reply->bytes = bytes.size();
-		if (!bytes.empty() && !abort->is_aborting()) {
-			std::vector<uint8_t> out(static_cast<size_t>(size) * static_cast<size_t>(size) * 4);
-			int32_t w = 0, h = 0;
-			if (mdp_ui_art_decode(bytes.data(), bytes.size(), size, out.data(), out.size(), &w, &h) &&
-				w > 0 && h > 0 && static_cast<size_t>(w) * static_cast<size_t>(h) * 4 <= out.size()) {
-				out.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
-				reply->rgba = std::move(out);
-				reply->w = w;
-				reply->h = h;
-				reply->ok = true;
-			}
+		reply->fetch_ms = ms_since(t1) - decode_ms;
+		reply->bytes = found >= 0 ? bytes.size() : 0;
+		if (found >= 0 && !abort->is_aborting()) {
+			out.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+			reply->rgba = std::move(out);
+			reply->w = w;
+			reply->h = h;
+			reply->kind = found;
+			reply->ok = true;
 		}
 		reply->total_ms = ms_since(t0);
 		fb2k::inMainThread([job, reply] {
@@ -1380,8 +1610,10 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 	}
 }
 
-// Queues a job for `h` at `size` and starts the worker if none runs; the job's id.
-static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size) {
+// Queues a job for `h` at `size` (the front cover, or the `kinds` given, in the order to try them)
+// and starts the worker if none runs; the job's id.
+static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size,
+	std::vector<int32_t> kinds = {}) {
 	const int32_t id = art_id_next(g_art.last_id);
 	g_art.last_id = id;
 	g_art.results.running(id);
@@ -1394,6 +1626,7 @@ static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size) {
 	}
 	g_art.items[id] = h;
 	g_art.sizes[id] = size;
+	if (!kinds.empty()) g_art.kinds[id] = std::move(kinds);
 	const int32_t dropped = g_art.queue.push(id);
 	if (dropped) art_forget(dropped);
 	art_start();
@@ -1409,25 +1642,73 @@ int32_t mdp_host_art_request(int32_t item, int32_t size) { MDP_TRY
 	return art_enqueue(h, size);
 MDP_CATCH(0)
 }
-// The panes' track: the one playing (paused counts), or the active playlist's focused item.
-int32_t mdp_host_art_request_track(int32_t which, int32_t size) { MDP_TRY
-	if (!art_size_ok(size)) return 0;
+// The panes' track: the one playing (paused counts), or the active playlist's focused item. An
+// invalid handle when there is none or `which` is neither.
+static metadb_handle_ptr art_track(int32_t which) {
 	metadb_handle_ptr h;
 	if (which == MDP_ART_PLAYING) {
-		if (!playback_control::get()->get_now_playing(h)) return 0;
+		if (!playback_control::get()->get_now_playing(h)) return metadb_handle_ptr();
 	} else if (which == MDP_ART_FOCUS) {
-		if (!has_active_playlist()) return 0;
-		if (!playlist_manager::get()->activeplaylist_get_focus_item_handle(h)) return 0;
+		if (!has_active_playlist()) return metadb_handle_ptr();
+		if (!playlist_manager::get()->activeplaylist_get_focus_item_handle(h)) return metadb_handle_ptr();
 	} else {
-		return 0;
+		return metadb_handle_ptr();
 	}
+	return h;
+}
+int32_t mdp_host_art_request_track(int32_t which, int32_t size) { MDP_TRY
+	if (!art_size_ok(size)) return 0;
+	metadb_handle_ptr h = art_track(which);
 	if (!h.is_valid()) return 0;
 	return art_enqueue(h, size);
+MDP_CATCH(0)
+}
+int32_t mdp_host_art_request_track_kind(int32_t which, int32_t size, int32_t kind, int32_t step) { MDP_TRY
+	if (!art_size_ok(size)) return 0;
+	int32_t order[k_art_kinds] = {};
+	const int32_t n = art_kind_order(kind, step, order);
+	if (n <= 0) return 0;
+	metadb_handle_ptr h = art_track(which);
+	if (!h.is_valid()) return 0;
+	return art_enqueue(h, size, std::vector<int32_t>(order, order + n));
+MDP_CATCH(0)
+}
+
+// foobar2000's own picture viewer for `h`'s picture of `kind` (D-120): what Default UI's album art
+// element opens on a double click. The viewer loads the picture itself. Nothing for a path that is
+// not on this machine: looking beside it could reach the network (D-079).
+static int32_t art_view(metadb_handle_ptr const& h, int32_t kind) {
+	if (!h.is_valid() || kind < 0 || kind >= k_art_kinds) return 0;
+	if (filesystem::g_is_remote_or_unrecognized(h->get_path())) return 0;
+	fb2k::imageViewer::ptr viewer;
+	if (!fb2k::imageViewer::tryGet(viewer) || viewer.is_empty()) return 0;
+	metadb_handle_list items;
+	items.add_item(h);
+	viewer->load_and_show(core_api::get_main_window(), items, art_kind_guid(kind), 0);
+	return 1;
+}
+int32_t mdp_host_art_view_track(int32_t which, int32_t kind) { MDP_TRY
+	return art_view(art_track(which), kind);
+MDP_CATCH(0)
+}
+int32_t mdp_host_art_view_item(int32_t item, int32_t kind) { MDP_TRY
+	if (item < 0 || !has_active_playlist()) return 0;
+	auto pm = playlist_manager::get();
+	if ((t_size)item >= pm->activeplaylist_get_item_count()) return 0;
+	metadb_handle_ptr h;
+	if (!pm->activeplaylist_get_item_handle(h, (t_size)item)) return 0;
+	return art_view(h, kind);
 MDP_CATCH(0)
 }
 int32_t mdp_host_art_take(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h) { MDP_TRY
 	if (!rgba || !w || !h || cap <= 0) return -1;
 	return g_art.results.take(id, rgba, static_cast<size_t>(cap), w, h);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_art_take_kind(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h,
+	int32_t* kind) { MDP_TRY
+	if (!rgba || !w || !h || !kind || cap <= 0) return -1;
+	return g_art.results.take(id, rgba, static_cast<size_t>(cap), w, h, kind);
 MDP_CATCH(-1)
 }
 void mdp_host_art_cancel_all(void) { MDP_TRY
@@ -1441,6 +1722,7 @@ void mdp_host_art_cancel_all(void) { MDP_TRY
 	g_art.results.clear();
 	g_art.items.clear();
 	g_art.sizes.clear();
+	g_art.kinds.clear();
 MDP_CATCH_VOID
 }
 
@@ -1455,6 +1737,40 @@ void mdp_host_cmd(int32_t cmd) { MDP_TRY
 		break;
 	}
 MDP_CATCH_VOID
+}
+int32_t mdp_host_main_icon(int32_t size, uint8_t* rgba, int32_t cap) { MDP_TRY
+	if (size < 1 || size > 256 || !rgba || cap / 4 / size < size) return -1;
+	HICON icon = ui_control::get()->load_main_icon((unsigned)size, (unsigned)size);
+	if (!icon) return 0;
+	ICONINFO ii = {};
+	int32_t written = 0;
+	if (GetIconInfo(icon, &ii) && ii.hbmColor) {
+		BITMAP bm = {};
+		// Only an icon of the size asked for is read; another would need scaling here.
+		if (GetObject(ii.hbmColor, sizeof bm, &bm) && bm.bmWidth == size && bm.bmHeight == size) {
+			BITMAPINFO bi = {};
+			bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+			bi.bmiHeader.biWidth = size;
+			bi.bmiHeader.biHeight = -size; // top down
+			bi.bmiHeader.biPlanes = 1;
+			bi.bmiHeader.biBitCount = 32;
+			bi.bmiHeader.biCompression = BI_RGB;
+			const size_t px = (size_t)size * (size_t)size;
+			std::vector<uint8_t> color(px * 4), mask(px * 4);
+			HDC dc = GetDC(nullptr);
+			bool ok = dc && GetDIBits(dc, ii.hbmColor, 0, (UINT)size, color.data(), &bi, DIB_RGB_COLORS) == size;
+			bool masked = ok && ii.hbmMask
+				&& GetDIBits(dc, ii.hbmMask, 0, (UINT)size, mask.data(), &bi, DIB_RGB_COLORS) == size;
+			if (dc) ReleaseDC(nullptr, dc);
+			if (ok && icon_rgba(color.data(), masked ? mask.data() : nullptr, px, rgba))
+				written = size * size * 4;
+		}
+	}
+	if (ii.hbmColor) DeleteObject(ii.hbmColor);
+	if (ii.hbmMask) DeleteObject(ii.hbmMask);
+	DestroyIcon(icon);
+	return written;
+MDP_CATCH(0)
 }
 int32_t mdp_host_key(uint32_t vk) { MDP_TRY
 	return keyboard_shortcut_manager::get()->on_keydown_auto(vk) ? 1 : 0;
@@ -1602,6 +1918,15 @@ namespace {
 		}
 	};
 	static service_factory_single_t<mdplay_status_config> g_status_config;
+
+	// foobar2000's playback queue (D-085): the playlist view's queue marks are read again on this
+	// event only. Its own service, so it exists for the whole run; an event before the window
+	// exists reaches no app and is dropped.
+	class mdplay_queue_callback : public playback_queue_callback {
+	public:
+		void on_changed(t_change_origin) override { mdp_ui_event(MDP_EV_QUEUE, 0); }
+	};
+	static service_factory_single_t<mdplay_queue_callback> g_queue_callback;
 }
 
 // The playback order can be changed elsewhere (Playback menu, another component). There is no UI

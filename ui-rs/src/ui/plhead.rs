@@ -149,7 +149,7 @@ impl App {
         };
         self.menu = None;
         self.bar_menu = None;
-        self.pls_menu = None;
+        self.forget_pls_menu();
         self.tool_menu = None;
         self.pane_menu = false;
         self.ctx = Some(cascade);
@@ -169,6 +169,7 @@ impl App {
             checked: false,
             radio: false,
             sep_before: sep,
+            access: None,
             kind,
         };
         let any = self.playlist.count() > 1;

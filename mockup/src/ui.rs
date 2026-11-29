@@ -21,7 +21,7 @@ mod edit;
 /// them.
 mod dui {
     use crate::real::host::DuiElement;
-    use crate::real::layout::Slot;
+    use crate::real::layout::{Slot, Tab};
 
     #[derive(Default)]
     pub struct Hosted;
@@ -33,14 +33,30 @@ mod dui {
         pub fn catalog_read(&self) -> Option<&[DuiElement]> {
             None
         }
+        /// Nothing is saved for an instance (D-106), so a new one has nothing to forget.
+        pub fn new_instance(&mut self, _: &str) {}
     }
 
     pub fn slot_id(guid: &str) -> String {
         format!("dui.{guid}")
     }
 
+    /// Only asked of ids `slot_id` made from a catalogue, which here is empty.
+    pub fn guid_of(element: &str) -> Option<&str> {
+        element.strip_prefix("dui.")
+    }
+
     pub fn slot_title(_: &Hosted, slot: &Slot) -> String {
         slot.title().to_string()
+    }
+
+    /// The name a tab shows (D-103), as the real one gives it.
+    pub fn tab_title(h: &Hosted, tab: &Tab) -> String {
+        if let Some(n) = &tab.name {
+            return n.clone();
+        }
+        tab.first_element()
+            .map_or_else(String::new, |e| slot_title(h, &Slot::new(e)))
     }
 }
 /// MOCKUP: the Album art and Now playing panes' settings (D-076) are the real app's: the layout
@@ -71,6 +87,10 @@ mod layouts {
 
     impl super::App {
         pub(super) fn layouts_forget(&mut self) {}
+        /// No saved layouts and no hosted instances: nothing to forget (D-106).
+        pub(super) fn dui_prune(&mut self) {}
+        /// The banner's name field is the real one's: "Rename tab" asks nothing here (D-103).
+        pub(super) fn ask_tab_name(&mut self, _path: Vec<usize>, _i: usize) {}
         pub(super) fn layouts_accept_label(&self) -> Option<&'static str> {
             None
         }
@@ -99,6 +119,24 @@ impl App {
             self.reload_playlist();
             self.dirty = true;
         }
+    }
+
+    /// MOCKUP: the layout menu's "Hide tabs with one playlist" (D-132) only keeps its tick, as
+    /// there is no tab strip to hide (the real one is `ui/pltabs.rs`'s).
+    pub fn set_hide_single_tab(&mut self, on: bool) {
+        self.playlists.hide_single = on;
+        self.dirty = true;
+    }
+}
+
+/// MOCKUP: what the shared `edit.rs` reads of the component's playlist tabs (D-037, D-132).
+struct Playlists {
+    hide_single: bool,
+}
+
+impl Playlists {
+    fn hides_single(&self) -> bool {
+        self.hide_single
     }
 }
 
@@ -412,6 +450,8 @@ pub struct App {
     hover_tab: Option<TabHit>,
     /// The playlist element in the layout slot named `playlist` (D-016).
     playlist: Playlist,
+    /// MOCKUP: no playlists' tab strip, only its menu choice (`Playlists` above).
+    playlists: Playlists,
     /// Whether the list keys go to the playlist: set by clicking or scrolling it, so a key press
     /// elsewhere keeps going to foobar2000's own shortcuts.
     playlist_keys: bool,
@@ -435,6 +475,8 @@ pub struct App {
     dui: dui::Hosted,
     /// The layout menu and the element it was opened on, apart from the playlist's `ctx`.
     edit_menu: Option<(ctxmenu::Cascade, String)>,
+    /// The tab the layout menu was opened on (D-103), kept by the shared `edit.rs`.
+    edit_tab: Option<(Vec<usize>, usize)>,
     edit_drag: Option<EditDrag>,
     confirm_reset: bool,
     edit_hover: Option<BannerBtn>,
@@ -500,6 +542,7 @@ impl App {
             hover_split: None,
             hover_tab: None,
             playlist: Playlist::default(),
+            playlists: Playlists { hide_single: true },
             playlist_keys: false,
             menu: None,
             ctx: None,
@@ -511,6 +554,7 @@ impl App {
             clipboard: None,
             dui: dui::Hosted,
             edit_menu: None,
+            edit_tab: None,
             edit_drag: None,
             confirm_reset: false,
             edit_hover: None,
@@ -2137,13 +2181,15 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, n)| {
+                // One order of several: the toolkit's radio dot, not a check, as ui-rs's (D-090).
                 Item::new(Choice::Order(i as i32), n.clone())
-                    .checked(i as i32 == self.st.order_active)
+                    .radio(i as i32 == self.st.order_active)
             })
-            .collect();
+            .collect::<Vec<_>>();
         // MOCKUP: flush under the field, so the two are drawn as one piece.
         self.menu = Some(
-            Menu::new(items, lay.order.x, lay.order.bottom(), false).with_look(style::menu_look()),
+            Menu::new_marked(items, lay.order.x, lay.order.bottom(), false)
+                .with_look(style::menu_look()),
         );
     }
 
@@ -2422,8 +2468,9 @@ fn paint_layout(
             SolvedKind::Tabs {
                 strip,
                 tabs,
-                content,
                 active,
+                inner,
+                ..
             },
         ) => {
             // MOCKUP: lit from above with depth, the active tab's top edge caught.
@@ -2433,7 +2480,7 @@ fn paint_layout(
             let hovered = hover_tab
                 .filter(|h| h.path.as_slice() == path.as_slice())
                 .map(|h| h.index);
-            for (i, (slot, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
+            for (i, (tab, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
                 let on = i == *active;
                 if on {
                     crate::style::active_tab(p, *r);
@@ -2449,7 +2496,8 @@ fn paint_layout(
                     12.0,
                     r.x + 10.0,
                     r.cy(),
-                    slot.title(),
+                    // MOCKUP: no hosted elements, so a default `Hosted` names the same.
+                    &crate::ui::dui::tab_title(&dui::Hosted, tab),
                     if on || hovered == Some(i) {
                         TEXT
                     } else {
@@ -2464,7 +2512,12 @@ fn paint_layout(
                 Rect::new(strip.x, strip.bottom() - hair, strip.w, hair),
                 LINE,
             );
-            element(p, t.children.get(*active), *content, cx);
+            // The active tab's own node, an element or a sub-layout (D-100).
+            if let Some(tab) = t.children.get(*active) {
+                path.push(*active);
+                paint_layout(p, &tab.node, inner, path, hover_tab, cx);
+                path.pop();
+            }
         }
         (
             Node::Split(sp),

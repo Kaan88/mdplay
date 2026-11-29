@@ -8,7 +8,9 @@
 use crate::host::{CTX_DEPTH_MAX, CtxKind, CtxRow};
 use mdshared_ui::gfx::{Painter, Rect};
 use mdshared_ui::glyph;
-use mdshared_ui::menu::{Entrance, Item, Look, Menu, escape_access, parse_access, row_span_with};
+use mdshared_ui::menu::{
+    Entrance, Item, Look, MarkedItem, Menu, escape_access, parse_access, row_span_with,
+};
 use mdshared_ui::theme::Palette;
 
 /// Two spaces of room on the right of a popup row, where the arrow is drawn: the shared menu
@@ -27,11 +29,14 @@ pub struct Node {
     pub hint: String,
     pub enabled: bool,
     pub checked: bool,
-    /// One of a group of choices (foobar2000's `flag_radiochecked`): it shows a dot, not a check,
-    /// when `checked` (D-063).
+    /// One of a group of choices (foobar2000's `flag_radiochecked`): it shows the toolkit's radio
+    /// dot, not a check, when `checked`, and a blank mark when not (D-063, D-090).
     pub radio: bool,
     /// A rule is drawn above this item.
     pub sep_before: bool,
+    /// An access key chosen for this item (an ASCII letter or digit it holds), taken before
+    /// the automatic ones so it is the same in every menu the item is in; `None`: automatic.
+    pub access: Option<u8>,
     pub kind: Entry,
 }
 
@@ -99,6 +104,7 @@ pub fn tree(rows: &[CtxRow]) -> Option<Level> {
             checked: row.checked,
             radio: row.radio,
             sep_before: *pending.get(d)?,
+            access: None,
             kind: if popup {
                 Entry::Sub(Level::default())
             } else {
@@ -155,24 +161,60 @@ fn split_label(name: &str) -> (String, String) {
 /// remembered in lower case, so `Copy` and `copy` do not both take `c`. Labels arrive with their
 /// `&` escaped, so a literal `&` is never chosen.
 pub fn auto_access(labels: &[String]) -> Vec<String> {
+    auto_access_with(labels, &[])
+}
+
+/// `auto_access` with some items' keys chosen (`fixed[i]`, an ASCII letter or digit): those are
+/// placed first, at a word start holding that key if there is one, else at its first place, and
+/// the others' keys are chosen around them as `auto_access` chooses. A chosen key the label does
+/// not hold, or one taken by an item before it, leaves that item to the automatic rule.
+pub fn auto_access_with(labels: &[String], fixed: &[Option<u8>]) -> Vec<String> {
     let mut used: Vec<u8> = Vec::new();
-    let mut out = Vec::with_capacity(labels.len());
-    for label in labels {
+    let mut at: Vec<Option<usize>> = vec![None; labels.len()];
+    for (i, label) in labels.iter().enumerate() {
+        let Some(k) = fixed
+            .get(i)
+            .copied()
+            .flatten()
+            .map(|k| k.to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if !k.is_ascii_alphanumeric() || used.contains(&k) {
+            continue;
+        }
+        // Every key but `k` counts as taken, so the rule's own search finds `k` alone.
+        let others: Vec<u8> = (0u8..=127).filter(|b| *b != k).collect();
         let bytes = label.as_bytes();
-        let key = word_start(bytes, &used).or_else(|| anywhere(bytes, &used));
-        match key {
-            Some(i) => {
-                used.push(bytes[i].to_ascii_lowercase());
-                let mut marked = String::with_capacity(label.len() + 1);
-                marked.push_str(label.get(..i).unwrap_or(""));
-                marked.push('&');
-                marked.push_str(label.get(i..).unwrap_or(""));
-                out.push(marked);
-            }
-            None => out.push(label.clone()),
+        if let Some(p) = word_start(bytes, &others).or_else(|| anywhere(bytes, &others)) {
+            used.push(k);
+            at[i] = Some(p);
         }
     }
-    out
+    for (i, label) in labels.iter().enumerate() {
+        if at[i].is_some() {
+            continue;
+        }
+        let bytes = label.as_bytes();
+        if let Some(p) = word_start(bytes, &used).or_else(|| anywhere(bytes, &used)) {
+            used.push(bytes[p].to_ascii_lowercase());
+            at[i] = Some(p);
+        }
+    }
+    labels
+        .iter()
+        .zip(at)
+        .map(|(label, p)| match p {
+            Some(p) => {
+                let mut marked = String::with_capacity(label.len() + 1);
+                marked.push_str(label.get(..p).unwrap_or(""));
+                marked.push('&');
+                marked.push_str(label.get(p..).unwrap_or(""));
+                marked
+            }
+            None => label.clone(),
+        })
+        .collect()
 }
 
 fn takeable(b: u8, used: &[u8]) -> bool {
@@ -377,7 +419,14 @@ impl Cascade {
         let Some(o) = self.open.get_mut(k) else {
             return;
         };
-        let items = std::mem::take(&mut o.menu.items);
+        // The rows keep their kind of mark: a radio row stays one (D-090).
+        let radios: Vec<bool> = (0..o.menu.items.len())
+            .map(|i| o.menu.is_radio(i))
+            .collect();
+        let items = std::mem::take(&mut o.menu.items)
+            .into_iter()
+            .zip(radios)
+            .map(|(item, radio)| marked(item, radio));
         let hover = o.menu.hover;
         let mut menu = make(items, x, y, right, above, cues, self.look);
         menu.hover = hover;
@@ -800,42 +849,41 @@ impl Cascade {
     }
 }
 
-/// The dot a chosen radio item shows (D-063): a filled circle about 6 px across at the menu's
-/// 14 px, drawn as three rings the stroke closes (the glyphs are stroked, not filled). The
-/// shared menu has no radio mark, so it is the item's icon, which the menu draws in the column
-/// its checks take when nothing else in the menu is checked, else in the icons' column after it.
-pub const RADIO_DOT: &str = "M5.2 8a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0-5.6 0zM6.5 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM7.5 8a.5 .5 0 1 0 1 0a.5 .5 0 1 0-1 0z";
-
-/// `item` as one of a group of choices: the dot when `on`, nothing when off. Never the check
-/// mark, which is a toggle's (D-063).
-pub fn radio<T>(item: Item<T>, on: bool) -> Item<T> {
-    if on { item.icon(RADIO_DOT) } else { item }
+/// `item` as one of a group of choices when `radio`: the toolkit's radio mark, a dot in the
+/// accent in the check column when `item.checked`, blank when not; never the check mark, which
+/// is a toggle's (D-063, D-090). Otherwise the item as it is, a toggle or a plain command.
+pub fn marked<T>(item: Item<T>, radio: bool) -> MarkedItem<T> {
+    if radio {
+        let on = item.checked;
+        item.radio(on)
+    } else {
+        item.into()
+    }
 }
 
 /// The items of one level as the shared menu takes them: the id is the node index, the label
 /// carries its access key, a popup reserves the arrow's room in its hint column.
-fn items_of(level: &Level) -> Vec<Item<usize>> {
+fn items_of(level: &Level) -> Vec<MarkedItem<usize>> {
     let escaped: Vec<String> = level
         .nodes
         .iter()
         .map(|n| escape_access(&n.label))
         .collect();
-    let labels = auto_access(&escaped);
+    let fixed: Vec<Option<u8>> = level.nodes.iter().map(|n| n.access).collect();
+    let labels = auto_access_with(&escaped, &fixed);
+    let dots = radio_rows(&level.nodes);
     level
         .nodes
         .iter()
         .zip(labels)
+        .zip(dots)
         .enumerate()
-        .map(|(i, (node, label))| {
+        .map(|(i, ((node, label), radio))| {
             // A popup with nothing under it cannot be opened: it is shown disabled.
             let empty = matches!(&node.kind, Entry::Sub(sub) if sub.nodes.is_empty());
             let mut item = Item::new(i, label).enabled(node.enabled && !empty);
             if node.checked {
-                item = if node.radio {
-                    radio(item, true)
-                } else {
-                    item.checked(true)
-                };
+                item = item.checked(true);
             }
             if node.sep_before {
                 item = item.sep();
@@ -846,15 +894,38 @@ fn items_of(level: &Level) -> Vec<Item<usize>> {
                 Entry::Command(_) => node.hint.clone(),
                 Entry::Sub(_) => ARROW_HINT.to_string(),
             };
-            item
+            marked(item, radio)
         })
         .collect()
+}
+
+/// Which rows of a level carry the toolkit's radio mark: a radio row whose group has a chosen
+/// row. A group is a run of radio rows, ended by a rule or a row that is not one. The toolkit
+/// keeps the check column for any radio row, chosen or not; a group with nothing chosen (Layouts
+/// after a divider drag, a size not in the list) reserves no column, as before D-090.
+fn radio_rows(nodes: &[Node]) -> Vec<bool> {
+    let mut out = vec![false; nodes.len()];
+    let mut i = 0;
+    while i < nodes.len() {
+        if !nodes[i].radio {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < nodes.len() && nodes[end].radio && !nodes[end].sep_before {
+            end += 1;
+        }
+        let chosen = nodes[i..end].iter().any(|n| n.checked);
+        out[i..end].fill(chosen);
+        i = end;
+    }
+    out
 }
 
 /// One menu, made the one way every level is made and rebuilt: it reads access keys, draws their
 /// underlines only when `cues`, and stands on its anchor when `above`.
 fn make(
-    items: Vec<Item<usize>>,
+    items: impl IntoIterator<Item = MarkedItem<usize>>,
     x: f32,
     y: f32,
     right: bool,
@@ -862,7 +933,7 @@ fn make(
     cues: bool,
     look: Look,
 ) -> Menu<usize> {
-    let mut menu = Menu::new(items, x, y, right)
+    let mut menu = Menu::new_marked(items, x, y, right)
         .access_keys(true)
         .with_look(look);
     menu.set_access_visible(cues);

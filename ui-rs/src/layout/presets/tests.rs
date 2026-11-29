@@ -120,3 +120,13 @@ fn the_list_refuses_malformed_text_without_panicking() {
         "line ends of either kind"
     );
 }
+
+#[test]
+fn a_saved_layout_with_an_option_this_version_does_not_know_still_reads() {
+    // As the branch build of D-080 wrote a layout with Lock reordering in it.
+    let text = "mdplay-layouts 1\npreset Wide\n(mdplay-layout 2\n  (order-locked)\n  \
+        (slot playlist)\n)\npreset Other\n(mdplay-layout 1 (slot playlist))\n";
+    let p = Presets::parse(text).expect("the list reads");
+    assert_eq!(p.names(), ["Wide", "Other"]);
+    assert_eq!(p.layout(0), Some(wide()));
+}

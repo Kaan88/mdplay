@@ -57,7 +57,15 @@ fn strip_key(vk: u32) -> Option<KeyName> {
 fn stack_paths(root: &Node) -> Vec<Vec<usize>> {
     fn walk(node: &Node, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
         match node {
-            Node::Tabs(_) => out.push(path.clone()),
+            Node::Tabs(t) => {
+                out.push(path.clone());
+                // A stack inside the shown tab's sub-layout (D-100).
+                if let Some(c) = t.children.get(t.active) {
+                    path.push(t.active);
+                    walk(&c.node, path, out);
+                    path.pop();
+                }
+            }
             Node::Split(sp) => {
                 for (i, child) in sp.children.iter().enumerate() {
                     path.push(i);
@@ -92,7 +100,7 @@ impl App {
     }
 
     /// The strip the keyboard is on, if it is on one.
-    fn focused_strip(&self) -> Option<FocusId> {
+    pub(super) fn focused_strip(&self) -> Option<FocusId> {
         self.focus.focused().filter(|f| *f != FocusId::List)
     }
 
@@ -209,14 +217,7 @@ impl App {
 
     /// A tab stack's active tab and its number of tabs.
     fn stack_state(&self, path: &[usize]) -> Option<(usize, usize)> {
-        let mut node = self.lay.root();
-        for &i in path {
-            node = match node {
-                Node::Split(sp) => sp.children.get(i)?,
-                _ => return None,
-            };
-        }
-        match node {
+        match crate::layout::node_at(self.lay.root(), path)? {
             Node::Tabs(t) => Some((t.active, t.children.len())),
             _ => None,
         }

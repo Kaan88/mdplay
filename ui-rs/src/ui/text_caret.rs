@@ -35,7 +35,8 @@ impl App {
                 return None;
             }
             if f.colour_open().is_some() {
-                return (self.look_picker_focus == super::lookform::PickerFocus::Hex
+                // The form says which stop has the keyboard (D-090).
+                return (f.picker_focus() == Some(mdshared_ui::colour_picker::PickerFocus::Hex)
                     && f.picker_layout()
                         .is_some_and(|l| l.hex.w > 0.0 && l.hex.h > 0.0))
                 .then_some(Field::Hex);

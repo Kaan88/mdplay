@@ -483,12 +483,16 @@ fn the_layout_menu_offers_foobar2000s_elements_by_group_and_places_them() {
             "Console",
             "Properties",
             "Playlists",
-            "Playback visualisation"
+            "Empty",
+            "Playback visualisation",
+            "Utility"
         ],
-        "mdplay's own free ones, then a submenu per group; the Console in use is left out"
+        "mdplay's own free ones (the empty element always, D-104), then a submenu per group; \
+         mdplay's Console in use is left out, foobar2000's Console in use is offered again \
+         as another instance (D-101)"
     );
-    assert!(replace.nodes[3].sep_before);
-    let vis = sub(&replace.nodes[3]);
+    assert!(replace.nodes[4].sep_before);
+    let vis = sub(&replace.nodes[4]);
     let names: Vec<&str> = vis.nodes.iter().map(|n| n.label.as_str()).collect();
     assert_eq!(names, ["Peak meter", "Spectrum"]);
 
@@ -505,6 +509,11 @@ fn the_layout_menu_offers_foobar2000s_elements_by_group_and_places_them() {
     let before = a.lay.clone();
     a.edit_command("playlist", element_cmd(KIND_TAB, CATALOG.len() + 3));
     assert_eq!(a.lay, before);
+    // foobar2000's Console, already in the tree, is added as its instance 2, then 3 (D-101).
+    a.edit_command("playlist", element_cmd(KIND_TAB, CATALOG.len() + 2));
+    assert!(a.lay.contains(&format!("{}.2", slot(CONSOLE))));
+    a.edit_command("playlist", element_cmd(KIND_TAB, CATALOG.len() + 2));
+    assert!(a.lay.contains(&format!("{}.3", slot(CONSOLE))));
 }
 
 #[test]
@@ -632,8 +641,8 @@ fn the_playlists_menu_and_its_submenu_are_cut_out_of_the_elements() {
     a.paint();
     let top = a.ctx.as_ref().expect("the menu").menu(0).expect("a level");
     let top_bounds = top.drawn_bounds();
-    // Row 4 is Utilities (the rules fold away): open it.
-    let utilities = top.row_rect(4);
+    // Row 4 of foobar2000's is Utilities (the rules fold away), under mdplay's own: open it.
+    let utilities = top.row_rect(super::pledit::OWN_ROWS + 4);
     a.mouse_down(utilities.cx() as i32, utilities.cy() as i32);
     a.mouse_up(utilities.cx() as i32, utilities.cy() as i32);
     a.apply_actions();
@@ -821,4 +830,59 @@ fn turning_the_backdrop_on_with_nothing_hosted_asks_the_shim_nothing() {
     a.apply_look();
     a.sync_frost(&mut Dwm(true));
     assert!(dui_calls().is_empty());
+}
+
+#[test]
+fn the_seek_time_recuts_a_hosted_element_only_when_its_place_changes() {
+    // The seek bar's time moves with the pointer (D-131); over a hosted element its window is cut
+    // where the bubble is, and only again when the bubble moves (D-133).
+    let mut a = hosting(peak_layout());
+    fake::play(61.0, 245.0, false);
+    a.refresh();
+    a.paint();
+    a.dui_sync();
+    let solved = a.lay.solve(a.main_rect());
+    let mut want = Vec::new();
+    dui::wants(a.lay.root(), &solved, &mut want);
+    let pane = want
+        .iter()
+        .find(|w| w.shown)
+        .expect("the peak meter is hosted")
+        .rect;
+    let seek = a.geom().seek;
+    let track = seek.inset(6.0);
+    // Along the bar until the bubble lies over the element.
+    let mut x = track.x;
+    loop {
+        a.mouse_move(x as i32, seek.cy() as i32, false);
+        a.paint();
+        a.dui_sync();
+        let t = a.tip_drawn.expect("the seek time");
+        if t.x < pane.right() && pane.x < t.right() && t.y < pane.bottom() && pane.y < t.bottom() {
+            break;
+        }
+        x += 10.0;
+        assert!(
+            x < track.right(),
+            "the bubble never meets the element: {pane:?}"
+        );
+    }
+    assert!(a.popup_cuts().contains(&a.tip_drawn.expect("drawn")));
+    dui_calls();
+    // The same place again: no paint, no recut.
+    a.mouse_move(x as i32, seek.cy() as i32, false);
+    assert!(!a.dirty, "nothing changed");
+    a.paint();
+    a.dui_sync();
+    assert!(
+        dui_calls().is_empty(),
+        "the element's region is left as it is"
+    );
+    // Another place: one recut.
+    a.mouse_move((x + 7.0) as i32, seek.cy() as i32, false);
+    a.paint();
+    a.dui_sync();
+    let calls = dui_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].starts_with("dui_place"), "{calls:?}");
 }

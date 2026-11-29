@@ -30,6 +30,8 @@ use windows_sys::core::{GUID, HRESULT};
 
 use crate::HookProc;
 
+mod notify_icon;
+
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_CHAR: u32 = 0x0102;
 const WM_SYSCHAR: u32 = 0x0106;
@@ -115,6 +117,12 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static HOOK: Cell<Option<HookProc>> = const { Cell::new(None) };
     static HWND_MAIN: Cell<isize> = const { Cell::new(0) };
+    /// What minimize and close do and when the icon shows (D-110), as the look last said: read
+    /// by `WM_CLOSE` and `SC_MINIMIZE` even while the app is borrowed (D-114).
+    static WINDOW_LOOK: Cell<(crate::tray::WindowClose, crate::tray::TrayShow)> =
+        const { Cell::new((crate::tray::WindowClose::Exits, crate::tray::TrayShow::WhenHidden)) };
+    /// Explorer's `TaskbarCreated` broadcast, registered at `create` (D-114).
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     /// Test mode only: a posted click is between its down and up. SetCapture makes Windows send a
     /// button-less WM_MOUSEMOVE from the real cursor position; while this is set such moves count
     /// as 'button held', as they would for a person holding the button.
@@ -130,7 +138,7 @@ thread_local! {
     /// foobar2000 events that arrived while the app was borrowed, one bit per kind (`latch`);
     /// `sync_window` delivers them on the next turn, so a lost EV_GROUPS cannot leave the view
     /// without its headers until some later change.
-    static PENDING_EVENTS: Cell<u8> = const { Cell::new(0) };
+    static PENDING_EVENTS: Cell<LatchBits> = const { Cell::new(0) };
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The cursor last put on the window, so a mouse move only calls SetCursor when it changed.
     static LAST_CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
@@ -1001,6 +1009,16 @@ fn run_actions() {
                 Action::PlAdd(paths, to) => {
                     host::pl_add_paths(&paths, to);
                 }
+                Action::PlSelectMod(..)
+                | Action::PlRemove(_)
+                | Action::PlCopy(_)
+                | Action::PlPaste
+                | Action::PlUndo(_) => {
+                    // The host call runs with the app unborrowed: its events come from inside it.
+                    if let Some((kind, answer)) = crate::ui::run_edit(&act) {
+                        with_app(|a| a.edit_done(kind, answer));
+                    }
+                }
                 Action::PlSort(col, desc) => {
                     // The order is `run_sort`'s, the one the tests run too (D-058).
                     let answer = crate::ui::run_sort(col, desc, deliver_latched, host::pl_sort);
@@ -1022,6 +1040,50 @@ fn run_actions() {
                 Action::PlsSend(i) => {
                     host::pls_send(i);
                 }
+                Action::PlsMenu(ask) => {
+                    // As CtxOpen: latched events first, then the build, with the app unborrowed
+                    // (the contents menu runs other components' code, D-080). Nothing is built
+                    // for a playlist foobar2000 no longer has at that index.
+                    deliver_latched();
+                    if let Some(data) = host::pls_menu_read_for(ask.named()) {
+                        let generation = data.contents.as_ref().map_or(0, |c| c.0);
+                        if !with_app(|a| a.show_pls_menu(&ask, data)).unwrap_or(false)
+                            && generation != 0
+                        {
+                            host::ctx_close(generation);
+                        }
+                    }
+                }
+                // foobar2000's dialogs and a lock's own interface: modal, so mdplay lets go of the
+                // mouse first, as before any third-party command.
+                Action::PlsSave(_)
+                | Action::PlsSaveAll
+                | Action::PlsLoad
+                | Action::PlsLockShow(_) => {
+                    let hwnd = HWND_MAIN.get() as HWND;
+                    if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
+                        unsafe { ReleaseCapture() };
+                    }
+                    match act {
+                        Action::PlsSave(i) => {
+                            host::pls_save(i);
+                        }
+                        Action::PlsSaveAll => {
+                            host::pls_save_all();
+                        }
+                        Action::PlsLoad => {
+                            host::pls_load();
+                        }
+                        Action::PlsLockShow(i) => {
+                            host::pls_lock_show(i);
+                        }
+                        _ => {}
+                    }
+                }
+                Action::PlsRestore(id) => {
+                    host::pls_restore(id);
+                }
+                Action::PlsRecycledClear => host::pls_recycled_clear(),
                 Action::ShowNowPlaying => {
                     // A drag, a rename or Layout Editing Mode holds the view: no playlist is
                     // switched under the user's hands and nothing is shown (D-050).
@@ -1050,8 +1112,19 @@ fn run_actions() {
                     // sync_window would otherwise deliver it after the menu opened and close it.
                     deliver_latched();
                     if let Some((generation, rows)) = host::ctx_build(full)
-                        && !with_app(|a| a.show_context_menu(generation, rows, x, y, keyboard))
-                            .unwrap_or(false)
+                        // Read with the app free: the clipboard can pump sent messages, which
+                        // reach the window procedure (D-087).
+                        && let can_paste = host::pl_can_paste()
+                        && !with_app(|a| {
+                            a.show_context_menu(
+                                generation,
+                                crate::ui::with_own_rows(rows, can_paste),
+                                x,
+                                y,
+                                keyboard,
+                            )
+                        })
+                        .unwrap_or(false)
                     {
                         host::ctx_close(generation);
                     }
@@ -1111,6 +1184,14 @@ fn run_actions() {
                 }
                 Action::LookFile(save) => look_file(save),
                 Action::LayoutFile(save) => layout_file(save),
+                Action::ArtView(v) => {
+                    // foobar2000's viewer window opens: mdplay lets go of the mouse first (D-120).
+                    let hwnd = HWND_MAIN.get() as HWND;
+                    if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
+                        unsafe { ReleaseCapture() };
+                    }
+                    v.open();
+                }
                 Action::Frame(on) => {
                     CUSTOM_FRAME.set(on);
                     let hwnd = HWND_MAIN.get() as HWND;
@@ -1152,7 +1233,11 @@ fn sync_timer() {
 
 /// The event kinds that are latched, in the order they are delivered: the playlist first, since
 /// it re-reads everything the others do.
-const LATCHED: [(i32, f64); 8] = [
+/// The latch's bits, one per entry of `LATCHED`, in `PENDING_EVENTS`.
+type LatchBits = u16;
+const _: () = assert!(LATCHED.len() <= LatchBits::BITS as usize);
+
+const LATCHED: [(i32, f64); 9] = [
     (host::EV_PLAYLIST, 0.0),
     (host::EV_GROUPS, 0.0),
     (host::EV_SELECTION, 0.0),
@@ -1164,6 +1249,8 @@ const LATCHED: [(i32, f64); 8] = [
     (host::EV_PLAYLISTS, 0.0),
     (host::EV_STATUS_TOTAL, 0.0),
     (host::EV_STATUS_FLAGS, 0.0),
+    // The queue's marks are read again only after its event (D-085).
+    (host::EV_QUEUE, 0.0),
 ];
 
 /// Remembers an event the app could not take now. Selection focus has its own slot; other values
@@ -1217,10 +1304,19 @@ fn pass_key(dialog: bool, vk: u32, mods: crate::ui::Mods) -> Passed {
     }
     if with_app(|a| a.key_unclaimed(vk, mods)).unwrap_or(false) {
         // Held, its repeats would reach what it opened (and Ctrl+Shift+P closes the palette).
-        SWALLOW.set(Some(vk));
+        // Only then: a held Delete or Ctrl+Z repeats as Default UI's list does (D-085).
+        if with_app(opened_a_popup).unwrap_or(false) {
+            SWALLOW.set(Some(vk));
+        }
         return Passed::Own;
     }
     Passed::Nobody
+}
+
+/// Whether a key of mdplay's own opened something its repeats would reach: the palette, asked for
+/// or open, or another popup.
+fn opened_a_popup(a: &mut App) -> bool {
+    a.palette_open() || a.popup_open() || a.pending.iter().any(|x| matches!(x, Action::PaletteOpen))
 }
 
 /// Delivers the events that arrived while the app was borrowed; still borrowed (or no app),
@@ -1525,6 +1621,11 @@ fn sync_window() {
         sync_frame(hwnd as HWND, disarm.filter(|_| is_visible()));
     }
     with_app(|a| a.sync_frost(&mut mdshared_ui::frost::WindowSystem(Some(hwnd))));
+    // The notification area icon up or down, its tooltip and menu as they now are (D-110).
+    if let Some(look) = with_app(|a| a.window_look()) {
+        WINDOW_LOOK.set(look);
+    }
+    notify_icon::sync(hwnd as HWND);
     // Borrowed (re-entrant call): leave the title and repaint to the next sync.
     let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
         return;
@@ -1733,6 +1834,16 @@ pub fn create(hook: Option<HookProc>) -> isize {
         windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         register_drop_target(hwnd);
         sync_window();
+        // The notification area icon, when the look wants one at start, is made after `init`
+        // returns (D-110).
+        PostMessageW(hwnd, notify_icon::WM_TRAY, notify_icon::READY, 0);
+        // Explorer starting again is heard here, so the icon is made anew (D-114); allowed
+        // through the message filter, so an elevated foobar2000 hears it from Explorer too.
+        let taskbar = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        TASKBAR_CREATED.set(taskbar);
+        if taskbar != 0 {
+            ChangeWindowMessageFilterEx(hwnd, taskbar, MSGFLT_ALLOW, std::ptr::null_mut());
+        }
         hwnd as isize
     }
 }
@@ -1795,6 +1906,8 @@ pub fn destroy() {
             if OLE_OWNED.take() {
                 OleUninitialize();
             }
+            // The notification area icon goes with the window (D-110).
+            notify_icon::shutdown();
             HWND_MAIN.set(0);
             DestroyWindow(hwnd as HWND);
         }
@@ -1808,23 +1921,50 @@ pub fn activate() {
     if hwnd.is_null() {
         return;
     }
-    if offscreen() {
-        return;
-    }
+    use crate::tray::ActivateStep;
+    // Hidden to the notification area: shown again from there (D-110).
+    let step = crate::tray::activate_step(
+        notify_icon::is_hidden(),
+        offscreen(),
+        unsafe { IsIconic(hwnd) } != 0,
+        unsafe { IsWindowVisible(hwnd) } != 0,
+    );
     unsafe {
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-        } else if IsWindowVisible(hwnd) == 0 {
-            ShowWindow(hwnd, SW_SHOW);
+        match step {
+            ActivateStep::FromIcon => notify_icon::restore(hwnd),
+            ActivateStep::Nothing => {}
+            ActivateStep::Restore => {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+            ActivateStep::Show => {
+                ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+            }
+            ActivateStep::Front => {
+                SetForegroundWindow(hwnd);
+            }
         }
-        SetForegroundWindow(hwnd);
     }
 }
 
+/// What `WM_CLOSE` does, from the look as last read: never from the app, which a re-entrant
+/// close finds borrowed (D-114).
+fn close_route() -> crate::tray::CloseRoute {
+    crate::tray::close_route(WINDOW_LOOK.get().0)
+}
+
+/// Whether the minimize button hides the window to the icon, read as `close_route` is.
+fn minimize_hides() -> bool {
+    WINDOW_LOOK.get().0.minimize_hides()
+}
+
+/// foobar2000's `hide`: the window hides to the notification area (D-110, replacing D-066's
+/// minimize), or minimizes when the shell takes no icon.
 pub fn hide() {
     let hwnd = HWND_MAIN.get() as HWND;
     if !hwnd.is_null() {
-        unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+        notify_icon::hide_to_tray(hwnd);
     }
 }
 
@@ -2320,6 +2460,11 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             if wp as u32 == SIZE_MINIMIZED {
                 sync_frame(hwnd, None);
+                // Minimized by Win+M or Win+Down, which send no SC_MINIMIZE: hidden to the icon
+                // after the minimize is done, when minimize hides (D-114).
+                if minimize_hides() {
+                    unsafe { PostMessageW(hwnd, notify_icon::WM_TRAY, notify_icon::MINIMIZED, 0) };
+                }
             }
             // Minimized or restored: the timer follows (sync_timer).
             sync_window();
@@ -2849,9 +2994,27 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 }
             }
         }
+        notify_icon::WM_TRAY => {
+            notify_icon::message(hwnd, wp);
+            Some(0)
+        }
+        // Minimize hides to the notification area when the look says so (D-110).
+        WM_SYSCOMMAND if (wp & 0xFFF0) as u32 == SC_MINIMIZE && minimize_hides() => {
+            notify_icon::hide_to_tray(hwnd);
+            Some(0)
+        }
         WM_CLOSE => {
-            // Closing the main window quits foobar2000; the core then calls shutdown().
-            host::cmd(host::CMD_EXIT);
+            // Close hides to the notification area when the look says so (D-110); otherwise
+            // closing the main window quits foobar2000, and the core then calls shutdown().
+            match close_route() {
+                crate::tray::CloseRoute::Hide => notify_icon::hide_to_tray(hwnd),
+                crate::tray::CloseRoute::Exit => host::cmd(host::CMD_EXIT),
+            }
+            Some(0)
+        }
+        // Explorer started again: the icon is made anew (D-114).
+        m if m != 0 && m == TASKBAR_CREATED.get() => {
+            notify_icon::taskbar_created(hwnd);
             Some(0)
         }
         WM_EXITSIZEMOVE => {
@@ -3040,6 +3203,23 @@ unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap, cuts: &[[i32; 4]], paint: 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn close_and_minimize_follow_the_look_while_the_app_cannot_be_read() {
+        use crate::tray::{CloseRoute, TrayShow, WindowClose};
+        // No app to read, as when the close comes re-entrantly with the app borrowed: "Close
+        // hides" still hides, never exits foobar2000 (D-114).
+        assert!(with_app(|_| ()).is_none());
+        WINDOW_LOOK.set((WindowClose::CloseHides, TrayShow::WhenHidden));
+        assert_eq!(close_route(), CloseRoute::Hide);
+        assert!(!minimize_hides());
+        WINDOW_LOOK.set((WindowClose::MinimizeHides, TrayShow::Always));
+        assert_eq!(close_route(), CloseRoute::Exit);
+        assert!(minimize_hides());
+        WINDOW_LOOK.set((WindowClose::Exits, TrayShow::WhenHidden));
+        assert_eq!(close_route(), CloseRoute::Exit);
+        assert!(!minimize_hides());
+    }
     use super::*;
 
     /// The modifiers of a mouse message come from its wParam: MK_SHIFT and MK_CONTROL, never Alt.
@@ -3681,6 +3861,77 @@ mod tests {
             let w = a.2 - a.0;
             mdshared_ui::frost::key_out(key, b, w, (0, 0, w, a.3 - a.1));
         }
+    }
+
+    thread_local! {
+        /// What the fake's clipboard read saw of the app: free (true) or borrowed (false).
+        static CLIP_READ_FREE: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    fn note_clip_read() {
+        CLIP_READ_FREE.set(Some(APP.with(|a| a.try_borrow_mut().is_ok())));
+    }
+
+    #[test]
+    fn the_clipboard_is_read_for_the_menu_with_the_app_free() {
+        take_latched();
+        install_app();
+        crate::host::fake::fake_menu();
+        crate::host::fake::with(|h| {
+            h.clip = vec!["X".into()];
+            h.on_can_paste = Some(note_clip_read);
+        });
+        CLIP_READ_FREE.set(None);
+        with_app(|a| {
+            a.pending.push(Action::CtxOpen {
+                x: 40.0,
+                y: 40.0,
+                full: false,
+                keyboard: false,
+            })
+        });
+        run_actions();
+        assert_eq!(CLIP_READ_FREE.get(), Some(true), "read outside with_app");
+        assert!(with_app(|a| a.popup_open()).unwrap_or(false));
+        APP.with(|a| *a.borrow_mut() = None);
+    }
+
+    #[test]
+    fn every_latched_kind_is_kept_and_delivered_once() {
+        take_latched();
+        // Each alone comes back alone: a bit past the latch's width would wrap onto another's.
+        for &(kind, value) in LATCHED.iter() {
+            latch(kind, value);
+            assert_eq!(take_latched(), [(kind, value)], "its own bit");
+        }
+        for &(kind, value) in LATCHED.iter() {
+            latch(kind, value);
+        }
+        assert_eq!(take_latched(), LATCHED, "each kind once");
+        assert!(take_latched().is_empty());
+    }
+
+    #[test]
+    fn a_held_editing_key_repeats_and_the_palettes_key_does_not() {
+        install_app();
+        with_app(|a| {
+            a.mouse_down(500, 200);
+            a.mouse_up(500, 200);
+        });
+        run_actions();
+        SWALLOW.set(None);
+        assert_eq!(pass_key(false, 0x2E, crate::ui::Mods::NONE), Passed::Own);
+        assert_eq!(SWALLOW.get(), None, "Delete's repeats remove again");
+        with_app(|a| a.pending.clear());
+        crate::host::fake::fake_main_menus();
+        assert_eq!(pass_key(false, 0x50, CTRL_SHIFT), Passed::Own);
+        assert_eq!(
+            SWALLOW.get(),
+            Some(0x50),
+            "the palette's opener is held off"
+        );
+        SWALLOW.set(None);
+        APP.with(|a| *a.borrow_mut() = None);
     }
 
     fn install_app() {

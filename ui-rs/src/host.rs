@@ -25,6 +25,7 @@ unsafe extern "C" {
         buf: *mut c_char,
         cap: i32,
     ) -> i32;
+    fn mdp_host_format_own(script: *const c_char, slot: i32, buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_status_total(count: *mut i32, seconds: *mut f64) -> i32;
     fn mdp_host_status_flags() -> u32;
     fn mdp_host_pl_count() -> i32;
@@ -48,6 +49,14 @@ unsafe extern "C" {
     fn mdp_host_pl_play(index: i32);
     fn mdp_host_pl_context_select(first: i32, count: i32);
     fn mdp_host_pl_move_selection(to: i32) -> i32;
+    // Editing the playlist (D-085).
+    fn mdp_host_pl_select_mod(first: i32, count: i32, mode: i32, focus: i32);
+    fn mdp_host_pl_remove(crop: i32) -> i32;
+    fn mdp_host_pl_copy(cut: i32) -> i32;
+    fn mdp_host_pl_can_paste() -> i32;
+    fn mdp_host_pl_paste() -> i32;
+    fn mdp_host_pl_undo(redo: i32) -> i32;
+    fn mdp_host_pl_queue(items: *mut i32, places: *mut i32, cap: i32) -> i32;
     // Sort the active playlist by a column's script (D-058).
     fn mdp_host_pl_sort(script: *const c_char, descending: i32) -> i32;
     fn mdp_host_pl_add_paths(paths: *const c_char, count: i32, to: i32) -> i32;
@@ -63,6 +72,17 @@ unsafe extern "C" {
     fn mdp_host_pls_remove(i: i32) -> i32;
     fn mdp_host_pls_move(from: i32, to: i32) -> i32;
     fn mdp_host_pls_send(target: i32) -> i32;
+    // The playlists' menu (D-080).
+    fn mdp_host_pls_ctx_build(i: i32, view: i32, generation: *mut u32) -> i32;
+    fn mdp_host_pls_lock_name(i: i32, buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_pls_lock_show(i: i32) -> i32;
+    fn mdp_host_pls_recycled_count() -> i32;
+    fn mdp_host_pls_recycled(i: i32, id: *mut u32, buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_pls_restore(id: u32) -> i32;
+    fn mdp_host_pls_recycled_clear();
+    fn mdp_host_pls_save(i: i32) -> i32;
+    fn mdp_host_pls_save_all() -> i32;
+    fn mdp_host_pls_load() -> i32;
     fn mdp_host_ctx_build(view: i32, generation: *mut u32) -> i32;
     fn mdp_host_ctx_row(
         i: i32,
@@ -83,7 +103,20 @@ unsafe extern "C" {
     fn mdp_host_art_request_track(which: i32, size: i32) -> i32;
     fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
     fn mdp_host_art_cancel_all();
+    // The kinds of picture and foobar2000's own viewer (D-120).
+    fn mdp_host_art_request_track_kind(which: i32, size: i32, kind: i32, step: i32) -> i32;
+    fn mdp_host_art_take_kind(
+        id: i32,
+        rgba: *mut u8,
+        cap: i32,
+        w: *mut i32,
+        h: *mut i32,
+        kind: *mut i32,
+    ) -> i32;
+    fn mdp_host_art_view_track(which: i32, kind: i32) -> i32;
+    fn mdp_host_art_view_item(item: i32, kind: i32) -> i32;
     fn mdp_host_cmd(cmd: i32);
+    fn mdp_host_main_icon(size: i32, rgba: *mut u8, cap: i32) -> i32;
     fn mdp_host_key(vk: u32) -> i32;
     fn mdp_host_cfg_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_cfg_set(value: *const c_char);
@@ -116,6 +149,18 @@ unsafe extern "C" {
         cap: i32,
     ) -> i32;
     fn mdp_host_dui_create(handle: u32, guid: *const c_char) -> i32;
+    // Another instance of an element, and an element's saved settings (D-101, D-102).
+    fn mdp_host_dui_create_instance(handle: u32, guid: *const c_char, instance: u32) -> i32;
+    fn mdp_host_dui_config_get(guid: *const c_char, instance: u32, buf: *mut u8, cap: i32) -> i32;
+    fn mdp_host_dui_create_with(
+        handle: u32,
+        guid: *const c_char,
+        instance: u32,
+        data: *const u8,
+        len: i32,
+    ) -> i32;
+    fn mdp_host_dui_config_drop(guid: *const c_char, instance: u32) -> i32;
+    fn mdp_host_dui_config_prune(keep: *const c_char) -> i32;
     #[allow(clippy::too_many_arguments)]
     fn mdp_host_dui_place(
         handle: u32,
@@ -186,6 +231,10 @@ pub const EV_PLAYLISTS: i32 = 12;
 pub const PLS_NO_RENAME: u32 = 1;
 pub const PLS_NO_REMOVE: u32 = 2;
 pub const PLS_NO_ADD: u32 = 4;
+/// A component's lock is on the playlist, whatever it refuses (D-080).
+pub const PLS_LOCKED: u32 = 8;
+/// Removed playlists the menu lists at most, `MDP_PLS_RECYCLED_MAX`.
+pub const PLS_RECYCLED_MAX: usize = 64;
 /// A hosted element asked to be shown (D-039); the value is its handle.
 pub const EV_DUI_ACTIVATE: i32 = 13;
 /// The playing item's info or stream title changed: the item is the same one, so what is drawn is
@@ -193,6 +242,8 @@ pub const EV_DUI_ACTIVATE: i32 = 13;
 pub const EV_TRACK_INFO: i32 = 14;
 pub const EV_STATUS_TOTAL: i32 = 15;
 pub const EV_STATUS_FLAGS: i32 = 16;
+/// foobar2000's playback queue changed: the queue marks are read again (D-085).
+pub const EV_QUEUE: i32 = 17;
 /// Elements the shim lists at most, `MDP_DUI_MAX`.
 pub const DUI_MAX: usize = 256;
 /// Bytes an element's name or group may take, its NUL included, `MDP_DUI_NAME_MAX`.
@@ -358,6 +409,81 @@ pub fn dui_create(handle: u32, guid: &str) -> DuiMade {
         0 => DuiMade::Not,
         _ => DuiMade::Failed,
     }
+}
+
+/// Instance `instance` (2 or more) of element `guid`, with that instance's own saved settings
+/// (D-101). Instance 1 is `dui_create`'s.
+pub fn dui_create_instance(handle: u32, guid: &str, instance: u32) -> DuiMade {
+    let g = c(guid);
+    match unsafe { mdp_host_dui_create_instance(handle, g.as_ptr(), instance) } {
+        1 => DuiMade::Made,
+        0 => DuiMade::Not,
+        _ => DuiMade::Failed,
+    }
+}
+
+/// The most bytes of an element's settings read back (D-102): a layout file carries no more.
+pub const DUI_CONFIG_MAX: usize = crate::layout::MAX_SETTING;
+
+/// What instance `instance` of element `guid` would start from (D-102): a live one's settings
+/// as it gives them now, else the ones saved for it. `None` when there are none, or they are
+/// over `DUI_CONFIG_MAX`.
+pub fn dui_config_get(guid: &str, instance: u32) -> Option<Vec<u8>> {
+    let g = c(guid);
+    let mut buf = vec![0u8; DUI_CONFIG_MAX];
+    let n = unsafe {
+        mdp_host_dui_config_get(
+            g.as_ptr(),
+            instance,
+            buf.as_mut_ptr(),
+            DUI_CONFIG_MAX as i32,
+        )
+    };
+    let n = usize::try_from(n).ok().filter(|n| *n <= DUI_CONFIG_MAX)?;
+    buf.truncate(n);
+    Some(buf)
+}
+
+/// Instance `instance` of element `guid` made with settings an import hands over (D-102,
+/// D-106): they become its saved settings only once the element was made with them.
+pub fn dui_create_with(handle: u32, guid: &str, instance: u32, data: &[u8]) -> DuiMade {
+    if data.len() > DUI_CONFIG_MAX {
+        return DuiMade::Not;
+    }
+    let g = c(guid);
+    match unsafe {
+        mdp_host_dui_create_with(
+            handle,
+            g.as_ptr(),
+            instance,
+            data.as_ptr(),
+            data.len() as i32,
+        )
+    } {
+        1 => DuiMade::Made,
+        0 => DuiMade::Not,
+        _ => DuiMade::Failed,
+    }
+}
+
+/// Forgets instance `instance` (2 or more) of element `guid`'s saved settings (D-106): a new
+/// instance of that number starts from the element's default. Whether there were any.
+pub fn dui_config_drop(guid: &str, instance: u32) -> bool {
+    let g = c(guid);
+    unsafe { mdp_host_dui_config_drop(g.as_ptr(), instance) == 1 }
+}
+
+/// Forgets the saved settings of every instance past the first that `keep` (each `(guid,
+/// instance)` some kept layout names) does not name (D-106). How many went; `None` refused.
+pub fn dui_config_prune(keep: &[(&str, u32)]) -> Option<usize> {
+    let text = keep
+        .iter()
+        .filter(|(_, n)| *n >= 2)
+        .map(|(g, n)| format!("{g}.{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let t = c(&text);
+    usize::try_from(unsafe { mdp_host_dui_config_prune(t.as_ptr()) }).ok()
 }
 
 /// A rect in physical pixels of the client area: x, y, w, h.
@@ -551,6 +677,20 @@ pub fn format_playing(script: &str) -> Option<String> {
 pub fn format_status(script: &str, fallback: bool) -> Option<String> {
     let s = c(script);
     read(|b, cap| unsafe { mdp_host_format_status(s.as_ptr(), i32::from(fallback), b, cap) })
+}
+
+/// The look's own scripts, each compiled in a slot of its own in the shim, so a draft typed in
+/// the Look dialog never pushes a column's script out of the shared cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnScript {
+    Title = 0,
+    Tooltip = 1,
+}
+
+/// `script` formatted against the playing track in its own slot; None when nothing plays.
+pub fn format_own(script: &str, slot: OwnScript) -> Option<String> {
+    let s = c(script);
+    read(|b, cap| unsafe { mdp_host_format_own(s.as_ptr(), slot as i32, b, cap) })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -749,6 +889,105 @@ pub fn pl_move_selection(to: usize) -> bool {
     i32::try_from(to).is_ok_and(|t| unsafe { mdp_host_pl_move_selection(t) } == 1)
 }
 
+/// How `pl_select_mod` changes the selection (`mdp_sel_mode`, D-085).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelMode {
+    /// The range becomes the whole selection.
+    Replace = 0,
+    /// The range is selected, the rest kept: Ctrl+Shift+click, Shift on a header, Select all.
+    Add = 1,
+    /// The range is selected when none of it is, else cleared; the rest kept: Ctrl+click.
+    Toggle = 2,
+}
+
+/// Changes the selection of `count` items from `first` by `mode` and focuses `focus` (one of
+/// them; `None` leaves the focus where it is), as Default UI's list does with Ctrl and Shift
+/// (D-085). One host call.
+pub fn pl_select_mod(first: usize, count: usize, mode: SelMode, focus: Option<usize>) {
+    let focus = focus.map_or(Some(-1), |f| i32::try_from(f).ok());
+    if let (Ok(f), Some(i)) = (i32::try_from(first), focus) {
+        let n = i32::try_from(count).unwrap_or(i32::MAX);
+        unsafe { mdp_host_pl_select_mod(f, n, mode as i32, i) }
+    }
+}
+
+/// What an edit of the playlist came to (D-085).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edited {
+    /// Done (or, for a paste, started).
+    Done,
+    /// Nothing to do: nothing selected, nothing readable on the clipboard.
+    Nothing,
+    /// The playlist is locked against it: nothing changed.
+    Locked,
+    /// foobar2000 could not do it (the clipboard could not be set).
+    Failed,
+}
+
+fn edited(code: i32) -> Edited {
+    match code {
+        1 => Edited::Done,
+        0 => Edited::Nothing,
+        -1 => Edited::Locked,
+        _ => Edited::Failed,
+    }
+}
+
+/// Removes the active playlist's selection (`crop`: everything else), one undo step (D-085).
+pub fn pl_remove(crop: bool) -> Edited {
+    edited(unsafe { mdp_host_pl_remove(i32::from(crop)) })
+}
+
+/// Copies the selection to the clipboard in foobar2000's item format; `cut` removes it after, one
+/// undo step (D-085).
+pub fn pl_copy(cut: bool) -> Edited {
+    edited(unsafe { mdp_host_pl_copy(i32::from(cut)) })
+}
+
+/// Whether the clipboard holds something foobar2000 can paste as items.
+pub fn pl_can_paste() -> bool {
+    unsafe { mdp_host_pl_can_paste() == 1 }
+}
+
+/// Pastes the clipboard's items after the focused item, one undo step (D-085).
+pub fn pl_paste() -> Edited {
+    edited(unsafe { mdp_host_pl_paste() })
+}
+
+/// The active playlist's undo, or redo; true when a step was restored.
+pub fn pl_undo(redo: bool) -> bool {
+    unsafe { mdp_host_pl_undo(i32::from(redo)) == 1 }
+}
+
+/// The playback queue's entries in the active playlist: (item, place in the queue, 0 next), in
+/// queue order (D-085). The count is asked first, then that many read.
+pub fn pl_queue() -> Vec<(usize, usize)> {
+    let n = unsafe { mdp_host_pl_queue(std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+    let Ok(n) = usize::try_from(n) else {
+        return Vec::new();
+    };
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut items: Vec<i32> = Vec::new();
+    let mut places: Vec<i32> = Vec::new();
+    // The count is outside data: a wild one is refused rather than allowed to abort the process.
+    if items.try_reserve_exact(n).is_err() || places.try_reserve_exact(n).is_err() {
+        return Vec::new();
+    }
+    items.resize(n, -1);
+    places.resize(n, -1);
+    let cap = i32::try_from(n).unwrap_or(i32::MAX);
+    let got = unsafe { mdp_host_pl_queue(items.as_mut_ptr(), places.as_mut_ptr(), cap) };
+    let got = usize::try_from(got).unwrap_or(0).min(n);
+    items
+        .into_iter()
+        .zip(places)
+        .take(got)
+        .filter_map(|(i, p)| Some((usize::try_from(i).ok()?, usize::try_from(p).ok()?)))
+        .collect()
+}
+
 /// Hands foobar2000 dropped files or folders to add to the active playlist before item `to`; it
 /// reads them in the background and inserts them when done (D-036). A path with a NUL in it cannot
 /// be passed and is left out. True when the add was started.
@@ -821,6 +1060,84 @@ pub fn pls_move(from: usize, to: usize) -> bool {
 /// Adds copies of the active playlist's selection to the end of playlist `target`; true when added.
 pub fn pls_send(target: usize) -> bool {
     i32::try_from(target).is_ok_and(|t| unsafe { mdp_host_pls_send(t) } == 1)
+}
+
+/// What the playlists' menu shows beyond mdplay's own rows (D-080), read when it opens.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlsMenuData {
+    /// "<name> contents": foobar2000's menu for the playlist's items, kept by the shim under its
+    /// generation; `None` for no playlist, an empty one, or a build that failed.
+    pub contents: Option<(u32, Vec<CtxRow>)>,
+    /// The name of the lock on the playlist, if one is on it.
+    pub lock: Option<String>,
+    /// The removed playlists foobar2000 keeps to restore: id and name.
+    pub recycled: Vec<(u32, String)>,
+}
+
+/// `pls_menu_read` for the playlist a menu was asked for, `(index, name)` when it was clicked:
+/// `None`, with nothing built, when foobar2000's playlist at that index is no longer of that
+/// name (one was made, removed or moved before the menu could open, D-080).
+pub fn pls_menu_read_for(target: Option<(usize, &str)>) -> Option<PlsMenuData> {
+    if let Some((i, name)) = target {
+        let i32_i = i32::try_from(i).ok()?;
+        let now = read(|b, cap| unsafe { mdp_host_pls_name(i32_i, b, cap) })?;
+        if now != name {
+            return None;
+        }
+    }
+    Some(pls_menu_read(target.map(|(i, _)| i)))
+}
+
+/// Reads what the playlists' menu for playlist `target` (none: the empty part) shows. Builds the
+/// contents menu, which runs other components' code: never with the app borrowed.
+pub fn pls_menu_read(target: Option<usize>) -> PlsMenuData {
+    let target = target.and_then(|i| i32::try_from(i).ok());
+    let contents = target.and_then(|i| {
+        let mut generation: u32 = 0;
+        let n = unsafe { mdp_host_pls_ctx_build(i, CTX_REDUCED, &mut generation) };
+        read_kept(n, generation).filter(|(g, rows)| *g != 0 && !rows.is_empty())
+    });
+    let lock = target.and_then(|i| read(|b, cap| unsafe { mdp_host_pls_lock_name(i, b, cap) }));
+    let n = usize::try_from(unsafe { mdp_host_pls_recycled_count() })
+        .unwrap_or(0)
+        .min(PLS_RECYCLED_MAX);
+    let mut recycled = Vec::with_capacity(n);
+    for i in 0..n as i32 {
+        let mut id: u32 = 0;
+        match read(|b, cap| unsafe { mdp_host_pls_recycled(i, &mut id, b, cap) }) {
+            Some(name) => recycled.push((id, name)),
+            None => break,
+        }
+    }
+    PlsMenuData {
+        contents,
+        lock,
+        recycled,
+    }
+}
+/// Asks the lock on playlist `i` to show its own interface; true when it did.
+pub fn pls_lock_show(i: usize) -> bool {
+    i32::try_from(i).is_ok_and(|i| unsafe { mdp_host_pls_lock_show(i) } == 1)
+}
+/// Restores the removed playlist with foobar2000's id `id`; true when one was restored.
+pub fn pls_restore(id: u32) -> bool {
+    unsafe { mdp_host_pls_restore(id) == 1 }
+}
+/// Forgets every removed playlist.
+pub fn pls_recycled_clear() {
+    unsafe { mdp_host_pls_recycled_clear() }
+}
+/// Saves playlist `i` to a file through foobar2000's dialog; true when the command ran.
+pub fn pls_save(i: usize) -> bool {
+    i32::try_from(i).is_ok_and(|i| unsafe { mdp_host_pls_save(i) } == 1)
+}
+/// foobar2000's Save all playlists...; true when the command ran.
+pub fn pls_save_all() -> bool {
+    unsafe { mdp_host_pls_save_all() == 1 }
+}
+/// foobar2000's Load playlist...; true when the command ran.
+pub fn pls_load() -> bool {
+    unsafe { mdp_host_pls_load() == 1 }
 }
 
 /// The selection a right-click makes in the active playlist: `count` items from `first`, or
@@ -1011,8 +1328,110 @@ pub fn art_take(id: u32, buf: &mut [u8]) -> (Taken, u32, u32) {
 pub fn art_cancel_all() {
     unsafe { mdp_host_art_cancel_all() }
 }
+
+/// A track's pictures by kind (`mdp_art_kind`, D-120), in the order a click on the Album art
+/// pane cycles through them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ArtKind {
+    #[default]
+    Front = 0,
+    Back = 1,
+    Disc = 2,
+    Artist = 3,
+}
+
+impl ArtKind {
+    /// Every kind, in the cycle's order (`MDP_ART_KINDS` of them).
+    pub const ALL: [ArtKind; 4] = [
+        ArtKind::Front,
+        ArtKind::Back,
+        ArtKind::Disc,
+        ArtKind::Artist,
+    ];
+
+    /// The kind numbered `n` (`mdp_art_kind`); None out of range.
+    pub fn from_i32(n: i32) -> Option<ArtKind> {
+        usize::try_from(n)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+    }
+
+    /// The kind `step` places on in the cycle, wrapping.
+    pub fn offset(self, step: i32) -> ArtKind {
+        let n = Self::ALL.len() as i32;
+        Self::ALL[(self as i32 + step).rem_euclid(n) as usize]
+    }
+
+    /// Its name in the look's text.
+    pub fn name(self) -> &'static str {
+        match self {
+            ArtKind::Front => "front",
+            ArtKind::Back => "back",
+            ArtKind::Disc => "disc",
+            ArtKind::Artist => "artist",
+        }
+    }
+}
+
+/// Queues a fetch of `which` track's picture of `kind`, as `art_request_track` does for the front
+/// cover. `step` 0: that kind, else the front cover when the track has none of it; 1 or -1: the
+/// first the track has from `kind` on, forwards or backwards, wrapping (a cycle). The kind found
+/// comes with [`art_take_kind`].
+pub fn art_request_track_kind(which: ArtTrack, size: u32, kind: ArtKind, step: i32) -> Option<u32> {
+    let size = i32::try_from(size).ok()?;
+    let id = unsafe { mdp_host_art_request_track_kind(which as i32, size, kind as i32, step) };
+    u32::try_from(id).ok().filter(|id| *id != 0)
+}
+
+/// [`art_take`], and with a thumbnail the kind of picture it is.
+pub fn art_take_kind(id: u32, buf: &mut [u8]) -> (Taken, u32, u32, Option<ArtKind>) {
+    let (mut w, mut h, mut kind) = (0i32, 0i32, -1i32);
+    let code = i32::try_from(id)
+        .ok()
+        .map(|id| unsafe {
+            mdp_host_art_take_kind(
+                id,
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+                &mut w,
+                &mut h,
+                &mut kind,
+            )
+        })
+        .unwrap_or(-1);
+    let taken = match code {
+        1 | 0 => Taken::Done(code),
+        -2 => Taken::Running,
+        -3 => Taken::Small,
+        _ => Taken::Unknown,
+    };
+    let kind = (code == 1).then(|| ArtKind::from_i32(kind)).flatten();
+    (taken, w.max(0) as u32, h.max(0) as u32, kind)
+}
+
+/// Opens foobar2000's own picture viewer for `which` track's picture of `kind` (D-120); false
+/// when the shim did not (no such track, a path not on this machine, no viewer).
+pub fn art_view_track(which: ArtTrack, kind: ArtKind) -> bool {
+    unsafe { mdp_host_art_view_track(which as i32, kind as i32) != 0 }
+}
+
+/// Opens foobar2000's own picture viewer for item `item` of the active playlist (D-120).
+pub fn art_view_item(item: usize, kind: ArtKind) -> bool {
+    i32::try_from(item).is_ok_and(|i| unsafe { mdp_host_art_view_item(i, kind as i32) != 0 })
+}
 pub fn cmd(cmd: i32) {
     unsafe { mdp_host_cmd(cmd) }
+}
+/// foobar2000's main icon at `size` px square, for the notification area (D-110); None when it
+/// has none or it cannot be read.
+pub fn main_icon(size: u32) -> Option<mdshared_text::image::Image> {
+    let size = size.clamp(1, 256);
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let n = unsafe { mdp_host_main_icon(size as i32, rgba.as_mut_ptr(), rgba.len() as i32) };
+    if usize::try_from(n).ok() != Some(rgba.len()) {
+        return None;
+    }
+    mdshared_text::image::Image::new(size, size, rgba)
 }
 pub fn key(vk: u32) -> bool {
     unsafe { mdp_host_key(vk) != 0 }
@@ -1183,8 +1602,12 @@ pub mod fake {
         pub pl_groups_raw: Option<Vec<i32>>,
         /// The script `pl_groups` was last asked with.
         pub pl_group_script: String,
-        /// The playlist menu the shim last built: kind, depth, flags, command id, label.
+        /// The playlist menu `ctx_build` builds: kind, depth, flags, command id, label.
         pub ctx_rows: Vec<FakeRow>,
+        /// The rows of the menu kept in the shim's one slot, whichever build filled it (the
+        /// playlist's, a main menu, the palette, a playlist's contents): what `ctx_row` reads and
+        /// `ctx_run` runs. The builds' sources (`ctx_rows`, `mm_menus`, `pls_ctx`) are left as set.
+        pub ctx_slot: Vec<FakeRow>,
         /// Makes `ctx_build` answer -1 and keep nothing.
         pub ctx_build_fails: bool,
         /// Makes `ctx_row` answer -1 for that row.
@@ -1193,8 +1616,8 @@ pub mod fake {
         pub ctx_gen: u32,
         /// The kept menu's generation, if one is kept.
         pub ctx_kept: Option<u32>,
-        /// The main menus' titles, and each one's rows as `ctx_rows` holds them; `mm_build` copies
-        /// the menu asked for into `ctx_rows`, as the shim keeps either kind in the one slot.
+        /// The main menus' titles, and each one's rows as `ctx_rows` holds them; `mm_build` keeps
+        /// the menu asked for in `ctx_slot`, as the shim keeps either kind in the one slot.
         pub mm_titles: Vec<String>,
         pub mm_menus: Vec<Vec<FakeRow>>,
         /// The picture bytes each playlist item answers with (an album's first item carries its
@@ -1211,12 +1634,22 @@ pub mod fake {
         pub np_art: Option<Vec<u8>>,
         /// Every `art_request_track` made: (which, size, id).
         pub track_art_calls: Vec<(i32, i32, i32)>,
+        /// The pictures of other kinds than the front (D-120), by kind: the playing track's,
+        /// and each playlist item's. The front is `np_art` and `art` as before.
+        pub np_art_kinds: HashMap<i32, Vec<u8>>,
+        pub art_kinds: HashMap<(usize, i32), Vec<u8>>,
+        /// Every `art_request_track_kind` made: (which, size, kind, step, id).
+        pub kind_art_calls: Vec<(i32, i32, i32, i32, i32)>,
+        /// The kind each `art_request_track_kind` job found, by id.
+        pub art_found: HashMap<u32, i32>,
         /// Track jobs made under `art_pending`: running until it goes off.
         pub track_pending: Vec<u32>,
         /// What `format_playing` answers for a script, before the title text.
         pub np_texts: HashMap<String, String>,
         /// Every script `format_playing` was asked for, in order.
         pub formats: Vec<String>,
+        /// The scripts formatted in their own slots (`format_own`), with the slot.
+        pub own_formats: Vec<(i32, String)>,
         /// The next art job's id.
         pub art_next: u32,
         /// The jobs the fake holds: what each will answer when it is asked for.
@@ -1243,17 +1676,81 @@ pub mod fake {
         pub pls: Vec<PlaylistInfo>,
         pub pls_active: i32,
         pub pls_playing: i32,
+        /// Each playlist's contents menu (D-080), as `ctx_rows` holds a menu; a playlist with no
+        /// entry, or no items, has none. `pls_ctx_build` keeps it in `ctx_slot`.
+        pub pls_ctx: HashMap<usize, Vec<FakeRow>>,
+        /// The locks' names, by playlist.
+        pub pls_lock_names: HashMap<usize, String>,
+        /// The removed playlists foobar2000 keeps: id and the playlist as it was.
+        pub pls_recycled: Vec<(u32, PlaylistInfo)>,
         /// The UI elements foobar2000 offers (D-039): GUID text, name, group.
         pub dui: Vec<(String, String, String)>,
         /// GUIDs whose element fails when made (-1).
         pub dui_fails: Vec<String>,
         /// The hosted instances the fake holds: handle and GUID.
         pub dui_live: Vec<(u32, String)>,
+        /// The elements' saved settings: GUID, instance, bytes (D-102).
+        pub dui_configs: Vec<(String, u32, Vec<u8>)>,
+        /// What each live instance holds now, as the shim's elements do (D-106): handle,
+        /// instance, settings. Made from imported bytes, else the saved ones, else empty (its
+        /// default); saved into `dui_configs` when it is destroyed or its settings are read.
+        pub dui_held: Vec<(u32, u32, Vec<u8>)>,
+        /// Settings an element throws on when made with them: it is made from the next ones.
+        pub dui_rejects: Vec<Vec<u8>>,
         /// The audio the visualizer reads (D-144): played round and round, `per_read` frames a
         /// read; None while there is nothing.
         pub vis: Option<FakeVis>,
         /// Everything the UI asked of the host, as readable strings.
         pub calls: Vec<String>,
+        /// The active playlist is locked against removing and adding items (D-085).
+        pub pl_locked: bool,
+        /// What the fake clipboard holds: the copied items' titles (D-085). Never the system's.
+        pub clip: Vec<String>,
+        /// The playback queue's entries in the active playlist: (item, place) (D-085).
+        pub queue: Vec<(i32, i32)>,
+        /// Run (outside the fake's own borrow) whenever the clipboard is asked about: a test's
+        /// probe of where the read happens.
+        pub on_can_paste: Option<fn()>,
+    }
+
+    impl Host {
+        /// The shim's removal: 0 nothing selected (or a crop of everything), -1 locked, else the
+        /// selected items (or the others) go and the focus stays at its index, held in the list.
+        fn pl_remove(&mut self, crop: bool) -> i32 {
+            let n = self.pl.len();
+            self.pl_selected.resize(n, false);
+            let picked = self.pl_selected.iter().filter(|s| **s).count();
+            if picked == 0 || (crop && picked >= n) {
+                return 0;
+            }
+            if self.pl_locked {
+                return -1;
+            }
+            let keep: Vec<bool> = self.pl_selected.iter().map(|s| *s == crop).collect();
+            fn filter<T: Clone>(v: &mut Vec<T>, keep: &[bool]) {
+                if v.len() == keep.len() {
+                    *v = v
+                        .iter()
+                        .zip(keep)
+                        .filter(|(_, k)| **k)
+                        .map(|(x, _)| x.clone())
+                        .collect();
+                }
+            }
+            filter(&mut self.pl, &keep);
+            filter(&mut self.pl_selected, &keep);
+            for col in self.pl_cols.values_mut() {
+                filter(col, &keep);
+            }
+            if let Some(keys) = self.pl_keys.as_mut() {
+                filter(keys, &keep);
+            }
+            let left = self.pl.len() as i32;
+            if self.pl_focus >= left {
+                self.pl_focus = left - 1;
+            }
+            1
+        }
     }
 
     /// The fake's visualizer audio: interleaved samples read in turn, a loop.
@@ -1436,6 +1933,27 @@ pub mod fake {
         });
         if playing { put(&text, buf, cap) } else { -1 }
     }
+    pub unsafe fn mdp_host_format_own(
+        script: *const c_char,
+        slot: i32,
+        buf: *mut c_char,
+        cap: i32,
+    ) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let script = unsafe { CStr::from_ptr(script) }
+            .to_string_lossy()
+            .into_owned();
+        let (playing, text) = with(|h| {
+            h.own_formats.push((slot, script.clone()));
+            let t = h
+                .np_texts
+                .get(&script)
+                .cloned()
+                .unwrap_or_else(|| h.title_text.clone());
+            (h.state & 1 != 0, t)
+        });
+        if playing { put(&text, buf, cap) } else { -1 }
+    }
     pub unsafe fn mdp_host_format_status(
         script: *const c_char,
         _fallback: i32,
@@ -1485,6 +2003,10 @@ pub mod fake {
     }
     pub unsafe fn mdp_host_cmd(cmd: i32) {
         with(|h| h.calls.push(format!("cmd {cmd}")));
+    }
+    /// foobar2000's icon in the fake: none, so the notification area takes mdplay's own.
+    pub unsafe fn mdp_host_main_icon(_size: i32, _rgba: *mut u8, _cap: i32) -> i32 {
+        0
     }
     pub unsafe fn mdp_host_pl_count() -> i32 {
         with(|h| h.pl.len() as i32)
@@ -1935,7 +2457,10 @@ pub mod fake {
             if h.pls.len() == 1 || h.pls[k].locks & PLS_NO_REMOVE != 0 {
                 return 0;
             }
-            h.pls.remove(k);
+            // Kept to restore, as foobar2000's recycler keeps it, the newest first.
+            let gone = h.pls.remove(k);
+            let id = h.pls_recycled.iter().map(|(id, _)| *id).max().unwrap_or(0) + 1;
+            h.pls_recycled.insert(0, (id, gone));
             let last = h.pls.len() as i32 - 1;
             let after = |x: i32| match x {
                 x if x == i => -2,
@@ -1996,6 +2521,84 @@ pub mod fake {
             h.pls[t].items += k;
             1
         })
+    }
+
+    pub unsafe fn mdp_host_pls_ctx_build(i: i32, view: i32, generation: *mut u32) -> i32 {
+        let rows = with(|h| {
+            h.calls.push(format!("pls_ctx_build {i} {view}"));
+            pls_at(h, i)
+                .filter(|&k| h.pls[k].items > 0)
+                .and_then(|k| h.pls_ctx.get(&k).cloned())
+                .unwrap_or_default()
+        });
+        keep(rows, generation)
+    }
+    pub unsafe fn mdp_host_pls_lock_name(i: i32, buf: *mut c_char, cap: i32) -> i32 {
+        let name = with(|h| pls_at(h, i).and_then(|k| h.pls_lock_names.get(&k).cloned()));
+        match name {
+            Some(n) => put(&n, buf, cap),
+            None => -1,
+        }
+    }
+    pub unsafe fn mdp_host_pls_lock_show(i: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pls_lock_show {i}"));
+            i32::from(pls_at(h, i).is_some_and(|k| h.pls_lock_names.contains_key(&k)))
+        })
+    }
+    /// Not capped as the shim's is (`pure.h`'s `pls_recycled_listed`, tested by `pure_test`): the
+    /// wrapper's own cap is what a long list here tests.
+    pub unsafe fn mdp_host_pls_recycled_count() -> i32 {
+        with(|h| h.pls_recycled.len() as i32)
+    }
+    pub unsafe fn mdp_host_pls_recycled(i: i32, id: *mut u32, buf: *mut c_char, cap: i32) -> i32 {
+        let entry = with(|h| {
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| h.pls_recycled.get(i).cloned())
+        });
+        let Some((k, p)) = entry else {
+            return -1;
+        };
+        if id.is_null() {
+            return -1;
+        }
+        // SAFETY: the wrapper passes room for one id.
+        unsafe { id.write(k) };
+        put(&p.name, buf, cap)
+    }
+    /// As foobar2000 2.26's recycler did in the testbed: the playlist comes back at the end, and
+    /// the active one stays.
+    pub unsafe fn mdp_host_pls_restore(id: u32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pls_restore {id}"));
+            let Some(at) = h.pls_recycled.iter().position(|(k, _)| *k == id) else {
+                return 0;
+            };
+            let (_, p) = h.pls_recycled.remove(at);
+            h.pls.push(p);
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pls_recycled_clear() {
+        with(|h| {
+            h.calls.push("pls_recycled_clear".to_string());
+            h.pls_recycled.clear();
+        })
+    }
+    pub unsafe fn mdp_host_pls_save(i: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pls_save {i}"));
+            i32::from(pls_at(h, i).is_some_and(|k| h.pls[k].items > 0))
+        })
+    }
+    pub unsafe fn mdp_host_pls_save_all() -> i32 {
+        with(|h| h.calls.push("pls_save_all".to_string()));
+        1
+    }
+    pub unsafe fn mdp_host_pls_load() -> i32 {
+        with(|h| h.calls.push("pls_load".to_string()));
+        1
     }
 
     /// An add the fake finishes at once: each path's file name becomes an item's title, inserted
@@ -2147,6 +2750,120 @@ pub mod fake {
             id as i32
         })
     }
+    /// The shim's kind request (D-120): the kinds in `art_kind_order`'s order (the kind, then
+    /// the front; or all four from the kind, wrapping), the first the track has answering, as
+    /// `mdp_host_art_request_track` answers otherwise.
+    pub unsafe fn mdp_host_art_request_track_kind(
+        which: i32,
+        size: i32,
+        kind: i32,
+        step: i32,
+    ) -> i32 {
+        with(|h| {
+            let id = h.art_next;
+            h.art_next += 1;
+            h.kind_art_calls.push((which, size, kind, step, id as i32));
+            if size < 1 || size as u32 > ART_SIZE_MAX || !(0..4).contains(&kind) {
+                return 0;
+            }
+            let order: Vec<i32> = match step {
+                0 if kind == 0 => vec![0],
+                0 => vec![kind, 0],
+                1 | -1 => (0..4).map(|i| (kind + step * i).rem_euclid(4)).collect(),
+                _ => return 0,
+            };
+            let item = match which {
+                0 => {
+                    if h.state & 1 == 0 {
+                        return 0;
+                    }
+                    usize::try_from(h.pl_playing).ok()
+                }
+                1 => match usize::try_from(h.pl_focus).ok().filter(|i| *i < h.pl.len()) {
+                    Some(i) => Some(i),
+                    None => return 0,
+                },
+                _ => return 0,
+            };
+            let picture = |k: i32| -> Option<Vec<u8>> {
+                if k == 0 {
+                    if which == 0
+                        && let Some(b) = &h.np_art
+                    {
+                        return Some(b.clone());
+                    }
+                    return item.and_then(|i| h.art.get(&i).cloned());
+                }
+                if which == 0
+                    && let Some(b) = h.np_art_kinds.get(&k)
+                {
+                    return Some(b.clone());
+                }
+                item.and_then(|i| h.art_kinds.get(&(i, k)).cloned())
+            };
+            let found = order.iter().find_map(|k| {
+                picture(*k)
+                    .and_then(|b| crate::art::decode(&b, size as u32))
+                    .map(|d| (*k, d))
+            });
+            let result = match found {
+                Some((k, (px, w, hh))) => {
+                    h.art_found.insert(id, k);
+                    FakeArt::Art(px, w, hh)
+                }
+                None => FakeArt::None,
+            };
+            h.art_results.insert(id, result);
+            if h.art_pending {
+                h.track_pending.push(id);
+            }
+            id as i32
+        })
+    }
+    /// `mdp_host_art_take`, and the kind found (the front for a job that asked no kind).
+    pub unsafe fn mdp_host_art_take_kind(
+        id: i32,
+        rgba: *mut u8,
+        cap: i32,
+        out_w: *mut i32,
+        out_h: *mut i32,
+        kind: *mut i32,
+    ) -> i32 {
+        if kind.is_null() {
+            return -1;
+        }
+        let code = unsafe { mdp_host_art_take(id, rgba, cap, out_w, out_h) };
+        if code == 1 {
+            let k = with(|h| {
+                u32::try_from(id)
+                    .ok()
+                    .and_then(|id| h.art_found.remove(&id))
+                    .unwrap_or(0)
+            });
+            // SAFETY: checked non-null above; the caller passes a writable int.
+            unsafe { kind.write(k) };
+        }
+        code
+    }
+    /// The viewer opens for a track while it plays or is focused (D-120): noted in `calls`.
+    pub unsafe fn mdp_host_art_view_track(which: i32, kind: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("art_view_track {which} {kind}"));
+            let there = match which {
+                0 => h.state & 1 != 0,
+                1 => usize::try_from(h.pl_focus).is_ok_and(|i| i < h.pl.len()),
+                _ => false,
+            };
+            i32::from(there && (0..4).contains(&kind))
+        })
+    }
+    /// The viewer opens for an item of the active playlist (D-120): noted in `calls`.
+    pub unsafe fn mdp_host_art_view_item(item: i32, kind: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("art_view_item {item} {kind}"));
+            i32::from(usize::try_from(item).is_ok_and(|i| i < h.pl.len()) && (0..4).contains(&kind))
+        })
+    }
     pub unsafe fn mdp_host_art_take(
         id: i32,
         rgba: *mut u8,
@@ -2230,6 +2947,125 @@ pub mod fake {
             h.art_drop = false;
         });
     }
+    /// `mdp_host_pl_select_mod` as the shim's `select_playlist_mode` (D-085).
+    pub unsafe fn mdp_host_pl_select_mod(first: i32, count: i32, mode: i32, focus: i32) {
+        with(|h| {
+            h.calls
+                .push(format!("pl_select_mod {first} {count} {mode} {focus}"));
+            let n = h.pl.len() as i64;
+            if first < 0 || count <= 0 || !(0..=2).contains(&mode) || i64::from(first) >= n {
+                return;
+            }
+            h.pl_selected.resize(h.pl.len(), false);
+            let (s, e) = (
+                first as usize,
+                (i64::from(first) + i64::from(count)).min(n) as usize,
+            );
+            match mode {
+                0 => {
+                    for (i, v) in h.pl_selected.iter_mut().enumerate() {
+                        *v = i >= s && i < e;
+                    }
+                }
+                1 => h.pl_selected[s..e].iter_mut().for_each(|v| *v = true),
+                _ => {
+                    let on = !h.pl_selected[s..e].iter().any(|v| *v);
+                    h.pl_selected[s..e].iter_mut().for_each(|v| *v = on);
+                }
+            }
+            if focus >= 0 {
+                h.pl_focus = if (focus as usize) >= s && (focus as usize) < e {
+                    focus
+                } else {
+                    first
+                };
+            }
+        })
+    }
+    /// The shim's removal over the fake playlist: `pl_locked` refuses, nothing selected is nothing.
+    pub unsafe fn mdp_host_pl_remove(crop: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_remove {crop}"));
+            h.pl_remove(crop != 0)
+        })
+    }
+    pub unsafe fn mdp_host_pl_copy(cut: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_copy {cut}"));
+            h.pl_selected.resize(h.pl.len(), false);
+            let picked: Vec<String> =
+                h.pl.iter()
+                    .zip(&h.pl_selected)
+                    .filter(|(_, s)| **s)
+                    .map(|(t, _)| t.clone())
+                    .collect();
+            if picked.is_empty() {
+                return 0;
+            }
+            if cut != 0 && h.pl_locked {
+                return -1;
+            }
+            h.clip = picked;
+            if cut != 0 {
+                h.pl_remove(false);
+            }
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pl_can_paste() -> i32 {
+        if let Some(hook) = with(|h| h.on_can_paste) {
+            hook();
+        }
+        with(|h| {
+            h.calls.push("pl_can_paste".into());
+            i32::from(!h.clip.is_empty())
+        })
+    }
+    /// Inserts the fake clipboard after the focus (the end without one), selected, the first
+    /// focused, as the shim's paste does once foobar2000 has read it.
+    pub unsafe fn mdp_host_pl_paste() -> i32 {
+        with(|h| {
+            h.calls.push("pl_paste".into());
+            if h.pl_locked {
+                return -1;
+            }
+            if h.clip.is_empty() {
+                return 0;
+            }
+            let n = h.pl.len();
+            let at = usize::try_from(h.pl_focus).map_or(n, |f| if f < n { f + 1 } else { n });
+            h.pl_selected.resize(n, false);
+            h.pl_selected.iter_mut().for_each(|s| *s = false);
+            let clip = h.clip.clone();
+            for (k, t) in clip.iter().enumerate() {
+                h.pl.insert(at + k, t.clone());
+                h.pl_selected.insert(at + k, true);
+            }
+            h.pl_focus = at as i32;
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pl_undo(redo: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_undo {redo}"));
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pl_queue(items: *mut i32, places: *mut i32, cap: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_queue {cap}"));
+            if !items.is_null() && !places.is_null() {
+                for (k, (i, p)) in h.queue.iter().take(cap.max(0) as usize).enumerate() {
+                    // SAFETY: the wrapper passes `cap` slots in each array.
+                    unsafe {
+                        *items.add(k) = *i;
+                        *places.add(k) = *p;
+                    }
+                }
+            }
+            h.queue.len() as i32
+        })
+    }
     pub unsafe fn mdp_host_key(vk: u32) -> i32 {
         with(|h| {
             h.calls.push(format!("key {vk:#x}"));
@@ -2264,8 +3100,16 @@ pub mod fake {
         });
     }
     pub unsafe fn mdp_host_ctx_build(view: i32, generation: *mut u32) -> i32 {
-        with(|h| {
+        let rows = with(|h| {
             h.calls.push(format!("ctx_build {view}"));
+            h.ctx_rows.clone()
+        });
+        keep(rows, generation)
+    }
+    /// Every build's common part, as the shim's: a new generation, the slot released, then filled
+    /// with `rows` unless they are none (or `ctx_build_fails`).
+    fn keep(rows: Vec<FakeRow>, generation: *mut u32) -> i32 {
+        with(|h| {
             h.ctx_gen = h.ctx_gen.wrapping_add(1);
             if h.ctx_gen == 0 {
                 h.ctx_gen = 1;
@@ -2276,7 +3120,8 @@ pub mod fake {
                 // SAFETY: the wrapper passes room for one generation.
                 unsafe { generation.write(0) };
             }
-            if h.ctx_build_fails || h.ctx_rows.is_empty() {
+            h.ctx_slot.clear();
+            if h.ctx_build_fails || rows.is_empty() {
                 return if h.ctx_build_fails { -1 } else { 0 };
             }
             if !generation.is_null() {
@@ -2284,7 +3129,8 @@ pub mod fake {
                 unsafe { generation.write(h.ctx_gen) };
             }
             h.ctx_kept = Some(h.ctx_gen);
-            h.ctx_rows.len() as i32
+            h.ctx_slot = rows;
+            h.ctx_slot.len() as i32
         })
     }
     pub unsafe fn mdp_host_dui_count() -> i32 {
@@ -2317,6 +3163,65 @@ pub mod fake {
         unsafe { *group.add(gl as usize) = 0 };
         put(&n, name, cap)
     }
+    /// Makes a fake element as the shim does (D-106): `imported` first, then the instance's
+    /// saved settings, then its default; imported bytes saved only once it was made with them.
+    fn fake_dui_make(
+        h: &mut Host,
+        handle: u32,
+        g: String,
+        instance: u32,
+        imported: Option<Vec<u8>>,
+    ) -> i32 {
+        if handle == 0 || h.dui_live.iter().any(|(k, _)| *k == handle) {
+            return 0;
+        }
+        if h.dui_fails.contains(&g) {
+            return -1;
+        }
+        if !h.dui.iter().any(|(k, _, _)| *k == g) {
+            return 0;
+        }
+        let saved = h
+            .dui_configs
+            .iter()
+            .find(|(k, n, _)| *k == g && *n == instance)
+            .map(|(_, _, d)| d.clone());
+        let mut held = Vec::new();
+        for (from_import, bytes) in [(true, imported), (false, saved)] {
+            let Some(bytes) = bytes else { continue };
+            if h.dui_rejects.contains(&bytes) {
+                continue;
+            }
+            if from_import {
+                fake_dui_keep(h, &g, instance, bytes.clone());
+            }
+            held = bytes;
+            break;
+        }
+        h.dui_live.push((handle, g));
+        h.dui_held.push((handle, instance, held));
+        1
+    }
+    fn fake_dui_keep(h: &mut Host, g: &str, instance: u32, d: Vec<u8>) {
+        h.dui_configs
+            .retain(|(k, n, _)| !(k == g && *n == instance));
+        h.dui_configs.push((g.to_string(), instance, d));
+    }
+    /// A live instance's settings saved, as the shim's cfg_save.
+    fn fake_dui_save(h: &mut Host, handle: u32) {
+        let Some((_, g)) = h.dui_live.iter().find(|(k, _)| *k == handle).cloned() else {
+            return;
+        };
+        let Some((_, n, d)) = h.dui_held.iter().find(|(k, _, _)| *k == handle).cloned() else {
+            return;
+        };
+        fake_dui_keep(h, &g, n, d);
+    }
+    fn fake_dui_close(h: &mut Host, handle: u32) {
+        fake_dui_save(h, handle);
+        h.dui_live.retain(|(k, _)| *k != handle);
+        h.dui_held.retain(|(k, _, _)| *k != handle);
+    }
     pub unsafe fn mdp_host_dui_create(handle: u32, guid: *const c_char) -> i32 {
         // SAFETY: the wrapper passes a NUL-terminated string.
         let g = unsafe { CStr::from_ptr(guid) }
@@ -2324,17 +3229,135 @@ pub mod fake {
             .into_owned();
         with(|h| {
             h.calls.push(format!("dui_create {handle} {g}"));
-            if handle == 0 || h.dui_live.iter().any(|(k, _)| *k == handle) {
+            fake_dui_make(h, handle, g, 1, None)
+        })
+    }
+    pub unsafe fn mdp_host_dui_create_instance(
+        handle: u32,
+        guid: *const c_char,
+        instance: u32,
+    ) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let g = unsafe { CStr::from_ptr(guid) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.calls.push(format!("dui_create {handle} {g} #{instance}"));
+            if instance < 2 {
                 return 0;
             }
-            if h.dui_fails.contains(&g) {
+            fake_dui_make(h, handle, g, instance, None)
+        })
+    }
+    pub unsafe fn mdp_host_dui_config_get(
+        guid: *const c_char,
+        instance: u32,
+        buf: *mut u8,
+        cap: i32,
+    ) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let g = unsafe { CStr::from_ptr(guid) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.calls.push(format!("dui_config_get {g} #{instance}"));
+            // A live instance's settings as it holds them now: saved first (D-102).
+            let live: Vec<u32> = h
+                .dui_live
+                .iter()
+                .filter(|(k, lg)| {
+                    *lg == g
+                        && h.dui_held
+                            .iter()
+                            .any(|(hk, n, _)| hk == k && *n == instance)
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for k in live {
+                fake_dui_save(h, k);
+            }
+            let Some((_, _, d)) = h
+                .dui_configs
+                .iter()
+                .find(|(k, n, _)| *k == g && *n == instance)
+            else {
+                return -1;
+            };
+            if d.len() > cap as usize {
                 return -1;
             }
-            if !h.dui.iter().any(|(k, _, _)| *k == g) {
+            // SAFETY: the caller passes a writable buffer of `cap` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), buf, d.len()) };
+            d.len() as i32
+        })
+    }
+    pub unsafe fn mdp_host_dui_create_with(
+        handle: u32,
+        guid: *const c_char,
+        instance: u32,
+        data: *const u8,
+        len: i32,
+    ) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string and `len` bytes.
+        let g = unsafe { CStr::from_ptr(guid) }
+            .to_string_lossy()
+            .into_owned();
+        let d = if len <= 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(data, len as usize) }.to_vec()
+        };
+        with(|h| {
+            h.calls.push(format!(
+                "dui_create_with {handle} {g} #{instance} {}",
+                d.len()
+            ));
+            if instance < 1 {
                 return 0;
             }
-            h.dui_live.push((handle, g));
-            1
+            fake_dui_make(h, handle, g, instance, Some(d))
+        })
+    }
+    pub unsafe fn mdp_host_dui_config_drop(guid: *const c_char, instance: u32) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let g = unsafe { CStr::from_ptr(guid) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.calls.push(format!("dui_config_drop {g} #{instance}"));
+            let before = h.dui_configs.len();
+            h.dui_configs
+                .retain(|(k, n, _)| !(instance >= 2 && *k == g && *n == instance));
+            i32::from(h.dui_configs.len() != before)
+        })
+    }
+    pub unsafe fn mdp_host_dui_config_prune(keep: *const c_char) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let keep = unsafe { CStr::from_ptr(keep) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.calls.push(format!("dui_config_prune [{keep}]"));
+            let mut kept: Vec<(String, u32)> = Vec::new();
+            for r in keep.split(' ').filter(|r| !r.is_empty()) {
+                let Some((g, n)) = r.rsplit_once('.') else {
+                    return -1;
+                };
+                let Ok(n) = n.parse::<u32>() else {
+                    return -1;
+                };
+                kept.push((g.to_string(), n));
+            }
+            // A live instance's own is kept too, as the shim keeps it.
+            for (k, g) in &h.dui_live {
+                if let Some((_, n, _)) = h.dui_held.iter().find(|(hk, _, _)| hk == k) {
+                    kept.push((g.clone(), *n));
+                }
+            }
+            let before = h.dui_configs.len();
+            h.dui_configs
+                .retain(|(g, n, _)| *n == 1 || kept.iter().any(|(kg, kn)| kg == g && kn == n));
+            (before - h.dui_configs.len()) as i32
         })
     }
     #[allow(clippy::too_many_arguments)]
@@ -2363,13 +3386,16 @@ pub mod fake {
     pub unsafe fn mdp_host_dui_destroy(handle: u32) {
         with(|h| {
             h.calls.push(format!("dui_destroy {handle}"));
-            h.dui_live.retain(|(k, _)| *k != handle);
+            fake_dui_close(h, handle);
         });
     }
     pub unsafe fn mdp_host_dui_destroy_all() {
         with(|h| {
             h.calls.push("dui_destroy_all".to_string());
-            h.dui_live.clear();
+            let all: Vec<u32> = h.dui_live.iter().map(|(k, _)| *k).collect();
+            for k in all {
+                fake_dui_close(h, k);
+            }
         });
     }
     pub unsafe fn mdp_host_dui_theme(
@@ -2470,16 +3496,7 @@ pub mod fake {
                 .and_then(|m| h.mm_menus.get(m).cloned())
                 .unwrap_or_default()
         });
-        with(|h| h.ctx_rows = rows);
-        // The rest is the playlist menu's build: a new generation, the slot released and refilled.
-        let n = unsafe { mdp_host_ctx_build(view, generation) };
-        with(|h| {
-            // Its call is the main menu's, not a playlist menu's.
-            if h.calls.last().is_some_and(|c| c.starts_with("ctx_build")) {
-                h.calls.pop();
-            }
-        });
-        n
+        keep(rows, generation)
     }
     pub unsafe fn mdp_host_mm_build_all(view: i32, generation: *mut u32) -> i32 {
         let rows = with(|h| {
@@ -2496,14 +3513,7 @@ pub mod fake {
             }
             rows
         });
-        with(|h| h.ctx_rows = rows);
-        let n = unsafe { mdp_host_ctx_build(view, generation) };
-        with(|h| {
-            if h.calls.last().is_some_and(|c| c.starts_with("ctx_build")) {
-                h.calls.pop();
-            }
-        });
-        n
+        keep(rows, generation)
     }
     pub unsafe fn mdp_host_ctx_row(
         i: i32,
@@ -2522,7 +3532,7 @@ pub mod fake {
             if h.ctx_row_fails == Some(i) {
                 return None;
             }
-            h.ctx_rows.get(i).cloned()
+            h.ctx_slot.get(i).cloned()
         });
         let Some((k, d, f, idv, text)) = row else {
             return -1;
@@ -2551,7 +3561,7 @@ pub mod fake {
             }
             h.ctx_kept = None;
             let command = h
-                .ctx_rows
+                .ctx_slot
                 .iter()
                 .any(|(k, _, _, i, _)| *k == CTX_COMMAND && *i == id);
             i32::from(command)
@@ -2769,6 +3779,16 @@ mod tests {
 
     fn calls() -> Vec<String> {
         fake::with(|h| h.calls.clone())
+    }
+
+    #[test]
+    fn an_edits_answer_reads_minus_two_as_a_failure_not_a_lock() {
+        // The shim answers a caught exception with -2 (D-085): never "locked".
+        assert_eq!(edited(1), Edited::Done);
+        assert_eq!(edited(0), Edited::Nothing);
+        assert_eq!(edited(-1), Edited::Locked);
+        assert_eq!(edited(-2), Edited::Failed);
+        assert_eq!(edited(i32::MIN), Edited::Failed);
     }
 
     #[test]

@@ -699,3 +699,56 @@ fn the_hover_readout_says_the_frequency_its_note_and_the_level() {
     a.mouse_leave();
     assert!(a.vis.hover.is_none());
 }
+
+// ---- a tooltip beside the pane or over it (D-133) ----
+
+fn meets(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
+#[test]
+fn the_seek_time_beside_the_spectrum_leaves_its_frames_its_own_and_is_not_drawn_over() {
+    let mut a = playing(spectrum_layout());
+    let r = a.vis_rect().expect("shown");
+    let seek = a.geom().seek;
+    a.mouse_move(seek.cx() as i32, seek.cy() as i32, false);
+    a.paint();
+    let t = a.tip_drawn.expect("the seek time shows");
+    assert!(!meets(t, r), "beside the pane: {t:?} {r:?}");
+    let bubble = |a: &App| {
+        let w = a.bmp.width as usize;
+        let mut v = Vec::new();
+        for y in t.y as usize..t.bottom() as usize {
+            v.extend_from_slice(
+                &a.bmp.pixels[(y * w + t.x as usize) * 4..(y * w + t.right() as usize) * 4],
+            );
+        }
+        v
+    };
+    let drawn = bubble(&a);
+    frame(&mut a, spectrum::FRAME_MS);
+    assert!(!a.dirty, "only the pane is asked for");
+    assert!(
+        a.vis_alone(),
+        "a frame of the pane alone, not the whole window's"
+    );
+    assert!(a.vis_dirty_px().is_some());
+    a.paint();
+    assert_eq!(bubble(&a), drawn, "the bubble stays as drawn");
+    assert_eq!(a.tip_drawn, Some(t));
+}
+
+#[test]
+fn a_tip_drawn_or_fading_over_the_spectrum_makes_its_frames_the_whole_windows() {
+    let mut a = playing(spectrum_layout());
+    let r = a.vis_rect().expect("shown");
+    frame(&mut a, spectrum::FRAME_MS);
+    assert!(a.vis_alone());
+    // A bubble over the pane, as one drawn there or still fading out leaves `tip_drawn`.
+    a.tip_drawn = Some(Rect::new(r.x + 4.0, r.y + 4.0, 60.0, 24.0));
+    assert!(!a.vis_alone(), "the pane's frame would draw over it");
+    assert_eq!(a.vis_dirty_px(), None);
+    // Beside it, the pane's own again.
+    a.tip_drawn = Some(Rect::new(r.right() + 4.0, r.y, 60.0, 24.0));
+    assert!(a.vis_alone());
+}

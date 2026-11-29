@@ -155,6 +155,7 @@ fn check_fill(s: &Solved, area: Rect) {
         tabs,
         content,
         active,
+        ..
     } = &s.kind
     {
         assert!(strip.y >= area.y);
@@ -183,6 +184,7 @@ fn a_tab_stack_draws_a_strip_over_its_content_and_keeps_the_active_index() {
         tabs,
         content,
         active,
+        ..
     } = &s.kind
     else {
         panic!("a tab stack");
@@ -198,10 +200,10 @@ fn a_tab_stack_draws_a_strip_over_its_content_and_keeps_the_active_index() {
 #[test]
 fn an_active_index_outside_the_stack_is_kept_inside_when_solved() {
     // A hand-built tree, not one the parser would accept.
-    let l = Layout::new(Node::Tabs(Tabs {
-        children: vec![Slot::new("a"), Slot::new("b")],
-        active: 9,
-    }));
+    let l = Layout::new(Node::Tabs(Tabs::of(
+        vec![Slot::new("a"), Slot::new("b")],
+        9,
+    )));
     let s = l.solve(Rect::new(0.0, 0.0, 100.0, 100.0));
     assert!(matches!(s.kind, SolvedKind::Tabs { active: 1, .. }));
 }
@@ -671,7 +673,11 @@ fn the_default_layout_is_a_split_of_album_art_and_a_playlist_under_a_tab_stack()
         panic!("a tab stack");
     };
     assert_eq!(t.active, 0);
-    let titles: Vec<&str> = t.children.iter().map(Slot::title).collect();
+    let titles: Vec<&str> = t
+        .children
+        .iter()
+        .map(|c| c.as_slot().expect("a slot").title())
+        .collect();
     assert_eq!(titles, ["Now playing", "Spectrum", "Console"]);
 }
 

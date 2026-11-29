@@ -772,3 +772,37 @@ fn a_key_this_version_does_not_know_keeps_the_spaces_at_the_end_of_its_value() {
         l.to_text()
     );
 }
+
+#[test]
+fn the_window_choices_and_scripts_round_trip_and_hand_written_percents_survive() {
+    use crate::tray::{TrayShow, WindowClose};
+    let look = Look::default();
+    assert_eq!(look.window.close, WindowClose::Exits);
+    assert_eq!(look.window.tray, TrayShow::WhenHidden);
+    assert_eq!(look.window.title_script(), "");
+    // The defaults write nothing of their own.
+    let text = look.to_text();
+    for key in ["window-close", "tray-icon", "title-format", "tray-format"] {
+        assert!(!text.contains(key), "{key} in {text}");
+    }
+    let file = "mdplay-look 1\nwindow-close close-hides\ntray-icon always\n\
+                title-format %date% %title%\ntray-format %artist%\n";
+    let look = Look::from_file(file).unwrap();
+    assert_eq!(look.window.close, WindowClose::CloseHides);
+    assert_eq!(look.window.tray, TrayShow::Always);
+    assert_eq!(look.window.title_script(), "%date% %title%");
+    assert_eq!(look.window.tray_script(), "%artist%");
+    assert_eq!(Look::parse(&look.to_text()), look);
+    // A value it does not know keeps the default; a script's second line is dropped.
+    let mut bad = Look::parse("mdplay-look 1\nwindow-close sometimes\ntray-icon never\n");
+    assert_eq!(bad.window, WindowLook::default());
+    assert!(bad.set(ID_TITLE_FORMAT, &Value::Text("  %title%\nmore".into())));
+    assert_eq!(bad.window.title_script(), "%title%");
+    assert!(bad.set(ID_WINDOW_CLOSE, &Value::Choice(1)));
+    assert_eq!(bad.window.close, WindowClose::MinimizeHides);
+    assert!(bad.set(ID_TRAY_ICON, &Value::Choice(1)));
+    assert_eq!(bad.window.tray, TrayShow::Always);
+    assert!(!bad.set(ID_TRAY_ICON, &Value::Choice(9)));
+    assert!(bad.set(ID_TRAY_FORMAT, &Value::Text("%album%".into())));
+    assert_eq!(bad.window.tray_script(), "%album%");
+}

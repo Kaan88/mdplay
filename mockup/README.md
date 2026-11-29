@@ -30,7 +30,7 @@ and open `http://127.0.0.1:8765/`. From a console, `__set({theme: 'light'})` cha
 ## How it is made
 
 - **mdplay's own code, unchanged.** `src/main.rs` compiles `art`, `ctxmenu`, `host`, `layout`
-  and `playlist` (with their children) and `theme` straight from `../ui-rs/src`, against the
+  and `playlist` (with their children), `theme` and `tray` straight from `../ui-rs/src`, against the
   shared crates at e08f3dc. That is the same source mdplay builds today.
 - **A fake foobar2000.** `src/shim.rs` answers every `mdp_host_*` function of the C ABI from a
   made-up library (`src/data.rs`, seven fictional albums with painted covers, `src/covers.rs`).

@@ -38,6 +38,8 @@ pub enum Ask {
     Name(Option<String>),
     /// Whether to delete the saved layout of that name.
     Delete(String),
+    /// A name for tab `.1` of the stack at path `.0` of the whole tree (D-103).
+    TabName(Vec<usize>, usize),
 }
 
 /// The name typed in the banner: the shared field, wired whole (`FieldInput`).
@@ -83,6 +85,7 @@ fn cmd(label: &str, enabled: bool, checked: bool, id: u32, sep: bool) -> MenuNod
         // A toggle's check (a pane shown, Lock dividers); a saved layout's row sets its own.
         radio: false,
         sep_before: sep,
+        access: None,
         kind: Entry::Command(id),
     }
 }
@@ -95,6 +98,7 @@ fn sub(label: &str, level: Level, enabled: bool, sep: bool) -> MenuNode {
         checked: false,
         radio: false,
         sep_before: sep,
+        access: None,
         kind: Entry::Sub(level),
     }
 }
@@ -188,6 +192,7 @@ impl App {
             return;
         };
         self.edit_menu = Some((c, String::new()));
+        self.edit_tab = None;
         self.dirty = true;
     }
 
@@ -254,7 +259,7 @@ impl App {
 
     /// A change of the tree's options: in the mode an undo step like any edit, outside it saved
     /// as it is (D-071, D-072).
-    fn change_options(&mut self, change: impl FnOnce(&mut Layout) -> bool) {
+    pub(super) fn change_options(&mut self, change: impl FnOnce(&mut Layout) -> bool) {
         if self.editing {
             self.apply_edit(change);
             return;
@@ -282,10 +287,49 @@ impl App {
     /// A layout file's text, as the import dialog read it: installed as one undo step when it
     /// reads, refused plainly (in the banner) when it does not. True when it read.
     pub fn import_layout(&mut self, text: &str) -> bool {
-        match Layout::parse(text) {
-            Some(next) => {
-                if !self.install(next) {
-                    self.lays.note = Some("That file holds the layout already shown.".into());
+        match Layout::parse_file(text) {
+            Some((next, settings)) => {
+                // The elements' settings first (D-102, D-106): each hosted element the file has
+                // them for, and foobar2000 has, is saved and closed, and the next sync makes it
+                // with them. Nothing is stored until it was made with them.
+                let mut applied = 0;
+                let mut missing = 0;
+                for (id, bytes) in settings {
+                    let Some((guid, _)) = dui::hosted(&id) else {
+                        continue;
+                    };
+                    if self.dui.catalog().iter().any(|e| e.guid == guid) {
+                        self.dui.import(&id, bytes);
+                        applied += 1;
+                    } else {
+                        missing += 1;
+                    }
+                }
+                let installed = self.install(next);
+                if installed && !self.editing {
+                    self.dui_prune();
+                }
+                let mut note = match (installed, applied > 0) {
+                    (true, _) => None,
+                    (false, true) => Some(
+                        "That file holds the layout already shown; its elements' settings were \
+                         read."
+                            .to_string(),
+                    ),
+                    (false, false) => Some("That file holds the layout already shown.".to_string()),
+                };
+                if missing > 0 {
+                    let left = format!(
+                        "Settings for {missing} element{} foobar2000 does not have were left out.",
+                        if missing == 1 { "" } else { "s" }
+                    );
+                    note = Some(match note {
+                        Some(n) => format!("{n} {left}"),
+                        None => left,
+                    });
+                }
+                if note.is_some() {
+                    self.lays.note = note;
                 }
                 self.dirty = true;
                 true
@@ -300,6 +344,20 @@ impl App {
         }
     }
 
+    /// The saved settings of element instances past the first that neither the layout nor a
+    /// saved layout holds are forgotten (D-106). Run where no undo can bring one back: leaving
+    /// Layout Editing Mode, or a change made outside it.
+    pub(super) fn dui_prune(&mut self) {
+        let shown = self.lay.elements();
+        let mut kept = shown.clone();
+        for i in 0..self.lays.presets.len() {
+            if let Some(l) = self.lays.presets.layout(i) {
+                kept.extend(l.elements());
+            }
+        }
+        self.dui.prune(&shown, &kept);
+    }
+
     /// The layout file's dialog failed (the shim's -1, or a path too long): said in the banner.
     pub fn layout_dialog_failed(&mut self, save: bool) {
         self.note(if save {
@@ -312,14 +370,25 @@ impl App {
     /// A file picked for import could not be read as text: said in the banner.
     pub fn layout_file_unreadable(&mut self, file: &str) {
         self.note(&format!(
-            "{file} could not be read as a layout (unreadable, over 64 KiB or not UTF-8): \
+            "{file} could not be read as a layout (unreadable, over 1 MiB or not UTF-8): \
              nothing was changed."
         ));
     }
 
-    /// The text an export writes: the layout as it is stored (D-014's format).
+    /// The text an export writes: the layout as it is stored (D-014's format), with each hosted
+    /// element's settings as it would start from now (D-102).
     pub fn export_layout_text(&self) -> String {
-        self.lay.to_text()
+        let settings: Vec<(String, Vec<u8>)> = self
+            .lay
+            .elements()
+            .into_iter()
+            .filter_map(|id| {
+                let (guid, n) = dui::hosted(&id)?;
+                let bytes = host::dui_config_get(guid, n)?;
+                Some((id, bytes))
+            })
+            .collect();
+        self.lay.to_file_text(&settings)
     }
 
     /// Says something in the banner until the next change.
@@ -367,6 +436,26 @@ impl App {
         });
     }
 
+    /// Asks for a name for tab `i` of the stack at `path` of the whole tree (D-103), the field
+    /// holding the name it shows now.
+    pub(super) fn ask_tab_name(&mut self, path: Vec<usize>, i: usize) {
+        let Some(Node::Tabs(t)) = crate::layout::node_at(self.lay.full(), &path) else {
+            return;
+        };
+        let Some(tab) = t.children.get(i) else {
+            return;
+        };
+        let mut field = TextField::new();
+        field.set_text(&dui::tab_title(&self.dui, tab));
+        field.select_all();
+        self.ask(Ask::TabName(path, i));
+        self.lays.field = Some(NameField {
+            field,
+            input: FieldInput::new().labels(EditLabels::ENGLISH),
+            area: None,
+        });
+    }
+
     /// Drops the question, whatever it was. True when there was one.
     pub(super) fn layouts_cancel(&mut self) -> bool {
         self.lays.field = None;
@@ -390,10 +479,33 @@ impl App {
         };
         self.dirty = true;
         match ask {
+            Ask::TabName(path, i) => {
+                let typed = self
+                    .lays
+                    .field
+                    .as_ref()
+                    .map(|f| f.field.text().to_string())
+                    .unwrap_or_default();
+                let blank = typed.trim().is_empty();
+                if !blank && crate::layout::clean_tab_name(&typed).is_none() {
+                    self.lays.note = Some(format!(
+                        "A tab's name has at most {} characters and no control characters.",
+                        crate::layout::MAX_TAB_NAME
+                    ));
+                    return;
+                }
+                self.layouts_cancel();
+                // An empty name gives the tab mdplay's own back.
+                let name = (!blank).then_some(typed.as_str());
+                self.apply_edit(|l| l.set_tab_name_at(&path, i, name));
+            }
             Ask::Delete(name) => {
                 self.layouts_cancel();
                 if self.lays.presets.delete(&name) {
                     self.save_presets();
+                    if !self.editing {
+                        self.dui_prune();
+                    }
                     self.lays.note = Some(format!("Deleted {}.", quoted(&name)));
                 }
             }
@@ -455,6 +567,7 @@ impl App {
             return Some(match ask {
                 Ask::Name(None) => "Save the layout as".to_string(),
                 Ask::Name(Some(o)) => format!("Rename {} to", quoted(o)),
+                Ask::TabName(..) => "Name the tab (empty for its element's name)".to_string(),
                 Ask::Delete(n) => format!(
                     "Delete the saved layout {}? It cannot be undone.",
                     quoted(n)
@@ -467,7 +580,7 @@ impl App {
     /// The accept button's label while a question is asked.
     pub(super) fn layouts_accept_label(&self) -> Option<&'static str> {
         Some(match self.lays.ask.as_ref()? {
-            Ask::Name(Some(_)) => "Rename",
+            Ask::Name(Some(_)) | Ask::TabName(..) => "Rename",
             Ask::Name(None) => {
                 let typed = self.lays.field.as_ref().map(|f| f.field.text());
                 let taken = typed

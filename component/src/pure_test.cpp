@@ -371,6 +371,19 @@ static bool order_is(const std::vector<uint8_t>& sel, size_t to, std::vector<siz
     return move_order(sel.data(), sel.size(), to, got.data()) && got == want;
 }
 
+static void check_pls_lock_bits() {
+    CHECK(pls_lock_bits(false, false, false, false) == 0);
+    // A lock that refuses nothing the UI asks about is still marked.
+    CHECK(pls_lock_bits(true, false, false, false) == k_pls_locked);
+    CHECK(pls_lock_bits(true, true, false, true) == (k_pls_no_rename | k_pls_no_add | k_pls_locked));
+    CHECK(pls_lock_bits(true, true, true, true) == 15u);
+    // A filter answered while no lock is reported present still marks the playlist.
+    CHECK(pls_lock_bits(false, false, false, true) == (k_pls_no_add | k_pls_locked));
+    CHECK(pls_recycled_listed(0) == 0 && pls_recycled_listed(3) == 3);
+    CHECK(pls_recycled_listed(64) == 64 && pls_recycled_listed(65) == 64);
+    CHECK(pls_recycled_listed((size_t)-1) == 64);
+}
+
 static void check_move_order() {
     // One item down and up; the drop index counts in the list as it is before the move.
     CHECK(order_is({1, 0, 0, 0}, 3, {1, 2, 0, 3}));
@@ -752,6 +765,50 @@ static void check_art() {
     CHECK(!r.has(3) && r.size() == 0);
 }
 
+// The kinds a track's job tries (D-120): the kind asked then the front cover; a cycle through
+// all four from the kind asked, forwards or backwards, wrapping; nothing for a kind or a step out
+// of range. And the kind found travels with the result.
+static void check_art_kinds() {
+    int32_t o[k_art_kinds] = {-1, -1, -1, -1};
+    CHECK(art_kind_order(0, 0, o) == 1 && o[0] == 0);
+    CHECK(art_kind_order(1, 0, o) == 2 && o[0] == 1 && o[1] == 0);
+    CHECK(art_kind_order(3, 0, o) == 2 && o[0] == 3 && o[1] == 0);
+    CHECK(art_kind_order(2, 1, o) == 4 && o[0] == 2 && o[1] == 3 && o[2] == 0 && o[3] == 1);
+    CHECK(art_kind_order(1, -1, o) == 4 && o[0] == 1 && o[1] == 0 && o[2] == 3 && o[3] == 2);
+    CHECK(art_kind_order(0, -1, o) == 4 && o[0] == 0 && o[1] == 3);
+    CHECK(art_kind_order(4, 0, o) == 0 && art_kind_order(-1, 1, o) == 0);
+    CHECK(art_kind_order(0, 2, o) == 0 && art_kind_order(0, -2, o) == 0);
+    CHECK(art_kind_order(0, 0, nullptr) == 0);
+
+    // The first kind found that decodes: a back cover that does not decode gives the front.
+    {
+        const int32_t back_then_front[2] = {1, 0};
+        int32_t fetched = -1, tried = 0;
+        auto all = [&](int32_t k) { fetched = k; ++tried; return true; };
+        auto front_only = [&] { return fetched == 0; };
+        CHECK(art_first_shown(back_then_front, 2, all, front_only) == 0 && tried == 2);
+        auto none = [&] { return false; };
+        CHECK(art_first_shown(back_then_front, 2, all, none) == -1);
+        auto any = [&] { return true; };
+        tried = 0;
+        CHECK(art_first_shown(back_then_front, 2, all, any) == 1 && tried == 1);
+        auto missing_back = [&](int32_t k) { fetched = k; return k == 0; };
+        CHECK(art_first_shown(back_then_front, 2, missing_back, any) == 0);
+        CHECK(art_first_shown(nullptr, 2, all, any) == -1);
+    }
+
+    art_results r;
+    int32_t w = 0, h = 0, kind = -1;
+    uint8_t buf[4];
+    r.art(5, std::vector<uint8_t>{1, 2, 3, 4}, 1, 1, 2);
+    CHECK(r.take(5, buf, sizeof buf, &w, &h, &kind) == 1 && kind == 2);
+    r.none(6);
+    kind = -1;
+    CHECK(r.take(6, buf, sizeof buf, &w, &h, &kind) == 0 && kind == -1);  // left alone
+    r.art(7, std::vector<uint8_t>{1, 2, 3, 4}, 1, 1);
+    CHECK(r.take(7, buf, sizeof buf, &w, &h, &kind) == 1 && kind == 0);   // the front by default
+}
+
 // A GUID's text both ways (D-039): the Default UI's Console as a sample; upper case read too;
 // braces, a missing dash, a short or long text and a bad digit refused and `out` left alone.
 static void check_guid_text() {
@@ -802,6 +859,159 @@ static void check_vis() {
     const double six[] = {0.1, 0.2, 0.6, 0.4, 0.3, 0.5};
     vis_peaks(six, 2, 3, pk);  // a third channel is left out
     CHECK(pk[0] == 0.4f && pk[1] == 0.3f);
+}
+
+// The instances past the first (D-101): kept apart from instance 1, "MDE1" written as before with
+// instance 1 alone, "MDE2" with the rest, both read back with their instances; an instance out of
+// range, in either direction, refused.
+static void check_dui_cfgs_more() {
+    pure_guid a;
+    a.d1 = 7;
+    std::vector<dui_cfg> cfgs;
+    dui_cfgs_set(cfgs, a, {1});
+    dui_cfgs_set(cfgs, a, {2, 2}, 2);
+    dui_cfgs_set(cfgs, a, {3, 3, 3}, 3);
+    dui_cfgs_set(cfgs, a, {9}, 2);  // replaces instance 2's only
+    CHECK(cfgs.size() == 3 && cfgs[0].data == std::vector<uint8_t>({1}));
+    CHECK(cfgs[1].instance == 2 && cfgs[1].data == std::vector<uint8_t>({9}));
+    // "MDE1" holds instance 1 alone, byte for byte as before D-101.
+    const std::vector<uint8_t> first = dui_cfgs_write(dui_cfgs_first(cfgs));
+    CHECK(first.size() == 8 + 20 + 1 && memcmp(first.data(), "MDE1", 4) == 0);
+    std::vector<dui_cfg> back;
+    CHECK(dui_cfgs_parse(first.data(), first.size(), back));
+    CHECK(back.size() == 1 && back[0].instance == 1 && back[0].guid == a);
+    // "MDE2" holds the others.
+    const std::vector<uint8_t> more = dui_cfgs_write_more(cfgs);
+    CHECK(more.size() == 8 + 24 + 1 + 24 + 3 && memcmp(more.data(), "MDE2", 4) == 0);
+    CHECK(dui_cfgs_parse(more.data(), more.size(), back));
+    CHECK(back.size() == 2 && back[0].instance == 2 && back[1].instance == 3);
+    CHECK(back[0].data == std::vector<uint8_t>({9}) && back[1].data.size() == 3);
+    // An instance of 1, or past the most, is not "MDE2"'s.
+    std::vector<uint8_t> bad = more;
+    bad[8 + 16] = 1;
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+    bad = more;
+    bad[8 + 16] = 100;
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+    // A record cut short.
+    bad = more;
+    bad.pop_back();
+    CHECK(!dui_cfgs_parse(bad.data(), bad.size(), back) && back.empty());
+}
+
+// Both stores as the shim keeps them (D-101, D-106): read into one list with their instances, found
+// by GUID and instance, a store that failed to read never written back, a full store refusing a
+// new record, a dropped or pruned instance gone, a live element saved before it is read, and
+// imported settings kept only once the element was made with them.
+static void check_dui_store() {
+    pure_guid a, b;
+    a.d1 = 1;
+    b.d1 = 2;
+    std::vector<dui_cfg> cfgs;
+    dui_cfgs_set(cfgs, a, {1});
+    dui_cfgs_set(cfgs, a, {2}, 2);
+    dui_cfgs_set(cfgs, b, {3}, 3);
+    const std::vector<uint8_t> first = dui_cfgs_write(dui_cfgs_first(cfgs));
+    const std::vector<uint8_t> more = dui_cfgs_write_more(cfgs);
+
+    // cfgs_read: "MDE2" merged after "MDE1", each record with its instance.
+    dui_store s;
+    dui_store_read(s, first.data(), first.size(), more.data(), more.size());
+    CHECK(!s.first_failed && !s.more_failed && s.cfgs.size() == 3);
+    // cfg_find(guid, instance): the instance asked, no other.
+    CHECK(dui_store_find(s, a, 1) && dui_store_find(s, a, 1)->data == std::vector<uint8_t>({1}));
+    CHECK(dui_store_find(s, a, 2) && dui_store_find(s, a, 2)->data == std::vector<uint8_t>({2}));
+    CHECK(dui_store_find(s, b, 3) && !dui_store_find(s, b, 1) && !dui_store_find(s, a, 3));
+    // Written back as they were read.
+    std::vector<uint8_t> w1, w2;
+    CHECK(dui_store_write_first(s, w1) && w1 == first);
+    CHECK(dui_store_write_more(s, w2) && w2 == more);
+    // No store at all is no failure.
+    dui_store none;
+    dui_store_read(none, nullptr, 0, nullptr, 0);
+    CHECK(!none.first_failed && !none.more_failed && none.cfgs.empty());
+
+    // "MDE2" unreadable: instance 1 still read, and "MDE2" never rewritten (empty) by a save.
+    std::vector<uint8_t> bad = more;
+    bad.pop_back();
+    dui_store f;
+    dui_store_read(f, first.data(), first.size(), bad.data(), bad.size());
+    CHECK(!f.first_failed && f.more_failed && f.cfgs.size() == 1);
+    CHECK(dui_store_set(f, a, {9}, 1));
+    CHECK(dui_store_write_first(f, w1) && !dui_store_write_more(f, w2));
+    // "MDE1" unreadable: the others still read, "MDE1" never rewritten.
+    bad = first;
+    bad[0] = 'X';
+    dui_store g;
+    dui_store_read(g, bad.data(), bad.size(), more.data(), more.size());
+    CHECK(g.first_failed && !g.more_failed && g.cfgs.size() == 2);
+    CHECK(!dui_store_write_first(g, w1) && dui_store_write_more(g, w2));
+
+    // A full store refuses a new record (never dropped at the write unseen); a record it holds
+    // is still replaced, and the other store is not full.
+    dui_store full;
+    for (uint32_t i = 0; i < k_dui_cfg_count; ++i) {
+        pure_guid k;
+        k.d1 = 1000 + i;
+        CHECK(dui_store_set(full, k, {1}, 2));
+    }
+    pure_guid extra;
+    extra.d1 = 99;
+    CHECK(!dui_store_set(full, extra, {1}, 2));
+    CHECK(full.cfgs.size() == k_dui_cfg_count);
+    pure_guid first_k;
+    first_k.d1 = 1000;
+    CHECK(dui_store_set(full, first_k, {7}, 2) && full.cfgs[0].data == std::vector<uint8_t>({7}));
+    CHECK(dui_store_set(full, extra, {1}, 1));
+    CHECK(!dui_store_set(full, extra, {1}, 0) && !dui_store_set(full, extra, {1}, 100));
+
+    // A dropped instance is gone; instance 1 of the same element is not.
+    dui_store d = s;
+    CHECK(dui_store_drop(d, a, 2) && !dui_store_find(d, a, 2) && dui_store_find(d, a, 1));
+    CHECK(!dui_store_drop(d, a, 2));
+
+    // Prune: what the kept layouts name stays, instance 1 always stays.
+    char ta[37], tb[37];
+    guid_text(a, ta);
+    guid_text(b, tb);
+    std::vector<dui_ref> keep;
+    const std::string list = std::string(tb) + ".3  " + ta + ".7";
+    CHECK(dui_refs_parse(list.c_str(), keep) && keep.size() == 2 && keep[0].instance == 3);
+    dui_store p = s;
+    CHECK(dui_store_prune(p, keep) == 1);
+    CHECK(dui_store_find(p, a, 1) && !dui_store_find(p, a, 2) && dui_store_find(p, b, 3));
+    CHECK(dui_refs_parse("", keep) && keep.empty());
+    CHECK(dui_store_prune(p, keep) == 1 && p.cfgs.size() == 1);
+    for (const std::string& t : {std::string(ta) + ".1", std::string(ta) + ".100", std::string(ta),
+                                 std::string(ta) + ".", std::string(ta) + ".2x", std::string("zz.2")}) {
+        CHECK(!dui_refs_parse(t.c_str(), keep) && keep.empty());
+    }
+    CHECK(!dui_refs_parse(nullptr, keep));
+
+    // config_get: the live element saved first, so what is read is what it holds now.
+    dui_store c = s;
+    int saves = 0;
+    const dui_cfg* now = dui_store_current(c, a, 2, [&] {
+        ++saves;
+        dui_store_set(c, a, {0x22}, 2);
+    });
+    CHECK(saves == 1 && now && now->data == std::vector<uint8_t>({0x22}));
+
+    // Making an element: imported bytes first, then saved, then the default; kept only once made
+    // with them.
+    const std::vector<dui_from> order = dui_create_order(true, true);
+    CHECK(order.size() == 3 && order[0] == dui_from::imported && order[1] == dui_from::saved &&
+          order[2] == dui_from::defaults);
+    CHECK(dui_create_order(false, false).size() == 1);
+    CHECK(dui_create_order(false, true)[0] == dui_from::saved);
+    dui_store m = s;
+    const std::vector<uint8_t> imported{0xBA, 0xD0};
+    CHECK(!dui_store_made(m, a, 2, dui_from::saved, imported));
+    CHECK(dui_store_find(m, a, 2)->data == std::vector<uint8_t>({2}));
+    CHECK(!dui_store_made(m, a, 2, dui_from::defaults, imported));
+    CHECK(dui_store_find(m, a, 2)->data == std::vector<uint8_t>({2}));
+    CHECK(dui_store_made(m, a, 2, dui_from::imported, imported));
+    CHECK(dui_store_find(m, a, 2)->data == imported);
 }
 
 // The saved configurations (D-039): written and read back, one per GUID, an empty one kept; a
@@ -972,6 +1182,18 @@ static void check_status_script_cache_and_flags() {
     CHECK(compiled == 302);
     CHECK(cache.get_shared("%title%", compile) == column && compiled == 302);
     CHECK(cache.get_status("!299", false, compile) == 0 && compiled == 302);
+    // The title's and the tooltip's drafts keep to their own slots: the column and the status
+    // fallback stay compiled, and each slot keeps its last script.
+    const auto tip = cache.get_own("%artist%", 1, compile);
+    for (int i = 0; i < 300; ++i) {
+        const auto draft = "t" + std::to_string(i);
+        cache.get_own(draft.c_str(), 0, compile);
+    }
+    CHECK(compiled == 603);
+    CHECK(cache.get_own("%artist%", 1, compile) == tip && compiled == 603);
+    CHECK(cache.get_own("t299", 0, compile) != 0 && compiled == 603);
+    CHECK(cache.get_shared("%title%", compile) == column && compiled == 603);
+    CHECK(cache.get_status("default", true, compile) == fallback && compiled == 603);
     struct playback {
         bool stop = false;
         bool get_stop_after_current() { return stop; }
@@ -1162,6 +1384,165 @@ static void check_tap() {
     CHECK(tap_heard(c, none, 0, 5.0) == 0);  // no rate
 }
 
+static void check_icon_rgba() {
+    // Alpha kept, the bytes turned from BGRA to RGBA.
+    const uint8_t with_alpha[8] = {1, 2, 3, 128, 4, 5, 6, 0};
+    uint8_t out[8] = {};
+    CHECK(icon_rgba(with_alpha, nullptr, 2, out));
+    CHECK(out[0] == 3 && out[1] == 2 && out[2] == 1 && out[3] == 128);
+    CHECK(out[4] == 6 && out[7] == 0);
+    // No alpha anywhere: the mask's white is transparent, its black opaque.
+    const uint8_t no_alpha[8] = {1, 2, 3, 0, 4, 5, 6, 0};
+    const uint8_t mask[8] = {255, 255, 255, 0, 0, 0, 0, 0};
+    CHECK(icon_rgba(no_alpha, mask, 2, out));
+    CHECK(out[3] == 0 && out[7] == 255);
+    // No alpha and no mask: opaque.
+    CHECK(icon_rgba(no_alpha, nullptr, 2, out));
+    CHECK(out[3] == 255 && out[7] == 255);
+    // Faults write nothing.
+    uint8_t keep[4] = {9, 9, 9, 9};
+    CHECK(!icon_rgba(nullptr, nullptr, 1, keep));
+    CHECK(!icon_rgba(with_alpha, nullptr, 0, keep));
+    CHECK(keep[0] == 9);
+}
+
+// ---- editing the playlist (D-085) ----
+static void check_select_playlist_mode() {
+    constexpr size_t no_playlist = std::numeric_limits<size_t>::max();
+    // A playlist of 10 whose setter applies (affected, value) masks, as playlist_set_selection does.
+    struct mask { size_t first = 0, len = 0; bool all = false; bool val = false; bool is_range = false;
+        bool at(size_t i, const std::vector<bool>&) const { return all || (i >= first && i - first < len); } };
+    struct fake_playlist {
+        size_t active = 0;
+        std::vector<bool> sel = std::vector<bool>(10, false);
+        size_t focused = 99, scrolled = 99;
+        size_t get_active_playlist() { return active; }
+        size_t playlist_get_item_count(size_t) { return sel.size(); }
+        bool playlist_is_item_selected(size_t, size_t i) { return sel[i]; }
+        void playlist_set_selection(size_t, const mask& affected, const mask& status) {
+            for (size_t i = 0; i < sel.size(); ++i)
+                if (affected.at(i, sel)) sel[i] = status.is_range ? status.at(i, sel) : status.val;
+        }
+        void playlist_set_focus_item(size_t, size_t i) { focused = i; }
+        void playlist_ensure_visible(size_t, size_t i) { scrolled = i; }
+    };
+    const auto range = [](size_t f, size_t l) { mask m; m.first = f; m.len = l; m.is_range = true; return m; };
+    const auto all = [] { mask m; m.all = true; m.val = true; return m; };
+    const auto val = [](bool v) { mask m; m.val = v; return m; };
+    fake_playlist pm;
+    pm.sel[0] = true;
+    // Replace: the range alone, the focus inside it.
+    CHECK(select_playlist_mode(pm, no_playlist, 2, 3, k_sel_replace, 3, range, all, val));
+    CHECK(!pm.sel[0] && pm.sel[2] && pm.sel[3] && pm.sel[4] && !pm.sel[5] && pm.focused == 3 && pm.scrolled == 3);
+    // Add keeps the rest; a focus outside the range takes its first item.
+    CHECK(select_playlist_mode(pm, no_playlist, 7, 9, k_sel_add, 0, range, all, val));
+    CHECK(pm.sel[2] && pm.sel[7] && pm.sel[8] && pm.sel[9] && pm.focused == 7);
+    // Toggle: a range with something selected in it is cleared, the rest kept.
+    CHECK(select_playlist_mode(pm, no_playlist, 4, 2, k_sel_toggle, 5, range, all, val));
+    CHECK(pm.sel[2] && pm.sel[3] && !pm.sel[4] && !pm.sel[5] && pm.sel[7] && pm.focused == 5);
+    // ... and one with nothing selected is selected (a Ctrl+click on an unselected row).
+    CHECK(select_playlist_mode(pm, no_playlist, 5, 1, k_sel_toggle, 5, range, all, val));
+    CHECK(pm.sel[5] && pm.sel[2] && pm.sel[7]);
+    CHECK(select_playlist_mode(pm, no_playlist, 5, 1, k_sel_toggle, 5, range, all, val));
+    CHECK(!pm.sel[5] && pm.sel[2]);
+    // A negative focus leaves the focus where it is (select all).
+    pm.focused = 3;
+    CHECK(select_playlist_mode(pm, no_playlist, 0, INT32_MAX, k_sel_add, -1, range, all, val));
+    CHECK(pm.focused == 3);
+    for (bool b : pm.sel) CHECK(b);
+    // Nothing for an out-of-range start, no count, an unknown mode or no playlist.
+    CHECK(!select_playlist_mode(pm, no_playlist, 10, 1, k_sel_add, 0, range, all, val));
+    CHECK(!select_playlist_mode(pm, no_playlist, -1, 1, k_sel_add, 0, range, all, val));
+    CHECK(!select_playlist_mode(pm, no_playlist, 0, 0, k_sel_add, 0, range, all, val));
+    CHECK(!select_playlist_mode(pm, no_playlist, 0, 1, 3, 0, range, all, val));
+    pm.active = no_playlist;
+    CHECK(!select_playlist_mode(pm, no_playlist, 0, 1, k_sel_replace, 0, range, all, val));
+}
+
+static void check_remove_plan() {
+    CHECK(remove_plan(true, 5, 2, false, false) == 1);
+    CHECK(remove_plan(true, 5, 2, false, true) == -1);   // locked: refused before anything
+    CHECK(remove_plan(true, 5, 0, false, true) == 0);    // nothing selected: nothing, no note
+    CHECK(remove_plan(false, 0, 0, false, false) == 0);  // no active playlist
+    CHECK(remove_plan(true, 5, 5, true, false) == 0);    // a crop of everything removes nothing
+    CHECK(remove_plan(true, 5, 4, true, true) == -1);
+    CHECK(remove_plan(true, 5, 5, false, false) == 1);
+}
+
+static void check_paste_at() {
+    CHECK(paste_at(0, 5) == 1);
+    CHECK(paste_at(4, 5) == 5);
+    CHECK(paste_at(std::numeric_limits<size_t>::max(), 5) == 5);  // no focus: the end
+    CHECK(paste_at(0, 0) == 0);
+}
+
+static void check_queue_marks() {
+    struct entry { size_t m_playlist, m_item; };
+    const entry q[] = {{1, 4}, {0, 2}, {1, 0}, {1, 4}, {std::numeric_limits<size_t>::max(), 3}};
+    int32_t items[8] = {}, places[8] = {};
+    CHECK(queue_marks(q, 5, 1, items, places, 8) == 3);
+    CHECK(items[0] == 4 && places[0] == 0 && items[1] == 0 && places[1] == 2 && items[2] == 4 && places[2] == 3);
+    // The count alone, and a short buffer written only to its room.
+    CHECK(queue_marks(q, 5, 1, nullptr, nullptr, 0) == 3);
+    int32_t one[1] = {-7}, onep[1] = {-7};
+    CHECK(queue_marks(q, 5, 1, one, onep, 1) == 3 && one[0] == 4 && onep[0] == 0);
+    CHECK(queue_marks(q, 5, 2, items, places, 8) == 0);
+    CHECK(queue_marks<entry>(nullptr, 5, 1, items, places, 8) == 0);
+}
+
+static void check_remove_selected() {
+    constexpr size_t none = std::numeric_limits<size_t>::max();
+    struct fake_playlist {
+        size_t active = 0, n = 5, selected = 2;
+        uint32_t mask = 0;
+        std::vector<std::string> calls;
+        size_t get_active_playlist() { return active; }
+        size_t playlist_get_item_count(size_t) { return n; }
+        size_t playlist_get_selection_count(size_t, size_t) { return selected; }
+        uint32_t playlist_lock_get_filter_mask(size_t) { return mask; }
+        void playlist_undo_backup(size_t) { calls.push_back("backup"); }
+        void playlist_remove_selection(size_t, bool crop) { calls.push_back(crop ? "crop" : "remove"); }
+    };
+    int copies = 0;
+    auto copy_ok = [&] { ++copies; return 1; };
+    // Removal: one undo step, then the removal.
+    fake_playlist pm;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, false) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"backup", "remove"}) && copies == 0);
+    // Locked: refused before any undo step, and a cut copies nothing.
+    pm = {};
+    pm.mask = 4;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, false) == -1);
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, true) == -1);
+    CHECK(pm.calls.empty() && copies == 0);
+    // Another lock bit does not refuse it.
+    pm = {};
+    pm.mask = 2;
+    CHECK(remove_selected(pm, none, true, 4u, copy_ok, false) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"backup", "crop"}));
+    // A cut copies first, then the undo step and the removal.
+    pm = {};
+    std::vector<std::string>* log = &pm.calls;
+    auto copy_logged = [&] { log->push_back("copy"); return 1; };
+    CHECK(remove_selected(pm, none, false, 4u, copy_logged, true) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"copy", "backup", "remove"}));
+    // A clipboard that was not set: nothing removed, no undo step, its answer returned.
+    pm = {};
+    CHECK(remove_selected(pm, none, false, 4u, [] { return -2; }, true) == -2);
+    CHECK(pm.calls.empty());
+    // Nothing selected, a crop of everything, no playlist: nothing.
+    pm = {};
+    pm.selected = 0;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, true) == 0);
+    pm = {};
+    pm.selected = 5;
+    CHECK(remove_selected(pm, none, true, 4u, copy_ok, false) == 0);
+    pm = {};
+    pm.active = none;
+    CHECK(remove_selected(pm, none, false, 4u, copy_ok, false) == 0);
+    CHECK(pm.calls.empty() && copies == 0);
+}
+
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -1180,19 +1561,29 @@ int main() {
     check_throwing_console_does_not_escape_shim_guards();
     check_ctx_gen();
     check_move_order();
+    check_pls_lock_bits();
     check_ctx_flatten();
     check_mm();
     check_mm_all();
     check_guid_text();
     check_dui_cfgs();
+    check_dui_cfgs_more();
+    check_dui_store();
     check_vis();
     check_vis_plan();
     check_tap();
     check_mm_order();
     check_art();
+    check_art_kinds();
     check_opaque_decide();
     check_cfg_listeners();
     check_theme_cycle();
+    check_icon_rgba();
+    check_select_playlist_mode();
+    check_remove_plan();
+    check_paste_at();
+    check_queue_marks();
+    check_remove_selected();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

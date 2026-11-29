@@ -53,6 +53,8 @@ enum mdp_event {
                             // nothing follows it (D-050). value unused (0)
     MDP_EV_STATUS_TOTAL = 15, // a worker completed: read the current count and duration again
     MDP_EV_STATUS_FLAGS = 16, // Stop after current configuration changed
+    MDP_EV_QUEUE = 17,      // foobar2000's playback queue changed (playback_queue_callback): read
+                            // the queue marks again (D-085). value unused (0)
 };
 // MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
 #define MDP_EV_SELECTION_FOCUS 1
@@ -77,6 +79,8 @@ void    mdp_host_order_set(int32_t index);
 int32_t mdp_host_format_playing(const char* script, char* buf, int32_t cap);
 // As above, but uses the status editor's own draft and fallback cache slots.
 int32_t mdp_host_format_status(const char* script, int32_t fallback, char* buf, int32_t cap);
+// As above, with a slot of its own for the window title's script (0) and the icon's tooltip's (1).
+int32_t mdp_host_format_own(const char* script, int32_t slot, char* buf, int32_t cap);
 
 // ---- the active playlist (the playlist view) -----------------------------------------------
 // Read index by index, so the view asks only for the rows it draws. A playlist item's text is
@@ -148,6 +152,44 @@ void    mdp_host_pl_play(int32_t index);
 // does not compile, an exception).
 int32_t mdp_host_pl_sort(const char* script, int32_t descending);
 
+// ---- editing the playlist (D-085) --------------------------------------------------------------
+// Changes the selection of items `first .. first + count - 1` (clamped to the playlist's end) as
+// Default UI's list does with Ctrl and Shift: MDP_SEL_REPLACE makes the range the whole selection,
+// MDP_SEL_ADD selects it and keeps the rest, MDP_SEL_TOGGLE selects it when none of it is selected
+// and clears it otherwise, keeping the rest. Then `focus` gets the focus (the range's first item
+// when `focus` is outside it), or the focus stays where it is when `focus` < 0. An out-of-range
+// `first`, a nonpositive `count`, an unknown mode or no active playlist: nothing changes.
+enum mdp_sel_mode { MDP_SEL_REPLACE = 0, MDP_SEL_ADD = 1, MDP_SEL_TOGGLE = 2 };
+void    mdp_host_pl_select_mod(int32_t first, int32_t count, int32_t mode, int32_t focus);
+// Removes the active playlist's selection (crop != 0: everything but the selection) as one undo
+// step. 1 removed; 0 nothing to remove (no active playlist, nothing selected, a crop of everything);
+// -1 refused: the playlist is locked against removing items (checked first: no undo step); -2 an
+// error inside foobar2000 (an exception the shim caught).
+int32_t mdp_host_pl_remove(int32_t crop);
+// Puts the active playlist's selection on the Windows clipboard in foobar2000's own item format
+// (ole_interaction::create_dataobject: it pastes into other playlists, other UIs and Explorer);
+// with `cut` != 0 the selection is then removed as one undo step. 1 done; 0 nothing selected (or
+// no active playlist); -1 a cut refused because the playlist is locked against removing items
+// (checked first: nothing copied); -2 the clipboard could not be set, or an error inside
+// foobar2000.
+int32_t mdp_host_pl_copy(int32_t cut);
+// 1 when the clipboard holds something foobar2000 can read as items (its own format, files,
+// locations), else 0. Opens the clipboard; called when the playlist's menu is built.
+int32_t mdp_host_pl_can_paste(void);
+// Pastes what the clipboard holds into the active playlist after its focused item (at the end
+// when nothing is focused), as Columns UI does. foobar2000 reads it (at once for its own format,
+// in the background for files, with its own progress dialog); the items then go in as one undo
+// step, selected, the first focused, if that playlist is still there and takes adds. 1 started;
+// 0 nothing to paste (no active playlist, nothing readable on the clipboard); -1 refused: the
+// playlist is locked against adding items; -2 an error inside foobar2000.
+int32_t mdp_host_pl_paste(void);
+// The active playlist's undo (redo != 0: redo), foobar2000's own. 1 when a step was restored.
+int32_t mdp_host_pl_undo(int32_t redo);
+// The playback queue's entries that are items of the active playlist, in queue order: each one's
+// item into `items` and its place in the queue (0 is next) into `places`, the first `cap` of them
+// (`cap` <= 0 or NULL arrays: the count only). Returns how many there are; 0 for none or failure.
+int32_t mdp_host_pl_queue(int32_t* items, int32_t* places, int32_t cap);
+
 // ---- dragging in the playlist (Phase 3, D-036) ----------------------------------------------
 // Moves the active playlist's selection, in its order, to before item `to` as the list is now
 // (`to` == the item count: to the end), as one undo step; the selection and focus stay with the
@@ -171,6 +213,7 @@ enum mdp_pls_lock {
     MDP_PLS_NO_RENAME = 1,  // locked against a rename
     MDP_PLS_NO_REMOVE = 2,  // locked against removal
     MDP_PLS_NO_ADD    = 4,  // locked against adding items
+    MDP_PLS_LOCKED    = 8,  // a component's playlist_lock is on it, whatever it filters (D-080)
 };
 int32_t  mdp_host_pls_count(void);                          // playlists, 0 if none
 int32_t  mdp_host_pls_active(void);                         // the active one, -1 when none
@@ -199,6 +242,46 @@ int32_t  mdp_host_pls_move(int32_t from, int32_t to);
 // playlist is left as it is. 1 added; 0 nothing to add (no active playlist, nothing selected,
 // `target` the active one or out of range); -1 refused (locked against adds, a failure).
 int32_t  mdp_host_pls_send(int32_t target);
+
+// ---- the playlists' right-click menu (D-080) ------------------------------------------------
+// What Default UI's tabs and playlist manager offer beyond rename, remove and new, for mdplay to
+// draw: the playlist's contents menu, its lock, the removed playlists, saving and loading.
+#define MDP_PLS_RECYCLED_MAX 64  // removed playlists listed at most
+
+// The context menu of every item of playlist `i`, as Default UI's tabs and manager build it
+// ("<name> contents": contextmenu_manager::init_context_ex with caller_playlist_manager, so other
+// components' items for a playlist are in it), into the kept slot, rows and generation of
+// mdp_host_ctx_build, releasing whatever was kept; read with mdp_host_ctx_row, run with
+// mdp_host_ctx_run, closed with mdp_host_ctx_close. `view` as there. The row count; 0 for none (no
+// such playlist, no items, no rows): nothing is kept; -1 on failure or a NULL `gen`. Runs other
+// components' code.
+int32_t mdp_host_pls_ctx_build(int32_t i, int32_t view, uint32_t* gen);
+// The name of the lock on playlist `i` (playlist_lock::get_lock_name), cut at a UTF-8 boundary to
+// cap - 1 bytes and NUL-terminated: the bytes without the NUL, or -1 (no lock, no such playlist,
+// NULL buf, cap <= 0). Runs the lock's code.
+int32_t mdp_host_pls_lock_name(int32_t i, char* buf, int32_t cap);
+// Asks the lock on playlist `i` to show its own interface (playlist_lock::show_ui). 1 when it says
+// it did, 0 otherwise. Runs the lock's code, which may be modal.
+int32_t mdp_host_pls_lock_show(int32_t i);
+// The removed playlists foobar2000 keeps (playlist_manager_v3's recycler), in its order, at most
+// MDP_PLS_RECYCLED_MAX.
+int32_t mdp_host_pls_recycled_count(void);
+// Removed playlist `i`: its id (foobar2000's, kept while the entry is) and its name, cut and
+// NUL-terminated as above; the bytes without the NUL, or -1 (no such entry, a NULL pointer, cap <= 0).
+int32_t mdp_host_pls_recycled(int32_t i, uint32_t* id, char* buf, int32_t cap);
+// Restores the removed playlist whose id is `id`, as Default UI's Restore does. 1 when one was
+// restored, 0 when no entry has that id (any more).
+int32_t mdp_host_pls_restore(uint32_t id);
+// Forgets every removed playlist (Default UI's Restore > Clear history).
+void    mdp_host_pls_recycled_clear(void);
+// Saves playlist `i`'s items to a playlist file through foobar2000's own dialog (the context
+// command "Save as playlist..." over them). 1 when the command ran, 0 for an empty or no playlist.
+// Modal.
+int32_t mdp_host_pls_save(int32_t i);
+// foobar2000's own File > Save all playlists... and File > Load playlist... 1 when the command ran.
+// Modal.
+int32_t mdp_host_pls_save_all(void);
+int32_t mdp_host_pls_load(void);
 
 // ---- the playlist's right-click menu (Phase 3 slice 2b, D-020) ------------------------------
 // Built from contextmenu_manager for the active playlist's selection and drawn by mdplay. The shim
@@ -293,6 +376,30 @@ int32_t mdp_host_dui_info(int32_t i, char* guid, char* name, char* group, int32_
 // `handle`'s child window of mdplay's window, hidden. 1 made; 0 not (no window, handle 0 or in use,
 // an unknown GUID, a GUID text that does not parse); -1 the element failed. Runs its code.
 int32_t mdp_host_dui_create(uint32_t handle, const char* guid);
+// As mdp_host_dui_create, for instance `instance` (2 to 99) of the element (D-101): another copy
+// of it in the same layout, with the configuration saved for that instance (its default when none).
+// 0 for an instance under 2 or over 99.
+int32_t mdp_host_dui_create_instance(uint32_t handle, const char* guid, uint32_t instance);
+// Instance `instance` (1 to 99) of element `guid`'s configuration (D-102): a live instance's as it
+// gives it now (saved first), else the one saved for it. Its bytes into `buf` (cap bytes), their
+// count, or -1 (none saved, more than `cap`, a GUID text that does not parse, a NULL pointer).
+int32_t mdp_host_dui_config_get(const char* guid, uint32_t instance, uint8_t* buf, int32_t cap);
+// As mdp_host_dui_create, for instance `instance` (1 to 99), made with `len` bytes of settings an
+// import hands over (D-102, D-106): tried first, then the instance's saved ones, then its default.
+// The bytes become the instance's saved settings only once the element was made with them, so an
+// element that cannot take them never meets them again at the next start. 0 also for `len` over
+// the most a configuration may be, or a NULL `data` with `len` > 0.
+int32_t mdp_host_dui_create_with(uint32_t handle, const char* guid, uint32_t instance,
+                                 const uint8_t* data, int32_t len);
+// Forgets instance `instance` (2 to 99) of element `guid`'s saved settings (D-106): a new instance
+// that takes the number of one deleted before it starts from the element's default. 1 forgotten;
+// 0 none was kept (or a GUID text that does not parse, an instance out of range).
+int32_t mdp_host_dui_config_drop(const char* guid, uint32_t instance);
+// Forgets every instance past the first whose settings no layout holds (D-106): `keep` is every
+// instance 2 to 99 a layout mdplay keeps names, "<guid>.<N>" with spaces between; a live instance
+// is kept as well. Instance 1's settings stay, as they always have. How many were forgotten, or -1
+// for a `keep` that does not parse (nothing forgotten).
+int32_t mdp_host_dui_config_prune(const char* keep);
 // Puts handle's window at x, y, w x h (physical pixels, mdplay's client area) and shows it (shown
 // != 0) or hides it. `cuts` (count rects of x, y, w, h, the same coordinates; NULL when 0) are cut
 // out of it, so mdplay's own popups drawn there show: count 0 is no cut. An unknown handle: nothing.
@@ -367,6 +474,25 @@ int32_t mdp_host_art_request(int32_t item, int32_t size);
 enum mdp_art_track { MDP_ART_PLAYING = 0, MDP_ART_FOCUS = 1 };
 int32_t mdp_host_art_request_track(int32_t which, int32_t size);
 
+// ---- the kinds of picture, and foobar2000's own viewer (D-120) ----
+// A track's pictures by kind, in the order a click on the Album art pane cycles through them.
+enum mdp_art_kind { MDP_ART_FRONT = 0, MDP_ART_BACK = 1, MDP_ART_DISC = 2, MDP_ART_ARTIST = 3 };
+#define MDP_ART_KINDS 4
+// Main thread. mdp_host_art_request_track for a kind of picture. `step` 0: `kind`, else the front
+// cover when the track has none of that kind. `step` 1 or -1: the first the track has of `kind`,
+// `kind` + step, ... (wrapping, all four tried): a cycle. The kind found comes with
+// mdp_host_art_take_kind. 0 as mdp_host_art_request_track, and for a kind or step out of range.
+int32_t mdp_host_art_request_track_kind(int32_t which, int32_t size, int32_t kind, int32_t step);
+// Main thread. mdp_host_art_take, and with art (1) the kind of the picture in *kind (else left).
+int32_t mdp_host_art_take_kind(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h,
+                               int32_t* kind);
+// Main thread. foobar2000's own picture viewer (fb2k::imageViewer, what Default UI opens on a
+// double click) for the picture of `kind` of `which` track, or of item `item` of the active
+// playlist; it loads the picture itself. 1 when asked to open; 0 for no such track or item, a
+// kind out of range, a path that is not on this machine (D-079), or no viewer in this foobar2000.
+int32_t mdp_host_art_view_track(int32_t which, int32_t kind);
+int32_t mdp_host_art_view_item(int32_t item, int32_t kind);
+
 // Main thread. A finished job's result, then forgotten. 1: the thumbnail, `*w` x `*h` (each 1..size,
 // at least one of them == size unless the picture is smaller), RGBA straight alpha, rows packed
 // (stride w*4), copied into `rgba` (cap bytes, at least size*size*4). 0: no art (none found,
@@ -381,6 +507,11 @@ void    mdp_host_art_cancel_all(void);
 enum mdp_cmd { MDP_CMD_PREFERENCES = 0, MDP_CMD_EXIT = 1, MDP_CMD_SWITCH_DEFAULT_UI = 2 };
 void    mdp_host_cmd(int32_t cmd);
 int32_t mdp_host_key(uint32_t vk);                          // 1 if a foobar2000 keyboard shortcut handled it
+// foobar2000's main icon at size x size (ui_control::load_main_icon) as RGBA, top down, into rgba
+// (cap bytes, at least size*size*4), for the notification area icon (D-110). The bytes written,
+// 0 when there is none or it cannot be read, -1 on an argument fault (size outside 1..256, a null
+// buffer, cap too small).
+int32_t mdp_host_main_icon(int32_t size, uint8_t* rgba, int32_t cap);
 
 int32_t mdp_host_cfg_get(char* buf, int32_t cap);           // persisted window placement string
 void    mdp_host_cfg_set(const char* value);

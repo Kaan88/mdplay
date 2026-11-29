@@ -186,8 +186,70 @@ fn flags_make_disabled_and_checked_items() {
     assert!(menu.items[1].checkable, "and the menu keeps room for it");
     assert!(
         !menu.items[0].checkable,
-        "an unchecked one reserves nothing"
+        "an unchecked toggle is not checkable: it shows no mark in the column the checked one keeps"
     );
+}
+
+#[test]
+fn a_radio_group_with_nothing_chosen_keeps_no_mark_column() {
+    // Layouts after a divider drag, or an art size not in the list: one of several, none chosen.
+    // The toolkit keeps the check column for any radio row, so such a group is made of plain
+    // rows and the menu reserves no column, as before D-090.
+    // Labels long enough that the menu is wider than its least width, so the column shows.
+    let mut rows: Vec<CtxRow> = [
+        "Small, about a third of the row's height",
+        "Medium, about half of the row's height",
+        "Large, the whole of the row's height",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, l)| cmd(0, i as u32, l))
+    .collect();
+    for r in &mut rows {
+        r.radio = true;
+    }
+    let none = laid(&rows, 10.0, 10.0, false);
+    let menu = none.menu(0).expect("the top level");
+    assert!(
+        (0..3).all(|i| !menu.is_radio(i) && !menu.items[i].checkable),
+        "no row reserves the mark column"
+    );
+    let narrow = menu.rect().w;
+    rows[1].checked = true;
+    let one = laid(&rows, 10.0, 10.0, false);
+    let menu = one.menu(0).expect("the top level");
+    assert!(
+        (0..3).all(|i| menu.is_radio(i)),
+        "the chosen group is radio"
+    );
+    assert!(menu.items[1].checked && !menu.items[0].checked);
+    assert!(
+        menu.rect().w > narrow,
+        "the column is kept once one is chosen"
+    );
+}
+
+#[test]
+fn a_rule_ends_a_radio_group() {
+    // Two groups in one level: only the one with a chosen row carries the radio mark.
+    let mut rows = vec![
+        cmd(0, 0, "A"),
+        cmd(0, 1, "B"),
+        sep(0),
+        cmd(0, 2, "C"),
+        cmd(0, 3, "D"),
+    ];
+    for r in &mut rows {
+        r.radio = true;
+    }
+    rows[4].checked = true;
+    let c = laid(&rows, 10.0, 10.0, false);
+    let menu = c.menu(0).expect("the top level");
+    assert!(
+        !menu.is_radio(0) && !menu.is_radio(1),
+        "nothing chosen above the rule"
+    );
+    assert!(menu.is_radio(2) && menu.is_radio(3), "one chosen below it");
 }
 
 #[test]
@@ -200,13 +262,35 @@ fn a_checked_radio_item_shows_the_dot_not_the_check() {
     on.radio = true;
     let c = laid(&[off, on], 10.0, 10.0, false);
     let menu = c.menu(0).expect("the top level");
-    assert!(!menu.items[1].checked, "no check mark");
-    assert_eq!(menu.items[1].icon, crate::ctxmenu::RADIO_DOT, "the dot");
+    // The toolkit's radio mark (D-090): a radio row, chosen, draws the dot, not the check.
+    assert!(menu.is_radio(1), "the dot, not the check");
+    assert!(menu.items[1].checked, "chosen");
+    assert!(menu.items[1].icon.is_empty(), "no icon of mdplay's own");
+    assert!(menu.is_radio(0), "an unchosen one of the group");
+    assert!(!menu.items[0].checked, "shows nothing");
+    assert!(menu.items[0].icon.is_empty());
+}
+
+#[test]
+fn a_radio_row_keeps_its_dot_when_the_level_is_flipped_at_the_window_edge() {
+    // Near the window's corner the level is made again on the pointer's other side; its rows
+    // keep their kind of mark: the chosen order stays a radio dot, not a check (D-090).
+    let mut rows: Vec<CtxRow> = (0..12)
+        .map(|i| cmd(0, i, &format!("Command {i}")))
+        .collect();
+    rows[3].checked = true;
+    rows[3].radio = true;
+    rows[5].checked = true;
+    let mut c = Cascade::new(tree(&rows).expect("a tree"), 795.0, 597.0, false).expect("a menu");
+    lay(&mut c, area());
+    let menu = c.menu(0).expect("the top level");
+    assert!(menu.rect().right() <= 795.5, "the level was flipped");
+    assert!(menu.is_radio(3) && menu.items[3].checked, "the dot");
     assert!(
-        menu.items[0].icon.is_empty(),
-        "an unchosen one shows nothing"
+        !menu.is_radio(5) && menu.items[5].checked,
+        "a toggle keeps its check"
     );
-    assert!(!menu.items[0].checked);
+    assert!((0..12).filter(|&i| i != 3).all(|i| !menu.is_radio(i)));
 }
 
 #[test]
@@ -652,4 +736,28 @@ fn right_opens_a_submenu_only_from_an_enabled_submenu_row() {
     let (x, y) = row_xy(&c, 0, 0);
     c.pointer(x, y);
     assert!(!c.hover_opens_sub(), "Play is a command");
+}
+
+#[test]
+fn a_chosen_access_key_is_taken_first_and_the_others_go_round_it() {
+    let keys = |labels: &[&str], fixed: &[Option<u8>]| {
+        let v: Vec<String> = labels.iter().map(|s| s.to_string()).collect();
+        auto_access_with(&v, fixed)
+    };
+    // Lock's chosen K wins over its word starts; Load before it keeps its L.
+    assert_eq!(
+        keys(&["Load", "Lock reordering"], &[None, Some(b'k')]),
+        ["&Load", "Loc&k reordering"]
+    );
+    // An item before it that would have taken the key goes round it.
+    assert_eq!(
+        keys(&["Kick", "Keep"], &[None, Some(b'k')]),
+        ["K&ick", "&Keep"]
+    );
+    // A key the label does not hold leaves it to the rule; with none chosen it is `auto_access`.
+    assert_eq!(
+        keys(&["Play", "Stop"], &[None, Some(b'z')]),
+        ["&Play", "&Stop"]
+    );
+    assert_eq!(keys(&["Play", "Pause"], &[]), ["&Play", "P&ause"]);
 }

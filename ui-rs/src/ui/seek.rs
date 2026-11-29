@@ -114,7 +114,7 @@ impl App {
         self.row_drag.is_some()
             || self.popup_open()
             // A tooltip may lie over the bar's row (D-064).
-            || self.tip.shown().is_some()
+            || self.tip_over_window()
             || self.editing
             || self.hover_split.is_some()
             || self.rename.is_some()

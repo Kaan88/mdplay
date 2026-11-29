@@ -317,9 +317,10 @@ fn the_banner_saves_the_layout_under_a_name_typed() {
     // mark is the radio dot (D-063).
     open_layouts(&mut a);
     assert_eq!(labels(&a, 0)[0], "Wide");
-    let item = &a.edit_cascade().menu(0).expect("open").items[0];
-    assert_eq!(item.icon, crate::ctxmenu::RADIO_DOT);
-    assert!(!item.checked, "no check mark");
+    let menu = a.edit_cascade().menu(0).expect("open");
+    assert!(menu.is_radio(0), "the radio dot, not the check (D-090)");
+    assert!(menu.items[0].checked, "chosen");
+    assert!(menu.items[0].icon.is_empty());
 }
 
 #[test]
@@ -556,7 +557,7 @@ fn a_failed_dialog_and_an_unreadable_file_are_said_in_the_banner_in_one_plain_li
     let line = a.layouts_line().expect("a note");
     assert_eq!(
         line,
-        "big.mdlayout could not be read as a layout (unreadable, over 64 KiB or not UTF-8): \
+        "big.mdlayout could not be read as a layout (unreadable, over 1 MiB or not UTF-8): \
          nothing was changed."
     );
     assert!(!line.contains("  "), "no run of spaces: {line:?}");
@@ -650,7 +651,8 @@ fn a_layout_file_is_read_up_to_the_limit_as_utf8_with_a_mark_dropped() {
         Some("(mdplay-layout 1 (slot playlist))")
     );
     let big = dir.join("big.mdlayout");
-    std::fs::write(&big, vec![b' '; crate::layout::MAX_TEXT + 1]).unwrap();
+    // A file may carry its elements' settings (D-102): its limit is `MAX_FILE`.
+    std::fs::write(&big, vec![b' '; crate::layout::MAX_FILE + 1]).unwrap();
     assert_eq!(crate::layout::read_file(&big), None);
     let bin = dir.join("bin.mdlayout");
     std::fs::write(&bin, [0xFFu8, 0xFE, 0x00]).unwrap();
@@ -877,7 +879,8 @@ fn a_hidden_playlist_pane_hides_its_column_header_too() {
 fn the_panes_and_lock_dividers_are_toggles_with_a_check_not_a_dot() {
     let mut a = app();
     open_panes(&mut a);
-    let items = &a.edit_cascade().menu(0).expect("open").items;
+    let menu = a.edit_cascade().menu(0).expect("open");
+    let items = &menu.items;
     let lock = items.last().expect("Lock dividers");
     assert!(lock.icon.is_empty(), "Lock dividers is a toggle: no dot");
     assert!(
@@ -885,7 +888,7 @@ fn the_panes_and_lock_dividers_are_toggles_with_a_check_not_a_dot() {
         "the panes shown are checked"
     );
     assert!(
-        items.iter().all(|i| i.icon != crate::ctxmenu::RADIO_DOT),
+        (0..items.len()).all(|i| !menu.is_radio(i)),
         "no radio dot among toggles"
     );
 }
