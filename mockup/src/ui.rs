@@ -100,6 +100,24 @@ impl App {
             self.dirty = true;
         }
     }
+
+    /// MOCKUP: the layout menu's "Hide tabs with one playlist" (D-132) only keeps its tick, as
+    /// there is no tab strip to hide (the real one is `ui/pltabs.rs`'s).
+    pub fn set_hide_single_tab(&mut self, on: bool) {
+        self.playlists.hide_single = on;
+        self.dirty = true;
+    }
+}
+
+/// MOCKUP: what the shared `edit.rs` reads of the component's playlist tabs (D-037, D-132).
+struct Playlists {
+    hide_single: bool,
+}
+
+impl Playlists {
+    fn hides_single(&self) -> bool {
+        self.hide_single
+    }
 }
 
 pub const STATUS_PLAYING: &str =
@@ -412,6 +430,8 @@ pub struct App {
     hover_tab: Option<TabHit>,
     /// The playlist element in the layout slot named `playlist` (D-016).
     playlist: Playlist,
+    /// MOCKUP: no playlists' tab strip, only its menu choice (`Playlists` above).
+    playlists: Playlists,
     /// Whether the list keys go to the playlist: set by clicking or scrolling it, so a key press
     /// elsewhere keeps going to foobar2000's own shortcuts.
     playlist_keys: bool,
@@ -500,6 +520,7 @@ impl App {
             hover_split: None,
             hover_tab: None,
             playlist: Playlist::default(),
+            playlists: Playlists { hide_single: true },
             playlist_keys: false,
             menu: None,
             ctx: None,

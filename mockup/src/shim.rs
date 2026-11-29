@@ -569,36 +569,6 @@ pub unsafe extern "C" fn mdp_host_pl_select_range(first: i32, count: i32, focus:
     });
 }
 
-#[cfg(test)]
-mod selection_tests {
-    use super::*;
-
-    #[test]
-    fn a_range_is_clipped_to_the_playlist_and_never_focuses_outside_it() {
-        install();
-        with(|s| s.selected = vec![false; 6]);
-        unsafe { mdp_host_pl_select_range(3, i32::MAX, 2) };
-        with(|s| {
-            assert_eq!(s.selected, [false, false, false, true, true, true]);
-            assert_eq!(s.focus, 3, "out-of-range focus falls back to first");
-        });
-        assert_eq!(take_events(), [(EV_SELECTION, 0.0)]);
-        unsafe { mdp_host_pl_select_range(3, 2, 4) };
-        assert_eq!(with(|s| s.focus), 4, "in-range focus is kept");
-    }
-
-    #[test]
-    fn invalid_ranges_keep_the_selection_and_focus_and_post_no_event() {
-        install();
-        let before = with(|s| (s.selected.clone(), s.focus));
-        for (first, count) in [(before.0.len() as i32, 1), (-1, 2), (0, 0), (0, -1)] {
-            unsafe { mdp_host_pl_select_range(first, count, 0) };
-            assert_eq!(with(|s| (s.selected.clone(), s.focus)), before);
-            assert!(take_events().is_empty());
-        }
-    }
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_play(index: i32) {
     if let Ok(i) = usize::try_from(index) {
@@ -804,5 +774,35 @@ pub unsafe extern "C" fn mdp_host_view_set(_value: *const c_char) {}
 pub unsafe extern "C" fn mdp_host_log(text: *const c_char) {
     if let Some(t) = unsafe { text_of(text) } {
         eprintln!("{t}");
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn a_range_is_clipped_to_the_playlist_and_never_focuses_outside_it() {
+        install();
+        with(|s| s.selected = vec![false; 6]);
+        unsafe { mdp_host_pl_select_range(3, i32::MAX, 2) };
+        with(|s| {
+            assert_eq!(s.selected, [false, false, false, true, true, true]);
+            assert_eq!(s.focus, 3, "out-of-range focus falls back to first");
+        });
+        assert_eq!(take_events(), [(EV_SELECTION, 0.0)]);
+        unsafe { mdp_host_pl_select_range(3, 2, 4) };
+        assert_eq!(with(|s| s.focus), 4, "in-range focus is kept");
+    }
+
+    #[test]
+    fn invalid_ranges_keep_the_selection_and_focus_and_post_no_event() {
+        install();
+        let before = with(|s| (s.selected.clone(), s.focus));
+        for (first, count) in [(before.0.len() as i32, 1), (-1, 2), (0, 0), (0, -1)] {
+            unsafe { mdp_host_pl_select_range(first, count, 0) };
+            assert_eq!(with(|s| (s.selected.clone(), s.focus)), before);
+            assert!(take_events().is_empty());
+        }
     }
 }
