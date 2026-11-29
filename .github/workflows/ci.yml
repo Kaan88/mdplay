@@ -1,6 +1,7 @@
 # Checks on every push to main and every pull request. On Windows only (the component is a Windows
 # DLL; foobar2000 runs under Wine on Linux, which CI does not try):
-#   ui-rs:     fmt, clippy (warnings are errors), the unit tests, the shot runner;
+#   ui-rs:     fmt, clippy (warnings are errors), the unit tests, the shot runner, and fmt, clippy
+#              and tests for mockup/, which compiles ui-rs source files directly;
 #   component: the whole DLL (Rust staticlib + the C++ shim with MSBuild), checked for no C++ runtime.
 # See docs/CI.md.
 name: ci
@@ -39,11 +40,24 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ui-rs
+          workspaces: |
+            ui-rs
+            mockup
           key: ui-rs
       - run: cargo fmt --all --check
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --release --workspace --no-fail-fast
+      # mockup/ is its own workspace and compiles ui-rs source files directly, so a change to them
+      # can break it while ui-rs stays green.
+      - name: Mockup fmt
+        working-directory: mockup
+        run: cargo fmt --check
+      - name: Mockup clippy
+        working-directory: mockup
+        run: cargo clippy --release --all-targets -- -D warnings
+      - name: Mockup tests
+        working-directory: mockup
+        run: cargo test --release
       - name: Shot runner (smoke test)
         if: ${{ !cancelled() }}
         working-directory: .

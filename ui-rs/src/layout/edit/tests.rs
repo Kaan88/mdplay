@@ -88,7 +88,8 @@ fn default_layout_elements_and_free() {
             "console"
         ]
     );
-    assert_eq!(l.free_elements(), ["properties", "playlists"]);
+    // The empty element is always free: there may be any number (D-104).
+    assert_eq!(l.free_elements(), ["properties", "playlists", "empty"]);
     assert!(l.contains("console"));
     assert!(!l.contains("properties"));
 }
@@ -114,7 +115,7 @@ fn replace_in_stack_keeps_active() {
     assert!(l.replace("spectrum", "properties"));
     let t = child_tabs(child_split(root_split(&l), 1), 1);
     assert_eq!(t.active, 2);
-    assert_eq!(t.children[1].element, "properties");
+    assert_eq!(t.children[1].element().unwrap_or(""), "properties");
     check(&l);
 }
 
@@ -233,8 +234,8 @@ fn insert_as_tab_on_a_slot_and_on_a_stack() {
     assert!(l.insert("playlist", "properties", Place::Tab));
     let t = child_tabs(child_split(root_split(&l), 1), 0);
     assert_eq!(t.active, 1);
-    assert_eq!(t.children[0].element, "playlist");
-    assert_eq!(t.children[1].element, "properties");
+    assert_eq!(t.children[0].element().unwrap_or(""), "playlist");
+    assert_eq!(t.children[1].element().unwrap_or(""), "properties");
     check(&l);
 
     let mut l = def();
@@ -242,7 +243,7 @@ fn insert_as_tab_on_a_slot_and_on_a_stack() {
     let t = child_tabs(child_split(root_split(&l), 1), 1);
     assert_eq!(t.children.len(), 4);
     assert_eq!(t.active, 3);
-    assert_eq!(t.children[3].element, "properties");
+    assert_eq!(t.children[3].element().unwrap_or(""), "properties");
     check(&l);
 }
 
@@ -317,7 +318,7 @@ fn remove_from_a_stack_moves_active_with_its_slot() {
         if ["now-playing", "spectrum", "console"][active] != gone {
             // Another slot went: the one showing is still showing.
             assert_eq!(
-                t.children[t.active].element,
+                t.children[t.active].element().unwrap_or(""),
                 ["now-playing", "spectrum", "console"][active]
             );
         }
@@ -328,7 +329,7 @@ fn remove_from_a_stack_moves_active_with_its_slot() {
     l.set_active(&[1, 1], 2);
     assert!(l.remove("now-playing"));
     let t = child_tabs(child_split(root_split(&l), 1), 1);
-    assert_eq!(t.children[t.active].element, "console");
+    assert_eq!(t.children[t.active].element().unwrap_or(""), "console");
 }
 
 #[test]
@@ -408,7 +409,7 @@ fn move_as_a_tab() {
     let t = child_tabs(root_split(&l), 0);
     assert_eq!(t.children.len(), 2);
     assert_eq!(t.active, 1);
-    assert_eq!(t.children[1].element, "album-art");
+    assert_eq!(t.children[1].element().unwrap_or(""), "album-art");
     check(&l);
 }
 
@@ -459,7 +460,7 @@ fn move_as_a_tab_onto_a_different_stack() {
     let t = child_tabs(root_split(&l), 1);
     assert_eq!(t.children.len(), 4);
     assert_eq!(t.active, 3);
-    assert_eq!(t.children[3].element, "album-art");
+    assert_eq!(t.children[3].element().unwrap_or(""), "album-art");
     assert!(!ids(&l).is_empty());
     check(&l);
 
@@ -471,7 +472,7 @@ fn move_as_a_tab_onto_a_different_stack() {
     assert_eq!(child_tabs(s, 0).children.len(), 2);
     let t = child_tabs(s, 1);
     assert_eq!(t.children.len(), 3);
-    assert_eq!(t.children[2].element, "b");
+    assert_eq!(t.children[2].element().unwrap_or(""), "b");
     assert_eq!(t.active, 2);
     check(&l);
 }

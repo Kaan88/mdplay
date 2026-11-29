@@ -1040,6 +1040,50 @@ fn run_actions() {
                 Action::PlsSend(i) => {
                     host::pls_send(i);
                 }
+                Action::PlsMenu(ask) => {
+                    // As CtxOpen: latched events first, then the build, with the app unborrowed
+                    // (the contents menu runs other components' code, D-080). Nothing is built
+                    // for a playlist foobar2000 no longer has at that index.
+                    deliver_latched();
+                    if let Some(data) = host::pls_menu_read_for(ask.named()) {
+                        let generation = data.contents.as_ref().map_or(0, |c| c.0);
+                        if !with_app(|a| a.show_pls_menu(&ask, data)).unwrap_or(false)
+                            && generation != 0
+                        {
+                            host::ctx_close(generation);
+                        }
+                    }
+                }
+                // foobar2000's dialogs and a lock's own interface: modal, so mdplay lets go of the
+                // mouse first, as before any third-party command.
+                Action::PlsSave(_)
+                | Action::PlsSaveAll
+                | Action::PlsLoad
+                | Action::PlsLockShow(_) => {
+                    let hwnd = HWND_MAIN.get() as HWND;
+                    if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
+                        unsafe { ReleaseCapture() };
+                    }
+                    match act {
+                        Action::PlsSave(i) => {
+                            host::pls_save(i);
+                        }
+                        Action::PlsSaveAll => {
+                            host::pls_save_all();
+                        }
+                        Action::PlsLoad => {
+                            host::pls_load();
+                        }
+                        Action::PlsLockShow(i) => {
+                            host::pls_lock_show(i);
+                        }
+                        _ => {}
+                    }
+                }
+                Action::PlsRestore(id) => {
+                    host::pls_restore(id);
+                }
+                Action::PlsRecycledClear => host::pls_recycled_clear(),
                 Action::ShowNowPlaying => {
                     // A drag, a rename or Layout Editing Mode holds the view: no playlist is
                     // switched under the user's hands and nothing is shown (D-050).
@@ -1140,6 +1184,14 @@ fn run_actions() {
                 }
                 Action::LookFile(save) => look_file(save),
                 Action::LayoutFile(save) => layout_file(save),
+                Action::ArtView(v) => {
+                    // foobar2000's viewer window opens: mdplay lets go of the mouse first (D-120).
+                    let hwnd = HWND_MAIN.get() as HWND;
+                    if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
+                        unsafe { ReleaseCapture() };
+                    }
+                    v.open();
+                }
                 Action::Frame(on) => {
                     CUSTOM_FRAME.set(on);
                     let hwnd = HWND_MAIN.get() as HWND;

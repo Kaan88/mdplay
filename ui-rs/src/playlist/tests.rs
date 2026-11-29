@@ -2154,3 +2154,57 @@ fn a_changed_grouping_still_building_draws_flat_not_the_old_headers() {
         "the same key's map is kept while it rebuilds"
     );
 }
+
+#[test]
+fn lock_reordering_is_kept_in_the_view_text_only_when_on() {
+    let v = view::View::parse("");
+    assert!(!v.reorder_locked);
+    let plain = v.to_text();
+    assert!(!plain.contains("playlists-order"), "{plain}");
+    let mut on = v.clone();
+    on.reorder_locked = true;
+    let text = on.to_text();
+    let back = view::View::parse(&text);
+    assert!(back.reorder_locked);
+    assert_eq!(back.to_text(), text);
+    // Off again: the text is as it was before, byte for byte.
+    let mut off = back.clone();
+    off.reorder_locked = false;
+    assert_eq!(off.to_text(), plain);
+}
+
+#[test]
+fn the_single_tab_choice_is_saved_only_when_it_is_not_the_default_and_read_back() {
+    use view::View;
+    let mut v = View::default();
+    assert!(
+        v.hide_single_tab,
+        "D-037's strip, hidden over one playlist, is the default"
+    );
+    assert!(!v.to_text().contains("single-tab"), "{}", v.to_text());
+    v.hide_single_tab = false;
+    assert!(v.to_text().contains("single-tab show"), "{}", v.to_text());
+    assert!(!View::parse(&v.to_text()).hide_single_tab);
+    for other in ["hide", "sideways", ""] {
+        let t = format!("mdplay-view 1\ngroup album\nsingle-tab {other}\n");
+        assert!(View::parse(&t).hide_single_tab, "{other:?}");
+    }
+}
+
+#[test]
+fn an_unknown_single_tab_value_is_kept_as_it_came_until_the_choice_is_made_here() {
+    use view::View;
+    let t = "mdplay-view 1\ngroup album\nsingle-tab sideways\n";
+    let mut v = View::parse(t);
+    assert!(v.hide_single_tab, "read as the default meanwhile");
+    assert!(
+        v.to_text().contains("single-tab sideways"),
+        "written back as it came: {}",
+        v.to_text()
+    );
+    // Chosen here: the choice replaces it.
+    v.set_hide_single_tab(false);
+    assert!(v.to_text().contains("single-tab show"), "{}", v.to_text());
+    v.set_hide_single_tab(true);
+    assert!(!v.to_text().contains("single-tab"), "{}", v.to_text());
+}

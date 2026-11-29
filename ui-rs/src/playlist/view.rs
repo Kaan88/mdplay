@@ -11,6 +11,11 @@ pub const MAX_TEXT: usize = 4096;
 const NAME: &str = "mdplay-view";
 const VERSION: u32 = 1;
 const GROUP_KEY: &str = "group";
+/// Lock reordering's key and its one value (D-080); any other value is kept as an unknown key.
+const REORDER_KEY: &str = "playlists-order";
+const LOCKED: &str = "locked";
+/// Whether the playlist tab strip hides over one playlist (D-132): `hide` or `show`.
+const SINGLE_KEY: &str = "single-tab";
 
 /// How the rows are grouped under headers: Default UI's presets. Each is one title-format script,
 /// formatted from an item's own info; a group is a run of items whose script formats the same,
@@ -85,9 +90,18 @@ impl Grouping {
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub grouping: Grouping,
+    /// The playlist tabs and the manager's rows are not dragged to reorder the playlists, and
+    /// their menus' Move left and Move right are greyed (D-080): Default UI's Lock reordering. A
+    /// setting of its own, not the layout's, so a saved layout, an import or a reset leaves it.
+    pub reorder_locked: bool,
+    /// The tab strip is hidden while there is one playlist (D-132); D-037's way, the default.
+    pub hide_single_tab: bool,
     /// A `group` value this version does not know (a newer mdplay's preset), written back as it
     /// came while the grouping is not chosen here; the view groups by the default meanwhile.
     unknown_group: Option<String>,
+    /// A `single-tab` value this version does not know, written back as it came while the choice
+    /// is not made here; the strip hides over one playlist meanwhile (D-133).
+    unknown_single: Option<String>,
     /// Keys this version does not know, written back as they came.
     extra: Vec<(String, String)>,
 }
@@ -96,7 +110,10 @@ impl Default for View {
     fn default() -> View {
         View {
             grouping: Grouping::ArtistAlbum,
+            reorder_locked: false,
+            hide_single_tab: true,
             unknown_group: None,
+            unknown_single: None,
             extra: Vec::new(),
         }
     }
@@ -110,6 +127,16 @@ impl View {
             None => self.grouping.key().to_string(),
         };
         let mut pairs = vec![(GROUP_KEY.to_string(), group)];
+        // Written only when on, so the text of a view that never set it is as it was.
+        if self.reorder_locked {
+            pairs.push((REORDER_KEY.to_string(), LOCKED.to_string()));
+        }
+        // Written only when it is not the default, so a text from before it reads back the same.
+        if !self.hide_single_tab {
+            pairs.push((SINGLE_KEY.to_string(), "show".to_string()));
+        } else if let Some(v) = &self.unknown_single {
+            pairs.push((SINGLE_KEY.to_string(), v.clone()));
+        }
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
     }
@@ -118,6 +145,13 @@ impl View {
     pub fn set_grouping(&mut self, g: Grouping) {
         self.grouping = g;
         self.unknown_group = None;
+    }
+
+    /// Hides the strip over one playlist or shows it there, chosen here: an unknown `single-tab`
+    /// value read before is replaced.
+    pub fn set_hide_single_tab(&mut self, on: bool) {
+        self.hide_single_tab = on;
+        self.unknown_single = None;
     }
 
     /// The choices in `text`; anything it cannot read is the default, and an unknown key or `group`
@@ -136,6 +170,16 @@ impl View {
                 match Grouping::ALL.iter().find(|g| g.key() == v.trim()) {
                     Some(g) => view.grouping = *g,
                     None => view.unknown_group = Some(v),
+                }
+            } else if k == REORDER_KEY && v.trim() == LOCKED {
+                view.reorder_locked = true;
+            } else if k == SINGLE_KEY {
+                // `show`, `hide` (the default), or a newer value kept as it came, read as the
+                // default (D-133).
+                match v.trim() {
+                    "show" => view.hide_single_tab = false,
+                    "hide" => {}
+                    _ => view.unknown_single = Some(v),
                 }
             } else if view.extra.len() < 32 {
                 view.extra.push((k, v));

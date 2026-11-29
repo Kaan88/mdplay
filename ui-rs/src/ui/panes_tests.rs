@@ -402,7 +402,7 @@ fn a_smaller_answer_that_comes_last_does_not_replace_a_larger_cover() {
     assert!(t.ask(ArtTrack::Playing, 256));
     assert!(t.take());
     assert_eq!(t.held_size(), 256);
-    t.pending.push((small, "album\ta".into(), 64, false));
+    t.pending.push(Job::front(small, "album\ta", 64, false));
     assert!(!t.take(), "the older, smaller answer is dropped");
     assert_eq!(t.held_size(), 256);
     assert!(matches!(t.shown(), Shown::Art(h) if h.w == 256));

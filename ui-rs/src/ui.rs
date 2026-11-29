@@ -107,6 +107,19 @@ pub enum Action {
     PlsMove(usize, usize),
     /// Copy the active playlist's selection to the end of another playlist.
     PlsSend(usize),
+    /// Read what the playlists' menu shows for a playlist (none: the empty part), in the strip
+    /// or the manager, and open it at a logical point (D-080).
+    PlsMenu(pltabs::PlsMenuAsk),
+    /// Save a playlist to a file, foobar2000's dialog (D-080).
+    PlsSave(usize),
+    /// foobar2000's Save all playlists... and Load playlist... (D-080).
+    PlsSaveAll,
+    PlsLoad,
+    /// Restore the removed playlist with foobar2000's id, or forget them all (D-080).
+    PlsRestore(u32),
+    PlsRecycledClear,
+    /// Show the interface of the lock on a playlist (D-080).
+    PlsLockShow(usize),
     /// Build the playlist's menu and show it at a logical point: the full one when `full`, opened
     /// by the keyboard when `keyboard`.
     CtxOpen {
@@ -147,6 +160,27 @@ pub enum Action {
     /// Show what plays (D-050): the playlist it plays from becomes the active one and its playing
     /// row is brought into view.
     ShowNowPlaying,
+    /// Open foobar2000's own picture viewer (D-120): a double click on a cover.
+    ArtView(ArtView),
+}
+
+/// The picture a double click opens in foobar2000's viewer (D-120).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArtView {
+    /// The Album art pane's track, at the kind it showed.
+    Track(host::ArtTrack, host::ArtKind),
+    /// An album's first item, from the playlist's cover column: its front cover.
+    Item(usize),
+}
+
+impl ArtView {
+    /// Asks the shim to open it.
+    pub fn open(self) -> bool {
+        match self {
+            ArtView::Track(which, kind) => host::art_view_track(which, kind),
+            ArtView::Item(item) => host::art_view_item(item, host::ArtKind::Front),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -714,6 +748,9 @@ pub struct App {
     clipboard: Option<String>,
     /// The layout menu and the element it was opened on, apart from the playlist's `ctx`.
     edit_menu: Option<(ctxmenu::Cascade, String)>,
+    /// The tab the layout menu was opened on (D-103): its stack's path in the whole tree and its
+    /// index; `None` off a tab strip, where a tab command names the pane's innermost tab.
+    edit_tab: Option<(Vec<usize>, usize)>,
     edit_drag: Option<EditDrag>,
     confirm_reset: bool,
     edit_hover: Option<BannerBtn>,
@@ -760,8 +797,8 @@ pub struct App {
     /// A playlist's name being edited in place.
     rename: Option<pltabs::Rename>,
     /// The open `ctx` is the playlists' own menu: the playlist it was opened on (none for the
-    /// empty part) and whether in the strip. Nothing of it is the shim's to release.
-    pls_menu: Option<(Option<usize>, bool)>,
+    /// empty part), whether in the strip, and the contents menu the shim keeps for it (D-080).
+    pls_menu: Option<pltabs::PlsMenu>,
     /// Counts the playlists' menus opened, so each one comes in as a new menu.
     pls_menu_gen: u32,
     /// A right press on the strip or the manager, for its release.
@@ -799,6 +836,9 @@ pub struct App {
     pane_right: bool,
     /// The Album art pane's menu is the one `ctx` shows, and how many have opened.
     pane_menu: bool,
+    /// A double click's second press is going through `mouse_down_mods`: the Album art pane's
+    /// cycle is not run again for it (D-120).
+    art_second_press: bool,
     pane_menu_gen: u32,
     pub pending: Vec<Action>,
     pub dirty: bool,
@@ -814,6 +854,12 @@ pub struct App {
     /// What the tooltip shown at the last full paint covers, its shadow included: a hosted
     /// element's window is cut there as under a menu (D-064).
     tip_drawn: Option<Rect>,
+    /// The bubble drawn, fading in and out by the look's motion (D-130): a control's tip or the
+    /// seek bar's time under the pointer.
+    tip_fade: mdshared_ui::anim::Transient<tip::TipDrawn>,
+    /// The seek bar's time is hidden as a tip is (a key, the wheel, a resize, a new track, the
+    /// window losing the focus, a drag lost) until the pointer next moves over the bar (D-133).
+    seek_tip_quiet: bool,
 }
 
 impl App {
@@ -853,6 +899,8 @@ impl App {
             focus: mdshared_ui::focus::Focus::new(),
             popup_at_key: false,
             tip_drawn: None,
+            tip_fade: mdshared_ui::anim::Transient::new(),
+            seek_tip_quiet: false,
             playlist: Playlist::default(),
             playlist_keys: false,
             show_playing_pending: false,
@@ -871,6 +919,7 @@ impl App {
             history: History::new(),
             clipboard: None,
             edit_menu: None,
+            edit_tab: None,
             edit_drag: None,
             confirm_reset: false,
             edit_hover: None,
@@ -918,10 +967,13 @@ impl App {
             panes: Default::default(),
             pane_right: false,
             pane_menu: false,
+            art_second_press: false,
             pane_menu_gen: 0,
         };
         // Grouped as chosen before the first load, so the start builds the groups once (D-058).
         app.playlist.set_grouping(app.view.grouping);
+        // The tab strip over one playlist, as chosen (D-132).
+        app.playlists.set_hide_single(app.view.hide_single_tab);
         app.skin = app.look.skin(app.system_accent, None);
         // The look's cover column (D-076), before the first load maps the groups for it.
         app.playlist.set_art_side(f32::from(app.look.art_column));
@@ -950,6 +1002,7 @@ impl App {
         // logical coordinates no longer mean the same pixels (D-020).
         self.close_context();
         self.edit_menu = None;
+        self.edit_tab = None;
         let rescaled = self.scale != scale;
         if rescaled {
             // The pointer stays at its device pixel while the logical place it means moves.
@@ -1554,6 +1607,9 @@ impl App {
         let seek_pos = self
             .seek_drag
             .unwrap_or_else(|| self.shown_position(seek_at));
+        // The bubble this frame: the seek bar's time under the pointer, else a control's tip.
+        let tip_want = self.tip_want(&lay);
+        let popup = self.popup_open();
         let status = self.status_text().to_string();
         let status_right = self.status_right(lay.order.w > 0.0);
         let (w, h) = (self.w, self.h);
@@ -2055,8 +2111,20 @@ impl App {
             // A saved layout's name field's edit menu (D-070).
             f.input.draw_menu(&mut p, &skin.menu_pal, window);
         }
-        // A tooltip over everything (D-064); it never shows with a popup or dialog open.
-        self.tip_drawn = App::paint_tip(&mut p, &self.tip, &pal, w, h);
+        // A tooltip over everything (D-064); it never shows with a popup or dialog open, and one
+        // still fading out goes at once when one opens (D-133).
+        if popup {
+            self.tip_fade.clear();
+        }
+        self.tip_drawn = tip::paint_tip(
+            &mut p,
+            anim,
+            &mut self.tip_fade,
+            tip_want,
+            mo.fade,
+            &pal,
+            (w, h),
+        );
         if self
             .moving
             .ghost
@@ -2176,6 +2244,10 @@ impl App {
         if self.head_press.take().is_some() {
             self.dirty = true;
         }
+        // A seek drag lost takes its time with it until the pointer moves over the bar (D-133).
+        if self.seek_drag.is_some() {
+            self.seek_tip_quiet = true;
+        }
         if self.vol_drag || self.seek_drag.is_some() || self.pressed != Hit::None {
             self.vol_drag = false;
             self.seek_drag = None;
@@ -2255,6 +2327,9 @@ impl App {
         // Always the real last place, so `cursor` answers on the next WM_SETCURSOR whether or not
         // the Look dialog is open.
         self.last_pointer = (x, y);
+        // Quieted before this move, not by it (a drag this move abandons stays quiet until the
+        // next one, D-133).
+        let was_quiet = self.seek_tip_quiet;
         // A move without the left button means a left button-up was missed. While a right press is
         // waiting for its release there is no left press to abandon, and the jitter between the two
         // messages must not cancel the menu the release asks for (D-020).
@@ -2309,6 +2384,7 @@ impl App {
         if self.seek_drag.is_some() {
             self.seek_glide = None;
             self.seek_drag = self.seek_pos_at(&lay, x);
+            self.seek_tip_quiet &= !was_quiet;
             self.dirty = true;
             return;
         }
@@ -2352,6 +2428,14 @@ impl App {
             self.hover_split = split;
             self.hover_tab = tab;
             self.dirty = true;
+        }
+        // The seek bar's time under the pointer follows it along the bar (D-131): a paint only
+        // when what it says or where it stands changes (D-133).
+        if h == Hit::Seek {
+            self.seek_tip_quiet &= !was_quiet;
+            if self.seek_tip_moved(&lay) {
+                self.dirty = true;
+            }
         }
     }
 
@@ -2413,6 +2497,10 @@ impl App {
     /// dialog's draggable number rows (Shift starts a drag at the fine pace).
     pub fn mouse_down_mods(&mut self, px: i32, py: i32, mods: Mods) {
         self.reset_caret();
+        // The Album art pane's last click is a double click's first only up to its second press.
+        if !self.art_second_press {
+            self.panes.forget_art_click();
+        }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_press(x, y);
         // A pointer press puts the keyboard back on the list and hides the focus ring (D-065).
@@ -2514,6 +2602,12 @@ impl App {
             self.open_bar(i, false);
             return;
         }
+        // The Album art pane: its next picture (D-120). Not in Layout Editing Mode, which took
+        // its presses above.
+        if h == Hit::None && !self.art_second_press && self.pane_left_down(x, y) {
+            self.pressed = Hit::None;
+            return;
+        }
         if h != Hit::Playlist {
             self.playlist_keys = false;
         }
@@ -2607,6 +2701,8 @@ impl App {
         if self.closing_click {
             return;
         }
+        // The Album art pane's last click, kept only for a second press that reaches the pane.
+        let art_click = self.panes.take_art_click();
         self.reset_caret();
         if self.look_form.is_some() {
             self.look_press(px as f32 / self.scale, py as f32 / self.scale, mods, 2);
@@ -2621,11 +2717,20 @@ impl App {
         if self.rename_press(x, y, mods) {
             return;
         }
+        // The second press does not cycle the Album art pane's picture again (D-120); set only
+        // around this call, so a double click taken above leaves the next single click cycling.
+        self.art_second_press = true;
+        self.panes.put_art_click(art_click);
         self.mouse_down_mods(px, py, mods);
+        self.art_second_press = false;
         if self.editing || self.popup_open() {
             return;
         }
         if self.pls_double_click(x, y) {
+            return;
+        }
+        // On the Album art pane: foobar2000's viewer (D-120).
+        if self.pane_double_click(x, y) {
             return;
         }
         if self.pressed != Hit::Playlist {
@@ -2641,6 +2746,12 @@ impl App {
         // A header's double click plays its album's first item; with Shift or Ctrl it only
         // selected, as an item's Shift double click does (D-052, D-085).
         if !mods.shift && !mods.ctrl && self.header_double_click(r, x, y) {
+            return;
+        }
+        // On an album's cover: foobar2000's viewer for it, not the row beside it played (D-120).
+        if let Some(item) = self.playlist.cover_at(r, x, y) {
+            self.pending.push(Action::ArtView(ArtView::Item(item)));
+            self.dirty = true;
             return;
         }
         if mods.ctrl {
@@ -2875,6 +2986,9 @@ impl App {
             return;
         }
         if self.pls_wheel(x, y, notches) {
+            return;
+        }
+        if !self.editing && self.pane_wheel(x, y, notches) {
             return;
         }
         if self.hit(x, y) == Hit::Volume {
@@ -3163,6 +3277,7 @@ impl App {
 
     /// A right press: the selection it makes, and the arming whose release asks for the menu.
     pub fn right_down(&mut self, px: i32, py: i32) {
+        self.panes.forget_art_click();
         self.tip_press(px as f32 / self.scale, py as f32 / self.scale);
         self.tab_focus_pointer();
         self.reset_caret();
@@ -3414,9 +3529,17 @@ impl App {
 
     /// Closes the menu and releases the one the shim keeps.
     pub fn close_context(&mut self) {
-        // The playlists' and the toolbar's own menus: nothing of them is the shim's.
-        if self.pls_menu.take().is_some()
-            || self.tool_menu.take().is_some()
+        // The playlists' menu: only its contents part is the shim's (D-080).
+        if let Some(m) = self.pls_menu.take() {
+            self.release_pls_menu(&m);
+            if self.ctx.take().is_some() {
+                self.dirty = true;
+            }
+            self.right_armed = false;
+            return;
+        }
+        // The toolbar's own menus: nothing of them is the shim's.
+        if self.tool_menu.take().is_some()
             || std::mem::take(&mut self.pane_menu)
             || self.head_menu.take().is_some()
         {
@@ -3580,6 +3703,30 @@ impl App {
                     Action::PlsSend(i) => {
                         host::pls_send(*i);
                     }
+                    Action::PlsMenu(ask) => {
+                        if let Some(data) = host::pls_menu_read_for(ask.named()) {
+                            let generation = data.contents.as_ref().map_or(0, |c| c.0);
+                            if !self.show_pls_menu(ask, data) && generation != 0 {
+                                host::ctx_close(generation);
+                            }
+                        }
+                    }
+                    Action::PlsSave(i) => {
+                        host::pls_save(*i);
+                    }
+                    Action::PlsSaveAll => {
+                        host::pls_save_all();
+                    }
+                    Action::PlsLoad => {
+                        host::pls_load();
+                    }
+                    Action::PlsRestore(id) => {
+                        host::pls_restore(*id);
+                    }
+                    Action::PlsRecycledClear => host::pls_recycled_clear(),
+                    Action::PlsLockShow(i) => {
+                        host::pls_lock_show(*i);
+                    }
                     Action::ShowNowPlaying => {
                         // A drag, a rename or Layout Editing Mode holds the view: no playlist is
                         // switched under the user's hands and nothing is shown (D-050).
@@ -3632,6 +3779,9 @@ impl App {
                         {
                             host::ctx_close(generation);
                         }
+                    }
+                    Action::ArtView(v) => {
+                        v.open();
                     }
                     _ => {}
                 }
@@ -4056,6 +4206,7 @@ fn paint_layout(
                 tabs,
                 content,
                 active,
+                inner,
             },
         ) => {
             // With Cards the strip is the card's own page (`.strip` transparent).
@@ -4098,7 +4249,7 @@ fn paint_layout(
                 p.fill(ind, pal.page);
                 p.fill(Rect::new(ind.x, ind.bottom() - 2.0, ind.w, 2.0), pal.accent);
             }
-            for (i, (slot, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
+            for (i, (tab, r)) in t.children.iter().zip(tabs.iter()).enumerate() {
                 let on = i == *active;
                 if on || hovered == Some(i) {
                     // Under the active tab's page or the hover's shade, drawn above.
@@ -4115,7 +4266,7 @@ fn paint_layout(
                     12.0,
                     tx,
                     r.cy(),
-                    &dui::slot_title(el.dui, slot),
+                    &dui::tab_title(el.dui, tab),
                     m.anim.value(
                         ("tab-text", &key, i),
                         if on || hovered == Some(i) {
@@ -4153,9 +4304,20 @@ fn paint_layout(
             if skin.depth == Depth::Cards {
                 p.fill(*content, pal.page);
             }
-            anim::pop(p, *content, k, (0.0, 4.0), |p| {
-                element(p, child, *content, el, skin, m)
-            });
+            match child.map(|c| (c.as_slot(), &c.node)) {
+                // A sub-layout in the tab (D-100): drawn as the tree is, its own dividers, stacks
+                // and chips, under the same rise.
+                Some((None, node)) => {
+                    path.push(*active);
+                    anim::pop(p, *content, k, (0.0, 4.0), |p| {
+                        paint_layout(p, node, inner, path, hover_tab, el, skin, m)
+                    });
+                    path.pop();
+                }
+                _ => anim::pop(p, *content, k, (0.0, 4.0), |p| {
+                    element(p, child.and_then(|c| c.as_slot()), *content, el, skin, m)
+                }),
+            }
             p.restore(c);
         }
         (
@@ -4282,6 +4444,10 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Ski
         Some(s) if s.element == panes::NOW_ELEMENT => {
             panes::paint_now(p, r, el.panes, el.playing, skin)
         }
+        // The empty element shows nothing but its pane (D-104).
+        Some(s) if crate::layout::edit::instance_of(&s.element).0 == crate::layout::edit::EMPTY => {
+            panel(p, skin, r, "")
+        }
         Some(s) if dui::guid_of(&s.element).is_some() => panel(
             p,
             skin,
@@ -4333,6 +4499,8 @@ fn system_accent() -> Option<Rgb> {
 mod cards_tests;
 #[cfg(test)]
 mod dui_tests;
+#[cfg(test)]
+mod gaps_tests;
 #[cfg(test)]
 mod motion_tests;
 #[cfg(test)]

@@ -34,6 +34,9 @@ pub struct Node {
     pub radio: bool,
     /// A rule is drawn above this item.
     pub sep_before: bool,
+    /// An access key chosen for this item (an ASCII letter or digit it holds), taken before
+    /// the automatic ones so it is the same in every menu the item is in; `None`: automatic.
+    pub access: Option<u8>,
     pub kind: Entry,
 }
 
@@ -101,6 +104,7 @@ pub fn tree(rows: &[CtxRow]) -> Option<Level> {
             checked: row.checked,
             radio: row.radio,
             sep_before: *pending.get(d)?,
+            access: None,
             kind: if popup {
                 Entry::Sub(Level::default())
             } else {
@@ -157,24 +161,60 @@ fn split_label(name: &str) -> (String, String) {
 /// remembered in lower case, so `Copy` and `copy` do not both take `c`. Labels arrive with their
 /// `&` escaped, so a literal `&` is never chosen.
 pub fn auto_access(labels: &[String]) -> Vec<String> {
+    auto_access_with(labels, &[])
+}
+
+/// `auto_access` with some items' keys chosen (`fixed[i]`, an ASCII letter or digit): those are
+/// placed first, at a word start holding that key if there is one, else at its first place, and
+/// the others' keys are chosen around them as `auto_access` chooses. A chosen key the label does
+/// not hold, or one taken by an item before it, leaves that item to the automatic rule.
+pub fn auto_access_with(labels: &[String], fixed: &[Option<u8>]) -> Vec<String> {
     let mut used: Vec<u8> = Vec::new();
-    let mut out = Vec::with_capacity(labels.len());
-    for label in labels {
+    let mut at: Vec<Option<usize>> = vec![None; labels.len()];
+    for (i, label) in labels.iter().enumerate() {
+        let Some(k) = fixed
+            .get(i)
+            .copied()
+            .flatten()
+            .map(|k| k.to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if !k.is_ascii_alphanumeric() || used.contains(&k) {
+            continue;
+        }
+        // Every key but `k` counts as taken, so the rule's own search finds `k` alone.
+        let others: Vec<u8> = (0u8..=127).filter(|b| *b != k).collect();
         let bytes = label.as_bytes();
-        let key = word_start(bytes, &used).or_else(|| anywhere(bytes, &used));
-        match key {
-            Some(i) => {
-                used.push(bytes[i].to_ascii_lowercase());
-                let mut marked = String::with_capacity(label.len() + 1);
-                marked.push_str(label.get(..i).unwrap_or(""));
-                marked.push('&');
-                marked.push_str(label.get(i..).unwrap_or(""));
-                out.push(marked);
-            }
-            None => out.push(label.clone()),
+        if let Some(p) = word_start(bytes, &others).or_else(|| anywhere(bytes, &others)) {
+            used.push(k);
+            at[i] = Some(p);
         }
     }
-    out
+    for (i, label) in labels.iter().enumerate() {
+        if at[i].is_some() {
+            continue;
+        }
+        let bytes = label.as_bytes();
+        if let Some(p) = word_start(bytes, &used).or_else(|| anywhere(bytes, &used)) {
+            used.push(bytes[p].to_ascii_lowercase());
+            at[i] = Some(p);
+        }
+    }
+    labels
+        .iter()
+        .zip(at)
+        .map(|(label, p)| match p {
+            Some(p) => {
+                let mut marked = String::with_capacity(label.len() + 1);
+                marked.push_str(label.get(..p).unwrap_or(""));
+                marked.push('&');
+                marked.push_str(label.get(p..).unwrap_or(""));
+                marked
+            }
+            None => label.clone(),
+        })
+        .collect()
 }
 
 fn takeable(b: u8, used: &[u8]) -> bool {
@@ -829,7 +869,8 @@ fn items_of(level: &Level) -> Vec<MarkedItem<usize>> {
         .iter()
         .map(|n| escape_access(&n.label))
         .collect();
-    let labels = auto_access(&escaped);
+    let fixed: Vec<Option<u8>> = level.nodes.iter().map(|n| n.access).collect();
+    let labels = auto_access_with(&escaped, &fixed);
     let dots = radio_rows(&level.nodes);
     level
         .nodes

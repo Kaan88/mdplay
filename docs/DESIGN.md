@@ -511,6 +511,8 @@ The look's choices (L3, D-029), read as `Tools` from the skin:
   the knob on top of that only while the pointer is over the seekbar or a drag is in progress. A drag
   shows the position; the seek is sent on release, and a drag only starts while playing a track that
   foobar2000 says is seekable, so a non-seekable stream moves nothing.
+  While the pointer is on the bar, or a drag holds it, the time there shows in a tooltip bubble under
+  the bar, at once and following the pointer (a drag's over the thumb); `tip::seek_tip`, D-131.
 - **Menu (≡):** Edit layout, Look... (the look's dialog), Preferences, Switch to Default UI
   (opens Preferences > Display, because the core has no API to set the module), Exit.
 - Both menus close when the window loses activation, as foobar2000's do (D-062).
@@ -525,8 +527,9 @@ The area between the seekbar row and the status bar is mdplay's layout: a tree i
 - **`Slot`** — one element, by id (`"playlist"`, `"album-art"`, ...). Until the elements
   themselves exist it draws as a placeholder panel with the element's name (`console` and
   `properties` still do; `album-art` and `now-playing` are drawn, D-076).
-- **`Tabs`** — a stack of slots with one `active`; a strip over the active slot. Only slots go in
-  a stack; a split inside a tab is not offered.
+- **`Tabs`** — a stack of tabs with one `active`; a strip over the active tab. A `Tab` holds any
+  node (one slot, or a whole sub-layout: a split inside a tab, D-100) and may have a name of the
+  owner's (D-103); with none it shows its element's name, or a sub-layout's first element's.
 - **`Split`** — horizontal or vertical children, each with a fraction of the split's extent and a
   minimum size in logical px.
 
@@ -593,7 +596,8 @@ never trusts input: it refuses a different format or version, an unknown form, a
 plain token (letters, digits, `.`, `-`, `_`, at most 64), a child count that does not match the
 fraction count, an active tab out of range, a non-finite or negative fraction or minimum, a zero
 fraction sum, an element named twice, more than 24 levels of nesting, more than 256 nodes, or more
-than 64 KiB of text.
+than 64 KiB of text (a layout file may be up to 1 MiB, D-102). The tokenizer stops past
+`MAX_TOKENS` (32 per node allowed), so no text becomes more tokens than a layout may have (D-107).
 Anything refused leaves the caller to `Layout::parse_or_default`, which returns the shipped
 layout. The format is mdplay's own, not Default UI's `.fth`.
 
@@ -601,6 +605,23 @@ A tree with options is written as **version 2** (D-070): the same, with `(locked
 `(hidden id ...)` lines before the tree, at least one, each once, every hidden id one the tree
 holds. A tree without options is written as version 1, byte for byte as before; version 1 refuses
 the options and version 2 refuses a text without one.
+
+**Version 3** (D-100 to D-103) is written only when a tree needs it: a tab holding a sub-layout, a
+tab with a name of its own, or (in a layout file) an element's settings. Otherwise the text is
+version 1 or 2 byte for byte as before. A tab's child is any node, or `(tab "name" node)` for a
+named one; a name is 1 to 64 characters, no control character, trimmed, written in double quotes
+with `"` and `\` escaped by a backslash (the tokenizer reads a quoted string as one token and
+refuses one left open). Options may be absent in version 3. `(settings id hex)` lines (also before
+the tree) give an element's `ui_element_config` bytes in lowercase hex (`(settings id)` for none):
+each id once and held by the tree, at most 64 KiB of bytes each (`MAX_SETTING`), the whole file at
+most 1 MiB (`MAX_FILE`). `Layout::parse` reads them and drops them (the stored text never has
+them); `Layout::parse_file` returns them; `to_file_text` writes them, leaving out an id the tree
+does not hold and settings that would not fit. A path into the tree steps into a split by child
+and into a stack by tab, and a solve carries the active tab's own node solved in its content
+(`SolvedKind::Tabs::inner`), so every walk (painting, dividers, tab hits, hosted elements, the
+spectrum's rect, the chips) goes on into a tab's sub-layout. An older mdplay refuses a version 3
+text and draws the shipped layout; it reads the element ids `dui.<guid>.N` and `empty` (both
+expressible in version 1) as unknown elements, a placeholder named by the id.
 
 **Hidden panes** (D-071). `Layout` keeps the whole tree (`full`, what the edits change) and the
 ids in `hidden`; `root` is the tree as drawn, the whole one pruned of them (`prune`: a stack keeps
@@ -656,6 +677,17 @@ child, merges a split into a parent of the same direction (its children share it
 proportion), resets fractions that sum to zero to equal ones, and clamps the active tab. `remove`
 keeps the active tab on the same slot when an earlier one goes, and refuses the last element.
 `move_element` is remove then insert on one copy, refused when the result equals the start.
+A stack's tab that holds a sub-layout is walked like the tree: an element in it is found, edited,
+removed and moved like any other, and `insert` beside one of its panes stays inside the tab.
+`insert_in_tab(target, element, side)` turns the tab that is `target` alone into a `[0.5, 0.5]`
+split of it and the new element (D-100); `stack_of` answers only for an element that is a tab's
+whole content, `tabs_holding` every stack with a tab holding an element at any depth (what must be
+active for it to show). Normalising a stack normalises each tab's node, drops an empty tab and
+turns a stack of one tab into its node (a name goes with it). `set_tab_name_at(path, index)` names
+a tab of the stack at a path of the whole tree, `None` giving mdplay's name back (D-103, D-107);
+`set_tab_name` and `tab_name` name the innermost tab holding an element; `Layout::tab_full` maps a
+drawn tab hit (hidden panes not counted) to the whole tree. `CATALOG` ends with `empty`
+(D-104), always free: `fresh_id` gives a new instance's id, `empty`, `empty.2`, ..., up to 99.
 
 **`layout/dock.rs`, where a drag lands.** `handles` lists what can be dragged: each slot's chip
 (`CHIP_INSET` 6, `CHIP_H` 20, at most `CHIP_W` 140 wide, none in a pane too small for it) and each
@@ -749,12 +781,25 @@ import goes through `install`: the layout shown already is no change; otherwise 
 is recorded as one undo step, the tree installed and saved. The list is written
 (`mdp_host_layout_presets_set`) only after a save, a rename or a delete. Export and Import queue
 `Action::LayoutFile`; win.rs's `layout_file` shows the shim's common item dialog with no borrow of
-the app, writes `export_layout_text` or reads `layout::read_file` (64 KiB, UTF-8) and hands it to
+the app, writes `export_layout_text` or reads `layout::read_file` (1 MiB, UTF-8) and hands it to
 `import_layout`, and puts what failed in the banner's note: a dialog that failed
 (`layout_file_dialog` answers `Err` for the shim's -1 or a path too long, `Ok(None)` for a cancel,
 which says nothing), a file that could not be read, a write that failed. A reset asked for while a
 saved layout's question is open drops that question first, so the banner asks one thing. Entering or leaving the mode drops the
 question and the note.
+
+**Tabs in the mode (D-100, D-103).** The layout menu of a pane that is a tab's whole content has
+"Split inside the tab" (Left, Right, Above, Below, each with the free elements; kinds 11 to 14),
+and of any pane in a tab "Rename tab..." and "Default tab name" (`CMD_RENAME_TAB` 0x15,
+`CMD_TAB_DEFAULT_NAME` 0x16), before Cut. They name the tab the menu was opened on, kept as
+`edit_tab` (a tab holding a sub-layout included), or, opened on a pane's body, the pane's innermost
+tab (`menu_tab`, D-107). Rename asks in the banner with the same name field
+(`Ask::TabName(path, index)`, "Rename"), holding the name the tab shows; an empty name gives mdplay's
+back, one a tab cannot have is said in the note with the field kept; the change is one undo step.
+A tab holding a sub-layout has no handle of its own (it is chosen, not dragged); the panes of its
+sub-layout have chips, drop zones and frames like any pane, and a stack showing one is no drop
+target itself. The empty element (D-104) is drawn as a plain pane with no title; its chip says
+"Empty".
 
 ## The playlist view
 
@@ -1059,7 +1104,9 @@ reloaded, and the geometry of both views: tabs (`tab_w`, `tab_rect`, `tab_at`, `
 window (`playlists/tests.rs`).
 
 `ui/pltabs.rs` is the window's part. `strip_split` takes the strip (`layout::TAB_H`) off the top
-of the playlist element when `strip_shown`; `playlist_rect` is what is left. `sync_playlists`
+of the playlist element when `strip_shown` (two playlists or more; one too with the layout menu's
+"Hide tabs with one playlist" off, D-132: `Playlists::set_hide_single`, saved as the view's
+`single-tab show`, `App::set_hide_single_tab`); `playlist_rect` is what is left. `sync_playlists`
 loads, and when the names or their order changed closes the tabs' menu and forgets the press,
 the right and middle presses, the rename and the drop target; it reveals the active tab and
 row, and reloads the view when the strip came or went (its rows moved, and a removal may bring
@@ -1067,11 +1114,11 @@ no other event). `on_init` posts `MDP_EV_PLAYLISTS` before `MDP_EV_PLAYLIST` for
 reason. A rename is committed when another playlist made active scrolls the strip, and a press
 outside its visible part (`shown`) is not the field's. `MDP_EV_PLAYLISTS` runs it
 alone; other events through `refresh`. Input: `pls_mouse_down` (activate, start a press), `pls_drag_move`
-(the gap inside the strip or the list, filtered by `move_to`), `pls_release` (`PlsMove`),
+(the gap inside the strip or the list, filtered by `move_to`; never started while the view's
+`reorder_locked` is on, D-080), `pls_release` (`PlsMove`),
 `middle_down`/`middle_up` (`PlsRemove` on the same playlist), `pls_double_click` (rename, or
 create on the empty part), `pls_wheel`, `pls_right_down`/`pls_right_up` and `open_pls_menu`
-(a `Cascade` in `ctx`, with `pls_menu` naming its target and `MenuKey::Playlists(gen)` its
-entrance), `run_pls_menu`. The rename (`Rename`: the index, the field, its shared `FieldInput`
+(queues `PlsMenu`; the menu itself is below), `run_pls_menu`. The rename (`Rename`: the index, the field, its shared `FieldInput`
 and the `FieldArea` last drawn, D-053) takes a left press anywhere in its box (`rename_press`:
 the caret by the shaped text, Shift, a press in the padding at the nearer end, the input's own
 count of clicks, so a double click selects a word and a triple one the name), a held press's
@@ -1092,11 +1139,79 @@ is hidden and the release pushes `PlsSend`.
 
 Painting: `paint_strip` draws the layout's tab style (the hover shade `pls-tab-hover`, the
 sliding indicator `pls-tab-on`, the accent-tinted drop target, the playing triangle, the name
-clipped, the gap line); `paint_list` draws rows as the playlist view does (hover, the active one
-selected, the drop target, the count muted right); the rename field is painted over the layout,
-and its toolkit menu is drawn last, outside the strip or row's clip.
+clipped, a padlock (`paint_lock`) at the end of a tab whose playlist carries `PLS_LOCKED`, the gap
+line); `paint_list` draws rows as the playlist view does (hover, the active one selected, the drop
+target, the count muted right, the padlock before it); `tab_label` and `list_label` leave the
+padlock its `LOCK_ROOM`, for the tooltips too. The rename field is painted over the layout, and
+its toolkit menu is drawn last, outside the strip or row's clip.
 
-The shim (`host.cpp`): `mdp_host_pls_*` over `playlist_manager`. `create` uses
+### The right-click menu (D-080)
+
+**What Default UI offers**, read from foobar2000 2.26.3's Default UI in a testbed on a hidden
+desktop (each popup's `HMENU` read through `MN_GETHMENU`; the reading script is not kept):
+
+- A tab: Rename playlist, Remove playlist, Add new playlist | Move left, Move right (greyed at the
+  ends) | Save all playlists..., Save playlist... (only when the playlist has items), Load
+  playlist..., Restore ▸ (only while foobar2000 keeps removed playlists: their names, a rule,
+  Clear history) | Lock reordering (a check; Default UI's tab control setting: tabs are not
+  dragged) | `"<name>" contents` ▸ (only with items).
+- The strip right of the tabs: Add new playlist | Save all playlists..., Load playlist...,
+  Restore ▸ | Lock reordering.
+- A manager row: Activate, Rename, Remove, Create new | Cut, Copy, Paste (playlists through the
+  clipboard), Restore ▸ | Contents ▸. Below the rows the same, acting on the manager's selection.
+- Where each comes from: Rename, Remove, Add/Create, Move, Activate are `playlist_manager`
+  calls; Save playlist... is the context command "Save as playlist..." over the playlist's items;
+  Save all playlists... and Load playlist... are the core's File menu commands
+  (`standard_commands`); Restore is `playlist_manager_v3`'s recycler (`recycler_get_name`,
+  `recycler_restore`, `recycler_purge`), filled by every removal, `remove_playlist_user` included;
+  "contents" is `contextmenu_manager::init_context_ex(items, flags, caller_playlist_manager)` over
+  every item of the playlist, so every `contextmenu_item` that answers that caller is in it: the
+  core's (Play only for a single item, Add to playback queue, Open containing folder, Tagging,
+  File Operations, Convert, Utilities, ReplayGain, Properties) and other components' (foo_librespot's
+  "Detach from Spotify" asks for exactly that caller). The SDK has no other service for a
+  playlist's menu: no playlist-switcher menu interface, and `playlist_lock` has no menu of its own.
+- **Locks.** foobar2000 has no "lock this playlist" command. A lock is a component's
+  `playlist_lock` (`playlist_lock_install`): an autoplaylist's, foo_librespot's "Synced with
+  Spotify"; it is offered and removed by its component's own commands, which reach the menu
+  through "contents". The only "lock" item Default UI has is Lock reordering. Not seen: what
+  Default UI adds for a locked playlist (no component in the testbed installs one).
+
+**mdplay's menu** follows it (`pltabs.rs`, `pls_menu_level`): a tab's and the strip's rows as
+above in that order, with foobar2000's automatic access keys, Lock reordering's fixed to K
+(`Node::access`, placed before the automatic ones by `ctxmenu::auto_access_with`); a manager
+row's Activate, Rename, Remove, Create new, Restore ▸, then Lock reordering (one
+setting for the strip and the manager) and Contents ▸, Activate/Rename/Remove greyed below the
+rows. A playlist with a lock gets a checked row `Locked: <the lock's name>` (`Locked` when
+the name cannot be read) that asks the lock to show its own interface (`playlist_lock::show_ui`). Left out: the manager's Cut, Copy and
+Paste of playlists. New is made after the playlist the menu was opened on, at the end from the
+empty part.
+
+How it opens: the right release queues `Action::PlsMenu(PlsMenuAsk)`: the point, the strip or
+the manager, the playlist's index and name and `Playlists::edits` (a count of reads that changed
+the names or their order). `run_actions` (win.rs, and `apply_actions` in the tests) delivers
+latched events, calls `host::pls_menu_read_for` with the app unborrowed (`None`, nothing built,
+when foobar2000's playlist at that index has another name; else it builds the contents menu,
+which runs other components' code, and reads the lock's name and up to 64 removed playlists),
+then `show_pls_menu`, which refuses when the edit count or the name no longer match, builds the
+level, and keeps `PlsMenu { target, strip, contents, recycled }` in
+`pls_menu`. The contents menu lives in the shim's one kept slot under its generation: its rows'
+ids carry `CMD_CONTENTS` (bit 31) and run as `CtxRun`; closing the menu, choosing one of mdplay's
+rows, or another menu taking its place (`forget_pls_menu`) queues `CtxClose`; rows that do not
+make a menu are let go of at once. mdplay's own rows queue `PlsActivate`, `PlsCreate`,
+`PlsRemove`, `PlsMove(i, i - 1)`/`PlsMove(i, i + 2)`, `PlsSave`, `PlsSaveAll`, `PlsLoad`,
+`PlsRestore(id)` (by foobar2000's recycler id, not its place), `PlsRecycledClear`,
+`PlsLockShow`; the dialogs and the lock's interface release mdplay's mouse capture first, as any
+third-party command does. Lock reordering is `View::reorder_locked` (the playlist view's stored
+text, key `playlists-order`), saved at once with `view_set`; Move left and Move right are greyed
+and refused while it is on. `MenuKey::Playlists(gen)` is still its entrance. Any other menu put in
+`ctx` (`show_context_menu`, `show_bar_menu`, the pane's, the header's, the toolbar's) clears
+`pls_menu`, so its choice is never routed to `run_pls_menu`.
+
+The shim (`host.cpp`): `mdp_host_pls_*` over `playlist_manager`. `locks` answers
+`pure.h`'s `pls_lock_bits`: what the lock refuses, and `MDP_PLS_LOCKED` whenever one is present.
+`pls_ctx_build` builds the contents menu into the slot `ctx_build` uses (both now share
+`ctx_keep`); `pls_lock_name`, `pls_lock_show`, `pls_recycled_count`/`pls_recycled`/`pls_restore`/
+`pls_recycled_clear`, `pls_save`, `pls_save_all` and `pls_load` are the menu's. `create` uses
 `create_playlist_autoname` and activates it; `rename` refuses an empty or unchanged name and a
 locked playlist; `remove` is `remove_playlist_user`; `move` builds a `move_order` and calls
 `reorder`; `send` copies the active playlist's selection to the target's end
@@ -1160,11 +1275,19 @@ Nothing is stored across restarts. `mark_stale` (on the window's activation, D-0
 held wanted again: drawn as it is, asked again when next on screen, its answer replacing it (a
 `Missing` replacing an `Art` gives its bytes back).
 
+**The viewer (D-120).** A double click inside an album's drawn cover (`Playlist::cover_at`: the
+fitted picture in the art column, cut at the album's rows) queues `Action::ArtView(Item(first
+item))`; `run_actions` lets go of the mouse and calls `mdp_host_art_view_item(item, front)`, which
+opens foobar2000's own picture viewer (`fb2k::imageViewer::load_and_show`) on the main window. It
+does not play the row beside it; a double click elsewhere on the row still does.
+
 ## The Album art and Now playing panes
 
-D-076 to D-079. Code: `ui-rs/src/ui/panes.rs` (state, reads, menus, paint), its tests in
-`ui/panes_tests.rs`; `art.rs` (`contain`, `ArtCache::mark_stale`, its budget); the shim's
-`mdp_host_art_request_track` in `host.cpp`.
+D-076 to D-079, D-120. Code: `ui-rs/src/ui/panes.rs` (state, reads, menus, paint), its tests in
+`ui/panes_tests.rs` and `ui/art_tests.rs` (the kinds and the viewer); `art.rs` (`contain`,
+`ArtCache::mark_stale`, its budget); the shim's `mdp_host_art_request_track`,
+`mdp_host_art_request_track_kind`, `mdp_host_art_take_kind` and `mdp_host_art_view_*` in `host.cpp`,
+`art_kind_order` in `pure.h`.
 
 **State.** `Panes` holds three `TrackArt`s: the playing track's at the Album art pane's size (also
 the accent's when nothing else gives one), the playing track's at the Now playing pane's size, and
@@ -1196,9 +1319,32 @@ track" with no subject. `paint_now`: the page, a 110 px cover 14 px down and 16 
 text would have under 140 px), then the five lines at 17 semibold, 13, and three of 12 muted, each
 elided; "Nothing playing" when stopped.
 
+**Kinds of picture (D-120).** Each `TrackArt` has a kind wanted (the Album art pane's
+`art-kind` for its subject, the front for the accent's and the Now playing pane's) and remembers the
+kind its answer was asked for (`held_asked`) and the kind it shows (`Held::kind`); a held answer for
+another kind is asked again, and drawn meanwhile. The front is asked as before
+(`mdp_host_art_request_track`); another kind with `mdp_host_art_request_track_kind(which, size,
+kind, 0)`, which the worker answers with the first of that kind and the front that it finds and
+decodes (`art_first_shown`: a found picture that does not decode is passed over). A left press on
+the pane (`pane_left_down`) or the wheel (`pane_wheel`, whose turns add up in `art_wheel` to one
+cycle per whole notch of 120, so a touchpad's small turns do not cycle at each) marks a cycle: the
+next `ask` sends step 1 or -1 from the kind after the one shown (`shown_kind`: the kind of the
+picture held for this track, else the front), the worker tries all four from there and answers the
+first found; the answer's kind is the choice, written to the look (`panes_art_finished`). A cycle
+the shim refused or lost (its queue full) stays asked for the next `ask` (every foobar2000 event's
+refresh asks, `MDP_EV_ART`'s included). A job carries its kind and step; an answer for a kind no longer wanted is dropped, and a
+kind chosen from the menu marks a cycle on its way unwanted (`cancel_cycle`). Only a front cover
+gives the accent: while the pane holds another kind of the playing track (not merely chose one: a
+front shown in its place gives the accent itself) and nothing else gives one, `now_art` asks a 64
+px front for it, once that answer is in. A double click's first press cycles; the second
+(`pane_double_click`, with `art_second_press` set only around its `mouse_down_mods` so that press
+does not cycle again) restores the choice from before the first press (`art_click`, which any other
+press forgets), marks an unanswered cycle unwanted (`cancel_cycle`), and queues
+`Action::ArtView(Track(subject, kind shown))` for foobar2000's viewer.
+
 **Menus.** A right click on the Album art pane opens its own menu (`pane_menu`, a cascade in `ctx`
-like the toolbar's): the playing track (selected when stopped) or the selected track, the chosen one
-with the radio dot (D-063); tooltips stay quiet while it is open, as for any menu. The layout menu
+like the toolbar's): Front cover, Back cover, Disc and Artist (D-120), then the playing track
+(selected when stopped) or the selected track, each chosen one with the radio dot (D-063); tooltips stay quiet while it is open, as for any menu. The layout menu
 adds, before Undo, "Album art shows" on that pane and "Album art column" (Hidden, Small 64, Medium
 88, Large 128, radio dots) on the playlist's, after its "Group by" (D-059). Both write the look and
 save it (`pane_command`). A pane hidden from ☰ Panes (D-071) is hidden like one behind another
@@ -1382,7 +1528,23 @@ popups as a press outside them does. `dui_activate` brings the element's tab to 
 `pane_title`: nothing over a live element, its name while it is hidden, "<name> could not be
 shown", "This element is not installed". Tabs and chips read `slot_title`. The layout menu
 (`ui/edit.rs`) packs a command as `kind << 16 | index`; indexes past mdplay's own `CATALOG` are the
-foobar2000 catalog's, one submenu per group of elements not already in the layout.
+foobar2000 catalog's, one submenu per group; an element already in the layout is added as another
+instance (D-101): `dui.<guid>.N`, N from 2 to 99, made by `mdp_host_dui_create_instance` with that
+instance's own saved configuration (the old `dui.<guid>` is instance 1, made and saved as before).
+The shim keeps instance 1's configurations in the first `cfg_blob` as "MDE1", byte for byte as
+before, and the others in a second blob as "MDE2" (`dui_cfgs_write_more`: a record also carries its
+instance), so a build before D-101 still reads the first. A tab or chip names an instance past the
+first with its number ("WebView2 2"). `mdp_host_dui_config_get` reads an instance's configuration
+(a live one is saved first); an export writes them into the file. An import keeps each listed
+element's bytes in `Hosted` (`import`: the live instance closed, saving), and the next sync makes
+it with `mdp_host_dui_create_with`: the bytes first, then its saved ones, then its default, and the
+bytes are stored only once the element was made with them (D-106); settings for an element
+foobar2000 does not list are left out and the banner says so. The shim keeps both blobs in one
+`dui_store` (pure.h): a blob that failed to read is never written back, a full one (256 records)
+refuses a new record with a console line, `mdp_host_dui_config_drop` forgets a number a new
+instance takes (`Hosted::new_instance`), and `mdp_host_dui_config_prune` forgets instances past the
+first that neither the layout nor a saved layout names (`App::dui_prune`: leaving the mode, or an
+import or a deleted saved layout outside it).
 `win.rs`'s `destroy` destroys every instance before the window goes. `win.rs` answers
 `WM_SETCURSOR` only when it is for its own window (`cursor_is_ours`), and its own button presses
 take the focus back (`take_focus`); the shim's `focus_back` gives it to mdplay's window when an
@@ -1605,7 +1767,17 @@ held button, a popup or dialog, a rename, a drag or while editing) and gives it 
 hide it too. win.rs's `sync_tip` (end of `sync_window`) arms the one-shot `TIP_ID` for
 `tip_deadline`, moves it and kills it when nothing waits (`tip_change`); `WM_TIMER` calls
 `tip_due`. The delay is `SPI_GETMOUSEHOVERTIME`, read at create and on `WM_SETTINGCHANGE`.
-`paint_tip` draws `Bubble::tip` last and keeps its bounds (`tip_drawn`), which `popup_cuts` cuts
-out of the hosted elements; `vis_alone` and `seek_alone` are false while a tip shows. The name and
+`tip::paint_tip` draws `Bubble::tip` last through `Bubble::draw_presence`: the bubble a frame
+wants (`tip_want`: the seek bar's time, D-131, else the tip that shows) goes into a shared
+`anim::Transient` (`tip_fade`) that fades it in and out by the look's `fade` motion (83 ms linear
+at Fluent, scaled by the speed; Off shows and hides it in one paint), D-130. Its frames are the
+animator's, so a timer runs only while it fades. It keeps the bounds drawn (`tip_drawn`, the
+presence bounds), which `popup_cuts` cuts out of the hosted elements while the bubble is alive;
+`seek_alone` is false while one is drawn or shows (`tip_over_window`), `vis_alone` only while one
+lies over the spectrum's pane (`tip_over_pane`), D-133. With a popup or the Look dialog open a
+bubble still fading out is dropped (`Transient::clear`). `tip_hide` also quiets the seek bar's time
+(`seek_tip_quiet`), as does `cancel_drag` dropping a seek drag, until the next pointer move over
+the bar; a move along the bar repaints only when the time or its place changes
+(`seek_tip_moved`), and the hosted elements' cuts are sent only when they change (`Hosted::sync`). The name and
 room each paint uses are shared with the tip (`pltabs::tab_label`, `list_label`,
 `stack_tab_label`), so a tip shows exactly when the text is cut.

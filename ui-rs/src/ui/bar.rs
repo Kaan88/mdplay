@@ -116,6 +116,11 @@ impl App {
         self.ctx = Some(cascade);
         self.ctx_gen = generation;
         self.menu = None;
+        // The menu in `ctx` is the bar's now: no other menu's routing may take its choice. The
+        // shim's slot was refilled by this menu's build, so nothing of theirs is left to release.
+        self.pls_menu = None;
+        self.tool_menu = None;
+        self.head_menu = None;
         self.pane_menu = false;
         self.dirty = true;
         true

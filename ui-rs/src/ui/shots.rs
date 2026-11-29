@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 228] = [
+const NAMES: [&str; 242] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -95,12 +95,17 @@ const NAMES: [&str; 228] = [
     "playlist-tabs-rename",
     "playlist-tabs-rename-edit-menu",
     "playlist-tabs-menu",
+    "playlist-tabs-menu-contents",
+    "playlist-tabs-menu-restore",
+    "playlist-tabs-locked",
+    "playlist-tabs-menu-locked",
     "playlist-tabs-move",
     "playlist-tabs-drop",
     "playlist-tabs-many",
     "playlist-tabs-cards",
     "playlists-manager",
     "playlists-manager-move",
+    "playlists-manager-menu",
     "layout-edit",
     "layout-edit-menu",
     "layout-edit-menu-group",
@@ -205,6 +210,11 @@ const NAMES: [&str; 228] = [
     "dui-editing",
     "dui-missing",
     "dui-edit-menu",
+    "tab-sub-layout",
+    "tab-sub-layout-edit",
+    "tab-rename",
+    "tab-split-menu",
+    "dui-instances-edit",
     "spectrum",
     "spectrum-light",
     "spectrum-cards",
@@ -226,6 +236,8 @@ const NAMES: [&str; 228] = [
     "panes-stopped-empty",
     "panes-stopped-empty-light",
     "panes-art-menu",
+    "panes-back-cover",
+    "panes-art-menu-back",
     "panes-column-menu",
     "playlist-art-hidden",
     "playlist-art-large",
@@ -239,6 +251,8 @@ const NAMES: [&str; 228] = [
     "focus-ring-stack",
     "tip-head",
     "tip-status",
+    "seek-tip",
+    "playlist-single-tab",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -694,6 +708,29 @@ const PLAYLISTS: [&str; 5] = [
     "New Playlist",
 ];
 
+/// Playlist `i`'s contents menu as foobar2000 builds it for the tabs (D-080): the core's rows and
+/// a component's in Utilities.
+fn pls_contents(i: usize) {
+    use crate::host::{CTX_COMMAND as C, CTX_POPUP as P, CTX_SEPARATOR as S};
+    fake::with(|h| {
+        h.pls_ctx.insert(
+            i,
+            vec![
+                (C, 0, 0, 1, "Add to playback queue".into()),
+                (C, 0, 0, 2, "Play".into()),
+                (C, 0, 0, 3, "Open containing folder".into()),
+                (P, 0, 0, -1, "Utilities".into()),
+                (C, 1, 0, 4, "Save as playlist...".into()),
+                (C, 1, 0, 5, "Detach from Spotify".into()),
+                (P, 0, 0, -1, "ReplayGain".into()),
+                (C, 1, 0, 6, "Scan per-file track gain".into()),
+                (S, 0, 0, -1, String::new()),
+                (C, 0, 0, 7, "Properties".into()),
+            ],
+        );
+    });
+}
+
 /// The layout with the playlist manager where the album art is (D-037).
 const MANAGER_LAYOUT: &str = "(mdplay-layout 1 (split h 0.25 150 0.75 240 (slot playlists) \
     (split v 0.7 200 0.3 100 (slot playlist) \
@@ -990,6 +1027,30 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
     let bar = a.geom().status;
     rest(&mut a, bar.x + 60.0, bar.cy());
     shot("tip-status", &mut a);
+    // The seek bar's time under the pointer (D-131): over the bar at a third of the track, at
+    // once, under the bar and following the pointer.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    let seek = a.geom().seek;
+    let track = seek.inset(6.0);
+    hover_at(&mut a, track.x + track.w / 3.0, seek.cy());
+    assert!(a.tip_fade_shows(), "the seek time shows");
+    shot("seek-tip", &mut a);
+    // The tab strip over one playlist, with the layout menu's option off (D-132).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(&["Albums"], 0, 0);
+    let mut a = new_app(1100, 700, 1.0);
+    a.paint();
+    assert_eq!(a.pls_strip_rect(), None, "hidden by default, as before");
+    a.edit_command(crate::playlist::ELEMENT, super::edit::CMD_SINGLE_TAB);
+    assert!(
+        a.pls_strip_rect().is_some(),
+        "the strip over the one playlist"
+    );
+    shot("playlist-single-tab", &mut a);
 }
 
 /// Paints a state and returns the time of a second, warm paint in milliseconds (the first one
@@ -1883,13 +1944,96 @@ fn render_every_shot() {
     assert!(a.rename_menu_open());
     shot("playlist-tabs-rename-edit-menu", &mut a);
 
-    // The tabs' menu, from a right click on the third tab.
+    // The tabs' menu, from a right click on the third tab: Default UI's rows in its order, and
+    // last the playlist's contents menu foobar2000 builds (D-080).
     let mut a = tabs_app(0);
+    pls_contents(2);
     let t = tab_of(&a, 2);
     right_click_at(&mut a, t.cx(), t.cy(), false);
     assert!(a.popup_open());
     a.paint();
     shot("playlist-tabs-menu", &mut a);
+
+    // Its contents open, and Utilities in it: a component's row (foo_librespot's Detach from
+    // Spotify) lit among the core's.
+    let rows = cascade(&a).menu(0).expect("the top level").items.len();
+    let contents = cascade(&a)
+        .menu(0)
+        .expect("the top level")
+        .row_rect(rows - 1);
+    click_actions(&mut a, contents.cx(), contents.cy());
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "the contents opened");
+    let utilities = cascade(&a).menu(1).expect("the contents").row_rect(3);
+    click_actions(&mut a, utilities.cx(), utilities.cy());
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 3, "Utilities opened");
+    let detach = cascade(&a).menu(2).expect("Utilities").row_rect(1);
+    hover_at(&mut a, detach.cx(), detach.cy());
+    shot("playlist-tabs-menu-contents", &mut a);
+
+    // Two removed playlists under Restore, with Clear history; Lock reordering on, its check.
+    let mut a = tabs_app(0);
+    fake::with(|h| {
+        h.pls_recycled = ["Old mix", "Road trip"]
+            .iter()
+            .enumerate()
+            .map(|(k, n)| {
+                (
+                    k as u32 + 1,
+                    host::PlaylistInfo {
+                        name: n.to_string(),
+                        items: 20,
+                        locks: 0,
+                    },
+                )
+            })
+            .collect();
+    });
+    a.view.reorder_locked = true;
+    a.refresh();
+    a.paint();
+    let t = tab_of(&a, 1);
+    right_click_at(&mut a, t.cx(), t.cy(), false);
+    a.paint();
+    let level = cascade(&a).menu(0).expect("the top level");
+    let restore = level
+        .items
+        .iter()
+        .position(|i| i.label == "R&estore")
+        .unwrap_or_else(|| {
+            panic!(
+                "{:?}",
+                level.items.iter().map(|i| &i.label).collect::<Vec<_>>()
+            )
+        });
+    let r = level.row_rect(restore);
+    click_actions(&mut a, r.cx(), r.cy());
+    a.paint();
+    assert_eq!(cascade(&a).levels(), 2, "Restore opened");
+    let first = cascade(&a).menu(1).expect("Restore").row_rect(0);
+    hover_at(&mut a, first.cx(), first.cy());
+    shot("playlist-tabs-menu-restore", &mut a);
+
+    // Radio locked by a component (Synced with Spotify): the padlock at its tab's end.
+    let lock_radio = || {
+        fake::with(|h| {
+            h.pls[3].locks = host::PLS_LOCKED | host::PLS_NO_ADD | host::PLS_NO_RENAME;
+            h.pls_lock_names.insert(3, "Synced with Spotify".into());
+        });
+    };
+    let mut a = tabs_app(0);
+    lock_radio();
+    a.event(host::EV_PLAYLISTS, 0.0);
+    a.paint();
+    shot("playlist-tabs-locked", &mut a);
+
+    // Its menu: Rename greyed by the lock, and the lock's own row, checked.
+    pls_contents(3);
+    let t = tab_of(&a, 3);
+    right_click_at(&mut a, t.cx(), t.cy(), false);
+    a.paint();
+    shot("playlist-tabs-menu-locked", &mut a);
 
     // The first tab taken along the strip: the accent line where it would go, before Radio.
     let mut a = tabs_app(0);
@@ -1969,6 +2113,23 @@ fn render_every_shot() {
     assert_eq!(a.pls_view().gap, Some((false, 4)));
     a.pending.clear();
     shot("playlists-manager-move", &mut a);
+
+    // The manager's menu on New Playlist, Radio's row locked (its padlock before the count):
+    // Default UI's manager rows, Lock reordering and the playlist's Contents (D-080).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[13, 14], 14, 12);
+    playlists(&PLAYLISTS, 1, 2);
+    fake::with(|h| h.pls[3].locks = host::PLS_LOCKED | host::PLS_NO_ADD);
+    pls_contents(4);
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(Layout::parse(MANAGER_LAYOUT).expect("the format"));
+    a.refresh();
+    a.paint();
+    let v = a.pls_list_rect().expect("the manager");
+    let row = a.playlists.row_rect(v, 4);
+    right_click_at(&mut a, row.cx(), row.cy(), false);
+    a.paint();
+    shot("playlists-manager-menu", &mut a);
 
     // Layout Editing Mode: the default layout with the banner, a frame round every pane, a name
     // chip on each plain slot and the stack's own tabs.
@@ -3073,8 +3234,9 @@ fn render_every_shot() {
     a.dui_sync();
     shot("dui-missing", &mut a);
 
-    // The layout menu's Replace with: mdplay's own free elements, then foobar2000's by group, the
-    // Playback visualisation group open (the Peak meter in use is left out).
+    // The layout menu's Replace with: mdplay's own free elements (the empty one always, D-104),
+    // then foobar2000's by group, the Playback visualisation group open (the Peak meter in use is
+    // offered again, as another instance, D-101).
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
     offer();
@@ -3087,13 +3249,95 @@ fn render_every_shot() {
     let replace = a.edit_cascade().menu(0).expect("the top level").row_rect(0);
     click_actions(&mut a, replace.cx(), replace.cy());
     a.paint();
-    let group = a.edit_cascade().menu(1).expect("Replace with").row_rect(4);
+    let group = a.edit_cascade().menu(1).expect("Replace with").row_rect(5);
     click_actions(&mut a, group.cx(), group.cy());
     a.paint();
     assert_eq!(a.edit_cascade().levels(), 3, "the group opened");
-    let spectrum = a.edit_cascade().menu(2).expect("the group").row_rect(0);
+    let spectrum = a.edit_cascade().menu(2).expect("the group").row_rect(1);
     hover_at(&mut a, spectrum.cx(), spectrum.cy());
     shot("dui-edit-menu", &mut a);
+
+    // A tab holding a sub-layout (D-100), tabs with the owner's names (D-103) and an empty pane
+    // (D-104): the right-hand stack's first tab, "Track", is Now playing over Album art; its
+    // second, "Meters", the spectrum; an empty pane under the playlist.
+    let gaps = Layout::parse(
+        "(mdplay-layout 3
+          (split h 0.7 240 0.3 150
+            (split v 0.8 200 0.2 60 (slot playlist) (slot empty))
+            (tabs 0
+              (tab \"Track\" (split v 0.5 100 0.5 100 (slot now-playing) (slot album-art)))
+              (tab \"Meters\" (slot spectrum))
+              (slot console))))",
+    )
+    .expect("the format");
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(gaps.clone());
+    shot("tab-sub-layout", &mut a);
+    // In Layout Editing Mode: the sub-layout's panes have their chips; the tab holding them has
+    // none (it is chosen, not dragged).
+    a.enter_edit();
+    shot("tab-sub-layout-edit", &mut a);
+    // The banner asks for the "Meters" tab's name.
+    a.edit_command("spectrum", super::edit::CMD_RENAME_TAB);
+    a.paint();
+    shot("tab-rename", &mut a);
+    // The layout menu on a tab that is one pane: Split inside the tab, its sides open.
+    a.layouts_cancel();
+    a.set_layout(gaps);
+    let (path, i) = a.lay.stack_of("console").expect("a tab");
+    assert!(a.lay.set_active(&path, i));
+    a.paint();
+    let r = a.lay.element_rect(a.main_rect(), "console").expect("shown");
+    right_click_at(&mut a, r.x + 120.0, r.y + 120.0, false);
+    a.paint();
+    let labels: Vec<String> = a
+        .edit_cascade()
+        .menu(0)
+        .expect("the top level")
+        .items
+        .iter()
+        .map(|i| i.label.clone())
+        .collect();
+    let row = labels
+        .iter()
+        .position(|l| l.replace('&', "") == "Split inside the tab")
+        .expect("the row");
+    let split = a
+        .edit_cascade()
+        .menu(0)
+        .expect("the top level")
+        .row_rect(row);
+    click_actions(&mut a, split.cx(), split.cy());
+    a.paint();
+    let right = a.edit_cascade().menu(1).expect("the sides").row_rect(1);
+    hover_at(&mut a, right.cx(), right.cy());
+    a.paint();
+    shot("tab-split-menu", &mut a);
+
+    // Two instances of foobar2000's Console side by side in one tab (D-101), in the mode: their
+    // chips say which is which.
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    offer();
+    let two = Layout::parse(&format!(
+        "(mdplay-layout 3
+          (split h 0.6 240 0.4 200
+            (slot playlist)
+            (tabs 0
+              (tab \"Consoles\" (split h 0.5 100 0.5 100 (slot {c}) (slot {c}.2)))
+              (slot spectrum))))",
+        c = dui::slot_id(CONSOLE)
+    ))
+    .expect("the format");
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(two);
+    a.paint();
+    a.dui_sync();
+    a.enter_edit();
+    a.dui_sync();
+    shot("dui-instances-edit", &mut a);
 
     // mdplay's own spectrum and peak meter (D-040), its tab the one showing: a track's spectrum,
     // louder a moment ago, so the caps hold above the bars and the meters' above theirs; Light,
@@ -3273,6 +3517,27 @@ fn render_every_shot() {
     right_click_at(&mut a, r.cx(), r.cy(), false);
     assert!(a.pane_menu);
     shot("panes-art-menu", &mut a);
+    // The back cover shown, chosen from that menu (D-120), and the menu with it chosen.
+    let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
+    fake::with(|h| {
+        h.np_art_kinds.insert(
+            crate::host::ArtKind::Back as i32,
+            crate::art::fixtures::GREY.to_vec(),
+        )
+    });
+    a.pane_command(super::panes::CMD_KIND + crate::host::ArtKind::Back as u32);
+    a.event(host::EV_ART, 0.0);
+    assert!(matches!(
+        a.panes.playing.shown(),
+        super::panes::Shown::Art(h) if h.kind == crate::host::ArtKind::Back
+    ));
+    shot("panes-back-cover", &mut a);
+    let r = a
+        .pane_rect(super::panes::ART_ELEMENT)
+        .expect("the art pane");
+    right_click_at(&mut a, r.cx(), r.cy(), false);
+    assert!(a.pane_menu);
+    shot("panes-art-menu-back", &mut a);
     // The layout menu on the playlist's pane, its Album art column submenu open.
     let mut a = panes_app(1400, 900, 1.0, Some(crate::art::fixtures::RGB));
     a.enter_edit();

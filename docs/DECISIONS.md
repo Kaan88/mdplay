@@ -2515,6 +2515,151 @@ activation re-reads); both stand otherwise. From an Opus review of ecc39ce.
 Would change it: the owner wanting covers re-read on every activation; a cheaper way to know a
 file changed (its time stamp read by the shim) if a re-read after 5 s away proves too costly.
 
+## D-100. A tab holds a whole sub-layout; the layout text is version 3 only when it needs to be
+
+**2026-11-29.** Replaces D-014's "only slots go in a stack" (the tab stack of D-022). The owner's
+own Default UI layout has a Playlists tab holding Playlist Manager over a WebView2, which mdplay
+could not say. A stack's tab now holds any node: `Tab { name, node }`. A path steps into a split by
+child and into a stack by tab; a solve carries the active tab's node solved in its content, so
+painting, dividers, tab hits, hosted elements, the spectrum and the chips all go on into it.
+Layout Editing Mode makes one from the layout menu of a pane that is a tab's whole content ("Split
+inside the tab", then a side and an element); after that its panes are edited, moved and removed
+like any other, and emptying it back to one pane leaves the tab holding that pane. A tab holding a
+sub-layout is not dragged as a whole (its tab has no handle): moving a whole sub-layout is not
+offered.
+
+The text is written in the lowest version that says the tree: version 1 or 2 byte for byte as
+before, version 3 only for a tab holding a sub-layout, a named tab (D-103) or a file's settings
+(D-102). Versions 1 and 2 refuse what only version 3 says. An older mdplay refuses a version 3 text
+(as builds before D-070 refuse version 2) and draws its shipped layout; it keeps the stored text
+until something there is changed and saved.
+
+Would change it: the owner wanting a whole tab dragged elsewhere, or a tab holding something
+other than one node.
+
+## D-101. More than one instance of a hosted element, each with its own settings
+
+**2026-11-29.** Changes D-039's "one slot and one saved configuration per element GUID". A slot id
+`dui.<guid>.N` (N from 2 to 99) is instance N of the element; the old `dui.<guid>` is instance 1, so
+every saved layout and every saved configuration keeps loading as it was. The layout menu lists
+every foobar2000 element, an element already in the layout added as its next free instance; its
+tab and chip read "<name> N". mdplay's own elements stay one each.
+
+The shim makes instance 1 with `mdp_host_dui_create` as before and the others with
+`mdp_host_dui_create_instance`, each from its own saved configuration. Instance 1's stay in the
+first `cfg_blob` as "MDE1", written exactly as before; instances 2 and up go in a second blob
+(GUID `9B1D4E27-6C3A-4F85-B2E9-7A0C5D8F1E63`) as "MDE2", whose record also carries the instance
+(pure.h, tested in `pure_test`). A build before D-101 reads and writes the first blob unchanged and
+never sees the second.
+
+Would change it: an element that cannot live twice in one window (none seen; Default UI allows any
+element several times), or a need for more than 99.
+
+## D-102. A layout file carries each hosted element's settings
+
+**2026-11-29.** Extends D-070's layout file. Export writes, before the tree, a `(settings id hex)`
+line per hosted element: its `ui_element_config` bytes as it would start from now
+(`mdp_host_dui_config_get`: a live instance saved first, else its saved configuration). Import reads
+them (`Layout::parse_file`), closes each live instance the file names (saving it), replaces its
+saved configuration (`mdp_host_dui_config_set`) and lets the next sync make it again; a file with
+the layout already shown still restores the settings, and says so. So an import brings back which
+page each foo_webview2 shows, ReFacets' facets, and so on.
+
+Bounded and refused cleanly: an element's settings at most 64 KiB, the file at most 1 MiB (it was
+64 KiB; the stored layout text keeps its 64 KiB and never holds settings), hex of even length, each
+id once and held by the tree; anything else refuses the whole file with the banner's note, parsed
+with no path that can panic. Saved layouts (D-070) and the stored text carry no settings: switching
+saved layouts leaves each instance's settings as they are, and an undo of an import brings the tree
+back but not the settings.
+
+Would change it: saved layouts that should each keep their own element settings (they would need a
+store per preset), or an element whose settings outgrow 64 KiB.
+
+## D-103. Tabs named by the owner
+
+**2026-11-29.** A tab may have a name of the owner's: `(tab "name" node)` in version 3, 1 to 64
+characters, no control character, trimmed, in double quotes with `"` and `\` escaped. Without one a
+tab shows its element's name, or its sub-layout's first element's (mdplay's default, as before).
+Layout Editing Mode's layout menu has "Rename tab..." (the banner's name field, one undo step; an
+empty name gives the default back) and "Default tab name" on any pane inside a tab; the innermost
+tab holding the pane is the one named. A stack collapsed to one tab by an edit loses the name with
+the strip.
+
+Would change it: renaming by a double click on the tab, as Default UI's tab container does not
+offer either.
+
+## D-104. An empty element
+
+**2026-11-29.** `empty` is in mdplay's catalog: a pane that shows nothing, its chip and tab reading
+"Empty", as Default UI's Empty UI Element. Any number may be in a tree (`empty`, `empty.2`, ... up
+to 99), so it is always offered in the layout menu's lists; the menu items that place an element
+are therefore no longer disabled when every other element of mdplay's is in use. Version 1 texts
+can name it, so an older mdplay draws it as a placeholder named "empty".
+
+Would change it: the owner wanting a placeholder that says what to put there.
+
+## D-105. No equivalent of Default UI's Toolbar Header
+
+**2026-11-29.** The owner's Default UI layout wraps its main column (the playlist, the waveform
+minibar, the visualiser page) in a "Toolbar Header" container, a third-party element that puts a
+toolbar strip over the element it holds. mdplay has its own toolbar row over the whole layout,
+which the owner arranges (D-045), and anything else wanted over a column is a vertical split with
+that element on top. So no container is built: an imported Default UI layout puts what the header
+held in its place, and the header's own strip is dropped.
+
+Would change it: the owner wanting a foobar2000 toolbar element inside one column only, which a
+split with that element hosted on top would then answer.
+
+## D-106. Element settings: kept only once an element took them, a store never wiped, a bound said
+
+**2026-11-29.** Changes D-101 and D-102 after their review.
+
+- **An import stores nothing before the element was made with it.** D-102 replaced an instance's
+  saved settings (`mdp_host_dui_config_set`) before the element ever read them, so an element that
+  crashes on bad bytes (an access violation is not caught) would crash every later start.
+  `_config_set` is gone. An import hands each element's bytes to the window (`Hosted::import`),
+  which closes it and gives them to `mdp_host_dui_create_with` at the next sync, for that one
+  making: tried first, then the instance's saved settings, then its default (pure.h's
+  `dui_create_order`). They become its saved settings only once `instantiate` returned with them
+  (`dui_store_made`). Settings for an element foobar2000 does not list are left out, and the
+  banner says how many.
+- **A store that could not be read is never written.** Both blobs were rewritten on every save, so
+  an "MDE2" that failed to parse once was written back empty at the next. `dui_store` keeps a
+  read-failed flag per store; a failed one is left in foobar2000's configuration as it is (the
+  console says so at the read).
+- **No record dropped unseen, none left for good.** A store already holding 256 records refuses a
+  new one, and the console says whose settings were not saved. Records of instances past the first
+  that neither the layout nor a saved layout names are forgotten where no undo can bring the
+  instance back: leaving Layout Editing Mode, an import or a deleted saved layout outside it
+  (`mdp_host_dui_config_prune`; a live instance is kept). Instance 1's records stay as they always
+  have: an element added back starts as it was left.
+- **A new instance starts from its element's default.** `fresh_id` gives a new instance the lowest
+  free number, which may be a deleted one's; adding it now forgets that number's saved settings
+  first (`mdp_host_dui_config_drop`, after closing a deleted one not yet closed).
+
+The store's rules are pure.h's (`dui_store_*`), checked in `pure_test`; the fake host keeps each
+live instance's settings and saves them when it closes or is read, as the shim does.
+
+Would change it: an element that should keep a deleted instance's settings for a later one, or a
+need for more than 256 elements' settings.
+
+## D-107. A tab command names the tab clicked; a layout text is tokenized only so far
+
+**2026-11-29.** Changes D-103 and D-102.
+
+- "Rename tab..." and "Default tab name" named the innermost tab holding the pane, so a tab holding
+  a sub-layout (D-100), opened from its own strip, renamed its first element's tab and could never
+  be named itself. The layout menu now keeps the tab it was opened on (`Layout::tab_full` maps the
+  drawn hit to the whole tree), and the commands name that tab
+  (`set_tab_name_at`, `Ask::TabName(path, index)`). Opened on a pane's body, they still name the
+  pane's innermost tab.
+- A 1 MiB import of `(` became a million tokens (some 24 MiB) before the node limit applied. The
+  tokenizer stops past `MAX_TOKENS` (32 per node of `MAX_NODES`, far over what the largest layout
+  with every option and settings line takes) and the text is refused.
+
+Would change it: a tab renamed by a double click on it, which would name the clicked tab the same
+way.
+
 ## D-085. The playlist's editing keys: foobar2000's shortcuts first, then Default UI's own
 
 **2026-11-29.** Gap analysis batch A, goals 1 and 3. Checked first in the testbed (foobar2000
@@ -2794,3 +2939,244 @@ The title's and tooltip's scripts have their own cache slots in the shim.
 Would change it: the toolkit making its icon without blocking, reporting a lost icon as an event,
 and catching panics in its window procedure (asked of it), after which mdplay's own thread and
 `TaskbarCreated` handling can go.
+
+## D-130. Tooltips fade in and out, very fast, by the look's motion
+
+**2026-11-29.** Changes D-064's "a fade, left out to keep a tip one paint": the owner asked for
+a fade, "very fast and subtle". The bubble is the shared `overlay::Bubble::tip`, drawn through
+`Bubble::draw_presence` (opacity only, no rise) from a shared `anim::Transient` that holds it while
+it leaves. The motion is the look's `fade` (`fluent::FASTER`, 83 ms, linear; the toolkit's
+`anim::document::TIP` is the same 83 ms linear fade), scaled by the look's speed; Off, and the
+system's wish for less motion, show and hide it in one paint as before. A neighbour's tip that
+shows at once takes the bubble's place with no new entrance. At rest the pixels are D-064's, so
+the existing tip shots are unchanged. Cost: the frames are the animator's (`end_frame`), so the
+one-shot frame timer runs only for the 83 ms each way and is not armed once it has settled
+(tested: `a_tip_fades_in_and_out_quickly_and_no_frame_is_asked_once_it_has`). While a bubble is
+drawn or leaving, the hosted elements stay cut under it and neither the spectrum nor the seek bar
+paints alone. Would change it: the owner wanting no fade, or a slower one apart from the menus'
+speed.
+
+## D-131. The seek bar's time under the pointer; the volume's wheel checked
+
+**2026-11-29.** The roadmap's "a tooltip with the time under the pointer" (D-064 named it as what
+would extend tips). While a track plays that foobar2000 calls seekable and has a length, the
+pointer on the bar shows the time a click there would seek to (`fmt_time` of `seek_pos_at`, the
+press's own map) in the tooltip's bubble, under the bar (above at the window's foot), at once, with
+no hover wait (a readout, as players show it), following the pointer along the track. A drag shows
+the time it holds, placed over the thumb rather than at the pointer, so a pointer outside the
+window (or a leave posted while the button drags) keeps it where the seek will go; it goes with the
+release. None while stopped, over a stream with no length, with a popup or dialog open, in Layout
+Editing Mode or during a volume drag. It fades as D-130's. Not the shared `seek::SeekBar`:
+mdplay's bar is its own (D-043) and the time must be the press's; the placement is
+`seek::hover_tip`'s (a 1 px anchor at the pointer). Cost: a whole paint per pointer move over the
+bar, input only; while it shows the bar's steps are whole-window paints at least `WHOLE_STEP` apart,
+as under any tip (D-064). No timer.
+
+The volume's wheel was checked in the testbed: three notches down took 0 dB to -6.0 dB, 2 dB a
+notch as the toolbar's rule says. Nothing to fix. The toolkit's `Slider::wheel` at the pin has no
+finer step with Shift, so none is added here.
+
+## D-132. The tab strip over one playlist, a choice in the layout menu
+
+**2026-11-29.** Default UI's playlist tabs can hide when there is one playlist. D-037 always hid
+mdplay's strip over one playlist; that stays the default, so nothing anyone sees changes. The
+layout menu on the playlist's pane (Layout Editing Mode) has "Hide tabs with one playlist", checked
+by default, after Group by; unchecked, the strip shows over a single playlist too (a tab, the
+playing triangle, its menu; the only playlist is still never removed). It is the view's choice, as
+the grouping is (D-059): no undo step, saved in `mdplay-view` as `single-tab show` only when off,
+so an older text reads back the same and anything else is the default. The rows move under the
+strip and are read again when it comes or goes. Would change it: the owner wanting the strip shown
+over one playlist by default (the brief said "default off"; it would flip `View::default` and
+`Playlists::new`, and change every one-playlist shot), or the choice in the tabs' own menu as well.
+
+## D-133. The fade and the seek bar's time, after review: quiet, cheap and under popups
+
+**2026-11-29.** Amends D-130 and D-131 (an Opus review of 03c5b5a); both stand otherwise.
+
+- **The spectrum's frames stay its own beside a bubble.** D-130 made every spectrum frame a
+  whole-window paint while any bubble was drawn, so the seek bar's time (D-131) held the window at
+  the spectrum's rate. Now only a bubble whose drawn bounds meet the spectrum's pane (or one about
+  to be drawn, place not yet known) does (`tip_over_pane`). Measured with the fake host at
+  1100x700, scale 1, release: a frame of the pane alone 0.13 ms median (p95 0.22), the whole
+  window 0.94 ms (p95 1.33). The seek bar's own steps under a bubble stay whole paints at least
+  `WHOLE_STEP` apart (D-064), unchanged.
+- **D-064's hide rules hold for the seek time.** What hides a tip (a key, the wheel, a resize,
+  foobar2000's structural events such as a new track, the window losing the focus) and a seek drag
+  lost (`cancel_drag`) quiet the seek bar's time until the pointer next moves over the bar (or the
+  drag); a drag abandoned by a move with the button up is quiet until the move after it.
+- **A move along the bar paints only when the time or its place changes** (`seek_tip_moved`), so
+  nothing is painted for moves where no time shows (Layout Editing Mode, say). The
+  hosted elements' cuts were already sent only when they change (`Hosted::sync` compares what it
+  placed); a bubble that moves over an element still recuts it once per move that moves it. Checked
+  with the fake host's calls, not in a testbed.
+- **A bubble still fading out goes at once when a popup or the Look dialog opens**, rather than
+  fade over it (it is drawn last).
+- **Known, kept:** while a bubble fades over a hosted element, the element's window is cut at the
+  bubble's full bounds from the first frame, so the hole (mdplay's own pixels under it) shows
+  before the bubble has faded in, and after it has faded out until its last frame: 83 ms each
+  way. The same as the menu ghost (D-039). A cut that grows with the presence would let the
+  element's window cover the bubble instead; not worth it at 83 ms.
+- `single-tab` (D-132): a value this version does not know is kept and written back as it came,
+  read as the default, until the choice is made here, as an unknown `group` value is.
+
+Would change it: the hole seen and disliked by the owner; a frame time where a whole paint under a
+bubble beside the pane costs more than D-049 allows.
+
+## D-080. The playlists' right-click menu is Default UI's, its contents menu built by foobar2000
+
+**2026-11-29.** Replaces D-037's menu clause ("New playlist, Rename, Remove, each greyed as the
+locks say"); D-037 stands otherwise. The owner: "Can't lock a playlist from native tabs."
+
+- **What Default UI has**, read from foobar2000 2.26.3's own menus in a testbed (`docs/DESIGN.md`,
+  Playlist tabs and the manager): a tab's Rename playlist, Remove playlist, Add new playlist;
+  Move left, Move right; Save all playlists..., Save playlist..., Load playlist..., Restore ▸;
+  Lock reordering; `"<name>" contents` ▸. A manager row's Activate, Rename, Remove, Create new;
+  Cut, Copy, Paste; Restore ▸; Contents ▸. The contents menu is foobar2000's context menu over all
+  the playlist's items with `caller_playlist_manager`: the core's commands and every other
+  component's that answers that caller (foo_librespot's Detach from Spotify is one).
+- **There is no playlist lock to toggle in foobar2000 or Default UI.** A lock is a component's
+  `playlist_lock` (an autoplaylist's, foo_librespot's sync); its component offers and removes it
+  through its own commands, which reach a playlist's menu through the contents menu, mdplay's now
+  as Default UI's. Default UI's one "lock" row is Lock reordering, which stops tabs being dragged.
+  So the owner's report is answered by both: whichever lock was meant, it is now in mdplay's menu.
+- **mdplay's menu** has those rows in that order, built by mdplay and drawn by its cascade (as
+  D-020 does for the track menu); the contents menu is built by the shim into the menu slot D-020
+  keeps, when the menu opens, never before. Rename, Remove and New keep their behaviour; their
+  order and names are now Default UI's. Access keys follow foobar2000's automatic rule (as the
+  cascade marks every menu it draws; Default UI's own keys were not compared), except Lock
+  reordering's, fixed to K so it is one key in the tab's, the empty strip's and the manager's
+  menus.
+- **A menu is for the playlist that was clicked.** The click records the playlist's index, its
+  name and the list's count of edits; the menu is not opened when foobar2000's playlist at that
+  index has another name (nothing is built for it), or when mdplay has read an edit of the list
+  (a playlist made, removed, renamed or moved) in between.
+- **A locked playlist shows it twice:** a padlock at the end of its tab and before its manager
+  row's count (whatever the lock refuses), and, in its menu, a checked row `Locked: <the lock's
+  name>` (`Locked` when the name cannot be read) that opens the lock's own interface. Chosen over
+  a check alone because the tab shows it without opening anything; the check row is where the
+  lock can be reached.
+- **Lock reordering** is a setting of its own, kept with the playlist view's choices (D-059's
+  text, the key `playlists-order`, written only when on), one setting for the tabs and the
+  manager rows, offered in both menus (Default UI has it on the tabs only). A press still
+  activates; nothing is dragged; Move left and Move right are greyed while it is on (whether
+  Default UI greys them was not checked: Default UI is not run in a testbed without the
+  coordinator). Not in the layout, as this branch first had it (`(order-locked)`): a saved
+  layout, a layout file or a reset would have turned it on or off, and turning it on made the
+  layout stop matching its saved layout.
+- **A layout option this version does not know** is passed over from now on, not refused
+  (`Layout::parse`: `(name ...)` before the tree whose name is no node's, nested forms included;
+  not written back). Builds from D-070 up to this one refuse such a layout; their
+  `Presets::parse` then reads the whole list of saved layouts as unreadable, shows none, and the
+  next save writes the list without them. Only this branch's first build wrote one
+  (`(order-locked)`, never released); a layout or a saved-layout list it saved and an older build
+  opens is lost in that way.
+- **Left out:** the manager's Cut, Copy and Paste of whole playlists (foobar2000 has no SDK call
+  for its playlist clipboard; mdplay would need a format of its own).
+- **Cost:** nothing at rest or at start. Opening the menu builds the contents menu once, on the
+  main thread (copying the playlist's handles and asking every context menu item about them):
+  46 rows in 11.5 ms the first time in a testbed's foobar2000 (12 items), 7.4 ms the second, then
+  0.32 to 0.41 ms; 10 000 items 6.1 ms the first time, then 1.1 to 1.2 ms; 100 000 items 4.9 to
+  5.7 ms (three opens each, testbed, `MDPLAY_LOG_TIMING`). Those playlists hold one file over and
+  over; 100 000 distinct files were not measured, and an item that inspects each track (a tag
+  read, a path check) could cost more there. Within a menu's open, so it is built when the menu
+  opens rather than when its submenu does. One string read per removed playlist (64 at most) and
+  the lock's name. The DLL is about 34 KB larger than the main checkout's (not a clean baseline).
+  No new dependency.
+
+Would change it: the owner wanting mdplay to lock playlists itself (a `playlist_lock` of its own,
+kept across restarts), the playlists' Cut/Copy/Paste, Lock reordering per view, or a playlist
+of many distinct files whose contents menu is slow to build (then it is built when its submenu
+first opens).
+
+## D-081. foobar2000's Console and Properties are not hosted by default
+
+**2026-11-29.** The owner: "don't duplicate console and properties for now." Narrows D-039's
+"Would overturn it" (the stock Console and Properties in place of mdplay's placeholders); D-039
+stands. The default layout keeps its `console` slot as mdplay's placeholder, and no Properties
+pane; foobar2000's Console and Properties elements are put in a layout only by the user, through
+the layout menu as any hosted element (D-039). mdplay does not build its own Console or
+Properties for now either.
+
+Would change it: the owner asking for either, stock or mdplay's own.
+## D-120. The Album art pane shows a track's front, back, disc or artist picture, and a double click opens foobar2000's viewer
+
+**2026-11-29.** Default UI's album art element cycles its picture types by a click, chooses one
+from its menu, and opens foobar2000's own picture viewer on a double click. mdplay's pane now does
+the same; the art column's cover opens the viewer too.
+
+- **Kinds.** Front cover, back cover, disc and artist (`album_art_ids::cover_front`, `cover_back`,
+  `disc`, `artist`; the SDK's icon type is left out). The pane's right-click menu lists the four
+  first, radio dots (D-063), then the track it follows (D-076). The choice is the look's
+  `art-kind front|back|disc|artist`, written only when it is not the front, so a look saved before
+  this reads and writes the same. There is one Album art pane in a layout, so "per pane" is the look.
+- **A track without the chosen kind shows its front cover** and the choice stays: the next track
+  that has it shows it. The shim's job tries the kinds in order (`art_kind_order`: the kind, then
+  the front) and answers the first it finds with its kind (`mdp_host_art_request_track_kind`,
+  `mdp_host_art_take_kind`); one job, one open of `album_art_manager_v2` for both.
+- **A click cycles** to the next kind the track has after the one shown, the wheel down forwards
+  and up backwards, wrapping; a missing kind is skipped in the same job (all four tried), so a click
+  never lands on nothing. The kind it lands on becomes the choice and is saved. A track with only a
+  front cover stays on it (an answer with the same pixels installs nothing, D-079). The wheel over
+  the pane is the pane's: it does not scroll the playlist.
+- **Off the main thread as before.** The kinds add no work to the main thread: the worker, the
+  queue, the sizes and D-079's remote-path refusal are D-021's and D-076's. Only the front cover is
+  ever read for the accent (D-025): while the pane shows another kind of the playing track and no
+  other cover gives the accent, a 64 px front is asked for it, its pixels not kept.
+- **The viewer is foobar2000's** (`fb2k::imageViewer::load_and_show`, since 1.6.2, what Default UI
+  opens), parented to the main window, for the kind the pane showed, or the front cover of the album
+  whose cover was double-clicked in the art column (its first item). It loads the picture itself;
+  mdplay draws no viewer of its own. A path that is not on this machine opens nothing (D-079). A
+  double click on the art column's cover no longer plays the row beside it; anywhere else on the
+  row it still does.
+- **A double click takes its first click back.** Windows sends the first press of a double click
+  as a click, which cycles. The second press does not cycle again; it puts the choice back to what
+  it was before the first press, drops that cycle's answer if it has not come (a job marked unwanted
+  is still taken from the shim, so nothing is left there), and opens the viewer on the kind that
+  was shown. A cycle that had already answered shows its picture for the moment between the two
+  presses. No timer waits out the double-click time: that would cost a timer per click and delay
+  every single click by it.
+
+Not checked against Default UI itself: that a click cycles and a double click opens the viewer is
+Default UI's behaviour as remembered, not seen in a testbed (Default UI is not run there). The
+viewer was seen to open (its "foobar2000 picture viewer" window, on a desktop never shown).
+
+Would change it: Default UI found to do otherwise; the owner preferring the click to do nothing
+(the menu and the wheel would remain), or a delayed single click without the moment's flash,
+which needs the timer this avoids; the viewer placed or sized by mdplay (the SDK takes only a
+parent).
+
+## D-121. The Album art pane's kinds after review: what is shown decides, a choice is not overridden, a notch is a notch
+
+**2026-11-29.** Corrects D-120 where review found it wrong; D-120 otherwise stands.
+
+- **What the pane shows decides, not what was chosen.** The viewer opens on the kind of the
+  picture held for this track, and on the front when none is in yet or the track lacks the kind
+  chosen (D-120 passed the chosen kind, so a track with only a front opened the viewer on its
+  back cover). A cycle starts from that kind too. The accent's 64 px front (D-120) is asked only
+  once the pane holds another kind for the playing track: a front shown in place of a missing
+  kind gives the accent itself, and no second front is fetched for it at each track change.
+- **A kind chosen from the menu wins** over a cycle still on its way: the cycle's answer is
+  dropped, as a double click drops one (`cancel_cycle`), instead of landing and being saved over
+  the choice.
+- **The wheel cycles once per notch** (120 units, `WHEEL_DELTA`): its turns add up over the pane
+  and a turn the other way starts again, so a precision touchpad's swipe of small turns no longer
+  cycles at every one of them (and saves the look at each).
+- **A cycle is not lost.** One the shim refused or lost (its queue full) stays asked, and the next
+  ask (every foobar2000 event's refresh) sends it.
+- **The double click is only a double click.** The flag that keeps the second press from cycling
+  is set only around the press that reaches the pane, so a double click taken by the Look dialog,
+  the palette or a rename field leaves the next click on the pane cycling; and the pane's last
+  click is forgotten by any other press, so a later double click does not take an old click back.
+- **A picture found that does not decode is passed over** (`art_first_shown` in `pure.h`): a
+  broken back cover shows the front, as a missing one does, instead of "no art".
+
+Seen on a testbed (on a desktop of its own, never shown): a broken `back.jpg` beside a good
+`cover.jpg` answered with the front; foobar2000's viewer (`load_and_show`) opened its window for a
+track with no picture at all, of any kind (what it draws inside was not looked at); and a double
+click's second press, the viewer opening on a 2000 x 2000 back cover, left the main thread answering
+a message within about 2 ms, so the viewer does not load the picture on the main thread in a way
+that blocks it.
+
+Would change it: the owner wanting the viewer on the kind chosen even when the track lacks it;
+a
+touchpad user finding a whole notch's swipe too long for one picture.

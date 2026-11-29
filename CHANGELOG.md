@@ -16,6 +16,18 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Changed
 
+- The playlist tabs' and the playlist manager's right-click menu is Default UI's (D-080):
+  Rename, Remove and Add new playlist, Move left and right, Save all playlists..., Save
+  playlist..., Load playlist..., Restore (removed playlists, Clear history), Lock reordering, and
+  the playlist's contents menu with foobar2000's and other components' commands for it. A
+  playlist a component has locked shows a padlock on its tab and row, and its menu a checked
+  row naming the lock that opens the lock's own settings. Lock reordering stops tabs and
+  manager rows being dragged and greys Move left and right; it is a setting of its own, not
+  the layout's.
+- A layout option this version does not know no longer makes the layout, and every saved
+  layout, unreadable: it is passed over (D-080).
+- foobar2000's Console and Properties are not put in the default layout; they can still be
+  added from the layout menu (D-081).
 - A chosen radio item in mdplay's menus (the playback order, Group by, the saved layouts, the
   panes' choices, foobar2000's own radio rows) shows the shared toolkit's radio mark: a dot in
   the accent colour in the check column, where it showed a muted dot in the icons' column

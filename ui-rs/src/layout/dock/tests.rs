@@ -289,10 +289,7 @@ fn a_stack_of_fewer_than_two_slots_holding_the_dragged_element_is_no_target() {
         mins: vec![0.0, 0.0],
         children: vec![
             Node::Slot(Slot::new("a")),
-            Node::Tabs(Tabs {
-                children: vec![Slot::new("x")],
-                active: 0,
-            }),
+            Node::Tabs(Tabs::of(vec![Slot::new("x")], 0)),
         ],
     }));
     let a = area(400.0, 200.0);

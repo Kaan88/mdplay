@@ -66,7 +66,8 @@ fn version_2_refuses_what_it_does_not_write() {
         // The options belong to version 2 only.
         "(mdplay-layout 1 (locked) (slot a))",
         "(mdplay-layout 1 (hidden a) (split h 1 0 1 0 (slot a) (slot b)))",
-        "(mdplay-layout 3 (locked) (slot a))",
+        // Version 3 exists now (D-100); a version past it is refused.
+        "(mdplay-layout 4 (locked) (slot a))",
     ];
     for text in bad {
         assert!(Layout::parse(text).is_none(), "{text:?} must be refused");
@@ -248,4 +249,35 @@ fn the_largest_tree_hidden_and_locked_still_fits_the_text_limit() {
     let text = l.to_text();
     assert!(text.len() <= MAX_TEXT, "{} bytes", text.len());
     assert_eq!(Layout::parse(&text), Some(l));
+}
+
+#[test]
+fn an_option_this_version_does_not_know_is_passed_over_not_refused() {
+    // A newer build's options, before and after one this version knows, nested forms included.
+    let text = "(mdplay-layout 2 (order-locked) (locked) (future-x 1 (a b) c) \
+        (split h 1 0 1 0 (slot a) (slot b)))";
+    let l = layout(text);
+    assert!(l.locked());
+    assert_eq!(l.shown_elements(), ["a", "b"]);
+    // Not written back: the text is this version's own.
+    assert!(
+        l.to_text().starts_with("(mdplay-layout 2\n  (locked)\n"),
+        "{}",
+        l.to_text()
+    );
+    // An unknown option alone is still an option: version 2's one-option rule holds.
+    let only = layout("(mdplay-layout 2 (order-locked) (slot a))");
+    assert!(!only.locked());
+    assert!(only.to_text().starts_with("(mdplay-layout 1\n"));
+    // Still refused: a malformed one, a name that is no id, a known option twice, and an
+    // unknown form that never ends.
+    for bad in [
+        "(mdplay-layout 2 (order-locked (slot a))",
+        "(mdplay-layout 2 (a/b) (slot a))",
+        "(mdplay-layout 2 (()) (slot a))",
+        "(mdplay-layout 2 (locked) (locked) (slot a))",
+        "(mdplay-layout 2 (x (((((((((((((((((((((((((((((y)))))))))))))))))))))))))))))) (slot a))",
+    ] {
+        assert!(Layout::parse(bad).is_none(), "{bad}");
+    }
 }

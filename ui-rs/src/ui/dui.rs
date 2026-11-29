@@ -9,7 +9,7 @@
 //! changed, so a frame that moves nothing costs no call.
 
 use crate::host::{self, DuiElement, DuiMade, PxRect};
-use crate::layout::{Node, Solved, SolvedKind};
+use crate::layout::{Node, Solved, SolvedKind, Tab, edit::instance_of};
 use mdshared_ui::gfx::{Rect, Rgb};
 
 /// What a hosted slot's id starts with; the rest is the element's GUID text.
@@ -21,10 +21,17 @@ pub fn slot_id(guid: &str) -> String {
 }
 
 /// The GUID text of a hosted slot's id; `None` for any other id, or a GUID that does not read.
+/// `dui.<guid>.N` is instance N of the element (D-101); its GUID is the same.
 pub fn guid_of(element: &str) -> Option<&str> {
-    element
-        .strip_prefix(PREFIX)
+    hosted(element).map(|(g, _)| g)
+}
+
+/// A hosted slot's GUID text and instance (1 for `dui.<guid>`, D-101).
+pub fn hosted(element: &str) -> Option<(&str, u32)> {
+    let (base, n) = instance_of(element);
+    base.strip_prefix(PREFIX)
         .filter(|g| host::is_guid_text(g))
+        .map(|g| (g, n))
 }
 
 /// A hosted slot the layout shows: where its pane is (logical px) and whether it is the pane
@@ -40,8 +47,25 @@ pub struct Want {
 pub fn has_slot(node: &Node) -> bool {
     match node {
         Node::Slot(slot) => guid_of(&slot.element).is_some(),
-        Node::Tabs(t) => t.children.iter().any(|s| guid_of(&s.element).is_some()),
+        Node::Tabs(t) => t.children.iter().any(|c| has_slot(&c.node)),
         Node::Split(sp) => sp.children.iter().any(has_slot),
+    }
+}
+
+/// Every hosted slot under `node`, kept and not shown, at `rect` (a tab behind another).
+fn kept(node: &Node, rect: Rect, out: &mut Vec<Want>) {
+    match node {
+        Node::Slot(slot) => {
+            if guid_of(&slot.element).is_some() {
+                out.push(Want {
+                    element: slot.element.clone(),
+                    rect,
+                    shown: false,
+                });
+            }
+        }
+        Node::Tabs(t) => t.children.iter().for_each(|c| kept(&c.node, rect, out)),
+        Node::Split(sp) => sp.children.iter().for_each(|c| kept(c, rect, out)),
     }
 }
 
@@ -60,16 +84,18 @@ pub fn wants(node: &Node, s: &Solved, out: &mut Vec<Want>) {
         (
             Node::Tabs(t),
             SolvedKind::Tabs {
-                content, active, ..
+                content,
+                active,
+                inner,
+                ..
             },
         ) => {
-            for (i, slot) in t.children.iter().enumerate() {
-                if guid_of(&slot.element).is_some() {
-                    out.push(Want {
-                        element: slot.element.clone(),
-                        rect: *content,
-                        shown: i == *active,
-                    });
+            for (i, c) in t.children.iter().enumerate() {
+                if i == *active {
+                    // A sub-layout in the tab places each of its elements (D-100).
+                    wants(&c.node, inner, out);
+                } else {
+                    kept(&c.node, *content, out);
                 }
             }
         }
@@ -138,6 +164,9 @@ pub struct Hosted {
     theme: Option<Theme>,
     edit: Option<bool>,
     opaque: Option<bool>,
+    /// Settings an imported layout file carries, by slot (D-102, D-106): handed to the shim when
+    /// the slot's element is next made, and kept there only once it was made with them.
+    imported: Vec<(String, Vec<u8>)>,
 }
 
 impl Hosted {
@@ -212,14 +241,29 @@ impl Hosted {
         }
         self.failed
             .retain(|f| wants.iter().any(|w| &w.element == f));
+        // Imported settings for a slot the layout no longer holds are never used.
+        self.imported
+            .retain(|(e, _)| wants.iter().any(|w| w.element == *e));
         let cuts_px: Vec<PxRect> = cuts.iter().map(|r| to_px(*r, scale)).collect();
         for w in wants {
             if !self.is_live(&w.element) && !self.has_failed(&w.element) {
-                let Some(guid) = guid_of(&w.element) else {
+                let Some((guid, instance)) = hosted(&w.element) else {
                     continue;
                 };
                 let handle = self.fresh_handle();
-                match host::dui_create(handle, guid) {
+                // Settings an import handed over go with this one making only (D-106).
+                let imported = self
+                    .imported
+                    .iter()
+                    .position(|(e, _)| *e == w.element)
+                    .map(|k| self.imported.remove(k).1);
+                // Instance 1 is made as it always was; another has its own settings (D-101).
+                let made = match (&imported, instance) {
+                    (Some(bytes), _) => host::dui_create_with(handle, guid, instance, bytes),
+                    (None, 1) => host::dui_create(handle, guid),
+                    (None, _) => host::dui_create_instance(handle, guid, instance),
+                };
+                match made {
                     DuiMade::Made => self.live.push(Child {
                         element: w.element.clone(),
                         handle,
@@ -253,6 +297,63 @@ impl Hosted {
                 c.placed = Some(now);
             }
         }
+    }
+
+    /// One slot's element saved and destroyed now, and a failure forgotten: the next sync makes
+    /// it again (with settings an import has just put in its place, D-102).
+    pub fn forget(&mut self, element: &str) {
+        if let Some(k) = self.live.iter().position(|c| c.element == element) {
+            let c = self.live.remove(k);
+            host::dui_destroy(c.handle);
+        }
+        self.failed.retain(|f| f != element);
+    }
+
+    /// Settings an imported layout file carries for slot `element` (D-102, D-106): its element is
+    /// saved and closed now, and the next sync makes it with them. Nothing is stored until the
+    /// element was made with them, so bytes it cannot take never reach the next start.
+    pub fn import(&mut self, element: &str, bytes: Vec<u8>) {
+        self.forget(element);
+        self.imported.retain(|(e, _)| e != element);
+        self.imported.push((element.to_string(), bytes));
+    }
+
+    /// Slot `element` is a new instance (D-106): what an instance of its number deleted before
+    /// it saved is forgotten, so it starts from the element's default. Instance 1 keeps its
+    /// settings as it always has.
+    pub fn new_instance(&mut self, element: &str) {
+        let Some((guid, n)) = hosted(element) else {
+            return;
+        };
+        if n < 2 {
+            return;
+        }
+        // A deleted one not yet closed is closed (and saves) first, or it would save again after.
+        self.forget(element);
+        self.imported.retain(|(e, _)| e != element);
+        host::dui_config_drop(guid, n);
+    }
+
+    /// The saved settings of instances past the first that no kept layout names are forgotten
+    /// (D-106). `shown` is the layout's elements, `kept` every element a kept layout (the shown one,
+    /// the saved ones) names. An element the layout no longer holds is closed first (saving), as
+    /// the next sync would.
+    pub fn prune(&mut self, shown: &[String], kept: &[String]) {
+        let mut k = 0;
+        while k < self.live.len() {
+            if shown.contains(&self.live[k].element) {
+                k += 1;
+            } else {
+                let c = self.live.remove(k);
+                host::dui_destroy(c.handle);
+            }
+        }
+        let refs: Vec<(&str, u32)> = kept
+            .iter()
+            .filter_map(|e| hosted(e))
+            .filter(|(_, n)| *n >= 2)
+            .collect();
+        host::dui_config_prune(&refs);
     }
 
     /// Every element saved and destroyed: before mdplay's window goes.
@@ -308,18 +409,35 @@ pub fn pane_title(h: &Hosted, element: &str, hidden: bool) -> String {
 /// The name a slot's tab and chip show: a hosted element's name as foobar2000 gives it (once
 /// the catalog is read), else mdplay's own name for the slot.
 pub fn slot_title(h: &Hosted, slot: &crate::layout::Slot) -> String {
-    match guid_of(&slot.element) {
-        Some(_) => h
-            .name(&slot.element)
-            .unwrap_or(
+    match hosted(&slot.element) {
+        Some((_, n)) => {
+            let name = h.name(&slot.element).unwrap_or(
                 if h.has_failed(&slot.element) || h.catalog_read().is_some() {
                     "Missing element"
                 } else {
                     "Element"
                 },
-            )
-            .to_string(),
+            );
+            // Another instance of the same element says which (D-101).
+            if n > 1 {
+                format!("{name} {n}")
+            } else {
+                name.to_string()
+            }
+        }
         None => slot.title().to_string(),
+    }
+}
+
+/// The name a tab shows (D-103): the one the owner gave it, else its element's, else (a
+/// sub-layout) its first element's.
+pub fn tab_title(h: &Hosted, tab: &Tab) -> String {
+    if let Some(n) = &tab.name {
+        return n.clone();
+    }
+    match tab.first_element() {
+        Some(e) => slot_title(h, &crate::layout::Slot::new(e)),
+        None => String::new(),
     }
 }
 
@@ -429,9 +547,13 @@ impl super::App {
         let Some(element) = self.dui.element_of(value as u32).map(str::to_string) else {
             return;
         };
-        if let Some((path, index)) = self.lay.stack_of(&element)
-            && self.lay.set_active(&path, index)
-        {
+        // Every tab holding it comes forward, outermost first: it may be in a sub-layout inside
+        // a tab (D-100).
+        let mut changed = false;
+        for (path, index) in self.lay.tabs_holding(&element) {
+            changed |= self.lay.set_active(&path, index);
+        }
+        if changed {
             self.dirty = true;
             self.save_layout();
         }

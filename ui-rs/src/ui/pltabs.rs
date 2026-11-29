@@ -75,10 +75,92 @@ pub(super) struct PlsView {
     pub(super) renaming: Option<(bool, usize)>,
 }
 
-// The menu's commands.
+/// A playlists' menu asked for and not yet open (D-080): where, for which playlist as it was
+/// when clicked (its index, its name, and the list's edit count then), so a change before it opens
+/// is refused rather than shown for another playlist.
+#[derive(Clone, Debug)]
+pub struct PlsMenuAsk {
+    pub(super) target: Option<usize>,
+    pub(super) strip: bool,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    name: String,
+    edits: u32,
+}
+
+impl PlsMenuAsk {
+    /// The playlist as the shim is asked to check it: index and name.
+    pub fn named(&self) -> Option<(usize, &str)> {
+        self.target.map(|i| (i, self.name.as_str()))
+    }
+}
+
+/// The playlists' menu while it is open (D-080).
+#[derive(Debug)]
+pub(super) struct PlsMenu {
+    /// The playlist it was opened on; none for the empty part.
+    pub(super) target: Option<usize>,
+    /// Opened in the strip (true) or the manager.
+    pub(super) strip: bool,
+    /// The generation of the contents menu the shim keeps for it; 0 for none.
+    contents: u32,
+    /// The removed playlists its Restore lists, by foobar2000's id, in the menu's order.
+    recycled: Vec<u32>,
+}
+
+// The menu's commands. Restore's rows are `CMD_RESTORE` and on; the contents menu's are its own
+// ids (the shim's, under 2^31) with `CMD_CONTENTS` set.
 const CMD_NEW: u32 = 1;
 const CMD_RENAME: u32 = 2;
 const CMD_REMOVE: u32 = 3;
+const CMD_ACTIVATE: u32 = 4;
+const CMD_LEFT: u32 = 5;
+const CMD_RIGHT: u32 = 6;
+const CMD_SAVE_ALL: u32 = 7;
+const CMD_SAVE: u32 = 8;
+const CMD_LOAD: u32 = 9;
+const CMD_ORDER_LOCK: u32 = 10;
+const CMD_LOCK_SHOW: u32 = 11;
+const CMD_CLEAR: u32 = 12;
+const CMD_RESTORE: u32 = 0x100;
+const CMD_CONTENTS: u32 = 0x8000_0000;
+
+/// A row of the playlists' menu.
+fn pls_cmd(label: &str, enabled: bool, checked: bool, id: u32, sep: bool) -> MenuNode {
+    MenuNode {
+        label: label.to_string(),
+        hint: String::new(),
+        enabled,
+        checked,
+        radio: false,
+        sep_before: sep,
+        access: None,
+        kind: Entry::Command(id),
+    }
+}
+
+fn pls_sub(label: &str, level: Level, sep: bool) -> MenuNode {
+    MenuNode {
+        label: label.to_string(),
+        hint: String::new(),
+        enabled: !level.nodes.is_empty(),
+        checked: false,
+        radio: false,
+        sep_before: sep,
+        access: None,
+        kind: Entry::Sub(level),
+    }
+}
+
+/// The shim's command ids of a contents menu, marked as the contents' own.
+fn mark_contents(level: &mut Level) {
+    for n in &mut level.nodes {
+        match &mut n.kind {
+            Entry::Command(id) => *id |= CMD_CONTENTS,
+            Entry::Sub(l) => mark_contents(l),
+        }
+    }
+}
 
 /// The tabs and the rows share this geometry in paint and input. In a chipped slot
 /// the tabs start beside the label; the rows start below the entire label band.
@@ -189,6 +271,23 @@ impl App {
 
     // ---- reading ----
 
+    /// Hides the tab strip over one playlist, or shows it there (D-132): saved with the view's
+    /// other choices; the strip coming or going moves the rows, which are read again.
+    pub fn set_hide_single_tab(&mut self, on: bool) {
+        if self.view.hide_single_tab == on {
+            return;
+        }
+        self.view.set_hide_single_tab(on);
+        host::view_set(&self.view.to_text());
+        let strip = self.playlists.strip_shown();
+        self.playlists.set_hide_single(on);
+        if strip != self.playlists.strip_shown() {
+            self.reveal_active_tab();
+            self.reload_playlist();
+        }
+        self.dirty = true;
+    }
+
     /// Reads the playlists when an event made them stale. An edit of the list (a playlist made,
     /// removed, renamed or moved) ends whatever was aimed at one by its index: the menu, a moving
     /// tab, a rename. The strip showing or going moves the rows, which are read again.
@@ -285,6 +384,10 @@ impl App {
             return false;
         };
         if !p.started {
+            // Lock reordering (D-080): a press activates, and never becomes a move.
+            if self.view.reorder_locked {
+                return true;
+            }
             let (dx, dy) = (x - p.from.0, y - p.from.1);
             if dx.abs() < rowdrag::START && dy.abs() < rowdrag::START {
                 return true;
@@ -459,59 +562,243 @@ impl App {
         true
     }
 
-    /// Opens the playlists' menu at a logical point, for playlist `target` (none: the empty part).
+    /// Asks for the playlists' menu at a logical point, for playlist `target` (none: the empty
+    /// part): what foobar2000 adds to it (the contents menu, the lock, the removed playlists) is
+    /// read with the app unborrowed, then `show_pls_menu` opens it (D-080).
     pub(super) fn open_pls_menu(&mut self, target: Option<usize>, strip: bool, x: f32, y: f32) {
-        let cmd = |label: &str, enabled: bool, id: u32| MenuNode {
-            label: label.to_string(),
-            hint: String::new(),
-            enabled,
-            checked: false,
-            radio: false,
-            sep_before: false,
-            kind: Entry::Command(id),
-        };
-        let level = Level {
-            nodes: vec![
-                cmd("New playlist", true, CMD_NEW),
-                cmd(
-                    "Rename",
-                    target.is_some_and(|i| self.playlists.can_rename(i)),
-                    CMD_RENAME,
-                ),
-                cmd(
-                    "Remove",
-                    target.is_some_and(|i| self.playlists.can_remove(i)),
-                    CMD_REMOVE,
-                ),
-            ],
-        };
-        let Some(cascade) =
-            ctxmenu::Cascade::new(level, x, y, false).map(|c| c.with_look(self.skin.menu))
-        else {
-            return;
-        };
-        self.menu = None;
-        self.bar_menu = None;
-        self.tool_menu = None;
-        self.pane_menu = false;
-        self.ctx = Some(cascade);
-        self.pls_menu_gen = self.pls_menu_gen.wrapping_add(1);
-        self.pls_menu = Some((target, strip));
+        let name = target
+            .and_then(|i| self.playlists.get(i))
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        self.pending.push(Action::PlsMenu(PlsMenuAsk {
+            target,
+            strip,
+            x,
+            y,
+            name,
+            edits: self.playlists.edits(),
+        }));
         self.dirty = true;
     }
 
+    /// The playlists' menu as Default UI's tabs (`strip`) or playlist manager offer it, with what
+    /// foobar2000 gave for it (D-080).
+    pub(super) fn pls_menu_level(
+        &self,
+        target: Option<usize>,
+        strip: bool,
+        data: &host::PlsMenuData,
+    ) -> (Level, bool) {
+        let pls = &self.playlists;
+        let info = target.and_then(|i| pls.get(i));
+        let rename = target.is_some_and(|i| pls.can_rename(i));
+        let remove = target.is_some_and(|i| pls.can_remove(i));
+        let mut nodes = Vec::new();
+        if strip {
+            if let Some(i) = target {
+                nodes.push(pls_cmd("Rename playlist", rename, false, CMD_RENAME, false));
+                nodes.push(pls_cmd("Remove playlist", remove, false, CMD_REMOVE, false));
+                nodes.push(pls_cmd("Add new playlist", true, false, CMD_NEW, false));
+                // Greyed too while the order is locked: a lock that a menu row walks round is none.
+                let free = !self.view.reorder_locked;
+                nodes.push(pls_cmd("Move left", free && i > 0, false, CMD_LEFT, true));
+                nodes.push(pls_cmd(
+                    "Move right",
+                    free && i + 1 < pls.count(),
+                    false,
+                    CMD_RIGHT,
+                    false,
+                ));
+            } else {
+                nodes.push(pls_cmd("Add new playlist", true, false, CMD_NEW, false));
+            }
+            nodes.push(pls_cmd(
+                "Save all playlists...",
+                true,
+                false,
+                CMD_SAVE_ALL,
+                true,
+            ));
+            // Default UI offers it only for a playlist with something in it.
+            if info.is_some_and(|p| p.items > 0) {
+                nodes.push(pls_cmd("Save playlist...", true, false, CMD_SAVE, false));
+            }
+            nodes.push(pls_cmd("Load playlist...", true, false, CMD_LOAD, false));
+        } else {
+            let on = target.is_some();
+            nodes.push(pls_cmd("Activate", on, false, CMD_ACTIVATE, false));
+            nodes.push(pls_cmd("Rename", rename, false, CMD_RENAME, false));
+            nodes.push(pls_cmd("Remove", remove, false, CMD_REMOVE, false));
+            nodes.push(pls_cmd("Create new", true, false, CMD_NEW, false));
+        }
+        if !data.recycled.is_empty() {
+            let mut level = Level {
+                nodes: data
+                    .recycled
+                    .iter()
+                    .enumerate()
+                    .map(|(k, (_, name))| pls_cmd(name, true, false, CMD_RESTORE + k as u32, false))
+                    .collect(),
+            };
+            level
+                .nodes
+                .push(pls_cmd("Clear history", true, false, CMD_CLEAR, true));
+            nodes.push(pls_sub("Restore", level, !strip));
+        }
+        let mut order = pls_cmd(
+            "Lock reordering",
+            true,
+            self.view.reorder_locked,
+            CMD_ORDER_LOCK,
+            true,
+        );
+        // One key in the strip's, the empty part's and the manager's menus alike, whatever the
+        // rows around it take: K, which no other row of them uses.
+        order.access = Some(b'k');
+        nodes.push(order);
+        // The lock a component put on it: checked, and its row opens the lock's own interface. A
+        // lock whose name cannot be read is still shown, as the padlock on its tab shows it.
+        let marked = info.is_some_and(|p| p.locks & host::PLS_LOCKED != 0);
+        let lock = target.and(data.lock.as_deref()).or(marked.then_some(""));
+        if let Some(name) = lock {
+            let label = if name.is_empty() {
+                "Locked".to_string()
+            } else {
+                format!("Locked: {name}")
+            };
+            nodes.push(pls_cmd(&label, true, true, CMD_LOCK_SHOW, true));
+        }
+        let mut contents = false;
+        if let (Some(p), Some((_, rows))) = (info, data.contents.as_ref())
+            && let Some(mut level) = ctxmenu::tree(rows).filter(|l| !l.nodes.is_empty())
+        {
+            mark_contents(&mut level);
+            let label = if strip {
+                format!("\u{201c}{}\u{201d} contents", p.name)
+            } else {
+                "Contents".to_string()
+            };
+            nodes.push(pls_sub(&label, level, lock.is_none()));
+            contents = true;
+        }
+        (Level { nodes }, contents)
+    }
+
+    /// Opens the playlists' menu with what foobar2000 gave for it. False when it was not opened
+    /// (the playlist is gone, or nothing could be shown): the caller releases the contents menu.
+    pub fn show_pls_menu(&mut self, ask: &PlsMenuAsk, data: host::PlsMenuData) -> bool {
+        let PlsMenuAsk {
+            target,
+            strip,
+            x,
+            y,
+            ..
+        } = *ask;
+        // A change between the click and now (a playlist made, removed, renamed or moved) may
+        // have put another playlist at that index: the menu is not shown for it.
+        if target.is_some()
+            && (self.playlists.edits() != ask.edits
+                || target
+                    .and_then(|i| self.playlists.get(i))
+                    .map(|p| p.name.as_str())
+                    != Some(ask.name.as_str()))
+        {
+            return false;
+        }
+        let (level, contents) = self.pls_menu_level(target, strip, &data);
+        let Some(cascade) =
+            ctxmenu::Cascade::new(level, x, y, false).map(|c| c.with_look(self.skin.menu))
+        else {
+            return false;
+        };
+        // A contents menu built but not shown (its rows were not a menu) is let go of here.
+        let generation = data.contents.as_ref().map_or(0, |c| c.0);
+        if generation != 0 && !contents {
+            self.pending.push(Action::CtxClose(generation));
+        }
+        self.menu = None;
+        self.bar_menu = None;
+        self.tool_menu = None;
+        self.head_menu = None;
+        self.pane_menu = false;
+        self.forget_pls_menu();
+        self.ctx = Some(cascade);
+        self.pls_menu_gen = self.pls_menu_gen.wrapping_add(1);
+        self.pls_menu = Some(PlsMenu {
+            target,
+            strip,
+            contents: if contents { generation } else { 0 },
+            recycled: data.recycled.iter().map(|(id, _)| *id).collect(),
+        });
+        self.dirty = true;
+        true
+    }
+
+    /// Lets go of the contents menu the shim keeps for a playlists' menu that closes.
+    pub(super) fn release_pls_menu(&mut self, m: &PlsMenu) {
+        if m.contents != 0 {
+            self.pending.push(Action::CtxClose(m.contents));
+        }
+    }
+
+    /// Forgets the playlists' menu, another menu taking its place.
+    pub(super) fn forget_pls_menu(&mut self) {
+        if let Some(m) = self.pls_menu.take() {
+            self.release_pls_menu(&m);
+        }
+    }
+
     /// Runs a command of the playlists' menu.
-    pub(super) fn run_pls_menu(&mut self, target: (Option<usize>, bool), id: u32) {
-        let (index, strip) = target;
+    pub(super) fn run_pls_menu(&mut self, m: PlsMenu, id: u32) {
+        self.dirty = true;
+        if id & CMD_CONTENTS != 0 {
+            // The shim's own: it lets go of its menu as the command runs.
+            if m.contents != 0 {
+                self.pending.push(Action::CtxRun {
+                    generation: m.contents,
+                    id: id & !CMD_CONTENTS,
+                });
+            }
+            return;
+        }
+        self.release_pls_menu(&m);
+        let (index, strip) = (m.target, m.strip);
+        if let Some(id) = id.checked_sub(CMD_RESTORE)
+            && let Some(rid) = m.recycled.get(id as usize)
+        {
+            self.pending.push(Action::PlsRestore(*rid));
+            return;
+        }
+        let count = self.playlists.count();
         match (id, index) {
             // After the playlist it was opened on, as Default UI's tabs do; at the end otherwise.
             (CMD_NEW, Some(i)) => self.pending.push(Action::PlsCreate(i + 1)),
             (CMD_NEW, None) => self.pending.push(Action::PlsCreate(usize::MAX)),
             (CMD_RENAME, Some(i)) => self.start_rename(i, strip),
             (CMD_REMOVE, Some(i)) => self.pending.push(Action::PlsRemove(i)),
+            (CMD_ACTIVATE, Some(i)) => self.pending.push(Action::PlsActivate(i)),
+            (CMD_LEFT, Some(i)) if i > 0 && !self.view.reorder_locked => {
+                self.pending.push(Action::PlsMove(i, i - 1))
+            }
+            (CMD_RIGHT, Some(i)) if i + 1 < count && !self.view.reorder_locked => {
+                self.pending.push(Action::PlsMove(i, i + 2))
+            }
+            (CMD_SAVE_ALL, _) => self.pending.push(Action::PlsSaveAll),
+            (CMD_SAVE, Some(i)) => self.pending.push(Action::PlsSave(i)),
+            (CMD_LOAD, _) => self.pending.push(Action::PlsLoad),
+            (CMD_CLEAR, _) => self.pending.push(Action::PlsRecycledClear),
+            (CMD_LOCK_SHOW, Some(i)) => self.pending.push(Action::PlsLockShow(i)),
+            (CMD_ORDER_LOCK, _) => {
+                let on = !self.view.reorder_locked;
+                self.view.reorder_locked = on;
+                host::view_set(&self.view.to_text());
+                // A press held on a tab or a row does not start moving any more.
+                if on {
+                    self.pls_press = None;
+                }
+            }
             _ => {}
         }
-        self.dirty = true;
     }
 
     // ---- renaming in place ----
@@ -876,15 +1163,26 @@ pub(super) fn paint_rename(
 
 /// Where a tab's name starts in tab `r` (after the playing triangle when it plays), and the most
 /// it may take before it is cut: `paint_strip`'s, and the tooltip's (D-064).
-pub(super) fn tab_label(r: Rect, playing: bool) -> (f32, f32) {
+pub(super) fn tab_label(r: Rect, playing: bool, locked: bool) -> (f32, f32) {
     let x = r.x + 10.0 + if playing { 12.0 } else { 0.0 };
-    (x, (r.right() - 6.0 - x).max(0.0))
+    let end = r.right() - 6.0 - if locked { LOCK_ROOM } else { 0.0 };
+    (x, (end - x).max(0.0))
+}
+
+/// The room a lock mark takes at the end of a tab or before a manager row's count (D-080).
+const LOCK_ROOM: f32 = 14.0;
+
+/// A small padlock centred on `cx, cy`: the mark of a playlist a component has locked (D-080).
+fn paint_lock(p: &mut Painter, cx: f32, cy: f32, c: Rgb) {
+    p.arc(cx, cy - 1.5, 2.6, 1.3, -0.25, 0.25, c, 1.0);
+    p.rbox(Rect::new(cx - 4.0, cy - 1.0, 8.0, 6.0), 1.5, c);
 }
 
 /// Where a manager row's name starts in row `r`, and the most it may take before it is cut, its
 /// item count `count_w` wide at the right: `paint_list`'s, and the tooltip's (D-064).
-pub(super) fn list_label(r: Rect, count_w: f32) -> (f32, f32) {
-    (r.x + 24.0, (r.w - 24.0 - count_w - 20.0).max(0.0))
+pub(super) fn list_label(r: Rect, count_w: f32, locked: bool) -> (f32, f32) {
+    let lock = if locked { LOCK_ROOM } else { 0.0 };
+    (r.x + 24.0, (r.w - 24.0 - count_w - 20.0 - lock).max(0.0))
 }
 
 /// The tab strip over the playlist view, drawn as the layout's tab strips are: the active tab on
@@ -967,8 +1265,12 @@ pub(super) fn paint_strip(
             if lit { pal.text } else { pal.muted },
             m.mo.fade_fast,
         );
-        let (x, room) = tab_label(*r, pls.playing() == Some(i));
+        let locked = info.locks & host::PLS_LOCKED != 0;
+        let (x, room) = tab_label(*r, pls.playing() == Some(i), locked);
         p.text(Face::Ui, 12.0, x, r.cy(), &info.name, color, room);
+        if locked {
+            paint_lock(p, r.right() - 6.0 - LOCK_ROOM / 2.0, r.cy(), color);
+        }
     }
     if let Some((true, g)) = v.gap {
         let gx = playlists::held(pls.tab_gap_x(strip, g), strip.x + 1.0, strip.right() - 1.0);
@@ -1055,8 +1357,17 @@ pub(super) fn paint_list(
             pal.muted,
             f32::INFINITY,
         );
+        let locked = info.locks & host::PLS_LOCKED != 0;
+        if locked {
+            paint_lock(
+                p,
+                r.right() - 10.0 - cw - 6.0 - LOCK_ROOM / 2.0,
+                r.cy(),
+                pal.muted,
+            );
+        }
         if v.renaming != Some((false, i)) {
-            let (x, room) = list_label(r, cw);
+            let (x, room) = list_label(r, cw, locked);
             p.text(Face::Ui, 13.0, x, r.cy(), &info.name, pal.text, room);
         }
     }
@@ -1080,3 +1391,7 @@ pub(super) fn paint_list(
 #[cfg(test)]
 #[path = "pltabs_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "plsmenu_tests.rs"]
+mod menu_tests;

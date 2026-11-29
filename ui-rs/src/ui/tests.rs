@@ -929,6 +929,7 @@ fn a_tab_stack_can_be_the_whole_layout_area() {
         tabs,
         content,
         active,
+        ..
     } = &s.kind
     else {
         panic!("a tab stack");
@@ -2790,6 +2791,7 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
             "Remove",
             // The playlist's own choice (D-058).
             "Group by",
+            "Hide tabs with one playlist",
             "Album art column",
             "Undo",
             "Redo",
@@ -2804,7 +2806,7 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
         }
         _ => panic!("a submenu"),
     };
-    assert_eq!(free("Split right"), ["Properties", "Playlists"]);
+    assert_eq!(free("Split right"), ["Properties", "Playlists", "Empty"]);
     assert!(node("Split right").enabled && node("Cut").enabled && node("Remove").enabled);
     assert!(!node("Paste").enabled, "an empty clipboard");
     assert!(
@@ -2815,12 +2817,13 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
     assert_eq!(node("Undo").hint, "Ctrl+Z");
     assert_eq!(node("Redo").hint, "Ctrl+Y");
 
-    // Every element in use: nothing is free, so the placing items are disabled.
+    // Every one of mdplay's own elements in use: only the empty element is left to place
+    // (D-104: there may be any number of them), so the placing items list it alone.
     let mut b = edit_app();
     let mut all = Layout::default_layout();
     assert!(all.insert("playlist", "properties", Place::Tab));
     assert!(all.insert("playlist", "playlists", Place::Tab));
-    assert!(all.free_elements().is_empty());
+    assert_eq!(all.free_elements(), ["empty"]);
     b.set_layout(all);
     let level = b.build_edit_menu("playlist");
     for l in [
@@ -2832,7 +2835,12 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
         "Add as tab",
     ] {
         let n = level.nodes.iter().find(|n| n.label == l).expect(l);
-        assert!(!n.enabled, "{l} has nothing to place");
+        assert!(n.enabled, "{l} has the empty element to place");
+        let crate::ctxmenu::Entry::Sub(s) = &n.kind else {
+            panic!("{l} is a submenu")
+        };
+        let labels: Vec<&str> = s.nodes.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(labels, ["Empty"], "{l}");
     }
     // A single element cannot be cut or removed.
     b.set_layout(Layout::parse("(mdplay-layout 1 (slot playlist))").expect("one slot"));

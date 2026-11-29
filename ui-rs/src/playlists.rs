@@ -27,6 +27,11 @@ pub struct Playlists {
     strip_scroll: f32,
     /// How far the manager is scrolled, logical px from its top.
     list_scroll: f32,
+    /// Counts the reads that changed the list's names or their order (a playlist made, removed,
+    /// renamed or moved): what an index taken before one no longer names (D-080).
+    edits: u32,
+    /// The strip is hidden while there is one playlist (Default UI's option; D-132).
+    hide_single: bool,
 }
 
 impl Default for Playlists {
@@ -45,6 +50,8 @@ impl Playlists {
             reveal: false,
             strip_scroll: 0.0,
             list_scroll: 0.0,
+            edits: 0,
+            hide_single: true,
         }
     }
 
@@ -61,6 +68,13 @@ impl Playlists {
         self.stale = false;
         let (list, active, playing) = host::pls_read();
         let changed = list != self.list || active != self.active || playing != self.playing;
+        if !list
+            .iter()
+            .map(|p| &p.name)
+            .eq(self.list.iter().map(|p| &p.name))
+        {
+            self.edits = self.edits.wrapping_add(1);
+        }
         if active != self.active {
             self.reveal = true;
         }
@@ -73,6 +87,11 @@ impl Playlists {
     /// Whether the last read moved the active playlist (once: the caller scrolls to it).
     pub fn take_reveal(&mut self) -> bool {
         std::mem::take(&mut self.reveal)
+    }
+
+    /// The count of edits of the list read so far (see `edits`).
+    pub fn edits(&self) -> u32 {
+        self.edits
     }
 
     pub fn count(&self) -> usize {
@@ -111,9 +130,21 @@ impl Playlists {
     // ---- the tab strip over the playlist view ----
 
     /// The strip shows with two playlists or more: with one there is nothing to choose between,
-    /// and the view looks as the prototype draws it.
+    /// and the view looks as the prototype draws it. With the option off (D-132) it shows over
+    /// one playlist too, as Default UI's tabs do.
     pub fn strip_shown(&self) -> bool {
-        self.list.len() >= 2
+        let least = if self.hide_single { 2 } else { 1 };
+        self.list.len() >= least
+    }
+
+    /// Whether the strip is hidden while there is one playlist.
+    pub fn hides_single(&self) -> bool {
+        self.hide_single
+    }
+
+    /// Hides the strip over one playlist, or shows it there (D-132).
+    pub fn set_hide_single(&mut self, on: bool) {
+        self.hide_single = on;
     }
 
     /// One tab's width in `strip`: an even share, between `TAB_MIN` and `TAB_W`.

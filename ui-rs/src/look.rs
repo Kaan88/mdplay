@@ -224,6 +224,10 @@ pub struct Look {
     pub art_column: u16,
     /// Which track the Album art pane shows (D-076).
     pub art_follows: ArtFollows,
+    /// Which of the track's pictures the Album art pane shows (D-120): the front unless chosen
+    /// from its menu or cycled to by a click or the wheel. A track without that kind shows its
+    /// front cover; the choice stays.
+    pub art_kind: host::ArtKind,
     pub status: StatusLook,
     /// What minimize and close do, the icon, the title's script (D-110, D-113).
     pub window: WindowLook,
@@ -266,6 +270,7 @@ impl Default for Look {
             toolbar: theme::ToolList::DEFAULT,
             art_column: ART_COLUMN_DEFAULT,
             art_follows: ArtFollows::Playing,
+            art_kind: host::ArtKind::Front,
             status: StatusLook::default(),
             window: WindowLook::default(),
             custom: theme::ACCENT,
@@ -331,6 +336,10 @@ impl Look {
         pairs.push(("toolbar".into(), toolbar_text(&self.toolbar)));
         pairs.push(("art-column".into(), art_column_text(self.art_column)));
         pairs.push(("art-pane".into(), self.art_follows.name().into()));
+        // Written only when it is not the front, so a look saved before D-120 reads the same.
+        if self.art_kind != host::ArtKind::Front {
+            pairs.push(("art-kind".into(), self.art_kind.name().into()));
+        }
         if self.status.shown != STATUS_ALL {
             pairs.push(("status-segments".into(), self.status.shown.to_string()));
         }
@@ -414,6 +423,10 @@ impl Look {
                 .find(|f| f.name() == value)
             {
                 Some(f) => self.art_follows = f,
+                None => return true,
+            },
+            "art-kind" => match host::ArtKind::ALL.into_iter().find(|k| k.name() == value) {
+                Some(k) => self.art_kind = k,
                 None => return true,
             },
             "status-segments" => {
