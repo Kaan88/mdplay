@@ -147,10 +147,11 @@ component's commands, Spotify via foo_librespot.
   - [ ] A rating column set by a click (through the installed play-count component's commands)
   - [ ] Playlist tabs reordered by a drag; check a middle click closes and a double click on the
         empty strip makes a new playlist
-  - [ ] The tab strip hidden when there is one playlist (Default UI's option)
+  - [x] The tab strip hidden when there is one playlist (Default UI's option; D-132)
   - [ ] Album art: a double click opens foobar2000's viewer; front, back and disc art cycled
   - [ ] The window title from foobar2000's own title format setting (check, then fix)
-  - [ ] The seek bar: a tooltip with the time under the pointer; check the wheel on the volume
+  - [x] The seek bar: a tooltip with the time under the pointer; check the wheel on the volume
+        (D-131; tooltips fade, D-130)
 
 ### The look (D-024), before the rest of Phase 3
 The owner's look from `mockup/html`, as a setting with their choice as the default. In order:

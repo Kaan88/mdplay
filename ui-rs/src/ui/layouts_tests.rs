@@ -317,9 +317,10 @@ fn the_banner_saves_the_layout_under_a_name_typed() {
     // mark is the radio dot (D-063).
     open_layouts(&mut a);
     assert_eq!(labels(&a, 0)[0], "Wide");
-    let item = &a.edit_cascade().menu(0).expect("open").items[0];
-    assert_eq!(item.icon, crate::ctxmenu::RADIO_DOT);
-    assert!(!item.checked, "no check mark");
+    let menu = a.edit_cascade().menu(0).expect("open");
+    assert!(menu.is_radio(0), "the radio dot, not the check (D-090)");
+    assert!(menu.items[0].checked, "chosen");
+    assert!(menu.items[0].icon.is_empty());
 }
 
 #[test]
@@ -878,7 +879,8 @@ fn a_hidden_playlist_pane_hides_its_column_header_too() {
 fn the_panes_and_lock_dividers_are_toggles_with_a_check_not_a_dot() {
     let mut a = app();
     open_panes(&mut a);
-    let items = &a.edit_cascade().menu(0).expect("open").items;
+    let menu = a.edit_cascade().menu(0).expect("open");
+    let items = &menu.items;
     let lock = items.last().expect("Lock dividers");
     assert!(lock.icon.is_empty(), "Lock dividers is a toggle: no dot");
     assert!(
@@ -886,7 +888,7 @@ fn the_panes_and_lock_dividers_are_toggles_with_a_check_not_a_dot() {
         "the panes shown are checked"
     );
     assert!(
-        items.iter().all(|i| i.icon != crate::ctxmenu::RADIO_DOT),
+        (0..items.len()).all(|i| !menu.is_radio(i)),
         "no radio dot among toggles"
     );
 }

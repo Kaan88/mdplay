@@ -513,3 +513,404 @@ fn a_status_text_the_bar_cuts_shows_whole_and_one_that_fits_has_none() {
     wait(&mut a, WAIT);
     assert_eq!(a.tip_shown(), Some(long));
 }
+
+// ---- the fade and the seek bar's time (D-130, D-131) ----
+
+/// An app whose paints move as the look's motion says (motion stays off in the other tests).
+fn moving_app(speed: mdshared_ui::appearance::Speed) -> App {
+    fake::reset();
+    let mut a = App::new(1.0, 1100, 700);
+    a.moving.in_tests = true;
+    a.look.base.motion = speed;
+    a.apply_look();
+    a.mouse_move(0, 600, false);
+    a.paint();
+    a
+}
+
+/// The pixels of `r` in a frame `w` px wide (`h` high).
+fn region_of(pixels: &[u8], w: usize, h: usize, r: Rect) -> Vec<u8> {
+    let (x0, y0) = (r.x.max(0.0) as usize, r.y.max(0.0) as usize);
+    let x1 = (r.right() as usize).min(w);
+    let y1 = (r.bottom() as usize).min(h);
+    let mut v = Vec::new();
+    for y in y0..y1 {
+        let row = y * w * 4;
+        v.extend_from_slice(&pixels[row + x0 * 4..row + x1 * 4]);
+    }
+    v
+}
+
+/// The pixels of `r` in the bitmap.
+fn region(a: &App, r: Rect) -> Vec<u8> {
+    let b = a.bitmap();
+    region_of(&b.pixels, b.width as usize, b.height as usize, r)
+}
+
+/// Paints every 10 ms for `ms`.
+fn frames(a: &mut App, ms: u64) {
+    for _ in 0..ms / 10 {
+        a.moving.clock.advance_ms(10);
+        a.frame_due();
+        a.paint();
+    }
+}
+
+#[test]
+fn a_tip_fades_in_and_out_quickly_and_no_frame_is_asked_once_it_has() {
+    let mut a = moving_app(mdshared_ui::appearance::Speed::Fluent);
+    let b = a.geom().buttons[ToolItem::Stop as usize];
+    at(&mut a, b.cx(), b.cy());
+    a.paint();
+    let before = a.bitmap().pixels.clone();
+    wait(&mut a, WAIT);
+    assert_eq!(a.tip_shown(), Some("Stop"));
+    a.paint();
+    let r = a.tip_drawn.expect("the tip is on its way in");
+    assert!(a.next_frame().is_some(), "a frame is asked while it fades");
+    frames(&mut a, 40);
+    let half = region(&a, r);
+    frames(&mut a, 200);
+    let full = region(&a, r);
+    assert_eq!(a.next_frame(), None, "at rest nothing is asked");
+    let gone = region_of(&before, 1100, 700, r);
+    assert_ne!(half, full, "part way in at 40 ms");
+    assert_ne!(half, gone, "and not still absent");
+    // It goes as it came: still drawn as it leaves, then gone, and nothing asked after.
+    at(&mut a, 5.0, 690.0);
+    a.paint();
+    frames(&mut a, 40);
+    assert!(
+        a.tip_cut().is_some(),
+        "still cut out of the hosted windows as it fades"
+    );
+    let leaving = region(&a, r);
+    assert_ne!(leaving, full);
+    assert_ne!(leaving, gone);
+    frames(&mut a, 200);
+    assert_eq!(a.tip_drawn, None);
+    assert_eq!(region(&a, r), gone, "gone, to the pixel");
+    assert_eq!(a.next_frame(), None, "and the timer stops");
+}
+
+#[test]
+fn with_motion_off_a_tip_comes_and_goes_in_one_paint_and_asks_no_frame() {
+    let mut a = moving_app(mdshared_ui::appearance::Speed::Off);
+    let b = a.geom().buttons[ToolItem::Stop as usize];
+    at(&mut a, b.cx(), b.cy());
+    a.paint();
+    let gone = a.bitmap().pixels.clone();
+    wait(&mut a, WAIT);
+    a.paint();
+    assert!(a.tip_drawn.is_some());
+    assert_eq!(a.next_frame(), None, "no fade, no frame");
+    let full = a.bitmap().pixels.clone();
+    assert_ne!(full, gone);
+    // The same pixels as a still test's tip (D-064's): the bubble at full presence.
+    let mut still = app();
+    at(&mut still, b.cx(), b.cy());
+    wait(&mut still, WAIT);
+    still.paint();
+    assert_eq!(
+        still.bitmap().pixels,
+        full,
+        "at rest a faded tip is the plain bubble"
+    );
+    at(&mut a, 5.0, 690.0);
+    a.paint();
+    assert_eq!(a.tip_drawn, None, "gone in one paint");
+    assert_eq!(a.next_frame(), None);
+}
+
+/// A playing app, the pointer over the seek bar at `f` of its track.
+fn over_seek(f: f32) -> (App, Rect) {
+    fake::reset();
+    fake::play(61.0, 245.0, false);
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    a.paint();
+    let track = a.geom().seek.inset(6.0);
+    let x = track.x + track.w * f;
+    let y = a.geom().seek.cy();
+    a.dirty = false;
+    at(&mut a, x, y);
+    (a, track)
+}
+
+fn drawn_text(a: &App) -> Option<String> {
+    a.tip_fade.alive().map(|t| t.text.clone())
+}
+
+#[test]
+fn the_seek_bar_shows_the_time_under_the_pointer_at_once_and_follows_it() {
+    let (mut a, track) = over_seek(0.5);
+    assert!(a.dirty, "drawn at once, with no wait");
+    assert_eq!(a.tip_deadline(), None, "nothing waits for it");
+    a.paint();
+    let want = a
+        .seek_pos_at(&a.geom(), track.x + track.w * 0.5)
+        .expect("a time");
+    assert_eq!(drawn_text(&a), Some(fmt_time(want)));
+    let first = a.tip_drawn.expect("drawn");
+    let y = a.geom().seek.cy();
+    assert!(first.y > y, "under the bar");
+    // Along the bar: another time, the bubble moved with the pointer.
+    a.dirty = false;
+    at(&mut a, track.x + track.w * 0.25, y);
+    assert!(a.dirty);
+    a.paint();
+    let want = a
+        .seek_pos_at(&a.geom(), track.x + track.w * 0.25)
+        .expect("a time");
+    assert_eq!(drawn_text(&a), Some(fmt_time(want)));
+    assert!(
+        a.tip_drawn.expect("drawn").x < first.x,
+        "it follows the pointer"
+    );
+    // Off the bar it goes.
+    at(&mut a, 5.0, 690.0);
+    a.paint();
+    assert_eq!(a.tip_drawn, None);
+}
+
+#[test]
+fn the_seek_time_follows_a_drag_and_shows_where_it_will_seek() {
+    let (mut a, track) = over_seek(0.5);
+    let y = a.geom().seek.cy();
+    a.mouse_down((track.x + track.w * 0.5) as i32, y as i32);
+    a.mouse_move((track.x + track.w * 0.8) as i32, y as i32, true);
+    a.paint();
+    let to = a.seek_drag.expect("a drag");
+    assert_eq!(drawn_text(&a), Some(fmt_time(to)));
+    // Dragged past the end, the bubble stays on the track and says the end.
+    a.mouse_move((track.right() + 300.0) as i32, y as i32, true);
+    a.paint();
+    assert_eq!(drawn_text(&a), Some(fmt_time(a.seek_drag.expect("held"))));
+    let r = a.tip_drawn.expect("drawn");
+    assert!(r.x < track.right(), "held over the track");
+    // The window told the pointer left while the drag holds (a posted leave, a capture lost
+    // late): the bubble stays over the drag's time, not at the track's start.
+    a.mouse_move((track.x + track.w * 0.6) as i32, y as i32, true);
+    a.paint();
+    let held = a.tip_drawn.expect("drawn");
+    a.mouse_leave();
+    a.paint();
+    assert_eq!(drawn_text(&a), Some(fmt_time(a.seek_drag.expect("held"))));
+    assert_eq!(a.tip_drawn, Some(held), "where the thumb is");
+}
+
+#[test]
+fn a_stopped_or_unseekable_track_has_no_seek_time() {
+    fake::reset();
+    let mut a = App::new(1.0, 1100, 700);
+    a.paint();
+    let s = a.geom().seek;
+    at(&mut a, s.cx(), s.cy());
+    a.paint();
+    assert_eq!(a.tip_drawn, None, "stopped");
+    // A stream: playing, no length.
+    fake::play(10.0, 0.0, false);
+    a.refresh();
+    at(&mut a, s.cx() + 3.0, s.cy());
+    a.paint();
+    assert_eq!(a.tip_drawn, None, "no length");
+}
+
+#[test]
+fn while_the_seek_time_shows_no_seek_step_paints_alone() {
+    let (mut a, _) = over_seek(0.5);
+    a.paint();
+    assert!(a.tip_drawn.is_some());
+    a.seek_pending = true;
+    a.dirty = false;
+    assert!(!a.seek_alone(), "the bubble would be drawn over");
+}
+
+// ---- the review's fixes (D-133) ----
+
+#[test]
+fn a_stopped_or_unseekable_track_has_no_seek_time_to_show() {
+    fake::reset();
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    assert!(!a.seek_tip_on(), "stopped");
+    // A stream: playing and seekable, with no length.
+    fake::play(10.0, 0.0, false);
+    a.refresh();
+    assert!(a.st.play.playing && a.st.play.seekable);
+    assert!(!a.seek_tip_on(), "no length");
+    // Not seekable, with a length.
+    fake::play(10.0, 180.0, false);
+    fake::with(|h| h.state &= !4);
+    a.refresh();
+    assert!(a.st.play.playing && !a.st.play.seekable);
+    assert!(!a.seek_tip_on(), "not seekable");
+    fake::play(10.0, 180.0, false);
+    a.refresh();
+    assert!(a.seek_tip_on());
+}
+
+/// `over_seek` painted with the time showing.
+fn seek_time_showing() -> App {
+    let (mut a, _) = over_seek(0.5);
+    a.paint();
+    assert!(drawn_text(&a).is_some(), "the seek time shows");
+    a
+}
+
+/// Something that hides a tip, named.
+type Hider = (&'static str, fn(&mut App));
+
+#[test]
+fn what_hides_a_tip_hides_the_seek_time_until_the_pointer_moves_on_the_bar() {
+    let hiders: [Hider; 5] = [
+        ("a key", |a| {
+            a.key_down(0x41, Mods::NONE);
+        }),
+        ("the wheel", |a| {
+            let s = a.geom().seek;
+            a.wheel(s.cx() as i32, s.cy() as i32, 1.0);
+        }),
+        ("a resize", |a| a.resize(1100, 700, 1.0)),
+        ("a new track", |a| a.event(host::EV_NEW_TRACK, 0.0)),
+        ("deactivation", |a| a.close_popups_on_deactivate()),
+    ];
+    for (what, hide) in hiders {
+        let mut a = seek_time_showing();
+        let (x, y) = a.last_pointer;
+        a.dirty = false;
+        hide(&mut a);
+        assert!(a.dirty, "{what}: a paint to take it away");
+        a.paint();
+        assert_eq!(drawn_text(&a), None, "{what}");
+        a.paint();
+        assert_eq!(drawn_text(&a), None, "{what}: and it stays away");
+        // The pointer moves on the bar: it is back.
+        at(&mut a, x + 4.0, y);
+        assert!(a.dirty, "{what}");
+        a.paint();
+        assert!(drawn_text(&a).is_some(), "{what}: back on a move");
+    }
+}
+
+#[test]
+fn a_seek_drag_lost_takes_its_time_away_until_the_pointer_moves() {
+    let (mut a, track) = over_seek(0.5);
+    let y = a.geom().seek.cy();
+    a.mouse_down((track.x + track.w * 0.5) as i32, y as i32);
+    a.mouse_move((track.x + track.w * 0.7) as i32, y as i32, true);
+    a.paint();
+    assert!(drawn_text(&a).is_some(), "the drag's time");
+    // The capture is lost (Alt+Tab, another window took the mouse).
+    a.cancel_drag();
+    a.paint();
+    assert_eq!(a.seek_drag, None);
+    assert_eq!(
+        drawn_text(&a),
+        None,
+        "not the hover time where the drag was"
+    );
+    a.mouse_move((track.x + track.w * 0.7) as i32 + 3, y as i32, false);
+    a.paint();
+    assert!(drawn_text(&a).is_some(), "back on the next move");
+}
+
+#[test]
+fn a_seek_drag_whose_release_was_missed_shows_the_hover_time_from_the_next_move() {
+    let (mut a, track) = over_seek(0.5);
+    let y = a.geom().seek.cy();
+    a.mouse_down((track.x + track.w * 0.5) as i32, y as i32);
+    a.mouse_move((track.x + track.w * 0.7) as i32, y as i32, true);
+    a.paint();
+    // A move with the button up: the drag is cancelled by that move, quiet until the next.
+    a.mouse_move((track.x + track.w * 0.6) as i32, y as i32, false);
+    a.paint();
+    assert_eq!(a.seek_drag, None);
+    assert_eq!(drawn_text(&a), None);
+    a.mouse_move((track.x + track.w * 0.6) as i32 + 2, y as i32, false);
+    a.paint();
+    assert!(drawn_text(&a).is_some());
+}
+
+#[test]
+fn a_seek_time_fading_out_goes_at_once_under_a_popup_or_the_look_dialog() {
+    for look in [false, true] {
+        let mut a = moving_app(mdshared_ui::appearance::Speed::Fluent);
+        fake::play(61.0, 245.0, false);
+        a.refresh();
+        a.paint();
+        let s = a.geom().seek;
+        at(&mut a, s.cx(), s.cy());
+        a.paint();
+        frames(&mut a, 200);
+        assert!(drawn_text(&a).is_some(), "shown, at rest");
+        if look {
+            a.open_look();
+        } else {
+            let l = a.geom();
+            a.mouse_down(l.menu.cx() as i32, l.menu.cy() as i32);
+            a.mouse_up(l.menu.cx() as i32, l.menu.cy() as i32);
+            assert!(a.menu.is_some(), "the ☰ menu");
+        }
+        a.paint();
+        assert_eq!(a.tip_drawn, None, "look {look}: not drawn over the popup");
+        assert_eq!(a.tip_fade.alive(), None, "look {look}: nor left to fade");
+        assert_eq!(a.tip_cut(), None);
+    }
+}
+
+#[test]
+fn with_a_popup_open_the_pointer_on_the_bar_shows_no_seek_time() {
+    let mut a = seek_time_showing();
+    a.open_look();
+    a.paint();
+    // The pointer still on the bar under the dialog.
+    a.hover = Hit::Seek;
+    a.seek_tip_quiet = false;
+    assert_eq!(a.tip_want(&a.geom()), None);
+}
+
+#[test]
+fn in_layout_editing_mode_the_bar_shows_no_seek_time_and_a_move_there_paints_nothing() {
+    let mut a = seek_time_showing();
+    a.enter_edit();
+    a.paint();
+    assert_eq!(drawn_text(&a), None);
+    let (x, y) = a.last_pointer;
+    at(&mut a, x + 3.0, y);
+    a.paint();
+    at(&mut a, x + 6.0, y);
+    a.paint();
+    a.dirty = false;
+    at(&mut a, x + 9.0, y);
+    assert!(!a.dirty, "nothing to draw there");
+    a.paint();
+    assert_eq!(drawn_text(&a), None);
+}
+
+#[test]
+fn a_move_along_the_bar_paints_only_when_the_time_or_its_place_changes() {
+    let mut a = seek_time_showing();
+    let (x, y) = a.last_pointer;
+    // Up and down on the same column: the same time in the same place.
+    a.dirty = false;
+    at(&mut a, x, y + 1.0);
+    assert!(!a.dirty, "the same bubble");
+    at(&mut a, x + 5.0, y);
+    assert!(a.dirty, "it moves");
+}
+
+#[test]
+fn a_volume_drag_across_the_seek_bar_shows_no_seek_time() {
+    let (mut a, track) = over_seek(0.5);
+    let v = a.geom().volume;
+    a.mouse_down(v.cx() as i32, v.cy() as i32);
+    assert!(a.vol_drag);
+    let y = a.geom().seek.cy();
+    a.mouse_move((track.x + track.w * 0.5) as i32, y as i32, true);
+    a.paint();
+    assert_eq!(drawn_text(&a), None);
+    // Even were the bar under the pointer the hover.
+    a.hover = Hit::Seek;
+    assert_eq!(a.tip_want(&a.geom()), None);
+}

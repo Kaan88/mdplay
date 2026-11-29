@@ -273,11 +273,16 @@ fn the_order_dropdown_lists_the_orders_dots_the_active_one_and_sends_the_chosen_
     click(&mut a, x, y);
     assert_eq!(a.menu_kind(), Some(MenuKind::Order));
     let m = a.menu.as_ref().unwrap();
-    // One order of several: the active one has the radio dot, and no item a check (D-063).
+    // One order of several: the active one has the radio dot, and no item a check (D-063): the
+    // toolkit's radio mark, a radio row chosen (D-090).
     let labels: Vec<_> = m
         .items
         .iter()
-        .map(|i| (i.label.as_str(), i.icon == ctxmenu::RADIO_DOT, i.checked))
+        .enumerate()
+        .map(|(k, i)| {
+            let radio = m.is_radio(k);
+            (i.label.as_str(), radio && i.checked, !radio && i.checked)
+        })
         .collect();
     assert_eq!(
         labels,
@@ -1722,15 +1727,21 @@ fn the_groups_event_regroups_and_keeps_the_formatted_cells() {
     assert!(calls_of("pl_gtext").is_empty(), "and the headers");
 }
 
+/// Replaced by D-085: a header's click selects its album (it selected nothing before), and the
+/// view still takes the list keys from it.
 #[test]
-fn a_click_on_a_group_header_selects_nothing_and_takes_the_list_keys() {
+fn a_click_on_a_group_header_selects_its_album_and_takes_the_list_keys() {
     let mut a = app();
     grouped_playlist(30, 10);
     a.refresh();
     let (x, y) = row_point(&a, 0);
     click(&mut a, x as f32, y as f32);
-    assert!(queued(&a).is_empty(), "a header is not an item");
-    assert_eq!(a.playlist.focus(), None);
+    assert_eq!(queued(&a), ["PlSelectMod(0, 10, Replace, Some(0))"]);
+    assert_eq!(
+        a.playlist.focus(),
+        Some(0),
+        "its first item focused at once"
+    );
     assert!(a.key_down(VK_DOWN, Mods::NONE), "the view has the keys");
 }
 
@@ -1769,15 +1780,21 @@ fn down_steps_over_a_header_onto_the_next_album() {
     );
 }
 
+/// Replaced by D-085: a header's double click selects its album and plays its first item (it did
+/// nothing before).
 #[test]
-fn a_double_click_on_a_header_plays_nothing() {
+fn a_double_click_on_a_header_plays_its_first_item() {
     let mut a = app();
     grouped_playlist(30, 10);
     a.refresh();
     let (x, y) = row_point(&a, 11);
     a.mouse_move(x, y, false);
     a.double_click(x, y);
-    assert!(queued(&a).is_empty(), "nothing selected, nothing played");
+    assert_eq!(
+        queued(&a),
+        ["PlSelectMod(10, 10, Replace, Some(10))", "PlPlay(10)"],
+        "album 1 selected, its first item played"
+    );
 }
 
 // ---- the playlist's right-click menu (D-020) ----
@@ -2015,13 +2032,13 @@ fn choosing_an_item_closes_the_menu_and_queues_only_the_run() {
     a.paint();
     let generation = a.ctx_gen;
     // Play is the first row of the fixture.
-    // Remove is the second row of the fixture.
+    // Remove is the second row of the fixture, under mdplay's own rows (D-085).
     let r = a
         .ctx
         .as_ref()
         .and_then(|c| c.menu(0))
         .expect("the top level")
-        .row_rect(1);
+        .row_rect(pledit::OWN_ROWS + 1);
     a.mouse_move(r.cx() as i32, r.cy() as i32, false);
     a.mouse_down(r.cx() as i32, r.cy() as i32);
     a.mouse_up(r.cx() as i32, r.cy() as i32);
@@ -2198,7 +2215,7 @@ fn nothing_is_pending_while_a_menu_rests_open() {
         .as_ref()
         .and_then(|c| c.menu(0))
         .expect("the top level")
-        .row_rect(3);
+        .row_rect(pledit::OWN_ROWS + 3);
     a.mouse_move(r.cx() as i32, r.cy() as i32, false);
     assert!(a.dwell_key().is_some());
     assert!(a.pending.is_empty(), "a rest costs the host nothing");
@@ -2774,6 +2791,7 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
             "Remove",
             // The playlist's own choice (D-058).
             "Group by",
+            "Hide tabs with one playlist",
             "Album art column",
             "Undo",
             "Redo",
@@ -5454,6 +5472,33 @@ fn applying_the_same_hex_still_chooses_custom_but_an_unchanged_outside_press_doe
     open_custom_picker(&mut a);
     let apply = confirmation(&a).apply;
     click(&mut a, apply.cx(), apply.cy());
+    assert_eq!(saved_accent(), AccentFrom::Custom(a.look.custom));
+    assert_eq!(look_writes(), 1);
+}
+
+#[test]
+fn space_on_apply_with_the_same_hex_chooses_custom_and_writes_once() {
+    // As a click on Apply (the test above): Space on Apply applies, even with the hex unchanged,
+    // and the look is written once (D-090: the form says Apply has the keyboard).
+    use mdshared_ui::appearance::AccentFrom;
+    use mdshared_ui::colour_picker::PickerFocus;
+    const VK_TAB: u32 = 0x09;
+    const VK_SPACE: u32 = 0x20;
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    open_custom_picker(&mut a);
+    for _ in 0..3 {
+        assert!(a.key_down(VK_TAB, Mods::NONE));
+    }
+    assert_eq!(
+        a.look_form.as_ref().expect("open").picker_focus(),
+        Some(PickerFocus::Apply),
+        "three Tabs reach Apply"
+    );
+    assert_eq!(look_writes(), 0);
+    assert!(a.key_down(VK_SPACE, Mods::NONE));
+    assert!(!a.look_colour_open(), "Space on Apply closes the picker");
     assert_eq!(saved_accent(), AccentFrom::Custom(a.look.custom));
     assert_eq!(look_writes(), 1);
 }

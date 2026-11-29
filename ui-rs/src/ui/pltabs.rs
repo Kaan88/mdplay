@@ -189,6 +189,23 @@ impl App {
 
     // ---- reading ----
 
+    /// Hides the tab strip over one playlist, or shows it there (D-132): saved with the view's
+    /// other choices; the strip coming or going moves the rows, which are read again.
+    pub fn set_hide_single_tab(&mut self, on: bool) {
+        if self.view.hide_single_tab == on {
+            return;
+        }
+        self.view.set_hide_single_tab(on);
+        host::view_set(&self.view.to_text());
+        let strip = self.playlists.strip_shown();
+        self.playlists.set_hide_single(on);
+        if strip != self.playlists.strip_shown() {
+            self.reveal_active_tab();
+            self.reload_playlist();
+        }
+        self.dirty = true;
+    }
+
     /// Reads the playlists when an event made them stale. An edit of the list (a playlist made,
     /// removed, renamed or moved) ends whatever was aimed at one by its index: the menu, a moving
     /// tab, a rename. The strip showing or going moves the rows, which are read again.

@@ -100,7 +100,7 @@ impl App {
     }
 
     /// The strip the keyboard is on, if it is on one.
-    fn focused_strip(&self) -> Option<FocusId> {
+    pub(super) fn focused_strip(&self) -> Option<FocusId> {
         self.focus.focused().filter(|f| *f != FocusId::List)
     }
 

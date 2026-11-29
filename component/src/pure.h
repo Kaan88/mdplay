@@ -256,6 +256,100 @@ inline bool move_order(const uint8_t* sel, size_t n, size_t to, size_t* order) {
     return false;
 }
 
+// ---- editing the playlist (D-085) ----
+// Copies of mdp_sel_mode (host.cpp static_asserts that they agree).
+inline constexpr int32_t k_sel_replace = 0, k_sel_add = 1, k_sel_toggle = 2;
+
+// What mdp_host_pl_select_mod does, in one active playlist read once (a setter can switch it):
+// the range clamped to the playlist; REPLACE makes it the whole selection, ADD selects it and keeps
+// the rest, TOGGLE selects it when none of it is selected and clears it otherwise (libPPUI's
+// ToggleRangeSelection, Default UI's Ctrl+click); then the focus as range_focus says, scrolled to,
+// or left alone for a negative `focus`. `make_range(start, len)`, `make_true()` and `make_val(b)`
+// build the bit arrays the playlist's setter takes. False when nothing was done.
+template<class Playlist, class MakeRange, class MakeTrue, class MakeVal>
+bool select_playlist_mode(Playlist& pm, size_t no_playlist, int32_t first, int32_t count, int32_t mode,
+                          int32_t focus, MakeRange make_range, MakeTrue make_true, MakeVal make_val) {
+    if (first < 0 || count <= 0 || mode < k_sel_replace || mode > k_sel_toggle) return false;
+    const size_t pl = pm.get_active_playlist();
+    if (pl == no_playlist) return false;
+    const size_t n = pm.playlist_get_item_count(pl);
+    const size_t start = static_cast<size_t>(first);
+    if (start >= n) return false;
+    const size_t len = std::min(static_cast<size_t>(count), n - start);
+    if (mode == k_sel_replace) {
+        pm.playlist_set_selection(pl, make_true(), make_range(start, len));
+    } else if (mode == k_sel_add) {
+        pm.playlist_set_selection(pl, make_range(start, len), make_true());
+    } else {
+        bool any = false;
+        for (size_t i = start; i < start + len && !any; ++i) any = pm.playlist_is_item_selected(pl, i);
+        pm.playlist_set_selection(pl, make_range(start, len), make_val(!any));
+    }
+    if (focus >= 0) {
+        const size_t f = range_focus(start, len, focus);
+        pm.playlist_set_focus_item(pl, f);
+        pm.playlist_ensure_visible(pl, f);
+    }
+    return true;
+}
+
+// Whether a removal (or a cut, which removes) goes ahead, in this order: nothing to act on (no
+// active playlist, nothing selected; for a crop, everything selected: nothing would go) -> 0; the
+// playlist locked against removing items -> -1, before anything changes (no undo step); else 1.
+inline int32_t remove_plan(bool active, size_t n, size_t selected, bool crop, bool locked) {
+    if (!active || selected == 0 || (crop && selected >= n)) return 0;
+    return locked ? -1 : 1;
+}
+
+// Removes the active playlist's selection (crop: everything else) as mdp_host_pl_remove and a cut
+// do, in this order: remove_plan over one active playlist read (0 or -1 returned before anything
+// changes, so a locked playlist is left no undo step); then, for a cut, `copy()` (its answer
+// returned unless it is 1: nothing removed when the clipboard was not set); then one undo step
+// (`playlist_undo_backup`) and the removal. `remove_mask` is the lock bit that refuses it.
+template<class Playlist, class Copy>
+int32_t remove_selected(Playlist& pm, size_t no_playlist, bool crop, uint32_t remove_mask, Copy copy, bool cut) {
+    const size_t pl = pm.get_active_playlist();
+    const bool active = pl != no_playlist;
+    const size_t n = active ? pm.playlist_get_item_count(pl) : 0;
+    const size_t selected = active ? pm.playlist_get_selection_count(pl, n) : 0;
+    const bool locked = active && (pm.playlist_lock_get_filter_mask(pl) & remove_mask) != 0;
+    const int32_t plan = remove_plan(active, n, selected, crop, locked);
+    if (plan != 1) return plan;
+    if (cut) {
+        const int32_t copied = copy();
+        if (copied != 1) return copied;
+    }
+    pm.playlist_undo_backup(pl);
+    pm.playlist_remove_selection(pl, crop);
+    return 1;
+}
+
+// Where a paste goes in a playlist of n items: after the focused item, at the end with no focus
+// (Columns UI's paste_at_focused_item).
+inline size_t paste_at(size_t focus, size_t n) {
+    return focus < n ? focus + 1 : n;
+}
+
+// The playback queue's entries in playlist `active`, in queue order: each one's item and its
+// place in the queue into `items` and `places` while there is room (`cap`), the count returned.
+// `Entry` has m_playlist and m_item, as t_playback_queue_item does; an item past INT32_MAX or an
+// entry of another playlist (or of none) is left out.
+template<class Entry>
+int32_t queue_marks(const Entry* q, size_t n, size_t active, int32_t* items, int32_t* places, int32_t cap) {
+    if (!q) return 0;
+    int32_t k = 0;
+    for (size_t i = 0; i < n && i <= static_cast<size_t>(INT32_MAX); ++i) {
+        if (q[i].m_playlist != active || q[i].m_item > static_cast<size_t>(INT32_MAX)) continue;
+        if (items && places && k < cap) {
+            items[k] = static_cast<int32_t>(q[i].m_item);
+            places[k] = static_cast<int32_t>(i);
+        }
+        if (k == INT32_MAX) break;
+        ++k;
+    }
+    return k;
+}
+
 // Generations: the next one after g, skipping 0; whether a request for `gen` may act on the kept
 // menu (held: a menu is kept; cur: its generation).
 inline uint32_t ctx_gen_next(uint32_t g) {

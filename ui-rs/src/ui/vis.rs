@@ -183,8 +183,9 @@ impl App {
             && !self.editing
             && self.hover_split.is_none()
             && self.rename.is_none()
-            // A tooltip may lie over the pane: the frame is the whole window's (D-064).
-            && self.tip.shown().is_none()
+            // A tooltip over the pane makes the frame the whole window's (D-064); one beside it
+            // leaves the pane's frames its own (D-133).
+            && !self.tip_over_pane(self.vis_rect())
     }
 
     /// The spectrum's pane alone painted into the frame; the rest of the frame stays as drawn.

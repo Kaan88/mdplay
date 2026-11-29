@@ -41,6 +41,8 @@ pub const CMD_RENAME_TAB: u32 = 0x15;
 pub const CMD_TAB_DEFAULT_NAME: u32 = 0x16;
 /// The playlist's "Group by" item `k` of `Grouping::ALL` is `CMD_GROUP + k` (D-058).
 pub const CMD_GROUP: u32 = 0x40;
+/// The playlist's "Hide tabs with one playlist" (D-132).
+pub const CMD_SINGLE_TAB: u32 = 0x130;
 pub const KIND_REPLACE: u32 = 1;
 pub const KIND_LEFT: u32 = 2;
 pub const KIND_RIGHT: u32 = 3;
@@ -377,6 +379,8 @@ impl App {
                     self.set_grouping(*g);
                 }
             }
+            // The view's choice too (D-132).
+            CMD_SINGLE_TAB => self.set_hide_single_tab(!self.playlists.hides_single()),
             CMD_RESET => self.ask_reset(),
             CMD_DONE => self.leave_edit(),
             id if super::panes::is_pane_cmd(id) => {
@@ -583,6 +587,19 @@ impl App {
         if element == playlist::ELEMENT {
             let group = grouping_menu(self.playlist.grouping(), CMD_GROUP);
             nodes.insert(9, sub("Group by", group, true, true));
+            nodes.insert(
+                10,
+                MenuNode {
+                    checked: self.playlists.hides_single(),
+                    ..cmd(
+                        "Hide tabs with one playlist",
+                        "",
+                        true,
+                        CMD_SINGLE_TAB,
+                        false,
+                    )
+                },
+            );
         }
         // The pane's own settings (D-076): before the history.
         let at = nodes.len() - 4;

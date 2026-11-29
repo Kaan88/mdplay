@@ -874,20 +874,13 @@ MDP_CATCH(-2)
 }
 
 
-int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to) { MDP_TRY
-	if (!paths || count <= 0 || !has_active_playlist()) return 0;
-	auto pm = playlist_manager::get();
-	// The playlist the add is for, found again by its GUID when foobar2000 is done reading (the
-	// x64 component loads only in 2.0 and later, where every playlist has one).
-	const GUID target = playlist_manager_v5::get()->playlist_get_guid(pm->get_active_playlist());
-	pfc::list_t<const char*> urls;
-	const char* p = paths;
-	for (int32_t i = 0; i < count; ++i) {
-		urls.add_item(p);
-		p += strlen(p) + 1;
-	}
-	const t_size base = to < 0 ? 0 : (t_size)to;
-	auto notify = process_locations_notify::create([target, base](metadb_handle_list_cref items) {
+// The completion of a read foobar2000 does in the background (dropped files, a paste): the items
+// go into the playlist `target` (found again by its GUID: the x64 component loads only in 2.0 and
+// later, where every playlist has one) before item `base` (clamped to its end), unless it is gone
+// or locked against adds, as one undo step, selected, the first focused and shown.
+extern "C++" {
+static process_locations_notify::ptr insert_notify(const GUID& target, t_size base) {
+	return process_locations_notify::create([target, base](metadb_handle_list_cref items) {
 		// Runs on the main thread when the read ends, outside any mdplay call: nothing may escape.
 		try {
 			if (items.get_count() == 0) return;
@@ -908,10 +901,118 @@ int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to) { MD
 		} catch (...) {
 		}
 	});
+}
+
+} // extern "C++"
+
+int32_t mdp_host_pl_add_paths(const char* paths, int32_t count, int32_t to) { MDP_TRY
+	if (!paths || count <= 0 || !has_active_playlist()) return 0;
+	auto pm = playlist_manager::get();
+	const GUID target = playlist_manager_v5::get()->playlist_get_guid(pm->get_active_playlist());
+	pfc::list_t<const char*> urls;
+	const char* p = paths;
+	for (int32_t i = 0; i < count; ++i) {
+		urls.add_item(p);
+		p += strlen(p) + 1;
+	}
+	const t_size base = to < 0 ? 0 : (t_size)to;
 	playlist_incoming_item_filter_v2::get()->process_locations_async(
-		urls, playlist_incoming_item_filter_v2::op_flag_delay_ui, nullptr, nullptr, core_api::get_main_window(), notify);
+		urls, playlist_incoming_item_filter_v2::op_flag_delay_ui, nullptr, nullptr, core_api::get_main_window(),
+		insert_notify(target, base));
 	return 1;
 MDP_CATCH(-1)
+}
+
+// ---- editing the playlist (D-085) ----------------------------------------------------------------
+
+static_assert(k_sel_replace == MDP_SEL_REPLACE && k_sel_add == MDP_SEL_ADD && k_sel_toggle == MDP_SEL_TOGGLE,
+	"pure.h and mdplay_abi.h disagree");
+
+void mdp_host_pl_select_mod(int32_t first, int32_t count, int32_t mode, int32_t focus) { MDP_TRY
+	select_playlist_mode(*playlist_manager::get(), pfc::infinite_size, first, count, mode, focus,
+		[](size_t start, size_t len) { return bit_array_range(start, len); },
+		[] { return bit_array_true(); },
+		[](bool v) { return bit_array_val(v); });
+MDP_CATCH_VOID
+}
+
+int32_t mdp_host_pl_remove(int32_t crop) { MDP_TRY
+	// Default UI's own: one undo step, then foobar2000's removal (which moves the focus itself).
+	return remove_selected(*playlist_manager::get(), pfc::infinite_size, crop != 0,
+		playlist_lock::filter_remove, [] { return 1; }, false);
+MDP_CATCH(-2)
+}
+
+int32_t mdp_host_pl_copy(int32_t cut) { MDP_TRY
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size) return 0;
+	// foobar2000's own data object: its private format for other playlists and UIs, and the files
+	// for Explorer, as Default UI's and Columns UI's Copy put there.
+	auto copy = [&]() -> int32_t {
+		metadb_handle_list items;
+		pm->playlist_get_selected_items(pl, items);
+		if (items.get_count() == 0) return 0;
+		pfc::com_ptr_t<IDataObject> obj = ole_interaction::get()->create_dataobject(items);
+		if (obj.is_empty() || FAILED(OleSetClipboard(obj.get_ptr()))) return -2;
+		return 1;
+	};
+	if (!cut) return copy();
+	// The lock is asked before anything is copied; one undo step, then the removal.
+	return remove_selected(*pm, pfc::infinite_size, false, playlist_lock::filter_remove, copy, true);
+MDP_CATCH(-2)
+}
+
+extern "C++" {
+// The clipboard's data object when foobar2000 can read items from it, else empty.
+static pfc::com_ptr_t<IDataObject> clip_items() {
+	pfc::com_ptr_t<IDataObject> obj;
+	if (FAILED(OleGetClipboard(obj.receive_ptr())) || obj.is_empty()) return {};
+	DWORD effect = DROPEFFECT_COPY;
+	bool native = false;
+	if (FAILED(ole_interaction::get()->check_dataobject(obj, effect, native))) return {};
+	return obj;
+}
+
+} // extern "C++"
+
+int32_t mdp_host_pl_can_paste(void) { MDP_TRY
+	return clip_items().is_valid() ? 1 : 0;
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_pl_paste(void) { MDP_TRY
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size) return 0;
+	if (pm->playlist_lock_get_filter_mask(pl) & playlist_lock::filter_add) return -1;
+	auto obj = clip_items();
+	if (obj.is_empty()) return 0;
+	const t_size at = paste_at(pm->playlist_get_focus_item(pl), pm->playlist_get_item_count(pl));
+	const GUID target = playlist_manager_v5::get()->playlist_get_guid(pl);
+	playlist_incoming_item_filter_v2::get()->process_dropped_files_async(
+		obj.get_ptr(), playlist_incoming_item_filter_v2::op_flag_delay_ui, core_api::get_main_window(),
+		insert_notify(target, at));
+	return 1;
+MDP_CATCH(-2)
+}
+
+int32_t mdp_host_pl_undo(int32_t redo) { MDP_TRY
+	auto pm = playlist_manager::get();
+	if (!has_active_playlist()) return 0;
+	return (redo ? pm->activeplaylist_redo_restore() : pm->activeplaylist_undo_restore()) ? 1 : 0;
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_pl_queue(int32_t* items, int32_t* places, int32_t cap) { MDP_TRY
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size) return 0;
+	pfc::list_t<t_playback_queue_item> q;
+	pm->queue_get_contents(q);
+	if (q.get_count() == 0) return 0;
+	return queue_marks(q.get_ptr(), q.get_count(), pl, items, places, cap);
+MDP_CATCH(0)
 }
 
 // ---- the playlists: the tabs and the manager (Phase 3, D-037) ------------------------------------
@@ -1600,6 +1701,15 @@ namespace {
 		}
 	};
 	static service_factory_single_t<mdplay_status_config> g_status_config;
+
+	// foobar2000's playback queue (D-085): the playlist view's queue marks are read again on this
+	// event only. Its own service, so it exists for the whole run; an event before the window
+	// exists reaches no app and is dropped.
+	class mdplay_queue_callback : public playback_queue_callback {
+	public:
+		void on_changed(t_change_origin) override { mdp_ui_event(MDP_EV_QUEUE, 0); }
+	};
+	static service_factory_single_t<mdplay_queue_callback> g_queue_callback;
 }
 
 // The playback order can be changed elsewhere (Playback menu, another component). There is no UI
