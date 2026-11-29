@@ -105,6 +105,7 @@ unsafe extern "C" {
     fn mdp_host_layout_presets_set(value: *const c_char);
     fn mdp_host_layout_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_log(text: *const c_char);
+    fn mdp_host_timing(text: *const c_char);
     // Default UI elements hosted in the layout (D-039).
     fn mdp_host_dui_count() -> i32;
     fn mdp_host_dui_info(
@@ -139,7 +140,7 @@ unsafe extern "C" {
     fn mdp_host_dui_edit_mode(on: i32);
     fn mdp_host_dui_opaque(on: i32);
     fn mdp_host_dui_owns(wnd: usize) -> i32;
-    fn mdp_host_vis_read(bins: *mut f32, cap: i32, peaks: *mut f32, rate: *mut u32) -> i32;
+    fn mdp_host_vis_pcm(out: *mut f32, cap: i32, source: i32, info: *mut RawVisPcm) -> i32;
     fn mdp_host_vis_close();
 }
 
@@ -410,42 +411,89 @@ pub fn dui_owns(wnd: usize) -> bool {
     unsafe { mdp_host_dui_owns(wnd) != 0 }
 }
 
-/// How many spectrum bins the shim hands over at most (`MDP_VIS_BINS`): half an FFT of 2048.
-pub const VIS_BINS: usize = 1024;
+/// The most samples one read of the visualizer's audio takes (`mdp_host_vis_pcm`'s cap): 85 ms
+/// of 192 kHz stereo, far more than a frame's worth at any rate.
+pub const VIS_PCM_CAP: usize = 1 << 15;
 
-/// What the visualisation stream holds for the moment playing now (D-040).
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct VisFrame {
-    /// The spectrum bins written, from 0 Hz to half of `rate`.
-    pub bins: usize,
-    /// The sample rate the spectrum came from.
+/// Which audio the visualizer reads (D-141): after the DSP chain (foobar2000's stream) or before it
+/// (mdplay's tap, D-146).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum VisSource {
+    #[default]
+    AfterDsp,
+    BeforeDsp,
+}
+
+/// What came with a read of the visualizer's audio (D-144).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct VisPcm {
+    pub frames: usize,
     pub rate: u32,
-    /// The largest sample of the last moment, left and right (a mono track's twice), 0 to 1.
-    pub peaks: [f32; 2],
+    pub channels: usize,
+    pub mask: u32,
+    pub track: u32,
+    pub epoch: u32,
+    /// Audio just before these frames was missed.
+    pub gap: bool,
+    /// The frames came from the tap, before the DSP chain.
+    pub tap: bool,
+    /// The tap is first in the chain and running.
+    pub tap_live: bool,
+    /// The tap is in the chain, but not first.
+    pub tap_late: bool,
+    pub rg_scale: f32,
+    pub track_time: f64,
 }
 
-/// The spectrum (magnitudes, 0 to 1) into `bins` and the channels' peaks, opening foobar2000's
-/// visualisation stream the first time; None when it has nothing (stopped, just started, a seek).
-pub fn vis_read(bins: &mut [f32; VIS_BINS]) -> Option<VisFrame> {
-    let mut peaks = [0.0_f32; 2];
-    let mut rate = 0_u32;
-    let n = unsafe {
-        mdp_host_vis_read(
-            bins.as_mut_ptr(),
-            VIS_BINS as i32,
-            peaks.as_mut_ptr(),
-            &mut rate,
-        )
+#[repr(C)]
+#[derive(Default)]
+pub struct RawVisPcm {
+    rate: u32,
+    channels: u32,
+    mask: u32,
+    frames: u32,
+    track: u32,
+    epoch: u32,
+    flags: u32,
+    rg_scale: f32,
+    track_time: f64,
+}
+
+/// The audio heard since the last read, interleaved, into `out`, opening foobar2000's stream the
+/// first time; None with nothing new (stopped, paused, just started). What it says of the source
+/// (the tap live or not) comes back with frames or without.
+pub fn vis_pcm(out: &mut [f32], source: VisSource) -> (Option<VisPcm>, VisPcm) {
+    let mut raw = RawVisPcm::default();
+    let cap = out.len().min(i32::MAX as usize) as i32;
+    let src = match source {
+        VisSource::AfterDsp => 0,
+        VisSource::BeforeDsp => 1,
     };
-    let n = usize::try_from(n).ok().filter(|n| *n > 0)?.min(VIS_BINS);
-    (rate > 0).then_some(VisFrame {
-        bins: n,
-        rate,
-        peaks,
-    })
+    let n = unsafe { mdp_host_vis_pcm(out.as_mut_ptr(), cap, src, &mut raw) };
+    let info = VisPcm {
+        frames: raw.frames as usize,
+        rate: raw.rate,
+        channels: raw.channels as usize,
+        mask: raw.mask,
+        track: raw.track,
+        epoch: raw.epoch,
+        gap: raw.flags & 1 != 0,
+        tap: raw.flags & 2 != 0,
+        tap_live: raw.flags & 4 != 0,
+        tap_late: raw.flags & 8 != 0,
+        rg_scale: raw.rg_scale,
+        track_time: raw.track_time,
+    };
+    let ok = n > 0
+        && info.rate > 0
+        && info.channels > 0
+        && info.frames == n as usize
+        && info.frames * info.channels <= out.len();
+    (ok.then_some(info), info)
 }
 
-/// The visualisation stream released: foobar2000 stops keeping its data for mdplay.
+/// The visualizer's stream released: foobar2000 stops keeping its data for mdplay, the tap stops
+/// copying.
 pub fn vis_close() {
     unsafe { mdp_host_vis_close() }
 }
@@ -1066,6 +1114,19 @@ pub fn log(text: &str) {
     unsafe { mdp_host_log(s.as_ptr()) }
 }
 
+/// A line in the shim's timing log (MDPLAY_LOG_TIMING, with MDPLAY_LOG_FILE); nothing when it is
+/// off. Whether it is on is [`timing_on`].
+pub fn timing(text: &str) {
+    let s = c(text);
+    unsafe { mdp_host_timing(s.as_ptr()) }
+}
+
+/// Whether the timing log is on (MDPLAY_LOG_TIMING set and not empty), read once.
+pub fn timing_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MDPLAY_LOG_TIMING").is_some_and(|v| !v.is_empty()))
+}
+
 /// The shim replaced by plain state, so the UI can be tested with no foobar2000 and no window. The
 /// functions have the shim's names and signatures, so a change to the C ABI that is not mirrored
 /// in the wrappers above fails to compile under test. State is per test thread.
@@ -1188,11 +1249,79 @@ pub mod fake {
         pub dui_fails: Vec<String>,
         /// The hosted instances the fake holds: handle and GUID.
         pub dui_live: Vec<(u32, String)>,
-        /// What the visualisation stream gives (D-040): bins, peaks, rate; None while it has
-        /// nothing.
-        pub vis: Option<(Vec<f32>, [f32; 2], u32)>,
+        /// The audio the visualizer reads (D-144): played round and round, `per_read` frames a
+        /// read; None while there is nothing.
+        pub vis: Option<FakeVis>,
         /// Everything the UI asked of the host, as readable strings.
         pub calls: Vec<String>,
+    }
+
+    /// The fake's visualizer audio: interleaved samples read in turn, a loop.
+    #[derive(Clone, Debug, Default)]
+    pub struct FakeVis {
+        pub samples: Vec<f32>,
+        pub rate: u32,
+        pub channels: usize,
+        pub per_read: usize,
+        pub at: usize,
+        pub track: u32,
+        pub epoch: u32,
+        /// Said with the next read, then cleared.
+        pub gap: bool,
+        /// The tap is first in the chain: a read before the DSP chain is the tap's.
+        pub tap_live: bool,
+        /// A first read gives a fifth of a second, as the shim.s does after a start.
+        pub started: bool,
+    }
+
+    impl FakeVis {
+        /// A stereo sine at `db` dBFS of `hz`, a 60th of a second a read (one second, looped).
+        pub fn tone(hz: f64, db: f64) -> FakeVis {
+            let rate = 48_000;
+            let n = rate as usize;
+            let a = 10f64.powf(db / 20.0);
+            let samples = (0..n)
+                .flat_map(|j| {
+                    let v = (a * (2.0 * std::f64::consts::PI * hz * j as f64 / rate as f64).sin())
+                        as f32;
+                    [v, v]
+                })
+                .collect();
+            FakeVis::of(samples, rate, 2)
+        }
+
+        /// White noise, its left channel peaking at `l`, its right at `r`: every bar up.
+        pub fn noise(l: f32, r: f32) -> FakeVis {
+            let mut s = 0x2545_f491_u32;
+            let mut next = || {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                s as f32 / u32::MAX as f32 * 2.0 - 1.0
+            };
+            let samples = (0..48_000).flat_map(|_| [next() * l, next() * r]).collect();
+            FakeVis::of(samples, 48_000, 2)
+        }
+
+        /// Silence, stereo.
+        pub fn silence() -> FakeVis {
+            FakeVis::of(vec![0.0; 9600], 48_000, 2)
+        }
+
+        pub fn of(samples: Vec<f32>, rate: u32, channels: usize) -> FakeVis {
+            FakeVis {
+                samples,
+                rate,
+                channels,
+                per_read: rate as usize / 60,
+                at: 0,
+                track: 1,
+                epoch: 1,
+                gap: false,
+                tap_live: false,
+                started: false,
+            }
+        }
     }
 
     /// A stopped player with three playback orders and an empty active playlist.
@@ -2266,25 +2395,54 @@ pub mod fake {
     pub unsafe fn mdp_host_dui_owns(_wnd: usize) -> i32 {
         0
     }
-    pub unsafe fn mdp_host_vis_read(
-        bins: *mut f32,
+    pub unsafe fn mdp_host_vis_pcm(
+        out: *mut f32,
         cap: i32,
-        peaks: *mut f32,
-        rate: *mut u32,
+        source: i32,
+        info: *mut super::RawVisPcm,
     ) -> i32 {
         with(|h| {
             h.calls.push("vis_read".to_string());
-            let Some((b, p, r)) = &h.vis else {
+            let Some(v) = &mut h.vis else {
                 return 0;
             };
-            let n = b.len().min(cap.max(0) as usize);
-            unsafe {
-                std::ptr::copy_nonoverlapping(b.as_ptr(), bins, n);
-                *peaks = p[0];
-                *peaks.add(1) = p[1];
-                *rate = *r;
+            let tap = source == 1 && v.tap_live;
+            let flags = u32::from(v.gap) | if tap { 2 } else { 0 } | if v.tap_live { 4 } else { 0 };
+            v.gap = false;
+            let ch = v.channels.max(1);
+            let want = if v.started {
+                v.per_read
+            } else {
+                v.rate as usize / 5
+            };
+            v.started = true;
+            let frames = want.min(cap.max(0) as usize / ch);
+            let len = v.samples.len() / ch;
+            if len == 0 || frames == 0 {
+                return 0;
             }
-            n as i32
+            for f in 0..frames {
+                let at = (v.at + f) % len;
+                for c in 0..ch {
+                    // SAFETY: frames * ch <= cap.
+                    unsafe { *out.add(f * ch + c) = v.samples[at * ch + c] };
+                }
+            }
+            v.at = (v.at + frames) % len;
+            unsafe {
+                *info = super::RawVisPcm {
+                    rate: v.rate,
+                    channels: ch as u32,
+                    mask: if ch == 2 { 3 } else { 4 },
+                    frames: frames as u32,
+                    track: v.track,
+                    epoch: v.epoch,
+                    flags,
+                    rg_scale: 1.0,
+                    track_time: 0.0,
+                };
+            }
+            frames as i32
         })
     }
     pub unsafe fn mdp_host_vis_close() {
@@ -2601,6 +2759,7 @@ pub mod fake {
             .into_owned();
         with(|h| h.calls.push(format!("log {t}")));
     }
+    pub unsafe fn mdp_host_timing(_text: *const c_char) {}
 }
 
 #[cfg(test)]

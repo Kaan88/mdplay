@@ -1201,6 +1201,8 @@ Known: the stream's resolution makes the lowest bars pairs of equal height (a bi
 
 Would overturn it: the owner wanting a finer bass (a larger FFT, a few more microseconds a frame),
 a separate peak meter element, different ranges, or the cost while playing growing past the budget.
+Replaced by D-141, D-144 and D-145 (its data, its read and its bands and column; its motion and look stand).
+
 
 ## D-041. No WebView element of mdplay's own; foobar2000's WebView2 panel is hosted instead
 
@@ -2671,3 +2673,87 @@ a cost the owner does not accept (a faster FFT, D-141).
 
 Would change it: the documents' own values differing from these (then the test is corrected to
 them), or the owner wanting the page's hiresTI DR back.
+
+## D-144. The visualizer reads every sample heard once, by timestamp, and analyses off the main thread
+
+**2026-11-29.** Phase 2 of the visualizer, on D-140's facts. Replaces D-040's read
+(`mdp_host_vis_read`: foobar2000's own 2048-point spectrum and the peaks of the last 1/30 s).
+
+- **The read** (`mdp_host_vis_pcm`, `vis.cpp`): each frame while the pane shows and it plays, the
+  audio from where the last read ended to the stream's "now", in frames of its rate
+  (`pure.h` `vis_plan`): a first read, or one after the clock went back (a seek, a start),
+  starts 0.2 s before now (the analysis's window), not before 0; a last read more than 2.5 s back
+  (the stream keeps about 3) or more than the buffer holds keeps the newest and says a gap. The
+  frames come as floats, the playing track's ReplayGain scale divided out (D-141), with the rate,
+  channels, channel mask, a track counter (each new track) and an epoch (each seek, stop or
+  restart, from the play callbacks), and the track's position at the first frame. A read costs
+  under a microsecond of foobar2000's (D-140).
+- **The worker** (`vispro/worker.rs`): one thread of mdplay's own, started at the first read
+  (never at start: nothing is added to `ui_init`), parked on a condition variable while nothing
+  comes, its body under `catch_unwind`. The main thread copies each read into the worker's inbox
+  and takes the latest output; nothing is allocated per frame once the buffers have their size.
+  Tests and shots run the engine inline.
+- **The stream is still let go at rest** (D-040's rule): a resume reads on from where the last
+  read ended when the audio is still there, and says a gap otherwise.
+- **What a figure covers**: a new track starts the meter again; a seek, a gap, or a track picked
+  up after its first half second marks it partial (D-143).
+
+Measured (testbed, the Spectrum shown, `measure.ps1 -Seconds 20`, the silent file; before is
+`main` 9aa36ee): stopped 0 ms against 0, playing 2.66% against 1.41% (the 60 analyses a second
+on the worker: D-142's 1.2%), paused 31 ms against 16, playing minimized 109 ms against 62,
+stopped minimized 0 against 0; private memory 23.9 MiB playing against 22.4. Latency (a 24-bit
+file of digital silence with a one-sample click of 16 LSB, -114 dBFS, a second): the click was
+shown 15.4 to 29.1 ms after the stream's clock passed it, under two of the pane's 16 ms frames;
+one frame of it is the worker's (the frame takes the output of the read before).
+
+Would change it: a worker that falls behind on a slow machine (then fewer analyses a second), or
+the owner wanting the stream held while paused.
+
+## D-145. The pane's views: bars and a loudness column, each frame painting only what changed
+
+**2026-11-29.** Phase 3. Replaces D-040's bands and its right column; D-040's motion and look
+stand as the default style.
+
+- **Views over one analysis** (`spectrum/view.rs`): the main view (Bars, Spectrogram) and the
+  column (Loudness, Peaks, none) are each a `View` (`paint`, `changed`) in a static list, drawn
+  from one `Scene` (the levels, the output, the figures shown, the settings, the spectrogram's
+  picture, a note). Another view is another entry.
+- **The bars** are D-040's: 48 from 30 Hz to 16 kHz, -72 to -12 dB, now of band power in dBFS
+  (D-142), the same motion; the labels where they fall on the scale.
+- **The loudness column** takes the L and R meters' place (the owner's answer 3; Peaks stays a
+  setting): two bars, M and S on -46 to -6 LUFS (the page's scale) with D-040's meter motion,
+  an optional target line, and the figures M, S, I, LRA and a badge (DR14, or PSR and the track's
+  true peak). The figures are the measured values, refreshed ten times a second (faster cannot be
+  read, and each is text to draw); what was not heard whole is muted with a tilde.
+- **A frame paints what changed**: the bars that moved, from the lowest of their old and new
+  tops and caps to the highest; the column when its bars moved or its figures were refreshed;
+  the whole pane when the note changed. That rectangle, out to whole device pixels, is painted
+  (clipped) and sent; the picture is the same as a whole paint's (the test of D-040 holds).
+- **The source's note**: with Before DSP chosen and no tap live, "After DSP: add mdplay tap first
+  in the DSP chain to see before it" over the plot (D-141).
+
+Frame time (shot runner, warm paint of the whole window, release): `spectrum` 1.01 ms,
+`-light` 1.01, `-cards` 1.52, `-150` 2.24, `-still` 0.93, `-peaks` 1.04, `-partial` 1.00,
+`-psr-grid` 1.02, `-note` 0.99.
+
+Would change it: the owner wanting the figures faster, or the L and R meters back by default.
+
+## D-146. The spectrogram: a column a device pixel, a row a device pixel, colours from a table
+
+**2026-11-29.** Phase 4.
+
+- The analysis makes a column every `rate / px_per_s` samples exactly (60 a second by default), so
+  the time axis is true and is labelled (seconds back from now); each row is a log-spaced band of
+  the frequency range, one device pixel high, top high, as band power (D-142) in half-dB bytes.
+- The picture (`spectrum/spectrogram.rs`) keeps the bytes and their pixels at the plot's device
+  size, the newest column at the right; new columns move each row left (a `copy_within`) and
+  are coloured through a 256-entry table made from the palette (Accent: the page to the accent to
+  white; Spek, Fire, Ice, Mono), the range (-120 to -20 dBFS by default) and the gamma (1.2);
+  a new table recolours the picture from its bytes without analysing again. A new plot size
+  starts it empty and asks the analysis for as many rows. Pause freezes it, stop leaves it.
+- A frame with new columns paints the plot; one without, nothing.
+
+Frame time: `spectrogram` 1.02 ms, the palettes 0.97 to 0.98, `-light` 0.98, `-150` 2.06.
+
+Would change it: the owner wanting a frequency range of its own for the spectrogram, or columns
+kept across a resize.

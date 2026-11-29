@@ -63,7 +63,7 @@ fn analyses_come_at_their_rate_by_the_samples() {
     let rate = 48_000;
     let mut e = Engine::new(cfg());
     e.feed(&pcm(&signal::sine(rate, 2.0, 440.0, -10.0, 2), rate, 1, 1));
-    assert_eq!(e.output().analyses, 200);
+    assert_eq!(e.output().analyses, 120);
 }
 
 #[test]

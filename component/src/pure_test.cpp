@@ -1056,6 +1056,40 @@ static void check_theme_cycle() {
     CHECK(theme_cycle(false, false).empty());
 }
 
+// The visualizer's reads (D-144): a first read and a clock gone back start again a lead before
+// now, not before 0; reads follow on from the last, sample for sample; one too far back, or more
+// than the cap, keeps the newest and marks a gap; no rate, a clock that is not a number or no room
+// read nothing. The samples are scaled, and what is not a number is 0.
+static void check_vis_plan() {
+    const uint32_t r = 48000;
+    vis_window w = vis_plan(false, 0, 1.0, r, 9600, 120000, 100000);
+    CHECK(w.restart && !w.gap && w.start == 48000 - 9600 && w.frames == 9600);
+    w = vis_plan(false, 0, 0.05, r, 9600, 120000, 100000);
+    CHECK(w.restart && w.start == 0 && w.frames == 2400);
+    w = vis_plan(true, 48000, 1.0 + 800.0 / r, r, 9600, 120000, 100000);
+    CHECK(!w.restart && !w.gap && w.start == 48000 && w.frames == 800);
+    w = vis_plan(true, 48000, 1.0, r, 9600, 120000, 100000);
+    CHECK(!w.restart && w.frames == 0);
+    w = vis_plan(true, 96000, 0.5, r, 9600, 120000, 100000);  // a seek: the clock went back
+    CHECK(w.restart && !w.gap && w.start == 24000 - 9600);
+    w = vis_plan(true, 48000, 4.0, r, 9600, 120000, 100000);  // 3 s since: too far back
+    CHECK(w.gap && !w.restart && w.start == 192000 - 9600 && w.frames == 9600);
+    w = vis_plan(true, 48000, 2.0, r, 9600, 120000, 1000);    // more than the cap
+    CHECK(w.gap && w.start == 96000 - 1000 && w.frames == 1000);
+    CHECK(vis_plan(true, 0, 1.0, 0, 9600, 120000, 1000).frames == 0);
+    CHECK(vis_plan(true, 0, std::nan(""), r, 9600, 120000, 1000).frames == 0);
+    CHECK(vis_plan(true, 0, -1.0, r, 9600, 120000, 1000).frames == 0);
+    CHECK(vis_plan(true, 0, 1.0, r, 9600, 120000, 0).frames == 0);
+    const double in[] = {0.5, -1.0, std::nan(""), std::numeric_limits<double>::infinity(), 1e40};
+    float out[5] = {9, 9, 9, 9, 9};
+    vis_convert(in, 5, 2.0, out);
+    CHECK(out[0] == 1.0f && out[1] == -2.0f && out[2] == 0.0f && out[3] == 0.0f && out[4] == 0.0f);
+    vis_convert(in, 2, std::nan(""), out);
+    CHECK(out[0] == 0.0f && out[1] == 0.0f);
+    vis_convert<double>(nullptr, 2, 1.0, out);
+    CHECK(out[0] == 0.0f);
+}
+
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -1080,6 +1114,7 @@ int main() {
     check_guid_text();
     check_dui_cfgs();
     check_vis();
+    check_vis_plan();
     check_mm_order();
     check_art();
     check_opaque_decide();

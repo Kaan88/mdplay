@@ -317,19 +317,36 @@ void    mdp_host_dui_opaque(int32_t on);
 // window kept to give the keyboard back to must still be (D-057).
 int32_t mdp_host_dui_owns(void* wnd);
 
-// ---- the visualisation stream (Phase 4, D-040) ---------------------------------------------
-#define MDP_VIS_FFT     2048           // the FFT size asked for: MDP_VIS_BINS bins
-#define MDP_VIS_BINS    1024           // spectrum bins handed over at most
-#define MDP_VIS_PEAK_S  (1.0 / 30.0)   // seconds of samples the peaks are taken over
+// ---- the visualizer's audio (Phase 4, D-141, D-144) ----------------------------------------
+#define MDP_VIS_AFTER_DSP  0           // source: foobar2000's visualisation stream (after the DSP chain)
+#define MDP_VIS_BEFORE_DSP 1           // source: mdplay's tap, first in the DSP chain (D-146)
+#define MDP_VIS_GAP        1u          // flags: audio just before these frames was missed
+#define MDP_VIS_TAP        2u          // flags: these frames came from the tap (before the DSP chain)
+#define MDP_VIS_TAP_LIVE   4u          // flags: the tap is first in the chain and running
+#define MDP_VIS_TAP_LATE   8u          // flags: the tap is in the chain, not first
 
-// Main thread. The spectrum of what plays now (foobar2000's visualisation stream, made at the first
-// call): each bin's magnitude, 0 to 1, the loudest channel's, from 0 Hz up to half of `*rate`, into
-// `bins` (cap of them at most); the largest sample of the last MDP_VIS_PEAK_S seconds of the first
-// two channels into peaks[0] and peaks[1] (a mono track's twice), 0 to 1; the sample rate into
-// `*rate`. The bins written, or 0 with nothing to show (stopped, just started, after a seek, a
-// NULL pointer, cap <= 0), peaks and rate then 0.
-int32_t mdp_host_vis_read(float* bins, int32_t cap, float* peaks, uint32_t* rate);
-// Main thread. The stream let go (the spectrum is not shown): foobar2000 stops keeping data for it.
+// What a read of the audio heard gives with its frames.
+typedef struct mdp_vis_pcm {
+    uint32_t rate;       // frames a second
+    uint32_t channels;   // interleaved
+    uint32_t mask;       // foobar2000's channel bits (audio_chunk::channel_*)
+    uint32_t frames;     // frames written
+    uint32_t track;      // changes with each new track
+    uint32_t epoch;      // changes with each jump in the same track (a seek, a playback start)
+    uint32_t flags;      // MDP_VIS_*
+    float    rg_scale;   // the ReplayGain scale divided out of the frames (1: none)
+    double   track_time; // the track's position at the first frame, seconds
+} mdp_vis_pcm;
+
+// Main thread. The audio heard since the last call, from `source` (MDP_VIS_*_DSP; the tap's falls
+// back to the stream when the tap is not live), interleaved floats into `out` (`cap` samples at most:
+// the newest whole frames that fit, and a gap marked), with the track's ReplayGain scale divided out
+// (the owner's loudness is before ReplayGain). foobar2000's stream is made at the first call. The
+// frames written (0 with nothing new: stopped, paused, just started), `info` filled whenever it is
+// not NULL; -1 for a NULL `out` or cap <= 0.
+int32_t mdp_host_vis_pcm(float* out, int32_t cap, int32_t source, mdp_vis_pcm* info);
+// Main thread. The stream let go (the visualizer is not shown): foobar2000 stops keeping data for
+// it, and the tap stops copying.
 void    mdp_host_vis_close(void);
 
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------
@@ -397,6 +414,8 @@ void    mdp_host_layout_presets_set(const char* value);      // called when a pr
 int32_t mdp_host_layout_file_dialog(int32_t save, char* buf, int32_t cap);
 
 void    mdp_host_log(const char* text);                     // foobar2000 console
+// A line in the timing log (MDPLAY_LOG_TIMING, with MDPLAY_LOG_FILE), nothing when it is off.
+void    mdp_host_timing(const char* text);
 void    mdp_host_shutdown(void);                            // releases cached service refs (call after mdp_ui_shutdown)
 
 #ifdef __cplusplus

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 221] = [
+const NAMES: [&str; 232] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -204,6 +204,17 @@ const NAMES: [&str; 221] = [
     "spectrum-cards",
     "spectrum-150",
     "spectrum-still",
+    "spectrum-peaks",
+    "spectrum-partial",
+    "spectrum-psr-grid",
+    "spectrum-note",
+    "spectrogram",
+    "spectrogram-spek",
+    "spectrogram-fire",
+    "spectrogram-ice",
+    "spectrogram-mono",
+    "spectrogram-light",
+    "spectrogram-150",
     "toolbar-menu",
     "toolbar-menu-empty",
     "toolbar-menu-default",
@@ -272,17 +283,53 @@ fn host(playing: Option<(f64, f64, bool)>) {
     }
 }
 
-/// Half an FFT of 2048 at 44.1 kHz shaped like a track: loud in the bass, falling off toward the
-/// top, with a few peaks; `gain` scales it.
-fn track_bins(gain: f32) -> Vec<f32> {
-    (0..1024)
-        .map(|i| {
-            let hz = (i as f32 + 0.5) * 22_050.0 / 1024.0;
-            let tilt = -16.0 - 5.5 * (hz / 60.0).max(1.0).log2();
-            let ripple = 6.0 * (hz.ln() * 5.3).sin() + 4.0 * (hz.ln() * 13.1).cos();
-            gain * 10f32.powf((tilt + ripple) / 20.0)
-        })
-        .collect()
+/// A second of stereo audio at 48 kHz shaped like a track: pink noise falling off toward the top,
+/// a bass line and a few tones over it, the left a little louder; `gain` scales it. Fed to the
+/// visualizer as the fake's audio (D-144).
+fn track_pcm(gain: f32) -> fake::FakeVis {
+    use crate::vispro::signal;
+    let rate = 48_000;
+    let mut s = signal::pink(rate, 1.0, 2, 0.5 * gain as f64, 21);
+    for (hz, db) in [
+        (55.0, -14.0),
+        (110.0, -18.0),
+        (440.0, -24.0),
+        (1760.0, -30.0),
+        (5200.0, -38.0),
+    ] {
+        let t = signal::sine(rate, 1.0, hz, db + 20.0 * (gain as f64).log10(), 2);
+        for (a, b) in s.iter_mut().zip(t) {
+            *a += b;
+        }
+    }
+    for f in s.as_chunks_mut::<2>().0 {
+        f[1] *= 0.88;
+    }
+    fake::FakeVis::of(s, rate, 2)
+}
+
+/// Four seconds at 48 kHz of a log sweep from 100 Hz to 10 kHz at -18 dBFS over the track at a
+/// third of its level: a line rising straight on the spectrogram's log scale, over the track's
+/// lines and noise.
+fn sweep_pcm() -> fake::FakeVis {
+    let rate = 48_000;
+    let mut v = track_pcm(0.3);
+    let n = rate as usize * 4;
+    let (f0, f1) = (100.0_f64, 10_000.0_f64);
+    let k = (f1 / f0).ln() / 4.0;
+    let a = 10f64.powf(-18.0 / 20.0);
+    let len = v.samples.len() / 2;
+    let mut s = Vec::with_capacity(n * 2);
+    for j in 0..n {
+        let t = j as f64 / rate as f64;
+        let phase = 2.0 * std::f64::consts::PI * f0 * ((k * t).exp() - 1.0) / k;
+        let x = (a * phase.sin()) as f32;
+        let at = (j % len) * 2;
+        s.push(v.samples[at] + x);
+        s.push(v.samples[at + 1] + x);
+    }
+    v.samples = s;
+    v
 }
 
 fn new_app(w: u32, h: u32, scale: f32) -> App {
@@ -2961,43 +3008,183 @@ fn render_every_shot() {
     hover_at(&mut a, spectrum.cx(), spectrum.cy());
     shot("dui-edit-menu", &mut a);
 
-    // mdplay's own spectrum and peak meter (D-040), its tab the one showing: a track's spectrum,
-    // louder a moment ago, so the caps hold above the bars and the meters' above theirs; Light,
-    // Cards, at 150%; and at rest (stopped), the caps on the floor.
-    let spectrum =
-        |look: &dyn Fn(&mut crate::look::Look), w: u32, h: u32, scale: f32, play: bool| {
-            host(play.then_some((61.0, 245.0, false)));
-            grouped_playlist(&[14, 15, 16], 15, 12);
-            let mut a = new_app(w, h, scale);
-            set_look(&mut a, look);
-            let mut l = Layout::default_layout();
-            let (path, i) = l
-                .stack_of(crate::spectrum::ELEMENT)
-                .expect("a Spectrum tab");
-            assert!(l.set_active(&path, i));
-            a.set_layout(l);
-            a.refresh();
-            a.paint();
-            for (frames, gain, peaks) in [(8, 1.0, [0.92, 0.81]), (5, 0.35, [0.55, 0.48])] {
-                fake::with(|h| h.vis = Some((track_bins(gain), peaks, 44_100)));
-                for _ in 0..frames {
-                    a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
-                    a.frame_due();
-                    a.paint();
-                }
+    // mdplay's own visualizer (D-040, D-141), its tab the one showing: a track heard for 8 s (the
+    // loudness column's figures), then louder a moment ago, so the caps hold above the bars and
+    // the meters' above theirs; Light, Cards, at 150%; and at rest (stopped), the caps on the
+    // floor and no figures.
+    let spectrum = |look: &dyn Fn(&mut crate::look::Look),
+                    vis: &dyn Fn(&mut crate::spectrum::settings::VisSettings),
+                    feed: &dyn Fn(&mut App),
+                    w: u32,
+                    h: u32,
+                    scale: f32,
+                    play: bool| {
+        host(play.then_some((61.0, 245.0, false)));
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        let mut a = new_app(w, h, scale);
+        set_look(&mut a, look);
+        vis(&mut a.look.vis);
+        a.apply_vis_look();
+        let mut l = Layout::default_layout();
+        let (path, i) = l
+            .stack_of(crate::spectrum::ELEMENT)
+            .expect("a Spectrum tab");
+        assert!(l.set_active(&path, i));
+        a.set_layout(l);
+        a.refresh();
+        a.paint();
+        if play {
+            feed(&mut a);
+        }
+        for (frames, gain) in [(8, 1.0), (5, 0.35)] {
+            fake::with(|h| h.vis = Some(track_pcm(gain)));
+            for _ in 0..frames {
+                a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+                a.frame_due();
+                a.paint();
             }
-            a
-        };
-    let mut a = spectrum(&|_| {}, 1100, 700, 1.0, true);
+        }
+        a
+    };
+    // 8 s of the track, half a second a read.
+    let heard = |a: &mut App| {
+        fake::with(|h| {
+            let mut v = track_pcm(0.7);
+            v.per_read = 24_000;
+            h.vis = Some(v);
+        });
+        for _ in 0..16 {
+            a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+            a.frame_due();
+        }
+        a.paint();
+    };
+    let none = |_: &mut crate::spectrum::settings::VisSettings| {};
+    let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, true);
     shot("spectrum", &mut a);
-    let mut a = spectrum(&|l| l.base.scheme = Scheme::Light, 1100, 700, 1.0, true);
+    let mut a = spectrum(
+        &|l| l.base.scheme = Scheme::Light,
+        &none,
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
     shot("spectrum-light", &mut a);
-    let mut a = spectrum(&|l| l.depth = Depth::Cards, 1100, 700, 1.0, true);
+    let mut a = spectrum(
+        &|l| l.depth = Depth::Cards,
+        &none,
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
     shot("spectrum-cards", &mut a);
-    let mut a = spectrum(&|_| {}, 1650, 1050, 1.5, true);
+    let mut a = spectrum(&|_| {}, &none, &heard, 1650, 1050, 1.5, true);
     shot("spectrum-150", &mut a);
-    let mut a = spectrum(&|_| {}, 1100, 700, 1.0, false);
+    let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, false);
     shot("spectrum-still", &mut a);
+    // D-040's peak meters in the column instead (a setting).
+    use crate::spectrum::settings::{Badge, Column, Mode, Palette};
+    let mut a = spectrum(
+        &|_| {},
+        &|s| s.column = Column::Peaks,
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    shot("spectrum-peaks", &mut a);
+    // A seek in the middle: the track's figures are partial, muted with a tilde (D-143).
+    let seek = |a: &mut App| {
+        heard(a);
+        fake::with(|h| h.vis.as_mut().unwrap().epoch = 2);
+        for _ in 0..16 {
+            a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+            a.frame_due();
+        }
+        a.paint();
+    };
+    let mut a = spectrum(&|_| {}, &none, &seek, 1100, 700, 1.0, true);
+    shot("spectrum-partial", &mut a);
+    // The badge as PSR and true peak, with a target line at -14 LUFS; and the grid with 80 bars.
+    let mut a = spectrum(
+        &|_| {},
+        &|s| {
+            s.badge = Badge::PsrTp;
+            s.target = Some(-14.0);
+            s.grid = true;
+            s.bars = 80;
+        },
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    shot("spectrum-psr-grid", &mut a);
+    // Before DSP asked for, no tap in the chain: it reads after DSP and says so (D-141).
+    let mut a = spectrum(
+        &|_| {},
+        &|s| s.source = crate::host::VisSource::BeforeDsp,
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    shot("spectrum-note", &mut a);
+    // The spectrogram (D-146): 12 s of a sweep over the track, filling the plot, in each palette;
+    // Light; at 150%.
+    let swept = |a: &mut App| {
+        fake::with(|h| {
+            let mut v = sweep_pcm();
+            v.per_read = 12_000;
+            h.vis = Some(v);
+        });
+        for _ in 0..48 {
+            a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+            a.frame_due();
+        }
+        a.paint();
+    };
+    for (name, p) in [
+        ("spectrogram", Palette::Accent),
+        ("spectrogram-spek", Palette::Spek),
+        ("spectrogram-fire", Palette::Fire),
+        ("spectrogram-ice", Palette::Ice),
+        ("spectrogram-mono", Palette::Mono),
+    ] {
+        let mut a = spectrum(
+            &|_| {},
+            &|s| {
+                s.mode = Mode::Spectrogram;
+                s.palette = p;
+            },
+            &swept,
+            1100,
+            700,
+            1.0,
+            true,
+        );
+        shot(name, &mut a);
+    }
+    let spec = |s: &mut crate::spectrum::settings::VisSettings| s.mode = Mode::Spectrogram;
+    let mut a = spectrum(
+        &|l| l.base.scheme = Scheme::Light,
+        &spec,
+        &swept,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    shot("spectrogram-light", &mut a);
+    let mut a = spectrum(&|_| {}, &spec, &swept, 1650, 1050, 1.5, true);
+    shot("spectrogram-150", &mut a);
 
     // The toolbar's own menu (D-045): a right click on Play, of a toolbar without Previous and
     // Random, its "Replace with" open on them; a right click on its empty part (Add, Reset).

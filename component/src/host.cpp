@@ -1546,6 +1546,8 @@ MDP_CATCH(-1)
 }
 void mdp_host_log(const char* text) { MDP_TRY console::info(text); MDP_CATCH_VOID
 }
+void mdp_host_timing(const char* text) { MDP_TRY if (text) mdplay_timing("%s", text); MDP_CATCH_VOID
+}
 void mdp_host_shutdown(void) { MDP_TRY
 	// A posted completion then finds a newer generation and does nothing, and a running build is
 	// aborted so foobar2000's shutdown does not wait on it.
@@ -1575,9 +1577,9 @@ namespace {
 				flag_on_playback_time | flag_on_volume_change | flag_on_playback_dynamic_info_track | flag_on_playback_edited;
 		}
 		void on_playback_starting(play_control::t_track_command, bool) override {}
-		void on_playback_new_track(metadb_handle_ptr) override { mdp_ui_event(MDP_EV_NEW_TRACK, 0); }
-		void on_playback_stop(play_control::t_stop_reason r) override { mdp_ui_event(MDP_EV_STOP, (double)r); }
-		void on_playback_seek(double t) override { mdp_ui_event(MDP_EV_SEEK, t); }
+		void on_playback_new_track(metadb_handle_ptr t) override { mdplay_vis_new_track(t); mdp_ui_event(MDP_EV_NEW_TRACK, 0); }
+		void on_playback_stop(play_control::t_stop_reason r) override { mdplay_vis_stop(); mdp_ui_event(MDP_EV_STOP, (double)r); }
+		void on_playback_seek(double t) override { mdplay_vis_seek(); mdp_ui_event(MDP_EV_SEEK, t); }
 		void on_playback_pause(bool p) override { mdp_ui_event(MDP_EV_PAUSE, p ? 1 : 0); }
 		// The same item, its info or its stream title changed (a tag write, the play count, a
 		// radio stream's title): the rows are re-read, and nothing treats it as a new track (D-050).

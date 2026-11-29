@@ -700,6 +700,56 @@ inline void vis_peaks(const T* data, size_t frames, unsigned channels, float out
     }
 }
 
+// ---- the visualizer's audio (D-144) ------------------------------------------------------------
+
+// Where the next read of the visualisation stream starts and how many frames it takes, in frames
+// of the stream's clock (seconds times the rate). `have`: a read was made since the stream's
+// clock last started, ending at frame `last_end`. `now`: the clock, seconds. A clock behind the
+// last read, or no last read, starts again `lead` frames before now (not before 0); a last read
+// further back than `back` frames, or more frames than `cap`, keeps only the newest and marks a
+// gap. Nothing to read: frames 0.
+struct vis_window {
+    int64_t start = 0;
+    int64_t frames = 0;
+    bool restart = false;
+    bool gap = false;
+};
+inline vis_window vis_plan(bool have, int64_t last_end, double now, uint32_t rate, int64_t lead,
+                           int64_t back, int64_t cap) {
+    vis_window w;
+    if (rate == 0 || !(now == now) || now < 0 || now > 1e9 || cap <= 0) return w;
+    const int64_t now_f = static_cast<int64_t>(now * rate);
+    if (!have || now_f < last_end) {
+        w.restart = true;
+        w.start = now_f - lead < 0 ? 0 : now_f - lead;
+    } else if (now_f - last_end > back) {
+        w.gap = true;
+        w.start = now_f - lead < 0 ? 0 : now_f - lead;
+    } else {
+        w.start = last_end;
+    }
+    w.frames = now_f - w.start;
+    if (w.frames > cap) {
+        w.start = now_f - cap;
+        w.frames = cap;
+        if (!w.restart) w.gap = true;
+    }
+    if (w.frames < 0) w.frames = 0;
+    return w;
+}
+
+// `n` samples into `out`, each times `scale`; a sample that is not a finite number, or a scale
+// that is not, gives 0.
+template <typename T>
+inline void vis_convert(const T* in, size_t n, double scale, float* out) {
+    if (!out) return;
+    const bool ok = scale == scale && scale < 1e300 && scale > -1e300;
+    for (size_t i = 0; i < n; ++i) {
+        const double v = in ? static_cast<double>(in[i]) * (ok ? scale : 0.0) : 0.0;
+        out[i] = (v == v && v < 1e30 && v > -1e30) ? static_cast<float>(v) : 0.0f;
+    }
+}
+
 // What to do with a hosted element's window for the compositor (D-057), from what is known now:
 // `want` the backdrop is on; `marked` mdplay recorded a window it made layered; `same` that window
 // is the element's window now; `layered` the window has WS_EX_LAYERED now; `mine` its layered

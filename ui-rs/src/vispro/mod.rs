@@ -8,6 +8,7 @@ pub mod engine;
 pub mod fft;
 pub mod loudness;
 pub mod truepeak;
+pub mod worker;
 
 #[cfg(test)]
 pub mod signal;

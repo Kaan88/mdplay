@@ -895,6 +895,8 @@ impl App {
         app.lay.set_gap(app.skin.depth.split_gap());
         app.read_reduced_motion();
         app.apply_motion();
+        // The visualizer's settings are the look's (D-147).
+        app.apply_vis_look();
         // Measured at the first paint: a measure here would load the font inside `ui_init`.
         app.bar = Bar::new(&host::mm_titles());
         app.resize(w_px, h_px, scale);
@@ -1785,7 +1787,7 @@ impl App {
             edit_playlist_width: self.editing.then_some(self.edit_playlist_width),
             head_press: self.head_press,
             dui: &self.dui,
-            vis: &self.vis.levels,
+            vis: &self.vis,
             panes: &self.panes,
             playing: self.st.play.playing,
             dui_hidden: self.editing || self.look_form.is_some(),
@@ -4119,8 +4121,8 @@ struct Elems<'a> {
     /// dialog), when their panes show their names instead.
     dui: &'a dui::Hosted,
     dui_hidden: bool,
-    /// The spectrum's levels (D-040).
-    vis: &'a crate::spectrum::Levels,
+    /// The visualizer (D-040, D-141).
+    vis: &'a vis::Vis,
     /// The Album art and Now playing panes (D-076), and whether a track plays.
     panes: &'a panes::Panes,
     playing: bool,
@@ -4159,9 +4161,7 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Ski
         Some(s) if s.element == plists::ELEMENT => {
             pltabs::paint_list(p, r, el.pls, &el.pv, skin, m)
         }
-        Some(s) if s.element == crate::spectrum::ELEMENT => {
-            crate::spectrum::paint(p, r, el.vis, skin)
-        }
+        Some(s) if s.element == crate::spectrum::ELEMENT => el.vis.paint(p, r, skin),
         Some(s) if s.element == panes::ART_ELEMENT => panes::paint_art(p, r, el.panes, skin),
         Some(s) if s.element == panes::NOW_ELEMENT => {
             panes::paint_now(p, r, el.panes, el.playing, skin)

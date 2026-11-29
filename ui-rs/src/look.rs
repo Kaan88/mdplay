@@ -183,6 +183,8 @@ pub struct Look {
     /// scheme changes (D-042).
     pub colours: Vec<(&'static str, Rgb)>,
     /// Keys this version does not know, written back as they came.
+    /// The visualizer's settings (D-147), `vis-*` keys.
+    pub vis: crate::spectrum::settings::VisSettings,
     extra: Vec<(String, String)>,
 }
 
@@ -218,6 +220,7 @@ impl Default for Look {
             status: StatusLook::default(),
             custom: theme::ACCENT,
             colours: Vec::new(),
+            vis: Default::default(),
             extra: Vec::new(),
         }
     }
@@ -289,6 +292,7 @@ impl Look {
         for (name, c) in &self.colours {
             pairs.push((format!("{COLOUR_KEY}{name}"), hex(*c)));
         }
+        self.vis.write(&mut pairs);
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
     }
@@ -368,6 +372,9 @@ impl Look {
                 }
             }
             _ => {
+                if let Some(k) = key.strip_prefix("vis-") {
+                    return self.vis.read(k, value);
+                }
                 let Some(name) = key.strip_prefix(COLOUR_KEY) else {
                     return false;
                 };

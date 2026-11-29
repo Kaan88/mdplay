@@ -18,7 +18,7 @@ mod spectrum;
 mod test_clipboard;
 mod theme;
 mod ui;
-// Phase 1 of the visualizer: the engine is built and tested before the pane uses it.
+// The settings (D-147) use the rest of what it offers.
 #[allow(dead_code)]
 mod vispro;
 mod warm;

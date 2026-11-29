@@ -1,0 +1,86 @@
+use super::*;
+use crate::vispro::signal;
+
+fn piece(samples: usize) -> Piece {
+    Piece {
+        samples,
+        rate: 48_000,
+        channels: 2,
+        mask: 3,
+        track: 1,
+        epoch: 1,
+        gap: false,
+        track_time: 0.0,
+    }
+}
+
+fn cfg() -> Config {
+    Config {
+        rows: 50,
+        ..Config::default()
+    }
+}
+
+/// Takes until the worker has caught up with `analyses`, for up to 5 s.
+fn settle(w: &mut Worker, out: &mut Output, cols: &mut Vec<u8>, analyses: u64) {
+    let t = std::time::Instant::now();
+    while out.analyses < analyses && t.elapsed().as_secs() < 5 {
+        w.take(out, cols);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn the_thread_starts_at_the_first_piece_and_gives_what_the_engine_inline_gives() {
+    let s = signal::pink(48_000, 2.0, 2, 1.0, 4);
+    let mut w = Worker::new(cfg());
+    assert!(!w.has_thread(), "nothing before audio comes");
+    let (mut out, mut cols) = (Output::default(), Vec::new());
+    assert!(!w.take(&mut out, &mut cols));
+    let mut inline = Worker::inline(cfg());
+    for chunk in s.chunks(1600) {
+        w.push(piece(chunk.len()), chunk);
+        inline.push(piece(chunk.len()), chunk);
+    }
+    assert!(w.has_thread());
+    let (mut want, mut want_cols) = (Output::default(), Vec::new());
+    inline.take(&mut want, &mut want_cols);
+    settle(&mut w, &mut out, &mut cols, want.analyses);
+    assert_eq!(out.analyses, want.analyses);
+    assert_eq!(out.bands, want.bands);
+    assert_eq!(out.meter, want.meter);
+    assert_eq!(cols, want_cols, "every column, in order");
+    assert!(!w.take(&mut out, &mut cols), "nothing new since");
+}
+
+#[test]
+fn a_configuration_reaches_the_thread_and_dropping_the_worker_ends_it() {
+    let s = signal::sine(48_000, 0.5, 1000.0, -20.0, 2);
+    let mut w = Worker::new(cfg());
+    w.push(piece(s.len()), &s);
+    let mut c = cfg();
+    c.bars = 12;
+    w.set_config(c);
+    w.push(piece(s.len()), &s);
+    let (mut out, mut cols) = (Output::default(), Vec::new());
+    let t = std::time::Instant::now();
+    while out.bands.len() != 12 && t.elapsed().as_secs() < 5 {
+        w.take(&mut out, &mut cols);
+        std::thread::yield_now();
+    }
+    assert_eq!(out.bands.len(), 12);
+    drop(w);
+}
+
+#[test]
+fn silence_empties_the_bars() {
+    let s = signal::sine(48_000, 0.5, 1000.0, -20.0, 2);
+    let mut w = Worker::inline(cfg());
+    w.push(piece(s.len()), &s);
+    let (mut out, mut cols) = (Output::default(), Vec::new());
+    w.take(&mut out, &mut cols);
+    assert!(out.bands.iter().any(|b| *b > -30.0));
+    w.silence();
+    w.take(&mut out, &mut cols);
+    assert!(out.bands.iter().all(|b| *b <= -199.0));
+}

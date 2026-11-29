@@ -80,7 +80,7 @@ impl Default for Config {
 }
 
 pub const DEFAULT_FFT: usize = 8192;
-pub const DEFAULT_ANALYSES: u32 = 100;
+pub const DEFAULT_ANALYSES: u32 = 60;
 /// The sizes offered.
 pub const FFT_SIZES: [usize; 4] = [2048, 4096, 8192, 16384];
 /// The largest transform at any rate.
