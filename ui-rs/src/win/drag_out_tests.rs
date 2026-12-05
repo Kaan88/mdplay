@@ -16,6 +16,12 @@ thread_local! {
     /// Where the fake pointer is over mdplay's own surface, for `over_fake`.
     static OVER: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     static POSTED_CLOSE: Cell<usize> = const { Cell::new(0) };
+    static RECAPTURES: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn recapture() -> bool {
+    RECAPTURES.set(RECAPTURES.get() + 1);
+    true
 }
 
 pub(super) fn post_close(_: HWND) {
@@ -602,4 +608,20 @@ fn a_handback_cannot_restore_capture_after_the_button_comes_up() {
     ));
     assert!(restore_capture(|| true, || true));
     assert!(!restore_capture(|| true, || false));
+}
+
+#[test]
+fn a_held_handback_cannot_recapture_after_the_app_drag_ended() {
+    dragging();
+    let mut reply = S_OK;
+    after_move_with(std::ptr::null_mut(), false, over_fake, |_, src, _| {
+        with_app(|a| a.cancel_drag());
+        OVER.set(Some((20, 80)));
+        reply = ask(src, false, MK_LBUTTON);
+        (reply, DROPEFFECT_NONE)
+    });
+    assert_eq!(reply, DRAGDROP_S_CANCEL);
+    assert_eq!(RECAPTURES.get(), 0);
+    assert!(!with_app(|a| a.row_dragging()).unwrap());
+    teardown();
 }

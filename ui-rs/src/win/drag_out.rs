@@ -516,8 +516,9 @@ fn release_mouse(hwnd: HWND) {
 }
 
 fn recapture(hwnd: HWND) -> bool {
+    #[cfg(test)]
     if hwnd.is_null() {
-        return cfg!(test);
+        return tests::recapture();
     }
     if unsafe { IsWindow(hwnd) } == 0 {
         return false;
