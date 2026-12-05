@@ -18,6 +18,23 @@ fn frequencies_sit_on_a_log_scale_from_30_hz_to_16_khz() {
 }
 
 #[test]
+fn narrow_frequency_range_keeps_the_label_at_its_true_position() {
+    let s = settings::VisSettings {
+        lo_hz: 999.0,
+        hi_hz: 1001.0,
+        ..Default::default()
+    };
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 600.0, 300.0),
+        48,
+        settings::Column::None,
+    )
+    .unwrap();
+    let fraction = (view::freq_x(&g, &s, 1000.0) - g.plot.x) / g.plot.w;
+    assert!((fraction - 0.5).abs() < 0.002, "{fraction}");
+}
+
+#[test]
 fn a_magnitude_is_read_in_decibels_between_the_floor_and_the_top() {
     for nothing in [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert_eq!(db_level(nothing, FLOOR_DB, TOP_DB), 0.0, "{nothing}");

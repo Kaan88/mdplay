@@ -127,7 +127,7 @@ impl Picture {
             return false;
         }
         self.key = Some(key);
-        let span = (key.top - key.floor).max(1.0);
+        let span = (key.top - key.floor).max(f32::MIN_POSITIVE);
         let gamma = if key.gamma.is_finite() {
             key.gamma.clamp(0.2, 5.0)
         } else {

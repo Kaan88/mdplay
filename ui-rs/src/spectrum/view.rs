@@ -127,7 +127,10 @@ fn radius(skin: &Skin) -> f32 {
 /// Where frequency `hz` sits across the plot.
 pub fn freq_x(g: &Geom, s: &VisSettings, hz: f32) -> f32 {
     let lo = s.lo_hz.max(1.0);
-    let hi = s.hi_hz.max(lo * 1.01);
+    let hi = s.hi_hz;
+    if !hi.is_finite() || hi <= lo {
+        return g.plot.x;
+    }
     let t = ((hz / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
     g.plot.x + t * g.plot.w
 }

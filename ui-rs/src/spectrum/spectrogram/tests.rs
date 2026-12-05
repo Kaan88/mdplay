@@ -5,6 +5,19 @@ fn skin() -> Skin {
 }
 
 #[test]
+fn narrow_db_range_reaches_the_selected_ceiling_colour() {
+    let s = VisSettings {
+        spec_floor_db: -80.5,
+        spec_top_db: -80.0,
+        ..Default::default()
+    };
+    let mut p = Picture::default();
+    p.resize(1, 1);
+    p.add(&[crate::vispro::engine::db_byte(-80.0)], 1, &s, &skin());
+    assert_eq!(&p.image.as_ref().unwrap().pixels[..3], &[255, 255, 255]);
+}
+
+#[test]
 fn a_new_size_starts_empty_and_columns_come_in_at_the_right() {
     let s = VisSettings::default();
     let mut p = Picture::default();
