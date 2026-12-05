@@ -657,3 +657,28 @@ fn an_error_inside_foobar2000_is_said_as_one_not_as_a_lock() {
     a.edit_done(EditKind::Remove, host::Edited::Done);
     assert_ne!(a.status_text(), EDIT_FAILED);
 }
+
+#[test]
+fn only_our_remove_is_danger_even_after_menu_placement() {
+    let mut a = flat_app(5);
+    let rows = with_own_rows(
+        vec![host::CtxRow {
+            kind: host::CtxKind::Command(7),
+            depth: 0,
+            enabled: true,
+            checked: false,
+            radio: false,
+            label: "Remove".into(),
+        }],
+        false,
+    );
+    assert!(a.show_context_menu(1, rows, 1090.0, 690.0, false));
+    a.paint();
+    let menu = a.ctx.as_ref().unwrap().menu(0).unwrap();
+    assert_eq!(
+        (0..menu.items.len())
+            .filter(|&i| menu.is_danger(i))
+            .collect::<Vec<_>>(),
+        vec![1]
+    );
+}

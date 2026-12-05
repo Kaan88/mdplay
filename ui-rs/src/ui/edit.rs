@@ -73,6 +73,8 @@ pub(super) fn grouping_menu(now: crate::playlist::view::Grouping, base: u32) -> 
                 checked: *g == now,
                 // One grouping of several: the radio dot (D-063).
                 radio: true,
+                danger: false,
+
                 sep_before: k == 1,
                 access: None,
                 kind: Entry::Command(base + k as u32),
@@ -489,6 +491,8 @@ impl App {
             enabled,
             checked: false,
             radio: false,
+            danger: false,
+
             sep_before: sep,
             access: None,
             kind: Entry::Command(id),
@@ -514,6 +518,8 @@ impl App {
             enabled,
             checked: false,
             radio: false,
+            danger: false,
+
             sep_before: sep,
             access: None,
             kind: Entry::Sub(level),

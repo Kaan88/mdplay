@@ -133,6 +133,7 @@ fn pls_cmd(label: &str, enabled: bool, checked: bool, id: u32, sep: bool) -> Men
         enabled,
         checked,
         radio: false,
+        danger: false,
 
         sep_before: sep,
         access: None,
@@ -147,6 +148,7 @@ fn pls_sub(label: &str, level: Level, sep: bool) -> MenuNode {
         enabled: !level.nodes.is_empty(),
         checked: false,
         radio: false,
+        danger: false,
 
         sep_before: sep,
         access: None,

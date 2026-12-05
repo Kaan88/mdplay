@@ -3518,9 +3518,12 @@ impl App {
         y: f32,
         keyboard: bool,
     ) -> bool {
-        let Some(root) = ctxmenu::tree(&rows) else {
+        let Some(mut root) = ctxmenu::tree(&rows) else {
             return false;
         };
+        for node in &mut root.nodes {
+            node.danger = matches!(node.kind, ctxmenu::Entry::Command(pledit::OWN_REMOVE));
+        }
         let Some(cascade) =
             ctxmenu::Cascade::new(root, x, y, keyboard).map(|c| c.with_look(self.skin.menu))
         else {

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 259] = [
+const NAMES: [&str; 260] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -79,6 +79,7 @@ const NAMES: [&str; 259] = [
     "playlist-art-pending",
     "playlist-art-150",
     "playlist-menu",
+    "playlist-menu-remove-danger",
     "playlist-menu-submenu",
     "playlist-menu-keyboard",
     "playlist-menu-edge",
@@ -1760,6 +1761,10 @@ fn render_every_shot() {
         .row_rect(OWN + 3);
     hover_at(&mut a, sort.cx(), sort.cy());
     shot("playlist-menu", &mut a);
+    let remove = cascade(&a).menu(0).unwrap().row_rect(1);
+    hover_at(&mut a, remove.cx(), remove.cy());
+    frames_for(&mut a, 300);
+    shot("playlist-menu-remove-danger", &mut a);
 
     // Utilities open beside its row and its own ReplayGain open beside that: both parents lit, and
     // a row lit in the deepest menu.

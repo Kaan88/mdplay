@@ -84,6 +84,7 @@ fn cmd(label: &str, enabled: bool, checked: bool, id: u32, sep: bool) -> MenuNod
         checked,
         // A toggle's check (a pane shown, Lock dividers); a saved layout's row sets its own.
         radio: false,
+        danger: false,
 
         sep_before: sep,
         access: None,
@@ -98,6 +99,7 @@ fn sub(label: &str, level: Level, enabled: bool, sep: bool) -> MenuNode {
         enabled,
         checked: false,
         radio: false,
+        danger: false,
 
         sep_before: sep,
         access: None,
