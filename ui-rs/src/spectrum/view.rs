@@ -88,6 +88,21 @@ pub struct Spectrogram;
 pub struct Loudness;
 pub struct Peaks;
 
+/// The horizontal range of one bar, snapped and contained in the plot.
+fn bar_horizontal(g: &Geom, b: usize, count: usize, scale: f32) -> (f32, f32) {
+    let bw = g.plot.w / count as f32;
+    let x = g.plot.x + b as f32 * bw;
+    let pixel = 1.0 / scale;
+    if bw - 2.0 < pixel {
+        let left = (g.plot.x * scale).round();
+        let right = (g.plot.right() * scale).round();
+        let snapped = (x * scale).round().clamp(left, (right - 1.0).max(left));
+        (snapped / scale, pixel)
+    } else {
+        (x + 1.0, bw - 2.0)
+    }
+}
+
 /// The main views, in the menu's order; [`Mode`] names one.
 pub static MAIN_VIEWS: [&dyn View; 2] = [&Bars, &Spectrogram];
 /// The columns; [`Column`] names one (None draws none).
@@ -182,17 +197,10 @@ impl View for Bars {
         let lv = s.levels;
         grid(p, g, s.settings, skin);
         freq_labels(p, g, s.settings, skin);
-        let bw = g.plot.w / lv.count as f32;
         let r = radius(skin);
         let clip = p.clip(Rect::new(g.plot.x, g.canvas.y, g.plot.w, g.canvas.h));
         for b in 0..lv.count {
-            let x = g.plot.x + b as f32 * bw;
-            let pixel = 1.0 / p.scale.max(f32::MIN_POSITIVE);
-            let (bar_x, bar_w) = if bw - 2.0 < pixel {
-                (((x * p.scale).round()) / p.scale, pixel)
-            } else {
-                (x + 1.0, bw - 2.0)
-            };
+            let (bar_x, bar_w) = bar_horizontal(g, b, lv.count, p.scale);
             let h = lv.bars[b] * g.span;
             if h > 0.5 {
                 stand(
