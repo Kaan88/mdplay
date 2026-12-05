@@ -987,13 +987,9 @@ static drag_out g_drag;
 // A duplicate of a dragged handle could occupy the same index after an edit. Do not remove
 // by index after any structural change to the source playlist, even if the handles still match.
 static void drag_origin_changed(t_size pl) noexcept {
-	if (g_drag.obj.is_empty() || !g_drag.origin_unchanged) return;
-	try {
-		if (playlist_manager_v5::get()->find_playlist_by_guid(g_drag.playlist) == pl)
-			g_drag.origin_unchanged = false;
-	} catch (...) {
-		g_drag.origin_unchanged = false;
-	}
+	invalidate_drag_origin(g_drag.obj.is_valid(), g_drag.origin_unchanged, pl, [] {
+		return playlist_manager_v5::get()->find_playlist_by_guid(g_drag.playlist);
+	});
 }
 
 // Whether a plain drop of `obj` is asked for a copy (CFSTR_PREFERREDDROPEFFECT), already or once
@@ -2080,33 +2076,21 @@ namespace {
 	// The playlists themselves, for the tabs and the manager (D-037): any made, removed, renamed,
 	// moved, locked or made active, and items added to or removed from any of them (the manager
 	// shows the counts). One event for each; the UI reads the list again when it next draws.
-	class mdplay_playlists_callback : public playlist_callback_impl_base {
+	using drag_callbacks = drag_playlist_events<playlist_callback_impl_base, bit_array, metadb_handle_list_cref,
+		pfc::list_base_const_t<playlist_callback::t_on_items_replaced_entry>>;
+	class mdplay_playlists_callback : public drag_callbacks {
+		void origin_changed(size_t pl) override { drag_origin_changed(pl); }
+		void origin_maybe_removed() override { drag_origin_changed(pfc::infinite_size); }
+		void playlist_counts_changed() override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
 	public:
-		mdplay_playlists_callback() : playlist_callback_impl_base(
+		mdplay_playlists_callback() : drag_callbacks(
 			flag_on_playlist_activate | flag_on_playlist_created | flag_on_playlists_reorder |
-			flag_on_playlists_removed | flag_on_playlist_renamed | flag_on_playlist_locked |
-			flag_on_items_added | flag_on_items_removed | flag_on_items_reordered | flag_on_items_replaced) {}
+			flag_on_playlist_renamed | flag_on_playlist_locked) {}
 		void on_playlist_activate(t_size, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
 		void on_playlist_created(t_size, const char*, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
 		void on_playlists_reorder(const t_size*, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
-		void on_playlists_removed(const bit_array&, t_size, t_size) override {
-			drag_origin_changed(pfc::infinite_size);
-			mdp_ui_event(MDP_EV_PLAYLISTS, 0);
-		}
 		void on_playlist_renamed(t_size, const char*, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
 		void on_playlist_locked(t_size, bool) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
-		void on_items_added(t_size pl, t_size, metadb_handle_list_cref, const bit_array&) override {
-			drag_origin_changed(pl);
-			mdp_ui_event(MDP_EV_PLAYLISTS, 0);
-		}
-		void on_items_removed(t_size pl, const bit_array&, t_size, t_size) override {
-			drag_origin_changed(pl);
-			mdp_ui_event(MDP_EV_PLAYLISTS, 0);
-		}
-		void on_items_reordered(t_size pl, const t_size*, t_size) override { drag_origin_changed(pl); }
-		void on_items_replaced(t_size pl, const bit_array&, const pfc::list_base_const_t<t_on_items_replaced_entry>&) override {
-			drag_origin_changed(pl);
-		}
 	};
 
 	class mdplay_initquit : public initquit {

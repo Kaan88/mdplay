@@ -1916,6 +1916,85 @@ static void check_remove_selected() {
     CHECK(pm.calls.empty() && copies == 0);
 }
 
+static void check_drag_origin_callbacks() {
+    struct FakeBase {
+        enum : unsigned {
+            flag_on_items_added = 1, flag_on_items_removed = 2, flag_on_items_reordered = 4,
+            flag_on_items_replaced = 8, flag_on_playlists_removed = 16,
+        };
+        const unsigned subscribed;
+        explicit FakeBase(unsigned flags) : subscribed(flags) {}
+        virtual ~FakeBase() = default;
+        virtual void on_items_added(size_t, size_t, int, const int&) = 0;
+        virtual void on_items_removed(size_t, const int&, size_t, size_t) = 0;
+        virtual void on_items_reordered(size_t, const size_t*, size_t) = 0;
+        virtual void on_items_replaced(size_t, const int&, const int&) = 0;
+        virtual void on_playlists_removed(const int&, size_t, size_t) = 0;
+    };
+    struct Callbacks final : drag_playlist_events<FakeBase, int, int, int> {
+        size_t current = 2;
+        bool live = true;
+        bool unchanged = true;
+        bool fail_lookup = false;
+        int lookups = 0;
+        int counts_changed = 0;
+        Callbacks() : drag_playlist_events(32) {}
+        void origin_changed(size_t pl) override {
+            invalidate_drag_origin(live, unchanged, pl, [&] {
+                ++lookups;
+                if (fail_lookup) throw std::runtime_error("no playlist manager");
+                return current;
+            });
+        }
+        void origin_maybe_removed() override { origin_changed(static_cast<size_t>(-1)); }
+        void playlist_counts_changed() override { ++counts_changed; }
+    };
+    struct Probe {
+        unsigned flag;
+        void (*notify)(FakeBase&, size_t);
+        bool counts;
+    };
+    const Probe probes[] = {
+        {FakeBase::flag_on_items_added, [](FakeBase& cb, size_t i) { cb.on_items_added(i, 0, 0, 0); }, true},
+        {FakeBase::flag_on_items_removed, [](FakeBase& cb, size_t i) { cb.on_items_removed(i, 0, 2, 1); }, true},
+        {FakeBase::flag_on_items_reordered, [](FakeBase& cb, size_t i) { cb.on_items_reordered(i, nullptr, 0); }, false},
+        {FakeBase::flag_on_items_replaced, [](FakeBase& cb, size_t i) { cb.on_items_replaced(i, 0, 0); }, false},
+    };
+    for (const auto& probe : probes) {
+        Callbacks cb;
+        CHECK((cb.subscribed & probe.flag) != 0);
+        if (cb.subscribed & probe.flag) {
+            probe.notify(cb, 1);
+            CHECK(cb.unchanged);
+            probe.notify(cb, 2);
+            CHECK(!cb.unchanged);
+            probe.notify(cb, 2);
+            CHECK(cb.lookups == 2);
+            CHECK(cb.counts_changed == (probe.counts ? 3 : 0));
+        }
+    }
+
+    Callbacks removed;
+    CHECK((removed.subscribed & FakeBase::flag_on_playlists_removed) != 0);
+    if (removed.subscribed & FakeBase::flag_on_playlists_removed) {
+        removed.on_playlists_removed(0, 3, 2);
+        CHECK(removed.unchanged);
+        removed.current = static_cast<size_t>(-1);
+        removed.on_playlists_removed(0, 2, 1);
+        CHECK(!removed.unchanged);
+        CHECK(removed.counts_changed == 2);
+    }
+
+    Callbacks idle;
+    idle.live = false;
+    idle.on_items_reordered(2, nullptr, 0);
+    CHECK(idle.unchanged && idle.lookups == 0);
+    Callbacks unresolved;
+    unresolved.fail_lookup = true;
+    unresolved.on_items_replaced(2, 0, 0);
+    CHECK(!unresolved.unchanged);
+}
+
 static void check_remove_dragged() {
     const size_t none = static_cast<size_t>(-1);
     struct fake_playlist {
@@ -2019,6 +2098,7 @@ int main() {
     check_paste_at();
     check_queue_marks();
     check_remove_selected();
+    check_drag_origin_callbacks();
     check_remove_dragged();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
