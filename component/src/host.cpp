@@ -223,9 +223,10 @@ static void group_key(const playable_location& loc, const file_info& info,
 // reads each item's own info reference, which is never null. Infos arrive in any order, so every
 // callback writes the index it was given. A record whose info is not loaded yet is formatted against
 // empty info and regroups when the info read's on_items_modified arrives. queryMulti_ delivers its
-// callbacks on the calling thread, so one compiled script is never run from two threads at once (the
-// parallel query would do that, and run_hook's thread safety is not documented); nothing may escape
-// a callback (rule 10), and in the worker an abort is noticed at once.
+// callbacks on the calling thread, so each build can reuse its scratch buffers. The compiled object
+// can also run on the UI thread. The SDK's sort_by_format_get_order_v3 shares its compiled object
+// across parallel formatters too. Nothing may escape a callback (rule 10), and the worker notices
+// an abort at once.
 // `obj2` and `keys2`, when given, are the subgroup script and its keys (D-190): the same info read
 // formats both, so a second level costs one more script run per item and no second query.
 static bool keys_for(metadb_handle_list_cref items, const titleformat_object::ptr& obj,
