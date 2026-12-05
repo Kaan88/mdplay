@@ -1144,3 +1144,113 @@ inline std::vector<cfg_step> theme_cycle(bool colors, bool fonts) {
     if (fonts) out.push_back(cfg_step::drop_old_fonts);
     return out;
 }
+
+// ---- hosted elements' controls drawn as mdplay's (D-160) ----------------------------------------
+// What skin.cpp does with a window, by its class and style alone (never a control id), so any
+// element is treated alike. Window constants are spelled out: this header builds without windows.h.
+enum class skin_kind : uint8_t {
+    none,       // left alone
+    push,       // a push button: drawn by mdplay
+    button,     // a check box, radio button or group box: themed, its text coloured
+    edit,       // an edit box: mdplay's border and colours
+    tree,       // a tree view: mdplay's rows
+    list,       // a list view: mdplay's rows
+    text,       // a static text: on the element's background
+    scrollbar,  // a scroll bar control: themed
+    combo,      // a combo box: themed
+    header,     // a list's header: themed
+};
+
+// Whether a window class name is `name` (lower-case ASCII), ignoring ASCII case.
+inline bool skin_class_is(const wchar_t* cls, const char* name) {
+    if (!cls || !name) return false;
+    size_t i = 0;
+    for (; name[i]; ++i) {
+        wchar_t c = cls[i];
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+        if (c != static_cast<wchar_t>(static_cast<unsigned char>(name[i]))) return false;
+    }
+    return cls[i] == 0;
+}
+
+inline skin_kind skin_classify(const wchar_t* cls, uint32_t style) {
+    if (skin_class_is(cls, "button")) {
+        const uint32_t type = style & 0xF;  // BS_TYPEMASK
+        // BS_ICON | BS_BITMAP: a picture of the element's own, left to it.
+        if ((type == 0 || type == 1) && (style & 0xC0) == 0) return skin_kind::push;
+        // Check boxes, radio buttons and group boxes; BS_USERBUTTON (8), BS_OWNERDRAW (11),
+        // split buttons and command links are the element's own drawing.
+        if (type >= 2 && type <= 9 && type != 8) return skin_kind::button;
+        return skin_kind::none;
+    }
+    if (skin_class_is(cls, "edit")) return skin_kind::edit;
+    if (skin_class_is(cls, "systreeview32")) return skin_kind::tree;
+    if (skin_class_is(cls, "syslistview32")) return skin_kind::list;
+    if (skin_class_is(cls, "static")) {
+        // SS_TYPEMASK: text left, centre, right, simple and without word wrap; not pictures,
+        // frames or owner-drawn ones.
+        const uint32_t type = style & 0x1F;
+        return (type <= 2 || type == 0xB || type == 0xC) ? skin_kind::text : skin_kind::none;
+    }
+    if (skin_class_is(cls, "scrollbar")) return skin_kind::scrollbar;
+    if (skin_class_is(cls, "combobox")) return skin_kind::combo;
+    if (skin_class_is(cls, "sysheader32")) return skin_kind::header;
+    return skin_kind::none;
+}
+
+// mdplay_abi.h's MDP_BTN_* (static_asserted there against these).
+inline constexpr uint32_t k_btn_hot = 1, k_btn_pressed = 2, k_btn_focused = 4, k_btn_disabled = 8,
+                          k_btn_default = 16;
+
+// A push button's state for mdplay's drawing: `bm_state` is BM_GETSTATE's answer, `hot` whether the
+// pointer is over it, `focus` whether it has the keyboard, `hide_focus` the UI state's
+// UISF_HIDEFOCUS (no ring until a key, as D-065's). A held press shows only while the pointer is
+// still over the button (BST_PUSHED says so), and is then also hot. BS_DEFPUSHBUTTON gets no mark:
+// foobar2000's loop under mdplay runs no dialog manager, so Enter never presses a hosted element's
+// default button, and a mark would promise that it does.
+inline uint32_t skin_button_state(uint32_t bm_state, bool hot, bool enabled, bool focus,
+                                  bool hide_focus) {
+    if (!enabled) return k_btn_disabled;
+    uint32_t s = 0;
+    if (hot) s |= k_btn_hot;
+    if (bm_state & 0x0004) s |= k_btn_pressed | k_btn_hot;  // BST_PUSHED
+    if (focus && !hide_focus) s |= k_btn_focused;
+    return s;
+}
+
+// Whether a key shows the keyboard's focus cue, as Windows decides it: Tab and the arrows.
+inline bool skin_key_shows_focus(uint32_t vk) {
+    return vk == 0x09 || (vk >= 0x25 && vk <= 0x28);
+}
+
+// A button's label without its mnemonic marks: "&Refresh" reads "Refresh", "&&" is one "&", and a
+// lone "&" at the end is dropped. Writes at most `cap` - 1 characters and a NUL; returns the count.
+inline size_t skin_label(const wchar_t* in, size_t n, wchar_t* out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    size_t k = 0;
+    for (size_t i = 0; in && i < n && k + 1 < cap; ++i) {
+        if (in[i] == L'&') {
+            if (i + 1 >= n) break;
+            ++i;
+        }
+        out[k++] = in[i];
+    }
+    out[k] = 0;
+    return k;
+}
+
+// The width of an edit box's edge, from its style: 2 px for WS_EX_CLIENTEDGE, 1 for WS_BORDER,
+// 0 for none (then nothing of its frame is drawn).
+inline int skin_edge(uint32_t style, uint32_t exstyle) {
+    if (exstyle & 0x200) return 2;   // WS_EX_CLIENTEDGE
+    if (style & 0x800000) return 1;  // WS_BORDER
+    return 0;
+}
+
+// A tree's or a list's custom draw at its first stage: the element's own answer comes first, and a
+// control the element draws itself (any answer but CDRF_DODEFAULT) is left to it. Otherwise mdplay
+// asks for each item (CDRF_NOTIFYITEMDRAW).
+inline long skin_prepaint(long element_answer, bool& element_draws) {
+    element_draws = element_answer != 0;
+    return element_draws ? element_answer : 0x20;
+}

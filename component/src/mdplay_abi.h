@@ -25,6 +25,17 @@ void    mdp_ui_show_now_playing(void);                      // the playing playl
 // Returns 1 and sets *w, *h; 0 for no art. Thread-safe: no globals, no host calls, no window.
 int32_t mdp_ui_art_decode(const uint8_t* bytes, size_t len, int32_t size,
                           uint8_t* out, size_t cap, int32_t* w, int32_t* h);
+// A hosted element's push button drawn as mdplay's (D-160): w x h pixels in `out` (cap >= w*h*4),
+// BGRA, top row first, opaque, which hold what is behind the button and are painted over; `label`
+// is UTF-16 (`len` units, mnemonic marks already taken out), `state` the MDP_BTN_* bits. 1 painted;
+// 0 not, `out` untouched (no look yet, sizes out of reason): the shim lets Windows draw it.
+#define MDP_BTN_HOT      1   // the pointer is over it
+#define MDP_BTN_PRESSED  2   // held, the pointer still over it
+#define MDP_BTN_FOCUSED  4   // the keyboard is on it and a key has been used (the ring shows)
+#define MDP_BTN_DISABLED 8
+#define MDP_BTN_DEFAULT  16  // the default button's mark (the shim does not set it, D-160)
+int32_t mdp_ui_skin_button(uint8_t* out, size_t cap, int32_t w, int32_t h, const uint16_t* label,
+                           int32_t len, uint32_t state);
 
 enum mdp_event {
     MDP_EV_NEW_TRACK = 1,
@@ -411,6 +422,14 @@ void    mdp_host_dui_destroy_all(void);
 // elements are told to use, and whether mdplay is dark. A change is passed on to each instance.
 void    mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
                            int32_t dark, int32_t font_px);
+// How the controls inside the elements are drawn (D-160): on (1), their push buttons, edit boxes,
+// trees and lists, static texts, check boxes and scroll bars are drawn as mdplay's (by class and
+// style, never by a control id; what an element draws itself is left to it), with `field` and
+// `line` (an edit box's fill and edge), `hover` (a row under the pointer), `muted` (text that
+// cannot be used), all 0xRRGGBB, and `row_px` (a tree's row height); off (0), every change is
+// taken back and the elements are told their colours again, so each sets its own look.
+void    mdp_host_dui_controls(int32_t on, uint32_t field, uint32_t line, uint32_t hover,
+                              uint32_t muted, int32_t row_px);
 // Layout Editing Mode on (1) or off (0): what an element's is_edit_mode_enabled answers.
 void    mdp_host_dui_edit_mode(int32_t on);
 // Whether the elements' windows must be opaque to the compositor (D-057): on (1) while mdplay's

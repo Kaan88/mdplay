@@ -180,6 +180,10 @@ pub struct Look {
     /// front cover; the choice stays.
     pub art_kind: host::ArtKind,
     pub status: StatusLook,
+    /// Whether the controls inside hosted Default UI elements (their buttons, edit boxes, trees,
+    /// static texts and scroll bars) are drawn as mdplay's own (D-160). Off leaves them as each
+    /// element draws them.
+    pub hosted_controls: bool,
     /// The colour the Custom accent uses, kept while another accent is chosen.
     pub custom: Rgb,
     /// Colours a look file sets over the scheme's (`colour.page #202020`), in [`COLOURS`]'
@@ -221,6 +225,7 @@ impl Default for Look {
             art_follows: ArtFollows::Playing,
             art_kind: host::ArtKind::Front,
             status: StatusLook::default(),
+            hosted_controls: true,
             custom: theme::ACCENT,
             colours: Vec::new(),
             extra: Vec::new(),
@@ -293,6 +298,10 @@ impl Look {
         }
         if self.status.script != DEFAULT_STATUS_SCRIPT {
             pairs.push(("status-format".into(), self.status.script.clone()));
+        }
+        // Written only when off, so a look saved before D-160 reads the same.
+        if !self.hosted_controls {
+            pairs.push(("hosted-controls".into(), "off".into()));
         }
         pairs.push(("custom".into(), hex(self.custom)));
         for (name, c) in &self.colours {
@@ -371,6 +380,11 @@ impl Look {
                 }
             }
             "status-format" => self.status.set_script(value),
+            "hosted-controls" => match value {
+                "on" => self.hosted_controls = true,
+                "off" => self.hosted_controls = false,
+                _ => return true,
+            },
             "playlist-frost" => match value.parse::<u8>() {
                 Ok(n) => self.playlist_frost = n.min(100),
                 Err(_) => return true,
@@ -618,6 +632,7 @@ impl Look {
             (ID_STATUS_SUMMARY, Value::Bool(b)) => self.status.show(STATUS_SUMMARY, *b),
             (ID_STATUS_MARKS, Value::Bool(b)) => self.status.show(STATUS_MARKS, *b),
             (ID_STATUS_FORMAT, Value::Text(t)) => self.status.set_script(t),
+            (ID_HOSTED_CONTROLS, Value::Bool(b)) => self.hosted_controls = *b,
             _ => return false,
         }
         self.base = self.base.sane();
@@ -909,6 +924,8 @@ pub(crate) const ID_STATUS_TRACK: u32 = 24;
 pub(crate) const ID_STATUS_SUMMARY: u32 = 25;
 pub(crate) const ID_STATUS_MARKS: u32 = 26;
 pub(crate) const ID_STATUS_FORMAT: u32 = 27;
+/// Apart from the run above, so a row another branch adds there takes no number of this one's.
+pub(crate) const ID_HOSTED_CONTROLS: u32 = 160;
 
 /// The number rows whose value is dragged left and right (D-047): every `Row::number` the
 /// dialog builds. The form opts each id in with `Form::make_draggable` after it is built.
@@ -1101,6 +1118,13 @@ pub fn form(look: &Look) -> Form {
             look.status.script.clone(),
         )
         .help("foobar2000 title formatting. Clear to use the default."),
+        Row::header("Hosted elements"),
+        Row::toggle(
+            ID_HOSTED_CONTROLS,
+            "Their controls drawn as mdplay's",
+            look.hosted_controls,
+        )
+        .help("Buttons, edit boxes, trees and scroll bars in foobar2000's elements."),
         Row::header("Look file"),
         Row::action(ID_OPEN_FILE, "Open a look file", "Open..."),
         Row::action(ID_SAVE_FILE, "Save this look to a file", "Save..."),

@@ -772,3 +772,24 @@ fn a_key_this_version_does_not_know_keeps_the_spaces_at_the_end_of_its_value() {
         l.to_text()
     );
 }
+
+/// D-160: hosted elements' controls are drawn as mdplay's by default; off is saved (and only off,
+/// so a look from before reads the same), read back, set in the dialog and shown there.
+#[test]
+fn hosted_controls_are_mdplays_by_default_saved_only_when_off_and_chosen_in_the_dialog() {
+    let l = Look::default();
+    assert!(l.hosted_controls);
+    assert!(!l.to_text().contains("hosted-controls"));
+    let mut l = Look::default();
+    assert!(l.set(ID_HOSTED_CONTROLS, &Value::Bool(false)));
+    assert!(!l.hosted_controls);
+    assert!(l.to_text().contains("hosted-controls off"));
+    assert!(!Look::parse(&l.to_text()).hosted_controls);
+    assert!(!l.set(ID_HOSTED_CONTROLS, &Value::Bool(false)), "no change");
+    let on = Look::parse("mdplay-look 1\nhosted-controls on\n");
+    assert!(on.hosted_controls);
+    let bad = Look::parse("mdplay-look 1\nhosted-controls maybe\n");
+    assert!(bad.hosted_controls, "a value it does not know keeps the default");
+    let f = form(&l);
+    assert_eq!(f.value(ID_HOSTED_CONTROLS), Some(Value::Bool(false)));
+}

@@ -21,7 +21,7 @@ use mdshared_ui::theme::Palette;
 mod bar;
 mod caption;
 mod cmdpal;
-mod dui;
+pub(crate) mod dui;
 mod edit;
 mod find;
 mod frost;

@@ -119,6 +119,22 @@ pub struct Theme {
     pub font_px: i32,
 }
 
+/// How the controls inside the elements are drawn (D-160): whether mdplay draws them, and the
+/// colours and sizes it draws them with beyond the theme's (colours 0xRRGGBB, sizes in pixels).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Controls {
+    pub on: bool,
+    /// An edit box's fill and its edge.
+    pub field: u32,
+    pub line: u32,
+    /// A tree's or a list's row under the pointer.
+    pub hover: u32,
+    /// Text that cannot be used.
+    pub muted: u32,
+    /// A tree's row height.
+    pub row_px: i32,
+}
+
 pub fn hex(c: Rgb) -> u32 {
     (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32
 }
@@ -164,6 +180,7 @@ pub struct Hosted {
     theme: Option<Theme>,
     edit: Option<bool>,
     opaque: Option<bool>,
+    controls: Option<Controls>,
     /// Settings an imported layout file carries, by slot (D-102, D-106): handed to the shim when
     /// the slot's element is next made, and kept there only once it was made with them.
     imported: Vec<(String, Vec<u8>)>,
@@ -372,6 +389,14 @@ impl Hosted {
         }
     }
 
+    /// Tells the shim how the elements' controls are drawn (D-160), when that changed.
+    pub fn set_controls(&mut self, c: Controls) {
+        if self.controls != Some(c) {
+            self.controls = Some(c);
+            host::dui_controls(c);
+        }
+    }
+
     /// Tells the shim whether the elements' windows must be opaque (the compositor honours the
     /// alpha of mdplay's window, D-057), when that changed.
     pub fn set_opaque(&mut self, on: bool) {
@@ -452,6 +477,7 @@ impl super::App {
         if !self.dui.any() && !has_slot(self.lay.root()) {
             return;
         }
+        self.send_controls();
         let solved = self.lay.solve(self.main_rect());
         let mut want = Vec::new();
         wants(self.lay.root(), &solved, &mut want);
@@ -524,6 +550,27 @@ impl super::App {
     pub(super) fn send_theme(&mut self) {
         let theme = self.dui_theme();
         self.dui.set_theme(theme);
+    }
+
+    /// Tells the shim how the elements' controls are drawn (D-160), when that changed, and gives
+    /// the button painter the palette. Only with something hosted, after the theme and before
+    /// any element is made or placed.
+    fn send_controls(&mut self) {
+        let controls = self.dui_controls();
+        self.dui.set_controls(controls);
+        crate::hostbutton::set_look(self.skin.pal, self.scale);
+    }
+
+    fn dui_controls(&self) -> Controls {
+        let pal = &self.skin.pal;
+        Controls {
+            on: self.look.hosted_controls,
+            field: hex(self.skin.field_fill),
+            line: hex(self.skin.field_line),
+            hover: hex(pal.hover),
+            muted: hex(pal.muted),
+            row_px: (crate::playlist::ROW_H * self.scale).round() as i32,
+        }
     }
 
     fn dui_theme(&self) -> Theme {

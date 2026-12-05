@@ -886,3 +886,38 @@ fn the_seek_time_recuts_a_hosted_element_only_when_its_place_changes() {
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(calls[0].starts_with("dui_place"), "{calls:?}");
 }
+
+/// D-160: with something hosted, the shim hears how the elements' controls are drawn after the
+/// theme and before an element is made; the Look dialog's switch turns it off once, and a frame
+/// that changes nothing says nothing.
+#[test]
+fn the_controls_are_told_with_something_hosted_and_follow_the_look() {
+    let mut a = hosting(console_layout());
+    let calls = dui_calls();
+    let at = |p: &str| calls.iter().position(|c| c.starts_with(p));
+    let controls = at("dui_controls 1 ").unwrap_or_else(|| panic!("{calls:?}"));
+    assert!(at("dui_theme ").unwrap() < controls, "{calls:?}");
+    assert!(controls < at("dui_create ").unwrap(), "{calls:?}");
+    let row = (crate::playlist::ROW_H).round() as i32;
+    assert!(calls[controls].ends_with(&format!(" {row}")), "{calls:?}");
+    a.paint();
+    a.dui_sync();
+    assert!(
+        !dui_calls().iter().any(|c| c.starts_with("dui_controls")),
+        "unchanged: not said again"
+    );
+    a.open_look();
+    a.look_outcome(mdshared_ui::settings::Outcome::Changed {
+        id: crate::look::ID_HOSTED_CONTROLS,
+        value: mdshared_ui::settings::Value::Bool(false),
+    });
+    a.paint();
+    a.dui_sync();
+    let said: Vec<String> = dui_calls()
+        .into_iter()
+        .filter(|c| c.starts_with("dui_controls"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("dui_controls 0 "), "{said:?}");
+    assert!(!a.look.hosted_controls);
+}
