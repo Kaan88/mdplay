@@ -1714,16 +1714,21 @@ static void check_tap_analysis_handoff() {
 
 static void check_tap_racing_seeks_and_stale_front() {
     tap_seek_sequence seeks;
-    seeks.notify(1000);
+    seeks.notify(1000, 10);
     CHECK(seeks.direct(0, 1));
-    seeks.notify(1010);
+    seeks.notify(1010, 11);
+    CHECK(!seeks.newer_than_notification(11));
+    CHECK(seeks.newer_than_notification(12));
+    CHECK(!seeks.newer_than_notification(10));
     CHECK(!seeks.direct(0, 2) && !seeks.direct(1, 2));
     double base = 0;
     CHECK(!seeks.confirmed(1020, 7.0, 0.0, 7.0, base));
     CHECK(!seeks.confirmed(1070, 20.125, 0.125, 7.0, base));
     CHECK(seeks.confirmed(1090, 7.100, 0.125, 7.0, base) && base == 7.0);
-    seeks.notify(2000);
+    seeks.notify(2000, UINT32_MAX);
     CHECK(seeks.direct(2, 3));
+    CHECK(seeks.newer_than_notification(1));
+    CHECK(!seeks.newer_than_notification(UINT32_MAX));
 
     tap_head front;
     front.epoch = 10;

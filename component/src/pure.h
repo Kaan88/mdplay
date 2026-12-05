@@ -1686,8 +1686,10 @@ inline tap_action tap_route_front(const tap_clock& c, const tap_head& h, uintptr
 struct tap_seek_sequence {
     uint64_t last = 0;
     bool close = false;
+    uint32_t flush_at_notification = 0;
 
-    void notify(uint64_t now) {
+    void notify(uint64_t now, uint32_t flush = 0) {
+        flush_at_notification = flush;
         close = last != 0 && now - last < 250;
         last = now;
     }
@@ -1700,6 +1702,12 @@ struct tap_seek_sequence {
         if (origin < target - 0.125 || origin > target + 0.125) return false;
         base = target;
         return true;
+    }
+    bool newer_than_notification(uint32_t epoch) const {
+        if (epoch == 0) return false;
+        if (flush_at_notification == 0) return true;
+        const uint32_t ahead = epoch - flush_at_notification;
+        return ahead != 0 && ahead < 0x80000000u;
     }
 };
 

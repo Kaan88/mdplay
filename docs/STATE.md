@@ -104,8 +104,10 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
   sandbox and the full span exceeded 50 ms in two of three `f904c6a` runs.
 - Move the ReplayGain settings read off the playback thread when the SDK
   provides a supported route.
-- Handle a seek during a chain-edit flush and prevent burst confirmation from
-  matching an earlier flush.
+- Handle a seek during a chain-edit flush. Burst confirmation now rejects a
+  flush already published when the latest seek was notified; if the matching
+  flush arrived before that notification, capture can stay on the core stream
+  until a later flush or track change.
 - Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original

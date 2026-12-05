@@ -204,7 +204,8 @@ int32_t read_tap(float* out, int32_t cap, mdp_vis_pcm* info, uint64_t now, doubl
             if (seek_burst && f->reason == k_tap_flush) {
                 // Use the actual reset clock once it identifies the requested position.
                 // An earlier flush can be at the front while the latest seek is still pending.
-                if (f->epoch != flush() || !g_tap_seeks.confirmed(now, pos, clock, g_seek_to, base)) break;
+                if (f->epoch != flush() || !g_tap_seeks.newer_than_notification(f->epoch) ||
+                    !g_tap_seeks.confirmed(now, pos, clock, g_seek_to, base)) break;
             } else if (rebuild && !tap_restart_base(g_tap_clock, *f, pos, clock, base) &&
                        (!last || last->epoch != f->epoch || !tap_rebuild_anchor(*last, now, clock, pos, base))) {
                 break;
@@ -340,7 +341,7 @@ void mdplay_vis_seek(double to) {
     g_rd.have = false;
     g_rd.gap = false;
     ++g_seeks;
-    g_tap_seeks.notify(GetTickCount64());
+    g_tap_seeks.notify(GetTickCount64(), g_tap_flush.load(std::memory_order_acquire));
     g_tap_end = g_stream_end = -1;
     g_seek_to = to;
     g_after_seek = true;
