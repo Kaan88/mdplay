@@ -16,6 +16,9 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Changed
 
+- Corrected antialiased card edges and kept the layout-edit banner opaque over a backdrop.
+- Accepting an unchanged automatic tab title no longer creates a name override or undo step.
+
 - Name fields support undo and redo; the playlist menu draws Remove in the danger color.
 - Rounded card corners stay smooth over a translucent backdrop, including their shadows.
 

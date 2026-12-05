@@ -3714,3 +3714,21 @@ samples at zero. These runs show no repeatable idle increase from the branch.
 ## D-159. Preserve the backdrop through rounded card edges
 
 **2026-12-05.** Refines the card-corner marking in D-034 and D-044: pixels partly or wholly outside the rounded card retain the bar backdrop key even when a shadow changed their RGB value. The same geometry is used when a whole-window pane key would otherwise cover the corner. This avoids opaque square points around the curve. Would change it: a shared toolkit primitive that carries coverage through backdrop composition.
+
+
+## D-160. Blend the rounded edge and preserve the editing banner
+
+**2026-12-05.** Refines D-159: the card coverage controls the blend between its own premultiplied pixel and the bars' keyed backdrop at partial edge pixels. A square layout-editing banner stays opaque and is not a rounded card. The playlist card, rather than the art card, verifies whole-window key selection. The fix applies at 100% and 150%. Would change it: a shared painter primitive that carries rounded coverage into backdrop composition.
+
+## D-161. Keep unchanged automatic tab titles automatic
+
+**2026-12-05.** Refines D-103: accepting an unmodified automatic title, including after field undo, leaves the title automatic and records no layout edit. An explicitly named tab keeps its existing behavior. Would change it: an owner preference to turn a displayed automatic title into an override explicitly.
+
+
+## D-162. Warm backdrop card paint after the small changes
+
+**2026-12-05.** Ten separate release shot-runner executions on the same Windows machine,
+main `f904c6a` versus the reviewed branch: `backdrop-cards-bars` median 1.855 versus 2.06 ms,
+maximum 2.69 versus 2.12 ms. The timing is a warm whole-window paint, before the keyed blit;
+it does not measure composition or live frame scheduling. Would change this measurement: a
+representative live testbed comparison of the paint and keyed presentation together.

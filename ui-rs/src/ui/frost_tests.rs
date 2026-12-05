@@ -614,13 +614,21 @@ fn shadowed_card_corner_uses_bar_key_when_the_whole_window_is_frosted() {
     });
     let mut cards = Vec::new();
     super::leaves(&a.lay.solve(a.main_rect()), &mut cards);
-    let r = cards[0];
+    let pl = a.playlist_rect().unwrap();
+    let r = *cards.iter().find(|r| super::centre_in(r, &pl)).unwrap();
     let x = r.right().round() as usize - 2;
     let y = r.y.round() as usize;
     let b = a.bitmap();
     let i = (y * b.width as usize + x) * 4;
     let original = u32::from_le_bytes(b.pixels[i..i + 4].try_into().unwrap());
-    let expected = a.frosted().unwrap().0.apply(original);
+    let bar = a.frosted().unwrap().0;
+    let page = a.frosted_playlist().unwrap().0;
+    let rgb = (u32::from(a.skin.pal.bar[0]) << 16)
+        | (u32::from(a.skin.pal.bar[1]) << 8)
+        | u32::from(a.skin.pal.bar[2]);
+    assert_ne!(original & 0xffffff, rgb, "shadowed pixel");
+    assert_ne!(bar.apply(original), page.apply(original), "different keys");
+    let expected = bar.apply(original);
     let mut sent = [original];
     a.key_sent((x, y, x + 1, y + 1), &mut sent);
     assert_eq!(sent[0], expected);

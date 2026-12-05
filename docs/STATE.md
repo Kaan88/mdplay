@@ -19,14 +19,15 @@ the interface is described in [DESIGN.md](DESIGN.md), and choices are in [DECISI
 
 ## Verification and budgets
 
-The Windows release suite passed 1,309 tests, and the shot runner rendered 266 states.
+The Windows release suite passed 1,312 tests, and the shot runner rendered 267 states.
 Both workspaces passed fmt and release Clippy with warnings denied; the mockup passed 351
 tests. The component built with MSBuild. The name, menu and corner regression tests failed
 at their expected assertions when their fixes were reverted. No testbed was started.
 
-Startup, private memory, idle CPU and frame budgets were not remeasured for these changes.
-The backdrop geometry runs on card painting and may affect frame time; the other changes act
-when editing a name or constructing a menu. Owner visual approval is pending.
+Warm `backdrop-cards-bars` paint over ten independent runner executions: main median 1.855 ms,
+maximum 2.69 ms; reviewed branch median 2.06 ms, maximum 2.12 ms. The runner times paint,
+not the later keyed blit. Startup, private memory and idle CPU were not remeasured; owner visual
+approval remains pending.
 
 
 The earlier pin review and tray measurements are in D-151 to D-156. Its DLL was 6,158,336
@@ -35,6 +36,8 @@ The pin and its focused Look field shots still need owner visual approval. Wine 
 until the final release pass (D-019).
 
 ## Open items
+
+- `ui-rs/src/ui/pltabs.rs:849`: undoing to a host playlist name with surrounding whitespace and pressing Enter can queue a trimmed rename.
 
 - The card backdrop uses local rounded-coverage geometry matching the pinned painter; a shared
   primitive carrying coverage into backdrop composition would avoid keeping those in sync.
