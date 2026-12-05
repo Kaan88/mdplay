@@ -451,6 +451,20 @@ fn escape_ends_the_drag_and_moves_nothing() {
 }
 
 #[test]
+fn escape_cancels_even_if_ole_returns_a_successful_move() {
+    dragging();
+    let mut continuation = S_OK;
+    after_move_with(std::ptr::null_mut(), false, NONE_POINT, |_, src, _| {
+        continuation = ask(src, true, MK_LBUTTON);
+        (DRAGDROP_S_DROP, DROPEFFECT_MOVE)
+    });
+    assert_eq!(continuation, DRAGDROP_S_CANCEL);
+    assert!(calls().iter().any(|c| c == "pl_drag_done 0"));
+    assert_eq!(titles().len(), 10);
+    teardown();
+}
+
+#[test]
 fn a_drag_back_over_the_window_goes_on_there_and_a_release_there_moves_the_rows() {
     dragging();
     let (x, y) = with_app(|a| {

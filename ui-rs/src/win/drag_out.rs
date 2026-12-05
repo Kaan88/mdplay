@@ -292,6 +292,9 @@ unsafe extern "system" fn ds_query_continue_drag(
         let s = &*(me as *const DropSource);
         // If the platform call panics, cancel without handing back or dropping anything.
         s.back.set(None);
+        if escape != 0 || keys & MK_RBUTTON != 0 {
+            cancel();
+        }
         let cancel = escape != 0 || CANCEL.get();
         let over = if cancel { None } else { (s.over)(s.hwnd) };
         match step(cancel, keys, over) {
