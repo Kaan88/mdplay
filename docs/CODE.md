@@ -322,8 +322,11 @@ the reported wall time excludes other tests' paint-lock waits.
 The typed visualizer range shots show the Look form's fields
 (`visualizer-range-fields`), an inverted range (`visualizer-range-error`), a
 clamped endpoint (`visualizer-range-clamped`), and the spectrum drawn with custom
-frequency and level ranges (`spectrum-custom-range`). `spectrum-above-nyquist`
-shows the unavailable-frequency note; `spectrum-dense-bars` shows 256 bars.
+frequency and level ranges (`spectrum-custom-range`).
+`visualizer-range-pending-clamp` shows a clamp awaiting a valid pair and
+`visualizer-range-too-narrow` shows the minimum-span error.
+`spectrum-above-nyquist` shows the unavailable-frequency note;
+`spectrum-dense-bars` shows 256 bars.
 
 ## The testbed
 

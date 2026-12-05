@@ -54,20 +54,19 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-The review fixes pass formatting, release Clippy, 1,357 UI and 359 mockup tests,
-shim, package and import checks. The 281 shots include the range fields, messages,
-Nyquist note and dense bars. Removing all eight fixes made 12 regression tests fail.
-Paired 60-second testbed samples under concurrent build load used 14.6/14.3 MiB
-stopped and 17.4/19.3 MiB paused before/after. Stopped, paused and stopped
-minimized CPU stayed at zero; playing used 469/500 ms and playing minimized
-125/125 ms. `ui_init` was 88.90/76.51 ms, above target; the span through first
-paint was not measured. The ordinary stopped shot took 0.82/0.82 ms. The 150%
-colour picker took 11.04/7.54 ms and the Look dialog 8.26/8.00 ms under load;
-the frame budget is not established. The 100,000-row 150% paging median was
-1.99/2.06 ms (maxima 2.06/2.78 ms).
-An additional 10-second comparison under load measured 7.5 MiB added over
-Default UI stopped and 6.6 MiB paused. Its paused CPU was 16 ms for mdplay and
-438 ms for Default UI; no equivalent baseline comparison was repeated.
+The re-check fixes pass formatting, release Clippy, 1,365 UI and 361 mockup tests,
+shim, package and import checks. The 283 shots include pending-clamp and minimum-
+span messages. Each of 14 fixes failed its selected test when reverted at its
+own revision; latest-code checks also used conflict-resolved inverses.
+Paired 60-second samples under concurrent build load used 14.7/14.7 MiB stopped
+and 18.4/18.2 MiB paused before/after. Stopped CPU grew 16/0 ms; paused and
+stopped/minimized stayed at zero. Playing used 641/859 ms and playing minimized
+297/141 ms. `ui_init` was 118.34/116.32 ms, above target; the span through first
+paint was not measured. The preceding round's baseline and this round's loaded
+shot runs measured 0.82/0.82 ms stopped, 1.85/1.84 ms at 150%, and 7.54/9.11 ms
+for the 150% colour picker. The latter exceeds the 8 ms target. An after-
+only 10-second comparison under load measured 7.5 MiB added over Default UI
+stopped and 5.8 MiB paused; no new baseline comparison was taken.
 
 At the earlier merge, all 275 shots matched `c5a989f` pixel for pixel, and all 273 shots
 shared with the pre-merge branch still match.
