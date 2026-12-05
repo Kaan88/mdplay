@@ -2,6 +2,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <map>
+#include <memory>
 
 #define CHECK(condition) do { \
 	if (!(condition)) { \
@@ -21,6 +23,29 @@ struct test_listener : ui_config_callback {
 	void ui_fonts_changed() override { fonts_changed(); }
 	void ui_colors_changed() override { colors_changed(); }
 };
+
+static void check_shutdown_during_element_notification() {
+	std::map<int, std::shared_ptr<int>> children;
+	children.emplace(1, std::make_shared<int>(1));
+	children.emplace(2, std::make_shared<int>(2));
+	const std::weak_ptr<int> first = children.at(1);
+	std::vector<int> called;
+	{
+		auto visit = snapshot_dui_children(children, [](const auto& child) -> const auto& { return child; });
+		visit([&](const auto& instance) {
+			called.push_back(*instance);
+			if (*instance == 1) {
+				children.clear();
+				children.emplace(2, std::make_shared<int>(20));
+				CHECK(!first.expired());
+				CHECK(*instance == 1);
+			}
+		});
+	}
+	CHECK(first.expired());
+	CHECK((called == std::vector<int>{1}));
+	CHECK(*children.at(2) == 20);
+}
 
 static std::vector<HFONT> released;
 static BOOL WINAPI record_release(HGDIOBJ font) {
@@ -130,6 +155,7 @@ static void check_compact_font_is_created_only_on_demand() {
 }
 
 int main() {
+	check_shutdown_during_element_notification();
 	check_font_dispatch_and_notifications();
 	check_compact_font_is_created_only_on_demand();
 	std::puts("dui_appearance_test: all checks passed");

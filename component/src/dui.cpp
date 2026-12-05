@@ -308,13 +308,18 @@ static void child_destroy(std::unique_ptr<dui_child>& c) {
 	c->ui_element_instance_callback_release();
 }
 
-static void notify_all(const GUID& what) {
-	for (auto& [h, c] : g_children) {
-		try {
-			if (c->inst.is_valid()) c->inst->notify(what, 0, nullptr, 0);
-		} catch (...) {
-		}
-	}
+static auto prepare_element_notifications() {
+	auto visit = snapshot_dui_children(g_children, [](const auto& child) -> const auto& {
+		return child->inst;
+	});
+	return [visit = std::move(visit)](const GUID& what) {
+		visit([&](const ui_element_instance::ptr& instance) {
+			try {
+				if (instance.is_valid()) instance->notify(what, 0, nullptr, 0);
+			} catch (...) {
+			}
+		});
+	};
 }
 
 extern "C" {
@@ -534,7 +539,7 @@ void mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32
 	t.dark = dark != 0;
 	t.px = font_px > 0 && font_px < 200 ? font_px : 0;
 	t.compact_px = compact_font_px > 0 && compact_font_px < 200 ? compact_font_px : 0;
-	g_appearance.publish(t, listeners(), notify_all);
+	g_appearance.publish(t, listeners(), prepare_element_notifications());
 MDP_CATCH_VOID
 }
 
@@ -542,7 +547,7 @@ void mdp_host_dui_edit_mode(int32_t on) { MDP_TRY
 	const bool v = on != 0;
 	if (v == g_edit_mode) return;
 	g_edit_mode = v;
-	notify_all(ui_element_notify_edit_mode_changed);
+	prepare_element_notifications()(ui_element_notify_edit_mode_changed);
 MDP_CATCH_VOID
 }
 

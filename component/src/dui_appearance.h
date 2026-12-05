@@ -2,6 +2,25 @@
 
 #include "stdafx.h"
 #include "pure.h"
+#include <type_traits>
+
+// Take strong references before calling out. A callback may remove any child or
+// shut down the host. Reused handles and elements added mid-cycle wait for the next one.
+template <typename Children, typename Select>
+auto snapshot_dui_children(const Children& children, Select select) {
+	using target = std::decay_t<decltype(select(children.begin()->second))>;
+	std::vector<std::pair<typename Children::key_type, target>> snapshot;
+	snapshot.reserve(children.size());
+	for (const auto& [handle, child] : children)
+		snapshot.emplace_back(handle, select(child));
+	return [&children, select, snapshot = std::move(snapshot)](auto notify) {
+		for (const auto& [handle, instance] : snapshot) {
+			const auto live = children.find(handle);
+			if (live != children.end() && select(live->second) == instance)
+				notify(instance);
+		}
+	};
+}
 
 struct dui_theme {
 	t_ui_color text = RGB(0, 0, 0), back = RGB(255, 255, 255), highlight = RGB(0, 120, 215),
