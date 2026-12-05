@@ -8127,6 +8127,32 @@ fn playback_follow_continues_from_a_visible_folded_header() {
 }
 
 #[test]
+fn playback_ticks_reuse_the_selection_snapshot_for_a_50000_track_fold() {
+    let mut a = app();
+    grouped_playlist(50_016, 50_000);
+    a.refresh();
+    fold_album_by_click(&mut a, 0);
+    fake::play(0.0, 240.0, false);
+    a.event(host::EV_NEW_TRACK, 0.0);
+
+    fake::with(|h| {
+        h.calls.clear();
+        h.pl_selected[49_999] = true;
+    });
+    a.event(host::EV_SELECTION, 0.0);
+    assert_eq!(calls_of("pl_sel_mask"), ["pl_sel_mask"]);
+    assert!(!calls_of("pl_sel ").contains(&"pl_sel 0 50000".to_owned()));
+
+    fake::with(|h| h.calls.clear());
+    for t in 1..=3 {
+        fake::play(f64::from(t), 240.0, false);
+        a.event(host::EV_TIME, f64::from(t));
+    }
+    assert!(calls_of("pl_sel_mask").is_empty());
+    assert!(!calls_of("pl_sel ").contains(&"pl_sel 0 50000".to_owned()));
+}
+
+#[test]
 fn selection_events_tint_a_collapsed_header_and_delete_removes_its_hidden_track() {
     let mut a = app();
     grouped_playlist(12, 4);

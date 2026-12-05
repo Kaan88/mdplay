@@ -142,6 +142,9 @@ int32_t mdp_host_pl_group_text(int32_t index, const char* script, char* buf, int
 // playlist's item count (-1 on failure). The view reads only the window it shows.
 // `selected` optionally receives 1 if the focused row is the playlist's sole selection, else 0.
 int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap, uint8_t* selected);
+// The active playlist's selection, packed with item zero at the low bit of word zero.
+// Returns the active item count. The caller retries on the next change if the buffer no longer fits.
+int32_t mdp_host_pl_selection_mask(uint64_t* words, int32_t cap);
 // Selects item `index` alone, focuses it and makes foobar2000 show it.
 void    mdp_host_pl_select(int32_t index);
 // Make the items `first .. first + count - 1` the whole selection and focus one of them, in one

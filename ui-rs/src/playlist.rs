@@ -29,7 +29,7 @@ use mdshared_ui::theme::Palette;
 use rows::{Row, RowMap};
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Instant;
 use view::{GroupSpec, Grouping};
@@ -154,8 +154,10 @@ pub struct Playlist {
     /// Selection flags in consecutive visible item ranges.
     singleton: bool,
     sel: Vec<(usize, Vec<bool>)>,
-    /// Visible collapsed headers with at least one selected track.
-    selected_folds: HashSet<Row>,
+    /// Selected tracks as of the last selection callback or structural change.
+    fold_mask: Option<Vec<u64>>,
+    /// Selection in collapsed headers already seen with the current map and mask.
+    selected_folds: HashMap<Row, bool>,
     /// The rows: which is a header and which an item. Used only while built for `count` items.
     map: RowMap,
     /// Fold state to reuse if a pending metadata rebuild returns the same group boundaries.
@@ -222,7 +224,8 @@ impl Default for Playlist {
             prev_playing: None,
             singleton: false,
             sel: Vec::new(),
-            selected_folds: HashSet::new(),
+            fold_mask: None,
+            selected_folds: HashMap::new(),
             map: RowMap::default(),
             pending_folds: None,
             groups_stale: true,
@@ -286,6 +289,21 @@ struct TrackAnchor {
     pending_scroll: f64,
 }
 
+fn selection_in(mask: &[u64], first: usize, count: usize) -> bool {
+    let Some(last) = count.checked_sub(1).map(|n| first + n) else {
+        return false;
+    };
+    let start_mask = u64::MAX << (first % 64);
+    let end_mask = u64::MAX >> (63 - last % 64);
+    match mask.get(first / 64..=last / 64) {
+        Some([word]) => word & start_mask & end_mask != 0,
+        Some([start, middle @ .., end]) => {
+            start & start_mask != 0 || end & end_mask != 0 || middle.iter().any(|&word| word != 0)
+        }
+        _ => false,
+    }
+}
+
 impl Playlist {
     /// Reads the active playlist for the rows a view of `rect` shows, and returns whether anything
     /// drawn changed. Only those rows are formatted. `None` means the view is not in the layout,
@@ -308,13 +326,13 @@ impl Playlist {
         }
         if count != self.count {
             self.scrollbar_cancel_hold();
+            self.selection_changed();
         }
         self.count = count;
         self.focus = focus;
         self.playing = playing;
         let Some(rect) = rect else {
             self.sel.clear();
-            self.selected_folds.clear();
             return changed | self.scrollbar_leave();
         };
         // Whatever moved the count without an event, a map built for another count is not used,
@@ -400,6 +418,7 @@ impl Playlist {
                     self.singleton = singleton;
                     if total != self.count {
                         self.scrollbar_cancel_hold();
+                        self.selection_changed();
                         self.count = total;
                         self.groups_stale = true;
                         changed = true;
@@ -678,6 +697,7 @@ impl Playlist {
             self.scroll = self.scroll.max(0.0);
         }
         self.map = new;
+        self.selected_folds.clear();
         true
     }
 
@@ -688,7 +708,6 @@ impl Playlist {
         self.heads.clear();
         self.subs.clear();
         self.cover_keys.clear();
-        self.selected_folds.clear();
         self.groups_stale = true;
     }
 
@@ -701,7 +720,7 @@ impl Playlist {
             .take()
             .filter(|anchor| anchor.pending_scroll == self.scroll)
             .or_else(|| if keep_track { self.top_track_anchor() } else { None });
-        let changed = self.set_map(RowMap::flat(self.count));
+        let changed = self.selection_changed() | self.set_map(RowMap::flat(self.count));
         self.rebuild_anchor = anchor.map(|anchor| TrackAnchor {
             pending_scroll: self.scroll,
             ..anchor
@@ -723,6 +742,14 @@ impl Playlist {
             offset: map.row_of(item) as f64 * pitch - self.scroll,
             pending_scroll: self.scroll,
         })
+    }
+
+    /// A host selection event invalidates the folded ranges as well as the visible tracks.
+    pub fn selection_changed(&mut self) -> bool {
+        self.fold_mask = None;
+        let had_tint = self.selected_folds.values().any(|&selected| selected);
+        self.selected_folds.clear();
+        had_tint
     }
 
     /// The groups a pending build was making are ready (EV_GROUPS): only they are read again. No
@@ -781,23 +808,29 @@ impl Playlist {
     /// that is about to be drawn, leaving every visible row blank.
     fn format(&mut self, first: usize, shown: usize) -> bool {
         let (items, headers) = self.contents(first, shown);
-        let selected_folds = {
+        let new_folds: Vec<_> = {
             let map = self.map();
             headers
                 .iter()
                 .copied()
-                .filter(|&header| {
-                    map.collapsed(header)
-                        && map.header_items(header).is_some_and(|(start, count)| {
-                            host::pl_selection(start, count).is_some_and(|(total, flags, _)| {
-                                total == self.count && flags.into_iter().any(|on| on)
-                            })
-                        })
+                .filter(|header| map.collapsed(*header) && !self.selected_folds.contains_key(header))
+                .filter_map(|header| {
+                    let (first, count) = map.header_items(header)?;
+                    Some((header, first, count))
                 })
                 .collect()
         };
-        let mut fresh = self.selected_folds != selected_folds;
-        self.selected_folds = selected_folds;
+        let mut fresh = false;
+        if !new_folds.is_empty() {
+            let mask = self
+                .fold_mask
+                .get_or_insert_with(|| host::pl_selection_mask(self.count).unwrap_or_default());
+            for (header, first, count) in new_folds {
+                let selected = selection_in(mask, first, count);
+                self.selected_folds.insert(header, selected);
+                fresh |= selected;
+            }
+        }
         let keyed = self.spec.as_ref().is_some_and(GroupSpec::cover_keyed);
         // The group headers' items, the subgroup headers', and the cover units' (D-190).
         let (starts, subs, covers): (Vec<usize>, Vec<usize>, Vec<usize>) = {
@@ -1841,7 +1874,7 @@ impl Playlist {
         header: Row,
         focused: bool,
     ) {
-        let mut selected = self.selected_folds.contains(&header);
+        let mut selected = self.selected_folds.get(&header).copied().unwrap_or(false);
         if let Some(overlay) = self.overlay
             && let Some((first, count)) = map.header_items(header)
         {

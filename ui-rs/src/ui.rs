@@ -1520,7 +1520,10 @@ impl App {
             host::EV_STOP => self.last_followed = None,
             // A build off the main thread finished: the groups are read, the cells are kept.
             host::EV_GROUPS => self.playlist.groups_changed(),
-            // Selection and focus moved, or the playing item's own info changed (a tag write, the
+            host::EV_SELECTION if value != host::EV_SELECTION_FOCUS => {
+                self.dirty |= self.playlist.selection_changed();
+            }
+            // Focus moved, or the playing item's own info changed (a tag write, the
             // play count, a stream's title): the rows on screen are re-read, not re-formatted.
             host::EV_SELECTION | host::EV_TRACK_INFO => {}
             // Art jobs finished: install what is ready. Nothing is asked for here; a lost event

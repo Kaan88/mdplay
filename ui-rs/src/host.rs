@@ -45,6 +45,7 @@ unsafe extern "C" {
     fn mdp_host_pl_group_text(index: i32, script: *const c_char, buf: *mut c_char, cap: i32)
     -> i32;
     fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32, selected: *mut u8) -> i32;
+    fn mdp_host_pl_selection_mask(words: *mut u64, cap: i32) -> i32;
     fn mdp_host_pl_select(index: i32);
     // Select a range and focus one item of it (D-052).
     fn mdp_host_pl_select_range(first: i32, count: i32, focus: i32);
@@ -877,6 +878,15 @@ pub fn pl_selection(first: usize, count: usize) -> Option<(usize, Vec<bool>, boo
         selected == 1,
     ))
 }
+/// A bulk snapshot for folded ranges. An item count change invalidates the snapshot.
+pub fn pl_selection_mask(count: usize) -> Option<Vec<u64>> {
+    let expected = i32::try_from(count).ok()?;
+    let mut words = vec![0; count.div_ceil(64)];
+    let cap = i32::try_from(words.len()).ok()?;
+    let actual = unsafe { mdp_host_pl_selection_mask(words.as_mut_ptr(), cap) };
+    (actual == expected).then_some(words)
+}
+
 /// Selects item `index` alone, focuses it and makes foobar2000 show it.
 pub fn pl_select(index: usize) {
     if let Ok(i) = i32::try_from(index) {
@@ -2325,6 +2335,23 @@ pub mod fake {
                 let on = h.pl_selected.get(first + i).copied().unwrap_or(false);
                 // SAFETY: the caller passes a writable buffer of `cap` bytes.
                 unsafe { buf.add(i).write(u8::from(on)) };
+            }
+            h.pl.len() as i32
+        })
+    }
+    pub unsafe fn mdp_host_pl_selection_mask(words: *mut u64, cap: i32) -> i32 {
+        with(|h| {
+            h.calls.push("pl_sel_mask".into());
+            if h.pl_sel_fails {
+                return -1;
+            }
+            let cap = usize::try_from(cap).unwrap_or(0);
+            if cap >= h.pl.len().div_ceil(64) {
+                let mask = unsafe { std::slice::from_raw_parts_mut(words, cap) };
+                mask.fill(0);
+                for (i, &selected) in h.pl_selected.iter().take(h.pl.len()).enumerate() {
+                    mask[i / 64] |= u64::from(selected) << (i % 64);
+                }
             }
             h.pl.len() as i32
         })

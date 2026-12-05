@@ -823,7 +823,9 @@ impl App {
                 self.playlist.invalidate();
             }
             // Selection and focus moved; the rows on screen are re-read, not re-formatted.
-            host::EV_SELECTION => {}
+            host::EV_SELECTION if value != host::EV_SELECTION_FOCUS => {
+                self.dirty |= self.playlist.selection_changed();
+            }
             // A build off the main thread finished: the groups are read, the cells are kept.
             host::EV_GROUPS => self.playlist.groups_changed(),
             // Art jobs finished: install what is ready. Nothing is asked for here; a lost event

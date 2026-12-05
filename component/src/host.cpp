@@ -840,6 +840,24 @@ int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap, uint8_t*
 	return (int32_t)n;
 MDP_CATCH(-1)
 }
+int32_t mdp_host_pl_selection_mask(uint64_t* words, int32_t cap) { MDP_TRY
+	if (!words || cap < 0) return -1;
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size) return 0;
+	const t_size n = pm->playlist_get_item_count(pl);
+	if (n > INT32_MAX) return -1;
+	const t_size required = (n + 63) / 64;
+	if (required > (t_size)cap) return (int32_t)n;
+	bit_array_bittable mask(n);
+	pm->playlist_get_selection_mask(pl, mask);
+	std::fill_n(words, required, uint64_t{0});
+	for (t_size i = mask.find_first(true, 0, n); i < n; i = mask.find_next(true, i, n)) {
+		words[i / 64] |= uint64_t{1} << (i % 64);
+	}
+	return (int32_t)n;
+MDP_CATCH(-1)
+}
 void mdp_host_pl_select(int32_t index) { MDP_TRY
 	mdp_host_pl_select_range(index, 1, index);
 MDP_CATCH_VOID
