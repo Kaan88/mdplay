@@ -1,6 +1,6 @@
 # State
 
-`mdplay-rowdrag` includes `main` at `84e67b1`. The x64 foobar2000 UI
+`mdplay-rowdrag` includes `main` at `4175117`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -104,6 +104,8 @@ probe measured 206.29 ms to the first repeat and 61.32–64.37 ms thereafter.
 Paging and drag paints peaked at 1.88 ms and 1.53 ms. Posted minimize and hide
 messages cleared the held repeat. Both testbed runs closed cleanly.
 D-151 to D-156 record toolkit and tray checks.
+
+Phase 7 direct Default UI layout import was dropped (D-230).
 
 ## Open items
 
