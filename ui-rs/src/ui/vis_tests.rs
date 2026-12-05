@@ -194,6 +194,33 @@ fn typed_visualizer_range_is_saved_and_undo_restores_it() {
 }
 
 #[test]
+fn changing_the_other_endpoint_revalidates_and_saves_both_drafts() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (id, text) in [
+        (crate::look::ID_VIS_LOW, "18000"),
+        (crate::look::ID_VIS_HIGH, "20000"),
+    ] {
+        assert!(a.look_form.as_mut().unwrap().focus_row(id));
+        a.key_down(0x41, ctrl);
+        for ch in text.chars() {
+            a.char_in(ch);
+        }
+    }
+    let saved = crate::look::Look::parse(&host::look_get());
+    assert_eq!((saved.vis.lo_hz, saved.vis.hi_hz), (18000.0, 20000.0));
+    assert_eq!(
+        (a.vis.settings.lo_hz, a.vis.settings.hi_hz),
+        (18000.0, 20000.0)
+    );
+}
+
+#[test]
 fn a_frame_within_half_a_period_of_the_step_is_the_step() {
     // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
     // the frame would change nothing and the next step wait for a timer. Its steps come at the

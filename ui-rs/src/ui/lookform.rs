@@ -10,6 +10,16 @@ use mdshared_ui::textfield::ContextAction;
 
 pub(super) type TextMenu = Cascade<ContextAction>;
 
+fn range_pair(id: u32) -> Option<(u32, u32)> {
+    use crate::look::*;
+    match id {
+        ID_VIS_LOW | ID_VIS_HIGH => Some((ID_VIS_LOW, ID_VIS_HIGH)),
+        ID_VIS_FLOOR | ID_VIS_CEILING => Some((ID_VIS_FLOOR, ID_VIS_CEILING)),
+        ID_VIS_SPEC_FLOOR | ID_VIS_SPEC_CEILING => Some((ID_VIS_SPEC_FLOOR, ID_VIS_SPEC_CEILING)),
+        _ => None,
+    }
+}
+
 /// Apply a finite typed endpoint only if the resulting range remains ordered.
 fn typed_vis_range(
     vis: &mut crate::spectrum::settings::VisSettings,
@@ -515,28 +525,61 @@ impl App {
             }
             Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
             Outcome::Changed { id, value } => {
-                if let Value::Text(text) = &value
-                    && let Some(result) = typed_vis_range(&mut self.look.vis, id, text)
+                if let Value::Text(_) = &value
+                    && let Some((low_id, high_id)) = range_pair(id)
                 {
-                    let status = match result {
-                        Err(message) => {
-                            Some((message.to_owned(), mdshared_ui::menu::ChipTone::Error))
-                        }
-                        Ok((changed, clamped)) => {
-                            if changed {
-                                host::look_set(&self.look.to_text());
-                                self.apply_vis_look();
-                            }
-                            clamped.map(|n| {
-                                (
-                                    format!("Applied {n} (limit)."),
-                                    mdshared_ui::menu::ChipTone::Warning,
-                                )
-                            })
-                        }
+                    let Some(form) = &self.look_form else {
+                        return;
                     };
+                    let (Some(Value::Text(low)), Some(Value::Text(high))) =
+                        (form.value(low_id), form.value(high_id))
+                    else {
+                        return;
+                    };
+                    let mut next = self.look.vis.clone();
+                    match low_id {
+                        crate::look::ID_VIS_LOW => {
+                            next.lo_hz = 10.0;
+                            next.hi_hz = 24_000.0;
+                        }
+                        crate::look::ID_VIS_FLOOR => {
+                            next.floor_db = -140.0;
+                            next.top_db = 0.0;
+                        }
+                        _ => {
+                            next.spec_floor_db = -140.0;
+                            next.spec_top_db = 0.0;
+                        }
+                    }
+                    let low_result = typed_vis_range(&mut next, low_id, &low).unwrap();
+                    let high_result = typed_vis_range(&mut next, high_id, &high).unwrap();
+                    let status = |result: &Result<(bool, Option<f32>), &'static str>| match result {
+                        Err(message) => {
+                            Some(((*message).to_owned(), mdshared_ui::menu::ChipTone::Error))
+                        }
+                        Ok((_, clamped)) => clamped.map(|n| {
+                            (
+                                format!("Applied {n} (limit)."),
+                                mdshared_ui::menu::ChipTone::Warning,
+                            )
+                        }),
+                    };
+                    let (mut low_status, mut high_status) =
+                        (status(&low_result), status(&high_result));
+                    if low_result.is_ok() && high_result.is_ok() {
+                        if self.look.vis != next {
+                            self.look.vis = next;
+                            host::look_set(&self.look.to_text());
+                            self.apply_vis_look();
+                        }
+                    } else if matches!(high_result, Err("Low must be less than high."))
+                        && low_result.is_ok()
+                    {
+                        low_status = high_status.clone();
+                    }
                     if let Some(form) = &mut self.look_form {
-                        form.set_status(id, status);
+                        form.set_status(low_id, low_status);
+                        form.set_status(high_id, high_status.take());
                     }
                     self.dirty = true;
                     return;
