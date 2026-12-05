@@ -84,6 +84,7 @@ fn cmd(label: &str, enabled: bool, checked: bool, id: u32, sep: bool) -> MenuNod
         checked,
         // A toggle's check (a pane shown, Lock dividers); a saved layout's row sets its own.
         radio: false,
+
         sep_before: sep,
         access: None,
         kind: Entry::Command(id),
@@ -97,6 +98,7 @@ fn sub(label: &str, level: Level, enabled: bool, sep: bool) -> MenuNode {
         enabled,
         checked: false,
         radio: false,
+
         sep_before: sep,
         access: None,
         kind: Entry::Sub(level),
@@ -428,6 +430,7 @@ impl App {
         };
         field.set_text(&start);
         field.select_all();
+        field.set_undo(true);
         self.ask(Ask::Name(old));
         self.lays.field = Some(NameField {
             field,
@@ -448,6 +451,7 @@ impl App {
         let mut field = TextField::new();
         field.set_text(&dui::tab_title(&self.dui, tab));
         field.select_all();
+        field.set_undo(true);
         self.ask(Ask::TabName(path, i));
         self.lays.field = Some(NameField {
             field,

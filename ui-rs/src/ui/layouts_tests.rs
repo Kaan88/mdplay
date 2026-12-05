@@ -908,3 +908,27 @@ fn no_tip_waits_while_the_panes_menu_or_the_banners_name_question_is_open() {
     a.mouse_move(b.cx() as i32, b.cy() as i32, false);
     assert_eq!(a.tip_deadline(), None, "the name question");
 }
+
+#[test]
+fn layout_and_tab_names_undo_and_redo_without_undoing_the_initial_value() {
+    let mut a = edit_app();
+    a.edit_command("", super::layouts::CMD_SAVE_AS);
+    for tab in [false, true] {
+        if tab {
+            a.layouts_cancel();
+            a.set_layout(
+                Layout::parse("(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art)))")
+                    .unwrap(),
+            );
+            a.ask_tab_name(vec![], 0);
+        }
+        let original = a.lays.field.as_ref().unwrap().field.text().to_string();
+        assert!(!a.lays.field.as_ref().unwrap().field.can_undo());
+        a.char_in('X');
+        a.key_down(0x5A, ctrl());
+        assert_eq!(a.lays.field.as_ref().unwrap().field.text(), original);
+        assert!(!a.lays.field.as_ref().unwrap().field.can_undo());
+        a.key_down(0x59, ctrl());
+        assert_eq!(a.lays.field.as_ref().unwrap().field.text(), "X");
+    }
+}

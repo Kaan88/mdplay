@@ -133,6 +133,7 @@ fn pls_cmd(label: &str, enabled: bool, checked: bool, id: u32, sep: bool) -> Men
         enabled,
         checked,
         radio: false,
+
         sep_before: sep,
         access: None,
         kind: Entry::Command(id),
@@ -146,6 +147,7 @@ fn pls_sub(label: &str, level: Level, sep: bool) -> MenuNode {
         enabled: !level.nodes.is_empty(),
         checked: false,
         radio: false,
+
         sep_before: sep,
         access: None,
         kind: Entry::Sub(level),
@@ -815,6 +817,7 @@ impl App {
         let mut field = TextField::new();
         field.set_text(&p.name);
         field.select_all();
+        field.set_undo(true);
         // Edited where it can be seen whole: a tab or row cut by the edge comes in first.
         if strip {
             if let Some(s) = self.pls_strip_rect() {

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 256] = [
+const NAMES: [&str; 259] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -93,6 +93,7 @@ const NAMES: [&str; 256] = [
     "playlist-drop-marker-light",
     "playlist-tabs",
     "playlist-tabs-rename",
+    "playlist-tabs-rename-undo",
     "playlist-tabs-rename-edit-menu",
     "playlist-tabs-menu",
     "playlist-tabs-menu-contents",
@@ -120,6 +121,7 @@ const NAMES: [&str; 256] = [
     "layout-edit-strip-end",
     "layouts-menu",
     "layouts-name",
+    "layouts-name-undo",
     "layouts-name-taken",
     "layouts-name-menu",
     "layouts-delete",
@@ -213,6 +215,7 @@ const NAMES: [&str; 256] = [
     "tab-sub-layout",
     "tab-sub-layout-edit",
     "tab-rename",
+    "tab-rename-undo",
     "tab-split-menu",
     "dui-instances-edit",
     "spectrum",
@@ -1981,6 +1984,21 @@ fn render_every_shot() {
     a.pending.clear();
     assert!(a.rename.is_some());
     shot("playlist-tabs-rename", &mut a);
+    a.key_down(
+        0x5A,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    shot("playlist-tabs-rename-undo", &mut a);
+    a.key_down(
+        0x59,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
     a.caret_period_for_test(None);
     a.key_down(
         0x41,
@@ -2375,6 +2393,17 @@ fn render_every_shot() {
     a.close_edit_menu();
     a.paint();
     shot("layouts-name", &mut a);
+    a.char_in('X');
+    a.key_down(0x24, Mods::NONE);
+    a.char_in('Y');
+    a.key_down(
+        0x5A,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    shot("layouts-name-undo", &mut a);
 
     // A rename to a name another has: refused in the banner, the field kept.
     a.layouts_cancel();
@@ -3333,6 +3362,17 @@ fn render_every_shot() {
     a.edit_command("spectrum", super::edit::CMD_RENAME_TAB);
     a.paint();
     shot("tab-rename", &mut a);
+    a.char_in('X');
+    a.key_down(0x24, Mods::NONE);
+    a.char_in('Y');
+    a.key_down(
+        0x5A,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    shot("tab-rename-undo", &mut a);
     // The layout menu on a tab that is one pane: Split inside the tab, its sides open.
     a.layouts_cancel();
     a.set_layout(gaps);
