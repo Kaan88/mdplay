@@ -35,14 +35,14 @@ fn typed_vis_range(
         ID_VIS_SPEC_FLOOR => (
             &mut vis.spec_floor_db,
             &mut vis.spec_top_db,
-            -140.0,
+            -127.0,
             0.0,
             true,
         ),
         ID_VIS_SPEC_CEILING => (
             &mut vis.spec_floor_db,
             &mut vis.spec_top_db,
-            -140.0,
+            -127.0,
             0.0,
             false,
         ),
@@ -123,6 +123,20 @@ mod typed_range_tests {
         );
         assert!(
             typed_vis_range(&mut vis, ID_VIS_CEILING, "-999")
+                .unwrap()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn spectrogram_limits_follow_the_encoded_signal_range() {
+        let mut vis = VisSettings::default();
+        assert_eq!(
+            typed_vis_range(&mut vis, ID_VIS_SPEC_FLOOR, "-140"),
+            Some(Ok((true, Some(-127.0))))
+        );
+        assert!(
+            typed_vis_range(&mut vis, ID_VIS_SPEC_CEILING, "-140")
                 .unwrap()
                 .is_err()
         );
@@ -547,7 +561,7 @@ impl App {
                             next.top_db = 0.0;
                         }
                         _ => {
-                            next.spec_floor_db = -140.0;
+                            next.spec_floor_db = -127.0;
                             next.spec_top_db = 0.0;
                         }
                     }

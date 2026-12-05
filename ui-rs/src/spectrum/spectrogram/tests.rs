@@ -18,6 +18,23 @@ fn narrow_db_range_reaches_the_selected_ceiling_colour() {
 }
 
 #[test]
+fn silence_stays_at_the_floor_even_for_an_old_unrepresentable_range() {
+    let s = VisSettings {
+        spec_floor_db: -140.0,
+        spec_top_db: -130.0,
+        ..Default::default()
+    };
+    let mut p = Picture::default();
+    p.resize(1, 1);
+    p.add(&[0], 1, &s, &skin());
+    let page = skin().pal.page;
+    assert_eq!(
+        &p.image.as_ref().unwrap().pixels[..3],
+        &[page[2], page[1], page[0]]
+    );
+}
+
+#[test]
 fn a_new_size_starts_empty_and_columns_come_in_at_the_right() {
     let s = VisSettings::default();
     let mut p = Picture::default();

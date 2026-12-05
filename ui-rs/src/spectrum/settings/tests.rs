@@ -2,6 +2,14 @@ use super::*;
 use crate::look::Look;
 
 #[test]
+fn old_spectrogram_ranges_are_bounded_to_the_signal_encoding() {
+    let v = Look::parse("mdplay-look 1\nvis-spec-db -140..-20\n").vis;
+    assert_eq!((v.spec_floor_db, v.spec_top_db), (-127.0, -20.0));
+    let v = Look::parse("mdplay-look 1\nvis-spec-db -140..-130\n").vis;
+    assert_eq!(v, VisSettings::default());
+}
+
+#[test]
 fn the_defaults_write_nothing_and_every_setting_goes_round_the_looks_text() {
     let mut pairs = Vec::new();
     VisSettings::default().write(&mut pairs);

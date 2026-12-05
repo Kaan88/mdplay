@@ -858,6 +858,28 @@ fn the_hover_readout_says_the_frequency_its_note_and_the_level() {
     assert!(a.vis.hover.is_none());
 }
 
+#[test]
+fn bars_hover_reports_a_real_minus_130_db_signal() {
+    let mut a = playing(spectrum_layout());
+    a.vis.out.bands = vec![-130.0];
+    a.vis.out.layout = vec![(900.0, 1100.0)];
+    let s = &a.vis;
+    let scene = crate::spectrum::view::Scene {
+        levels: &s.levels,
+        out: &s.out,
+        readout: &s.readout,
+        settings: &s.settings,
+        spectrogram: Some(&s.picture),
+        note: None,
+        hover: None,
+    };
+    let g = crate::spectrum::view::geom(a.vis_rect().unwrap(), s.levels.count, s.settings.column)
+        .unwrap();
+    let text =
+        crate::spectrum::view::hover_text(&g, &scene, g.plot.cx(), g.plot.cy(), 1.0).unwrap();
+    assert!(text.contains("-130.0 dBFS"), "{text}");
+}
+
 // ---- a tooltip beside the pane or over it (D-133) ----
 
 fn meets(a: Rect, b: Rect) -> bool {

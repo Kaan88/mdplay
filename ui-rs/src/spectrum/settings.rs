@@ -167,9 +167,10 @@ impl VisSettings {
             "labels" => flag(v).map(|f| self.labels = f),
             "hover" => flag(v).map(|f| self.hover = f),
             "palette" => Palette::from_name(v).map(|p| self.palette = p),
-            "spec-db" => {
-                pair(v, -140.0, 0.0).map(|(a, b)| (self.spec_floor_db, self.spec_top_db) = (a, b))
-            }
+            "spec-db" => pair(v, -140.0, 0.0).and_then(|(a, b)| {
+                let a = a.max(-127.0);
+                (a < b).then(|| (self.spec_floor_db, self.spec_top_db) = (a, b))
+            }),
             "gamma" => num(v, 0.2f32, 5.0).map(|g| self.gamma = g),
             "speed" => num(v, 5u32, 240).map(|n| self.px_per_s = n),
             "badge" => Badge::from_name(v).map(|b| self.badge = b),

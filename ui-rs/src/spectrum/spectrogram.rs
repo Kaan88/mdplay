@@ -135,9 +135,13 @@ impl Picture {
         };
         self.table = (0..=255u8)
             .map(|b| {
-                let t = ((byte_db(b) - key.floor) / span)
-                    .clamp(0.0, 1.0)
-                    .powf(gamma);
+                let t = if b == 0 {
+                    0.0
+                } else {
+                    ((byte_db(b) - key.floor) / span)
+                        .clamp(0.0, 1.0)
+                        .powf(gamma)
+                };
                 let c = colour(key.palette, t, key.page, key.accent, key.text);
                 [c[2], c[1], c[0], 255]
             })

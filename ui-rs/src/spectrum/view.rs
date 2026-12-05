@@ -483,7 +483,7 @@ pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<Str
         return None;
     }
     let set = s.settings;
-    let (hz, db, ago) = match set.mode {
+    let (hz, db, ago, silent) = match set.mode {
         Mode::Bars => {
             let n = s.out.bands.len();
             if n == 0 {
@@ -492,7 +492,12 @@ pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<Str
             let b = (((x - g.plot.x) / g.plot.w) * n as f32).floor() as usize;
             let b = b.min(n - 1);
             let (lo, hi) = *s.out.layout.get(b)?;
-            ((lo * hi).sqrt(), s.out.bands[b], None)
+            (
+                (lo * hi).sqrt(),
+                s.out.bands[b],
+                None,
+                s.out.bands[b] <= crate::vispro::bands::SILENT_DB,
+            )
         }
         Mode::Spectrogram => {
             let pic = s.spectrogram?;
@@ -506,10 +511,15 @@ pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<Str
             let hz = set.hi_hz * (set.lo_hz / set.hi_hz).powf(t);
             let byte = pic.byte_at(r.min(rows - 1), back)?;
             let ago = back as f32 / set.px_per_s.max(1) as f32;
-            (hz, crate::vispro::engine::byte_db(byte), Some(ago))
+            (
+                hz,
+                crate::vispro::engine::byte_db(byte),
+                Some(ago),
+                byte == 0,
+            )
         }
     };
-    let level = if db <= crate::vispro::bands::SILENT_DB + 1.0 || db <= -127.0 {
+    let level = if silent {
         "silence".to_string()
     } else {
         format!("{db:.1} dBFS")
