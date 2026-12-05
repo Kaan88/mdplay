@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 280] = [
+const NAMES: [&str; 281] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -257,6 +257,7 @@ const NAMES: [&str; 280] = [
     "visualizer-range-clamped",
     "spectrum-custom-range",
     "spectrum-above-nyquist",
+    "spectrum-dense-bars",
     "toolbar-menu",
     "toolbar-menu-empty",
     "toolbar-menu-default",
@@ -4170,6 +4171,8 @@ fn render_every_shot() {
         a.frame_due();
     }
     shot("spectrum-above-nyquist", &mut a);
+    let mut a = spectrum(&|_| {}, &|s| s.bars = 256, &heard, 680, 700, 1.0, true);
+    shot("spectrum-dense-bars", &mut a);
 
     // The toolbar's own menu (D-045): a right click on Play, of a toolbar without Previous and
     // Random, its "Replace with" open on them; a right click on its empty part (Add, Reset).

@@ -223,6 +223,60 @@ fn the_pane_is_the_page_and_its_bars_stand_square_on_the_baseline() {
 }
 
 #[test]
+fn dense_bars_each_leave_a_visible_device_pixel() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    let skin = crate::look::Look::default().skin(None, None);
+    let mut bmp = Bitmap::new(544, 200);
+    let mut gfx = Gfx::new();
+    let mut levels = Levels::with_bars(256);
+    levels.bars.fill(0.8);
+    let settings = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        caps: false,
+        labels: false,
+        ..Default::default()
+    };
+    let out = crate::vispro::engine::Output::default();
+    let readout = crate::vispro::loudness::Readout::default();
+    let scene = view::Scene {
+        levels: &levels,
+        out: &out,
+        readout: &readout,
+        settings: &settings,
+        spectrogram: None,
+        note: None,
+        hover: None,
+    };
+    view::paint_pane(
+        &mut Painter::new(&mut bmp, &mut gfx, 1.0),
+        Rect::new(0.0, 0.0, 544.0, 200.0),
+        &scene,
+        &skin,
+    );
+    let y = 160;
+    for x in (16..528).step_by(2) {
+        let i = (y * 544 + x) * 4;
+        assert_ne!(
+            &bmp.pixels[i..i + 3],
+            &[skin.pal.page[2], skin.pal.page[1], skin.pal.page[0]],
+            "bar at {x}"
+        );
+    }
+}
+
+#[test]
+fn a_plot_narrower_than_its_bar_count_is_still_drawn() {
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 180.0, 100.0),
+        256,
+        settings::Column::None,
+    );
+    assert!(g.is_some());
+}
+
+#[test]
 fn a_bar_rises_as_far_in_the_same_time_at_any_frame_rate() {
     let mut target = [0.0; BANDS];
     target[3] = 1.0;

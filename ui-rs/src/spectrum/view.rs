@@ -52,14 +52,14 @@ pub fn column_w(c: Column) -> f32 {
 const GAP: f32 = 14.0;
 
 /// The pane's geometry for `r` with `count` bars and `col`; None when it is too small to draw.
-pub fn geom(r: Rect, count: usize, col: Column) -> Option<Geom> {
+pub fn geom(r: Rect, _count: usize, col: Column) -> Option<Geom> {
     if r.w <= 0.0 || r.h <= 0.0 {
         return None;
     }
     let c = Rect::new(r.x + 16.0, r.y + 10.0, r.w - 32.0, r.h - 20.0);
     let cw = column_w(col);
     let gap = if cw > 0.0 { GAP } else { 0.0 };
-    if c.w < cw + gap + count.max(1) as f32 || c.h < 30.0 {
+    if c.w < cw + gap + 1.0 || c.h < 30.0 {
         return None;
     }
     let base = c.bottom() - 14.0;
@@ -186,11 +186,17 @@ impl View for Bars {
         let r = radius(skin);
         for b in 0..lv.count {
             let x = g.plot.x + b as f32 * bw;
+            let pixel = 1.0 / p.scale.max(f32::MIN_POSITIVE);
+            let (bar_x, bar_w) = if bw - 2.0 < pixel {
+                (((x * p.scale).round()) / p.scale, pixel)
+            } else {
+                (x + 1.0, bw - 2.0)
+            };
             let h = lv.bars[b] * g.span;
             if h > 0.5 {
                 stand(
                     p,
-                    Rect::new(x + 1.0, g.base - h, bw - 2.0, h),
+                    Rect::new(bar_x, g.base - h, bar_w, h),
                     r,
                     skin.pal.accent,
                     0.9,
@@ -198,7 +204,7 @@ impl View for Bars {
             }
             if s.settings.caps {
                 let cap = g.base - lv.caps[b] * g.span - 2.0;
-                p.fill_a(Rect::new(x + 1.0, cap, bw - 2.0, 2.0), skin.pal.muted, 0.75);
+                p.fill_a(Rect::new(bar_x, cap, bar_w, 2.0), skin.pal.muted, 0.75);
             }
         }
     }
