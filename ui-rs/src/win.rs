@@ -154,6 +154,8 @@ thread_local! {
     /// `sync_window` delivers them on the next turn, so a lost EV_GROUPS cannot leave the view
     /// without its headers until some later change.
     static PENDING_EVENTS: Cell<LatchBits> = const { Cell::new(0) };
+    /// Windows geometry and settings broadcasts received while the app is borrowed.
+    static PENDING_WINDOW: Cell<WindowChanges> = const { Cell::new(WindowChanges::EMPTY) };
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The cursor last put on the window, so a mouse move only calls SetCursor when it changed.
     static LAST_CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
@@ -1627,6 +1629,7 @@ fn sync_dwell() {
 /// Applies the app's title and repaints when it changed.
 fn sync_window() {
     let hwnd = HWND_MAIN.get();
+    deliver_window_changes(hwnd as HWND);
     if hwnd == 0 {
         return;
     }
@@ -1669,6 +1672,8 @@ fn sync_window() {
         WINDOW_LOOK.set(look);
     }
     notify_icon::sync(hwnd as HWND);
+    // A host call above may have pumped another Windows change while the app was borrowed.
+    deliver_window_changes(hwnd as HWND);
     // Borrowed (re-entrant call): leave the title and repaint to the next sync.
     let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
         return;
@@ -1844,6 +1849,64 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     )
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct WindowChanges {
+    extent: Option<(u32, u32, f32)>,
+    dpi: Option<f32>,
+    maximized: Option<bool>,
+    settings: bool,
+    colorization: Option<Rgb>,
+}
+
+impl WindowChanges {
+    const EMPTY: Self = Self {
+        extent: None,
+        dpi: None,
+        maximized: None,
+        settings: false,
+        colorization: None,
+    };
+}
+
+fn latch_window_change(change: impl FnOnce(&mut WindowChanges)) {
+    let mut pending = PENDING_WINDOW.get();
+    change(&mut pending);
+    PENDING_WINDOW.set(pending);
+}
+
+fn deliver_window_changes(hwnd: HWND) {
+    while PENDING_WINDOW.get() != WindowChanges::EMPTY {
+        // Take the update only after acquiring the app. Calls below can pump newer messages.
+        if with_app(|a| {
+            let pending = PENDING_WINDOW.replace(WindowChanges::EMPTY);
+            if let Some(maximized) = pending.maximized {
+                a.set_maximized(maximized);
+            }
+            if pending.extent.is_some() || pending.dpi.is_some() {
+                let (w, h, scale) = pending.extent.unwrap_or_else(|| {
+                    let (w, h) = client_size(hwnd);
+                    (w, h, scale_of(hwnd))
+                });
+                a.resize(w, h, pending.dpi.unwrap_or(scale));
+            }
+            if let Some(color) = pending.colorization {
+                a.colorization_changed(color);
+            } else if pending.settings {
+                a.system_changed();
+            }
+            if pending.settings {
+                a.read_reduced_motion();
+                a.read_caret_period();
+                a.set_tip_delay(hover_ms());
+            }
+        })
+        .is_none()
+        {
+            break;
+        }
+    }
+}
+
 pub fn create(hook: Option<HookProc>) -> isize {
     let entered = Instant::now();
     // The first text's font lookup on a worker, done by the first paint (D-046); `destroy`
@@ -1909,6 +1972,12 @@ pub fn create(hook: Option<HookProc>) -> isize {
 
         let (w, h) = client_size(hwnd);
         let window_shown = Instant::now();
+        // App::new reads the geometry already applied by Win32 before the app existed.
+        latch_window_change(|p| {
+            p.extent = None;
+            p.dpi = None;
+            p.maximized = None;
+        });
         APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
         let state_loaded = Instant::now();
         // Tooltips wait the system's hover time (D-064).
@@ -2015,6 +2084,7 @@ pub fn destroy() {
         }
     }
     APP.with(|a| *a.borrow_mut() = None);
+    PENDING_WINDOW.set(WindowChanges::EMPTY);
     HOOK.set(None);
 }
 
@@ -2555,9 +2625,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             if wp as u32 != SIZE_MINIMIZED {
                 let (w, h) = client_size(hwnd);
                 let s = scale_of(hwnd);
-                with_app(|a| {
-                    a.set_maximized(wp as u32 == SIZE_MAXIMIZED);
-                    a.resize(w, h, s);
+                latch_window_change(|p| {
+                    p.extent = Some((w, h, s));
+                    p.maximized = Some(wp as u32 == SIZE_MAXIMIZED);
                 });
             }
             if wp as u32 == SIZE_MINIMIZED {
@@ -2588,6 +2658,11 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_DPICHANGED => {
+            latch_window_change(|p| {
+                p.dpi = Some(((wp & 0xffff) as f32).max(96.0) / 96.0);
+                // SetWindowPos may send a synchronous WM_SIZE with the new client size.
+                p.extent = None;
+            });
             unsafe {
                 let r = &*(lp as *const RECT);
                 SetWindowPos(
@@ -2600,28 +2675,19 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
-            let (w, h) = client_size(hwnd);
-            let s = ((wp & 0xffff) as f32).max(96.0) / 96.0;
-            with_app(|a| a.resize(w, h, s));
             sync_window();
             Some(0)
         }
         // The desktop's colours may have changed: the accent is read again (D-025). Windows
         // handles the message as well.
         WM_SETTINGCHANGE => {
-            with_app(|a| {
-                a.system_changed();
-                a.read_reduced_motion();
-                a.read_caret_period();
-                // The Mouse control panel's hover time may have changed (D-064).
-                a.set_tip_delay(hover_ms());
-            });
+            latch_window_change(|p| p.settings = true);
             sync_window();
             None
         }
         WM_DWMCOLORIZATIONCOLORCHANGED => {
             let color = [(wp >> 16) as u8, (wp >> 8) as u8, wp as u8];
-            with_app(|a| a.colorization_changed(color));
+            latch_window_change(|p| p.colorization = Some(color));
             sync_window();
             None
         }
@@ -4116,6 +4182,63 @@ mod tests {
         let after = calls();
         assert_eq!(after.len(), 1);
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn window_messages_survive_a_busy_app_and_apply_before_paint() {
+        install_app();
+        let hwnd = std::ptr::null_mut();
+        with_app(|a| assert!(a.open_look_file("mdplay-look 1\nscheme dark\naccent system\n")));
+        handle(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0xffeeddcc, 0);
+        host::fake::with(|h| h.calls.clear());
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 1100,
+            bottom: 700,
+        };
+        let rect = (&bounds as *const RECT) as LPARAM;
+        APP.with(|a| {
+            let _busy = a.borrow_mut();
+            handle(hwnd, WM_DPICHANGED, 144, rect);
+            handle(hwnd, WM_SIZE, SIZE_MAXIMIZED as WPARAM, 0);
+            handle(hwnd, WM_SETTINGCHANGE, 0, 0);
+            let pending = PENDING_WINDOW.get();
+            assert_eq!(pending.dpi, Some(1.5));
+            assert_eq!(pending.extent, Some((1, 1, 1.0)));
+            assert_eq!(pending.maximized, Some(true));
+            assert!(pending.settings);
+        });
+        assert!(host::fake::with(|h| h.calls.is_empty()));
+        sync_window();
+        assert!(PENDING_WINDOW.get() == WindowChanges::EMPTY);
+        assert_eq!(
+            with_app(|a| (a.bitmap().width, a.bitmap().height)),
+            Some((1, 1))
+        );
+        let theme_calls = || {
+            host::fake::with(|h| std::mem::take(&mut h.calls))
+                .into_iter()
+                .filter(|call| call.starts_with("dui_theme "))
+                .collect::<Vec<_>>()
+        };
+        let changes = theme_calls();
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(
+            changes.iter().all(|call| call.ends_with(" 20 18")),
+            "{changes:?}"
+        );
+
+        APP.with(|a| {
+            let _busy = a.borrow_mut();
+            handle(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0xff445566, 0);
+            handle(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0xfffedcba, 0);
+            assert_eq!(PENDING_WINDOW.get().colorization, Some([0xfe, 0xdc, 0xba]));
+        });
+        assert!(theme_calls().is_empty());
+        sync_window();
+        assert_eq!(theme_calls().len(), 1);
+        assert!(PENDING_WINDOW.get() == WindowChanges::EMPTY);
     }
 
     #[test]
