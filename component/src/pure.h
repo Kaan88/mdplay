@@ -1801,20 +1801,24 @@ inline bool is_multivalue_field(std::string_view fields, std::string_view field)
 }
 
 // Only configured multi-value fields use the Properties separator. An empty draft removes a field.
-inline std::vector<std::string> tag_values(std::string_view text, std::string_view field,
-        std::string_view multivalue_fields) {
+inline std::vector<std::string> tag_values(std::string_view text, bool split) {
     if (text.empty()) return {};
-    if (!is_multivalue_field(multivalue_fields, field)) return {std::string(text)};
+    if (!split) return {std::string(text)};
     std::vector<std::string> out;
     size_t at = 0;
     while (at <= text.size()) {
-        const size_t end = text.find("; ", at);
+        const size_t end = text.find(';', at);
         const size_t stop = end == std::string_view::npos ? text.size() : end;
         if (stop > at) out.emplace_back(text.substr(at, stop - at));
         if (end == std::string_view::npos) break;
-        at = end + 2;
+        at = end + 1;
+        while (at < text.size() && text[at] == ' ') ++at;
     }
     return out;
+}
+
+inline bool field_values_editable(bool split, size_t count) {
+    return split || count < 2;
 }
 
 inline bool field_target_writable(std::string_view path, bool known_read_only) {
@@ -1870,6 +1874,16 @@ bool field_values_match(const std::vector<std::string>& expected, size_t count, 
     for (size_t i = 0; i < count; ++i) {
         if (expected[i] != read(i)) return false;
     }
+    return true;
+}
+
+template <typename Read, typename Remove, typename Add>
+bool apply_field_values(bool split, const std::vector<std::string>& expected, size_t count,
+        Read read, Remove remove, Add add) {
+    if (!field_values_editable(split, count) || field_values_match(expected, count, read))
+        return false;
+    remove();
+    for (const auto& value : expected) add(value);
     return true;
 }
 

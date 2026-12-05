@@ -57,6 +57,23 @@ fn with_draft() -> App {
 }
 
 #[test]
+fn a_field_that_needs_properties_has_a_specific_note_at_open_and_submit() {
+    let mut a = app([true, true, false]);
+    fake::with(|h| h.field_needs_properties = true);
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert_eq!(a.status_text(), NEEDS_PROPERTIES);
+    no_write(&mut a);
+
+    fake::with(|h| h.field_needs_properties = false);
+    begin(&mut a);
+    draft(&mut a, "discard");
+    fake::with(|h| h.field_needs_properties = true);
+    enter(&mut a);
+    assert_eq!(a.status_text(), NEEDS_PROPERTIES);
+    no_write(&mut a);
+}
+
+#[test]
 fn a_batch_shows_the_count_and_reserves_room_in_a_narrow_column() {
     let mut a = app([true, true, false]);
     a.tag_column = Some("track".into());

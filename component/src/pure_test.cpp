@@ -1918,17 +1918,50 @@ static void check_remove_selected() {
 
 static void check_tag_values() {
     const std::string_view fields = "ARTIST; ALBUM ARTIST ;Genre";
-    CHECK(tag_values("Allegro; Adagio", "TITLE", fields) ==
+    CHECK(tag_values("Allegro; Adagio", is_multivalue_field(fields, "TITLE")) ==
         std::vector<std::string>{"Allegro; Adagio"});
-    CHECK(tag_values("Allegro; Adagio", "title", "TITLE") ==
+    CHECK(tag_values("Allegro; Adagio", is_multivalue_field("TITLE", "title")) ==
         (std::vector<std::string>{"Allegro", "Adagio"}));
-    CHECK(tag_values("a; b", "artist", "") == std::vector<std::string>{"a; b"});
-    CHECK(tag_values("Rock; Pop", "genre", fields) == (std::vector<std::string>{"Rock", "Pop"}));
-    CHECK(tag_values("a;b", "artist", fields) == std::vector<std::string>{"a;b"});
-    CHECK(tag_values(" spaced ; x", "album artist", fields) == (std::vector<std::string>{" spaced ", "x"}));
-    CHECK(tag_values("", "title", fields).empty());
-    CHECK(tag_values("; ", "artist", fields).empty());
-    CHECK(tag_values("a; ; b; ", "artist", fields) == (std::vector<std::string>{"a", "b"}));
+    CHECK(tag_values("a; b", is_multivalue_field("", "artist")) == std::vector<std::string>{"a; b"});
+    CHECK(tag_values("Rock; Pop", is_multivalue_field(fields, "genre")) ==
+        (std::vector<std::string>{"Rock", "Pop"}));
+    CHECK(tag_values("Alpha;Beta ; Gamma;;  Delta", is_multivalue_field(fields, "artist")) ==
+        (std::vector<std::string>{"Alpha", "Beta ", "Gamma", "Delta"}));
+    CHECK(tag_values(" spaced ; x", is_multivalue_field(fields, "album artist")) ==
+        (std::vector<std::string>{" spaced ", "x"}));
+    CHECK(tag_values("", false).empty());
+    CHECK(tag_values("; ", true).empty());
+    CHECK(tag_values("a; ; b; ", true) == (std::vector<std::string>{"a", "b"}));
+}
+
+static void check_unlisted_fields_keep_multiple_values() {
+    CHECK(field_values_editable(false, 0));
+    CHECK(field_values_editable(false, 1));
+    CHECK(!field_values_editable(is_multivalue_field("ARTIST;GENRE", "TITLE"), 2));
+    CHECK(!field_values_editable(is_multivalue_field("", "ARTIST"), 2));
+    CHECK(field_values_editable(is_multivalue_field("ARTIST;GENRE", "ARTIST"), 2));
+}
+
+static void check_field_update_replaces_values_in_order() {
+    std::vector<std::string> stored = {"old", "second old"};
+    const std::vector<std::string> expected = {"Alpha", "Beta"};
+    std::vector<std::string> operations;
+    const auto read = [&](size_t i) { return stored[i].c_str(); };
+    const auto remove = [&] { operations.push_back("remove"); stored.clear(); };
+    const auto add = [&](const std::string& value) {
+        operations.push_back("add " + value);
+        stored.push_back(value);
+    };
+    // A fresh multi-value field can appear after F2. The updater must leave it alone.
+    CHECK(!apply_field_values(false, expected, stored.size(), read, remove, add));
+    CHECK(operations.empty());
+    CHECK(stored == (std::vector<std::string>{"old", "second old"}));
+    CHECK(apply_field_values(true, expected, stored.size(), read, remove, add));
+    CHECK(operations == (std::vector<std::string>{"remove", "add Alpha", "add Beta"}));
+    CHECK(stored == expected);
+    operations.clear();
+    CHECK(!apply_field_values(true, expected, stored.size(), read, remove, add));
+    CHECK(operations.empty());
 }
 
 static void check_field_target_writable() {
@@ -2051,6 +2084,8 @@ int main() {
     check_queue_marks();
     check_remove_selected();
     check_tag_values();
+    check_unlisted_fields_keep_multiple_values();
+    check_field_update_replaces_values_in_order();
     check_field_target_writable();
     check_field_edit_scope();
     check_field_length();

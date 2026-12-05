@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 286] = [
+const NAMES: [&str; 287] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -73,6 +73,7 @@ const NAMES: [&str; 286] = [
     "playlist-tag-menu",
     "playlist-tag-mixed",
     "playlist-tag-read-only",
+    "playlist-tag-needs-properties",
     "playlist-tag-open-light-150",
     "playlist-tag-mixed-light-150",
     "playlist-tag-read-only-light-150",
@@ -2078,6 +2079,13 @@ fn render_every_shot() {
     assert!(a.key_down(0x71, Mods::NONE));
     assert_eq!(a.status_text(), tag_edit::UNWRITABLE);
     shot("playlist-tag-read-only", &mut a);
+    fake::with(|h| {
+        h.fields_read_only.clear();
+        h.field_needs_properties = true;
+    });
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert_eq!(a.status_text(), tag_edit::NEEDS_PROPERTIES);
+    shot("playlist-tag-needs-properties", &mut a);
 
     host(None);
     active_playlist(40, &[7], 7, -1);

@@ -1545,10 +1545,11 @@ pub struct FieldRead {
 }
 /// The longest field value F2 reads, in bytes.
 pub const FIELD_MAX: usize = 64 * 1024;
+pub const FIELD_NEEDS_PROPERTIES: i32 = -2;
 
 /// Takes the selection when the focus is in it, else the focused item. A count of zero
 /// means an empty or unwritable selection. Commit and cancel both release the snapshot.
-pub fn pl_field_begin(field: &str) -> Option<FieldRead> {
+pub fn pl_field_begin(field: &str) -> Result<FieldRead, i32> {
     let f = c(field);
     let mut multiple = 0i32;
     let mut count = -1i32;
@@ -1561,9 +1562,10 @@ pub fn pl_field_begin(field: &str) -> Option<FieldRead> {
             let bytes = std::slice::from_raw_parts(b.cast::<u8>(), cap as usize);
             bytes.iter().position(|x| *x == 0).unwrap_or(0) as i32
         }
-    })?;
-    let count = usize::try_from(count).ok()?;
-    Some(FieldRead {
+    })
+    .ok_or(count)?;
+    let count = usize::try_from(count).map_err(|_| count)?;
+    Ok(FieldRead {
         value: if count == 0 { String::new() } else { value },
         multiple: multiple != 0,
         count,
@@ -1697,6 +1699,8 @@ pub mod fake {
         pub fields: HashMap<String, Vec<String>>,
         pub fields_stream: Vec<usize>,
         pub fields_read_only: Vec<usize>,
+        /// The shim refuses the draft because the field requires Properties.
+        pub field_needs_properties: bool,
         /// The field and items F2 took, while taken.
         pub field_taken: Option<(String, Vec<usize>)>,
         /// Makes `pl_groups` answer -2: the groups are being built.
@@ -3863,7 +3867,7 @@ pub mod fake {
         let f = unsafe { std::ffi::CStr::from_ptr(field) }
             .to_string_lossy()
             .into_owned();
-        let (items, value, differ) = with(|h| {
+        let answer = with(|h| {
             let n = h.pl.len();
             let focus = usize::try_from(h.pl_focus).ok().filter(|&i| i < n);
             let sel = |i: usize| h.pl_selected.get(i).copied().unwrap_or(false);
@@ -3873,11 +3877,14 @@ pub mod fake {
                 None => Vec::new(),
             };
             h.field_taken = None;
+            if h.field_needs_properties {
+                return Err(super::FIELD_NEEDS_PROPERTIES);
+            }
             if items
                 .iter()
                 .any(|i| h.fields_stream.contains(i) || h.fields_read_only.contains(i))
             {
-                return (Vec::new(), String::new(), false);
+                return Ok((Vec::new(), String::new(), false));
             }
             let vals: Vec<String> = items
                 .iter()
@@ -3894,8 +3901,12 @@ pub mod fake {
             if !items.is_empty() {
                 h.field_taken = Some((f, items.clone()));
             }
-            (items, vals.first().cloned().unwrap_or_default(), differ)
+            Ok((items, vals.first().cloned().unwrap_or_default(), differ))
         });
+        let (items, value, differ) = match answer {
+            Ok(answer) => answer,
+            Err(reason) => return reason,
+        };
         // SAFETY: as above.
         unsafe { *multiple = i32::from(differ) };
         let shown = if differ { "" } else { value.as_str() };
@@ -3913,6 +3924,9 @@ pub mod fake {
             let Some((f, items)) = h.field_taken.take() else {
                 return -1;
             };
+            if h.field_needs_properties {
+                return super::FIELD_NEEDS_PROPERTIES;
+            }
             if items
                 .iter()
                 .any(|i| h.fields_stream.contains(i) || h.fields_read_only.contains(i))

@@ -10,6 +10,7 @@ mod tests;
 
 pub(super) const UNWRITABLE: &str =
     "Tag editing needs a writable local file for every selected track.";
+pub(super) const NEEDS_PROPERTIES: &str = "Field has several values. Edit it in Properties.";
 const WRITE_FAILED: &str = "Foobar2000 could not start the tag update.";
 const VALUE_TOO_LONG: &str = "This tag is too long to edit here.";
 const FIELD_PAD: f32 = 5.0;
@@ -61,10 +62,17 @@ impl App {
         {
             return false;
         }
-        let Some(read) = host::pl_field_begin(&field).filter(|read| read.count != 0) else {
-            self.playlist_note = Some(UNWRITABLE);
-            self.dirty = true;
-            return true;
+        let read = match host::pl_field_begin(&field) {
+            Ok(read) if read.count != 0 => read,
+            refusal => {
+                self.playlist_note = Some(if refusal == Err(host::FIELD_NEEDS_PROPERTIES) {
+                    NEEDS_PROPERTIES
+                } else {
+                    UNWRITABLE
+                });
+                self.dirty = true;
+                return true;
+            }
         };
         self.playlist_note = None;
         self.playlist.reveal(list);
@@ -116,10 +124,10 @@ impl App {
 
     pub(crate) fn tag_write_done(&mut self, answer: i32) {
         if answer <= 0 {
-            self.playlist_note = Some(if answer == 0 {
-                UNWRITABLE
-            } else {
-                WRITE_FAILED
+            self.playlist_note = Some(match answer {
+                0 => UNWRITABLE,
+                host::FIELD_NEEDS_PROPERTIES => NEEDS_PROPERTIES,
+                _ => WRITE_FAILED,
             });
             self.dirty = true;
         }

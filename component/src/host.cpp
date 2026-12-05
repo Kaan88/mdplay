@@ -1797,13 +1797,23 @@ void mdp_host_columns_set(const char* v) { MDP_TRY g_cfg_columns.set(v ? v : "")
 // so a playlist change in between writes to the items the edit started on.
 static metadb_handle_list g_field_items;
 static std::string g_field_name;
+static bool g_field_split;
 
-// The core's Properties Dialog > Multivalue fields entry in Advanced Preferences. Read its
-// current state through the SDK on submit, including preferences changed since F2 opened.
-static void read_multivalue_fields(pfc::string_base& fields) {
+// The core's Properties Dialog > Multivalue fields entry in Advanced Preferences.
+static bool field_allows_splitting(std::string_view field) {
 	static constexpr GUID guid = {0x09035da1, 0x0e77, 0x4772, {0xb6, 0xf2, 0x49, 0x08, 0xff, 0x2e, 0x70, 0xd8}};
-	advconfig_entry_string::ptr entry;
-	if (advconfig_entry::g_find_t(entry, guid)) entry->get_state(fields);
+	try {
+		advconfig_entry_string::ptr entry;
+		if (advconfig_entry::g_find_t(entry, guid)) {
+			pfc::string8 fields;
+			entry->get_state(fields);
+			return is_multivalue_field(fields.c_str(), field);
+		}
+	} catch (...) {
+		// A missing or unreadable setting has the same conservative policy.
+	}
+	console::print("mdplay: Could not read the Properties Multivalue fields setting. Fields with several values require Properties.");
+	return false;
 }
 
 // Only inspect foobar2000's cached attributes on the UI thread. The updater handles unknown
@@ -1815,15 +1825,19 @@ static bool field_writable(const metadb_handle_ptr& h) {
 		stats.attrib_valid(t_filestats2::attr_readonly) && stats.is_readonly());
 }
 
-static bool field_values(const metadb_handle_ptr& h, const char* field, size_t cap,
+static t_size field_value_count(const file_info& info, t_size idx) {
+	return idx == pfc::infinite_size ? 0 : info.meta_enum_value_count(idx);
+}
+
+static int32_t field_values(const metadb_handle_ptr& h, const char* field, bool split, size_t cap,
 		std::vector<std::string>& out) {
 	metadb_info_container::ptr info = h->get_info_ref();
-	if (!info.is_valid()) return false;
+	if (!info.is_valid()) return -1;
 	const file_info& fi = info->info();
 	const t_size idx = fi.meta_find(field);
-	if (idx == pfc::infinite_size) return true;
-	const t_size n = fi.meta_enum_value_count(idx);
-	return read_field_values(n, cap, [&](size_t k) { return fi.meta_enum_value(idx, k); }, out);
+	const auto count = field_value_count(fi, idx);
+	if (!field_values_editable(split, count)) return MDP_FIELD_NEEDS_PROPERTIES;
+	return read_field_values(count, cap, [&](size_t k) { return fi.meta_enum_value(idx, k); }, out) ? 0 : -1;
 }
 
 int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32_t* multiple) { MDP_TRY
@@ -1850,18 +1864,20 @@ int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32
 		metadb_handle_ptr h;
 		if (pm->activeplaylist_get_item_handle(h, focus) && h.is_valid()) items.add_item(h);
 	}
-	// Refuse the whole selection when it includes an unwritable target.
+	const bool split = field_allows_splitting(field);
 	field_draft_values draft;
 	for (t_size i = 0; i < items.get_count(); ++i) {
 		if (!field_writable(items[i])) return 0;
 		std::vector<std::string> v;
-		if (!field_values(items[i], field, static_cast<size_t>(cap), v)) return -1;
+		const auto result = field_values(items[i], field, split, static_cast<size_t>(cap), v);
+		if (result < 0) return result;
 		draft.add(std::move(v));
 	}
 	const auto shown = draft.text();
 	if (copy_out(shown.c_str(), shown.size(), buf, cap) < 0) return -1;
 	g_field_items = items;
 	g_field_name = field;
+	g_field_split = split;
 	*multiple = draft.multiple ? 1 : 0;
 	mdplay_timing("mdplay timing: F2 %zu tracks %.2f ms", (size_t)items.get_count(), ms_since(started));
 	return (int32_t)items.get_count();
@@ -1872,19 +1888,20 @@ MDP_CATCH(-1)
 // there. An item whose values are already those is left unwritten.
 class field_filter : public file_info_filter {
 public:
-	field_filter(std::string name, std::vector<std::string> values) : m_name(std::move(name)), m_values(std::move(values)) {}
+	field_filter(std::string name, std::vector<std::string> values, bool split)
+		: m_name(std::move(name)), m_values(std::move(values)), m_split(split) {}
 	bool apply_filter(trackRef, t_filestats, file_info& info) override {
 		const t_size idx = info.meta_find(m_name.c_str());
-		const t_size have = idx == pfc::infinite_size ? 0 : info.meta_enum_value_count(idx);
-		if (field_values_match(m_values, have, [&](size_t k) { return info.meta_enum_value(idx, k); }))
-			return false;
-		info.meta_remove_field(m_name.c_str());
-		for (const auto& v : m_values) info.meta_add(m_name.c_str(), v.c_str());
-		return true;
+		// The file can have changed since the cached check at Enter.
+		return apply_field_values(m_split, m_values, field_value_count(info, idx),
+			[&](size_t k) { return info.meta_enum_value(idx, k); },
+			[&] { info.meta_remove_field(m_name.c_str()); },
+			[&](const std::string& v) { info.meta_add(m_name.c_str(), v.c_str()); });
 	}
 private:
 	std::string m_name;
 	std::vector<std::string> m_values;
+	bool m_split;
 };
 
 int32_t mdp_host_pl_field_commit(const char* value) { MDP_TRY
@@ -1895,12 +1912,19 @@ int32_t mdp_host_pl_field_commit(const char* value) { MDP_TRY
 	g_field_name.clear();
 	if (!value || name.empty()) return -1;
 	const t_size n = items.get_count();
+	const bool split = field_allows_splitting(name);
+	if (!split) {
+		for (t_size i = 0; i < n; ++i) {
+			const auto info = items[i]->get_info_ref();
+			const auto& fi = info->info();
+			if (!field_values_editable(split, field_value_count(fi, fi.meta_find(name.c_str()))))
+				return MDP_FIELD_NEEDS_PROPERTIES;
+		}
+	}
+	if (split != g_field_split) return -1;
 	return (int32_t)submit_field_update(n, [&](size_t i) { return field_writable(items[i]); }, [&] {
 		// The updater owns the file I/O and reports any failures after the cached check.
-		pfc::string8 fields;
-		read_multivalue_fields(fields);
-		auto values = tag_values(value, name, fields.c_str());
-		auto filter = fb2k::service_new<field_filter>(std::move(name), std::move(values));
+		auto filter = fb2k::service_new<field_filter>(std::move(name), tag_values(value, split), split);
 		metadb_io_v2::get()->update_info_async(items, filter, core_api::get_main_window(),
 			metadb_io_v2::op_flag_delay_ui, nullptr);
 		mdplay_timing("mdplay timing: Enter %zu tracks %.2f ms", (size_t)n, ms_since(started));

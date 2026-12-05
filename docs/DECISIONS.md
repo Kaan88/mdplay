@@ -4089,3 +4089,12 @@ exercise the editor's dismissal routes and the stored column model.
 When F2 takes more than one track, put the count at the trailing edge of the editor.
 Reserve room so text selection and scrolling operate in the input portion. A narrow column
 can borrow space from the same row to fit the label. Enter still submits directly.
+
+## D-188. Preserve multiple values that require Properties
+
+Refines D-184. Check the Properties setting when opening and submitting a draft.
+A field outside the list is editable only when every target has at most one value.
+Read failures are logged and use the same single-value policy for all fields.
+Recheck the freshly read values in the updater before replacing them. A draft
+also expires if the setting changes its interpretation. Configured fields split
+at bare semicolons and skip following spaces, as seen in native Properties.
