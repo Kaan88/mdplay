@@ -222,46 +222,59 @@ fn sync_timer() {
 
 /// The event kinds that are latched, in the order they are delivered: the playlist first, since
 /// it re-reads everything the others do.
-const LATCHED: [i32; 4] = [
-    host::EV_PLAYLIST,
-    host::EV_GROUPS,
-    host::EV_SELECTION,
-    host::EV_ART,
+const LATCHED: [(i32, f64); 5] = [
+    (host::EV_PLAYLIST, 0.0),
+    (host::EV_PLAYLIST, host::EV_PLAYLIST_INFO),
+    (host::EV_GROUPS, 0.0),
+    (host::EV_SELECTION, 0.0),
+    (host::EV_ART, 0.0),
 ];
 
 /// Remembers an event the app could not take now. Kinds outside `LATCHED` are dropped: every
 /// other event only asks for a re-read, which the next refresh does anyway.
-fn latch(kind: i32) {
-    if let Some(k) = LATCHED.iter().position(|l| *l == kind) {
+fn latch(kind: i32, value: f64) {
+    let value = match kind {
+        host::EV_PLAYLIST if value == host::EV_PLAYLIST_INFO => value,
+        _ => 0.0,
+    };
+    if let Some(k) = LATCHED.iter().position(|l| *l == (kind, value)) {
         PENDING_EVENTS.set(PENDING_EVENTS.get() | 1 << k);
     }
 }
 
-/// The latched kinds, each once, in `LATCHED` order; the latch is empty afterwards.
-fn take_latched() -> Vec<i32> {
+/// The latched events, each once, in `LATCHED` order; the latch is empty afterwards.
+fn take_latched() -> Vec<(i32, f64)> {
     let bits = PENDING_EVENTS.replace(0);
+    let mut playlist_delivered = false;
     LATCHED
         .iter()
         .enumerate()
-        .filter(|(k, _)| bits & 1 << k != 0)
-        .map(|(_, kind)| *kind)
+        .filter_map(|(k, &event)| {
+            if bits & 1 << k == 0 || (event.0 == host::EV_PLAYLIST && playlist_delivered) {
+                return None;
+            }
+            // The structural playlist event comes first and subsumes metadata.
+            playlist_delivered |= event.0 == host::EV_PLAYLIST;
+            Some(event)
+        })
         .collect()
 }
 
 /// Delivers the events that arrived while the app was borrowed; still borrowed (or no app),
-/// they stay latched for the next turn. A latched event has lost its value, so a latched playlist
-/// change counts as a structural one.
+/// they stay latched for the next turn.
 fn deliver_latched() {
-    let kinds = take_latched();
-    if !kinds.is_empty()
+    let events = take_latched();
+    if !events.is_empty()
         && with_app(|a| {
-            for k in &kinds {
-                a.event(*k, 0.0);
+            for &(kind, value) in &events {
+                a.event(kind, value);
             }
         })
         .is_none()
     {
-        kinds.iter().for_each(|k| latch(*k));
+        for (kind, value) in events {
+            latch(kind, value);
+        }
     }
 }
 
@@ -297,7 +310,7 @@ fn sync_window() {
     // the real shim's posted events would be.
     for (kind, value) in crate::shim::take_events() {
         if with_app(|a| a.event(kind, value)).is_none() {
-            latch(kind);
+            latch(kind, value);
         }
     }
     deliver_latched();
@@ -538,7 +551,7 @@ pub fn event(kind: i32, value: f64) {
     // content change is the one that also throws away the formatted rows; the value tells an
     // item-info change from a structural one, which decides whether the menu stays open (D-020).
     if with_app(|a| a.event(kind, value)).is_none() {
-        latch(kind);
+        latch(kind, value);
     }
     sync_window();
 }
@@ -1044,6 +1057,54 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         _ => None,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn deactivation_cancels_the_mockup_scrollbar_before_the_next_frame() {
+    crate::shim::install();
+    crate::shim::with(|s| s.playing = None);
+    host::fake::reset();
+    host::fake::with(|h| h.pl.resize(500, "Track".into()));
+    APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+    with_app(|a| {
+        a.refresh();
+        let r = a.playlist_rect().unwrap();
+        a.mouse_down((r.right() - 4.0) as i32, (r.bottom() - 6.0) as i32);
+    });
+    let due = with_app(|a| a.scrollbar_deadline_for_test())
+        .flatten()
+        .expect("track is held");
+    assert_eq!(with_app(|a| a.next_wake()).flatten(), Some(due));
+    handle(std::ptr::null_mut(), WM_ACTIVATE, WA_INACTIVE as usize, 0);
+    assert_ne!(with_app(|a| a.next_wake()).flatten(), Some(due));
+    assert_eq!(with_app(|a| a.scrollbar_deadline_for_test()), Some(None));
+    APP.with(|a| *a.borrow_mut() = None);
+}
+
+#[cfg(test)]
+#[test]
+fn the_mockup_latch_keeps_playlist_metadata_without_a_structural_change() {
+    event_while_borrowed(&[host::EV_PLAYLIST_INFO]);
+    assert_eq!(
+        take_latched(),
+        [(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO)]
+    );
+    for events in [[0.0, host::EV_PLAYLIST_INFO], [host::EV_PLAYLIST_INFO, 0.0]] {
+        event_while_borrowed(&events);
+        assert_eq!(take_latched(), [(host::EV_PLAYLIST, 0.0)]);
+    }
+}
+
+#[cfg(test)]
+fn event_while_borrowed(values: &[f64]) {
+    APP.with(|slot| {
+        let _held = slot.borrow_mut();
+        for &value in values {
+            event(host::EV_PLAYLIST, value);
+        }
+        deliver_latched();
+    });
 }
 
 unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap) {

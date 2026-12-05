@@ -12,24 +12,27 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1fe58d6870485f71e969d47f60e77c8606ebc405" }
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1fe58d6870485f71e969d47f60e77c8606ebc405" }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "487c9bf8e3386f42340d715db716c1ba932ad6ee" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "487c9bf8e3386f42340d715db716c1ba932ad6ee" }
 # The backdrop setting's type (L7); already in the lock as mdshared-ui's own dependency.
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1fe58d6870485f71e969d47f60e77c8606ebc405" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "487c9bf8e3386f42340d715db716c1ba932ad6ee" }
 # Album art: JPEG only (D-021). PNG is the pinned mdshared_text's own decoder. The same pin as
 # mdview uses; see docs/DECISIONS.md.
 zune-jpeg = "=0.5.15"
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     # The file drag's data object and its medium (D-051).
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     # OLE's drop target, so a file drag is seen while it is over the window (D-051).
     "Win32_System_Ole",
     "Win32_System_LibraryLoader",
     # GlobalAlloc, for the tests' dropped files only; mdshared-ui turns it on already (D-036).
     "Win32_System_Memory",
+    # QueryPerformanceCounter, to place DWM's vertical blanks in time (D-148).
+    "Win32_System_Performance",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",

@@ -14,7 +14,7 @@ fn spectrum_layout() -> Layout {
 
 /// Loud bins everywhere and both channels near full: every bar and meter has somewhere to go.
 fn loud() {
-    fake::with(|h| h.vis = Some((vec![0.25; 1024], [0.9, 0.8], 44_100)));
+    fake::with(|h| h.vis = Some(fake::FakeVis::noise(0.9, 0.8)));
 }
 
 /// An app over `lay`, playing, painted once, the host's calls taken.
@@ -58,13 +58,16 @@ fn a_spectrum_that_does_not_show_reads_nothing_and_asks_for_no_frame() {
 #[test]
 fn a_spectrum_that_shows_reads_each_frame_while_it_plays_and_its_bars_rise() {
     let mut a = playing(spectrum_layout());
+    // The peak meters' column (D-040's; the loudness column is the default since D-145).
+    a.vis.settings.column = crate::spectrum::settings::Column::Peaks;
     assert!(
         a.next_frame().is_some(),
         "playing and shown: a frame is due"
     );
     frame(&mut a, 0);
     assert_eq!(calls(), ["vis_read"]);
-    assert!(a.vis.levels.bars.iter().all(|v| *v > 0.0));
+    let lv = &a.vis.levels;
+    assert!(lv.bars[..lv.count].iter().all(|v| *v > 0.0));
     assert!(a.vis.levels.meters[0] > a.vis.levels.meters[1]);
     a.paint();
     let next = a.next_frame().expect("the next frame");
@@ -95,7 +98,7 @@ fn a_frame_another_motion_asked_for_early_is_not_a_step() {
 fn silence_is_read_each_frame_and_not_painted_and_the_next_frame_is_still_asked_for() {
     fake::reset();
     fake::play(10.0, 180.0, false);
-    fake::with(|h| h.vis = Some((vec![0.0; 1024], [0.0, 0.0], 44_100)));
+    fake::with(|h| h.vis = Some(fake::FakeVis::silence()));
     let mut a = App::new(1.0, 1100, 700);
     a.set_layout(spectrum_layout());
     a.refresh();
@@ -125,7 +128,7 @@ fn silence_is_read_each_frame_and_not_painted_and_the_next_frame_is_still_asked_
 #[test]
 fn a_silent_spectrum_tick_preserves_the_earlier_field_scroll_deadline() {
     let mut a = playing(spectrum_layout());
-    fake::with(|h| h.vis = Some((vec![0.0; 1024], [0.0, 0.0], 44_100)));
+    fake::with(|h| h.vis = Some(fake::FakeVis::silence()));
     a.open_look();
     a.paint();
     let f = a.look_form.as_ref().unwrap();
@@ -163,22 +166,23 @@ fn a_silent_spectrum_tick_preserves_the_earlier_field_scroll_deadline() {
 #[test]
 fn a_frame_within_half_a_period_of_the_step_is_the_step() {
     // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
-    // the frame would change nothing and the next step wait for a timer.
+    // the frame would change nothing and the next step wait for a timer. Its steps come at the
+    // display's period since D-148 (16 ms at any rate before).
     let mut a = playing(spectrum_layout());
     frame(&mut a, 0);
     a.paint();
     calls();
-    frame(&mut a, spectrum::FRAME_MS - 8);
-    assert_eq!(calls(), ["vis_read"], "8 ms early at 60 Hz: the step");
+    frame(&mut a, 9);
+    assert_eq!(calls(), ["vis_read"], "7.7 ms early at 60 Hz: the step");
     a.paint();
     calls();
     a.set_frame_period(std::time::Duration::from_secs_f64(1.0 / 144.0));
-    frame(&mut a, spectrum::FRAME_MS - 6);
+    frame(&mut a, 3);
     assert!(
         calls().is_empty(),
-        "at 144 Hz the next frame is nearer than 6 ms is early"
+        "at 144 Hz 3.9 ms early is more than half a period"
     );
-    frame(&mut a, 3);
+    frame(&mut a, 1);
     assert_eq!(calls(), ["vis_read"]);
 }
 
@@ -255,7 +259,10 @@ fn a_frame_of_the_spectrum_alone_paints_its_pane_and_nothing_else() {
     let inside_before = a.bmp.pixels.clone();
     let (x0, y0) = (r.x.floor() as i32, r.y.floor() as i32);
     let (x1, y1) = (r.right().ceil() as i32, r.bottom().ceil() as i32);
-    assert_eq!(a.vis_dirty_px(), Some([x0, y0, x1 - x0, y1 - y0]));
+    // What changed in it, no more (D-145): within the pane, not the whole of it.
+    let [dx, dy, dw, dh] = a.vis_dirty_px().expect("a frame of the pane alone");
+    assert!(dx >= x0 && dy >= y0 && dx + dw <= x1 && dy + dh <= y1);
+    assert!(dw * dh < (x1 - x0) * (y1 - y0), "less than the pane");
     a.paint();
     assert_eq!(px(&a, ox, oy), marked, "outside the pane: untouched");
     assert_ne!(a.bmp.pixels, inside_before, "the bars were drawn");
@@ -283,11 +290,10 @@ fn the_pane_sent_alone_is_in_device_pixels() {
     frame(&mut a, 0);
     let r = a.vis_rect().unwrap();
     let [x, y, w, h] = a.vis_dirty_px().expect("its pane alone");
-    assert_eq!(
-        (x, y),
-        ((r.x * 1.5).floor() as i32, (r.y * 1.5).floor() as i32)
-    );
-    assert!(w as f32 >= r.w * 1.5 && h as f32 >= r.h * 1.5);
+    // Within the pane's device pixels, whole ones (D-145: what changed, not the whole pane).
+    assert!(x >= (r.x * 1.5).floor() as i32 && y >= (r.y * 1.5).floor() as i32);
+    assert!(x + w <= (r.right() * 1.5).ceil() as i32 && y + h <= (r.bottom() * 1.5).ceil() as i32);
+    assert!(w > 0 && h > 0);
 }
 
 #[test]
@@ -418,6 +424,319 @@ fn a_frame_while_an_animation_runs_paints_the_window_whether_or_not_the_spectrum
     a.dirty = false;
     frame(&mut a, 16);
     assert!(a.dirty, "the animation's next frame is drawn");
+}
+
+#[test]
+fn a_tone_read_from_the_audio_heard_lights_its_own_bar_most() {
+    let mut a = playing(spectrum_layout());
+    fake::with(|h| h.vis = Some(fake::FakeVis::tone(1000.0, -18.0)));
+    for _ in 0..12 {
+        frame(&mut a, spectrum::FRAME_MS);
+    }
+    let lv = &a.vis.levels;
+    let at = (spectrum::freq_pos(1000.0) * spectrum::BANDS as f32) as usize;
+    let top = (0..lv.count)
+        .max_by(|x, y| lv.bars[*x].total_cmp(&lv.bars[*y]))
+        .unwrap();
+    assert_eq!(top, at, "{:?}", &lv.bars[..lv.count]);
+    assert!(
+        lv.bars[at] > 0.8,
+        "-18 dBFS is 0.9 of the way: {}",
+        lv.bars[at]
+    );
+}
+
+#[test]
+fn every_read_hands_the_audio_on_in_order_and_a_gap_or_a_seek_says_so() {
+    let mut a = playing(spectrum_layout());
+    frame(&mut a, 0);
+    let first = a.vis.out.analyses;
+    assert!(first > 0, "a fifth of a second came first: analyses made");
+    frame(&mut a, spectrum::FRAME_MS);
+    assert!(a.vis.out.analyses > first, "the next read follows on");
+    assert!(!a.vis.out.meter.partial);
+    fake::with(|h| h.vis.as_mut().unwrap().epoch = 2);
+    frame(&mut a, spectrum::FRAME_MS);
+    assert!(
+        a.vis.out.meter.partial,
+        "a seek: the track's figures are partial"
+    );
+    fake::with(|h| {
+        let v = h.vis.as_mut().unwrap();
+        v.track = 2;
+        v.started = false;
+    });
+    frame(&mut a, spectrum::FRAME_MS);
+    assert!(!a.vis.out.meter.partial, "a new track starts again");
+    fake::with(|h| h.vis.as_mut().unwrap().gap = true);
+    frame(&mut a, spectrum::FRAME_MS);
+    assert!(a.vis.out.meter.partial, "a gap");
+}
+
+#[test]
+fn the_loudness_column_shows_the_measured_figures_ten_times_a_second_and_its_bars_m_and_s() {
+    let mut a = playing(spectrum_layout());
+    fake::with(|h| h.vis = Some(fake::FakeVis::tone(1000.0, -20.0)));
+    let mut changes = 0;
+    let mut last = a.vis.readout.clone();
+    // 3.5 s of 16 ms frames.
+    for _ in 0..220 {
+        frame(&mut a, spectrum::FRAME_MS);
+        a.paint();
+        if a.vis.readout != last {
+            changes += 1;
+            last = a.vis.readout.clone();
+        }
+    }
+    assert!(changes <= 36, "at most ten refreshes a second: {changes}");
+    let m = a.vis.readout.momentary.expect("M");
+    assert!(
+        (m + 20.0).abs() < 0.2,
+        "a -20 dBFS stereo sine reads -20 LUFS: {m}"
+    );
+    assert!(a.vis.readout.short_term.is_some(), "3 s measured");
+    // The column's bars are M and S on -46 to -6 LUFS: -20 is 0.65 of the way.
+    let lv = &a.vis.levels;
+    assert!((lv.meters[0] - 0.65).abs() < 0.02, "{:?}", lv.meters);
+}
+
+#[test]
+fn before_dsp_without_the_tap_reads_after_dsp_and_says_so() {
+    let mut a = playing(spectrum_layout());
+    a.vis.settings.source = crate::host::VisSource::BeforeDsp;
+    frame(&mut a, 0);
+    a.paint();
+    assert!(!a.vis.source.tap);
+    assert!(a.vis.note().is_some_and(|n| n.starts_with("After DSP")));
+    // With the tap first in the chain, it reads before the DSP chain and says nothing.
+    fake::with(|h| h.vis.as_mut().unwrap().tap_live = true);
+    frame(&mut a, spectrum::FRAME_MS);
+    assert!(a.vis.source.tap);
+    assert_eq!(a.vis.note(), None);
+    // After DSP chosen: nothing to say either way.
+    a.vis.settings.source = crate::host::VisSource::AfterDsp;
+    fake::with(|h| h.vis.as_mut().unwrap().tap_live = false);
+    frame(&mut a, spectrum::FRAME_MS);
+    assert_eq!(a.vis.note(), None);
+}
+
+#[test]
+fn brief_tap_fallback_is_quiet_and_a_sustained_fallback_gets_a_note() {
+    let mut a = playing(spectrum_layout());
+    a.vis.settings.source = crate::host::VisSource::BeforeDsp;
+    fake::with(|h| h.vis.as_mut().unwrap().tap_first = true);
+    frame(&mut a, 0);
+    assert!(!a.vis.source.tap);
+    assert_eq!(a.vis.note(), None);
+    frame(&mut a, 449);
+    assert_eq!(a.vis.note(), None);
+    fake::with(|h| h.vis.as_mut().unwrap().tap_live = true);
+    frame(&mut a, 20);
+    assert_eq!(a.vis.note(), None);
+    fake::with(|h| h.vis.as_mut().unwrap().tap_live = false);
+    frame(&mut a, 20);
+    assert_eq!(a.vis.note(), None);
+    frame(&mut a, 450);
+    assert_eq!(
+        a.vis.note(),
+        Some("After DSP: mdplay tap audio unavailable")
+    );
+    // Pausing or hiding starts a fresh delay even if the tap still cannot deliver.
+    a.vis_rest();
+    assert_eq!(a.vis.note(), None);
+    frame(&mut a, 1000);
+    assert_eq!(a.vis.note(), None);
+}
+
+#[test]
+fn a_tap_late_in_the_chain_warns_about_gapless_playback_immediately() {
+    let mut a = playing(spectrum_layout());
+    a.vis.settings.source = crate::host::VisSource::BeforeDsp;
+    fake::with(|h| h.vis.as_mut().unwrap().tap_late = true);
+    frame(&mut a, 0);
+    let note = a.vis.note().expect("the tap placement note");
+    assert!(note.contains("DSPs ahead of it can be flushed"));
+    assert!(note.contains("gapless playback"));
+}
+
+#[test]
+fn one_bar_moving_repaints_its_own_column_between_its_old_and_new_top() {
+    use crate::spectrum::Levels;
+    use crate::spectrum::settings::VisSettings;
+    use crate::spectrum::view::{self, geom};
+    let s = VisSettings::default();
+    let r = Rect::new(100.0, 400.0, 800.0, 200.0);
+    let g = geom(r, 48, s.column).unwrap();
+    let before = Levels::default();
+    let mut after = before.clone();
+    after.bars[10] = 0.5;
+    after.caps[10] = 0.5;
+    let c = view::changed(r, &s, &before, &after, false).expect("a change");
+    let bw = g.plot.w / 48.0;
+    assert!(
+        (c.x - (g.plot.x + 10.0 * bw)).abs() < 1e-3 && (c.w - bw).abs() < 1e-3,
+        "{c:?}"
+    );
+    assert!(
+        c.y >= g.base - 0.5 * g.span - 4.0 && c.bottom() <= g.base + 0.01,
+        "{c:?}"
+    );
+    assert_eq!(
+        view::changed(r, &s, &before, &before, false),
+        None,
+        "nothing moved"
+    );
+    // The loudness figures refreshed: the column too.
+    let col = view::changed(r, &s, &before, &before, true).expect("the column");
+    assert_eq!(col, g.col);
+}
+
+#[test]
+fn a_frame_is_aimed_just_before_the_blank_nearest_its_time() {
+    use super::vis::{GRID_LEAD, on_grid};
+    use std::time::{Duration, Instant};
+    let anchor = Instant::now();
+    let p = Duration::from_micros(6944);
+    let grid = Some((anchor, p));
+    for due_us in [0u64, 3000, 6944, 10_000, 20_000, 1_000_000] {
+        let due = anchor + Duration::from_micros(due_us);
+        let at = on_grid(due, grid, GRID_LEAD);
+        // On the grid, a lead before a blank.
+        let k = (at + GRID_LEAD).duration_since(anchor).as_secs_f64() / p.as_secs_f64();
+        assert!((k - k.round()).abs() < 1e-3, "{due_us}: {k}");
+        // No earlier than half a period before the time asked for, no later than a period after.
+        assert!(at + p / 2 >= due && at <= due + p, "{due_us}");
+    }
+    assert_eq!(
+        on_grid(anchor, None, GRID_LEAD),
+        anchor,
+        "no grid: the time itself"
+    );
+}
+
+#[test]
+fn the_frame_rate_is_the_displays_unless_capped() {
+    use super::vis::capped_period;
+    use crate::spectrum::settings::RateCap;
+    use std::time::Duration;
+    let p144 = Duration::from_micros(6944);
+    assert_eq!(capped_period(p144, RateCap::Display), p144);
+    assert_eq!(capped_period(p144, RateCap::Half), p144 * 2);
+    assert_eq!(
+        capped_period(p144, RateCap::Sixty),
+        Duration::from_micros(16_667)
+    );
+    let p50 = Duration::from_millis(20);
+    assert_eq!(
+        capped_period(p50, RateCap::Sixty),
+        p50,
+        "never faster than the display"
+    );
+    // The pane's frames follow the cap.
+    let mut a = playing(spectrum_layout());
+    a.set_frame_period(p144);
+    frame(&mut a, 0);
+    let first = a.vis_next().unwrap();
+    a.vis.settings.rate_cap = RateCap::Sixty;
+    let capped = a.vis_next().unwrap();
+    assert!(
+        capped > first,
+        "60 a second: later than the display's next blank"
+    );
+}
+
+#[test]
+fn every_choice_of_the_panes_menu_changes_its_setting_and_shows_checked() {
+    use super::vismenu::{choose, nodes};
+    use crate::ctxmenu::{Entry, Node};
+    use crate::spectrum::settings::VisSettings;
+    fn commands(n: &[Node], out: &mut Vec<(u32, bool)>) {
+        for x in n {
+            match &x.kind {
+                Entry::Command(id) => out.push((*id, x.checked)),
+                Entry::Sub(l) => commands(&l.nodes, out),
+            }
+        }
+    }
+    let s = VisSettings::default();
+    let mut all = Vec::new();
+    commands(&nodes(&s), &mut all);
+    assert!(all.len() > 40, "{}", all.len());
+    for (id, checked) in all {
+        let next = choose(&s, id).expect("the menu's own id");
+        let mut after = Vec::new();
+        commands(&nodes(&next), &mut after);
+        let now = after.iter().find(|(i, _)| *i == id).unwrap().1;
+        // A choice shows checked; a check box turns over; choosing what is checked changes nothing.
+        if checked && now {
+            assert_eq!(next, s, "{id:#x}");
+        } else {
+            assert_ne!(next, s, "{id:#x}");
+            assert_ne!(checked, now, "{id:#x}");
+        }
+    }
+    assert_eq!(choose(&s, 1), None);
+    assert_eq!(choose(&s, super::vismenu::BASE + 31), None);
+}
+
+#[test]
+fn a_right_click_on_the_pane_opens_its_menu_and_a_choice_is_saved_in_the_look() {
+    use crate::spectrum::settings::Mode;
+    let mut a = playing(spectrum_layout());
+    let r = a.vis_rect().unwrap();
+    let (x, y) = (r.cx(), r.cy());
+    a.right_down((x * a.scale) as i32, (y * a.scale) as i32);
+    a.right_up((x * a.scale) as i32, (y * a.scale) as i32, false);
+    assert!(a.ctx.is_some() && a.pane_menu, "the pane's menu");
+    // View > Spectrogram.
+    a.close_context();
+    a.pane_command(super::vismenu::BASE + 1);
+    assert_eq!(a.vis.settings.mode, Mode::Spectrogram);
+    assert_eq!(a.look.vis.mode, Mode::Spectrogram);
+    let saved = fake::with(|h| h.look.clone());
+    assert!(saved.contains("vis-mode spectrogram"), "{saved}");
+    // A look file without the key brings the default back.
+    a.look = crate::look::Look::parse("mdplay-look 1\n");
+    a.apply_vis_look();
+    assert_eq!(a.vis.settings.mode, Mode::Bars);
+}
+
+#[test]
+fn the_hover_readout_says_the_frequency_its_note_and_the_level() {
+    use super::vismenu::note;
+    assert_eq!(note(440.0), Some(("A4".to_string(), 0)));
+    assert_eq!(note(261.63).map(|n| n.0), Some("C4".to_string()));
+    assert_eq!(note(1000.0), Some(("B5".to_string(), 21)));
+    assert_eq!(note(f32::NAN), None);
+    let mut a = playing(spectrum_layout());
+    fake::with(|h| h.vis = Some(fake::FakeVis::tone(1000.0, -18.0)));
+    for _ in 0..10 {
+        frame(&mut a, spectrum::FRAME_MS);
+    }
+    let r = a.vis_rect().unwrap();
+    let s = &a.vis;
+    let scene = crate::spectrum::view::Scene {
+        levels: &s.levels,
+        out: &s.out,
+        readout: &s.readout,
+        settings: &s.settings,
+        spectrogram: Some(&s.picture),
+        note: None,
+        hover: None,
+    };
+    let g = crate::spectrum::view::geom(r, s.levels.count, s.settings.column).unwrap();
+    let x = crate::spectrum::view::freq_x(&g, &s.settings, 1000.0);
+    let t = crate::spectrum::view::hover_text(&g, &scene, x, g.plot.cy(), 1.0).unwrap();
+    assert!(t.contains(" Hz") && t.contains("-18.0 dBFS"), "{t}");
+    assert_eq!(
+        crate::spectrum::view::hover_text(&g, &scene, g.plot.x - 5.0, g.plot.cy(), 1.0),
+        None
+    );
+    // The pointer over the pane shows it; leaving takes it away.
+    a.mouse_move((x * a.scale) as i32, (g.plot.cy() * a.scale) as i32, false);
+    assert!(a.vis.hover.is_some());
+    a.mouse_leave();
+    assert!(a.vis.hover.is_none());
 }
 
 // ---- a tooltip beside the pane or over it (D-133) ----
