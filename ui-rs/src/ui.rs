@@ -2973,6 +2973,7 @@ impl App {
         }
         if self.modal_form_open() {
             self.look_release(x, y);
+            self.closing_click = !self.modal_form_open();
             return;
         }
         if self.palette.is_some() {

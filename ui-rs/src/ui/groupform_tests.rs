@@ -99,6 +99,45 @@ fn a_middle_press_in_custom_grouping_closes_the_fields_edit_menu() {
 }
 
 #[test]
+fn double_clicking_a_custom_form_button_does_not_play_the_row_behind_it() {
+    for apply in [false, true] {
+        fake::with(|h| {
+            *h = fake::Host::default();
+            h.pl = (0..80).map(|i| format!("Track {i}")).collect();
+        });
+        let mut app = App::new(1.0, 1100, 900);
+        app.set_grouping(Grouping::None);
+        app.set_grouping(Grouping::Custom);
+        app.paint();
+        let layout = app.group_geometry();
+        let button = if apply { layout.apply } else { layout.cancel };
+        let (x, y) = (button.cx() as i32, button.cy() as i32);
+        let list = app.playlist_rect().unwrap();
+        assert!(app.playlist.row_at(list, x as f32, y as f32).is_some());
+
+        app.mouse_down(x, y);
+        app.mouse_up(x, y);
+        assert!(!app.modal_form_open());
+        app.double_click(x, y);
+        app.mouse_up(x, y);
+        assert!(
+            !app.pending
+                .iter()
+                .any(|action| matches!(action, crate::ui::Action::PlPlay(_)))
+        );
+
+        app.mouse_down(x, y);
+        app.mouse_up(x, y);
+        app.double_click(x, y);
+        assert!(
+            app.pending
+                .iter()
+                .any(|action| matches!(action, crate::ui::Action::PlPlay(_)))
+        );
+    }
+}
+
+#[test]
 fn applying_an_oversized_script_leaves_the_complete_draft_and_saved_settings_intact() {
     let mut app = app();
     let saved = host::view_get();
