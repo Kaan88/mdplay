@@ -681,7 +681,7 @@ impl App {
     }
 
     /// The area the playlist view is drawn in: the slot named `playlist`, if the layout has one.
-    fn playlist_rect(&self) -> Option<Rect> {
+    pub(crate) fn playlist_rect(&self) -> Option<Rect> {
         self.edit_element(playlist::ELEMENT).map(|(r, band)| {
             if band {
                 crate::layout::dock::slot_body(r)
@@ -699,7 +699,12 @@ impl App {
         {
             self.ex.sections.set_rect(r);
         }
-        self.playlist.load(rect)
+        let bar_held = self.playlist.scrollbar_held();
+        let changed = self.playlist.load(rect);
+        if bar_held && !self.playlist.scrollbar_held() {
+            self.pressed = Hit::None;
+        }
+        changed
     }
 
     /// What the cursor should be where the pointer is: a splitter says how it moves (win.rs
@@ -807,7 +812,12 @@ impl App {
             }
         }
         match kind {
-            host::EV_PLAYLIST => self.playlist.invalidate(),
+            host::EV_PLAYLIST => {
+                if value != host::EV_PLAYLIST_INFO {
+                    self.cancel_scrollbar();
+                }
+                self.playlist.invalidate();
+            }
             // Selection and focus moved; the rows on screen are re-read, not re-formatted.
             host::EV_SELECTION => {}
             // A build off the main thread finished: the groups are read, the cells are kept.
@@ -1084,6 +1094,11 @@ impl App {
         {
             self.dirty = true;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scrollbar_deadline_for_test(&self) -> Option<std::time::Instant> {
+        self.playlist.scrollbar_deadline()
     }
 
     /// MOCKUP: when the window must wake for something that moves; None lets it sleep.
@@ -1734,6 +1749,7 @@ impl App {
             && r.contains(x, y)
         {
             // The wheel scrolls the rows; a notch moves three of them.
+            self.playlist.interrupt_track_repeat();
             if self.playlist.scroll_by(-notches * playlist::WHEEL_ROWS, r) {
                 self.playlist_keys = true;
                 self.reload_playlist();
@@ -1872,6 +1888,7 @@ impl App {
             }
             _ => return false,
         };
+        self.playlist.interrupt_track_repeat();
         let moved = self.playlist.focus() != Some(target);
         if moved {
             self.select_row(target);
@@ -2110,9 +2127,16 @@ impl App {
         self.dirty = true;
     }
 
-    /// The window lost the pointer's reason to show a popup (focus, a modal state, the frame): the
-    /// playlist's menu closes. The order dropdown and the main menu are left as they are for now.
+    fn cancel_scrollbar(&mut self) {
+        if self.playlist.scrollbar_held() {
+            self.pressed = Hit::None;
+        }
+        self.dirty |= self.playlist.scrollbar_cancel();
+    }
+
+    /// Deactivation ends the playlist scrollbar hold and dismisses the playlist and edit menus.
     pub fn close_popups_on_deactivate(&mut self) {
+        self.cancel_scrollbar();
         self.close_context();
         self.close_edit_menu();
     }

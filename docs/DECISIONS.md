@@ -3725,3 +3725,17 @@ lost capture, deactivation, or hiding cancels the hold and the repeat. Track pag
 and thumb drag keep the view under the user's control while their press is held.
 
 Would change it if the owner asks for a different track gesture.
+
+## D-159. Invalidate a stale scrollbar target without moving the playlist
+
+**2026-12-05.** Refines D-158. Switching playlists or changing the rows cancels the hold,
+and mockup deactivation cancels its hold. Popup drawing drops hover on the underlying
+scrollbar. Opening the command palette drops it immediately.
+
+A wheel scroll or playlist navigation key supersedes a held track's automatic target.
+The track stays visibly held and the pending repeat is disarmed. Release ends the hold
+and a fresh track press can page again. During an uninterrupted hold, the toolkit checks
+the current thumb and pointer before each repeat. A viewport move initiated by the user
+therefore keeps its offset when a stale timer message arrives.
+
+Would change it if the owner wants a held track to resume paging after explicit navigation.

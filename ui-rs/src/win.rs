@@ -109,6 +109,12 @@ fn set_timer(hwnd: HWND, id: usize, ms: u32) {
     });
     #[cfg(test)]
     if hwnd.is_null() {
+        TEST_WINDOW_TIMERS.with(|timers| {
+            let mut timers = timers.borrow_mut();
+            if !timers.contains(&id) {
+                timers.push(id);
+            }
+        });
         return;
     }
     unsafe { SetTimer(hwnd, id, ms, None) };
@@ -117,6 +123,9 @@ fn set_timer(hwnd: HWND, id: usize, ms: u32) {
 #[cfg(test)]
 thread_local! {
     static TIMERS_SEEN: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    // A null HWND in the tests represents the app's window. A timer remains
+    // registered here until the same call that kills it in Win32 reaches the shim.
+    static TEST_WINDOW_TIMERS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
 thread_local! {
@@ -1705,6 +1714,25 @@ fn sync_tip() {
     sync_deadline(hwnd as HWND, TIP_ID, &TIP_ARMED, want);
 }
 
+fn kill_deadline_timer(hwnd: HWND, id: usize) {
+    #[cfg(test)]
+    use test_kill_timer as KillTimer;
+    unsafe { KillTimer(hwnd, id) };
+}
+
+#[cfg(test)]
+unsafe fn test_kill_timer(hwnd: HWND, id: usize) -> i32 {
+    if hwnd.is_null() {
+        return TEST_WINDOW_TIMERS.with(|timers| {
+            let mut timers = timers.borrow_mut();
+            let existed = timers.contains(&id);
+            timers.retain(|&timer| timer != id);
+            i32::from(existed)
+        });
+    }
+    unsafe { KillTimer(hwnd, id) }
+}
+
 fn sync_deadline(
     hwnd: HWND,
     id: usize,
@@ -1719,7 +1747,7 @@ fn sync_deadline(
         }
         DeadlineOp::Kill => {
             armed.set(None);
-            unsafe { KillTimer(hwnd, id) };
+            kill_deadline_timer(hwnd, id);
         }
     }
 }
@@ -1734,7 +1762,7 @@ fn sync_scrollbar(hwnd: HWND) {
 fn scrollbar_elapsed(hwnd: HWND, now: Instant) {
     if SCROLLBAR_ARMED.get().is_some() && with_app(|a| a.scrollbar_tick(now)).is_some() {
         SCROLLBAR_ARMED.set(None);
-        unsafe { KillTimer(hwnd, SCROLLBAR_ID) };
+        kill_deadline_timer(hwnd, SCROLLBAR_ID);
         sync_window();
     }
 }
@@ -2952,8 +2980,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 KillTimer(hwnd, TIMER_ID);
                 KillTimer(hwnd, DWELL_ID);
                 KillTimer(hwnd, TIP_ID);
-                KillTimer(hwnd, SCROLLBAR_ID);
             }
+            kill_deadline_timer(hwnd, SCROLLBAR_ID);
             stop_clock();
             TIMER_ON.set(false);
             DWELL_ARMED.set(None);
@@ -4030,18 +4058,27 @@ mod tests {
             sync_scrollbar(hwnd);
         };
 
+        let native_armed =
+            || TEST_WINDOW_TIMERS.with(|timers| timers.borrow().contains(&SCROLLBAR_ID));
         sync_scrollbar(hwnd);
         assert_eq!(SCROLLBAR_ARMED.get(), None);
+        assert!(!native_armed());
         press(top);
         assert_eq!(SCROLLBAR_ARMED.get(), None, "thumb waits for moves");
+        assert!(!native_armed());
         with_app(|a| a.mouse_up(x, top));
 
         press(bottom);
         let due = SCROLLBAR_ARMED.get().expect("held track arms timer");
+        assert!(native_armed());
         assert_eq!(with_app(|a| a.scrollbar_deadline()), Some(Some(due)));
         // An early or stale timer message must not page before the due time.
         let scroll = with_app(|a| a.playlist_scroll_for_test());
         scrollbar_elapsed(hwnd, due - Duration::from_millis(1));
+        assert!(
+            !native_armed(),
+            "the fired timer is removed before rearming"
+        );
         assert_eq!(with_app(|a| a.playlist_scroll_for_test()), scroll);
 
         sync_scrollbar(hwnd);
@@ -4051,13 +4088,50 @@ mod tests {
         assert!(paged > scroll);
         sync_scrollbar(hwnd);
         assert_eq!(SCROLLBAR_ARMED.get(), Some(due + Duration::from_millis(50)));
+        assert!(native_armed());
 
         handle(hwnd, WM_CAPTURECHANGED, 0, 1);
         sync_scrollbar(hwnd);
         assert_eq!(SCROLLBAR_ARMED.get(), None);
         assert_eq!(with_app(|a| a.scrollbar_deadline()), Some(None));
+        assert!(!native_armed(), "capture loss kills the window's timer");
         handle(hwnd, WM_TIMER, SCROLLBAR_ID, 0);
         assert_eq!(with_app(|a| a.playlist_scroll_for_test()), paged);
+
+        for cancel in [
+            WM_LBUTTONUP,
+            WM_MOUSEWHEEL,
+            WM_KEYDOWN,
+            WM_APP,
+            WM_NCDESTROY,
+        ] {
+            press(bottom);
+            assert!(native_armed());
+            match cancel {
+                WM_LBUTTONUP => {
+                    with_app(|a| a.mouse_up(x, bottom));
+                }
+                WM_MOUSEWHEEL => {
+                    with_app(|a| a.wheel(x, bottom, 1.0));
+                }
+                WM_KEYDOWN => {
+                    with_app(|a| a.key_down(VK_HOME as u32, crate::ui::Mods::NONE));
+                }
+                WM_APP => {
+                    with_app(|a| a.event(host::EV_PLAYLIST, 0.0));
+                }
+                _ => {
+                    handle(hwnd, WM_NCDESTROY, 0, 0);
+                }
+            }
+            if cancel != WM_NCDESTROY {
+                sync_scrollbar(hwnd);
+            }
+            assert!(
+                !native_armed(),
+                "cancelling through message {cancel:#x} kills the timer"
+            );
+        }
     }
 
     #[test]

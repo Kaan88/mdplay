@@ -278,7 +278,10 @@ prototype.
   strengths and the light-scheme factor where used. The painter applies the toolkit scale
   to the command palette, Look form, field edit menus and tooltips. The Look card passes
   a strength of 1 through 100%, and passes the full strength above 100% for imported settings
-  that use it. The painter restores the process-wide toolkit setting after the frame.
+  that use it. The painter restores the process-wide toolkit setting after the frame. The
+  shot tests sample the darkening at 60% against the 0% and 100% pixels for the tip, edit
+  menu, picker and command palette. The expected darkening is calculated from the two
+  reference pixels.
 - **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
   ☰ menu, the playlist's cascade and the layout menu alike, with the shared soft shadow on
   (`soft_shadow`, the prototype's popup shadow, D-026) and 11 px separators; their labels are 13 px
@@ -952,7 +955,12 @@ moves three rows a notch. The scrollbar uses `scroll::BarPointer` (D-158). It pr
 thumb's grab point and moves the playlist in f64 logical pixels. A track press moves one page
 and repeats after 200 ms, then every 50 ms, while the pointer remains beyond the thumb in the
 direction pressed. The Win32 loop arms a one-shot timer for that deadline. Release, capture
-loss, deactivation or hiding ends the hold. Each moved page or drag step formats the incoming
+loss, deactivation or hiding ends the hold. A structural playlist event or a change in the
+track or row count invalidates a grab. A wheel scroll or playlist navigation key gives the
+new offset priority over the old track target. The press stays held until release, with
+repeat suspended for that press. Popup drawing clears underlying scrollbar hover. The
+keyboard-opened palette clears it on open, including if it closes before a frame is drawn.
+Each moved page or drag step formats the incoming
 visible rows before repaint. The wheel and scrollbar both clamp at the ends.
 Arrow keys, Page Up/Down, Home and End move the focus by one item, a page of view rows or to the
 ends (headers are never focused, so Down steps over a header onto the next album), select it and

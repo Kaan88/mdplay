@@ -112,6 +112,7 @@ impl App {
         palette.set_placeholder("Type a command");
         palette.set_entries(list);
         palette.open("");
+        self.cancel_scrollbar();
         self.palette = Some(PaletteOpen {
             palette,
             generation,

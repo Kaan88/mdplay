@@ -1046,6 +1046,29 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn deactivation_cancels_the_mockup_scrollbar_before_the_next_frame() {
+    crate::shim::install();
+    crate::shim::with(|s| s.playing = None);
+    host::fake::reset();
+    host::fake::with(|h| h.pl.resize(500, "Track".into()));
+    APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+    with_app(|a| {
+        a.refresh();
+        let r = a.playlist_rect().unwrap();
+        a.mouse_down((r.right() - 4.0) as i32, (r.bottom() - 6.0) as i32);
+    });
+    let due = with_app(|a| a.scrollbar_deadline_for_test())
+        .flatten()
+        .expect("track is held");
+    assert_eq!(with_app(|a| a.next_wake()).flatten(), Some(due));
+    handle(std::ptr::null_mut(), WM_ACTIVATE, WA_INACTIVE as usize, 0);
+    assert_ne!(with_app(|a| a.next_wake()).flatten(), Some(due));
+    assert_eq!(with_app(|a| a.scrollbar_deadline_for_test()), Some(None));
+    APP.with(|a| *a.borrow_mut() = None);
+}
+
 unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap) {
     let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
     bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;

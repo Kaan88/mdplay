@@ -1176,7 +1176,11 @@ impl App {
 
     /// Reads the playlist rows the view shows now; true when something drawn changed.
     fn reload_playlist(&mut self) -> bool {
+        let bar_held = self.playlist.scrollbar_held();
         let changed = self.playlist.load(self.playlist_rect());
+        if bar_held && !self.playlist.scrollbar_held() {
+            self.pressed = Hit::None;
+        }
         // The panes' covers at the panes' sizes now (D-076): a resize, a tab, a new tree.
         self.panes_ask();
         // A view that scrolled under a row drag (the wheel, its edge steps) moves its marker to
@@ -1459,6 +1463,7 @@ impl App {
         // playlist switch): the release would move other items, or to another place. It ends.
         match kind {
             host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => {
+                self.cancel_scrollbar();
                 self.row_drag_cancel();
                 // The items moved or another playlist came: the order the arrow named is gone, and
                 // so is the reason a sort was refused (D-058). The sort's own reorder comes inside
@@ -1616,6 +1621,9 @@ impl App {
             return;
         }
         shadow.set(1.0);
+        if self.popup_open() {
+            self.playlist.scrollbar_leave();
+        }
         self.seek_pending = false;
         self.vis.pending = false;
         let caption_h = self.caption_h();
@@ -3062,6 +3070,7 @@ impl App {
         {
             // The wheel scrolls the rows; a notch moves three of them. A playing row asked for
             // while the groups were building is not wanted once the user scrolls (D-050).
+            self.playlist.interrupt_track_repeat();
             self.cancel_show_playing();
             if self.playlist.scroll_by(-notches * playlist::WHEEL_ROWS, r) {
                 self.playlist_keys = true;
@@ -3233,6 +3242,7 @@ impl App {
             }
             _ => return false,
         };
+        self.playlist.interrupt_track_repeat();
         let already_selected = !shift
             && self.sel_anchor == Some(target)
             && self.playlist.focus() == Some(target)

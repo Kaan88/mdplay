@@ -175,6 +175,8 @@ pub struct Playlist {
     queue: HashMap<usize, usize>,
     /// The scrollbar's hover, thumb grab or held track press.
     bar_pointer: scroll::BarPointer,
+    /// Wheel or keys took over scrolling while the track was held.
+    track_repeat_interrupted: bool,
     /// The drop marker a row drag shows, while one is moving.
     insert: Option<Insert>,
     /// The album covers, by album key, and the jobs still waiting for one (D-021).
@@ -213,6 +215,7 @@ impl Default for Playlist {
             overlay: None,
             queue: HashMap::new(),
             bar_pointer: scroll::BarPointer::new(),
+            track_repeat_interrupted: false,
             insert: None,
             art: ArtCache::default(),
             scale: 1.0,
@@ -272,6 +275,9 @@ impl Playlist {
             && let Some(old) = self.playing
         {
             self.prev_playing = Some(old);
+        }
+        if count != self.count {
+            self.scrollbar_cancel();
         }
         self.count = count;
         self.focus = focus;
@@ -348,6 +354,7 @@ impl Playlist {
                 Some((total, sel, singleton)) => {
                     self.singleton = singleton;
                     if total != self.count {
+                        self.scrollbar_cancel();
                         self.count = total;
                         self.groups_stale = true;
                         changed = true;
@@ -573,6 +580,9 @@ impl Playlist {
     fn set_map(&mut self, new: RowMap) -> bool {
         if new == self.map {
             return false;
+        }
+        if new.rows() != self.map.rows() {
+            self.scrollbar_cancel();
         }
         let old = &self.map;
         if old.count() > 0 && new.count() > 0 && self.scroll.is_finite() {
@@ -1368,6 +1378,7 @@ impl Playlist {
             // Other presses and moves are owned by the playlist's rows or the window.
             return scroll::BarOutcome::default();
         }
+        self.track_repeat_interrupted = false;
         let out = self.bar_pointer.press(&mut view, bars, x, y, now);
         if out.scrolled {
             self.scroll = view.at().1;
@@ -1389,11 +1400,24 @@ impl Playlist {
         self.bar_pointer.release(bars, x, y).over
     }
 
+    /// Wheel and navigation keys take over the offset. Keep the track held until release
+    /// and discard its repeat so the old pointer target cannot undo the new scroll.
+    pub fn interrupt_track_repeat(&mut self) {
+        self.track_repeat_interrupted |= self.bar_pointer.deadline().is_some();
+    }
+
     pub fn scrollbar_deadline(&self) -> Option<Instant> {
-        self.bar_pointer.deadline()
+        if self.track_repeat_interrupted {
+            None
+        } else {
+            self.bar_pointer.deadline()
+        }
     }
 
     pub fn scrollbar_tick(&mut self, rect: Option<Rect>, now: Instant) -> bool {
+        if self.scrollbar_deadline().is_none_or(|due| now < due) {
+            return false;
+        }
         let (mut view, bars) = self.scrollbar_view(rect);
         let out = self.bar_pointer.tick(&mut view, bars, now);
         if out.scrolled {
@@ -1408,6 +1432,11 @@ impl Playlist {
 
     pub fn scrollbar_cancel(&mut self) -> bool {
         self.bar_pointer.cancel()
+    }
+
+    #[cfg(test)]
+    pub fn scrollbar_hovered(&self) -> bool {
+        self.bar_pointer.hovered().is_some()
     }
 
     pub fn scrollbar_leave(&mut self) -> bool {

@@ -15,7 +15,8 @@ its decisions.
   to D-088, D-158). Virtual rows, group headers and album covers, column sorting
   and grouping presets, selection and queue marks, editing through foobar2000,
   internal reorder and file drops. The scrollbar uses the toolkit pointer, with
-  f64 scroll offsets, hover and Windows-style track paging.
+  f64 scroll offsets, hover and Windows-style track paging. Switches and count changes
+  cancel the hold. Navigation supersedes a pending track repeat (D-159).
 - **Tabs and tools** (D-038, D-062 to D-066, D-080, D-131, D-132). Playlist and layout
   tab keyboard navigation, playlist management and a command palette that searches
   the main menu. Tooltips include the seek position.
@@ -28,6 +29,8 @@ its decisions.
   D-153, D-157). The shared form sets schemes, accent, corners, shadows, motion,
   caption, backdrop, toolbar and status text. Shadows also govern the colour picker,
   field menus, command palette and tips. Look files retain the appearance settings.
+  The mockup uses its own style presets and the toolkit default for overlay shadows.
+  Saved Shadows is a component setting.
 - **Notification area** (D-110 to D-114, D-152, D-155). The tray can appear always or
   while hidden. The tray menu controls playback, visibility and exit. The toolkit
   re-adds the icon on Explorer restart, and mdplay restores a hidden window when
@@ -40,13 +43,16 @@ its decisions.
 ## Verified on Windows
 
 Formatting and release Clippy with warnings denied passed in both Rust workspaces. The
-component passed 1,305 Rust tests, and the mockup passed 351. The shim's pure
+component passed 1,310 Rust tests, and the mockup passed 354. The shim's pure
 tests, MSBuild x64 Release package and DLL import check passed. No pin or
 dependency changes. The shadow endpoint, track paging and Win32 timer tests each
 failed at their expected assertion in a reversion probe. Each of the 256 baseline
 states matched pixel for pixel at both endpoints. The 0% reference was main with
 toolkit shadow drawing disabled. The 100% reference was main at full strength.
-Both comparisons loaded the setting before opening menus.
+Both comparisons loaded the setting before opening menus. The 60% tests calculate
+expected darkening from sampled 0% and 100% reference pixels for the tip, field edit
+menu, colour picker and command palette. Each check failed when its test build
+applied the scale twice.
 
 Of 256 baseline shots, 232 are pixel-identical and 24 have lighter shadows at
 the default 60%. The differences are in `look-colour*`, `look-picker-edit-menu`,
@@ -56,14 +62,20 @@ the default 60%. The differences are in `look-colour*`, `look-picker-edit-menu`,
 `playlist-scrollbar-hover` shows the wide thumb under hover.
 `playlist-scrollbar-track-repeat` shows the visible rows after the first page and
 one repeat. All changed and added shots were reviewed. The previous 100% Look
-dialog shot and the existing playlist thumb-drag shot matched main.
+dialog shot and the existing playlist thumb-drag shot matched main. All 260
+shots were pixel-identical before and after the review when rendered in the same
+environment. The three palette checkmark differences against the earlier archive
+also appeared in the freshly rendered pre-review shots.
 
 A posted-message testbed with 100,000 tracks and 25,000 groups moved exactly
 365.9 logical px per page. The first repeat frame arrived 204 ms after the first
 page and the next intervals were 52–67 ms. Logged frame intervals include the
 Windows timer resolution and message dispatch. Release and posted capture loss
 ended repeat, and a stale timer message after cancellation moved no rows. The
-testbed also handled 20 posted thumb moves from top to bottom.
+testbed also handled 20 posted thumb moves from top to bottom. Review tests cover
+same-count playlist switches, clear and refill, group-row changes, mockup deactivation,
+popup hover, and wheel and keyboard interruption. The test timer registry confirms the
+Win32 kill path removes the registration, including when a held timer is cancelled.
 
 ## Budgets
 
@@ -94,7 +106,24 @@ launch to visibility. The branch added 3.91 MiB private over Default UI in this
 profile. The Default UI fixture needed a forced exit after its posted close. The
 mdplay testbeds closed cleanly.
 
+The scrollbar review comparison used pre-review commit `7bd8677` and the reviewed
+DLL on the same 100,000-item fixture. Stopped and minimized CPU were each 0 ms
+per build over 60 s. Stopped private memory was 15.88 MiB before and 15.61 MiB after. Shim `ui_init`
+was 25.51 ms before and 25.71 ms after. The DLL grew from 6,167,552 to 6,169,088
+bytes. The review measured shim initialization. The first-paint trace above is from
+before review. The repeated testbeds closed cleanly after an initial baseline run
+required forced cleanup.
+
+The 20-frame headless paging and thumb-drag medians at 100% were 0.93 / 0.94 ms
+before review and 0.91 / 0.92 ms after. At 150% they were 2.02 / 2.00 ms before
+and 1.97 / 1.97 ms after. The stopped shot took 0.84 ms before and 0.83 ms after.
+The 150% scale shot took 1.85 ms on both runs.
+
 ## Open items
+
+- Latch scrollbar cancellation when capture or focus is lost during a re-entrant host call.
+- Record the scrollbar deadline as armed after `SetTimer` succeeds.
+- Set the neutral shadow multiplier before the visualizer-only paint returns early.
 
 - If foobar2000 returns a non-null `HICON` that `CopyIcon` refuses, the tray still needs
   the accent fallback. If the font warm-up starts painting glyphs, it must select

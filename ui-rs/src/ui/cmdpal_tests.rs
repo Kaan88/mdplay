@@ -52,6 +52,31 @@ fn opened_over_rows() -> App {
     a
 }
 
+#[test]
+fn a_keyboard_opened_palette_releases_the_scrollbar_hover() {
+    let mut a = app();
+    fake::with(|h| h.pl.resize(500, "Track".into()));
+    a.event(host::EV_PLAYLIST, 0.0);
+    let r = a.playlist_rect().unwrap();
+    let (x, y) = ((r.right() - 4.0) as i32, (r.y + 6.0) as i32);
+    a.mouse_move(x, y, false);
+    assert!(a.playlist.scrollbar_hovered());
+    assert!(a.key_unclaimed(0x50, CTRL_SHIFT));
+    run(&mut a);
+    assert!(a.palette_open());
+    assert!(a.key_down(0x1b, Mods::NONE));
+    assert!(!a.palette_open());
+    assert!(
+        !a.playlist.scrollbar_hovered(),
+        "no pointer move since the palette took over"
+    );
+    a.mouse_move(x, y, false);
+    assert!(
+        a.playlist.scrollbar_hovered(),
+        "the next move can hover again"
+    );
+}
+
 fn labels(a: &App) -> Vec<String> {
     let p = &a.palette.as_ref().expect("open").palette;
     p.listed_ids()

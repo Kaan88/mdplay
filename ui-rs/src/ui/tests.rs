@@ -1669,6 +1669,66 @@ fn a_held_scrollbar_track_reads_each_page_and_stops_on_lost_press() {
 }
 
 #[test]
+fn changing_playlists_with_the_same_count_invalidates_a_held_track() {
+    let mut a = app();
+    fake_playlist(5_000);
+    a.refresh();
+    let r = playlist_area(&a);
+    let (x, y) = ((r.right() - 4.0) as i32, (r.bottom() - 6.0) as i32);
+    a.mouse_down(x, y);
+    let due = a.scrollbar_deadline().expect("track is held");
+
+    // The host's info-only event keeps the same playlist and row geometry.
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    assert_eq!(a.scrollbar_deadline(), Some(due));
+    fake::with(|h| h.pl[0] = "Different playlist".into());
+    a.event(host::EV_PLAYLIST, 0.0);
+    let offset = a.playlist.scroll();
+    assert!(!a.playlist.scrollbar_held());
+    assert!(a.scrollbar_deadline().is_none());
+    a.scrollbar_tick(due);
+    a.mouse_up(x, y);
+    assert_eq!(a.playlist.scroll(), offset);
+    assert!(queued(&a).is_empty());
+}
+
+#[test]
+fn wheel_and_navigation_keys_interrupt_track_repeat_until_the_next_press() {
+    for wheel in [true, false] {
+        let mut a = app();
+        fake_playlist(5_000);
+        a.refresh();
+        let r = playlist_area(&a);
+        let (x, y) = ((r.right() - 4.0) as i32, (r.bottom() - 6.0) as i32);
+        a.mouse_down(x, y);
+        let due = a.scrollbar_deadline().expect("track is held");
+        if wheel {
+            a.wheel(x, y, 1.0);
+            assert!(a.playlist.scroll() < f64::from(r.h));
+        } else {
+            assert!(a.key_down(0x24, Mods::NONE)); // Home
+            apply(&mut a);
+            assert_eq!(a.playlist.scroll(), 0.0);
+        }
+        let offset = a.playlist.scroll();
+        assert!(a.playlist.scrollbar_held(), "keep the press until release");
+        assert!(
+            a.scrollbar_deadline().is_none(),
+            "explicit scrolling owns the offset"
+        );
+        a.mouse_move(x, y - 1, true);
+        a.scrollbar_tick(due);
+        assert_eq!(a.playlist.scroll(), offset);
+        a.mouse_up(x, y);
+        a.mouse_down(x, y);
+        assert!(
+            a.scrollbar_deadline().is_some(),
+            "a new track press starts paging"
+        );
+    }
+}
+
+#[test]
 fn a_double_click_on_the_scrollbar_does_not_play_a_row() {
     let mut a = app();
     fake_playlist(5_000);

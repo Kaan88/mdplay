@@ -456,6 +456,51 @@ fn the_track_pages_in_both_directions_and_stops_when_the_thumb_reaches_the_point
     assert!(!pl.scrollbar_tick(Some(r), second + Duration::from_secs(1)));
 }
 
+#[test]
+fn a_count_change_while_the_playlist_is_hidden_discards_the_old_thumb_grab() {
+    items(10_000);
+    let r = rect();
+    let mut pl = Playlist::default();
+    pl.load(Some(r));
+    let (_, thumb) = pl.bar(r).unwrap();
+    assert!(
+        pl.scrollbar_press(r, thumb.cx(), thumb.cy(), Instant::now())
+            .over
+    );
+    assert!(pl.is_dragging());
+    items(0);
+    pl.load(None);
+    assert!(
+        !pl.scrollbar_held(),
+        "the clear ends the grab even before a row map is built"
+    );
+    items(10_000);
+    pl.load(Some(r));
+    assert!(!pl.scrollbar_move(Some(r), thumb.cx(), r.bottom()).scrolled);
+    assert_eq!(pl.scroll(), 0.0);
+}
+
+#[test]
+fn regrouping_that_changes_the_row_count_cancels_the_track_before_it_can_repeat() {
+    items(500);
+    let r = rect();
+    let mut pl = Playlist::default();
+    pl.load(Some(r));
+    let (track, _) = pl.bar(r).unwrap();
+    assert!(
+        pl.scrollbar_press(r, track.cx(), track.bottom() - 1.0, Instant::now())
+            .over
+    );
+    let deadline = pl.scrollbar_deadline().unwrap();
+    let rows = pl.rows();
+    group_keys(10);
+    pl.groups_changed();
+    pl.load(Some(r));
+    assert_ne!(pl.rows(), rows, "the same items gained group rows");
+    assert!(pl.scrollbar_deadline().is_none());
+    assert!(!pl.scrollbar_tick(Some(r), deadline));
+}
+
 // ---- drawing ----
 
 #[test]
