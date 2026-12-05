@@ -56,8 +56,10 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 ## Verification and budgets
 
 Formatting, release Clippy, 1,373 UI and 357 mockup tests, the shim, package
-build and import checks passed. All 276 shots match `7be121b` byte for byte.
-`playlist-drag-out` still shows the selected tracks without the inside marker.
+build and import checks passed. All 275 shots shared with `4175117` match byte
+for byte. `playlist-drag-out` shows the selected tracks without the inside marker.
+Forcing a false origin-invalidation return and removing the ABI event call each
+failed the C++ tests in separate reverts.
 Posted testbed gestures verified empty-strip creation, tab reorder, middle
 click closure, and local Escape. The headless driver covers the modal outcomes.
 
@@ -65,11 +67,11 @@ A posted diagnostic in foobar2000 2.26.3 verified a native data object and
 `CF_HDROP` for a local WAV. `SetData` and `GetData` both succeeded for the Copy
 preference. Undoing a row insertion notified and invalidated the captured origin.
 
-Against `7be121b`, fresh testbeds measured 11.21/15.37 ms shim `ui_init`
-before first paint, 12.91/12.50 MiB private memory, and 16/0 ms CPU over 60 s
-stopped. In 15-second samples both builds used 0 ms stopped or stopped-minimized
-and 16/0 ms paused. Warm row-drag, outgoing, and tab-reorder paint each took
-about 1 ms before and after, excluding the GDI blit.
+Against `84e67b1`, five paired warm starts measured median shim `ui_init`
+at 9.38/10.12 ms before first paint (ranges 8.41–10.49 / 9.47–19.83 ms).
+No compiler was detected at launch or sample end. Stopped private memory was
+12.57/12.41 MiB with 0/0 ms CPU over 60 s. Warm row drags painted in 1.03/1.02 ms,
+tab reorder in 1.07/0.97 ms, and the outgoing state in 0.99 ms before the blit.
 
 At 150% DPI, edit menus measured 5.63–6.05 ms p95 across four 121-frame runs,
 with a 7.20 ms maximum (D-178). The palette measured 4.04 ms median and 4.51 ms
