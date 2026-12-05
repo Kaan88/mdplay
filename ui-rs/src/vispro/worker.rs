@@ -31,6 +31,7 @@ struct Inbox {
     samples: Vec<f32>,
     pieces: Vec<Piece>,
     cfg: Option<Config>,
+    discard_columns: bool,
     generation: u64,
     silence: bool,
     quit: bool,
@@ -124,20 +125,27 @@ impl Worker {
         if self.cfg == cfg {
             return;
         }
+        let grid_changed =
+            (self.cfg.lo_hz, self.cfg.hi_hz, self.cfg.rows) != (cfg.lo_hz, cfg.hi_hz, cfg.rows);
         self.cfg = cfg.clone();
         match &mut self.run {
             Run::Idle(c) => *c = cfg,
             Run::Inline(e) => {
-                let mut discarded = Vec::new();
-                e.take_columns(&mut discarded);
+                if grid_changed {
+                    let mut discarded = Vec::new();
+                    e.take_columns(&mut discarded);
+                }
                 e.set_config(cfg);
             }
             Run::Thread { shared, .. } => {
                 let mut ib = shared.lock();
-                ib.generation = ib.generation.wrapping_add(1);
+                if grid_changed {
+                    ib.generation = ib.generation.wrapping_add(1);
+                    ib.out.columns.clear();
+                    ib.fresh = false;
+                    ib.discard_columns = true;
+                }
                 ib.cfg = Some(cfg);
-                ib.out.columns.clear();
-                ib.fresh = false;
                 drop(ib);
                 shared.wake.notify_one();
             }
@@ -267,7 +275,7 @@ fn run(s: &Shared) {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut columns: Vec<u8> = Vec::new();
     loop {
-        let (cfg, silence, generation) = {
+        let (cfg, silence, generation, discard_columns) = {
             let mut ib = s.lock();
             while !ib.quit && ib.pieces.is_empty() && ib.cfg.is_none() && !ib.silence {
                 ib = s.wake.wait(ib).unwrap_or_else(|e| e.into_inner());
@@ -281,10 +289,13 @@ fn run(s: &Shared) {
                 ib.cfg.take(),
                 std::mem::take(&mut ib.silence),
                 ib.generation,
+                std::mem::take(&mut ib.discard_columns),
             )
         };
         if let Some(c) = cfg {
-            engine.take_columns(&mut columns);
+            if discard_columns {
+                engine.take_columns(&mut columns);
+            }
             engine.set_config(c);
         }
         if silence {

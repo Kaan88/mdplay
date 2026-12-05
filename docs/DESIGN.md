@@ -1650,6 +1650,9 @@ settings remain in force while an invalid draft is visible. Both drafts are
 revalidated together. A frequency change discards history and queued columns;
 an idle picture is recoloured when its level range changes. A range entirely
 above the source's Nyquist frequency shows a note (D-221 to D-224).
+Queued and in-flight columns survive analyser changes such as FFT size when
+the frequency endpoints and row count stay the same; a changed grid discards
+the old columns before drawing them under the new axis.
 
 The minimum spans supersede D-223's acceptance of arbitrarily narrow ranges.
 The form and Look reader reject frequency ranges whose high/low ratio is less
