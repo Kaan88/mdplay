@@ -4076,3 +4076,12 @@ reader drains it, without waiting for a new run. The original cap test keeps
 its limit, refusal and recovery assertions on an intrinsically oversized
 format; a separate spill test checks same-run recovery. Would change if a
 bounded queue could reserve spill space without dropping audio.
+
+## D-241. Keep tap instances passive without a playback context
+
+**2026-12-06.** Extends D-166. Only the SDK's explicit playback context may
+claim the shared tap writer. Converter instances and legacy instances with no
+context pass audio through without capturing it. This avoids allowing a
+Converter to seize the single writer, but means an unflagged host cannot use
+the tap. Would change if the SDK exposed an equally reliable playback identity
+for legacy instantiation.
