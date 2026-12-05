@@ -80,7 +80,7 @@ pub trait View: Sync {
     fn paint(&self, p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin);
     /// The part of the pane a step from `before` to `after` changed, for a frame of it alone;
     /// None for nothing. The whole of its area unless it can say less.
-    fn changed(&self, g: &Geom, before: &Levels, after: &Levels) -> Option<Rect>;
+    fn changed(&self, g: &Geom, before: &Levels, after: &Levels, scale: f32) -> Option<Rect>;
 }
 
 pub struct Bars;
@@ -220,19 +220,21 @@ impl View for Bars {
     }
 
     /// The bars that moved, from the lowest of their tops (and caps) to the highest.
-    fn changed(&self, g: &Geom, before: &Levels, after: &Levels) -> Option<Rect> {
+    fn changed(&self, g: &Geom, before: &Levels, after: &Levels, scale: f32) -> Option<Rect> {
         if before.count != after.count {
             return Some(g.plot);
         }
-        let bw = g.plot.w / after.count as f32;
         let (mut x0, mut x1, mut lo, mut hi) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for b in 0..after.count {
             let moved = before.bars[b] != after.bars[b] || before.caps[b] != after.caps[b];
             if !moved {
                 continue;
             }
-            x0 = x0.min(g.plot.x + b as f32 * bw);
-            x1 = x1.max(g.plot.x + (b + 1) as f32 * bw);
+            let (x, width) = bar_horizontal(g, b, after.count, scale);
+            let left = (g.plot.x * scale).round() / scale;
+            let right = (g.plot.right() * scale).round() / scale;
+            x0 = x0.min(((x * scale).round() / scale).max(left));
+            x1 = x1.max((((x + width) * scale).round() / scale).min(right));
             let top = before.bars[b]
                 .max(after.bars[b])
                 .max(before.caps[b])
@@ -260,7 +262,7 @@ impl View for Spectrogram {
     }
 
     /// Its picture says when it changed (new columns, a new colour table), not the levels.
-    fn changed(&self, _: &Geom, _: &Levels, _: &Levels) -> Option<Rect> {
+    fn changed(&self, _: &Geom, _: &Levels, _: &Levels, _: f32) -> Option<Rect> {
         None
     }
 }
@@ -356,7 +358,7 @@ impl View for Loudness {
         }
     }
 
-    fn changed(&self, g: &Geom, _: &Levels, _: &Levels) -> Option<Rect> {
+    fn changed(&self, g: &Geom, _: &Levels, _: &Levels, _: f32) -> Option<Rect> {
         Some(g.col)
     }
 }
@@ -401,7 +403,7 @@ impl View for Peaks {
         }
     }
 
-    fn changed(&self, g: &Geom, before: &Levels, after: &Levels) -> Option<Rect> {
+    fn changed(&self, g: &Geom, before: &Levels, after: &Levels, _: f32) -> Option<Rect> {
         (before.meters != after.meters || before.meter_caps != after.meter_caps).then_some(g.col)
     }
 }
@@ -444,8 +446,19 @@ pub fn changed(
     after: &Levels,
     readout: bool,
 ) -> Option<Rect> {
+    changed_scaled(r, s, before, after, readout, 1.0)
+}
+
+pub fn changed_scaled(
+    r: Rect,
+    s: &VisSettings,
+    before: &Levels,
+    after: &Levels,
+    readout: bool,
+    scale: f32,
+) -> Option<Rect> {
     let g = geom(r, after.count, s.column)?;
-    let mut out: Option<Rect> = main_view(s.mode).changed(&g, before, after);
+    let mut out: Option<Rect> = main_view(s.mode).changed(&g, before, after, scale);
     if let Some(c) = column_view(s.column) {
         let col = match s.column {
             // Its M and S bars move with the levels' meters; its figures with the readout.
@@ -453,7 +466,7 @@ pub fn changed(
                 (readout || before.meters != after.meters || before.meter_caps != after.meter_caps)
                     .then_some(g.col)
             }
-            _ => c.changed(&g, before, after),
+            _ => c.changed(&g, before, after, scale),
         };
         out = match (out, col) {
             (Some(a), Some(b)) => Some(union(a, b)),

@@ -449,12 +449,13 @@ impl App {
             self.vis.note_drawn = note;
             Some(pane)
         } else {
-            view::changed(
+            view::changed_scaled(
                 pane,
                 &self.vis.settings,
                 &self.vis.drawn,
                 &self.vis.levels,
                 figures,
+                self.scale,
             )
         };
         let changed = match (changed, picture) {

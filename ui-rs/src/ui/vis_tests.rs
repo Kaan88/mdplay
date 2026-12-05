@@ -820,7 +820,8 @@ fn one_bar_moving_repaints_its_own_column_between_its_old_and_new_top() {
     let c = view::changed(r, &s, &before, &after, false).expect("a change");
     let bw = g.plot.w / 48.0;
     assert!(
-        (c.x - (g.plot.x + 10.0 * bw)).abs() < 1e-3 && (c.w - bw).abs() < 1e-3,
+        (c.x - (g.plot.x + 10.0 * bw + 1.0).round()).abs() < 1e-3
+            && (c.right() - (g.plot.x + 11.0 * bw - 1.0).round()).abs() < 1e-3,
         "{c:?}"
     );
     assert!(

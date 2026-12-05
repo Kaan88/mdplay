@@ -368,6 +368,21 @@ fn the_last_dense_bar_remains_visible_inside_the_plot() {
 }
 
 #[test]
+fn dense_bar_damage_covers_the_pixel_that_is_painted() {
+    let r = Rect::new(0.0, 0.0, 96.0, 100.0);
+    let before = Levels::with_bars(256);
+    let mut after = before.clone();
+    after.bars[3] = 0.8;
+    let s = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        ..Default::default()
+    };
+    let dirty = view::changed(r, &s, &before, &after, false).unwrap();
+    assert_eq!((dirty.x, dirty.right()), (17.0, 18.0));
+}
+
+#[test]
 fn a_bar_rises_as_far_in_the_same_time_at_any_frame_rate() {
     let mut target = [0.0; BANDS];
     target[3] = 1.0;
