@@ -134,18 +134,22 @@ fn mdplays_own_icon_is_an_accent_disc_clear_at_its_corners() {
 
 #[test]
 fn the_icon_is_made_dropped_or_given_as_the_look_and_the_window_want() {
+    use IconStatus::{Making, Shown};
     use IconStep::*;
     use TrayShow::{Always, WhenHidden};
-    // (show, hidden, up, making, may_try)
-    assert_eq!(icon_step(Always, false, true, false, true), Give);
-    assert_eq!(icon_step(WhenHidden, true, true, false, true), Give);
-    assert_eq!(icon_step(WhenHidden, false, true, false, true), Drop);
-    assert_eq!(icon_step(WhenHidden, false, false, false, true), Nothing);
-    assert_eq!(icon_step(Always, false, false, false, true), Make);
-    assert_eq!(icon_step(WhenHidden, true, false, false, true), Make);
+    // (show, hidden, state, may_try)
+    assert_eq!(icon_step(Always, false, Shown, true), Give);
+    assert_eq!(icon_step(WhenHidden, true, Shown, true), Give);
+    assert_eq!(icon_step(WhenHidden, false, Shown, true), Drop);
+    assert_eq!(
+        icon_step(WhenHidden, false, IconStatus::Missing, true),
+        Nothing
+    );
+    assert_eq!(icon_step(Always, false, IconStatus::Missing, true), Make);
+    assert_eq!(icon_step(WhenHidden, true, IconStatus::Missing, true), Make);
     // One being made is waited for, never made twice.
-    assert_eq!(icon_step(Always, false, false, true, true), Nothing);
-    assert_eq!(icon_step(WhenHidden, true, false, true, false), Nothing);
+    assert_eq!(icon_step(Always, false, Making, true), Nothing);
+    assert_eq!(icon_step(WhenHidden, true, Making, false), Nothing);
 }
 
 #[test]
@@ -154,7 +158,7 @@ fn a_refused_icon_is_not_asked_for_again_on_every_event() {
     // Refused just now: the window in sight waits for the back-off, no thread, no window, no
     // NIM_ADD and no console line on each mouse move.
     assert_eq!(
-        icon_step(TrayShow::Always, false, false, false, false),
+        icon_step(TrayShow::Always, false, IconStatus::Missing, false),
         IconStep::Nothing
     );
     let refused = Instant::now();
@@ -171,11 +175,11 @@ fn a_hidden_window_whose_icon_cannot_be_made_is_shown_again() {
     // After Explorer restarted and the shell refused the icon again: the window comes back,
     // never left hidden with nothing to bring it back from.
     assert_eq!(
-        icon_step(TrayShow::WhenHidden, true, false, false, false),
+        icon_step(TrayShow::WhenHidden, true, IconStatus::Missing, false),
         IconStep::Restore
     );
     assert_eq!(
-        icon_step(TrayShow::Always, true, false, false, false),
+        icon_step(TrayShow::Always, true, IconStatus::Missing, false),
         IconStep::Restore
     );
 }
@@ -238,4 +242,26 @@ fn a_double_click_on_the_icon_acts_once() {
     let mut gate = ClickGate::default();
     assert!(gate.pass(t, within));
     assert!(!gate.pass(t, within));
+}
+
+#[test]
+fn a_tray_wake_reports_icon_loss_even_while_the_tray_exists() {
+    let status = IconStatus::reported(Some(false), false);
+    assert_eq!(status, IconStatus::Lost);
+    assert_eq!(
+        icon_step(TrayShow::WhenHidden, true, status, true),
+        IconStep::DropLost
+    );
+    assert_eq!(
+        icon_step(TrayShow::Always, false, status, true),
+        IconStep::DropLost
+    );
+}
+
+#[test]
+fn explorer_restart_only_resubmits_when_no_toolkit_tray_can_handle_it() {
+    assert!(IconStatus::reported(None, false).retry_on_restart());
+    assert!(!IconStatus::reported(None, true).retry_on_restart());
+    assert!(!IconStatus::reported(Some(true), false).retry_on_restart());
+    assert!(!IconStatus::reported(Some(false), false).retry_on_restart());
 }

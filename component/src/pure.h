@@ -1324,26 +1324,3 @@ inline std::vector<cfg_step> theme_cycle(bool colors, bool fonts) {
     if (fonts) out.push_back(cfg_step::drop_old_fonts);
     return out;
 }
-
-// foobar2000's main icon as RGBA for the notification area (D-110): `bgra` is the colour bitmap's
-// px pixels (32-bit, top down, Windows' byte order) and `mask` the AND mask's, read as 32-bit
-// pixels too, or null. An icon whose colour carries alpha keeps it; one with none at all (an old
-// 24-bit icon) takes it from the mask, where white is transparent, or is opaque without one.
-// False, and nothing written, on a null pointer or px < 1.
-inline bool icon_rgba(const uint8_t* bgra, const uint8_t* mask, size_t px, uint8_t* out) {
-    if (!bgra || !out || px < 1) return false;
-    bool has_alpha = false;
-    for (size_t i = 0; i < px; ++i) {
-        if (bgra[i * 4 + 3] != 0) { has_alpha = true; break; }
-    }
-    for (size_t i = 0; i < px; ++i) {
-        const uint8_t* s = bgra + i * 4;
-        uint8_t a = s[3];
-        if (!has_alpha) a = (mask && mask[i * 4] != 0) ? 0 : 255;
-        out[i * 4 + 0] = s[2];
-        out[i * 4 + 1] = s[1];
-        out[i * 4 + 2] = s[0];
-        out[i * 4 + 3] = a;
-    }
-    return true;
-}

@@ -5,16 +5,14 @@
 //! message loop, and the tooltip and menu are set only when they change, which is only after an
 //! event.
 //!
-//! The shell can refuse the icon (no Explorer) or hang on it, so the icon is made on a thread of
-//! its own and its answer comes back as a posted `WM_TRAY` (D-114): the main thread waits for it
-//! only when hiding, and briefly. A refusal is remembered: the shell is asked again after
-//! [`tray::RETRY_AFTER`] or when Explorer starts (`TaskbarCreated`, heard by mdplay's own window),
-//! and the console hears of it once. When Explorer starts, the icon is made anew; when that is
-//! refused while the window is hidden, the window is shown.
+//! The toolkit bounds creation on mdplay's maker thread. Normal window events never wait for
+//! the maker, and hiding can wait briefly for its posted answer. Explorer recovery belongs to
+//! the toolkit while it has a tray. A wake reporting icon loss restores a hidden window and
+//! starts the same retry delay as a refused creation.
 
 use super::{HWND_MAIN, WINDOW_LOOK, is_visible, offscreen, sync_frame, sync_window, with_app};
 use crate::host;
-use crate::tray::{self, ClickGate, HidePlan, IconStep, TrayAction};
+use crate::tray::{self, ClickGate, HidePlan, IconStatus, IconStep, TrayAction};
 use mdshared_ui::tray::{Event, Identity, Tray};
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -74,9 +72,9 @@ thread_local! {
     static IS_READY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the icon is up now.
-pub(super) fn icon_up() -> bool {
-    ICON.with(|i| i.borrow().is_some())
+fn icon_status() -> IconStatus {
+    let shown = ICON.with(|i| i.borrow().as_ref().map(Tray::is_shown));
+    IconStatus::reported(shown, making())
 }
 
 fn making() -> bool {
@@ -127,10 +125,7 @@ fn start_make(hwnd: HWND) {
     }
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 256) as u32;
     // foobar2000's icon is read here, on the main thread, as the shim needs.
-    let Some(image) = host::main_icon(size).or_else(|| tray::fallback_icon(size)) else {
-        refused("no picture for it");
-        return;
-    };
+    let icon = host::main_icon(size);
     let target = hwnd as isize;
     let (tx, rx) = std::sync::mpsc::channel();
     let made = std::thread::Builder::new()
@@ -140,14 +135,17 @@ fn start_make(hwnd: HWND) {
                 // From the icon's thread: the main thread takes the events in its own turn.
                 PostMessageW(target as HWND, WM_TRAY, EVENTS, 0);
             };
-            let tray = Tray::new(
-                &Identity {
-                    name: "mdplay",
-                    id: "mdplay",
-                },
-                &image,
-                wake,
-            );
+            let identity = Identity {
+                name: "mdplay",
+                id: "mdplay",
+            };
+            let tray = if let Some(icon) = icon {
+                Tray::from_hicon(&identity, icon.handle(), wake, Some(HIDE_WAIT))
+            } else if let Some(image) = tray::fallback_icon(size) {
+                Tray::new_within(&identity, &image, wake, HIDE_WAIT)
+            } else {
+                Err(io::Error::other("no picture for it"))
+            };
             // Not wanted any more (Explorer restarted meanwhile, or the window went): the icon
             // is dropped here, with the error that hands it back.
             if tx.send(tray).is_ok() {
@@ -212,7 +210,7 @@ pub(super) fn sync(hwnd: HWND) {
         return;
     }
     let show = WINDOW_LOOK.get().1;
-    match tray::icon_step(show, hidden(hwnd), icon_up(), making(), may_try()) {
+    match tray::icon_step(show, hidden(hwnd), icon_status(), may_try()) {
         IconStep::Nothing => return,
         IconStep::Make => {
             start_make(hwnd);
@@ -220,6 +218,13 @@ pub(super) fn sync(hwnd: HWND) {
         }
         IconStep::Drop => {
             let_go();
+            return;
+        }
+        IconStep::DropLost => {
+            discard_lost_icon();
+            if hidden(hwnd) {
+                restore(hwnd);
+            }
             return;
         }
         IconStep::Restore => {
@@ -261,11 +266,14 @@ pub(super) fn sync(hwnd: HWND) {
 pub(super) fn hide_to_tray(hwnd: HWND) {
     IS_READY.set(true);
     take_made(Duration::ZERO);
-    let mut plan = tray::hide_plan(icon_up(), making(), may_try());
+    if icon_status() == IconStatus::Lost {
+        discard_lost_icon();
+    }
+    let mut plan = tray::hide_plan(icon_status() == IconStatus::Shown, making(), may_try());
     if plan == HidePlan::MakeAndWait {
         start_make(hwnd);
         take_made(HIDE_WAIT);
-        plan = tray::hide_plan(icon_up(), false, false);
+        plan = tray::hide_plan(icon_status() == IconStatus::Shown, false, false);
     }
     if plan != HidePlan::Hide {
         unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
@@ -303,15 +311,17 @@ pub(super) fn restore(hwnd: HWND) {
     sync_window();
 }
 
-/// Explorer started (again): the icon it had is gone from the new taskbar. It is made anew
-/// rather than trusted to the toolkit's own re-add, whose failure nobody hears; a refusal is
-/// heard here, and a hidden window then comes back (`IconStep::Restore`).
+/// Handle the broadcast when there is no toolkit tray to do the re-add.
 pub(super) fn taskbar_created(hwnd: HWND) {
+    if icon_status().retry_on_restart() {
+        REFUSED.set(None);
+        sync(hwnd);
+    }
+}
+
+fn discard_lost_icon() {
+    refused("Explorer could not put the icon back");
     let_go();
-    // An icon being made for the old taskbar: its answer is not waited for (its thread drops it).
-    MAKING.with(|m| *m.borrow_mut() = None);
-    REFUSED.set(None);
-    sync(hwnd);
 }
 
 /// `WM_TRAY`: what the person did with the icon is done, the icon may be made (after `init`), an
@@ -330,7 +340,7 @@ pub(super) fn message(hwnd: HWND, what: usize) {
         }
         MINIMIZED => {
             let close = WINDOW_LOOK.get().0;
-            let plan = tray::hide_plan(icon_up(), making(), may_try());
+            let plan = tray::hide_plan(icon_status() == IconStatus::Shown, making(), may_try());
             if unsafe { IsIconic(hwnd) } != 0
                 && !hidden(hwnd)
                 && tray::minimized_hides(close, plan, making())
@@ -340,6 +350,11 @@ pub(super) fn message(hwnd: HWND, what: usize) {
             return;
         }
         _ => {}
+    }
+    // Wake also reports a change in visibility, even when no click is queued.
+    if icon_status() == IconStatus::Lost {
+        sync(hwnd);
+        return;
     }
     let events = ICON.with(|i| i.borrow().as_ref().map(Tray::events).unwrap_or_default());
     let within = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));

@@ -1,6 +1,8 @@
 //! The shim's C ABI (component/src/mdplay_abi.h) as safe wrappers. Main thread only.
 
 use std::ffi::{CStr, CString, c_char};
+use std::num::NonZeroIsize;
+use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
 #[cfg(test)]
 use fake::*;
@@ -116,7 +118,7 @@ unsafe extern "C" {
     fn mdp_host_art_view_track(which: i32, kind: i32) -> i32;
     fn mdp_host_art_view_item(item: i32, kind: i32) -> i32;
     fn mdp_host_cmd(cmd: i32);
-    fn mdp_host_main_icon(size: i32, rgba: *mut u8, cap: i32) -> i32;
+    fn mdp_host_main_icon(size: i32) -> HICON;
     fn mdp_host_key(vk: u32) -> i32;
     fn mdp_host_cfg_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_cfg_set(value: *const c_char);
@@ -1422,16 +1424,26 @@ pub fn art_view_item(item: usize, kind: ArtKind) -> bool {
 pub fn cmd(cmd: i32) {
     unsafe { mdp_host_cmd(cmd) }
 }
-/// foobar2000's main icon at `size` px square, for the notification area (D-110); None when it
-/// has none or it cannot be read.
-pub fn main_icon(size: u32) -> Option<mdshared_text::image::Image> {
-    let size = size.clamp(1, 256);
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-    let n = unsafe { mdp_host_main_icon(size as i32, rgba.as_mut_ptr(), rgba.len() as i32) };
-    if usize::try_from(n).ok() != Some(rgba.len()) {
-        return None;
+/// An owned foobar2000 icon. Its handle can move to the tray maker thread.
+pub struct MainIcon(NonZeroIsize);
+
+impl MainIcon {
+    pub fn handle(&self) -> HICON {
+        self.0.get() as HICON
     }
-    mdshared_text::image::Image::new(size, size, rgba)
+}
+
+impl Drop for MainIcon {
+    fn drop(&mut self) {
+        // SAFETY: load_main_icon transfers ownership. The toolkit copies the handle.
+        unsafe { DestroyIcon(self.handle()) };
+    }
+}
+
+/// foobar2000's main icon at `size` px square, loaded on the main thread.
+pub fn main_icon(size: u32) -> Option<MainIcon> {
+    let handle = unsafe { mdp_host_main_icon(size.clamp(1, 256) as i32) };
+    NonZeroIsize::new(handle as isize).map(MainIcon)
 }
 pub fn key(vk: u32) -> bool {
     unsafe { mdp_host_key(vk) != 0 }
@@ -2005,8 +2017,8 @@ pub mod fake {
         with(|h| h.calls.push(format!("cmd {cmd}")));
     }
     /// foobar2000's icon in the fake: none, so the notification area takes mdplay's own.
-    pub unsafe fn mdp_host_main_icon(_size: i32, _rgba: *mut u8, _cap: i32) -> i32 {
-        0
+    pub unsafe fn mdp_host_main_icon(_size: i32) -> HICON {
+        std::ptr::null_mut()
     }
     pub unsafe fn mdp_host_pl_count() -> i32 {
         with(|h| h.pl.len() as i32)
@@ -3846,5 +3858,38 @@ mod tests {
             "the full menu was asked for: {:?}",
             calls()
         );
+    }
+}
+
+#[cfg(test)]
+mod main_icon_tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CopyIcon, IDI_APPLICATION, LoadIconW};
+
+    #[test]
+    fn the_tray_maker_owns_the_native_handle_until_the_toolkit_copies_it() {
+        // SAFETY: the system icon is shared. CopyIcon gives us an owned duplicate.
+        let handle = unsafe { CopyIcon(LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)) };
+        let icon = MainIcon(NonZeroIsize::new(handle as isize).expect("owned icon"));
+        std::thread::spawn(move || {
+            // SAFETY: the icon is alive throughout the copy, and the duplicate belongs to us.
+            let copy = unsafe { CopyIcon(icon.handle()) };
+            assert!(!copy.is_null());
+            drop(icon);
+            assert_ne!(
+                unsafe { DestroyIcon(copy) },
+                0,
+                "the duplicate is still valid"
+            );
+        })
+        .join()
+        .unwrap();
+        // SAFETY: DestroyIcon rejects the stale handle without using it.
+        assert_eq!(
+            unsafe { DestroyIcon(handle) },
+            0,
+            "the original was released"
+        );
+        assert!(main_icon(16).is_none(), "the fake host provides no icon");
     }
 }
