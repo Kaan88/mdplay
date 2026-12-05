@@ -1700,6 +1700,10 @@ impl App {
         // A strip that went leaves the keyboard to the view; the ring, after a key only (D-065).
         self.declare_focus();
         let focus_ring = self.focus_ring_rect();
+        let menu_form_style = self
+            .look_text_menu
+            .as_ref()
+            .map(|_| self.scaled_form_style());
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         // The closed menu's last pixels, taken before anything is drawn over them.
         let top_only = self.moving.top_only.take();
@@ -2167,15 +2171,27 @@ impl App {
             );
         }
         if let Some(f) = &mut self.look_form {
-            lookform::paint_form(
-                f,
-                &mut p,
-                &pal,
-                window,
-                caret_on,
-                shadow,
-                self.toolkit_shadow,
-            );
+            if let Some(style) = menu_form_style {
+                lookform::paint_form_behind_menu(
+                    f,
+                    &mut p,
+                    &pal,
+                    window,
+                    caret_on,
+                    style,
+                    (shadow, self.toolkit_shadow),
+                );
+            } else {
+                lookform::paint_form(
+                    f,
+                    &mut p,
+                    &pal,
+                    window,
+                    caret_on,
+                    shadow,
+                    self.toolkit_shadow,
+                );
+            }
             if let Some(menu) = &mut self.look_text_menu {
                 popup_shadow::draw_menu(
                     menu,

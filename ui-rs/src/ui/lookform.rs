@@ -10,6 +10,72 @@ use mdshared_ui::textfield::ContextAction;
 
 pub(super) type TextMenu = Cascade<ContextAction>;
 
+/// Dim only the part of the background still visible around the Look card. This keeps
+/// repaints of the field edit menu from blending the opaque card's backing every time.
+pub(super) fn paint_form_behind_menu(
+    form: &mut mdshared_ui::settings::Form,
+    p: &mut Painter,
+    pal: &Palette,
+    window: Rect,
+    caret_on: bool,
+    style: mdshared_ui::settings::Style,
+    (shadow, strength): (&theme::ShadowScale, f32),
+) {
+    let card = form.layout(p, window);
+    let radius = if (0.0..=32.0).contains(&style.radius) {
+        style.radius
+    } else {
+        mdshared_ui::settings::Style::CLASSIC.radius
+    };
+    dim_around_card(p, pal, window, card, radius, style.backdrop);
+    let mut undimmed = style;
+    undimmed.backdrop = 0.0;
+    form.set_style(undimmed);
+    paint_form(form, p, pal, window, caret_on, shadow, strength);
+    form.set_style(style);
+}
+
+fn dim_around_card(
+    p: &mut Painter,
+    pal: &Palette,
+    window: Rect,
+    card: Rect,
+    radius: f32,
+    dim: f32,
+) {
+    let inside = popup_shadow::opaque_band(p, card, radius);
+    let clip = p.clip(window);
+    for strip in popup_shadow::outside(clip, inside) {
+        p.restore(strip);
+        mdshared_ui::overlay::draw_backdrop_presence(p, pal, window.w, window.h, dim);
+    }
+    p.restore(clip);
+}
+
+#[cfg(test)]
+#[test]
+fn backdrop_dim_leaves_the_cards_opaque_band_alone() {
+    let mut bmp = Bitmap::new(180, 120);
+    bmp.clear([100; 3]);
+    let mut gfx = Gfx::new();
+    dim_around_card(
+        &mut Painter::new(&mut bmp, &mut gfx, 1.5),
+        &mdshared_ui::theme::DARK,
+        Rect::new(0.0, 0.0, 120.0, 80.0),
+        Rect::new(20.0, 20.0, 80.0, 40.0),
+        8.0,
+        0.35,
+    );
+    let pixel = |x: usize, y: usize| bmp.pixels[(y * 180 + x) * 4];
+    assert!(pixel(0, 0) < 100, "dim reaches the outside of the card");
+    assert_eq!(
+        pixel(90, 60),
+        100,
+        "the card covers this part of the backdrop"
+    );
+    assert_eq!(pixel(30, 30), pixel(0, 0), "dim reaches the rounded corner");
+}
+
 pub(super) fn paint_form(
     form: &mut mdshared_ui::settings::Form,
     p: &mut Painter,
@@ -467,7 +533,7 @@ impl App {
 
     /// The card uses the same painter scale as the form's edit menus. Keep the portion
     /// above 100% for saved looks that use it.
-    fn scaled_form_style(&self) -> mdshared_ui::settings::Style {
+    pub(super) fn scaled_form_style(&self) -> mdshared_ui::settings::Style {
         let mut style = self.look.form_style();
         style.soft_shadow = style.soft_shadow.map(|k| k.max(1.0));
         style

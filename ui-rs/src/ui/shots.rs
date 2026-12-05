@@ -1239,6 +1239,43 @@ fn clipping_the_picker_shadow_matches_an_unclipped_form() {
     }
 }
 
+#[test]
+fn clipping_the_edit_menu_backdrop_matches_the_whole_form() {
+    for (w, h, dpi, nested) in [(1650, 1050, 1.5, false), (801, 551, 1.25, true)] {
+        host(None);
+        let mut a = new_app(w, h, dpi);
+        a.choose(Choice::Look);
+        if nested {
+            open_accent_picker(&mut a);
+        }
+        let style = a.scaled_form_style();
+        let mut form = a.look_form.take().unwrap();
+        let window = Rect::new(0.0, 0.0, w as f32 / dpi, h as f32 / dpi);
+        let mut actual = Bitmap::new(w, h);
+        actual.clear([59, 86, 143]);
+        let mut expected = actual.clone();
+        let pal = &a.skin.pal;
+        let shadow = theme::ShadowScale::borrow();
+        shadow.set(0.6);
+        lookform::paint_form_behind_menu(
+            &mut form,
+            &mut Painter::new(&mut actual, &mut a.gfx, dpi),
+            pal,
+            window,
+            true,
+            style,
+            (&shadow, 0.6),
+        );
+        form.draw(
+            &mut Painter::new(&mut expected, &mut a.gfx, dpi),
+            pal,
+            window,
+            true,
+        );
+        assert!(actual.pixels == expected.pixels, "form at {w}×{h}, {dpi}");
+    }
+}
+
 fn open_timed_look_edit_menu(a: &mut App) {
     a.choose(Choice::Look);
     a.paint();
@@ -1288,13 +1325,16 @@ fn look_edit_menu_paint_uses_covered_shadow() {
 /// Use an optimized build and an idle machine for this optional, off-screen benchmark.
 #[test]
 fn overlay_paint_timings() {
-    if std::env::var_os("MDPLAY_OVERLAY_TIMINGS").is_none() {
+    let Ok(selection) = std::env::var("MDPLAY_OVERLAY_TIMINGS") else {
         return;
-    }
+    };
 
     let mut over_budget = Vec::new();
     for (w, h, dpi) in [(1100, 700, 1.0), (1650, 1050, 1.5)] {
         for overlay in ["picker", "tooltip", "edit-menu", "palette"] {
+            if selection != "1" && selection != overlay {
+                continue;
+            }
             host(Some((61.0, 245.0, false)));
             grouped_playlist(&[14, 15, 16], 15, 12);
             fake::fake_main_menus();
@@ -1334,15 +1374,18 @@ fn overlay_paint_timings() {
                 if label == "reverted" {
                     a.look_form.as_mut().unwrap().set_style(a.look.form_style());
                 }
+                // The toolkit scale is process-wide. Acquire the test-only lock before
+                // warmup so waiting for another test's painter is outside the measurement.
+                let shadow = theme::ShadowScale::borrow();
                 for _ in 0..5 {
                     a.dirty = true;
-                    a.paint();
+                    a.paint_with_shadows(&shadow);
                 }
                 let mut frames = [0.0; 121];
                 for ms in &mut frames {
                     a.dirty = true;
                     let start = Instant::now();
-                    a.paint();
+                    a.paint_with_shadows(&shadow);
                     *ms = start.elapsed().as_secs_f64() * 1000.0;
                 }
                 frames.sort_by(f64::total_cmp);

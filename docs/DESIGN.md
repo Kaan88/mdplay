@@ -290,6 +290,9 @@ prototype.
   the original background and lets the toolkit draw the card contents with shadows
   disabled. When the palette's edit menu overlaps the card, its bounds are redrawn from
   the original backing pixels with both shadows in toolkit order (D-176).
+  While a Look field edit menu is open, the form dims the background only outside
+  its opaque band. The rounded edges, card shadow, and menu still use their normal
+  draw order (D-178).
 - **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
   ☰ menu, the playlist's cascade and the layout menu alike, with the shared soft shadow on
   (`soft_shadow`, the prototype's popup shadow, D-026) and 11 px separators; their labels are 13 px

@@ -4007,3 +4007,26 @@ palette and the Look field's edit menu and paint through `App::paint`. Each
 checks for work on the visible shadow strips at 60% and checks that the 0% and
 100% draws take their original paths. The test-only count is local to the
 painting thread. The checks run without the optional timing benchmark.
+
+## D-178. Skip the backdrop under the opaque Look card during edit-menu paints
+
+**2026-12-05.** Refines D-176. While the Look field's edit menu is open, place
+the form first and clip the existing toolkit backdrop draw around the opaque
+band. Draw the form with its backdrop step already done, then draw the menu
+above it. Leave the rounded ends in the dimmed area. This adds no retained
+pixels. The pixel tests cover fractional DPI and an overlapping colour picker.
+
+Full warm edit-menu paints on `c5a989f` reached 10.11, 10.07 and 12.37 ms p95
+while Rust builds were active. A comparison with active compilers also reached
+14.07 ms p95 on main `885bb13` and 16.82 ms on `c5a989f`. Without active
+compilers at launch, the same executables measured 5.96 and 6.85 ms p95. Build
+contention reproduces the slowdown even in a single-test process. The review
+run's process load and binary were unavailable for comparison.
+
+The benchmark times the same whole-frame drawing after acquiring the test-only
+toolkit shadow lock. It still reports wall time and uses the original 8 ms p95
+gate for the edit menu. Four separate test processes each timed 121 warm frames
+at 150% DPI and 60% Shadows. The p95 results were 5.63, 6.05, 5.79 and 5.69 ms.
+The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
+was running at the start or end of the samples. All 275 shots match `c5a989f`
+pixel for pixel.
