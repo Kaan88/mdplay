@@ -630,7 +630,8 @@ fn folding_skips_the_hidden_items_between_visible_selection_ranges() {
     assert_eq!(pl.text.len(), 2);
     assert!(pl.is_selected(TOTAL - 1));
     assert_eq!(pl.known_any_selected(1, TOTAL - 2), None);
-    assert_eq!(pl.page_item(0, 1, true), Some(TOTAL - 1));
+    assert_eq!(pl.page_item(0, 1, true), Some(1));
+    assert_eq!(pl.page_item(1, 1, true), Some(TOTAL - 1));
     let calls = fake::with(|h| h.calls.clone());
     assert!(!calls.iter().any(|c| c.starts_with("pl_groups")));
     let mut bmp = mdshared_text::Bitmap::new(500, 110);
@@ -648,7 +649,7 @@ fn folding_skips_the_hidden_items_between_visible_selection_ranges() {
 }
 
 #[test]
-fn selecting_a_track_for_reveal_expands_both_ancestors() {
+fn a_focus_reveal_leaves_folds_closed_and_show_now_playing_opens_both_ancestors() {
     two_artists();
     let mut pl = Playlist::default();
     pl.set_art_side(0.0);
@@ -658,7 +659,11 @@ fn selecting_a_track_for_reveal_expands_both_ancestors() {
     assert!(pl.toggle_header(Row::Header(0)));
     assert!(!pl.fold_focused(rect(), false));
     pl.mark_selected(1);
-    assert!(pl.reveal(rect()));
+    pl.reveal(rect());
+    assert!(pl.item_rect(rect(), 1).is_none());
+    fake::with(|h| h.pl_playing = 1);
+    pl.load(Some(rect()));
+    assert!(pl.show_playing(rect()));
     assert!(pl.item_rect(rect(), 1).is_some());
 }
 

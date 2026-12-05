@@ -1889,23 +1889,23 @@ impl App {
         let Some(r) = self.playlist_rect() else {
             return false;
         };
-        let last = self.playlist.count() - 1;
         let at = self.playlist.focus().unwrap_or(0);
         let page = playlist::page(r);
         let target = match vk {
-            VK_UP => at.saturating_sub(1),
-            VK_DOWN => (at + 1).min(last),
-            VK_PRIOR => at.saturating_sub(page),
-            VK_NEXT => (at + page).min(last),
-            VK_HOME => 0,
-            VK_END => last,
+            VK_UP => self.playlist.page_item(at, 1, false),
+            VK_DOWN => self.playlist.page_item(at, 1, true),
+            VK_PRIOR => self.playlist.page_item(at, page, false),
+            VK_NEXT => self.playlist.page_item(at, page, true),
+            VK_HOME => self.playlist.edge_item(false),
+            VK_END => self.playlist.edge_item(true),
             VK_RETURN => {
                 self.pending.push(Action::PlPlay(at));
                 self.dirty = true;
                 return true;
             }
             _ => return false,
-        };
+        }
+        .unwrap_or(at);
         self.playlist.interrupt_track_repeat();
         let moved = self.playlist.focus() != Some(target);
         if moved {

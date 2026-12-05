@@ -4077,3 +4077,13 @@ events can keep their ranges while the worker runs.
 **2026-12-06.** A script field can hold a draft beyond 400 UTF-8 bytes. The
 editor marks the field and blocks Apply until every script fits. Applying a
 valid draft keeps the existing view format and its current reader limit.
+
+## D-199. Give each collapsed header one keyboard stop and show its selection
+
+**2026-12-06.** Revises D-192. Up, Down, PageUp, PageDown, Home and End follow
+visible tracks and collapsed headers. A collapsed stop represents its first
+track for foobar2000's focus and selection. Page movement still counts display
+rows. Only Show Now Playing auto-expands a fold. Left and Right keep the
+toggled header in view. Any selection in a folded range tints its header, and
+a hidden focused track places its focus ring there. Read the range selection
+when loading visible rows and draw the cached answer.

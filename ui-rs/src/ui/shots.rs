@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 283] = [
+const NAMES: [&str; 285] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -83,6 +83,8 @@ const NAMES: [&str; 283] = [
     "grouping-custom-editor",
     "grouping-custom-edit-menu",
     "grouping-custom-script-too-long",
+    "grouping-keyboard-collapsed-stop",
+    "grouping-hidden-selection",
     "playlist-streams",
     "playlist-streams-mixed",
     "playlist-art",
@@ -2248,6 +2250,24 @@ fn render_every_shot() {
     a.key_down(0x0d, Mods::NONE);
     assert!(a.modal_form_open());
     shot("grouping-custom-script-too-long", &mut a);
+
+    host(None);
+    grouped_playlist(&[], 1, -1);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().unwrap();
+    click_at(&mut a, r.x + 10.0, r.y + 10.0);
+    assert!(a.key_down(0x24, Mods::NONE));
+    a.apply_actions();
+    assert_eq!(a.playlist.focus(), Some(0));
+    assert!(a.playlist.item_rect(r, 0).is_none());
+    shot("grouping-keyboard-collapsed-stop", &mut a);
+    fake::with(|h| {
+        h.pl_selected.fill(false);
+        h.pl_selected[3] = true;
+        h.pl_focus = 10;
+    });
+    a.event(host::EV_SELECTION, 0.0);
+    shot("grouping-hidden-selection", &mut a);
 
     // A radio playlist of streams (D-058): no header band over them, no `?` in the track column,
     // and no cover column, since no group has a header.

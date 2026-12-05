@@ -12,7 +12,8 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 - Playlists support virtual rows, groups, art, sorting, editing, selection and
   queue marks, tabs and a manager. Group by adds artist then album, album then disc,
   and an editor for custom title-format keys and labels. Disclosures collapse either
-  level, and rendering uses only visible rows and cached strings (D-190 to D-193). The playlist's own Remove uses danger ink
+  level. Keyboard navigation follows visible rows and closed headers show hidden
+  selections (D-190 to D-199). The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
   names have undo and redo (D-157). Accepting an unchanged automatic tab title
@@ -51,28 +52,20 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-- Playlist grouping passed Windows fmt and Clippy in both workspaces, 1,361
-  component tests, 376 mockup tests, the shim tests, the component build and
-  DLL import check, and all 282 shots. Posted input in the off-screen foobar2000
-  testbed exercised both disclosure levels and kept an album closed after its
-  artist reopened. Custom scripts formatted both header levels after restart.
-  All 21 grouping regression tests and the shim subgroup test failed with their
-  corresponding fixes reverted.
-- At 100,000 tracks, the warm scrollbar paint maximum across 100% and 150%
-  went from 4.89 ms to 3.19 ms. The nested fixture peaked at 1.44 ms at 100%
-  and 2.83 ms at 150% across expanded and folded samples. These time the
-  software paint. They exclude the native GDI blit.
-- On the same 100,000 tracks, three native UI-init samples went from
-  34.04–57.09 ms to 26.26–28.99 ms. Stopped private bytes above Default UI
-  were 5.7 MiB before and 6.3 MiB after. Initial stopped CPU was 16 then 78 ms
-  per 60 s. With a longer settle both builds used 0 ms stopped and minimized.
-  Paused CPU was 63 then 0 ms per 60 s. The native custom two-level worker
-  built 25,000 runs in 42.99 ms and displayed both scripted header levels.
+- Grouping review passed Windows fmt and Clippy in both workspaces, 1,374
+  component tests, 376 mockup tests, the shim tests, the component build and DLL
+  import check, and 285 shots. All 282 existing shots matched. All 15 targeted
+  tests failed with the fixes reverted. Native posted input confirmed deleting
+  a tinted hidden selection and the oversized-script error.
+- At 100,000 tracks, warm software paint across 100% and 150% peaked at
+  2.13 then 1.92 ms for nested grouping and 2.00 then 2.19 ms for the scrollbar.
+  The timing ends before the native GDI blit.
+- Native `ui_init` was 30.44–32.57 ms before review and 26.34–28.40 ms after.
+  Stopped private memory above Default UI was 5.6 then 5.8 MiB. Initial stopped
+  CPU was 31 then 78 ms per 60 s. Settled stopped and minimized samples used
+  0 ms in both builds. Settled paused CPU was 47 then 16 ms per 60 s.
 
-Before grouping, both Rust workspaces passed formatting and release Clippy with warnings denied,
-and release tests (1,339 UI and 357 mockup). Shim, package build and import
-checks passed. All 275 shots match `c5a989f` pixel for pixel, and all 273 shots
-shared with the pre-merge branch still match.
+Before grouping, 1,339 UI tests, 357 mockup tests and 275 shots passed with the Windows build.
 Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
 differences are overlay shadows. Five new shots cover Shadows at zero and
 scrollbar hover and repeat.
@@ -115,6 +108,11 @@ The overlay optimization runs on existing paints with a popup open and retains
 no extra buffers. D-151 to D-156 record toolkit and tray checks.
 
 ## Open items
+
+- Grouping edge cases to investigate: a same-count replacement before callback
+  registration, worker failure notification, a near-8-KiB view file growing
+  past its reader, and a custom key sharing a compiled object with a column.
+  The SDK declares a virtual run method and gives no same-object concurrency guarantee.
 
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
   the picker can return to one form draw. Use the same helper for stock menu

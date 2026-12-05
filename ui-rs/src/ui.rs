@@ -3315,24 +3315,22 @@ impl App {
             self.dirty = true;
             return true;
         }
-        let last = self.playlist.count() - 1;
         let at = self.playlist.focus().unwrap_or(0);
         let page = playlist::page(r);
-        // A page key moves the view by a page of rows, not of items (the headers and the pads
-        // between albums take rows too) and lands on an item; the view scrolls with the focus, so
-        // the focused row keeps its place on screen and the list moves a page under it (D-050).
+        // Page keys measure a page in display rows, including headers and pads. A collapsed
+        // header is also a stop for item navigation (D-050, D-199).
         let page_rows = if vk == VK_PRIOR {
             -(page as f32)
         } else {
             page as f32
         };
         let target = match vk {
-            VK_UP => at.saturating_sub(1),
-            VK_DOWN => (at + 1).min(last),
-            VK_PRIOR => self.playlist.page_item(at, page, false).unwrap_or(at),
-            VK_NEXT => self.playlist.page_item(at, page, true).unwrap_or(at),
-            VK_HOME => 0,
-            VK_END => last,
+            VK_UP => self.playlist.page_item(at, 1, false),
+            VK_DOWN => self.playlist.page_item(at, 1, true),
+            VK_PRIOR => self.playlist.page_item(at, page, false),
+            VK_NEXT => self.playlist.page_item(at, page, true),
+            VK_HOME => self.playlist.edge_item(false),
+            VK_END => self.playlist.edge_item(true),
             // Shift and Enter play nothing of mdplay's: whatever foobar2000 binds it to runs.
             VK_RETURN if !shift => {
                 self.pending.push(Action::PlPlay(at));
@@ -3340,7 +3338,8 @@ impl App {
                 return true;
             }
             _ => return false,
-        };
+        }
+        .unwrap_or(at);
         self.playlist.interrupt_track_repeat();
         let already_selected = !shift
             && self.sel_anchor == Some(target)
@@ -3653,11 +3652,7 @@ impl App {
         if self.playlist.reveal(r) {
             self.dirty = true;
         }
-        let Some(row) = self
-            .playlist
-            .focus()
-            .and_then(|i| self.playlist.item_rect(r, i))
-        else {
+        let Some(row) = self.playlist.focus_rect(r) else {
             return;
         };
         self.pending.push(Action::CtxOpen {

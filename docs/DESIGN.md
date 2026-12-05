@@ -885,7 +885,9 @@ with equal adjacent keys share a run. Empty header scripts use their key text,
 and an empty subgroup key leaves one level. Applying stores the scripts in
 the existing view configuration. The draft uses one toolkit FieldInput per
 field and is seeded from the current preset until a custom configuration has
-been saved. Headers and covers use separate cached keys when custom label text
+been saved. The form owns input, hides hosted panes, and rejects drafts longer
+than 400 UTF-8 bytes per script. All four fields keep their complete drafts
+while the limit is exceeded. Headers and covers use separate cached keys when custom label text
 or repeated album names could otherwise combine cover entries.
 
 The shim evaluates both grouping scripts against the same metadata read.
@@ -894,11 +896,15 @@ top-level group and whether either key is empty. Foobar2000 formats metadata
 in batches with the existing fallback for older versions. Above 2,000 items
 the work uses the existing abortable worker and generation checks. A failed
 subgroup script behaves like empty subgroup keys. When a new grouping is
-pending, the view uses flat rows until its runs arrive. Grouping is event-driven.
+pending after a key change or structural playlist event, the view uses flat
+rows until its runs arrive. A metadata-only event may retain the current map.
+Grouping is event-driven.
 
 A header's disclosure toggles its body. The header text keeps selection and
 double-click playback behaviour. Left and Right fold or unfold around the
-focused track, and explicitly revealing a hidden track opens its ancestors.
+focused track and keep the affected header in view. Show Now Playing opens
+enclosing folds. Ordinary focus and playback-follow reveals use the visible
+header for a hidden track.
 Closing a parent keeps child folds for when the parent reopens. Fold state
 follows the current run structure and resets after switching playlists,
 reordering, inserting or removing tracks, or changing grouping keys.
@@ -906,7 +912,8 @@ reordering, inserting or removing tracks, or changing grouping keys.
 RowMap holds visible row offsets and cover padding per run. Toggling
 recomputes offsets once. Hit testing and painting look up visible runs by
 binary search, skipping collapsed rows. Selection flags are read in contiguous
-visible item ranges. Formatting and cover requests happen before painting,
+visible item ranges, with a cached selection indicator per visible folded
+range. Formatting and cover requests happen before painting,
 at load or reveal time. Paint reads cached cells, headers and thumbnails.
 **Installing a new map** keeps the item at the top of the window where it was: the anchor is the
 top row's item (for a header, its group's first item), clamped to the new count, and the scroll
@@ -982,15 +989,11 @@ repeat suspended for that press. Popup drawing clears underlying scrollbar hover
 keyboard-opened palette clears it on open, including if it closes before a frame is drawn.
 Each moved page or drag step formats the incoming
 visible rows before repaint. The wheel and scrollbar both clamp at the ends.
-Arrow keys, Page Up/Down, Home and End move the focus by one item, a page of view rows or to the
-ends (headers are never focused, so Down steps over a header onto the next album), select it and
-scroll it whole into view, with the header above it when it is its album's first item (when the view
-is too short for both, the item wins); Enter plays the focused item. A page key (D-050) moves the
-focus a page of *rows*, not of items: `RowMap::page_item` takes the focus's row, adds or subtracts
-`page` rows (the headers and the pads between albums counted, held inside the playlist) and steps
-over a header or a pad row to the item nearest that way, so the focus always lands on an item; the
-view then scrolls the same page, so the focused row keeps its place on screen and the list moves a
-page under it, and at the ends `reveal` brings the row in and the movement is shorter than a page.
+Up, Down, Page Up/Down, Home and End move between visible tracks and collapsed
+headers (D-199). A collapsed header represents its first track in foobar2000.
+Expanded headers and pads count towards a page's height. A closed header is
+one stop, including when every group is closed. The view scrolls the chosen
+stop into view. Enter plays the focused track.
 The list keys go to the playlist only after it has been clicked or scrolled (or after any press
 inside it); a press anywhere else gives them back to foobar2000's shortcut manager. Ctrl and
 Alt chords go to the shortcut manager first; the editing ones it leaves alone are mdplay's
@@ -1010,8 +1013,7 @@ bit per kind, and `sync_window`, which every event and every run of actions ends
 through `deliver_latched`, playlist first, each once; still borrowed, they stay latched for the next
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
-Not part of this slice: resizing columns and a column editor (and so a stored column model), and
-collapsing groups.
+Column resizing and the stored column editor remain future work.
 
 **Editing** (D-085 to D-088; `ui/pledit.rs`, the shim's `mdp_host_pl_select_mod`, `_remove`,
 `_copy`, `_can_paste`, `_paste`, `_undo`, `_queue`). *Keys:* win.rs sends a key `key_down` first

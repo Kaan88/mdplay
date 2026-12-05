@@ -7972,3 +7972,108 @@ fn keyboard_folding_keeps_its_header_in_view_after_each_toggle() {
     }
     assert_eq!(focused(), 19);
 }
+
+fn fold_album_by_click(app: &mut App, g: usize) {
+    use crate::playlist::rows::Row;
+    let r = playlist_area(app);
+    let x = r.x + 10.0;
+    let y = (0..playlist::page(r))
+        .map(|row| r.y + (row as f32 + 0.5) * playlist::ROW_H)
+        .find(|&y| app.playlist.row_kind_at(r, x, y) == Some(Row::Header(g)))
+        .expect("the album header is in view");
+    click(app, x, y);
+}
+
+#[test]
+fn keyboard_moves_and_pages_between_headers_when_every_album_is_closed() {
+    let mut a = app();
+    grouped_playlist(40, 4);
+    a.refresh();
+    for g in 0..10 {
+        fold_album_by_click(&mut a, g);
+    }
+    assert_eq!(a.playlist.rows(), 10);
+    for (key, item) in [
+        (VK_END, 36),
+        (VK_UP, 32),
+        (VK_HOME, 0),
+        (VK_DOWN, 4),
+        (VK_NEXT, 36),
+        (VK_PRIOR, 0),
+    ] {
+        assert!(a.key_down(key, Mods::NONE));
+        apply(&mut a);
+        assert_eq!(focused(), item as i32, "key {key:#x}");
+        assert_eq!(selected_items(), [item]);
+        assert_eq!(a.playlist.rows(), 10, "key {key:#x} opened a fold");
+    }
+}
+
+#[test]
+fn up_and_down_step_over_hidden_tracks_and_stop_once_at_their_header() {
+    let mut a = app();
+    grouped_playlist(12, 4);
+    a.refresh();
+    fold_album_by_click(&mut a, 1);
+    let r = playlist_area(&a);
+    let preceding = a.playlist.item_rect(r, 3).unwrap();
+    click(&mut a, preceding.cx(), preceding.cy());
+    apply(&mut a);
+    for (key, item) in [(VK_DOWN, 4), (VK_DOWN, 8), (VK_UP, 4), (VK_UP, 3)] {
+        assert!(a.key_down(key, Mods::NONE));
+        apply(&mut a);
+        assert_eq!(focused(), item);
+        assert!(a.playlist.item_rect(r, 5).is_none());
+    }
+}
+
+#[test]
+fn playback_follow_keeps_the_fold_closed_until_show_now_playing() {
+    let mut a = app();
+    grouped_playlist(12, 4);
+    a.refresh();
+    fold_album_by_click(&mut a, 1);
+    let r = playlist_area(&a);
+    fake::with(|h| {
+        h.cursor_follows = true;
+        h.pl_playing = 5;
+    });
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(a.playlist.item_rect(r, 5).is_none());
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(a.playlist.item_rect(r, 5).is_some());
+}
+
+#[test]
+fn selection_events_tint_a_collapsed_header_and_delete_removes_its_hidden_track() {
+    let mut a = app();
+    grouped_playlist(12, 4);
+    a.refresh();
+    fold_album_by_click(&mut a, 0);
+    let r = playlist_area(&a);
+    assert!(a.playlist.item_rect(r, 2).is_none());
+    a.paint();
+    let px = |a: &App| {
+        let b = a.bitmap();
+        let i = ((r.y + 5.0) as usize * b.width as usize + (r.right() - 60.0) as usize) * 4;
+        [b.pixels[i], b.pixels[i + 1], b.pixels[i + 2]]
+    };
+    let plain = px(&a);
+    let removed = fake::with(|h| {
+        h.pl_selected[2] = true;
+        h.pl_focus = 4;
+        h.pl[2].clone()
+    });
+    a.event(host::EV_SELECTION, 0.0);
+    a.paint();
+    assert_ne!(
+        px(&a),
+        plain,
+        "the hidden selection must be visible in the header"
+    );
+    assert!(a.key_down(0x2e, Mods::NONE) || host::key(0x2e) || a.key_unclaimed(0x2e, Mods::NONE));
+    apply(&mut a);
+    assert!(!fake::with(|h| h.pl.contains(&removed)));
+    assert_eq!(a.playlist.count(), 11);
+}

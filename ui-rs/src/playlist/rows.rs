@@ -10,7 +10,7 @@
 //! shim's starts are then the subgroups' and a byte each says which of them start a group.
 
 /// What a row of the view shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Row {
     /// The header above the group that run `g` starts (its index among the runs, not an item).
     Header(usize),
@@ -579,9 +579,8 @@ impl RowMap {
         self.starts.get(g).copied()
     }
 
-    /// The item row nearest `row` looking down (or up, `down` false) first, and the other way when
-    /// nothing is that way: a header or a pad row is stepped over, as a key steps over a header, so
-    /// a page key always lands on an item (D-050). None for a row past the end or no items.
+    /// The nearest keyboard stop, looking in the requested direction first. A closed header
+    /// represents its first track. Expanded headers and pads are skipped (D-050, D-199).
     pub fn nearest_item(&self, row: usize, down: bool) -> Option<usize> {
         let last = self.rows().checked_sub(1)?;
         if row > last {
@@ -590,8 +589,12 @@ impl RowMap {
         let scan = |down: bool| {
             let mut r = row;
             loop {
-                if let Row::Item(i) = self.row(r)? {
-                    return Some(i);
+                match self.row(r)? {
+                    Row::Item(i) => return Some(i),
+                    header if self.collapsed(header) => {
+                        return self.header_items(header).map(|(first, _)| first);
+                    }
+                    _ => {}
                 }
                 let next = if down {
                     (r + 1).min(last)
@@ -605,6 +608,12 @@ impl RowMap {
             }
         };
         scan(down).or_else(|| scan(!down))
+    }
+
+    /// The first or last keyboard stop in the view.
+    pub fn edge_item(&self, end: bool) -> Option<usize> {
+        let r = if end { self.rows().checked_sub(1)? } else { 0 };
+        self.nearest_item(r, !end)
     }
 
     /// The item a page key lands on from item `at`: the row of `at` moved `rows` rows down (or up,

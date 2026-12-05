@@ -247,7 +247,7 @@ album hierarchy (`grouping-artist-album`), its collapsed artist (`grouping-artis
 an album with disc subheaders (`grouping-album-disc`) and a collapsed disc
 (`grouping-disc-collapsed`). Custom labels appear in `grouping-custom-headers`, with the script
 editor and its edit menu in `grouping-custom-editor` and `grouping-custom-edit-menu`. The shot
-runner also times expanded and folded views of 100,000 tracks at 100% and 150%.
+runner also times expanded and folded views of 100,000 tracks at 100% and 150%. The review shots cover the script-size error, keyboard focus on a closed header, and a hidden selection tint.
 `playlist-now-playing` `show_now_playing` with the
 playing row scrolled out of sight, its row centred under its album's header (D-050). The
 right-click menu: `playlist-menu` opened by a right click, the row under it selected and Sort

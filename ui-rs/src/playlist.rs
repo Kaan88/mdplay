@@ -29,7 +29,7 @@ use mdshared_ui::theme::Palette;
 use rows::{Row, RowMap};
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 use view::{GroupSpec, Grouping};
@@ -154,6 +154,8 @@ pub struct Playlist {
     /// Selection flags in consecutive visible item ranges.
     singleton: bool,
     sel: Vec<(usize, Vec<bool>)>,
+    /// Visible collapsed headers with at least one selected track.
+    selected_folds: HashSet<Row>,
     /// The rows: which is a header and which an item. Used only while built for `count` items.
     map: RowMap,
     /// The groups must be asked for again on the next load that has a view.
@@ -216,6 +218,7 @@ impl Default for Playlist {
             prev_playing: None,
             singleton: false,
             sel: Vec::new(),
+            selected_folds: HashSet::new(),
             map: RowMap::default(),
             groups_stale: true,
             groups_pending: false,
@@ -298,6 +301,7 @@ impl Playlist {
         self.playing = playing;
         let Some(rect) = rect else {
             self.sel.clear();
+            self.selected_folds.clear();
             return changed | self.scrollbar_leave();
         };
         // Whatever moved the count without an event, a map built for another count is not used,
@@ -655,6 +659,7 @@ impl Playlist {
         self.heads.clear();
         self.subs.clear();
         self.cover_keys.clear();
+        self.selected_folds.clear();
         self.groups_stale = true;
     }
 
@@ -719,6 +724,23 @@ impl Playlist {
     /// that is about to be drawn, leaving every visible row blank.
     fn format(&mut self, first: usize, shown: usize) -> bool {
         let (items, headers) = self.contents(first, shown);
+        let selected_folds = {
+            let map = self.map();
+            headers
+                .iter()
+                .copied()
+                .filter(|&header| {
+                    map.collapsed(header)
+                        && map.header_items(header).is_some_and(|(start, count)| {
+                            host::pl_selection(start, count).is_some_and(|(total, flags, _)| {
+                                total == self.count && flags.into_iter().any(|on| on)
+                            })
+                        })
+                })
+                .collect()
+        };
+        let mut fresh = self.selected_folds != selected_folds;
+        self.selected_folds = selected_folds;
         let keyed = self.spec.as_ref().is_some_and(GroupSpec::cover_keyed);
         // The group headers' items, the subgroup headers', and the cover units' (D-190).
         let (starts, subs, covers): (Vec<usize>, Vec<usize>, Vec<usize>) = {
@@ -758,7 +780,6 @@ impl Playlist {
         if self.cover_keys.len() + covers.len() > MAX_TEXT {
             self.cover_keys.retain(|s, _| covers.contains(s));
         }
-        let mut fresh = false;
         for i in items.into_iter().flatten() {
             if let std::collections::hash_map::Entry::Vacant(e) = self.text.entry(i) {
                 // A row the host could not answer is stored blank, so it is not asked for again
@@ -1338,7 +1359,6 @@ impl Playlist {
     pub fn reveal(&mut self, rect: Rect) -> bool {
         let mut changed = false;
         if let Some(i) = self.focus() {
-            changed |= self.expand_to(i);
             let map = self.map();
             let r = map.row_of(i);
             let head = map.heads_above(i);
@@ -1369,10 +1389,13 @@ impl Playlist {
         changed
     }
 
-    /// The item a page key lands on from item `at`: a page of rows, not of items, headers and pads
-    /// included, and always an item (D-050). None when there is no such item.
+    /// Moves by `rows` display rows and finds the nearest track or collapsed header.
     pub fn page_item(&self, at: usize, rows: usize, down: bool) -> Option<usize> {
         self.map().page_item(at, rows, down)
+    }
+
+    pub fn edge_item(&self, end: bool) -> Option<usize> {
+        self.map().edge_item(end)
     }
 
     /// Whether the row of the item that played *before* the playing one now drawn is whole on
@@ -1415,7 +1438,8 @@ impl Playlist {
     /// was not there already (or `force`), else the least scroll that brings it in. The rows the
     /// scroll brought into view are formatted. Returns whether anything drawn changed.
     fn show_item(&mut self, rect: Rect, item: usize, centre: bool, force: bool) -> bool {
-        let mut changed = self.expand_to(item);
+        // Following playback scrolls to the closed header. Show Now Playing opens the track.
+        let mut changed = centre && self.expand_to(item);
         let map = self.map();
         if item < self.count && rect.h > 0.0 {
             let pitch = f64::from(ROW_H);
@@ -1518,7 +1542,15 @@ impl Playlist {
         if item >= self.count || !map.item_visible(item) {
             return None;
         }
-        let y = self.row_y(rect, map.row_of(item));
+        self.row_rect(rect, map.row_of(item))
+    }
+
+    pub fn focus_rect(&self, rect: Rect) -> Option<Rect> {
+        self.row_rect(rect, self.map().row_of(self.focus()?))
+    }
+
+    fn row_rect(&self, rect: Rect, row: usize) -> Option<Rect> {
+        let y = self.row_y(rect, row);
         let r = Rect::new(rect.x, y, rect.w, ROW_H);
         let whole = y >= rect.y - 0.01 && r.bottom() <= rect.bottom() + 0.01;
         whole.then_some(r)
@@ -1675,6 +1707,10 @@ impl Playlist {
         let (art_col, gutter, spans) = self.column_layout(r);
         let (first, shown) = visible_rows(r, self.scroll);
         let last = (first + shown).min(map.rows());
+        let folded_focus = self
+            .focus()
+            .filter(|&i| !map.item_visible(i))
+            .map(|i| map.row_of(i));
         let clip = p.clip(r);
         for ri in first..last {
             let y = self.row_y(r, ri);
@@ -1682,6 +1718,16 @@ impl Playlist {
             match map.row(ri) {
                 Some(Row::Header(g)) => {
                     let start = map.group_start(g).unwrap_or(0);
+                    if map.collapsed(Row::Header(g)) {
+                        self.paint_folded_state(
+                            p,
+                            pal,
+                            row,
+                            &map,
+                            Row::Header(g),
+                            folded_focus == Some(ri),
+                        );
+                    }
                     Self::paint_disclosure(p, pal, row, map.collapsed(Row::Header(g)));
                     self.paint_header(p, pal, row, gutter, self.head(start));
                 }
@@ -1690,6 +1736,16 @@ impl Playlist {
                     // Beside the cover when the cover is the group's, across the view otherwise.
                     let inset = if map.sub_beside_cover() { art_col } else { 0.0 };
                     let row = Rect::new(row.x + inset, row.y, (row.w - inset).max(0.0), row.h);
+                    if map.collapsed(Row::Sub(g)) {
+                        self.paint_folded_state(
+                            p,
+                            pal,
+                            row,
+                            &map,
+                            Row::Sub(g),
+                            folded_focus == Some(ri),
+                        );
+                    }
                     let glyph = Rect::new(row.x + SUB_INDENT, row.y, row.w, row.h);
                     Self::paint_disclosure(p, pal, glyph, map.collapsed(Row::Sub(g)));
                     self.paint_subheader(p, pal, row, gutter, self.sub_head(start));
@@ -1716,6 +1772,36 @@ impl Playlist {
             let active = self.bar_pointer.active().0 || skin.scroll == Scrollbars::Full;
             // A thin thumb widens as it is taken and narrows after (L4).
             scroll::draw_scrollbar_animated(p, pal, anim, "playlist-scroll", track, thumb, active);
+        }
+    }
+
+    fn paint_folded_state(
+        &self,
+        p: &mut Painter,
+        pal: &Palette,
+        row: Rect,
+        map: &RowMap,
+        header: Row,
+        focused: bool,
+    ) {
+        let mut selected = self.selected_folds.contains(&header);
+        if let Some(overlay) = self.overlay
+            && let Some((first, count)) = map.header_items(header)
+        {
+            let end = first + count;
+            let overlay_end = overlay.first + overlay.count;
+            let overlaps = overlay.first < end && first < overlay_end;
+            if !overlay.keep || (overlay.first <= first && end <= overlay_end) {
+                selected = overlaps && overlay.on;
+            } else if overlaps && overlay.on {
+                selected = true;
+            }
+        }
+        if selected {
+            p.fill_a(row, pal.accent, 0.16);
+        }
+        if focused {
+            focus_frame(p, pal, row, 0.0, 1.0);
         }
     }
 
