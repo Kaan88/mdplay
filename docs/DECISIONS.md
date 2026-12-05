@@ -3556,3 +3556,41 @@ it measures is the reads, the analysis on the worker and the frames), a 144 Hz d
 
 Would change it: the owner finding 2.3% of a core while playing too much (then 30 analyses a
 second, or 4096 points, each about half; or a faster FFT, D-141).
+
+## D-151. Retire obsolete tap runs, keep the first samples, and use the window's monitor
+
+**2026-12-05.** Amends the read and capture policy in D-144 and D-149. The visible pane tells
+the shim its requested source before playback starts. The playback-start hook opens the
+visualisation stream and arms the tap if it is first. The after-DSP reader uses the track or
+seek boundary when the backlog holds it, then continues by sample index. It returns the
+earliest portion first when the boundary is available and a single read cannot hold it.
+
+The main thread publishes a 2^23-float, 4096-head ring after initialization. The first active
+tap claims the writer until destruction. The reader matches chunks by track and flush
+generation and retires obsolete heads before checking how much of a chunk has played. A
+DSP rebuilt during a track has no sample-zero timestamp. Its origin is estimated once from
+the playing position, the output stream's buffered frontier and the tap's queued duration.
+This assumes that the rest of the chain preserves duration. The after-DSP stream covers
+capture while the tap clock cannot yet be established. The ring holds over five seconds at
+8 channels and 192 kHz. Its private-memory cost is recorded in STATE and is incurred once
+before-DSP capture is armed.
+
+ReplayGain follows the settings applied by the decoder. In the muted testbed, changing the
+preamp from 0 to -6 dB through the SDK left a 0.045776 raw peak in place through a seek.
+`playback_control_v3::restart` reset the stream clock without a seek callback and changed the
+raw peak to 0.022943. The reader keeps the active scale through the settings edit and the
+seek, then refreshes it on the decoder restart or the next track. The SDK exposes no
+per-chunk gain metadata.
+
+Amends D-143's channel weights. A 7.1 mask with rear and side pairs weighs the rear pair
+at 1.0 and the sides at 1.41. A 5.1 rear pair used as surrounds keeps 1.41 and LFE is excluded.
+Amends D-146 so pending columns at the old spectrogram height are discarded. Amends
+D-148 so the selected monitor is checked on window moves, including programmatic moves.
+DWM's blank phase is used on the primary display when its refresh matches. Other displays'
+mode rates set their periods. D-142's noise response is reflected in the Tilt menu.
+
+The testbed reproduced the original timing loss after seeks and mid-track re-add. With
+the fix, the first and gapless bursts were read at 0.125 s and the rebuilt clock was within
+3.3 ms on the same WAV fixture. See STATE for playback and stopped CPU, private memory
+and frame samples. Physical multi-monitor, high-rate multichannel output and Wine remain
+to be checked.

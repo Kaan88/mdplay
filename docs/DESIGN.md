@@ -1598,26 +1598,31 @@ D-141 to D-149 (D-040's look and motion stand as its default style). The analysi
 side is `ui/vis.rs` (when it reads and paints) and `ui/vismenu.rs` (its menu and hover); the
 shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the tap).
 
-- **The read** (`host::vis_pcm`, `mdp_host_vis_pcm`): each frame while the pane shows and it
-  plays, the audio heard since the last read, as interleaved floats with its rate, channels,
-  channel mask, a track counter, an epoch (a seek, a stop, a restart), a gap flag, the track's
-  time at the first frame and the ReplayGain scale that was divided out. After DSP it is
-  foobar2000's visualisation stream read by sample-exact times from the last read's end
-  (`pure.h` `vis_plan`: a restart 0.2 s back, a gap past 2.5 s, the cap). Before DSP it is the
-  tap's ring (`read_tap`), each chunk held until the playing position reaches it (`tap_clock`:
-  a flush's run from the seek told, a start's or a gapless track's from 0 once the new track is
-  told); the tap is used when it is first in the chain and running (the chain read at most once
-  a second), the stream otherwise, with `MDP_VIS_TAP_LATE` when it is in the chain but not first.
-  The play callbacks (`host.cpp`) tell `vis.cpp` of new tracks (ReplayGain scale read then, "by
-  playback order" resolved by the order's name), seeks and stops.
-- **The tap** (`tap.cpp`, "mdplay tap"): returns every chunk untouched; while a read before DSP
-  happened in the last 2 s it copies the chunk into `g_tap_ring` (2^20 floats, 1024 heads, made
-  at the first such read) with its run (epoch, reason), its frames since the run began and the
-  track's ReplayGain scale; a chunk with no room is dropped and the next marked a gap.
+- **The read** (`host::vis_pcm`, `mdp_host_vis_pcm`): while the pane plays, returns interleaved
+  floats with format, track, epoch, gap, first-frame track time and the ReplayGain scale divided
+  out. The pane tells the shim its source before playback starts. After DSP the playback-start
+  hook opens the core stream before output fills. At the start of each track or seek the reader
+  tries the segment boundary and catches up from there in ABI-sized pieces while the backlog is
+  available. Later reads continue by sample index. A missing interval falls back to the newest
+  0.2 s and marks a gap.
+- **The tap** (`tap.cpp`): an unmodified pass-through DSP the owner puts first. The main thread
+  provisions and publishes a ring once, with 2^23 floats and 4096 chunk headers. The first active
+  tap instance claims the writer end until destruction. Each published chunk carries its track
+  identity, run, time in that run, format and ReplayGain scale. The reader discards obsolete
+  heads at a seek or track change, waits for the matching flush or track, and releases each
+  chunk as playback reaches it. For a chain rebuilt mid-track it estimates the run origin from
+  the core stream's buffered frontier and the tap's queued duration. That estimate assumes a
+  duration-preserving chain. When the tap is unavailable the pane reads after DSP and shows the
+  source note. The DSP settings callback updates the tap's position in the chain.
+- **ReplayGain**: the reader holds the gain in effect for the current decoder. It refreshes
+  on a new track or when the core stream clock resets on a playback restart. Ordinary seeks
+  preserve the decoder's gain. A mid-track DSP edit keeps it too. The core stream has no
+  per-chunk gain metadata.
 - **The worker** (`vispro/worker.rs`): one thread, started at the first read, parked while
   nothing comes, its loop under `catch_unwind`; `push` copies a read into its inbox (a second at
   most waiting, else a gap), `take` copies out the latest output and appends the spectrogram's
-  columns. `Worker::inline` runs the engine on the caller's thread (tests, shots).
+  columns. A change in column height discards pending columns at the old height.
+  `Worker::inline` runs the engine on the caller's thread (tests, shots).
 - **The engine** (`vispro/engine.rs`): per channel a history of the transform's length (8192 at
   48 kHz by default, doubled at 88.2/96 and 176.4/192, `fft_size`); an analysis every
   `rate / analyses` samples by a fractional counter (60 a second by default): periodic Hann,
@@ -1630,7 +1635,8 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   starts everything again; a new track starts the meter; a new epoch or a gap empties the history
   and marks the meter partial.
 - **The meter** (`vispro/loudness.rs`): BS.1770-4 K weighting at any rate, channel weights from
-  the mask, 10 ms sub-blocks into a ring of 300; M over the last 40 and S over the last 300 at
+  the mask (1.41 for side surrounds and for the 5.1 surround pair, 1.0 for the 7.1 backs),
+  10 ms sub-blocks into a ring of 300; M over the last 40 and S over the last 300 at
   each; a gating block every 10 into a 0.1 LU histogram (count and energy), an S value every 10
   into a 0.05 LU one; integrated with the -70 and -10 LU gates, LRA as Tech 3342 from the second;
   M max, S max, the true peak (`truepeak.rs`, a polyphase interpolator, 4x to 88.2 kHz, 2x to
@@ -1640,8 +1646,9 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   or the L and R peaks; `step_with` moves them with the settings' motion (D-040's by default).
 - **The frames** (`App::vis_next`, `vis_frame`): due at the display's period or the cap's
   (`capped_period`), aimed 1.5 ms before DWM's next vertical blank when the window's monitor runs
-  at DWM's rate (`on_grid`, the grid set by `win.rs` `sync_period` and read again every 5 s while
-  frames run); a frame earlier than half the display's period before is not a step. Each step
+  at DWM's rate and is the primary display (`on_grid`). Other monitors use their mode's refresh
+  rate with no DWM phase. Window moves and display changes refresh the selected monitor. The
+  primary's grid is read again every 5 s while frames run; a frame earlier than half the display's period before is not a step. Each step
   reads, takes the output, lays new columns into the spectrogram's picture (`vis_picture`: its
   size follows the plot in device pixels and the analysis its rows), refreshes the figures shown
   at most every 100 ms (`READOUT_EVERY`), and works out what changed (`view::changed`: the bars

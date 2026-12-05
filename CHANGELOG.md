@@ -14,6 +14,14 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 No version has been released yet: rename this section when the first one is, and start a new empty
 `## Unreleased` above it.
 
+### Fixed
+
+- The visualizer resynchronizes the tap after seeks, gapless transitions and DSP edits. It
+  captures from playback start, handles 8-channel 192 kHz input, and follows ReplayGain changes.
+- The loudness meter uses unit weight for 7.1 rear channels. Spectrogram resizes discard queued
+  columns at the previous height. Frame pacing follows the window's monitor when it moves.
+- The Tilt menu identifies zero tilt as flat for pink noise.
+
 ### Changed
 
 - The Spectrum pane is now a visualizer of mdplay's own (D-140 to D-149): it analyses the audio
