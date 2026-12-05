@@ -6,6 +6,18 @@ use super::{BANDS, FLOOR_DB, HI_HZ, LO_HZ, Motion, TOP_DB};
 use crate::host::VisSource;
 use crate::vispro::engine::{Channel, Config, DEFAULT_ANALYSES, DEFAULT_FFT};
 
+/// A binary-exact ratio and dB span, safely resolved by f32 rendering.
+pub const MIN_HZ_RATIO: f64 = 65.0 / 64.0;
+pub const MIN_DB_SPAN: f64 = 1.0;
+
+pub fn valid_hz_span(low: f32, high: f32) -> bool {
+    f64::from(high) >= f64::from(low) * MIN_HZ_RATIO
+}
+
+pub fn valid_db_span(low: f32, high: f32) -> bool {
+    f64::from(high) - f64::from(low) >= MIN_DB_SPAN
+}
+
 /// The main view: what fills the pane left of its column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -151,8 +163,12 @@ impl VisSettings {
             "column" => Column::from_name(v).map(|c| self.column = c),
             "source" => VisSource::from_name(v).map(|s| self.source = s),
             "bars" => num(v, 8usize, super::MAX_BARS).map(|n| self.bars = n),
-            "hz" => pair(v, 10.0, 24_000.0).map(|(a, b)| (self.lo_hz, self.hi_hz) = (a, b)),
-            "db" => pair(v, -140.0, 0.0).map(|(a, b)| (self.floor_db, self.top_db) = (a, b)),
+            "hz" => pair(v, 10.0, 24_000.0)
+                .filter(|&(a, b)| valid_hz_span(a, b))
+                .map(|(a, b)| (self.lo_hz, self.hi_hz) = (a, b)),
+            "db" => pair(v, -140.0, 0.0)
+                .filter(|&(a, b)| valid_db_span(a, b))
+                .map(|(a, b)| (self.floor_db, self.top_db) = (a, b)),
             "fft" => num(v, 1024usize, 32768)
                 .filter(|n| n.is_power_of_two())
                 .map(|n| self.fft = n),
@@ -169,7 +185,7 @@ impl VisSettings {
             "palette" => Palette::from_name(v).map(|p| self.palette = p),
             "spec-db" => pair(v, -140.0, 0.0).and_then(|(a, b)| {
                 let a = a.max(-127.0);
-                (a < b).then(|| (self.spec_floor_db, self.spec_top_db) = (a, b))
+                valid_db_span(a, b).then(|| (self.spec_floor_db, self.spec_top_db) = (a, b))
             }),
             "gamma" => num(v, 0.2f32, 5.0).map(|g| self.gamma = g),
             "speed" => num(v, 5u32, 240).map(|n| self.px_per_s = n),

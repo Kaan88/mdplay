@@ -304,6 +304,32 @@ fn clamp_warning_waits_for_the_other_endpoint_to_be_valid() {
 }
 
 #[test]
+fn the_form_rejects_frequency_and_db_spans_too_small_to_render() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (id, text) in [
+        (crate::look::ID_VIS_LOW, "1000"),
+        (crate::look::ID_VIS_HIGH, "1000.01"),
+        (crate::look::ID_VIS_FLOOR, "-1e-40"),
+        (crate::look::ID_VIS_CEILING, "0"),
+    ] {
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.key_down(0x41, ctrl);
+        for ch in text.chars() {
+            a.char_in(ch);
+        }
+    }
+    let saved = crate::look::Look::parse(&host::look_get()).vis;
+    assert_eq!((saved.lo_hz, saved.hi_hz), (1000.0, 16000.0));
+    assert_eq!((saved.floor_db, saved.top_db), (-72.0, -12.0));
+}
+
+#[test]
 fn frequency_change_discards_spectrogram_history_and_pending_columns() {
     let mut a = playing(spectrum_layout());
     a.look.vis.mode = crate::spectrum::settings::Mode::Spectrogram;

@@ -1651,6 +1651,12 @@ revalidated together. A frequency change discards history and queued columns;
 an idle picture is recoloured when its level range changes. A range entirely
 above the source's Nyquist frequency shows a note (D-221 to D-224).
 
+The form and Look reader reject frequency ranges whose high/low ratio is less
+than 65/64 (1.5625%), and level ranges narrower than 1 dB. Both limits are
+binary-exact and leave enough span for the f32 renderer; rejected drafts show
+the required minimum. A Look with an older, narrower range keeps the default
+for that pair.
+
 D-141 to D-150, D-166 to D-167 and D-169 to D-170. D-040 supplies the default look and motion. The analysis is
 `ui-rs/src/vispro/` (pure); the pane is `spectrum.rs` (the levels and their motion),
 `spectrum/view.rs` (the views), `spectrum/spectrogram.rs`, `spectrum/settings.rs`; the window's

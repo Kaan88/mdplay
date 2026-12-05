@@ -2,6 +2,18 @@ use super::*;
 use crate::look::Look;
 
 #[test]
+fn ranges_below_binary_exact_minimum_spans_are_rejected_on_load() {
+    let l = Look::parse(
+        "mdplay-look 1\nvis-hz 999.99994..1000.00006\nvis-db -1e-40..0\nvis-spec-db -1e-40..0\n",
+    );
+    assert_eq!(l.vis, VisSettings::default());
+    let l = Look::parse("mdplay-look 1\nvis-hz 1000..1015.625\nvis-db -1..0\nvis-spec-db -1..0\n");
+    assert_eq!((l.vis.lo_hz, l.vis.hi_hz), (1000.0, 1015.625));
+    assert_eq!((l.vis.floor_db, l.vis.top_db), (-1.0, 0.0));
+    assert_eq!((l.vis.spec_floor_db, l.vis.spec_top_db), (-1.0, 0.0));
+}
+
+#[test]
 fn old_spectrogram_ranges_are_bounded_to_the_signal_encoding() {
     let v = Look::parse("mdplay-look 1\nvis-spec-db -140..-20\n").vis;
     assert_eq!((v.spec_floor_db, v.spec_top_db), (-127.0, -20.0));
