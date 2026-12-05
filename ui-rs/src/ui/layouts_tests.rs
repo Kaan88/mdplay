@@ -951,3 +951,51 @@ fn unchanged_automatic_tab_name_stays_automatic_even_after_undo() {
         assert!(!a.history.can_undo());
     }
 }
+
+#[test]
+fn automatic_tab_title_acceptance_clears_a_previous_validation_error_after_undo() {
+    crate::test_clipboard::clear();
+    let mut a = edit_app();
+    a.set_layout(
+        Layout::parse("(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art)))").unwrap(),
+    );
+    let before = a.lay.clone();
+    a.ask_tab_name(vec![], 0);
+    assert!(mdshared_ui::platform::set_clipboard_text(&"X".repeat(65)));
+    a.key_down(0x56, ctrl());
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert!(a.lays.note.is_some());
+    assert!(a.lays.ask.is_some());
+    a.key_down(VK_Z, ctrl());
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert!(a.lays.ask.is_none());
+    assert!(a.lays.note.is_none(), "old error cleared");
+    assert_eq!(a.lay, before);
+    assert!(!a.history.can_undo());
+    crate::test_clipboard::clear();
+}
+
+#[test]
+fn unchanged_long_hosted_automatic_tab_title_is_accepted() {
+    const GUID: &str = "5b652d25-ce44-4737-99bb-a3ab2c0506ff";
+    fake::reset();
+    let long = "Long hosted element ".repeat(5);
+    fake::with(|h| h.dui = vec![(GUID.into(), long.clone(), "Utility".into())]);
+    let mut a = App::new(1.0, 1100, 700);
+    a.enter_edit();
+    a.dui.catalog();
+    a.set_layout(
+        Layout::parse(&format!(
+            "(mdplay-layout 1 (tabs 0 (slot dui.{GUID}) (slot playlist)))"
+        ))
+        .unwrap(),
+    );
+    let before = a.lay.clone();
+    a.ask_tab_name(vec![], 0);
+    assert_eq!(a.name_typed(), Some(long.as_str()));
+    a.key_down(VK_RETURN, Mods::NONE);
+    assert!(a.lays.ask.is_none(), "unchanged automatic title accepted");
+    assert!(a.lays.note.is_none());
+    assert_eq!(a.lay, before);
+    assert!(!a.history.can_undo());
+}

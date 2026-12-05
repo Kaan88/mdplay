@@ -341,7 +341,9 @@ prototype.
 
 ## The backdrop
 
-Card edges use the rounded coverage to blend their own premultiplied pixel with the bars’ keyed backdrop. The layout-edit banner stays square and opaque (D-160).
+Card edges use the rounded coverage to blend their own premultiplied pixel with the bars’ keyed
+backdrop. A bars-keyed art child below a tab strip retains its key through the card’s lower
+corners (D-163). The layout-edit banner stays square and opaque (D-160).
 
 D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keyed blit).
 
@@ -1106,7 +1108,10 @@ are kept.
 
 ## Playlist tabs and the manager
 
-The playlist rename and banner name fields enable field undo after setting and selecting the initial name. Ctrl+Z and Ctrl+Y edit the name without undoing initialization (D-157). Accepting an unchanged automatic tab title leaves it automatic without a layout undo step (D-161).
+The playlist rename and banner name fields enable field undo after setting and selecting the
+initial name. Ctrl+Z and Ctrl+Y edit the name without undoing initialization (D-157). Accepting
+an unchanged automatic tab title leaves it automatic without a layout undo step (D-161). This
+check precedes override-length validation and clears a previous validation note (D-164).
 
 D-037. `playlists.rs` keeps foobar2000's list as last read (`PlaylistInfo`: name, items, locks;
 the active and playing index), a `stale` flag set by `invalidate` (`MDP_EV_PLAYLISTS`,

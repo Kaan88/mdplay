@@ -3732,3 +3732,21 @@ main `f904c6a` versus the reviewed branch: `backdrop-cards-bars` median 1.855 ve
 maximum 2.69 versus 2.12 ms. The timing is a warm whole-window paint, before the keyed blit;
 it does not measure composition or live frame scheduling. Would change this measurement: a
 representative live testbed comparison of the paint and keyed presentation together.
+
+
+## D-163. Keep a frosted art child keyed through its tab card
+
+**2026-12-05.** Refines D-160: with Cards and Reach::Side, the art pane below a tab strip is a bars-keyed child of the larger rounded card. Its lower-corner pixels keep that key instead of being blended toward an opaque card. A tab-stack art shot covers the result. Would change it: a different backdrop policy for hosted card contents.
+
+## D-164. Clear the error when an automatic title is accepted unchanged
+
+**2026-12-05.** Refines D-161: check an unchanged automatic title before validating override length, because a hosted title can exceed the 64-character override limit. Accepting it clears any earlier name-validation note, including after undo. Would change it: a change in the accepted-name policy for automatic titles.
+
+
+## D-165. Repeat warm backdrop-card paint at the follow-up tip
+
+**2026-12-05.** Adds to D-162. Ten independent Windows release shot-runner executions at
+the follow-up tip gave a `backdrop-cards-bars` median of 2.06 ms and maximum of 3.54 ms.
+D-162 recorded ten main runs at 1.855 ms median and 2.69 ms maximum. This times warm
+whole-window paint and excludes the subsequent keyed blit. Would change it: a representative
+live measurement of painting and keyed presentation together.
