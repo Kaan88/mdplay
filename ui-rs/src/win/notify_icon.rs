@@ -77,6 +77,7 @@ thread_local! {
 thread_local! {
     static TEST_FAKE_MAKER: Cell<bool> = const { Cell::new(false) };
     static TEST_HIDE_WAITS: Cell<u32> = const { Cell::new(0) };
+    static TEST_TRAY_FACTORY: RefCell<Option<std::sync::mpsc::Sender<&'static str>>> = const { RefCell::new(None) };
 }
 
 fn icon_status() -> IconStatus {
@@ -150,6 +151,8 @@ fn start_make(hwnd: HWND) {
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 256) as u32;
     // foobar2000's icon is read here, on the main thread, as the shim needs.
     let icon = host::main_icon(size);
+    #[cfg(test)]
+    let test_factory = TEST_TRAY_FACTORY.with(|f| f.borrow_mut().take());
     let target = hwnd as isize;
     let (tx, rx) = std::sync::mpsc::channel();
     let made = std::thread::Builder::new()
@@ -163,13 +166,35 @@ fn start_make(hwnd: HWND) {
                 name: "mdplay",
                 id: "mdplay",
             };
+            let have_native = icon.is_some();
+            #[cfg(test)]
+            let have_native = have_native || test_factory.is_some();
             let tray = make_with_fallback(
-                icon.as_ref().map(|icon| {
-                    || Tray::from_hicon(&identity, icon.handle(), wake, Some(HIDE_WAIT))
+                have_native.then(|| {
+                    || {
+                        #[cfg(test)]
+                        if let Some(factory) = &test_factory {
+                            _ = factory.send("native");
+                            return Err(io::Error::other("CopyIcon refused"));
+                        }
+                        match icon.as_ref() {
+                            Some(icon) => {
+                                Tray::from_hicon(&identity, icon.handle(), wake, Some(HIDE_WAIT))
+                            }
+                            None => Err(io::Error::other("no native icon")),
+                        }
+                    }
                 }),
-                || match tray::fallback_icon(size) {
-                    Some(image) => Tray::new_within(&identity, &image, wake, HIDE_WAIT),
-                    None => Err(io::Error::other("no picture for it")),
+                || {
+                    #[cfg(test)]
+                    if let Some(factory) = &test_factory {
+                        _ = factory.send("fallback");
+                        return Err(io::Error::other("test fallback"));
+                    }
+                    match tray::fallback_icon(size) {
+                        Some(image) => Tray::new_within(&identity, &image, wake, HIDE_WAIT),
+                        None => Err(io::Error::other("no picture for it")),
+                    }
                 },
             );
             // If the window went away, the receiver is gone and the send error drops the icon.
@@ -461,6 +486,17 @@ pub(super) fn shutdown() {
 mod tests {
     use super::*;
     use crate::tray::TrayShow;
+
+    #[test]
+    fn maker_tries_accent_when_native_copy_is_refused() {
+        shutdown();
+        let (tx, rx) = std::sync::mpsc::channel();
+        TEST_TRAY_FACTORY.with(|factory| *factory.borrow_mut() = Some(tx));
+        start_make(std::ptr::null_mut());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "native");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "fallback");
+        shutdown();
+    }
 
     #[test]
     fn later_hide_waits_after_a_restart_failure_delivered_outside_hide() {
