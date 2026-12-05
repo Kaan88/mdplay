@@ -287,7 +287,7 @@ fn a_drag_off_the_window_runs_oles_drag_with_foobars_object_and_a_copy_removes_n
             assert_eq!(effects, DROPEFFECT_COPY | DROPEFFECT_MOVE);
             assert_eq!(
                 fake::with(|h| h.dragged.clone()),
-                Some(vec!["Item 1".to_string(), "Item 2".to_string()])
+                Some(vec![(1, "Item 1".to_string()), (2, "Item 2".to_string())])
             );
             // While it runs: the marker is gone, OLE's capture ends nothing, and mdplay's own drop
             // target takes nothing (its rows are no files to add).
@@ -331,6 +331,25 @@ fn a_target_that_moved_the_rows_takes_them_out_of_the_playlist() {
     assert!(!titles().contains(&"Item 2".to_string()));
     assert_eq!(titles().len(), 8);
     assert!(!with_app(|a| a.row_dragging()).unwrap());
+    teardown();
+}
+
+#[test]
+fn a_move_removes_the_captured_rows_and_keeps_a_new_selection() {
+    dragging();
+    assert!(host::pl_drag_begin().is_some());
+    fake::with(|h| {
+        h.pl_selected.fill(false);
+        h.pl_selected[4] = true;
+    });
+    assert_eq!(host::pl_drag_done(true), Edited::Done);
+    assert_eq!(
+        titles(),
+        [
+            "Item 0", "Item 3", "Item 4", "Item 5", "Item 6", "Item 7", "Item 8", "Item 9"
+        ]
+    );
+    assert!(fake::with(|h| h.pl_selected[2]));
     teardown();
 }
 

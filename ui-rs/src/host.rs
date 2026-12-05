@@ -1770,8 +1770,8 @@ pub mod fake {
         pub on_can_paste: Option<fn()>,
         /// The effects a drag out offers (D-200); 0 is read as copy and move.
         pub drag_effects: u32,
-        /// A drag out has begun and not ended: the selected items' titles it carries.
-        pub dragged: Option<Vec<String>>,
+        /// A drag out has begun and not ended: captured row indices and titles.
+        pub dragged: Option<Vec<(usize, String)>>,
         pub native_drop: bool,
     }
 
@@ -1789,6 +1789,11 @@ pub mod fake {
                 return -1;
             }
             let keep: Vec<bool> = self.pl_selected.iter().map(|s| *s == crop).collect();
+            self.pl_keep(&keep);
+            1
+        }
+
+        fn pl_keep(&mut self, keep: &[bool]) {
             fn filter<T: Clone>(v: &mut Vec<T>, keep: &[bool]) {
                 if v.len() == keep.len() {
                     *v = v
@@ -1799,19 +1804,18 @@ pub mod fake {
                         .collect();
                 }
             }
-            filter(&mut self.pl, &keep);
-            filter(&mut self.pl_selected, &keep);
+            filter(&mut self.pl, keep);
+            filter(&mut self.pl_selected, keep);
             for col in self.pl_cols.values_mut() {
-                filter(col, &keep);
+                filter(col, keep);
             }
             if let Some(keys) = self.pl_keys.as_mut() {
-                filter(keys, &keep);
+                filter(keys, keep);
             }
             let left = self.pl.len() as i32;
             if self.pl_focus >= left {
                 self.pl_focus = left - 1;
             }
-            1
         }
     }
 
@@ -3060,11 +3064,12 @@ pub mod fake {
         with(|h| {
             h.calls.push("pl_drag_begin".into());
             h.pl_selected.resize(h.pl.len(), false);
-            let picked: Vec<String> =
+            let picked: Vec<_> =
                 h.pl.iter()
                     .zip(&h.pl_selected)
-                    .filter(|(_, s)| **s)
-                    .map(|(t, _)| t.clone())
+                    .enumerate()
+                    .filter(|(_, (_, selected))| **selected)
+                    .map(|(i, (title, _))| (i, title.clone()))
                     .collect();
             if picked.is_empty() {
                 return 0;
@@ -3081,14 +3086,26 @@ pub mod fake {
             1
         })
     }
-    /// The drag's end: a move removes the selection as the shim's removal does.
+    /// A move removes the captured rows and preserves the selection of the surviving rows.
     pub unsafe fn mdp_host_pl_drag_done(moved: i32) -> i32 {
         with(|h| {
             h.calls.push(format!("pl_drag_done {moved}"));
-            if h.dragged.take().is_none() || moved == 0 {
+            let Some(rows) = h.dragged.take().filter(|_| moved != 0) else {
                 return 0;
+            };
+            if h.pl_locked {
+                return -1;
             }
-            h.pl_remove(false)
+            let mut keep = vec![true; h.pl.len()];
+            for (index, title) in rows {
+                if h.pl.get(index) != Some(&title) || !keep[index] {
+                    return 0;
+                }
+                keep[index] = false;
+            }
+            h.pl_selected.resize(h.pl.len(), false);
+            h.pl_keep(&keep);
+            1
         })
     }
     pub unsafe fn mdp_host_pl_drop_native_probe(obj: *mut c_void) -> i32 {
