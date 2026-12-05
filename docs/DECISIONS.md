@@ -4094,3 +4094,10 @@ when loading visible rows and draw the cached answer.
 items but gives no field-specific guarantee for arbitrary key scripts.
 Pending groups show flat tracks so newly formatted text cannot act on old
 header ranges. Restore folds only if the returned map has the same runs.
+
+## D-196. Finish a form’s mouse gesture inside the form
+
+**2026-12-06.** When a left release closes a form, a following Windows
+double-click message belongs to that gesture. Middle and side buttons use
+the same form and edit-menu route. A consumed side press also takes its
+release, keeping Windows from issuing a navigation command for it.

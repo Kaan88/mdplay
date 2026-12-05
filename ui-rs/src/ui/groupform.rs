@@ -438,7 +438,7 @@ impl App {
         }
     }
 
-    pub(super) fn group_middle_press(&mut self, at: (f32, f32)) -> bool {
+    pub(super) fn group_other_press(&mut self, at: (f32, f32)) -> bool {
         let Some(form) = self.group_form.as_mut() else {
             return false;
         };

@@ -7907,6 +7907,19 @@ fn look_uses_the_form_edit_labels_for_the_row_and_picker_hex() {
 }
 
 #[test]
+fn an_other_button_closes_the_look_edit_menu_and_keeps_the_form_open() {
+    let mut a = app();
+    a.open_look();
+    a.paint();
+    let (x, _, y) = custom_field_points(&a);
+    a.right_down(x as i32, y as i32);
+    assert!(a.look_text_menu.is_some());
+    assert!(a.other_button_down(x as i32, y as i32));
+    assert!(a.look_text_menu.is_none());
+    assert!(a.look_form.is_some());
+}
+
+#[test]
 fn a_structural_playlist_event_cannot_select_or_delete_through_stale_headers() {
     for switch in [false, true] {
         let mut a = app();
