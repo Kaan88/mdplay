@@ -4030,3 +4030,19 @@ at 150% DPI and 60% Shadows. The p95 results were 5.63, 6.05, 5.79 and 5.69 ms.
 The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
+
+## D-230. Drop direct import of Default UI theme files
+
+**2026-12-06.** The owner dropped the Phase 7 import of `profile\theme.fth`
+because rebuilding a layout in mdplay's editor is quick. The FTH format is
+unpublished, and there is no supported read-only decoder. The foobar2000 SDK
+(2026-10-01)
+defines how to read a serialized `ui_element_config` and enumerate a
+container's ordered children once its configuration is available. It does
+not specify how to locate the layout root in an FTH file. The child
+enumerator has no accessors for splitter sizes, tab names or the selected
+tab. The theme import in Default UI preferences is a user-facing operation.
+
+What would change this: a format reference or supported decoder that identifies
+the root and describes stock container settings with defined bounds and version
+handling, together with a reason to import rather than rebuild layouts.

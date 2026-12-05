@@ -94,6 +94,8 @@ messages cleared the held repeat. Both testbed runs closed cleanly.
 The overlay optimization runs on existing paints with a popup open and retains
 no extra buffers. D-151 to D-156 record toolkit and tray checks.
 
+Phase 7 direct Default UI layout import was dropped (D-230).
+
 ## Open items
 
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
