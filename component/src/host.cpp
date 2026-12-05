@@ -375,13 +375,13 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 // would end foobar2000: every path stays inside try/catch. It never touches g_groups or g_tf_cache;
 // its own references keep the snapshot and the compiled script alive.
 static void groups_worker(std::shared_ptr<metadb_handle_list> items, titleformat_object::ptr obj,
-	titleformat_object::ptr obj2, std::shared_ptr<abort_callback_impl> abort, uint32_t gen, bool batch, bool first,
+	titleformat_object::ptr obj2, bool has_sub, std::shared_ptr<abort_callback_impl> abort, uint32_t gen, bool batch, bool first,
 	std::chrono::steady_clock::time_point t0) {
 	const size_t n = items->get_count();
 	try {
 		std::vector<uint64_t> keys(n, 0);
-		std::vector<uint64_t> keys2(obj2.is_valid() ? n : 0, 0);
-		uint64_t* sub = obj2.is_valid() ? keys2.data() : nullptr;
+		std::vector<uint64_t> keys2(has_sub ? n : 0, k_blank_key);
+		uint64_t* sub = has_sub ? keys2.data() : nullptr;
 		const bool ok = keys_for(*items, obj, obj2, batch, *abort, keys.data(), sub);
 		std::shared_ptr<group_result> res;
 		if (ok) {
@@ -750,8 +750,8 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, uint8_t* blank, 
 			g_groups.count = count;
 			const uint32_t gen = g_groups.fsm.begin(false);
 			std::vector<uint64_t> keys(count, 0);
-			std::vector<uint64_t> keys2(obj2.is_valid() ? count : 0, 0);
-			uint64_t* sub = obj2.is_valid() ? keys2.data() : nullptr;
+			std::vector<uint64_t> keys2(sep ? count : 0, k_blank_key);
+			uint64_t* sub = sep ? keys2.data() : nullptr;
 			if (!keys_for(items, obj, obj2, batch, fb2k::noAbort, keys.data(), sub)) {
 				groups_fail();
 				return -1;
@@ -783,8 +783,8 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, uint8_t* blank, 
 		g_groups.abort = abort;
 		try {
 			fb2k::splitTask(pfc::thread::argWinPriority(THREAD_PRIORITY_BELOW_NORMAL),
-				[snapshot, obj, obj2, abort, gen, batch, first, t0] {
-					groups_worker(snapshot, obj, obj2, abort, gen, batch, first, t0);
+				[snapshot, obj, obj2, has_sub = sep != nullptr, abort, gen, batch, first, t0] {
+					groups_worker(snapshot, obj, obj2, has_sub, abort, gen, batch, first, t0);
 				});
 		} catch (...) {
 			groups_fail();

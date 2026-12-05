@@ -201,7 +201,11 @@ fn the_cover_follows_the_subgroup_when_the_subgroup_is_the_album() {
         ]
     );
     assert_eq!(map.unit_of(1), 1, "each album is its own cover unit");
-    assert_eq!(map.cover_rows(0), 2..5, "under the album's header, not the artist's");
+    assert_eq!(
+        map.cover_rows(0),
+        2..5,
+        "under the album's header, not the artist's"
+    );
     assert_eq!(map.cover_rows(1), 6..9);
     assert_eq!(map.cover_start(2), None);
     assert!(!map.sub_beside_cover());
@@ -213,14 +217,24 @@ fn the_presets_of_two_levels_ask_with_both_scripts() {
     let ask = spec.ask.to_str().expect("UTF-8");
     let (top, sub) = ask.split_once(view::GROUP_SEP).expect("two scripts");
     assert_eq!(top, "[%album artist%]");
-    assert_eq!(sub, Grouping::ArtistThenAlbum.sub_script().unwrap().to_str().unwrap());
+    assert_eq!(
+        sub,
+        Grouping::ArtistThenAlbum
+            .sub_script()
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
     assert!(spec.shape.two && spec.shape.art_sub && !spec.shape.lone_hidden);
     assert!(spec.cover_keyed(), "an album's name alone is no cover key");
 
     let spec = Grouping::AlbumDisc.spec().expect("a spec");
     assert_eq!(spec.key.as_c_str(), Grouping::ArtistAlbum.script().unwrap());
     assert!(spec.shape.two && !spec.shape.art_sub && spec.shape.lone_hidden);
-    assert!(!spec.cover_keyed(), "the album's header text is its key, as before");
+    assert!(
+        !spec.cover_keyed(),
+        "the album's header text is its key, as before"
+    );
 
     // One level is as it was: the key alone, no separator.
     let spec = Grouping::Album.spec().expect("a spec");
@@ -233,7 +247,10 @@ fn the_presets_of_two_levels_ask_with_both_scripts() {
 #[test]
 fn the_view_text_keeps_the_custom_scripts_and_reads_an_old_text_as_before() {
     // A view that never had a custom script writes what it wrote before.
-    assert_eq!(View::default().to_text(), "mdplay-view 1\ngroup artist-album\n");
+    assert_eq!(
+        View::default().to_text(),
+        "mdplay-view 1\ngroup artist-album\n"
+    );
     let old = View::parse("mdplay-view 1\ngroup date\n");
     assert_eq!(old.grouping, Grouping::Date);
     assert_eq!(old.custom, Custom::default());
@@ -304,7 +321,10 @@ fn the_custom_scripts_make_a_spec_and_the_cover_follows_the_level_that_names_the
     c.set(3, "Disc %discnumber%");
     let spec = c.spec().expect("a spec");
     assert!(spec.shape.two && !spec.shape.art_sub && !spec.shape.lone_hidden);
-    assert_eq!(spec.sub.as_ref().unwrap().1.to_str(), Ok("Disc %discnumber%"));
+    assert_eq!(
+        spec.sub.as_ref().unwrap().1.to_str(),
+        Ok("Disc %discnumber%")
+    );
 }
 
 #[test]
@@ -312,8 +332,14 @@ fn custom_starts_from_the_grouping_in_use_until_the_owner_has_typed_one() {
     let mut v = View::default();
     v.set_grouping(Grouping::AlbumDisc);
     let seed = v.custom_seed();
-    assert_eq!(seed.key, Grouping::ArtistAlbum.script().unwrap().to_str().unwrap());
-    assert_eq!(seed.sub_key, Grouping::AlbumDisc.sub_script().unwrap().to_str().unwrap());
+    assert_eq!(
+        seed.key,
+        Grouping::ArtistAlbum.script().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        seed.sub_key,
+        Grouping::AlbumDisc.sub_script().unwrap().to_str().unwrap()
+    );
     assert!(seed.head.is_empty() && seed.sub_head.is_empty());
     v.custom.set(0, "%genre%");
     assert_eq!(v.custom_seed(), v.custom, "what was typed is kept");
@@ -334,7 +360,9 @@ fn two_artists() {
         h.pl_keys = None;
         h.pl_group_keys.insert(
             spec.key.to_str().unwrap().to_string(),
-            ["Ann", "Ann", "Ann", "Bob", "Bob"].map(String::from).to_vec(),
+            ["Ann", "Ann", "Ann", "Bob", "Bob"]
+                .map(String::from)
+                .to_vec(),
         );
         h.pl_group_keys.insert(
             spec.sub.as_ref().unwrap().0.to_str().unwrap().to_string(),
@@ -390,7 +418,11 @@ fn artist_then_album_asks_both_scripts_and_draws_both_headers() {
     assert_eq!(pl.header_at(rect(), 150.0, ROW_H + 1.0), Some((0, 2)));
     assert_eq!(pl.header_at(rect(), 150.0, 4.0 * ROW_H + 1.0), Some((2, 1)));
     assert_eq!(pl.header_at(rect(), 150.0, 2.0 * ROW_H + 1.0), None);
-    assert_eq!(pl.row_at(rect(), 150.0, ROW_H + 1.0), None, "a subheader is no item");
+    assert_eq!(
+        pl.row_at(rect(), 150.0, ROW_H + 1.0),
+        None,
+        "a subheader is no item"
+    );
     // A drop on a subgroup's header lands before its first item.
     assert_eq!(
         pl.insert_at(rect(), 4.0 * ROW_H + 1.0),
@@ -460,16 +492,24 @@ fn a_disc_header_shows_only_inside_an_album_of_several_discs() {
         ]
     );
     assert_eq!((pl.sub_head(2), pl.sub_head(4)), ("Disc 1", "Disc 2"));
-    assert_eq!(pl.sub_head(0), "", "the one-disc album's disc is not even formatted");
+    assert_eq!(
+        pl.sub_head(0),
+        "",
+        "the one-disc album's disc is not even formatted"
+    );
     // The focus on a disc's first track brings its header in with it; on an album's, both.
     let small = Rect::new(0.0, 0.0, 400.0, 3.0 * ROW_H);
     pl.load(Some(small));
     pl.scroll_by(7.0, small);
-    assert_eq!(pl.scroll(), 7.0 * ROW_H);
+    assert_eq!(pl.scroll(), 7.0 * f64::from(ROW_H));
     fake::with(|h| h.pl_focus = 2);
     pl.load(Some(small));
     pl.reveal(small);
-    assert_eq!(pl.scroll(), 3.0 * ROW_H, "the album's and the disc's header above item 2");
+    assert_eq!(
+        pl.scroll(),
+        3.0 * f64::from(ROW_H),
+        "the album's and the disc's header above item 2"
+    );
 }
 
 #[test]
@@ -486,7 +526,9 @@ fn a_header_script_of_the_owners_shows_in_the_header_and_the_cover_keeps_the_key
         );
         h.pl_group_keys.insert(
             "Genre".into(),
-            ["Genre", "Genre", "Genre", "Genre"].map(String::from).to_vec(),
+            ["Genre", "Genre", "Genre", "Genre"]
+                .map(String::from)
+                .to_vec(),
         );
         h.calls.clear();
     });
@@ -498,8 +540,16 @@ fn a_header_script_of_the_owners_shows_in_the_header_and_the_cover_keeps_the_key
     assert!(!pl.set_group_spec(Grouping::Custom, c.spec()), "no change");
     pl.load(Some(Rect::new(0.0, 0.0, 900.0, 600.0)));
     assert_eq!(fake::with(|h| h.pl_group_script.clone()), "%genre%");
-    assert_eq!((pl.head(0), pl.head(2)), ("Genre", "Genre"), "what the owner asked to see");
-    assert_eq!((pl.cover_key(0), pl.cover_key(2)), ("Folk", "Jazz"), "two covers, not one");
+    assert_eq!(
+        (pl.head(0), pl.head(2)),
+        ("Genre", "Genre"),
+        "what the owner asked to see"
+    );
+    assert_eq!(
+        (pl.cover_key(0), pl.cover_key(2)),
+        ("Folk", "Jazz"),
+        "two covers, not one"
+    );
     // Another script: the old headers are gone and the groups are asked for by it.
     c.set(0, "%date%");
     assert!(pl.set_group_spec(Grouping::Custom, c.spec()));
@@ -510,5 +560,134 @@ fn a_header_script_of_the_owners_shows_in_the_header_and_the_cover_keeps_the_key
     assert!(pl.set_group_spec(Grouping::Custom, Custom::default().spec()));
     pl.load(Some(rect()));
     assert_eq!(pl.rows(), 4);
-    assert!(!fake::with(|h| h.calls.iter().any(|c| c.starts_with("pl_groups"))));
+    assert!(!fake::with(|h| h
+        .calls
+        .iter()
+        .any(|c| c.starts_with("pl_groups"))));
+}
+
+#[test]
+fn folding_an_artist_keeps_its_albums_own_folds_when_reopened() {
+    two_artists();
+    let mut pl = Playlist::default();
+    pl.set_art_side(0.0);
+    pl.set_grouping(Grouping::ArtistThenAlbum);
+    pl.load(Some(rect()));
+    assert!(pl.toggle_header(Row::Sub(0)));
+    assert!(pl.toggle_header(Row::Header(0)));
+    assert_eq!(
+        kinds(&pl, 5),
+        [
+            Row::Header(0),
+            Row::Header(2),
+            Row::Sub(2),
+            Row::Item(3),
+            Row::Item(4)
+        ]
+    );
+    assert_eq!(pl.header_range(Row::Header(0)), Some((0, 3)));
+    assert!(pl.item_rect(rect(), 1).is_none());
+    assert!(pl.toggle_header(Row::Header(0)));
+    assert_eq!(
+        kinds(&pl, 4),
+        [Row::Header(0), Row::Sub(0), Row::Sub(1), Row::Item(2)]
+    );
+    assert!(pl.toggle_header(Row::Sub(0)));
+    assert_eq!(
+        kinds(&pl, 4),
+        [Row::Header(0), Row::Sub(0), Row::Item(0), Row::Item(1)]
+    );
+}
+
+#[test]
+fn folding_skips_the_hidden_items_between_visible_selection_ranges() {
+    const TOTAL: usize = 100_000;
+    fake::with(|h| {
+        h.pl = vec![String::from("Song"); TOTAL];
+        h.pl_selected = vec![false; TOTAL];
+        h.pl_selected[TOTAL - 1] = true;
+        h.pl_focus = -1;
+        h.pl_playing = -1;
+        h.pl_keys = Some(
+            (0..TOTAL)
+                .map(|i| match i {
+                    0 => "First".to_owned(),
+                    i if i == TOTAL - 1 => "Last".to_owned(),
+                    _ => "Folded".to_owned(),
+                })
+                .collect(),
+        );
+        h.calls.clear();
+    });
+    let mut pl = Playlist::default();
+    pl.set_art_side(0.0);
+    let r = Rect::new(0.0, 0.0, 500.0, 5.0 * ROW_H);
+    pl.load(Some(r));
+    assert!(pl.toggle_header(Row::Header(1)));
+    pl.text.clear();
+    fake::with(|h| h.calls.clear());
+    pl.load(Some(r));
+    assert_eq!(pl.rows(), 5);
+    assert_eq!(pl.text.len(), 2);
+    assert!(pl.is_selected(TOTAL - 1));
+    assert_eq!(pl.known_any_selected(1, TOTAL - 2), None);
+    assert_eq!(pl.page_item(0, 1, true), Some(TOTAL - 1));
+    let calls = fake::with(|h| h.calls.clone());
+    assert!(!calls.iter().any(|c| c.starts_with("pl_groups")));
+    let mut bmp = mdshared_text::Bitmap::new(500, 110);
+    let mut gfx = mdshared_ui::gfx::Gfx::new();
+    pl.paint(
+        &mut Painter::new(&mut bmp, &mut gfx, 1.0),
+        r,
+        &crate::look::Look::default().skin(None, None),
+    );
+    assert_eq!(
+        fake::with(|h| h.calls.clone()),
+        calls,
+        "paint only reads cached text"
+    );
+}
+
+#[test]
+fn selecting_a_track_for_reveal_expands_both_ancestors() {
+    two_artists();
+    let mut pl = Playlist::default();
+    pl.set_art_side(0.0);
+    pl.set_grouping(Grouping::ArtistThenAlbum);
+    pl.load(Some(rect()));
+    assert!(pl.toggle_header(Row::Sub(0)));
+    assert!(pl.toggle_header(Row::Header(0)));
+    assert!(!pl.fold_focused(false));
+    pl.mark_selected(1);
+    assert!(pl.reveal(rect()));
+    assert!(pl.item_rect(rect(), 1).is_some());
+}
+
+#[test]
+fn folds_survive_geometry_and_label_changes_and_clear_on_item_changes() {
+    two_artists();
+    let mut v = View::default();
+    v.set_grouping(Grouping::ArtistThenAlbum);
+    v.custom = v.custom_seed();
+    v.set_grouping(Grouping::Custom);
+    let mut pl = Playlist::default();
+    pl.set_group_spec(v.grouping, v.spec());
+    pl.load(Some(rect()));
+    assert!(pl.toggle_header(Row::Header(0)));
+    pl.set_art_side(0.0);
+    pl.load(Some(rect()));
+    assert!(pl.map.collapsed(Row::Header(0)));
+    v.custom.set(1, "Label");
+    assert!(pl.set_group_spec(v.grouping, v.spec()));
+    fake::with(|h| h.calls.clear());
+    pl.load(Some(rect()));
+    assert!(pl.map.collapsed(Row::Header(0)));
+    assert!(!fake::with(|h| h
+        .calls
+        .iter()
+        .any(|c| c.starts_with("pl_groups"))));
+    pl.reset_folds();
+    pl.invalidate();
+    pl.load(Some(rect()));
+    assert!(!pl.map.collapsed(Row::Header(0)));
 }

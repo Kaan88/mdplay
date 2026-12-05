@@ -151,10 +151,9 @@ pub struct Playlist {
     /// The item that was playing before the last read: whether its row was on screen is what lets
     /// a new track's row follow it, as Default UI does (D-050).
     prev_playing: Option<usize>,
-    /// One selection flag per item from `sel_first`, read for the items on screen.
-    sel_first: usize,
+    /// Selection flags in consecutive visible item ranges.
     singleton: bool,
-    sel: Vec<bool>,
+    sel: Vec<(usize, Vec<bool>)>,
     /// The rows: which is a header and which an item. Used only while built for `count` items.
     map: RowMap,
     /// The groups must be asked for again on the next load that has a view.
@@ -215,7 +214,6 @@ impl Default for Playlist {
             focus: None,
             playing: None,
             prev_playing: None,
-            sel_first: 0,
             singleton: false,
             sel: Vec::new(),
             map: RowMap::default(),
@@ -299,7 +297,6 @@ impl Playlist {
         self.focus = focus;
         self.playing = playing;
         let Some(rect) = rect else {
-            self.sel_first = 0;
             self.sel.clear();
             return changed | self.scrollbar_leave();
         };
@@ -337,8 +334,18 @@ impl Playlist {
             self.regrouping = self.groups_pending && regrouping;
             let new = match answer {
                 Groups::Ready(starts, flags) => {
-                    RowMap::leveled(self.count, starts, &flags, shape, min_rows)
-                        .unwrap_or_else(|| RowMap::flat(self.count))
+                    let shape =
+                        if shape.two && !flags.iter().any(|flag| flag & rows::RUN_SUB_BLANK == 0) {
+                            rows::Shape::default()
+                        } else {
+                            shape
+                        };
+                    let mut map = RowMap::leveled(self.count, starts, &flags, shape, min_rows)
+                        .unwrap_or_else(|| RowMap::flat(self.count));
+                    if !regrouping {
+                        map.inherit_folds(&self.map);
+                    }
+                    map
                 }
                 // The headers already drawn stay while the item count is the same (re-formatted
                 // for the new items): an info burst on a large playlist moves no row.
@@ -363,10 +370,8 @@ impl Playlist {
         }
         let (first, shown) = self.window(rect);
         let (items, _) = self.contents(first, shown);
-        if items.is_empty() {
-            self.sel_first = 0;
-            self.sel.clear();
-        } else {
+        let mut selection = Vec::new();
+        for items in items {
             match host::pl_selection(items.start, items.len()) {
                 Some((total, sel, singleton)) => {
                     self.singleton = singleton;
@@ -375,23 +380,19 @@ impl Playlist {
                         self.count = total;
                         self.groups_stale = true;
                         changed = true;
+                        selection.clear();
+                        break;
                     }
-                    if self.sel_first != items.start || self.sel != sel {
-                        self.sel_first = items.start;
-                        self.sel = sel;
-                        changed = true;
-                    }
+                    selection.push((items.start, sel));
                 }
-                // The read failed. The count `pl_count` answered stands, and the flags are
-                // dropped rather than drawn: a failed selection read must not turn the playlist
-                // into an empty one. Only a row that was drawn selected changes a pixel.
-                None => {
-                    let had = self.sel.iter().any(|s| *s);
-                    self.sel_first = items.start;
-                    self.sel.clear();
-                    changed |= had;
-                }
+                None => continue,
             }
+        }
+        if selection != self.sel {
+            // When a read fails, dropping unselected flags changes no pixels.
+            changed |= !selection.is_empty()
+                || self.sel.iter().any(|(_, flags)| flags.iter().any(|&on| on));
+            self.sel = selection;
         }
         if self.format(first, shown) {
             changed = true;
@@ -417,7 +418,7 @@ impl Playlist {
             Some(s) => s,
             None => return false,
         };
-        let vis = self.visible_units(first, shown);
+        let vis: Vec<_> = Self::visible_units(&self.map(), first, shown).collect();
         // Room for every album on screen at this size, the playing one and two more (D-079).
         let albums = vis.len() + 3;
         self.art
@@ -535,43 +536,19 @@ impl Playlist {
         self.art.mark_stale();
     }
 
-    /// The groups with a row in the window: the one whose header is above the top but whose rows
-    /// are not, through the one whose last visible row is on screen.
-    fn visible_groups(&self, first: usize, shown: usize) -> Range<usize> {
-        let map = self.map();
-        let rows = map.rows();
-        if shown == 0 || rows == 0 {
-            return 0..0;
-        }
-        let last = (first + shown).saturating_sub(1).min(rows - 1);
-        match (
-            map.group_of_row(first.min(rows - 1)),
-            map.group_of_row(last),
-        ) {
-            (Some(a), Some(b)) => a..b + 1,
-            _ => 0..0,
-        }
-    }
-
-    /// The cover units with a row in the window, each by the run that starts it: every visible
-    /// run's unit once (a group of several subgroups is one unit when the cover is the group's).
-    fn visible_units(&self, first: usize, shown: usize) -> Vec<usize> {
-        let map = self.map();
-        let runs = self.visible_groups(first, shown);
-        let mut out = Vec::new();
-        if runs.is_empty() {
-            return out;
-        }
-        let mut u = map.unit_of(runs.start);
-        while u < runs.end {
-            out.push(u);
-            let next = map.unit_end(u);
-            if next <= u {
-                break;
+    /// Walk on-screen runs by their row offsets. Folded runs are skipped by the map's search.
+    fn visible_units(map: &RowMap, first: usize, shown: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut row = first;
+        std::iter::from_fn(move || {
+            while row < first.saturating_add(shown) {
+                let unit = map.unit_of(map.group_of_row(row)?);
+                row = map.group_rows(map.unit_end(unit) - 1).end;
+                if map.cover_start(unit).is_some() {
+                    return Some(unit);
+                }
             }
-            u = next;
-        }
-        out
+            None
+        })
     }
 
     /// The key the cover of the unit starting at item `start` is kept under: its header's text,
@@ -647,7 +624,8 @@ impl Playlist {
         let old = &self.map;
         if old.count() > 0 && new.count() > 0 && self.scroll.is_finite() {
             let top = (self.scroll.max(0.0) / f64::from(ROW_H)).floor() as usize;
-            let anchor = match old.row(top) {
+            let top_row = old.row(top);
+            let anchor = match top_row {
                 Some(Row::Item(i)) => i,
                 Some(Row::Header(g)) | Some(Row::Sub(g)) | Some(Row::Pad(g)) => {
                     old.group_start(g).unwrap_or(0)
@@ -655,12 +633,15 @@ impl Playlist {
                 None => old.count() - 1,
             };
             let i = anchor.min(new.count() - 1);
-            let shown_head = i == anchor
-                && old.row(top) == Some(Row::Item(i))
-                && new.is_start(i)
-                && !old.is_start(i);
-            let head = if shown_head { new.heads_above(i) as f64 } else { 0.0 };
-            self.scroll += (new.row_of(i) as f64 - old.row_of(i) as f64 - head) * f64::from(ROW_H);
+            let headers = new.heads_above(i);
+            let (from, above) = match top_row {
+                Some(Row::Header(_)) => (top, headers),
+                Some(Row::Sub(_)) => (top, headers.min(1)),
+                Some(Row::Item(item)) if item == i && !old.is_start(i) => (top, headers),
+                _ => (old.row_of(i), 0),
+            };
+            let to = new.row_of(i).saturating_sub(above);
+            self.scroll += (to as f64 - from as f64) * f64::from(ROW_H);
             self.scroll = self.scroll.max(0.0);
         }
         self.map = new;
@@ -675,6 +656,10 @@ impl Playlist {
         self.subs.clear();
         self.cover_keys.clear();
         self.groups_stale = true;
+    }
+
+    pub fn reset_folds(&mut self) {
+        self.map.clear_folds();
     }
 
     /// The groups a pending build was making are ready (EV_GROUPS): only they are read again. No
@@ -704,32 +689,27 @@ impl Playlist {
         (first, shown)
     }
 
-    /// What `shown` rows from `first` hold: the items of their item rows (contiguous), and the
-    /// groups whose header rows are among them.
-    fn contents(&self, first: usize, shown: usize) -> (Range<usize>, Range<usize>) {
+    /// Visible item ranges and headers. A folded run can leave a gap between adjacent rows.
+    fn contents(&self, first: usize, shown: usize) -> (Vec<Range<usize>>, Vec<Row>) {
         let map = self.map();
-        let (mut items, mut groups): (Option<Range<usize>>, Option<Range<usize>>) = (None, None);
-        // A group whose header row scrolled above the window still needs its text: that text is the
-        // album's key, which its cover is drawn and cached by (D-021 §4.3).
-        if let Some(g) = map.group_of_row(first)
-            && !map.is_header(first)
-        {
-            groups = Some(g..g + 1);
-        }
+        let mut items: Vec<Range<usize>> = Vec::new();
+        let mut headers = Vec::new();
         for r in first..first + shown {
             match map.row(r) {
                 Some(Row::Item(i)) => {
-                    items = Some(items.map_or(i..i + 1, |a| a.start..i + 1));
+                    if let Some(last) = items.last_mut().filter(|last| last.end == i) {
+                        last.end += 1;
+                    } else {
+                        items.push(i..i + 1);
+                    }
                 }
-                Some(Row::Header(g)) | Some(Row::Sub(g)) => {
-                    groups = Some(groups.map_or(g..g + 1, |a| a.start..g + 1));
-                }
+                Some(row @ (Row::Header(_) | Row::Sub(_))) => headers.push(row),
                 // A pad row shows nothing and holds no group text.
                 Some(Row::Pad(_)) => {}
                 None => break,
             }
         }
-        (items.unwrap_or(0..0), groups.unwrap_or(0..0))
+        (items, headers)
     }
 
     /// Formats the cells of the item rows and the texts of the header rows among `shown` rows
@@ -737,7 +717,7 @@ impl Playlist {
     /// *before* the rows are formatted: dropping it afterwards would throw away the very window
     /// that is about to be drawn, leaving every visible row blank.
     fn format(&mut self, first: usize, shown: usize) -> bool {
-        let (items, groups) = self.contents(first, shown);
+        let (items, headers) = self.contents(first, shown);
         let keyed = self.spec.as_ref().is_some_and(GroupSpec::cover_keyed);
         // The group headers' items, the subgroup headers', and the cover units' (D-190).
         let (starts, subs, covers): (Vec<usize>, Vec<usize>, Vec<usize>) = {
@@ -748,36 +728,25 @@ impl Playlist {
             let mut v: Vec<usize> = Vec::new();
             let mut subs: Vec<usize> = Vec::new();
             let mut covers: Vec<usize> = Vec::new();
-            for g in groups {
-                if map.is_headed(g)
-                    && let Some(s) = map.group_start(g)
-                {
-                    v.push(s);
-                }
-                if map.has_sub(g)
-                    && let Some(s) = map.group_start(g)
-                {
-                    subs.push(s);
-                }
-                // A cover's key is its unit's: the group's header text even where that header
-                // is far above the subgroup on screen, or a key of its own.
-                if let Some(s) = map.cover_start(map.unit_of(g)) {
-                    let to = if keyed { &mut covers } else { &mut v };
-                    if !to.contains(&s) {
-                        to.push(s);
-                    }
+            for row in headers {
+                match row {
+                    Row::Header(g) => v.extend(map.group_start(g)),
+                    Row::Sub(g) => subs.extend(map.group_start(g)),
+                    _ => {}
                 }
             }
-            if let Some(s) = self.playing_start() {
-                let to = if keyed { &mut covers } else { &mut v };
+            let visible =
+                Self::visible_units(&map, first, shown).filter_map(|u| map.cover_start(u));
+            let to = if keyed { &mut covers } else { &mut v };
+            for s in visible.chain(self.playing_start()) {
                 if !to.contains(&s) {
                     to.push(s);
                 }
             }
             (v, subs, covers)
         };
-        if self.text.len() + items.len() > MAX_TEXT {
-            self.text.retain(|i, _| items.contains(i));
+        if self.text.len() + shown > MAX_TEXT {
+            self.text.retain(|i, _| items.iter().any(|r| r.contains(i)));
         }
         if self.heads.len() + starts.len() > MAX_TEXT {
             self.heads.retain(|s, _| starts.contains(s));
@@ -789,7 +758,7 @@ impl Playlist {
             self.cover_keys.retain(|s, _| covers.contains(s));
         }
         let mut fresh = false;
-        for i in items {
+        for i in items.into_iter().flatten() {
             if let std::collections::hash_map::Entry::Vacant(e) = self.text.entry(i) {
                 // A row the host could not answer is stored blank, so it is not asked for again
                 // until the playlist changes.
@@ -858,13 +827,17 @@ impl Playlist {
         if self.grouping == g && self.spec == spec {
             return false;
         }
+        let map_changed = self.spec.as_ref().map(|s| (&s.ask, s.shape))
+            != spec.as_ref().map(|s| (&s.ask, s.shape));
         self.grouping = g;
         self.spec = spec;
         self.heads.clear();
         self.subs.clear();
         self.cover_keys.clear();
-        self.groups_stale = true;
-        self.regrouping = true;
+        if map_changed {
+            self.groups_stale = true;
+            self.regrouping = true;
+        }
         true
     }
 
@@ -1012,7 +985,7 @@ impl Playlist {
             return None;
         }
         let g = map.group_of_item(i)?;
-        map.group_start(map.unit_of(g))
+        map.cover_item(map.unit_of(g))
     }
 
     /// The playing album's key and cover (D-024's accent from the album art): the thumbnail once
@@ -1070,10 +1043,16 @@ impl Playlist {
 
     /// Whether `item` was selected at the last read (the rows on screen only).
     fn read_selected(&self, item: usize) -> bool {
-        item.checked_sub(self.sel_first)
-            .and_then(|k| self.sel.get(k))
-            .copied()
-            .unwrap_or(false)
+        self.selection_flag(item).unwrap_or(false)
+    }
+
+    fn selection_flag(&self, item: usize) -> Option<bool> {
+        let r = self
+            .sel
+            .partition_point(|&(first, _)| first <= item)
+            .checked_sub(1)?;
+        let (first, flags) = &self.sel[r];
+        flags.get(item - first).copied()
     }
 
     /// The first text column's cell already formatted for `item` (empty until the row has been
@@ -1164,9 +1143,8 @@ impl Playlist {
     /// known here (read with the rows on screen, or drawn by an overlay); None when one is not.
     pub fn known_any_selected(&self, first: usize, count: usize) -> Option<bool> {
         let end = first.saturating_add(count).min(self.count);
-        let read = self.sel_first..self.sel_first + self.sel.len();
         let known = |i: usize| {
-            read.contains(&i)
+            self.selection_flag(i).is_some()
                 || self
                     .overlay
                     .is_some_and(|o| !o.keep || (i >= o.first && i - o.first < o.count))
@@ -1225,7 +1203,7 @@ impl Playlist {
         }
         let map = self.map();
         let (first, shown) = visible_rows(rect, self.scroll);
-        self.visible_units(first, shown).into_iter().find_map(|g| {
+        Self::visible_units(&map, first, shown).find_map(|g| {
             let start = map.cover_start(g)?;
             let rows = map.cover_rows(g);
             if rows.is_empty() {
@@ -1343,6 +1321,7 @@ impl Playlist {
     pub fn reveal(&mut self, rect: Rect) -> bool {
         let mut changed = false;
         if let Some(i) = self.focus() {
+            changed |= self.expand_to(i);
             let map = self.map();
             let r = map.row_of(i);
             let head = map.heads_above(i);
@@ -1419,7 +1398,7 @@ impl Playlist {
     /// was not there already (or `force`), else the least scroll that brings it in. The rows the
     /// scroll brought into view are formatted. Returns whether anything drawn changed.
     fn show_item(&mut self, rect: Rect, item: usize, centre: bool, force: bool) -> bool {
-        let mut changed = false;
+        let mut changed = self.expand_to(item);
         let map = self.map();
         if item < self.count && rect.h > 0.0 {
             let pitch = f64::from(ROW_H);
@@ -1465,14 +1444,54 @@ impl Playlist {
         self.map().header_items(row).filter(|(_, n)| *n > 0)
     }
 
+    /// Only the disclosure takes a header click away from selection or playback.
+    pub fn disclosure_at(&self, rect: Rect, x: f32, y: f32) -> Option<Row> {
+        if self.on_scrollbar(rect, x, y) {
+            return None;
+        }
+        let row = self.row_kind_at(rect, x, y)?;
+        let left = rect.x
+            + match row {
+                Row::Header(_) => 0.0,
+                Row::Sub(_) if self.map().sub_beside_cover() => self.art_col(rect) + SUB_INDENT,
+                Row::Sub(_) => SUB_INDENT,
+                _ => return None,
+            };
+        (x >= left && x < left + ROW_H).then_some(row)
+    }
+
+    pub fn toggle_header(&mut self, row: Row) -> bool {
+        let changed = self.map.count() == self.count && self.map.toggle(row);
+        if changed {
+            self.scrollbar_cancel_hold();
+        }
+        changed
+    }
+
+    pub fn fold_focused(&mut self, expand: bool) -> bool {
+        let Some(row) = self.focus().and_then(|i| self.map().fold_target(i, expand)) else {
+            return false;
+        };
+        self.toggle_header(row)
+    }
+
+    fn expand_to(&mut self, item: usize) -> bool {
+        let changed = self.map.count() == self.count && self.map.expand_to(item);
+        if changed {
+            self.scrollbar_cancel_hold();
+        }
+        changed
+    }
+
     /// The rectangle item `item` is drawn in, in logical px, when it is whole inside a view of
     /// `rect`: where the keyboard's menu opens (`context_key`), and nothing is asked of a row the
     /// view does not show.
     pub fn item_rect(&self, rect: Rect, item: usize) -> Option<Rect> {
-        if item >= self.count {
+        let map = self.map();
+        if item >= self.count || !map.item_visible(item) {
             return None;
         }
-        let y = self.row_y(rect, self.map().row_of(item));
+        let y = self.row_y(rect, map.row_of(item));
         let r = Rect::new(rect.x, y, rect.w, ROW_H);
         let whole = y >= rect.y - 0.01 && r.bottom() <= rect.bottom() + 0.01;
         whole.then_some(r)
@@ -1636,6 +1655,7 @@ impl Playlist {
             match map.row(ri) {
                 Some(Row::Header(g)) => {
                     let start = map.group_start(g).unwrap_or(0);
+                    Self::paint_disclosure(p, pal, row, map.collapsed(Row::Header(g)));
                     self.paint_header(p, pal, row, gutter, self.head(start));
                 }
                 Some(Row::Sub(g)) => {
@@ -1643,6 +1663,8 @@ impl Playlist {
                     // Beside the cover when the cover is the group's, across the view otherwise.
                     let inset = if map.sub_beside_cover() { art_col } else { 0.0 };
                     let row = Rect::new(row.x + inset, row.y, (row.w - inset).max(0.0), row.h);
+                    let glyph = Rect::new(row.x + SUB_INDENT, row.y, row.w, row.h);
+                    Self::paint_disclosure(p, pal, glyph, map.collapsed(Row::Sub(g)));
                     self.paint_subheader(p, pal, row, gutter, self.sub_head(start));
                 }
                 Some(Row::Item(i)) => self.paint_item(p, skin, row, i, &spans, gutter, art_col),
@@ -1655,7 +1677,7 @@ impl Playlist {
         // The covers last, over the art column alone: each is cut at the list's edges and at its
         // own album's rows, so it scrolls with the album and never covers a header.
         if art_col > 0.0 {
-            for g in self.visible_units(first, shown) {
+            for g in Self::visible_units(&map, first, shown) {
                 self.paint_cover(p, r, &map, g, skin);
             }
         }
@@ -1807,8 +1829,21 @@ impl Playlist {
 
     /// A group's header row: its text in semibold, then a hairline to the right edge. Never
     /// selected, focused or marked playing.
+    fn paint_disclosure(p: &mut Painter, pal: &Palette, row: Rect, collapsed: bool) {
+        if row.w >= ROW_H {
+            mdshared_ui::glyph::draw_disclosure(
+                p,
+                row.x + ROW_H / 2.0,
+                row.cy(),
+                9.0,
+                if collapsed { 0.0 } else { 1.0 },
+                pal.muted,
+            );
+        }
+    }
+
     fn paint_header(&self, p: &mut Painter, pal: &Palette, row: Rect, gutter: f32, text: &str) {
-        let x = row.x + PAD;
+        let x = row.x + ROW_H;
         let drawn = p.text(
             Face::Semibold,
             13.0,
@@ -1816,7 +1851,7 @@ impl Playlist {
             row.cy(),
             text,
             pal.text,
-            (row.w - gutter - 2.0 * PAD).max(0.0),
+            (row.w - gutter - ROW_H - PAD).max(0.0),
         );
         let x0 = if text.is_empty() { x } else { x + drawn + 8.0 };
         let x1 = row.right() - gutter - PAD;
@@ -1829,7 +1864,7 @@ impl Playlist {
     /// A subgroup's header row (D-190): quieter than a group's, its text muted and a step in from
     /// the group's, then the same hairline.
     fn paint_subheader(&self, p: &mut Painter, pal: &Palette, row: Rect, gutter: f32, text: &str) {
-        let x = row.x + PAD + SUB_INDENT;
+        let x = row.x + ROW_H + SUB_INDENT;
         let drawn = p.text(
             Face::Semibold,
             12.0,
@@ -1837,7 +1872,7 @@ impl Playlist {
             row.cy(),
             text,
             pal.muted,
-            (row.w - gutter - 2.0 * PAD - SUB_INDENT).max(0.0),
+            (row.w - gutter - ROW_H - PAD - SUB_INDENT).max(0.0),
         );
         let x0 = if text.is_empty() { x } else { x + drawn + 8.0 };
         let x1 = row.right() - gutter - PAD;

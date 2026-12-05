@@ -142,8 +142,9 @@ component's commands, Spotify via foo_librespot.
 - [ ] Column widths dragged on the header, column order (not needed now; D-058 says what it takes)
 - [ ] From Default UI and Columns UI (2026-11-29, the owner's pick of what is useful):
   - [ ] Rows dragged out: to Explorer, other programs and other playlist windows (`DoDragDrop`)
-  - [ ] Subgroups: a second header level (artist, then album; a disc header inside an album)
-  - [ ] The group header's text as a title-format script of the owner's, beside the presets
+  - [x] Subgroups for artist then album and album then disc (D-190)
+  - [x] Custom title-format keys and header text for both grouping levels (D-191)
+  - [x] Collapse and expand either grouping level (D-192)
   - [ ] A rating column set by a click (through the installed play-count component's commands)
   - [ ] Playlist tabs reordered by a drag; check a middle click closes and a double click on the
         empty strip makes a new playlist

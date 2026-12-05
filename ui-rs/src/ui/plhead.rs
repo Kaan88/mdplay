@@ -219,31 +219,28 @@ impl App {
     /// Groups the playlist's rows by `g`, saves the choice and reads the rows again: the shim
     /// builds the groups for the new key as it does after a change of the playlist (D-018).
     ///
-    /// "Custom..." groups by the owner's own scripts and opens their form (D-191); with none
-    /// typed yet they start as the scripts of the grouping in use.
+    /// "Custom..." opens a draft seeded by the current preset or the last saved custom scripts.
     pub fn set_grouping(&mut self, g: Grouping) {
         if g == Grouping::Custom {
-            self.view.custom = self.view.custom_seed();
+            self.open_group_form();
+            return;
         }
         if self.playlist.grouping() != g {
             self.view.set_grouping(g);
             self.apply_grouping();
-        }
-        if g == Grouping::Custom {
-            self.open_group_form();
         }
     }
 
     /// The view's grouping as it is now, given to the playlist; saved and the rows read again
     /// when that changed what is asked or drawn.
     pub(super) fn apply_grouping(&mut self) {
+        host::view_set(&self.view.to_text());
         if !self
             .playlist
             .set_group_spec(self.view.grouping, self.view.spec())
         {
             return;
         }
-        host::view_set(&self.view.to_text());
         self.reload_playlist();
         self.dirty = true;
     }

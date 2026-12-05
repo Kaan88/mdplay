@@ -794,7 +794,13 @@ fn a_grouped_view_formats_only_the_items_and_headers_on_screen() {
     // seven-row step, and the window's own are the last asked.
     let (first, shown) = pl.window(rect());
     let (_, groups) = pl.contents(first, shown);
-    let last: Vec<String> = groups.map(|g| format!("pl_gtext {}", g * 10)).collect();
+    let last: Vec<String> = groups
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Header(g) => Some(format!("pl_gtext {}", g * 10)),
+            _ => None,
+        })
+        .collect();
     let asked = calls_of("pl_gtext");
     assert!(asked.len() <= 20 * 2, "{asked:?}");
     assert!(asked.ends_with(&last), "{asked:?} ends with {last:?}");
@@ -2079,7 +2085,10 @@ fn every_grouping_but_none_has_a_key_and_no_part_formats_a_question_mark() {
         scripts.push((g, s));
         scripts.extend(g.sub_script().map(|s| (g, s)));
     }
-    assert!(scripts.len() > view::Grouping::ALL.len() - 2, "two presets have a second level");
+    assert!(
+        scripts.len() > view::Grouping::ALL.len() - 2,
+        "two presets have a second level"
+    );
     for (g, s) in scripts {
         let s = s.to_str().expect("ASCII");
         // foobar2000 reads `//` as the start of a comment: a `file://` or `://` in a script cut it

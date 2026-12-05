@@ -112,7 +112,9 @@ impl Grouping {
             Grouping::ArtistAlbum | Grouping::AlbumDisc => Some(ARTIST_ALBUM),
             Grouping::Album => Some(c"[%album%]"),
             Grouping::Artist | Grouping::ArtistThenAlbum => Some(ARTIST),
-            Grouping::Directory => Some(c"$if($strcmp($left(%_path_raw%,4),file),$directory_path(%path%))"),
+            Grouping::Directory => {
+                Some(c"$if($strcmp($left(%_path_raw%,4),file),$directory_path(%path%))")
+            }
             Grouping::Date => Some(c"[%date%]"),
             // The owner's script is the view's, not the preset's (`View::spec`).
             Grouping::Custom => None,
@@ -170,7 +172,12 @@ pub struct GroupSpec {
 }
 
 impl GroupSpec {
-    fn new(key: &[u8], head: &[u8], sub: Option<(&[u8], &[u8])>, shape: Shape) -> Option<GroupSpec> {
+    fn new(
+        key: &[u8],
+        head: &[u8],
+        sub: Option<(&[u8], &[u8])>,
+        shape: Shape,
+    ) -> Option<GroupSpec> {
         let mut ask = key.to_vec();
         if let Some((k, _)) = sub {
             ask.extend_from_slice(GROUP_SEP.encode_utf8(&mut [0; 4]).as_bytes());
@@ -366,10 +373,13 @@ impl View {
     /// The scripts the custom form starts from when the owner has typed none (D-191): those of
     /// the grouping in use, so "Custom..." begins as what is on screen.
     pub fn custom_seed(&self) -> Custom {
-        if !self.custom.key.is_empty() {
+        if self.grouping == Grouping::Custom || self.custom != Custom::default() {
             return self.custom.clone();
         }
-        let text = |s: Option<&CStr>| s.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = |s: Option<&CStr>| {
+            s.map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
         Custom {
             key: text(self.grouping.script()),
             head: String::new(),

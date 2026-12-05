@@ -49,6 +49,10 @@ const UNIT: u8 = 4;
 const COVER: u8 = 8;
 /// The run starts a group (its group key differs from the run before it), header or not.
 const TOP: u8 = 16;
+const CLOSED_HEAD: u8 = 32;
+const CLOSED_SUB: u8 = 64;
+const HIDDEN: u8 = 128;
+const FOLD_BITS: u8 = CLOSED_HEAD | CLOSED_SUB | HIDDEN;
 
 /// The rows of a playlist of `count` items: a header row above each group, its items, and enough
 /// blank pad rows for every group to be `min_rows` rows tall under its header. `starts` empty is
@@ -71,6 +75,8 @@ pub struct RowMap {
     /// The runs that start a cover unit, ascending, when a unit can hold several runs (two levels
     /// with the cover on the group); empty when every run is its own unit.
     units: Vec<usize>,
+    /// Top-level starts for a map with two levels.
+    tops: Vec<usize>,
     /// Rows every cover unit has under its header at least: 0 is the map of a view without covers.
     min_rows: usize,
     shape: Shape,
@@ -173,60 +179,155 @@ impl RowMap {
         if !kind.iter().any(|k| k & (HEAD | SUB) != 0) {
             return Some(RowMap::flat(count));
         }
-        let items = |g: usize| Self::items_in(&starts, count, g);
-        // The pads: what a unit with a cover lacks under its header, after its last run.
-        let mut pads: Vec<u16> = Vec::new();
-        if min_rows > 0 {
-            pads = vec![0; n];
-            let mut g = 0;
-            while g < n {
-                let mut end = g + 1;
-                while end < n && kind[end] & UNIT == 0 {
+        let mut map = RowMap {
+            count,
+            starts,
+            kind,
+            min_rows,
+            shape,
+            ..RowMap::default()
+        };
+        if shape.two {
+            map.tops = (0..n).filter(|&g| map.kind(g) & TOP != 0).collect();
+            if !art_sub {
+                map.units = map.tops.clone();
+            }
+        }
+        map.reflow();
+        Some(map)
+    }
+
+    /// Rebuild the visible row offsets and cover padding once, after a change to the map.
+    fn reflow(&mut self) {
+        let mut parent_closed = false;
+        for kind in &mut self.kind {
+            if *kind & TOP != 0 {
+                parent_closed = *kind & CLOSED_HEAD != 0;
+            }
+            *kind &= !HIDDEN;
+            if parent_closed {
+                *kind |= HIDDEN;
+            }
+        }
+        self.pads.clear();
+        if self.min_rows > 0 {
+            self.pads.resize(self.starts.len(), 0);
+            let mut unit = 0;
+            while unit < self.starts.len() {
+                let mut end = unit + 1;
+                while end < self.starts.len() && self.kind(end) & UNIT == 0 {
                     end += 1;
                 }
-                if kind[g] & COVER != 0 {
-                    // Under the unit's own header: its items, and the subgroup headers a group's
-                    // cover runs beside.
-                    let mut body = 0usize;
-                    for (r, k) in kind.iter().enumerate().take(end).skip(g) {
-                        body += items(r);
-                        if !art_sub && k & SUB != 0 {
+                if self.cover_start(unit).is_some() {
+                    let mut body = 0;
+                    for g in unit..end {
+                        body += self.visible_items(g);
+                        if !self.shape.art_sub && self.has_sub(g) {
                             body += 1;
                         }
                     }
-                    pads[end - 1] =
-                        u16::try_from(min_rows.saturating_sub(body)).unwrap_or(u16::MAX);
+                    self.pads[end - 1] =
+                        u16::try_from(self.min_rows.saturating_sub(body)).unwrap_or(u16::MAX);
                 }
-                g = end;
+                unit = end;
             }
-            if pads.iter().all(|p| *p == 0) {
-                pads = Vec::new();
+            if self.pads.iter().all(|&pad| pad == 0) {
+                self.pads.clear();
             }
         }
-        let units: Vec<usize> = if shape.two && !art_sub {
-            (0..n).filter(|g| kind[*g] & UNIT != 0).collect()
-        } else {
-            Vec::new()
+        self.first.clear();
+        let mut row = 0;
+        for g in 0..self.starts.len() {
+            self.first.push(row);
+            row += self.run_rows(g);
+        }
+    }
+
+    /// Transfer view state only when the new map describes the same runs.
+    pub fn inherit_folds(&mut self, old: &Self) {
+        if self.count == old.count
+            && self.starts == old.starts
+            && self
+                .kind
+                .iter()
+                .zip(&old.kind)
+                .all(|(&a, &b)| a == b & !FOLD_BITS)
+            && old.kind.iter().any(|k| k & (CLOSED_HEAD | CLOSED_SUB) != 0)
+        {
+            for (new, old) in self.kind.iter_mut().zip(&old.kind) {
+                *new |= old & (CLOSED_HEAD | CLOSED_SUB);
+            }
+            self.reflow();
+        }
+    }
+
+    pub fn clear_folds(&mut self) {
+        if self.kind.iter().any(|k| k & FOLD_BITS != 0) {
+            for kind in &mut self.kind {
+                *kind &= !FOLD_BITS;
+            }
+            self.reflow();
+        }
+    }
+
+    pub fn toggle(&mut self, row: Row) -> bool {
+        let (run, flag) = match row {
+            Row::Header(g) if self.is_headed(g) => (g, CLOSED_HEAD),
+            Row::Sub(g) if self.has_sub(g) => (g, CLOSED_SUB),
+            _ => return false,
         };
-        let mut first = Vec::with_capacity(n);
-        let mut row = 0usize;
-        for (g, k) in kind.iter().enumerate() {
-            first.push(row);
-            row += usize::from(k & HEAD != 0)
-                + usize::from(k & SUB != 0)
-                + items(g)
-                + pads.get(g).map_or(0, |p| usize::from(*p));
+        self.kind[run] ^= flag;
+        self.reflow();
+        true
+    }
+
+    pub fn collapsed(&self, row: Row) -> bool {
+        match row {
+            Row::Header(g) => self.kind(g) & CLOSED_HEAD != 0,
+            Row::Sub(g) => self.kind(g) & CLOSED_SUB != 0,
+            _ => false,
         }
-        Some(RowMap {
-            count,
-            starts,
-            first,
-            kind,
-            pads,
-            units,
-            min_rows,
-            shape,
-        })
+    }
+
+    pub fn fold_target(&self, item: usize, expand: bool) -> Option<Row> {
+        let g = self.group_of_item(item)?;
+        let top = self.top_of(g);
+        let head = Row::Header(top);
+        let sub = Row::Sub(g);
+        if expand {
+            [head, sub].into_iter().find(|&r| self.collapsed(r))
+        } else if self.has_sub(g) && !self.collapsed(sub) {
+            Some(sub)
+        } else {
+            (self.is_headed(top) && !self.collapsed(head)).then_some(head)
+        }
+    }
+
+    fn top_of(&self, run: usize) -> usize {
+        self.tops
+            .partition_point(|&top| top <= run)
+            .checked_sub(1)
+            .map_or(run, |i| self.tops[i])
+    }
+
+    pub fn item_visible(&self, item: usize) -> bool {
+        self.group_of_item(item)
+            .is_none_or(|g| self.kind(g) & (HIDDEN | CLOSED_SUB) == 0)
+    }
+
+    /// Expand both ancestors of a track explicitly revealed by the user.
+    pub fn expand_to(&mut self, item: usize) -> bool {
+        let Some(g) = self
+            .group_of_item(item)
+            .filter(|_| !self.item_visible(item))
+        else {
+            return false;
+        };
+        let top = self.top_of(g);
+        self.kind[top] &= !CLOSED_HEAD;
+        self.kind[g] &= !CLOSED_SUB;
+        self.reflow();
+        true
     }
 
     fn kind(&self, g: usize) -> u8 {
@@ -240,21 +341,26 @@ impl RowMap {
     }
 
     /// Whether run `g` has a subgroup header row (D-190).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn has_sub(&self, g: usize) -> bool {
-        self.kind(g) & SUB != 0
+        self.kind(g) & (SUB | HIDDEN) == SUB
     }
 
     /// The header rows above run `g`'s first item: 0, 1 or 2.
     fn heads(&self, g: usize) -> usize {
-        usize::from(self.kind(g) & HEAD != 0) + usize::from(self.kind(g) & SUB != 0)
+        usize::from(self.is_headed(g)) + usize::from(self.has_sub(g))
+    }
+
+    fn visible_items(&self, g: usize) -> usize {
+        if self.kind(g) & (HIDDEN | CLOSED_SUB) != 0 {
+            0
+        } else {
+            Self::items_in(&self.starts, self.count, g)
+        }
     }
 
     /// The rows run `g` takes: its headers, items and pads.
     fn run_rows(&self, g: usize) -> usize {
-        self.heads(g)
-            + Self::items_in(&self.starts, self.count, g)
-            + self.pads.get(g).map_or(0, |p| usize::from(*p))
+        self.heads(g) + self.visible_items(g) + self.pads.get(g).map_or(0, |p| usize::from(*p))
     }
 
     /// How many items run `g` holds.
@@ -287,7 +393,7 @@ impl RowMap {
 
     /// The run item `item` is in, None on a flat map.
     pub fn group_of_item(&self, item: usize) -> Option<usize> {
-        if !self.has_groups() {
+        if !self.has_groups() || item >= self.count {
             return None;
         }
         Some(
@@ -339,6 +445,16 @@ impl RowMap {
     /// The first item of the cover unit starting at run `u`, when that unit has a cover: a group
     /// or subgroup whose key is not empty.
     pub fn cover_start(&self, u: usize) -> Option<usize> {
+        if self.kind(u) & COVER == 0
+            || self.kind(u) & HIDDEN != 0
+            || self.shape.art_sub && self.kind(u) & CLOSED_SUB != 0
+        {
+            return None;
+        }
+        self.cover_item(u)
+    }
+
+    pub fn cover_item(&self, u: usize) -> Option<usize> {
         if self.kind(u) & COVER == 0 {
             return None;
         }
@@ -378,10 +494,12 @@ impl RowMap {
         let (g, end) = match row {
             Row::Sub(g) => (g, g + 1),
             Row::Header(g) => {
-                let mut end = g + 1;
-                while end < self.starts.len() && self.kind(end) & TOP == 0 {
-                    end += 1;
-                }
+                let end = if self.tops.is_empty() {
+                    g + 1
+                } else {
+                    let next = self.tops.partition_point(|&top| top <= g);
+                    self.tops.get(next).copied().unwrap_or(self.starts.len())
+                };
                 (g, end)
             }
             Row::Item(_) | Row::Pad(_) => return None,
@@ -406,13 +524,13 @@ impl RowMap {
             }
             at -= 1;
         }
-        if self.kind(g) & SUB != 0 {
+        if self.has_sub(g) {
             if at == 0 {
                 return Some(Row::Sub(g));
             }
             at -= 1;
         }
-        if at < Self::items_in(&self.starts, self.count, g) {
+        if at < self.visible_items(g) {
             Some(Row::Item(self.starts[g] + at))
         } else {
             Some(Row::Pad(g))
@@ -420,6 +538,7 @@ impl RowMap {
     }
 
     /// Whether row `r` is a header row, of either level.
+    #[cfg(test)]
     pub fn is_header(&self, r: usize) -> bool {
         matches!(self.row(r), Some(Row::Header(_) | Row::Sub(_)))
     }
@@ -429,6 +548,12 @@ impl RowMap {
         let Some(g) = self.group_of_item(item) else {
             return item;
         };
+        if self.kind(g) & HIDDEN != 0 {
+            return self.first[self.top_of(g)];
+        }
+        if self.kind(g) & CLOSED_SUB != 0 {
+            return self.first[g] + usize::from(self.is_headed(g));
+        }
         self.first[g] + self.heads(g) + (item - self.starts[g])
     }
 
@@ -441,9 +566,13 @@ impl RowMap {
     /// The header rows right above `item`: 2 for the first item of a group and of its first
     /// subgroup, 1 under one header, 0 for any other item.
     pub fn heads_above(&self, item: usize) -> usize {
-        self.starts
-            .binary_search(&item)
-            .map_or(0, |g| self.heads(g))
+        self.starts.binary_search(&item).map_or(0, |g| {
+            if self.item_visible(item) {
+                self.heads(g)
+            } else {
+                0
+            }
+        })
     }
 
     /// The first item of group `g`, None when there is no such group.

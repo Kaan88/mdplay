@@ -4030,3 +4030,37 @@ at 150% DPI and 60% Shadows. The p95 results were 5.63, 6.05, 5.79 and 5.69 ms.
 The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
+
+## D-190. Group playlists at two levels
+
+**2026-12-06.** Group by offers Artist, then album and Album, then disc alongside
+the existing choices. The first puts covers at the album level. The second
+keeps one cover across the album and suppresses the disc header for a single
+disc run. The shim formats both keys from one metadata read and marks run
+starts and blank keys. D-018's worker threshold and D-060's blank headers
+still apply.
+
+## D-191. Give the grouping keys and header labels separate title-format scripts
+
+**2026-12-06.** Custom grouping opens an editor seeded from the current preset
+or the saved custom scripts. Apply writes the draft to the existing view
+configuration. Cancel discards it. Each level can fall back to displaying
+its key, and the subgroup key is optional. Header text and cover identity
+have separate caches when the display script differs from the key or when
+a subgroup's cover depends on both levels.
+
+## D-192. Put a disclosure on each visible group header
+
+**2026-12-06.** A disclosure click toggles a group or subgroup. The header text
+keeps its selection and playback commands. Left and Right act around the
+focused track. Explicit track reveals open enclosing groups. Child folds
+survive closing and opening a parent. Folds last for the current playlist
+structure and grouping keys.
+
+## D-193. Keep folding and title formatting outside playlist paint
+
+**2026-12-06.** Row offsets and art padding change on a fold or a map rebuild.
+The painter uses visible row lookups to skip folded runs. The playlist reads
+selection and formats only visible item ranges and visible headers, with the
+existing cached cover lookup for the playing track. Header-only script edits
+reuse the current grouping map.

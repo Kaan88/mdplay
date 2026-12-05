@@ -813,6 +813,9 @@ impl App {
         }
         match kind {
             host::EV_PLAYLIST => {
+                if value != host::EV_PLAYLIST_INFO {
+                    self.playlist.reset_folds();
+                }
                 if value != host::EV_PLAYLIST_INFO && self.playlist.scrollbar_cancel_hold() {
                     self.pressed = Hit::None;
                     self.dirty = true;
@@ -1493,6 +1496,12 @@ impl App {
                     if out.scrolled {
                         self.reload_playlist();
                     } else if !out.over
+                        && let Some(header) = self.playlist.disclosure_at(r, x, y)
+                    {
+                        self.pressed = Hit::None;
+                        self.playlist.toggle_header(header);
+                        self.reload_playlist();
+                    } else if !out.over
                         && let Some(row) = self.playlist.row_at(r, x, y)
                     {
                         self.select_row(row);
@@ -1512,11 +1521,19 @@ impl App {
 
     /// A double click: the second press (which selects as any click does), then play the row.
     pub fn double_click(&mut self, px: i32, py: i32) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if !self.editing
+            && !self.popup_open()
+            && self
+                .playlist_rect()
+                .is_some_and(|r| self.playlist.disclosure_at(r, x, y).is_some())
+        {
+            return;
+        }
         self.mouse_down(px, py);
         if self.editing {
             return;
         }
-        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         if self.pressed != Hit::Playlist {
             // MOCKUP: a double click on the knob puts it back at 0 dB.
             if self.pressed == Hit::Volume && self.ex.knob.reset() {

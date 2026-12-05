@@ -873,55 +873,54 @@ shows until the next press or structural playlist change. A structural `MDP_EV_P
 arrow. A right press and release on the header opens its menu on `ctx` (`head_menu`, its own
 `MenuKey::Head`): Sort by <column> either way, Group by.
 
-**Groups.** The key and header script is the grouping's (D-059, `Grouping::script`): Artist /
-album by default, `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']'
-]%album%)`, or Album, Artist, Directory, Date; None asks for no groups. It is read from its own
-configuration key at `App::new`, before the first load, and changed from the header's menu or the
-layout menu (`App::set_grouping`: saved, header texts dropped, groups asked again, the rows drawn
-flat while the new key's build is pending on the worker, `regrouping`). The text is read one byte
-past its limit so a longer one is refused whole, and an unknown `group` value is written back.
-**For the owner:** a cover is keyed by its header's text (D-021), and fetched from the group's
-first item, so under Artist or Date grouping a group's cover is its first item's album's, and two
-groups with the same key (the same artist apart, the same year) share one cover. The shim
-answers the start items and, per group, whether its key formatted empty (`pl_groups`); `RowMap`
-turns them into rows: a header row above each start but a blank group's (D-060: no header, no
-pads; a map of blank groups only is flat), and `row(r)`, `row_of(item)` and
-`is_start(item)` each a binary search, so nothing is per item (100 000 items in 8 000 albums is
-64 KB of starts). A header row is `ROW_H` like an item row, so the scroll limit, the scrollbar and
-hit testing count rows and stay uniform. A map that is not valid (not from 0, not strictly
-ascending, past the end) is refused and the view is flat, and a map built for another item count
-is never used. The groups are asked for only when stale: after `MDP_EV_PLAYLIST` (`invalidate`,
-which also drops the cells and headers), after `MDP_EV_GROUPS` (`groups_changed`, which keeps the
-cells), or when a load finds the count moved without an event. `Ready` installs the map; `Pending`
-keeps the current map while the item count is unchanged (its headers re-formatted for the new
-items) and is flat otherwise; `Off` is flat. Either way nothing is asked again until the next event,
-so nothing polls while a build runs (D-011).
+**Groups** (D-059, D-060, D-190 to D-193). The column header and layout menus share
+the Group by choices. Artist / album is the default. Artist, then album has one
+artist header and an album header for each album, with art at the album level.
+Album, then disc keeps art at the album level and shows subheaders for albums
+split into several disc runs. A blank key suppresses its header. A view with
+no visible groups uses the flat list.
 
-In the shim, a build on the main thread runs inside the call for up to 2000 items
-(`g_sync_max`); above that the handles are snapshotted and the keys are computed on a
-below-normal `fb2k::splitTask` worker, whose result is installed through `fb2k::inMainThread` only
-if its generation is still current, and announced with `MDP_EV_GROUPS`. Both paths read infos with
-`metadb_v2::queryMulti_` in chunks of 4096 (an abort check between chunks), falling back to
-`get_info_ref` per item when `metadb_v2` is absent, hash each key with FNV-1a 64 into its index
-(infos arrive in any order; an empty key is exactly 0, `group_key_value`), and take a start
-wherever a key differs from the one before, with a blank byte per group (`group_blanks`). Both go
-through `group_fsm`: a full change aborts a running build; an info-only change while one runs lets
-it finish and its completion asks again, so a burst of `on_items_modified` costs one rebuild. A
-record whose info is not loaded yet is keyed against empty info, and the `on_items_modified` that
-follows its read regroups it.
+Custom grouping edits a separate key and header script for each level. Tracks
+with equal adjacent keys share a run. Empty header scripts use their key text,
+and an empty subgroup key leaves one level. Applying stores the scripts in
+the existing view configuration. The draft uses one toolkit FieldInput per
+field and is seeded from the current preset until a custom configuration has
+been saved. Headers and covers use separate cached keys when custom label text
+or repeated album names could otherwise combine cover entries.
 
+The shim evaluates both grouping scripts against the same metadata read.
+A change in either key starts a run. The returned flags say whether it starts a
+top-level group and whether either key is empty. Foobar2000 formats metadata
+in batches with the existing fallback for older versions. Above 2,000 items
+the work uses the existing abortable worker and generation checks. A failed
+subgroup script behaves like empty subgroup keys. When a new grouping is
+pending, the view uses flat rows until its runs arrive. Grouping is event-driven.
+
+A header's disclosure toggles its body. The header text keeps selection and
+double-click playback behaviour. Left and Right fold or unfold around the
+focused track, and explicitly revealing a hidden track opens its ancestors.
+Closing a parent keeps child folds for when the parent reopens. Fold state
+follows the current run structure and resets after switching playlists,
+reordering, inserting or removing tracks, or changing grouping keys.
+
+RowMap holds visible row offsets and cover padding per run. Toggling
+recomputes offsets once. Hit testing and painting look up visible runs by
+binary search, skipping collapsed rows. Selection flags are read in contiguous
+visible item ranges. Formatting and cover requests happen before painting,
+at load or reveal time. Paint reads cached cells, headers and thumbnails.
 **Installing a new map** keeps the item at the top of the window where it was: the anchor is the
 top row's item (for a header, its group's first item), clamped to the new count, and the scroll
-moves by the headers that came or went above it. When the anchor is the first item of its album and
+moves by the headers that came or went above it. If the visible anchor was a header, its
+replacement header stays at the top. When the anchor is the first item of its album and
 had no header above it, the new header becomes the top row, so groups that arrive under a view at
 the top do not hide the first header above the window.
 
 **Virtualised.** `load(rect)` asks for the item count, the focus and the playing item, then for the
 selection of the items whose rows a view of `rect` shows — `visible_rows` turns the scroll offset
 and the height into a `(first, count)` window of rows (19 at 1100x700), and the row map turns that
-into the item range and the groups whose headers are in it. Only those are formatted: one
+into visible item ranges and their headers. Only those are formatted: one
 `pl_format_row` call per new item with the four text scripts, one `pl_group_text` per new header.
-Cells and headers are kept in two maps capped at 256 entries each, so scrolling back costs no host
+Each cache is trimmed against a 256-entry limit, so scrolling back costs no host
 call; each map is trimmed *before* a window is formatted, keeping the rows about to be drawn, so a
 long scroll never blanks the rows on screen. A row the host could not answer is kept blank and not
 asked for again until the playlist changes. If the selection read's item count differs from

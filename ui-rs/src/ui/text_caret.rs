@@ -13,6 +13,7 @@ enum Field {
     /// A saved layout's name in Layout Editing Mode's banner (D-070).
     Name,
     Look(u32),
+    Group(usize),
     Hex,
 }
 
@@ -29,6 +30,9 @@ impl App {
     fn caret_field(&self) -> Option<Field> {
         if !self.caret.window {
             return None;
+        }
+        if let Some(form) = &self.group_form {
+            return (!form.menu_open()).then_some(Field::Group(form.focus));
         }
         if let Some(f) = &self.look_form {
             if self.look_text_menu.is_some() {

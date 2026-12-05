@@ -1,6 +1,6 @@
 # State
 
-`mdplay-shadowscroll` includes `main` at `885bb13`. The x64 foobar2000 UI
+`mdplay-groups` includes `main` at `84e67b1`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -10,7 +10,9 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 ## Interface
 
 - Playlists support virtual rows, groups, art, sorting, editing, selection and
-  queue marks, tabs and a manager. The playlist's own Remove uses danger ink
+  queue marks, tabs and a manager. Group by adds artist then album, album then disc,
+  and an editor for custom title-format keys and labels. Disclosures collapse either
+  level, and rendering uses only visible rows and cached strings (D-190 to D-193). The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
   names have undo and redo (D-157). Accepting an unchanged automatic tab title
@@ -49,7 +51,25 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Both Rust workspaces passed formatting, release Clippy with warnings denied,
+- Playlist grouping passed Windows fmt and Clippy in both workspaces, 1,361
+  component tests, 376 mockup tests, the shim tests, the component build and
+  DLL import check, and all 282 shots. Posted input in the off-screen foobar2000
+  testbed exercised both disclosure levels and kept an album closed after its
+  artist reopened. Custom scripts formatted both header levels after restart.
+  All 21 grouping regression tests and the shim subgroup test failed with their
+  corresponding fixes reverted.
+- At 100,000 tracks, the warm scrollbar paint maximum across 100% and 150%
+  went from 4.89 ms to 3.19 ms. The nested fixture peaked at 1.44 ms at 100%
+  and 2.83 ms at 150% across expanded and folded samples. These time the
+  software paint. They exclude the native GDI blit.
+- On the same 100,000 tracks, three native UI-init samples went from
+  34.04–57.09 ms to 26.26–28.99 ms. Stopped private bytes above Default UI
+  were 5.7 MiB before and 6.3 MiB after. Initial stopped CPU was 16 then 78 ms
+  per 60 s. With a longer settle both builds used 0 ms stopped and minimized.
+  Paused CPU was 63 then 0 ms per 60 s. The native custom two-level worker
+  built 25,000 runs in 42.99 ms and displayed both scripted header levels.
+
+Before grouping, both Rust workspaces passed formatting and release Clippy with warnings denied,
 and release tests (1,339 UI and 357 mockup). Shim, package build and import
 checks passed. All 275 shots match `c5a989f` pixel for pixel, and all 273 shots
 shared with the pre-merge branch still match.
@@ -123,6 +143,6 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.
-- Column editing, group collapse, external row dragging, nested splits in
+- Column editing, external row dragging, nested splits in
   tabs, repeat hosted elements and empty elements remain open. Locked playlists
   and native playlist dialogs retain the gaps in D-080 to D-088.
