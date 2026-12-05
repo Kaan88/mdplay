@@ -1,6 +1,22 @@
 use super::*;
 use crate::vispro::signal;
 
+#[test]
+fn resize_discards_untaken_columns_at_the_old_height() {
+    let mut pending = Output {
+        rows: 3,
+        columns: vec![23; 6],
+        ..Output::default()
+    };
+    let resized = Output {
+        rows: 2,
+        ..Output::default()
+    };
+    copy_into(&mut pending, &resized);
+    pending.columns.extend_from_slice(&[71, 72]);
+    assert_eq!(pending.columns, [71, 72]);
+}
+
 fn piece(samples: usize) -> Piece {
     Piece {
         samples,

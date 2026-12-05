@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 273] = [
+const NAMES: [&str; 275] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -240,6 +240,8 @@ const NAMES: [&str; 273] = [
     "spectrum-partial",
     "spectrum-psr-grid",
     "spectrum-note",
+    "spectrum-tap-fallback",
+    "spectrum-tap-late",
     "spectrogram",
     "spectrogram-spek",
     "spectrogram-fire",
@@ -3908,6 +3910,20 @@ fn render_every_shot() {
         true,
     );
     shot("spectrum-note", &mut a);
+    fake::with(|h| h.vis.as_mut().expect("the spectrum fixture").tap_first = true);
+    a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+    a.frame_due();
+    a.moving.clock.advance_ms(450);
+    a.frame_due();
+    shot("spectrum-tap-fallback", &mut a);
+    fake::with(|h| {
+        let stream = h.vis.as_mut().expect("the spectrum fixture");
+        stream.tap_first = false;
+        stream.tap_late = true;
+    });
+    a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+    a.frame_due();
+    shot("spectrum-tap-late", &mut a);
     // The spectrogram (D-146): 12 s of a sweep over the track, filling the plot, in each palette;
     // Light; at 150%.
     let swept = |a: &mut App| {

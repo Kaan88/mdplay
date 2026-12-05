@@ -3751,7 +3751,139 @@ D-162 recorded ten main runs at 1.855 ms median and 2.69 ms maximum. This times 
 whole-window paint and excludes the subsequent keyed blit. Would change it: a representative
 live measurement of painting and keyed presentation together.
 
-## D-166. Let Shadows reach the toolkit overlays
+## D-166. Retire obsolete tap runs, keep the first samples, and use the window's monitor
+
+**2026-12-05.** Amends the read and capture policy in D-144 and D-149. The visible pane tells
+the shim its requested source before playback starts. The playback-start hook opens the
+visualisation stream and arms the tap if it is first. The after-DSP reader uses the track or
+seek boundary when the backlog holds it, then continues by sample index. It returns the
+earliest portion first when the boundary is available and a single read cannot hold it.
+
+The main thread publishes a 2^23-float, 4096-head ring after initialization. The first active
+tap claims the writer until destruction. The reader matches chunks by track and flush
+generation and retires obsolete heads before checking how much of a chunk has played. A
+DSP rebuilt during a track has no sample-zero timestamp. Its origin is estimated once from
+the playing position, the output stream's buffered frontier and the tap's queued duration.
+This assumes that the rest of the chain preserves duration. The after-DSP stream covers
+capture while the tap clock cannot yet be established. The ring holds over five seconds at
+8 channels and 192 kHz. Its private-memory cost is recorded in STATE and is incurred once
+before-DSP capture is armed.
+
+ReplayGain follows the settings applied by the decoder. In the muted testbed, changing the
+preamp from 0 to -6 dB through the SDK left a 0.045776 raw peak in place through a seek.
+`playback_control_v3::restart` reset the stream clock without a seek callback and changed the
+raw peak to 0.022943. The reader keeps the active scale through the settings edit and the
+seek, then refreshes it on the decoder restart or the next track. The SDK exposes no
+per-chunk gain metadata.
+
+Amends D-143's channel weights. A 7.1 mask with rear and side pairs weighs the rear pair
+at 1.0 and the sides at 1.41. A 5.1 rear pair used as surrounds keeps 1.41 and LFE is excluded.
+Amends D-146 so pending columns at the old spectrogram height are discarded. Amends
+D-148 so the selected monitor is checked on window moves, including programmatic moves.
+DWM's blank phase is used on the primary display when its refresh matches. Other displays'
+mode rates set their periods. D-142's noise response is reflected in the Tilt menu.
+
+The testbed reproduced the original timing loss after seeks and mid-track re-add. With
+the fix, the first and gapless bursts were read at 0.125 s and the rebuilt clock was within
+3.3 ms on the same WAV fixture. See STATE for playback and stopped CPU, private memory
+and frame samples. Physical multi-monitor, high-rate multichannel output and Wine remain
+to be checked.
+
+## D-167. Size tap storage from the audio format and the device queue
+
+**2026-12-05.** Replaces the fixed tap ring in D-166. Each capture starts with the output's
+configured buffer duration plus 750 ms of headroom, converted to frames at the rate of the
+first decoded chunk and multiplied by its channel count. The main thread arms capture without allocating
+PCM storage. A higher-throughput format publishes a new FIFO section. If more PCM is queued
+than the current section can hold during the same run, the next section is larger and its
+capacity is kept for later chunks. A seek can open a section of the learned size while the
+reader discards the previous run. The reader drains old sections before freeing them.
+Four sections bound memory if the UI stops reading, after which one dropped chunk marks a gap.
+
+Stopping capture closes its generation, waits for any sample copy already in progress and
+releases the pending sections. No foobar2000 calls run inside that copy. The generation check
+rejects work prepared before removal or stop when a new capture has already started. The tap
+uses contiguous conversions on either side of a wrap. One tap still owns the writer end.
+
+The native visualizer allocates its UI scratch PCM at first read. The monitor's DWM phase is
+queried once visualizer frames run and the pane reuses layout bounds during a frame. Startup
+timing can report separate window, app construction, clock, drop target and window sync costs.
+
+## D-168. Compare startup timings in the same Windows launch context
+
+**2026-12-05.** The visualizer merge keeps the toolkit pin, Swash, Look and tray
+changes from D-151 to D-156 and the visualizer changes from D-166 and D-167. The
+shim suite keeps the tap regressions. The removed icon pixel test covered the
+RGBA conversion retired by the tray change.
+
+Both historical `ui_init` readings use the shim line described in CODE. The
+pin migration logged 10.27–12.36 ms on `f784805` with an empty playlist, and the
+visualizer review logged 72.22–127.95 ms with two saved items. Repeating both
+original DLLs under both Windows launch contexts with the same two-item
+playlist reproduced the timing split. Each DLL was fast under the normal
+account and slow in the managed sandbox. The split follows the launch context.
+
+A disposable `f904c6a` probe timed `Gfx::new` separately. Its 0.32–0.79 ms
+normal-account range and 66.99–122.88 ms sandbox range account for most of the
+split. The probe did not time the constructor's system calls individually. Its
+normal-account `ui_init` plus first paint exceeded 50 ms once in three runs.
+The full span to the first blit exceeded 50 ms twice. D-046 distinguishes the
+component's main-thread work from this wall span, which includes the interval
+between the shim returning and foobar2000 running the first paint. No startup
+code changed in the merge.
+
+## D-169. Use the core stream while the tap cannot deliver
+
+**2026-12-05.** Amends D-149, D-166 and D-167. The tap requests the SDK's track
+end marker so a gapless repeat of the same handle begins a new run. It remains a
+pass-through DSP and belongs first in the chain. The SDK's track mark can flush
+DSPs placed ahead of it.
+
+Every empty tap read falls back to the core stream. Both readers use one playback
+position per call and skip samples covered by the other source. The pause path
+keeps queued tap samples. When the pane is hidden the tap queue is released and
+the core stream stays open through playback to cover a later return.
+
+An output clock regression invalidates the tap clock independently of refreshing
+ReplayGain. A fresh run after a core restart can use the stream's new origin.
+A retained run or a mid-track DSP rebuild samples a stable published tail around
+the output frontier query. The origin is bounded by one potentially in-flight
+chunk and the probe's resolution. An older unadopted run can be discarded when
+its replacement is queued behind it. The reader observes the latest flush after
+each head. Consecutive seeks close together wait for the output clock to confirm
+the requested position because the SDK provides no shared seek identifier for
+the two threads.
+
+The reader checks for sustained clock divergence when DSPs follow the tap. A
+divergent run uses the core stream. PCM storage is allocated without clearing
+unused samples and is bounded at 64 MiB across sections. A run whose storage
+request exceeds that limit also uses the core stream. The 5 s buffer at eight
+channels and 192 kHz still fits. The pure tests cover the retained-run clock
+reset separately from the fresh DSP paths seen in the testbed.
+
+## D-170. Keep analysis continuous through short tap fallbacks
+
+**2026-12-05.** Amends D-169. The off-screen probe showed the fallback note for
+roughly 180 ms on a seek and 400 ms on an unpause. The source changes also
+changed the analysis epoch. The note now waits 450 ms on the running frame clock,
+and the delay clears on tap recovery or when the pane stops reading. The
+wrong-position note immediately explains the risk of flushing earlier DSPs.
+
+Both sources report the transport's analysis epoch. A tap gap covered by the
+stream no longer clears analysis again at the handoff. Capture resumption
+allows 25 ms of clock skew and marked drops require sample-accurate coverage.
+A backwards output clock step within 100 ms of the read cursor waits for new samples. Seeks,
+track or format changes, larger clock resets and uncovered gaps still reset
+analysis as before.
+
+The hidden and minimized CPU samples for main and D-169 overlap. A release
+trial left the visualizer without PCM after returning to the pane until the tap
+caught up through the output queue. The core backlog therefore remains held
+while a before-DSP pane is hidden. STATE records the paired private-memory
+measurement and the accepted exception for the tap's 64 MiB PCM cap and pause
+retention.
+
+## D-171. Let Shadows reach the toolkit overlays
 
 **2026-12-05.** Extends D-026. The saved look and edits to the Shadows row set the scale
 for toolkit overlays. mdplay scopes the toolkit's process-wide setting to the part of the
@@ -3762,7 +3894,7 @@ The default 60% also applies to overlays that previously drew at full toolkit st
 
 Would change it if the toolkit exposes a setting on each painter.
 
-## D-167. Use Windows-style paging on the playlist scrollbar
+## D-172. Use Windows-style paging on the playlist scrollbar
 
 **2026-12-05.** Updates the playlist scrolling described in D-016. The owner chose
 the track paging in the toolkit's `scroll::BarPointer`. A track press pages toward the
@@ -3775,9 +3907,9 @@ and thumb drag keep the view under the user's control while their press is held.
 
 Would change it if the owner asks for a different track gesture.
 
-## D-168. Invalidate a stale scrollbar target without moving the playlist
+## D-173. Invalidate a stale scrollbar target without moving the playlist
 
-**2026-12-05.** Refines D-167. Switching playlists or changing the rows cancels the hold,
+**2026-12-05.** Refines D-172. Switching playlists or changing the rows cancels the hold,
 and mockup deactivation cancels its hold. Popup drawing drops hover on the underlying
 scrollbar. Opening the command palette drops it immediately.
 
@@ -3789,9 +3921,9 @@ therefore keeps its offset when a stale timer message arrives.
 
 Would change it if the owner wants a held track to resume paging after explicit navigation.
 
-## D-169. Keep idle hover and retain deferred metadata-only events
+## D-174. Keep idle hover and retain deferred metadata-only events
 
-**2026-12-05.** Refines D-168. A playlist update cancels a held scrollbar press when
+**2026-12-05.** Refines D-173. A playlist update cancels a held scrollbar press when
 it changes the playlist or row count. The updated bar is hit-tested against the last
 idle pointer position, so appending an item under a stationary pointer keeps the wide
 thumb where it still belongs. Leaving the viewport or transferring the pointer to a
@@ -3804,9 +3936,9 @@ as reloading the playlist leaves the row count unchanged.
 
 Would change it if the host reports a geometry change through a new event kind.
 
-## D-170. Skip shadow blending under the opaque colour picker
+## D-175. Skip shadow blending under the opaque colour picker
 
-**2026-12-05.** Refines D-166. The toolkit's stock flyout paints its shadow with
+**2026-12-05.** Refines D-171. The toolkit's stock flyout paints its shadow with
 `Painter::shadow_with`. At a scale of 1 it uses ten fast translucent fills. At a
 fractional scale `shadow_toward` evaluates and replays the ten blends for each
 pixel so the resulting darkening scales correctly. The flyout covers most of
@@ -3845,9 +3977,9 @@ Remove the workaround when the toolkit's `flyout::draw_card` calls its existing
 operation preserves the visible pixels while avoiding the same work inside the
 toolkit, with a single form pass.
 
-## D-171. Blend the stock shadow once around edit menus and the command palette
+## D-176. Blend the stock shadow once around edit menus and the command palette
 
-**2026-12-05.** Extends D-170. The palette already skips the covered interior,
+**2026-12-05.** Extends D-175. The palette already skips the covered interior,
 but the fractional shadow still evaluates the ten rounded boxes at every visible
 pixel. mdplay draws the toolkit's unscaled shadow in strips around the opaque
 interior, then interpolates the RGB result with the saved backing pixels using
@@ -3858,5 +3990,11 @@ No buffers are retained across paints. The tooltip stays on the stock path.
 
 The off-screen test compares the two draws with mixed RGB and alpha, an offset,
 clipping and fractional DPI. The 121-frame overlay benchmark gates the 150% p95.
+On the merge with `885bb13`, the edit menu went from 7.91 to 5.68 ms median
+and 8.92 to 5.99 ms p95. The palette went from 6.05 to 4.04 ms median and
+6.36 to 4.51 ms p95. Main's medians were 5.82 and 3.43 ms, respectively.
+Both cases pass with the fix and fail the comparison when reverted, which
+requires a median within 1 ms of main and p95 below 8 ms. The optimization
+preserves all 273 shared shot pixels.
 Remove the app compositing when the toolkit's covered shadow draw has a fast
 fractional blend and the stock menu card uses it before the frame.

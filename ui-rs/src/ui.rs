@@ -2238,6 +2238,7 @@ impl App {
         self.moving.anim_next = self.moving.anim.end_frame();
         self.moving.anim_busy = self.moving.anim_next.is_some();
         // The spectrum's frames ride the same timer (D-040); its stream goes when it is not shown.
+        self.vis_prepare(&solved);
         let vis_next = self.vis_next();
         if vis_next.is_none() {
             self.vis_rest();

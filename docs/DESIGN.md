@@ -160,7 +160,7 @@ foobar2000.exe's manifest. Only 100% has been seen on a real display.
 paused, and the window is visible and not minimized; it stops it otherwise. The tick re-reads the
 position; between reads the bar runs on by itself (D-043, "Motion" below). The window's other
 timers are one-shots for submenu dwell, the next frame, a tooltip's wait (D-064) and a held
-scrollbar track's next page (D-167). Each is armed while its deadline is pending.
+scrollbar track's next page (D-172). Each is armed while its deadline is pending.
 
 **Test mode:** `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with
 `SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow`, and neither reads nor writes the saved
@@ -274,7 +274,7 @@ prototype.
   number and title are in the accent, the title semibold (`playlist::cell_style`), with no ▶;
   numbers and durations are muted; the focus frame is at 55% and left off a selected row.
 - **Shadows** follow the Look setting when the saved look loads and when the open form
-  changes (D-166). Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
+  changes (D-171). Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
   strengths and the light-scheme factor where used. The painter applies the toolkit scale
   to the command palette, Look form, field edit menus and tooltips. The Look card passes
   a strength of 1 through 100%, and passes the full strength above 100% for imported settings
@@ -285,11 +285,11 @@ prototype.
   into disjoint areas and skips shadow blending inside the opaque part of the picker.
   The border, rounded ends, and surrounding shadow use the normal toolkit path. If the
   picker moves during layout, the exposed area gets the normal shadow for that frame
-  (D-170). Text-field edit menus and the command palette use the toolkit's fast
+  (D-175). Text-field edit menus and the command palette use the toolkit's fast
   full-strength shadow on the visible strips. mdplay interpolates those pixels toward
   the original background and lets the toolkit draw the card contents with shadows
   disabled. When the palette's edit menu overlaps the card, its bounds are redrawn from
-  the original backing pixels with both shadows in toolkit order (D-171).
+  the original backing pixels with both shadows in toolkit order (D-176).
 - **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
   ☰ menu, the playlist's cascade and the layout menu alike, with the shared soft shadow on
   (`soft_shadow`, the prototype's popup shadow, D-026) and 11 px separators; their labels are 13 px
@@ -966,14 +966,14 @@ selection, selects that item, focuses it and makes foobar2000 show it; a double-
 the pointer is on the scrollbar, which scrolls and plays nothing. A press on a header row selects
 its album (`header_at`; Shift adds it, Ctrl toggles it) and a double click plays its first item
 (D-086, below); `row_at` still answers the *item* at a point, none on a header. The wheel
-moves three rows a notch. The scrollbar uses `scroll::BarPointer` (D-167). It preserves the
+moves three rows a notch. The scrollbar uses `scroll::BarPointer` (D-172). It preserves the
 thumb's grab point and moves the playlist in f64 logical pixels. A track press moves one page
 and repeats after 200 ms, then every 50 ms, while the pointer remains beyond the thumb in the
 direction pressed. The Win32 loop arms a one-shot timer for that deadline. Release, capture
 loss, deactivation or hiding ends the hold. A structural playlist event or a change in the
 track or row count invalidates a grab. Once the updated rows are loaded, the playlist
 rechecks the last idle pointer position against the current scrollbar. Deferred metadata-only
-changes retain their classification unless a structural playlist event is pending (D-169).
+changes retain their classification unless a structural playlist event is pending (D-174).
 A wheel scroll or playlist navigation key gives the
 new offset priority over the old track target. The press stays held until release, with
 repeat suspended for that press. Popup drawing clears underlying scrollbar hover. The
@@ -1636,32 +1636,55 @@ foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
 
 ## The visualizer
 
-D-141 to D-149 (D-040's look and motion stand as its default style). The analysis is
+D-141 to D-150, D-166 to D-167 and D-169 to D-170. D-040 supplies the default look and motion. The analysis is
 `ui-rs/src/vispro/` (pure); the pane is `spectrum.rs` (the levels and their motion),
 `spectrum/view.rs` (the views), `spectrum/spectrogram.rs`, `spectrum/settings.rs`; the window's
 side is `ui/vis.rs` (when it reads and paints) and `ui/vismenu.rs` (its menu and hover); the
 shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the tap).
 
-- **The read** (`host::vis_pcm`, `mdp_host_vis_pcm`): each frame while the pane shows and it
-  plays, the audio heard since the last read, as interleaved floats with its rate, channels,
-  channel mask, a track counter, an epoch (a seek, a stop, a restart), a gap flag, the track's
-  time at the first frame and the ReplayGain scale that was divided out. After DSP it is
-  foobar2000's visualisation stream read by sample-exact times from the last read's end
-  (`pure.h` `vis_plan`: a restart 0.2 s back, a gap past 2.5 s, the cap). Before DSP it is the
-  tap's ring (`read_tap`), each chunk held until the playing position reaches it (`tap_clock`:
-  a flush's run from the seek told, a start's or a gapless track's from 0 once the new track is
-  told); the tap is used when it is first in the chain and running (the chain read at most once
-  a second), the stream otherwise, with `MDP_VIS_TAP_LATE` when it is in the chain but not first.
-  The play callbacks (`host.cpp`) tell `vis.cpp` of new tracks (ReplayGain scale read then, "by
-  playback order" resolved by the order's name), seeks and stops.
-- **The tap** (`tap.cpp`, "mdplay tap"): returns every chunk untouched; while a read before DSP
-  happened in the last 2 s it copies the chunk into `g_tap_ring` (2^20 floats, 1024 heads, made
-  at the first such read) with its run (epoch, reason), its frames since the run began and the
-  track's ReplayGain scale; a chunk with no room is dropped and the next marked a gap.
-- **The worker** (`vispro/worker.rs`): one thread, started at the first read, parked while
+- **The read** (`host::vis_pcm`, `mdp_host_vis_pcm`): while the pane plays, returns interleaved
+  floats with format, track, epoch, gap, first-frame track time and the ReplayGain scale divided
+  out. The pane tells the shim its source before playback starts. After DSP the playback-start
+  hook opens the core stream before output fills. At the start of each track or seek the reader
+  tries the segment boundary and catches up from there in ABI-sized pieces while the backlog is
+  available. Later reads continue by sample index. A missing interval falls back to the newest
+  0.2 s and marks a gap.
+- **The tap** (`tap.cpp`) passes audio through and is placed first by the owner. The main thread
+  arms capture with the device's configured buffer duration. The first active tap instance owns
+  the writer and allocates PCM storage on its first chunk using the rate and channel count plus
+  750 ms of headroom. A larger format or pressure from a deeper device queue opens a new section.
+  The reader drains each sealed section in order and releases it. Further sections use the
+  capacity learned for that capture. Across sections there is a 64 MiB limit on PCM storage.
+  The playback thread initializes only samples it copies. If a run hits the limit, the pane
+  uses the core stream. A new run or format can try again. At stop or tap removal the main
+  thread closes the capture generation and waits for an in-flight copy before freeing its
+  storage. A packet prepared for a previous generation is rejected.
+- Each published chunk carries its track identity, run, time in that run, format and ReplayGain
+  scale. The DSP requests track-end markers to distinguish consecutive plays of the same file.
+  The reader discards obsolete heads and holds each current chunk until playback reaches it.
+  It refreshes the flush epoch for each head. For closely spaced seeks it waits for the stream
+  clock to confirm the new position before anchoring the latest flush. An output clock reset
+  independently invalidates the tap clock. A fresh DSP can use the new stream origin. A retained
+  run or mid-track rebuild uses the output frontier, allowing for one in-flight chunk. Sustained
+  clock drift with DSPs after the tap sends that run to the core stream.
+- **Fallback**: every empty tap read tries the core stream. Both reads use the same playhead
+  snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
+  PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
+  playback, so the pane can read after DSP until the tap has caught up. Both sources share the
+  transport's analysis epoch. A short output-clock wobble waits for the next unread sample.
+  The pane shows “After DSP: mdplay tap audio unavailable” after 450 ms of fallback, using its
+  running frame times. The wrong-position note appears immediately and warns that the SDK's
+  track mark can flush DSPs ahead of the tap and affect gapless playback.
+- **ReplayGain**: the reader holds the gain in effect for the current decoder. It refreshes
+  on a new track or when the core stream clock resets on a playback restart. Ordinary seeks
+  preserve the decoder's gain. A mid-track DSP edit keeps it too. The core stream has no
+  per-chunk gain metadata.
+- **The worker** (`vispro/worker.rs`): the pane allocates its PCM scratch space at the first read.
+  One thread starts at the first audio, parked while
   nothing comes, its loop under `catch_unwind`; `push` copies a read into its inbox (a second at
   most waiting, else a gap), `take` copies out the latest output and appends the spectrogram's
-  columns. `Worker::inline` runs the engine on the caller's thread (tests, shots).
+  columns. A change in column height discards pending columns at the old height.
+  `Worker::inline` runs the engine on the caller's thread (tests, shots).
 - **The engine** (`vispro/engine.rs`): per channel a history of the transform's length (8192 at
   48 kHz by default, doubled at 88.2/96 and 176.4/192, `fft_size`); an analysis every
   `rate / analyses` samples by a fractional counter (60 a second by default): periodic Hann,
@@ -1674,7 +1697,8 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   starts everything again; a new track starts the meter; a new epoch or a gap empties the history
   and marks the meter partial.
 - **The meter** (`vispro/loudness.rs`): BS.1770-4 K weighting at any rate, channel weights from
-  the mask, 10 ms sub-blocks into a ring of 300; M over the last 40 and S over the last 300 at
+  the mask (1.41 for side surrounds and for the 5.1 surround pair, 1.0 for the 7.1 backs),
+  10 ms sub-blocks into a ring of 300; M over the last 40 and S over the last 300 at
   each; a gating block every 10 into a 0.1 LU histogram (count and energy), an S value every 10
   into a 0.05 LU one; integrated with the -70 and -10 LU gates, LRA as Tech 3342 from the second;
   M max, S max, the true peak (`truepeak.rs`, a polyphase interpolator, 4x to 88.2 kHz, 2x to
@@ -1684,14 +1708,16 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   or the L and R peaks; `step_with` moves them with the settings' motion (D-040's by default).
 - **The frames** (`App::vis_next`, `vis_frame`): due at the display's period or the cap's
   (`capped_period`), aimed 1.5 ms before DWM's next vertical blank when the window's monitor runs
-  at DWM's rate (`on_grid`, the grid set by `win.rs` `sync_period` and read again every 5 s while
-  frames run); a frame earlier than half the display's period before is not a step. Each step
+  at DWM's rate and is the primary display (`on_grid`). Other monitors use their mode's refresh
+  rate with no DWM phase. Window moves and display changes refresh the selected monitor. The
+  primary's grid is first read when the visualizer is running and refreshed every 5 s. A frame
+  earlier than half the display's period before is ignored. Each step
   reads, takes the output, lays new columns into the spectrogram's picture (`vis_picture`: its
   size follows the plot in device pixels and the analysis its rows), refreshes the figures shown
   at most every 100 ms (`READOUT_EVERY`), and works out what changed (`view::changed`: the bars
   that moved between their lowest and highest tops and caps, the column, the plot when the
   picture changed, the pane when the note changed). With nothing changed it paints nothing and
-  asks for the next frame itself. At rest the frames stop and the stream is let go.
+  asks for the next frame itself. At rest the frames stop. Playback stop releases both sources.
 - **The pane alone** (`vis_alone`, `paint_vis`): as D-040's, but clipped to what changed, out to
   whole device pixels (`vis_paint_rect`), and only that is sent (`vis_dirty_px`).
 - **The drawing** (`view::paint_pane`): the page; the canvas 16 px in, 10 down (the prototype's);

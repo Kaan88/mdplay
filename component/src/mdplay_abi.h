@@ -431,6 +431,7 @@ int32_t mdp_host_dui_owns(void* wnd);
 #define MDP_VIS_TAP        2u          // flags: these frames came from the tap (before the DSP chain)
 #define MDP_VIS_TAP_LIVE   4u          // flags: the tap is first in the chain and running
 #define MDP_VIS_TAP_LATE   8u          // flags: the tap is in the chain, not first
+#define MDP_VIS_TAP_FIRST  16u         // flags: the tap is first but this read fell back
 
 // What a read of the audio heard gives with its frames.
 typedef struct mdp_vis_pcm {
@@ -446,14 +447,14 @@ typedef struct mdp_vis_pcm {
 } mdp_vis_pcm;
 
 // Main thread. The audio heard since the last call, from `source` (MDP_VIS_*_DSP; the tap's falls
-// back to the stream when the tap is not live), interleaved floats into `out` (`cap` samples at most:
-// the newest whole frames that fit, and a gap marked), with the track's ReplayGain scale divided out
-// (the owner's loudness is before ReplayGain). foobar2000's stream is made at the first call. The
+// back to the stream when the tap is not live), interleaved floats into `out` (at most `cap`
+// samples), with ReplayGain divided out. A missed interval is marked as a gap. The
 // frames written (0 with nothing new: stopped, paused, just started), `info` filled whenever it is
 // not NULL; -1 for a NULL `out` or cap <= 0.
 int32_t mdp_host_vis_pcm(float* out, int32_t cap, int32_t source, mdp_vis_pcm* info);
-// Main thread. The stream let go (the visualizer is not shown): foobar2000 stops keeping data for
-// it, and the tap stops copying.
+// Main thread. Remember the visible pane's source before playback starts; -1 means hidden.
+void    mdp_host_vis_prepare(int32_t source);
+// Main thread. Close the pane's reader. A before-DSP pane can retain queued audio for resume.
 void    mdp_host_vis_close(void);
 
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------

@@ -102,18 +102,20 @@ pub mod mask {
 }
 
 /// Each channel's weight for `channels` in the order of `mask`'s bits: 1.41 for the surrounds
-/// (back and side left and right), 0 for the LFE, 1 for every other. A mask that does not name
+/// (side left and right, or the back pair used as surrounds in 5.1), 0 for the LFE, 1 for every other. A mask that does not name
 /// `channels` channels weighs each 1, as BS.1770 does mono and stereo.
 pub fn weights(channels: usize, chmask: u32) -> Vec<f64> {
     if chmask.count_ones() as usize != channels {
         return vec![1.0; channels];
     }
+    let has_sides = chmask & (mask::SIDE_LEFT | mask::SIDE_RIGHT) != 0;
     (0..32)
         .map(|b| 1u32 << b)
         .filter(|bit| chmask & bit != 0)
         .map(|bit| match bit {
             mask::LFE => 0.0,
-            mask::BACK_LEFT | mask::BACK_RIGHT | mask::SIDE_LEFT | mask::SIDE_RIGHT => 1.41,
+            mask::SIDE_LEFT | mask::SIDE_RIGHT => 1.41,
+            mask::BACK_LEFT | mask::BACK_RIGHT if !has_sides => 1.41,
             _ => 1.0,
         })
         .collect()

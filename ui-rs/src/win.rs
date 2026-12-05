@@ -1490,38 +1490,43 @@ fn dwm_timing() -> Option<(f64, Option<(Instant, Duration)>)> {
 
 /// The refresh rate of the monitor the window is on, from its display mode (whole Hz); None
 /// where it cannot be read.
-fn monitor_hz(hwnd: HWND) -> Option<f64> {
+fn monitor_hz(mon: HMONITOR) -> (Option<f64>, bool) {
     use windows_sys::Win32::Graphics::Gdi::{
-        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsExW, GetMonitorInfoW,
-        MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsExW, GetMonitorInfoW, MONITORINFO,
+        MONITORINFOEXW,
     };
     unsafe {
-        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         if mon.is_null() {
-            return None;
+            return (None, false);
         }
         let mut mi: MONITORINFOEXW = std::mem::zeroed();
         mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
         if GetMonitorInfoW(mon, (&mut mi as *mut MONITORINFOEXW).cast::<MONITORINFO>()) == 0 {
-            return None;
+            return (None, false);
         }
+        let primary = mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0;
         let mut dm: DEVMODEW = std::mem::zeroed();
         dm.dmSize = size_of::<DEVMODEW>() as u16;
         if EnumDisplaySettingsExW(mi.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm, 0) == 0 {
-            return None;
+            return (None, primary);
         }
         let hz = dm.dmDisplayFrequency;
         // 0 and 1 mean the hardware's default: not a rate.
-        (hz > 1).then_some(f64::from(hz))
+        ((hz > 1).then_some(f64::from(hz)), primary)
     }
 }
 
-/// The rate the window's frames follow (D-148): the monitor the window is on, as DWM gives it
-/// exactly when that is the rate DWM composes at (then its blanks are the grid), else the
-/// monitor's whole Hz with no grid; DWM's where the monitor cannot be read.
-fn frame_timing(hwnd: HWND) -> (Option<f64>, Option<(Instant, Duration)>) {
-    let dwm = dwm_timing();
-    match (monitor_hz(hwnd), dwm) {
+/// The monitor mode supplies the frequency. DWM supplies the primary monitor's timing
+/// when the rates agree. Other displays can have a different blank phase even at the same Hz.
+fn frame_timing(
+    monitor: Option<f64>,
+    primary: bool,
+    dwm: Option<(f64, Option<(Instant, Duration)>)>,
+) -> (Option<f64>, Option<(Instant, Duration)>) {
+    if !primary {
+        return (monitor, None);
+    }
+    match (monitor, dwm) {
         (Some(m), Some((d, grid))) if (m - d).abs() < 1.5 => (Some(d), grid),
         (Some(m), _) => (Some(m), None),
         (None, Some((d, grid))) => (Some(d), grid),
@@ -1532,7 +1537,16 @@ fn frame_timing(hwnd: HWND) -> (Option<f64>, Option<(Instant, Duration)>) {
 /// The frame clock and the animator take the rate of the monitor the window is on (at least 60
 /// a second), the visualizer its blanks.
 fn sync_period(hwnd: HWND) {
-    let (hz, grid) = frame_timing(hwnd);
+    let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let (monitor, primary) = monitor_hz(mon);
+    let running = with_app(|a| a.vis_clock_running()).unwrap_or(false);
+    let dwm = if primary && running {
+        dwm_timing()
+    } else {
+        None
+    };
+    let (hz, grid) = frame_timing(monitor, primary, dwm);
+    FRAME_MONITOR.set(mon);
     let period = crate::frameclock::period(hz);
     CLOCK.with(|c| {
         if let Some(c) = c.borrow().as_ref() {
@@ -1543,23 +1557,29 @@ fn sync_period(hwnd: HWND) {
         a.set_frame_period(period);
         a.set_vis_grid(grid);
     });
-    GRID_AT.set(Some(Instant::now()));
+    GRID_AT.set(running.then(Instant::now));
 }
 
 thread_local! {
     /// When the blanks were last read: they are read again every few seconds while frames run,
     /// as DWM's and the clock's periods drift apart.
+    static FRAME_MONITOR: Cell<HMONITOR> = const { Cell::new(std::ptr::null_mut()) };
     static GRID_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
 /// Reads the blanks again when they were read more than 5 s ago.
 fn refresh_grid(hwnd: HWND) {
-    if GRID_AT
-        .get()
-        .is_none_or(|t| t.elapsed() > Duration::from_secs(5))
-    {
+    if grid_due(
+        GRID_AT.get(),
+        with_app(|a| a.vis_clock_running()).unwrap_or(false),
+        Instant::now(),
+    ) {
         sync_period(hwnd);
     }
+}
+
+fn grid_due(last: Option<Instant>, running: bool, now: Instant) -> bool {
+    running && last.is_none_or(|t| now.saturating_duration_since(t) > Duration::from_secs(5))
 }
 
 /// Starts the frame clock for a window: its frames are `WM_FRAME` posted to it.
@@ -1825,6 +1845,7 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
 }
 
 pub fn create(hook: Option<HookProc>) -> isize {
+    let entered = Instant::now();
     // The first text's font lookup on a worker, done by the first paint (D-046); `destroy`
     // joins it.
     crate::warm::start();
@@ -1887,7 +1908,9 @@ pub fn create(hook: Option<HookProc>) -> isize {
         }
 
         let (w, h) = client_size(hwnd);
+        let window_shown = Instant::now();
         APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
+        let state_loaded = Instant::now();
         // Tooltips wait the system's hover time (D-064).
         with_app(|a| a.set_tip_delay(hover_ms()));
         // Showing it activated it before the app existed: that WM_ACTIVATE found no app. The
@@ -1895,11 +1918,24 @@ pub fn create(hook: Option<HookProc>) -> isize {
         // the window inactive, and so must the backdrop.
         FOCUS.set(Some(GetForegroundWindow() == hwnd));
         start_clock(hwnd);
+        let clock_started = Instant::now();
         // Files and folders dragged from Explorer come as WM_DROPFILES (D-036), and while they
         // are over the window its drop target shows where they would land (D-051).
         windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         register_drop_target(hwnd);
+        let drop_registered = Instant::now();
         sync_window();
+        if host::timing_on() {
+            let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1000.0;
+            host::timing(&format!(
+                "mdplay: startup phases (ms) window {:.2}, app {:.2}, clock {:.2}, drop {:.2}, sync {:.2}",
+                ms(entered, window_shown),
+                ms(window_shown, state_loaded),
+                ms(state_loaded, clock_started),
+                ms(clock_started, drop_registered),
+                ms(drop_registered, Instant::now()),
+            ));
+        }
         // The notification area icon, when the look wants one at start, is made after `init`
         // returns (D-110).
         PostMessageW(hwnd, notify_icon::WM_TRAY, notify_icon::READY, 0);
@@ -2526,6 +2562,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             if wp as u32 == SIZE_MINIMIZED {
                 with_app(|a| a.cancel_scrollbar());
+                host::vis_prepare(None);
+                host::vis_close();
+                with_app(|a| a.vis_clear_fallback_note());
                 sync_frame(hwnd, None);
                 // Minimized by Win+M or Win+Down, which send no SC_MINIMIZE: hidden to the icon
                 // after the minimize is done, when minimize hides (D-114).
@@ -2635,6 +2674,19 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 sync_frame(hwnd, next);
             }
             Some(0)
+        }
+        WM_MOVE => {
+            let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            if FRAME_MONITOR.get() != mon {
+                sync_period(hwnd);
+                sync_frame(
+                    hwnd,
+                    with_app(|a| a.next_frame())
+                        .flatten()
+                        .filter(|_| is_visible()),
+                );
+            }
+            None
         }
         WM_DISPLAYCHANGE => {
             sync_period(hwnd);
@@ -2877,8 +2929,11 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             None
         }
         WM_SHOWWINDOW if wp == 0 => {
+            host::vis_prepare(None);
+            host::vis_close();
             with_app(|a| {
                 a.cancel_scrollbar();
+                a.vis_clear_fallback_note();
                 a.set_caret_window(false);
             });
             sync_frame(hwnd, None);
@@ -5092,5 +5147,34 @@ mod tests {
         );
         assert!(take_latched().is_empty(), "the latched event was delivered");
         APP.with(|a| *a.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+mod visualizer_monitor_tests {
+    use super::*;
+
+    #[test]
+    fn blank_phase_is_first_read_when_visualizer_frames_run() {
+        let now = Instant::now();
+        assert!(!grid_due(None, false, now));
+        assert!(grid_due(None, true, now));
+        assert!(!grid_due(Some(now), true, now));
+        assert!(grid_due(Some(now), true, now + Duration::from_secs(6)));
+    }
+
+    #[test]
+    fn equal_refresh_rates_do_not_share_the_primarys_blank_phase() {
+        let grid = Some((Instant::now(), Duration::from_micros(6945)));
+        let primary = Some((143.98, grid));
+        assert_eq!(
+            frame_timing(Some(144.0), true, primary),
+            (Some(143.98), grid)
+        );
+        assert_eq!(
+            frame_timing(Some(144.0), false, primary),
+            (Some(144.0), None)
+        );
+        assert_eq!(frame_timing(Some(60.0), false, primary), (Some(60.0), None));
     }
 }

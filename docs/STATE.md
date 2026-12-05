@@ -1,108 +1,118 @@
 # State
 
-`mdplay-shadowscroll` includes `main` at `019b5db`. Both Rust workspaces pin the
-toolkit at `487c9bf8` and use Swash glyph coverage. The component uses direct
-`windows-sys` 0.61.2 and presents a software bitmap with GDI.
-[CODE.md](CODE.md) maps the code, [DESIGN.md](DESIGN.md) describes the interface,
-and [DECISIONS.md](DECISIONS.md) records its decisions.
+`mdplay-shadowscroll` includes `main` at `885bb13`. The x64 foobar2000 UI
+paints a software bitmap in Rust and presents it through GDI. The C++ shim
+delegates playback, DSP, playlists, library, title formatting, shortcuts and
+hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
+at `487c9bf8` and use Swash. The native UI uses `windows-sys` 0.61.2.
+See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
-## Current component
+## Interface
 
-- The C++ shim registers foobar2000's `user_interface_v3`. The Rust static
-  library paints the UI, and foobar2000 owns playback, playlists, the library
-  and host commands. Win32 messages drive repaint, status, and one-shot deadlines.
-- The playlist supports virtual rows, groups and covers, sorting and grouping,
-  selection and queue marks, editing, reorder and file drops. The playlist
-  menu's own Remove uses danger ink (D-158). Host rows keep their own appearance.
-- The playlist scrollbar uses `BarPointer` with f64 offsets and Windows-style
-  track paging (D-167). A structural playlist event or changed row count
-  cancels a hold. Wheel or keyboard navigation supersedes the pending repeat,
-  and an idle pointer is hit-tested again after a row update (D-168 to D-169).
-  The component and mockup latches preserve a deferred metadata-only event when
-  no structural event is pending.
-- Playlist, saved-layout and layout-tab name fields support undo and redo
-  (D-157). Accepting an unchanged automatic tab title leaves it automatic,
-  clears earlier validation errors and accepts long host-supplied titles
-  (D-161, D-164). Layout editing, saved layouts, hosted elements, keyboard tab
-  navigation and the command palette remain available.
-- The Look form sets schemes, accent, corners, shadows, motion, caption,
-  backdrop, toolbar and status text. Shadows reach the colour picker, field
-  menus, palette and tips (D-166). The picker skips the shadow work underneath
-  its opaque fill at fractional strengths (D-170). Field edit menus and the
-  command palette also skip covered work and use the toolkit's full-strength
-  shadow to compose the visible strips (D-171). The mockup uses separate
-  style presets and the toolkit's default overlay shadow scale.
-- Cards retain backdrop coverage through shadowed and partially covered
-  corner pixels. The layout-editing banner stays opaque, and a frosted
-  art pane inside a tab card keeps the bars key at its lower corners
-  (D-159, D-160, D-163).
-- The tray can appear always or while hidden. It controls playback and window
-  visibility, and restores a hidden window if the icon is lost. A failed add
-  starts a 10-second backoff with one immediate retry after a pending Explorer
-  restart (D-152, D-155).
-- The visualizer supports spectrum, spectrogram, loudness and peaks at display
-  frame timing. The optional `mdplay tap` reads before DSP when first in the
-  chain (D-141 to D-150).
+- Playlists support virtual rows, groups, art, sorting, editing, selection and
+  queue marks, tabs and a manager. The playlist's own Remove uses danger ink
+  (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
+  panes, hosted elements and locked dividers. Playlist, saved-layout and tab
+  names have undo and redo (D-157). Accepting an unchanged automatic tab title
+  leaves it automatic, clears errors and accepts long host titles (D-161/D-164).
+- The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
+  repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
+  changes. Wheel or keyboard navigation disarms the repeat. A row update
+  rechecks idle hover, and deferred metadata-only events preserve a valid hold
+  (D-172 to D-174).
+- The Look form's Shadows setting reaches the colour picker, field edit menus,
+  command palette and tips. The picker skips shadow work under its fill.
+  Field menus and the palette draw the legacy shadow only on the visible strips
+  and blend toward it at the requested scale (D-171, D-175, D-176). The mockup
+  uses its own presets and the toolkit's default overlay shadow scale.
+- Cards retain the backdrop through shadowed and antialiased corners. The
+  layout-editing banner stays opaque, and art below a tab strip keeps the bars
+  key at its lower corners (D-159, D-160, D-163).
+- The toolkit owns the tray. If its icon disappears, mdplay restores the
+  hidden window. A failed add starts a 10-second backoff with one immediate
+  retry after a pending Explorer restart (D-152, D-155).
 
-## Verification
+## Visualizer
 
-The release build passed formatting and Clippy with warnings denied in both
-workspaces, all 1,325 ui-rs tests, all 355 mockup tests, the shim checks, and the
-DLL import check. The picker clip test compares the whole form against a single
-toolkit draw at 100%, 125% and 150% DPI, including the first frame after resize.
-All 273 shots match the pre-fix branch pixel for pixel. Against main's 268 shots,
-244 match, 24 have the intended shadow changes, and five are new.
+- Spectrum draws bars or a spectrogram with loudness or peaks. The optional
+  first-in-chain tap distinguishes same-file gapless repeats, retires stale
+  runs after seeks and track changes, and follows the clock through restart
+  or device reopen. ReplayGain follows the decoder, channel masks set BS.1770
+  weights, resize discards old-height columns, and pacing follows the window's
+  monitor (D-141 to D-150, D-166, D-169).
+- Empty tap reads fall back to the core stream. Both sources share one analysis
+  epoch and playhead snapshot. The fallback note waits 450 ms, and the wrong-
+  position note warns about flushing earlier DSPs and gapless playback.
+  Capture sizes the queue to the device buffer and format with a 64 MiB PCM
+  cap. Pause retains tap PCM, hiding frees it and keeps the core backlog,
+  and stop frees both (D-167, D-169, D-170).
 
-The Shadows branch previously verified all 256 original states at 0% against
-a shadow-free reference and at 100% against the original rendering. Pixel
-samples for the tip, field edit menu, picker and command palette checked
-single scaling at 60%. Regression probes covered track paging, timer
-cancellation, playlist changes while held, stationary hover, and the
-precedence of deferred structural events over metadata-only events.
+## Verification and budgets
 
-## Budgets
+Both Rust workspaces passed formatting, release Clippy with warnings denied,
+and release tests (1,334 UI and 357 mockup). Shim, package build and import
+checks passed. All 273 shared shots match the pre-merge branch pixel for pixel.
+Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
+differences are overlay shadows. Five new shots cover Shadows at zero and
+scrollbar hover and repeat.
 
-Main's ten-run warm backdrop-card sample measured a 2.06 ms median and 3.54 ms
-maximum before the keyed blit (D-165). The merged shot runner continues to
-time whole-window paint and the 100,000-track paging and drag fixtures.
-The stopped frame measured 0.83 ms on both main and the merge. The standard
-150% frame measured 1.84 ms on main and 1.83 ms on the merge. On the merge
-rerun, warm 100,000-track paging took 0.93 ms median and 1.36 ms maximum at
-100%, and 2.03/3.11 ms at 150%. Dragging took 0.92/1.06 ms at 100% and
-2.06/2.93 ms at 150%. Each used 20 frames. The default 150% picker now paints
-in 7.13 ms median and 7.73 ms maximum, down from 11.76 ms median and close to
-main's 6.61 ms median (D-170). The same 8 ms median gate fails on the build
-with the optimization reverted. The DLL grew by 1 KiB to 6,181,888 bytes.
-Startup, native private memory and idle CPU were not remeasured for D-170.
-The new code only runs during an open Look form's existing paints and adds no
-retained buffers or timer work.
+At 150% DPI and default Shadows, 121 warm frames per case gave edit-menu
+5.68 ms median and 5.99 ms p95, and palette 4.04 ms median and 4.51 ms p95.
+The earlier branch measured 7.91/8.92 ms and 6.05/6.36 ms respectively.
+Both fixed cases stayed under 8 ms in all sampled frames (D-176). The picker
+measured 7.14 ms median against 6.67 ms on main, and the tooltip 2.33 versus
+2.13 ms. The 100,000-track shot fixture measured at most 2.45 ms for paging
+and 2.11 ms for dragging at 150% DPI.
 
-The pre-merge off-screen 100,000-item comparison for D-169 used 0 ms CPU in each
-60-second stopped or minimized sample. Shim initialization was 28.26 ms before
-that change and 27.16 ms after. Stopped private memory was 15.89 MiB and
-15.28 MiB. The original paging trace first repeated after 204 ms, then at
-52–67 ms frame intervals. In that earlier trace the window-creation-to-first-paint
-span exceeded 50 ms on both builds during concurrent compilation. The merge
-did not repeat native timing or idle measurements because the scrollbar and
-timer implementation merged without conflicts. The toolkit and tray review's
-measurements remain in D-151 to D-156.
+The earlier visualizer testbed runs covered same-file gapless repeat, seek,
+restart, Null Output reopen, tap removal and re-add, pause and tab return with
+1 s and 5 s buffers, and an 8-channel 192 kHz format change. D-170 verified one
+epoch through source handoffs. Retaining the core backlog avoids a buffer-
+length gap on tab return. The 64 MiB cap and visible pause retention are
+accepted exceptions to the 15 MiB added private-memory budget. A paired stereo
+5 s run used 30.0 MiB playing and paused versus 22.8 MiB on Default UI. Stopped
+was 12.6 versus 10.1 MiB. Hidden/minimized CPU ranges overlapped main in two
+18 s samples (D-170).
+
+Main's previous off-screen stopped smoke test measured 10.26 ms median shim
+`ui_init`, 0 ms CPU over 10 s and 12.72 MiB private memory. D-168 records the
+launch-context startup split and full-span overruns. The earlier 100,000-item
+scrollbar run measured 0 ms CPU over 60 s stopped or minimized and 27.16 ms shim
+init after D-174. On the merge, the off-screen 100,000-item testbed measured
+28.02 ms shim `ui_init` and zero CPU growth over 60 s stopped and 60 s minimized.
+Private memory was 15.64 and 15.61 MiB respectively. The posted paging and drag
+probe measured 206.29 ms to the first repeat and 61.32–64.37 ms thereafter.
+Paging and drag paints peaked at 1.88 ms and 1.53 ms. Posted minimize and hide
+messages cleared the held repeat. Both testbed runs closed cleanly.
+The overlay optimization runs on existing paints with a popup open and retains
+no extra buffers. D-151 to D-156 record toolkit and tray checks.
 
 ## Open items
 
-- Remove the picker workaround when toolkit `flyout::draw_card` calls
-  `shadow_under_frame` before `frame`. The menu card can use the same helper.
-  A faster fractional blend within that helper also benefits the palette.
-- Latch scrollbar cancellation when capture or focus is lost during a re-entrant host call.
-- Record the scrollbar deadline as armed after `SetTimer` succeeds.
-- Set the neutral shadow multiplier before the visualizer-only paint returns early.
-- Undoing to a host playlist name with surrounding whitespace and pressing Enter
-  can queue a trimmed rename.
-- A shared rounded-coverage primitive would keep the toolkit painter and local
-  card backdrop geometry in sync.
-- Use the accent fallback when `CopyIcon` refuses a non-null icon. Select Swash
-  before font warm-up if it begins painting glyphs.
-- Owner visual approval, manual Windows gestures, real 150% DPI, live Explorer
-  restart and the final Wine pass remain pending.
+- Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
+  the picker can return to one form draw. Use the same helper for stock menu
+  cards and make the fractional blend fast for all covered shadows, including
+  the palette (D-175/D-176).
+- Latch scrollbar cancellation during re-entrant focus or capture loss. Record
+  a scrollbar timer as armed only after `SetTimer` succeeds. Set the neutral
+  shadow multiplier before the visualizer-only paint returns early.
+- Profile startup through first paint. `Gfx::new` dominates under the managed
+  sandbox and the full span exceeded 50 ms in two of three `f904c6a` runs.
+- A Converter chain can claim the tap writer. Handle run epoch wraparound,
+  possible reuse of a queued track address, and destruction after an interrupted
+  write. Move the ReplayGain settings read off the playback thread when the SDK
+  provides a supported route.
+- Handle a seek during a chain-edit flush and prevent burst confirmation from
+  matching an earlier flush. A cap hit during a spill leaves the tap on the
+  stream until seek or track change. Release the leftover stream after selecting
+  After DSP while closed.
+- Undoing to a host playlist name with surrounding whitespace can queue a
+  trimmed rename on Enter. Share card corner coverage with the toolkit, fall
+  back to accent on `CopyIcon` refusal, and select Swash explicitly if the warm-
+  up worker begins drawing glyphs.
+- Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
+  DPI, manual Windows gestures, live Explorer restart and Wine. Original
+  visualizer review item 11 and owner visual approval remain open.
 - Column editing, group collapse, external row dragging, nested splits in
-  tabs, repeat hosted elements and empty elements remain open. Component-locked
-  playlists and native playlist dialogs retain the gaps in D-080 to D-088.
+  tabs, repeat hosted elements and empty elements remain open. Locked playlists
+  and native playlist dialogs retain the gaps in D-080 to D-088.

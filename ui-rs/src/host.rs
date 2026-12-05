@@ -188,6 +188,7 @@ unsafe extern "C" {
     fn mdp_host_dui_opaque(on: i32);
     fn mdp_host_dui_owns(wnd: usize) -> i32;
     fn mdp_host_vis_pcm(out: *mut f32, cap: i32, source: i32, info: *mut RawVisPcm) -> i32;
+    fn mdp_host_vis_prepare(source: i32);
     fn mdp_host_vis_close();
 }
 
@@ -569,6 +570,8 @@ pub struct VisPcm {
     pub tap_live: bool,
     /// The tap is in the chain, but not first.
     pub tap_late: bool,
+    /// The tap is first, but this read used the core stream.
+    pub tap_first: bool,
     pub rg_scale: f32,
     pub track_time: f64,
 }
@@ -609,6 +612,7 @@ pub fn vis_pcm(out: &mut [f32], source: VisSource) -> (Option<VisPcm>, VisPcm) {
         tap: raw.flags & 2 != 0,
         tap_live: raw.flags & 4 != 0,
         tap_late: raw.flags & 8 != 0,
+        tap_first: raw.flags & 16 != 0,
         rg_scale: raw.rg_scale,
         track_time: raw.track_time,
     };
@@ -622,6 +626,15 @@ pub fn vis_pcm(out: &mut [f32], source: VisSource) -> (Option<VisPcm>, VisPcm) {
 
 /// The visualizer's stream released: foobar2000 stops keeping its data for mdplay, the tap stops
 /// copying.
+pub fn vis_prepare(source: Option<VisSource>) {
+    let source = match source {
+        None => -1,
+        Some(VisSource::AfterDsp) => 0,
+        Some(VisSource::BeforeDsp) => 1,
+    };
+    unsafe { mdp_host_vis_prepare(source) }
+}
+
 pub fn vis_close() {
     unsafe { mdp_host_vis_close() }
 }
@@ -1779,6 +1792,8 @@ pub mod fake {
         pub gap: bool,
         /// The tap is first in the chain: a read before the DSP chain is the tap's.
         pub tap_live: bool,
+        pub tap_first: bool,
+        pub tap_late: bool,
         /// A first read gives a fifth of a second, as the shim.s does after a start.
         pub started: bool,
     }
@@ -1828,6 +1843,8 @@ pub mod fake {
                 epoch: 1,
                 gap: false,
                 tap_live: false,
+                tap_first: false,
+                tap_late: false,
                 started: false,
             }
         }
@@ -3445,7 +3462,14 @@ pub mod fake {
                 return 0;
             };
             let tap = source == 1 && v.tap_live;
-            let flags = u32::from(v.gap) | if tap { 2 } else { 0 } | if v.tap_live { 4 } else { 0 };
+            let flags = u32::from(v.gap)
+                | if tap { 2 | 4 } else { 0 }
+                | if source == 1 && v.tap_first && !tap {
+                    16
+                } else {
+                    0
+                }
+                | if source == 1 && v.tap_late { 8 } else { 0 };
             v.gap = false;
             let ch = v.channels.max(1);
             let want = if v.started {
@@ -3483,6 +3507,8 @@ pub mod fake {
             frames as i32
         })
     }
+    pub unsafe fn mdp_host_vis_prepare(_source: i32) {}
+
     pub unsafe fn mdp_host_vis_close() {
         with(|h| h.calls.push("vis_close".to_string()));
     }
