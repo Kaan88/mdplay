@@ -4063,3 +4063,10 @@ edit menu behavior. An untouched value, including a mixed-value placeholder, sch
 Escape and loss of focus discard the draft, as do an outside press or a changed selection or
 playlist. The bridge refuses a selection containing a stream or read-only file and checks again
 on Enter. Foobar2000 handles errors that occur during its asynchronous write.
+
+## D-184. Follow foobar2000's multi-value preference
+
+Refines D-182. Resolve the core's Properties Dialog preference through the SDK's
+`advconfig_entry_string` service and read its current semicolon-delimited field list at
+submission. Split a draft only for a field in that list. A missing setting leaves punctuation
+literal. An empty draft still removes the field.

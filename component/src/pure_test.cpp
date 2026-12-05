@@ -1916,15 +1916,19 @@ static void check_remove_selected() {
     CHECK(pm.calls.empty() && copies == 0);
 }
 
-static void check_split_values() {
-    // As Properties splits: at "; ", each value as typed, empty ones dropped.
-    CHECK(split_values("Rock") == std::vector<std::string>{"Rock"});
-    CHECK(split_values("Rock; Pop") == (std::vector<std::string>{"Rock", "Pop"}));
-    CHECK(split_values("a;b") == std::vector<std::string>{"a;b"});
-    CHECK(split_values(" spaced ; x") == (std::vector<std::string>{" spaced ", "x"}));
-    CHECK(split_values("").empty());
-    CHECK(split_values("; ").empty());
-    CHECK(split_values("a; ; b; ") == (std::vector<std::string>{"a", "b"}));
+static void check_tag_values() {
+    const std::string_view fields = "ARTIST; ALBUM ARTIST ;Genre";
+    CHECK(tag_values("Allegro; Adagio", "TITLE", fields) ==
+        std::vector<std::string>{"Allegro; Adagio"});
+    CHECK(tag_values("Allegro; Adagio", "title", "TITLE") ==
+        (std::vector<std::string>{"Allegro", "Adagio"}));
+    CHECK(tag_values("a; b", "artist", "") == std::vector<std::string>{"a; b"});
+    CHECK(tag_values("Rock; Pop", "genre", fields) == (std::vector<std::string>{"Rock", "Pop"}));
+    CHECK(tag_values("a;b", "artist", fields) == std::vector<std::string>{"a;b"});
+    CHECK(tag_values(" spaced ; x", "album artist", fields) == (std::vector<std::string>{" spaced ", "x"}));
+    CHECK(tag_values("", "title", fields).empty());
+    CHECK(tag_values("; ", "artist", fields).empty());
+    CHECK(tag_values("a; ; b; ", "artist", fields) == (std::vector<std::string>{"a", "b"}));
 }
 
 int main() {
@@ -1977,7 +1981,7 @@ int main() {
     check_paste_at();
     check_queue_marks();
     check_remove_selected();
-    check_split_values();
+    check_tag_values();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

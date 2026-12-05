@@ -539,7 +539,7 @@ void    mdp_host_columns_set(const char* value);            // called when a col
 // -1 on a failure. `buf` gets their common value ("; " between values), "" with *multiple 1 when
 // the items' values differ. The handles stay taken until commit, cancel or the next begin.
 int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32_t* multiple);
-// Writes `value` (split at "; " into values; empty removes the field) to the items taken, through
+// Writes `value` (split at "; " for fields configured as multi-value) to the items taken through
 // metadb_io_v2::update_info_async after rechecking writability. Returns the number queued, 0 for an
 // unwritable selection and -1 on failure. Consumes the captured handles even when refused.
 int32_t mdp_host_pl_field_commit(const char* value);

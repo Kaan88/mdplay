@@ -1781,10 +1781,28 @@ inline std::vector<cfg_step> theme_cycle(bool colors, bool fonts) {
 
 // ---- F2's tag edit (D-182) ---------------------------------------
 
-// A typed value as a field's values, split as foobar2000's Properties dialog splits a multi-value
-// field: at each "; ". Each value is kept as typed; empty ones are dropped, so an empty text is no
-// values at all (the field removed).
-inline std::vector<std::string> split_values(std::string_view text) {
+inline bool is_multivalue_field(std::string_view fields, std::string_view field) {
+    const auto upper = [](char c) { return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c; };
+    while (!fields.empty()) {
+        const size_t end = fields.find(';');
+        auto name = fields.substr(0, end);
+        const size_t first = name.find_first_not_of(" \t");
+        if (first != std::string_view::npos) {
+            name = name.substr(first, name.find_last_not_of(" \t") - first + 1);
+            if (std::equal(name.begin(), name.end(), field.begin(), field.end(),
+                    [&](char a, char b) { return upper(a) == upper(b); })) return true;
+        }
+        if (end == std::string_view::npos) break;
+        fields.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+// Only configured multi-value fields use the Properties separator. An empty draft removes a field.
+inline std::vector<std::string> tag_values(std::string_view text, std::string_view field,
+        std::string_view multivalue_fields) {
+    if (text.empty()) return {};
+    if (!is_multivalue_field(multivalue_fields, field)) return {std::string(text)};
     std::vector<std::string> out;
     size_t at = 0;
     while (at <= text.size()) {

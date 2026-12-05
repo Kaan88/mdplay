@@ -1798,6 +1798,14 @@ void mdp_host_columns_set(const char* v) { MDP_TRY g_cfg_columns.set(v ? v : "")
 static metadb_handle_list g_field_items;
 static std::string g_field_name;
 
+// The core's Properties Dialog > Multivalue fields entry in Advanced Preferences. Read its
+// current state through the SDK on submit, including preferences changed since F2 opened.
+static void read_multivalue_fields(pfc::string_base& fields) {
+	static constexpr GUID guid = {0x09035da1, 0x0e77, 0x4772, {0xb6, 0xf2, 0x49, 0x08, 0xff, 0x2e, 0x70, 0xd8}};
+	advconfig_entry_string::ptr entry;
+	if (advconfig_entry::g_find_t(entry, guid)) entry->get_state(fields);
+}
+
 // Check the current file, since the cached stats can precede a change to its attributes.
 static bool field_writable(const metadb_handle_ptr& h) {
 	if (!h.is_valid() || filesystem::g_is_remote_or_unrecognized(h->get_path())) return false;
@@ -1902,7 +1910,10 @@ int32_t mdp_host_pl_field_commit(const char* value) { MDP_TRY
 	// foobar2000's updater writes off the main thread, with its own progress dialog shown only for
 	// a long write and its own report of the files it could not write (read-only, locked, a format
 	// that takes no tags).
-	auto filter = fb2k::service_new<field_filter>(std::move(name), split_values(value));
+	pfc::string8 fields;
+	read_multivalue_fields(fields);
+	auto values = tag_values(value, name, fields.c_str());
+	auto filter = fb2k::service_new<field_filter>(std::move(name), std::move(values));
 	metadb_io_v2::get()->update_info_async(items, filter, core_api::get_main_window(),
 		metadb_io_v2::op_flag_delay_ui, nullptr);
 	return (int32_t)n;
