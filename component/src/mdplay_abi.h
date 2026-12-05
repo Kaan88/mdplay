@@ -177,10 +177,9 @@ int32_t mdp_host_pl_copy(int32_t cut);
 // Rows dragged out of mdplay (D-200). Begins a drag of the active playlist's selection: `*obj` gets
 // foobar2000's own data object of the selected items (ole_interaction::create_dataobject, as the
 // clipboard's copy), held by the shim until mdp_host_pl_drag_done (the caller takes no reference);
-// `*effects` the DROPEFFECT bits the drag may offer: copy, and move unless the playlist is locked
-// against removing items or the object will not ask a plain drop for a copy (so Explorer's own
-// default on one drive, a move, never moves the files). The items and their places are kept for
-// the move. 1 begun; 0 nothing selected (or no active playlist); -2 an error inside foobar2000.
+// `*effects` reports the source playlist's capabilities: Copy, and Move when unlocked. The
+// window offers Move only for an explicit Shift-drag (D-205). The items and their places are kept
+// for the move. 1 begun; 0 nothing selected (or no active playlist); -2 a foobar2000 error.
 int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects);
 // The drag begun by mdp_host_pl_drag_begin ended; `moved` != 0 when its target moved the items
 // (DROPEFFECT_MOVE). If the source playlist still has the same rows at their original positions,

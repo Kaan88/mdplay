@@ -2788,7 +2788,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             run_actions();
             // A row drag off mdplay's own surface goes on out of the window as OLE's (D-200).
             if wp & 1 != 0 {
-                drag_out::after_move(hwnd, lo_i16(lp), hi_i16(lp));
+                drag_out::after_move(hwnd, lo_i16(lp), hi_i16(lp), wp & MK_SHIFT_BIT != 0);
             }
             sync_cursor(hwnd);
             Some(0)

@@ -42,6 +42,7 @@ const DROPEFFECT_SCROLL: u32 = 0x8000_0000;
 /// `MK_LBUTTON` and `MK_RBUTTON` in OLE's key state.
 const MK_LBUTTON: u32 = 1;
 const MK_RBUTTON: u32 = 2;
+const MK_SHIFT: u32 = 4;
 
 /// `IDropSource`'s identifier, which windows-sys does not name.
 const IID_IDROPSOURCE: GUID = GUID {
@@ -208,6 +209,8 @@ struct DropSource {
     refs: Cell<u32>,
     hwnd: HWND,
     back: Cell<Option<DragOutEnd>>,
+    shift_move: bool,
+    shift_release: Cell<bool>,
     /// The client point of the pointer when it is over mdplay's own surface (`over_own`, a fake in
     /// the tests).
     over: fn(HWND) -> Option<(i32, i32)>,
@@ -292,14 +295,21 @@ unsafe extern "system" fn ds_query_continue_drag(
         let s = &*(me as *const DropSource);
         // If the platform call panics, cancel without handing back or dropping anything.
         s.back.set(None);
-        if escape != 0 || keys & MK_RBUTTON != 0 {
+        s.shift_release.set(false);
+        // OLE's allowed effects cannot be narrowed once the loop starts. Releasing Shift
+        // cancels a Move-capable drag before a target can choose Move without that modifier.
+        let shift_lost = s.shift_move && keys & MK_SHIFT == 0;
+        if escape != 0 || keys & MK_RBUTTON != 0 || shift_lost {
             cancel();
         }
-        let cancel = escape != 0 || CANCEL.get();
+        let cancel = escape != 0 || shift_lost || CANCEL.get();
         let over = if cancel { None } else { (s.over)(s.hwnd) };
         match step(cancel, keys, over) {
             Step::Go => S_OK,
-            Step::Drop => DRAGDROP_S_DROP,
+            Step::Drop => {
+                s.shift_release.set(s.shift_move && keys & MK_SHIFT != 0);
+                DRAGDROP_S_DROP
+            }
             Step::Cancel(back) => {
                 s.back.set(back);
                 DRAGDROP_S_CANCEL
@@ -322,7 +332,7 @@ static DROP_SOURCE_VTBL: DropSourceVtbl = DropSourceVtbl {
     give_feedback: ds_give_feedback,
 };
 
-fn new_source(hwnd: HWND, over: fn(HWND) -> Option<(i32, i32)>) -> *mut c_void {
+fn new_source(hwnd: HWND, over: fn(HWND) -> Option<(i32, i32)>, shift_move: bool) -> *mut c_void {
     #[cfg(test)]
     SOURCES.with(|t| {
         let (made, freed) = t.get();
@@ -333,6 +343,8 @@ fn new_source(hwnd: HWND, over: fn(HWND) -> Option<(i32, i32)>) -> *mut c_void {
         refs: Cell::new(1),
         hwnd,
         back: Cell::new(None),
+        shift_move,
+        shift_release: Cell::new(false),
         over,
     })) as *mut c_void
 }
@@ -402,6 +414,7 @@ fn client_is_own(hwnd: HWND, x: i32, y: i32) -> bool {
 /// ended and, after a move, the removal's answer. The app is not borrowed through any of it.
 fn drive(
     hwnd: HWND,
+    shift: bool,
     over: fn(HWND) -> Option<(i32, i32)>,
     ole: impl FnOnce(*mut c_void, *mut c_void, u32) -> (HRESULT, u32),
 ) -> (DragOutEnd, Option<Edited>) {
@@ -409,14 +422,24 @@ fn drive(
     let Some((obj, effects)) = host::pl_drag_begin() else {
         return (DragOutEnd::Failed, None);
     };
-    let src = Source(new_source(hwnd, over));
+    let effects = if shift {
+        effects
+    } else {
+        effects & !DROPEFFECT_MOVE
+    };
+    let src = Source(new_source(hwnd, over, effects & DROPEFFECT_MOVE != 0));
     let (hr, effect) = ole(obj, src.0, effects);
     let end = if CANCEL.get() {
         DragOutEnd::Cancelled
     } else {
         // SAFETY: src still owns its initial reference.
-        let back = unsafe { (*(src.0 as *const DropSource)).back.get() };
-        finish(hr, effect, effects, back)
+        let source = unsafe { &*(src.0 as *const DropSource) };
+        let allowed = if source.shift_release.get() {
+            effects
+        } else {
+            effects & !DROPEFFECT_MOVE
+        };
+        finish(hr, effect, allowed, source.back.get())
     };
     if matches!(end, DragOutEnd::Failed) {
         host::log(&format!(
@@ -432,7 +455,7 @@ fn drive(
 /// mdplay's own surface goes on out of the window as OLE's, and how it ends is given back to the
 /// app. Nothing while the window is off-screen for the tests (a posted move must never start a
 /// real drag, which would read the real mouse), nor while one runs already.
-pub(super) fn after_move(hwnd: HWND, x: i32, y: i32) {
+pub(super) fn after_move(hwnd: HWND, x: i32, y: i32, shift: bool) {
     if offscreen() || running() || !with_app(|a| a.row_dragging()).unwrap_or(false) {
         return;
     }
@@ -440,6 +463,7 @@ pub(super) fn after_move(hwnd: HWND, x: i32, y: i32) {
     after_move_with(
         hwnd,
         client_is_own(hwnd, x, y),
+        shift,
         over_own,
         |obj, src, effects| {
             let init = unsafe { OleInitialize(std::ptr::null()) };
@@ -458,6 +482,7 @@ pub(super) fn after_move(hwnd: HWND, x: i32, y: i32) {
 fn after_move_with(
     hwnd: HWND,
     own: bool,
+    shift: bool,
     over: fn(HWND) -> Option<(i32, i32)>,
     ole: impl FnOnce(*mut c_void, *mut c_void, u32) -> (HRESULT, u32),
 ) {
@@ -476,7 +501,7 @@ fn after_move_with(
         if CANCEL.get() || !with_app(|a| a.row_drag_out()).unwrap_or(false) {
             return (DragOutEnd::Cancelled, None);
         }
-        drive(hwnd, over, ole)
+        drive(hwnd, shift, over, ole)
     });
     if matches!(
         end,

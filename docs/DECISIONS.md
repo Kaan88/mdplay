@@ -4086,3 +4086,13 @@ origin independently of which playlist is active. The Windows handler latches
 the cancellation even if the Rust app is borrowed. Selection changes keep the
 outgoing payload and invalidate a local handback that would use the wrong
 selection. Deactivation leaves OLE running so the taskbar can bring up Explorer.
+
+## D-205. Offer OLE Move only during an explicit Shift-drag
+
+**2026-12-06.** Replaces D-200's outgoing effect policy. OLE takes a fixed
+effect mask at the start of its loop. The SDK does not identify a target as
+a playlist drop handler. mdplay offers Copy by default, adding Move when Shift
+is held at the handoff and the source allows removal. A Move-capable drag cancels
+if Shift is released, and removal requires a Shift-held release reported by the
+drop source followed by a successful unambiguous Move. The result is independent
+of whether the foobar2000 object can store the shell's preferred drop effect.

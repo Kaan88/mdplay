@@ -6,7 +6,6 @@
 #include "dui.h"
 #include "vis.h"
 #include "shim_guards.h"
-#include <shlobj.h>
 #include <shobjidl.h>
 #include "status_totals.h"
 #include "titleformat_cache.h"
@@ -992,42 +991,6 @@ static void drag_origin_changed(t_size pl) noexcept {
 	})) mdp_ui_event(MDP_EV_DRAG_ORIGIN, 0);
 }
 
-// Whether a plain drop of `obj` is asked for a copy (CFSTR_PREFERREDDROPEFFECT), already or once
-// told: Explorer reads it, and without it a drop on the drive the files are on would move them.
-static bool prefers_copy(IDataObject* obj) {
-	FORMATETC fmt = { (CLIPFORMAT)RegisterClipboardFormat(CFSTR_PREFERREDDROPEFFECT), nullptr,
-		DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
-	if (fmt.cfFormat == 0) return false;
-	STGMEDIUM med = {};
-	if (SUCCEEDED(obj->GetData(&fmt, &med))) {
-		bool copy = false;
-		if (med.tymed == TYMED_HGLOBAL && med.hGlobal && GlobalSize(med.hGlobal) >= sizeof(DWORD)) {
-			if (const DWORD* v = static_cast<const DWORD*>(GlobalLock(med.hGlobal))) {
-				copy = *v == DROPEFFECT_COPY;
-				GlobalUnlock(med.hGlobal);
-			}
-		}
-		ReleaseStgMedium(&med);
-		if (copy) return true;
-	}
-	HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
-	if (!mem) return false;
-	if (DWORD* v = static_cast<DWORD*>(GlobalLock(mem))) {
-		*v = DROPEFFECT_COPY;
-		GlobalUnlock(mem);
-	} else {
-		GlobalFree(mem);
-		return false;
-	}
-	STGMEDIUM set = {};
-	set.tymed = TYMED_HGLOBAL;
-	set.hGlobal = mem;
-	// fRelease: the object owns the memory once it took it.
-	if (SUCCEEDED(obj->SetData(&fmt, &set, TRUE))) return true;
-	GlobalFree(mem);
-	return false;
-}
-
 // The clipboard's data object when foobar2000 can read items from it, else empty.
 static pfc::com_ptr_t<IDataObject> clip_items() {
 	pfc::com_ptr_t<IDataObject> obj;
@@ -1065,7 +1028,7 @@ int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects) { MDP_TRY
 	d.obj = ole_interaction::get()->create_dataobject(items);
 	if (d.obj.is_empty()) return -2;
 	uint32_t fx = DROPEFFECT_COPY;
-	if (!(pm->playlist_lock_get_filter_mask(pl) & playlist_lock::filter_remove) && prefers_copy(d.obj.get_ptr()))
+	if (!(pm->playlist_lock_get_filter_mask(pl) & playlist_lock::filter_remove))
 		fx |= DROPEFFECT_MOVE;
 	g_drag = std::move(d);
 	*obj = g_drag.obj.get_ptr();
