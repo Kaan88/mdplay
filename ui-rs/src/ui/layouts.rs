@@ -500,7 +500,12 @@ impl App {
                     ));
                     return;
                 }
+                let unchanged_auto = matches!(crate::layout::node_at(self.lay.full(), &path),
+                    Some(Node::Tabs(t)) if t.children.get(i).is_some_and(|tab| tab.name.is_none() && typed == dui::tab_title(&self.dui, tab)));
                 self.layouts_cancel();
+                if unchanged_auto {
+                    return;
+                }
                 // An empty name gives the tab mdplay's own back.
                 let name = (!blank).then_some(typed.as_str());
                 self.apply_edit(|l| l.set_tab_name_at(&path, i, name));

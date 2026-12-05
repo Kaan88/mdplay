@@ -932,3 +932,22 @@ fn layout_and_tab_names_undo_and_redo_without_undoing_the_initial_value() {
         assert_eq!(a.lays.field.as_ref().unwrap().field.text(), "X");
     }
 }
+
+#[test]
+fn unchanged_automatic_tab_name_stays_automatic_even_after_undo() {
+    for undo in [false, true] {
+        let mut a = edit_app();
+        a.set_layout(
+            Layout::parse("(mdplay-layout 1 (tabs 0 (slot playlist) (slot album-art)))").unwrap(),
+        );
+        let before = a.lay.clone();
+        a.ask_tab_name(vec![], 0);
+        if undo {
+            a.char_in('X');
+            a.key_down(0x5A, ctrl());
+        }
+        a.key_down(0x0D, Mods::NONE);
+        assert_eq!(a.lay, before);
+        assert!(!a.history.can_undo());
+    }
+}
