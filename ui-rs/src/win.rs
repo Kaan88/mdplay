@@ -173,6 +173,8 @@ thread_local! {
     /// When the tooltip timer is armed for (see `sync_tip`).
     static TIP_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
     static SCROLLBAR_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// A lost press delivered while the host has the app borrowed.
+    static SCROLLBAR_CANCEL_PENDING: Cell<bool> = const { Cell::new(false) };
     /// mdplay draws the title bar (L6): the caption is taken out of the frame and hit-tested
     /// here. Read before the window exists, so its first frame is already the right one.
     static CUSTOM_FRAME: Cell<bool> = const { Cell::new(false) };
@@ -871,7 +873,16 @@ fn colorref(c: [u8; 3]) -> u32 {
 
 /// Runs `f` on the app unless it is already borrowed (a re-entrant call from the host).
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    APP.with(|a| {
+        a.try_borrow_mut().ok().and_then(|mut g| {
+            g.as_mut().map(|app| {
+                if SCROLLBAR_CANCEL_PENDING.replace(false) {
+                    app.cancel_scrollbar();
+                }
+                f(app)
+            })
+        })
+    })
 }
 
 /// Puts `c` on the window now and remembers it.
@@ -2924,6 +2935,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 if dirty {
                     unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
                 }
+            } else {
+                SCROLLBAR_CANCEL_PENDING.set(true);
             }
             sync_scrollbar(hwnd);
             None
@@ -3031,13 +3044,16 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // Capture went to another window (Alt+Tab, a dialog): the drag cannot continue.
             if lp != hwnd as isize {
                 TEST_DOWN.set(false);
-                with_app(|a| a.cancel_drag());
+                if with_app(|a| a.cancel_drag()).is_none() {
+                    SCROLLBAR_CANCEL_PENDING.set(true);
+                }
                 sync_cursor(hwnd);
                 sync_window();
             }
             None
         }
         WM_NCDESTROY => {
+            SCROLLBAR_CANCEL_PENDING.set(false);
             unsafe {
                 KillTimer(hwnd, TIMER_ID);
                 KillTimer(hwnd, DWELL_ID);
@@ -4200,6 +4216,32 @@ mod tests {
             assert!(
                 !native_armed(),
                 "cancelling through message {cancel:#x} kills the timer"
+            );
+        }
+    }
+
+    #[test]
+    fn scrollbar_press_lost_during_reentrant_host_call_is_cancelled() {
+        for message in [WM_KILLFOCUS, WM_CAPTURECHANGED] {
+            install_app();
+            crate::host::fake::with(|h| h.pl.resize(500, "Track".into()));
+            with_app(|a| a.refresh());
+            let hwnd = std::ptr::null_mut();
+            let (x, y) = with_app(|a| {
+                let r = a.playlist_rect().unwrap();
+                ((r.right() - 4.0) as i32, (r.bottom() - 6.0) as i32)
+            })
+            .unwrap();
+            with_app(|a| a.mouse_down(x, y));
+            assert!(with_app(|a| a.scrollbar_deadline()).unwrap().is_some());
+            APP.with(|a| {
+                let _held = a.borrow_mut();
+                handle(hwnd, message, 0, 1);
+            });
+            assert_eq!(
+                with_app(|a| a.scrollbar_deadline()),
+                Some(None),
+                "message {message}"
             );
         }
     }

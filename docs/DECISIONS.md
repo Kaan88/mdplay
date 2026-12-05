@@ -4051,3 +4051,11 @@ still use the trimmed value. Would change if host names were normalized on input
 as the main painter does, so its graphics object remains consistent if it ever
 draws glyphs. The worker owns its own graphics object and is joined at window
 destruction. Would change if mdplay deliberately changes its text backend.
+
+## D-238. Retain a scrollbar cancellation through re-entry
+
+**2026-12-06.** Extends D-174. If focus or capture is lost while a host call
+holds the app borrow, latch the cancellation until the next successful app
+borrow, before applying that operation. This prevents a queued repeat from
+paging after the press was lost. The latch is window-thread local and cleared
+on destruction. Would change if host calls could no longer re-enter the window.

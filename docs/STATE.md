@@ -100,8 +100,6 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including
   the palette (D-175/D-176).
-- Latch scrollbar cancellation when focus or capture is lost during a
-  re-entrant host call while track paging is held (`win.rs`).
 - Record the scrollbar repeat deadline as armed only after `SetTimer`
   succeeds (`win.rs`).
 - Profile startup through first paint. `Gfx::new` dominates under the managed
