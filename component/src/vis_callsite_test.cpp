@@ -1,0 +1,79 @@
+// The test script extracts the actual read_tap function from vis.cpp into the included file.
+// These small stand-ins supply its host state while retaining the real ring and seek logic.
+#include <cstdint>
+#include <cstdio>
+#include "pure.h"
+#include "mdplay_abi.h"
+
+static int playing_identity;
+struct fake_track {
+    const int* get_ptr() const { return &playing_identity; }
+};
+static fake_track g_playing;
+static tap_capture g_tap_ring;
+static std::atomic<uint32_t> g_tap_flush{0};
+static tap_clock g_tap_clock;
+static tap_seek_sequence g_tap_seeks;
+static tap_anchor g_tap_anchor;
+static tap_drift g_tap_drift;
+static vis_gain g_gain;
+static uint32_t g_track = 1, g_seeks = 0, g_epoch = 1, g_tap_bad_epoch = 0;
+static uint32_t g_tap_from = 0, g_tap_wait_run = 0;
+static uint64_t g_tap_wait_since = 0, g_tap_probe_at = 0;
+static double g_seek_to = 0, g_tap_end = -1, g_stream_end = -1;
+static bool g_tap_gap = false;
+static size_t g_tap_last_capacity = 0;
+static constexpr double k_lead_s = 0.2;
+static struct { bool have = false; } g_rd;
+
+static void mdplay_timing(const char*, ...) {}
+struct fake_gain { double query_scale(const fake_track&) const { return 1.0; } };
+static fake_gain mdplay_rg_config() { return {}; }
+static void tap_discard(const tap_head& h) {
+    g_tap_ring.take(h, g_tap_from, h.frames - g_tap_from);
+    g_tap_from = 0;
+}
+static bool tap_clock_drifting(const tap_head&, uint64_t, double, double) { return false; }
+static bool tap_rebuild_anchor(const tap_head&, uint64_t, double, double, double&) { return false; }
+
+#include "vis_read_tap.inc"
+
+static int failed = 0;
+#define CHECK(x) do { if (!(x)) { std::printf("FAIL %d: %s\n", __LINE__, #x); ++failed; } } while (0)
+
+static void burst_cannot_adopt_a_flush_already_seen_at_the_latest_seek() {
+    g_tap_ring.start(1);
+    g_tap_clock.have = true;
+    g_tap_clock.epoch = 10;
+    g_tap_clock.tracks = g_track;
+    g_tap_clock.seeks = 0;
+    g_seeks = 2;
+    g_seek_to = 7.0;
+    g_tap_seeks.notify(1000, 10);
+    g_tap_seeks.notify(1010, 11);
+    g_tap_flush.store(11);
+    tap_head h;
+    h.track = reinterpret_cast<uintptr_t>(g_playing.get_ptr());
+    h.epoch = 11;
+    h.reason = k_tap_flush;
+    h.rate = 1000;
+    h.channels = 1;
+    float samples[100]{};
+    CHECK(g_tap_ring.write(g_tap_ring.ticket(), samples, 100, h));
+    float out[100]{};
+    mdp_vis_pcm info{};
+    CHECK(read_tap(out, 100, &info, 1090, 0.125, 7.1) < 0);
+    CHECK(g_tap_clock.epoch == 10);
+    h.epoch = 12;
+    CHECK(g_tap_ring.write(g_tap_ring.ticket(), samples, 100, h));
+    g_tap_flush.store(12);
+    CHECK(read_tap(out, 100, &info, 1090, 0.125, 7.1) > 0);
+    CHECK(g_tap_clock.epoch == 12);
+    g_tap_ring.stop();
+}
+
+int main() {
+    burst_cannot_adopt_a_flush_already_seen_at_the_latest_seek();
+    if (failed) return 1;
+    std::puts("vis_callsite_test: all checks passed");
+}
