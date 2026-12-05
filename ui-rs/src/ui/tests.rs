@@ -7744,3 +7744,8 @@ fn shift_with_the_list_keys_on_an_empty_playlist_does_nothing() {
     assert!(queued(&a).is_empty());
     assert!(calls_of("pl_select_range").is_empty());
 }
+
+#[test]
+fn mdplay_uses_swash_for_software_painted_text() {
+    assert!(!app().gfx.directwrite());
+}
