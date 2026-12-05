@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 282] = [
+const NAMES: [&str; 283] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -82,6 +82,7 @@ const NAMES: [&str; 282] = [
     "grouping-custom-headers",
     "grouping-custom-editor",
     "grouping-custom-edit-menu",
+    "grouping-custom-script-too-long",
     "playlist-streams",
     "playlist-streams-mixed",
     "playlist-art",
@@ -2233,6 +2234,20 @@ fn render_every_shot() {
     shot("grouping-custom-editor", &mut a);
     assert!(a.look_keyboard_menu());
     shot("grouping-custom-edit-menu", &mut a);
+    a.key_down(0x1b, Mods::NONE);
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    for _ in 0..=crate::playlist::view::SCRIPT_MAX / 2 {
+        a.char_in('é');
+    }
+    a.key_down(0x0d, Mods::NONE);
+    assert!(a.modal_form_open());
+    shot("grouping-custom-script-too-long", &mut a);
 
     // A radio playlist of streams (D-058): no header band over them, no `?` in the track column,
     // and no cover column, since no group has a header.

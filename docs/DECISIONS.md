@@ -4071,3 +4071,9 @@ reuse the current grouping map.
 can change what an item index identifies. Discard the old map and its folds
 when the event arrives. A pending rebuild shows flat rows. Metadata-only
 events can keep their ranges while the worker runs.
+
+## D-198. Reject oversized custom scripts as a whole
+
+**2026-12-06.** A script field can hold a draft beyond 400 UTF-8 bytes. The
+editor marks the field and blocks Apply until every script fits. Applying a
+valid draft keeps the existing view format and its current reader limit.

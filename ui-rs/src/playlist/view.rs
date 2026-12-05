@@ -10,7 +10,7 @@ use std::ffi::{CStr, CString};
 /// The stored text's size at most; a longer one is read as nothing. Twice what it was before the
 /// custom scripts (D-191): four of them, every `%` written as three bytes, have to fit.
 pub const MAX_TEXT: usize = 8192;
-/// A custom script's size at most, in bytes; a longer one is cut at a character.
+/// The maximum size of a custom script in UTF-8 bytes.
 pub const SCRIPT_MAX: usize = 400;
 /// What divides the group script from the subgroup script in the text the shim's groups are
 /// asked with (`MDP_GROUP_SEP`, D-190). No script holds it: control characters are dropped.
@@ -217,22 +217,10 @@ pub struct Custom {
     pub sub_head: String,
 }
 
-/// A script as it is kept: no control character (a line break, the shim's separator), no white
-/// space at its ends, [`SCRIPT_MAX`] bytes at most, cut at a character.
+/// A script as it is kept: no controls (including the shim's separator) or outer whitespace.
 pub fn clean_script(s: &str) -> String {
-    let mut out: String = s.chars().filter(|c| !c.is_control()).collect();
-    let trimmed = out.trim();
-    if trimmed.len() != out.len() {
-        out = trimmed.to_string();
-    }
-    if out.len() > SCRIPT_MAX {
-        let mut cut = SCRIPT_MAX;
-        while !out.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        out.truncate(cut);
-    }
-    out
+    let out: String = s.chars().filter(|c| !c.is_control()).collect();
+    out.trim().to_owned()
 }
 
 impl Custom {
@@ -250,9 +238,11 @@ impl Custom {
         }
     }
 
-    /// Sets script `k` (the key, its header, the subgroup's key, its header) to `text`, cleaned;
-    /// whether it changed.
+    /// Sets script `k` to the cleaned text and reports a change. Oversized input is rejected whole.
     pub fn set(&mut self, k: usize, text: &str) -> bool {
+        if text.len() > SCRIPT_MAX {
+            return false;
+        }
         let text = clean_script(text);
         match self.field_mut(k) {
             Some(f) if *f != text => {

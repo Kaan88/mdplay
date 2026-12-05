@@ -1,7 +1,7 @@
 //! The playlist's title-format editor. Each field owns a toolkit FieldInput, and the
 //! draft becomes the saved grouping only when Apply is chosen.
 use super::*;
-use crate::playlist::view::{Custom, Grouping};
+use crate::playlist::view::{Custom, Grouping, SCRIPT_MAX};
 use mdshared_ui::keys::KeyName;
 use mdshared_ui::overlay;
 use mdshared_ui::textfield::{
@@ -126,6 +126,12 @@ impl GroupForm {
         self.fields[self.focus].input.is_dragging() || self.held.is_some()
     }
 
+    fn invalid_field(&self) -> Option<usize> {
+        self.fields
+            .iter()
+            .position(|field| field.text.text().len() > SCRIPT_MAX)
+    }
+
     pub(super) fn draw(&mut self, p: &mut Painter, skin: &Skin, window: Rect, caret: bool) {
         let pal = &skin.pal;
         let layout = Geometry::new(window);
@@ -153,6 +159,7 @@ impl GroupForm {
             width,
         );
         let menu = self.menu_open();
+        let invalid = self.invalid_field().is_some();
         for (i, field) in self.fields.iter_mut().enumerate() {
             let frame = layout.fields[i];
             let focus = i == self.focus;
@@ -169,7 +176,13 @@ impl GroupForm {
                 frame,
                 5.0,
                 pal.field,
-                if focus { pal.accent } else { pal.line },
+                if field.text.text().len() > SCRIPT_MAX {
+                    pal.danger
+                } else if focus {
+                    pal.accent
+                } else {
+                    pal.line
+                },
             );
             field.text.draw(
                 p,
@@ -187,11 +200,26 @@ impl GroupForm {
                 caret && !menu,
             );
         }
+        if invalid {
+            p.text(
+                Face::Ui,
+                12.0,
+                card.x + 16.0,
+                layout.apply.cy(),
+                &format!("Limit each script to {SCRIPT_MAX} UTF-8 bytes."),
+                pal.danger,
+                (layout.cancel.x - card.x - 24.0).max(0.0),
+            );
+        }
         let hover = layout.button(self.pointer);
         for (button, rect, label) in [
             (Button::Cancel, layout.cancel, "Cancel"),
             (Button::Apply, layout.apply, "Apply"),
         ] {
+            if invalid && button == Button::Apply {
+                overlay::draw_dialog_button_disabled(p, pal, rect, label, true);
+                continue;
+            }
             overlay::draw_dialog_button(
                 p,
                 pal,
@@ -233,6 +261,15 @@ impl App {
     }
 
     fn finish_group_form(&mut self, button: Button) {
+        if button == Button::Apply
+            && let Some(form) = &mut self.group_form
+            && let Some(invalid) = form.invalid_field()
+        {
+            form.fields[form.focus].input.cancel();
+            form.focus = invalid;
+            self.dirty = true;
+            return;
+        }
         let Some(form) = self.group_form.take() else {
             return;
         };

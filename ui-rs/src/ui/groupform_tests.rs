@@ -97,3 +97,40 @@ fn a_middle_press_in_custom_grouping_closes_the_fields_edit_menu() {
     assert!(!app.group_form.as_ref().unwrap().menu_open());
     assert!(app.pending.is_empty());
 }
+
+#[test]
+fn applying_an_oversized_script_leaves_the_complete_draft_and_saved_settings_intact() {
+    let mut app = app();
+    let saved = host::view_get();
+    app.set_grouping(Grouping::Custom);
+    app.paint();
+    assert!(app.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        }
+    ));
+    for _ in 0..=SCRIPT_MAX / 2 {
+        assert!(app.char_in('é'));
+    }
+    let form = app.group_form.as_ref().unwrap();
+    assert_eq!(form.fields[0].text.text().len(), SCRIPT_MAX + 2);
+    let apply = app.group_geometry().apply;
+    app.mouse_down(apply.cx() as i32, apply.cy() as i32);
+    app.mouse_up(apply.cx() as i32, apply.cy() as i32);
+    assert!(app.key_down(0x0d, Mods::NONE));
+    let form = app
+        .group_form
+        .as_ref()
+        .expect("Apply keeps the oversized draft open");
+    assert_eq!(form.fields[0].text.text().len(), SCRIPT_MAX + 2);
+    assert_eq!(host::view_get(), saved);
+
+    assert!(app.key_down(0x08, Mods::NONE));
+    assert!(app.key_down(0x0d, Mods::NONE));
+    assert!(!app.modal_form_open());
+    let saved = crate::playlist::view::View::parse(&host::view_get());
+    assert_eq!(saved.grouping, Grouping::Custom);
+    assert_eq!(saved.custom.key, "é".repeat(SCRIPT_MAX / 2));
+}

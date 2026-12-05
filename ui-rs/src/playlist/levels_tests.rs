@@ -274,7 +274,7 @@ fn the_view_text_keeps_the_custom_scripts_and_reads_an_old_text_as_before() {
     // Four scripts of the longest size, all `%`, still fit the text that is read back.
     let mut v = View::default();
     for k in 0..4 {
-        v.custom.set(k, &"%".repeat(view::SCRIPT_MAX + 50));
+        assert!(v.custom.set(k, &"%".repeat(view::SCRIPT_MAX)));
     }
     assert_eq!(v.custom.key.len(), view::SCRIPT_MAX);
     let text = v.to_text();
@@ -283,14 +283,13 @@ fn the_view_text_keeps_the_custom_scripts_and_reads_an_old_text_as_before() {
 }
 
 #[test]
-fn a_script_is_kept_without_control_characters_and_cut_at_a_character() {
+fn a_script_is_cleaned_and_an_oversized_edit_is_rejected_whole() {
     assert_eq!(view::clean_script(" a\nb\u{1f}c\t "), "abc");
-    let long = "é".repeat(view::SCRIPT_MAX);
-    let cut = view::clean_script(&long);
-    assert_eq!(cut.len(), view::SCRIPT_MAX);
-    assert!(cut.chars().all(|c| c == 'é'));
-    let odd = format!("a{long}");
-    assert_eq!(view::clean_script(&odd).len(), view::SCRIPT_MAX - 1);
+    let exact = "é".repeat(view::SCRIPT_MAX / 2);
+    let mut custom = Custom::default();
+    assert!(custom.set(0, &exact));
+    assert!(!custom.set(0, &format!("a{exact}")));
+    assert_eq!(custom.key, exact);
 }
 
 #[test]
