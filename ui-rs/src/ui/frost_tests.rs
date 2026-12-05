@@ -543,7 +543,7 @@ fn the_bars_tone_inside_a_card_away_from_its_corners_stays_opaque() {
     for px in bmp.pixels.chunks_mut(4) {
         px.copy_from_slice(&[bar[2], bar[1], bar[0], MARK]);
     }
-    super::unmark_card(&mut bmp, (0, 0, 20, 20), (0, 0, 20, 20), bar, 4);
+    super::unmark_card(&mut bmp, (0, 0, 20, 20), (0, 0, 20, 20), bar, 4, 4.0);
     let a = |x: usize, y: usize| bmp.pixels[(y * 20 + x) * 4 + 3];
     assert_eq!(a(0, 0), MARK, "a corner");
     assert_eq!(a(19, 19), MARK, "the opposite corner");
@@ -569,4 +569,59 @@ fn another_scheme_while_frosted_keys_another_colour_and_repaints() {
         vec![Backdrop::Acrylic],
         "nothing new asked of the system"
     );
+}
+
+#[test]
+fn shadowed_rounded_card_corners_remain_backdrop_at_both_scales_and_schemes() {
+    for scale in [1.0, 1.5] {
+        for scheme in [
+            mdshared_ui::appearance::Scheme::Light,
+            mdshared_ui::appearance::Scheme::Dark,
+        ] {
+            fake::reset();
+            playlist(30);
+            let mut a = App::new(scale, (1100.0 * scale) as u32, (700.0 * scale) as u32);
+            a.look.depth = crate::theme::Depth::Cards;
+            a.look.reach = Reach::Bars;
+            a.look.base.scheme = scheme;
+            a.apply_look();
+            a.refresh();
+            a.set_focused(true);
+            a.sync_frost(&mut Sys::new());
+            a.paint();
+            let mut cards = Vec::new();
+            super::leaves(&a.lay.solve(a.main_rect()), &mut cards);
+            let r = cards[0];
+            let x = (r.right() * scale).round() as usize - 2;
+            let y = (r.y * scale).round() as usize;
+            let bmp = a.bitmap();
+            let i = (y * bmp.width as usize + x) * 4;
+            assert_eq!(
+                bmp.pixels[i + 3],
+                MARK,
+                "shadowed outside corner at {scale} {scheme:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shadowed_card_corner_uses_bar_key_when_the_whole_window_is_frosted() {
+    let (a, _) = frosted(|l| {
+        l.depth = crate::theme::Depth::Cards;
+        l.reach = Reach::Window;
+        l.base.scheme = mdshared_ui::appearance::Scheme::Light;
+    });
+    let mut cards = Vec::new();
+    super::leaves(&a.lay.solve(a.main_rect()), &mut cards);
+    let r = cards[0];
+    let x = r.right().round() as usize - 2;
+    let y = r.y.round() as usize;
+    let b = a.bitmap();
+    let i = (y * b.width as usize + x) * 4;
+    let original = u32::from_le_bytes(b.pixels[i..i + 4].try_into().unwrap());
+    let expected = a.frosted().unwrap().0.apply(original);
+    let mut sent = [original];
+    a.key_sent((x, y, x + 1, y + 1), &mut sent);
+    assert_eq!(sent[0], expected);
 }

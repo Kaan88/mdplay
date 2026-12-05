@@ -3701,3 +3701,16 @@ checked with `IsIconic`.
 
 Each build had one stopped sample at one processor-accounting tick and three minimized
 samples at zero. These runs show no repeatable idle increase from the branch.
+
+
+## D-157. Name fields keep their own undo history
+
+**2026-12-05.** The saved-layout, layout-tab and playlist rename fields opt in to the toolkit's field undo after the initial text and selection. Ctrl+Z and Ctrl+Y edit the name without creating an initial undo step. Would change it: an owner preference for a different editing convention.
+
+## D-158. Mark the playlist Remove command as dangerous
+
+**2026-12-05.** mdplay's own Remove row uses the toolkit's danger ink. Host-provided rows remain unchanged, including rows with the same label. The flag survives menu placement. Would change it: a different owner preference for destructive actions.
+
+## D-159. Preserve the backdrop through rounded card edges
+
+**2026-12-05.** Refines the card-corner marking in D-034 and D-044: pixels partly or wholly outside the rounded card retain the bar backdrop key even when a shadow changed their RGB value. The same geometry is used when a whole-window pane key would otherwise cover the corner. This avoids opaque square points around the curve. Would change it: a shared toolkit primitive that carries coverage through backdrop composition.

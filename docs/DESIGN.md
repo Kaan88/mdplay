@@ -341,6 +341,8 @@ prototype.
 
 ## The backdrop
 
+Card corner pixels partly or wholly outside the rounded shape retain the bars’ backdrop mark, including shadowed pixels. The same geometry selects the bars’ key when panes are frosted (D-159).
+
 D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keyed blit).
 
 - **The setting:** `Look.backdrop` (shared `Backdrop`: Off, Mica, Acrylic; saved as `backdrop`)
@@ -355,8 +357,8 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
 - **What is chrome** (`App::chrome`, before the painter exists): `0..bars_end` across the window,
   the status bar from its line down, the `album-art` element's rectangle with `Reach::Side`, and
   with Cards the area between the bars and the status bar, the cards (`leaves` of the solve of
-  `main_rect`, and Layout Editing Mode's banner) unmarked but for pixels of exactly the bars'
-  tone within the corner radius of a corner (`unmark_card`); the bars and the art pane are marked
+  `main_rect`, and Layout Editing Mode's banner) unmarked except rounded-edge pixels and the
+  bars' tone near a corner (`unmark_card`); the bars and the art pane are marked
   after the cards, so the art card is frosted under Cards too.
 - **The whole window** (D-044, `Reach::Window`, not in Layout Editing Mode): `Chrome::panes` is
   every leaf of the solve but the art pane's (its slot, or the tab stack it shows in, which takes
@@ -378,7 +380,7 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
   goes with it) is copied into a thread-local buffer (`keyed_area`), keyed by `App::key_sent`
   and sent once with `SetDIBitsToDevice` at its place. `key_sent` keys each marked pixel once:
   inside a pane or the playlist with its key, elsewhere with the bars' (`key_outside`: bands cut
-  at the panes' edges), and, with Cards, the bars' tone in each card's corner square
+  at the panes' edges), and, with Cards, the rounded edge and bars' tone in each card's corner square
   (`Marked::corner`) with the bars' again. `frost::preview` keys the shots the same way.
   The buffer (`KEYED`) grows to the largest area, about 2.5 MB with Cards at 1100x700, and is
   freed when the chrome is not frosted. Blur-behind makes every pixel's alpha count (D-034).
@@ -809,6 +811,8 @@ target itself. The empty element (D-104) is drawn as a plain pane with no title;
 
 ## The playlist view
 
+Only mdplay’s own Remove command uses the toolkit danger ink; host rows retain their appearance. This state survives menu placement (D-158).
+
 The element in the slot named `playlist` is the active playlist, drawn from foobar2000's own data
 (D-016), in columns (D-017) under a header row per group (D-018, D-059), below a column header
 that sorts (D-058). It is in `ui-rs/src/playlist.rs`, with the column model in
@@ -1100,6 +1104,8 @@ marker is drawn, it is said in foobar2000's console, and `WM_DROPFILES` still ad
 are kept.
 
 ## Playlist tabs and the manager
+
+The playlist rename and banner name fields enable field undo after setting and selecting the initial name. Ctrl+Z and Ctrl+Y edit the name without undoing initialization (D-157).
 
 D-037. `playlists.rs` keeps foobar2000's list as last read (`PlaylistInfo`: name, items, locks;
 the active and playing index), a `stale` flag set by `invalidate` (`MDP_EV_PLAYLISTS`,

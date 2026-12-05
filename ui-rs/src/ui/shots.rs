@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 260] = [
+const NAMES: [&str; 266] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -105,6 +105,9 @@ const NAMES: [&str; 260] = [
     "playlist-tabs-drop",
     "playlist-tabs-many",
     "playlist-tabs-cards",
+    "playlist-tabs-cards-light",
+    "playlist-tabs-cards-150",
+    "playlist-tabs-cards-150-light",
     "playlists-manager",
     "playlists-manager-move",
     "playlists-manager-menu",
@@ -195,6 +198,9 @@ const NAMES: [&str; 260] = [
     "backdrop-menu",
     "backdrop-bars",
     "backdrop-cards-bars",
+    "backdrop-card-corner-light",
+    "backdrop-card-corner-dark-150",
+    "backdrop-card-corner-light-150",
     "backdrop-150",
     "backdrop-window",
     "backdrop-window-light",
@@ -2156,6 +2162,22 @@ fn render_every_shot() {
     a.refresh();
     a.paint();
     shot("playlist-tabs-cards", &mut a);
+    for (name, scale, scheme) in [
+        ("playlist-tabs-cards-light", 1.0, Scheme::Light),
+        ("playlist-tabs-cards-150", 1.5, Scheme::Dark),
+        ("playlist-tabs-cards-150-light", 1.5, Scheme::Light),
+    ] {
+        host(Some((61.0, 245.0, false)));
+        grouped_playlist(&[13, 14], 14, 12);
+        playlists(&PLAYLISTS, 1, 2);
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        set_look(&mut a, |l| {
+            l.depth = Depth::Cards;
+            l.base.scheme = scheme;
+        });
+        a.refresh();
+        shot(name, &mut a);
+    }
 
     // The playlist manager in the album art's place: a row per playlist with its count, Library
     // Viewer Selection active, Late night playing, the pointer on Radio.
@@ -3166,6 +3188,25 @@ fn render_every_shot() {
         l.depth = crate::theme::Depth::Cards;
     });
     shot("backdrop-cards-bars", &mut a);
+    for (name, scale, scheme) in [
+        ("backdrop-card-corner-light", 1.0, Scheme::Light),
+        ("backdrop-card-corner-dark-150", 1.5, Scheme::Dark),
+        ("backdrop-card-corner-light-150", 1.5, Scheme::Light),
+    ] {
+        let mut a = title_bar(
+            (1100.0 * scale) as u32,
+            (700.0 * scale) as u32,
+            scale,
+            &|l| {
+                l.depth = Depth::Cards;
+                l.reach = crate::theme::Reach::Bars;
+                l.base.scheme = scheme;
+            },
+        );
+        a.set_focused(true);
+        a.sync_frost(&mut Shows);
+        shot(name, &mut a);
+    }
     let mut a = title_bar(1650, 1050, 1.5, &|_| {});
     a.set_focused(true);
     a.sync_frost(&mut Shows);

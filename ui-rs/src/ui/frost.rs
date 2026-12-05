@@ -212,7 +212,15 @@ impl App {
                             self.bmp.pixels[o + 2],
                             self.bmp.pixels[o + 3],
                         ]);
-                        if v & 0xff00_0000 == mark && v & 0xff_ffff == bar {
+                        if v & 0xff00_0000 == mark
+                            && (v & 0xff_ffff == bar
+                                || rounded_edge(
+                                    (d.0 as i32, d.1 as i32, d.2 as i32, d.3 as i32),
+                                    super::card_radius(&self.skin) * self.scale,
+                                    x as i32,
+                                    y as i32,
+                                ))
+                        {
                             buf[(y - area.1) * w + (x - area.0)] = bars.apply(v);
                         }
                     }
@@ -405,7 +413,7 @@ pub(super) fn mark_chrome_within(
                 continue;
             }
             let d = p.dev_rect(*card);
-            unmark_card(p.bmp, d, cut(d), c.bar, corner);
+            unmark_card(p.bmp, d, cut(d), c.bar, corner, c.radius * p.scale);
         }
     }
     // Then the bars and, as the look says, the art pane, whether it is a card or not.
@@ -426,10 +434,24 @@ pub(super) fn mark_chrome_within(
     }
 }
 
-/// Gives the pixels of a card back their full alpha, except those of exactly the bars' tone within
-/// `corner` device px of a corner, which are the corners rounded off (`round_off`) and stay
-/// chrome. Anything else of the bars' tone inside the card (a chip of Layout Editing Mode) is
-/// the card's.
+/// Whether a device pixel is partially or wholly outside the card's rounded shape.
+fn rounded_edge(d: (i32, i32, i32, i32), radius: f32, x: i32, y: i32) -> bool {
+    let radius = radius
+        .max(0.0)
+        .min((d.2 - d.0) as f32 / 2.0)
+        .min((d.3 - d.1) as f32 / 2.0);
+    let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+    let dx = (d.0 as f32 + radius - x)
+        .max(x - (d.2 as f32 - radius))
+        .max(0.0);
+    let dy = (d.1 as f32 + radius - y)
+        .max(y - (d.3 as f32 - radius))
+        .max(0.0);
+    dx > 0.0 && dy > 0.0 && radius - dx.hypot(dy) + 0.5 < 1.0
+}
+
+/// Makes the card opaque except for its rounded edge and bar-colored corner pixels.
+/// Shadowed pixels outside the arc still belong to the backdrop.
 /// Only the pixels inside `only` are touched.
 fn unmark_card(
     bmp: &mut mdshared_text::Bitmap,
@@ -437,6 +459,7 @@ fn unmark_card(
     only: (i32, i32, i32, i32),
     bar: Rgb,
     corner: i32,
+    radius: f32,
 ) {
     let (w, h) = (bmp.width as i32, bmp.height as i32);
     let (x0, x1) = (only.0.clamp(0, w) as usize, only.2.clamp(0, w) as usize);
@@ -448,7 +471,9 @@ fn unmark_card(
             let i = (y * stride + x) * 4;
             let px = &mut bmp.pixels[i..i + 4];
             let in_corner = near(x as i32, d.0, d.2) && near(y as i32, d.1, d.3);
-            if !in_corner || [px[2], px[1], px[0]] != bar {
+            if !in_corner
+                || ([px[2], px[1], px[0]] != bar && !rounded_edge(d, radius, x as i32, y as i32))
+            {
                 px[3] = 255;
             }
         }
