@@ -3701,3 +3701,14 @@ checked with `IsIconic`.
 
 Each build had one stopped sample at one processor-accounting tick and three minimized
 samples at zero. These runs show no repeatable idle increase from the branch.
+
+## D-157. Let Shadows reach the toolkit overlays
+
+**2026-12-05.** Extends D-026. The saved look and edits to the Shadows row set the scale
+for toolkit overlays. mdplay scopes the toolkit's process-wide setting to the part of the
+paint that uses it, so existing cover, card, menu and cast-shadow strengths apply once.
+The Look card shares the toolkit scale with the edit menus and retains the extended range
+of saved looks. A value of 100% restores the toolkit overlays' original shadow pixels.
+The default 60% also applies to overlays that previously drew at full toolkit strength.
+
+Would change it if the toolkit exposes a setting on each painter.

@@ -669,6 +669,8 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
+    /// Applied to toolkit overlays whose strength mdplay does not set explicitly.
+    toolkit_shadow: f32,
     /// A primary press routed to the form, not its host-owned edit menu.
     look_held: bool,
     look_text_menu: Option<lookform::TextMenu>,
@@ -864,6 +866,7 @@ pub struct App {
 
 impl App {
     pub fn new(scale: f32, w_px: u32, h_px: u32) -> App {
+        let look = crate::look::Look::load();
         let mut app = App {
             gfx: {
                 let mut gfx = Gfx::new();
@@ -876,7 +879,8 @@ impl App {
             w: 0.0,
             h: 0.0,
             skin: Skin::classic(),
-            look: crate::look::Look::load(),
+            toolkit_shadow: look.base.shadow.min(1.0),
+            look,
             look_form: None,
             look_held: false,
             look_text_menu: None,
@@ -1558,6 +1562,11 @@ impl App {
     // ---- painting ----
 
     pub fn paint(&mut self) {
+        let shadow = crate::theme::ShadowScale::borrow();
+        self.paint_with_shadows(&shadow);
+    }
+
+    fn paint_with_shadows(&mut self, shadow: &crate::theme::ShadowScale) {
         // The bar's step is drawn for the time it was due, which a frame may come a little before.
         let seek_at = self.seek_time(mdshared_ui::anim::Clock::now(&self.moving.clock));
         // A frame of the spectrum alone (D-040): its pane, and nothing else, drawn again.
@@ -1572,6 +1581,7 @@ impl App {
             self.update_frame_deadline(self.vis_next());
             return;
         }
+        shadow.set(1.0);
         self.seek_pending = false;
         self.vis.pending = false;
         let caption_h = self.caption_h();
@@ -2092,6 +2102,10 @@ impl App {
             }
             menu.draw_levels(&mut p, &skin.menu_pal, area, 1..levels, &mut how);
         }
+        // The covers, pane cards, cast shadows and mdplay menus above carry their own
+        // strength. The toolkit overlays below read the scale, including the edit menus
+        // drawn internally by the palette and Look form.
+        shadow.set(self.toolkit_shadow);
         if let Some(open) = self.palette.as_mut() {
             open.palette.draw(
                 &mut p,

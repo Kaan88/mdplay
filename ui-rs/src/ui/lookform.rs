@@ -16,7 +16,7 @@ impl App {
         self.menu = None;
         self.close_context();
         self.close_edit_menu();
-        self.look_form = Some(crate::look::form(&self.look));
+        self.look_form = Some(crate::look::form(&self.look).style(self.scaled_form_style()));
         self.look_held = false;
         self.look_text_menu = None;
         self.edit_chip_refresh();
@@ -377,6 +377,7 @@ impl App {
     /// Builds the skin from the look, the system's accent and the playing cover's, and tells the
     /// window to colour its title bar when that changed.
     pub(super) fn apply_look(&mut self) {
+        self.toolkit_shadow = self.look.base.shadow.min(1.0);
         let old = self.skin;
         self.skin = self.look.skin(self.system_accent, self.cover_accent());
         let (dark, bar, text) = (self.skin.pal.dark, self.skin.pal.bar, self.skin.pal.text);
@@ -408,11 +409,20 @@ impl App {
             self.read_np(host::pb_state().playing);
         }
         // The open dialog takes the new corners and shadow strength in its next frame.
+        let style = self.scaled_form_style();
         if let Some(f) = &mut self.look_form
-            && f.set_style(self.look.form_style())
+            && f.set_style(style)
         {
             self.dirty = true;
         }
+    }
+
+    /// The card uses the same painter scale as the form's edit menus. Keep the portion
+    /// above 100% for saved looks that use it.
+    fn scaled_form_style(&self) -> mdshared_ui::settings::Style {
+        let mut style = self.look.form_style();
+        style.soft_shadow = style.soft_shadow.map(|k| k.max(1.0));
+        style
     }
 
     /// The accent the playing album's cover gives, once its thumbnail is here; the last one stays

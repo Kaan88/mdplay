@@ -273,6 +273,12 @@ prototype.
 - **Rows** (D-027, `Skin::prototype`): the selection is 30% of the accent; the playing row's
   number and title are in the accent, the title semibold (`playlist::cell_style`), with no ▶;
   numbers and durations are muted; the focus frame is at 55% and left off a selected row.
+- **Shadows** follow the Look setting when the saved look loads and when the open form
+  changes. Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
+  strengths and the light-scheme factor where used. The painter applies the toolkit scale
+  to the command palette, Look form, field edit menus and tooltips. The Look card passes
+  a strength of 1 through 100%, and passes the full strength above 100% for imported settings
+  that use it. The painter restores the process-wide toolkit setting after the frame.
 - **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
   ☰ menu, the playlist's cascade and the layout menu alike, with the shared soft shadow on
   (`soft_shadow`, the prototype's popup shadow, D-026) and 11 px separators; their labels are 13 px

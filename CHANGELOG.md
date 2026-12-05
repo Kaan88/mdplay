@@ -16,6 +16,9 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Changed
 
+- Look > Shadows also controls the shadows on tooltips, text-field edit menus and the
+  command palette (D-157). A setting of 0% hides them.
+
 - The Spectrum pane is now a visualizer of mdplay's own (D-140 to D-149): it analyses the audio
   heard itself, every sample once, after the DSP chain (foobar2000's stream) or before it (add the
   new "mdplay tap" DSP first in the chain). Its bars read each band's level in dBFS; a loudness

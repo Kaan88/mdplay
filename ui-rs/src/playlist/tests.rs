@@ -1327,6 +1327,7 @@ fn a_view_too_narrow_for_both_drops_the_art_column_and_asks_for_nothing() {
 // ---- the look's row and scrollbar styles (D-024) ----
 
 fn paint_skin(pl: &Playlist, skin: &crate::theme::Skin) -> Vec<u8> {
+    let _shadow = crate::theme::ShadowScale::borrow();
     let mut bmp = Bitmap::new(W as u32, H as u32);
     let mut gfx = Gfx::new();
     {
@@ -1405,6 +1406,7 @@ fn full_scrollbars_show_the_track_at_rest_and_thin_ones_do_not() {
 
 /// The view painted over a zeroed `w` x `h` bitmap in `skin`, at 100%, as RGB rows.
 fn paint_in(pl: &Playlist, list: Rect, w: u32, h: u32, skin: &crate::theme::Skin) -> Bitmap {
+    let _shadow = crate::theme::ShadowScale::borrow();
     let mut bmp = Bitmap::new(w, h);
     let mut gfx = Gfx::new();
     {

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 256] = [
+const NAMES: [&str; 258] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -146,6 +146,7 @@ const NAMES: [&str; 256] = [
     "look-colour",
     "look-colour-preview",
     "look-picker-edit-menu",
+    "look-picker-edit-menu-no-shadow",
     "look-colour-light",
     "look-colour-150",
     "look-colour-not-a-colour",
@@ -258,6 +259,7 @@ const NAMES: [&str; 256] = [
     "menubar-radio",
     "menubar-radio-none",
     "tip-button",
+    "tip-button-no-shadow",
     "tip-tab",
     "tip-stack-tab",
     "tip-cell",
@@ -935,6 +937,7 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
     let b = a.geom().buttons[crate::theme::ToolItem::Next as usize];
     rest(&mut a, b.cx(), b.cy());
     shot("tip-button", &mut a);
+    check_toolkit_shadows(&mut a, "tip-button-no-shadow", shot);
     // A playlist's name its tab cuts off, whole under the tab.
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[13, 14], 14, 12);
@@ -1103,13 +1106,47 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
     shot("playlist-single-tab", &mut a);
 }
 
+/// Compare the actual Look row against the toolkit's zero and original scale. Force
+/// the reference scale independently of the path that applies a Look change.
+fn check_toolkit_shadows(
+    a: &mut App,
+    zero_shot: &'static str,
+    shot: &mut dyn FnMut(&'static str, &mut App),
+) {
+    let change = |a: &mut App, value| {
+        a.look_outcome(mdshared_ui::settings::Outcome::Changed {
+            id: crate::look::ID_SHADOW,
+            value: mdshared_ui::settings::Value::Number(value),
+        });
+        render(a);
+    };
+
+    change(a, 100);
+    let full = a.bmp.pixels.clone();
+    a.toolkit_shadow = 1.0;
+    render(a);
+    assert!(
+        a.bmp.pixels == full,
+        "{zero_shot}: 100% matches the original shadow"
+    );
+
+    change(a, 0);
+    let zero = a.bmp.pixels.clone();
+    a.toolkit_shadow = 0.0;
+    render(a);
+    assert!(a.bmp.pixels == zero, "{zero_shot}: 0% hides the shadow");
+    assert!(zero != full, "{zero_shot}: the fixture shows a shadow");
+    shot(zero_shot, a);
+}
+
 /// Paints a state and returns the time of a second, warm paint in milliseconds (the first one
 /// loads the fonts).
 fn render(a: &mut App) -> f64 {
-    a.paint();
+    let shadow = crate::theme::ShadowScale::borrow();
+    a.paint_with_shadows(&shadow);
     a.dirty = true;
     let t = Instant::now();
-    a.paint();
+    a.paint_with_shadows(&shadow);
     t.elapsed().as_secs_f64() * 1000.0
 }
 
@@ -2636,6 +2673,7 @@ fn render_every_shot() {
     );
     assert!(a.look_text_menu.is_some());
     shot("look-picker-edit-menu", &mut a);
+    check_toolkit_shadows(&mut a, "look-picker-edit-menu-no-shadow", &mut shot);
 
     // The same on the light scheme.
     host(Some((61.0, 245.0, false)));
