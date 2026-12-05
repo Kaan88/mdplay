@@ -447,7 +447,7 @@ impl App {
     pub fn middle_up(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         let pressed = self.pls_middle.take();
-        if self.look_form.is_some()
+        if self.modal_form_open()
             || self.editing
             || self.popup_open()
             || self.row_dragging()
@@ -468,9 +468,11 @@ impl App {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_press(x, y);
         self.tab_focus_pointer();
-        if self.look_form.is_some() {
-            self.look_close_text_menu();
-            self.look_cancel();
+        if self.modal_form_open() {
+            if self.group_form.is_none() {
+                self.look_close_text_menu();
+                self.look_cancel();
+            }
             return;
         }
         // The palette has the pointer: a middle press outside its card closes it, as any does;

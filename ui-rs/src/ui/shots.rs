@@ -3127,7 +3127,7 @@ fn render_every_shot() {
     grouped_playlist(&[14, 15, 16], 15, 12);
     let mut a = new_app(1100, 700, 1.0);
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     shot("look-dialog", &mut a);
 
     // The dialog's Corners value after a two-step drag to the right: it reads 8, and the card's
@@ -3160,7 +3160,7 @@ fn render_every_shot() {
     let mut a = new_app(1100, 700, 1.0);
     set_look(&mut a, |l| l.base.scheme = Scheme::Light);
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     shot("look-dialog-light", &mut a);
 
     // The frame-time worst case of the soft shadows: at 150%, the largest corners and the
@@ -3174,7 +3174,7 @@ fn render_every_shot() {
     let mut a = new_app(1650, 1050, 1.5);
     set_look(&mut a, max);
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     shot("look-dialog-150-max", &mut a);
 
     // The dialog scrolled to its end: the look file's Open and Save (D-042).

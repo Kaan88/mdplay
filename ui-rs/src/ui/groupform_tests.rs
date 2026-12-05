@@ -17,7 +17,7 @@ fn custom_draft_cancels_or_applies_all_four_scripts_through_the_field_routes() {
         "[%album%]"
     );
     assert!(app.look_key(0x1b, Mods::NONE));
-    assert!(!app.look_open());
+    assert!(!app.modal_form_open());
     assert_eq!(app.view.grouping, Grouping::Album);
 
     app.set_grouping(Grouping::Custom);
@@ -44,7 +44,7 @@ fn custom_draft_cancels_or_applies_all_four_scripts_through_the_field_routes() {
     }
     assert_eq!(app.view.grouping, Grouping::Album);
     app.look_key(0x0d, Mods::NONE);
-    assert!(!app.look_open());
+    assert!(!app.modal_form_open());
     let expected = Custom {
         key: "[%artist%]".into(),
         head: "Artist %artist%".into(),
@@ -68,7 +68,7 @@ fn custom_fields_open_edit_menus_and_cancel_edge_drag_on_focus_loss() {
     app.look_right_press(r.cx(), r.cy());
     assert!(app.group_form.as_ref().unwrap().menu_open());
     app.look_key(0x1b, Mods::NONE);
-    assert!(app.look_open());
+    assert!(app.modal_form_open());
     assert!(!app.group_form.as_ref().unwrap().menu_open());
     let form = app.group_form.as_mut().unwrap();
     form.fields[0].text.set_text(&"%album%".repeat(400));

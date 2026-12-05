@@ -4034,10 +4034,10 @@ fn look_and_its_picker_block_hover_on_resize_and_closing_look_reconciles_it() {
         "resize can't hit-test behind the picker"
     );
     assert!(a.key_down(VK_ESCAPE, Mods::NONE));
-    assert!(a.look_open() && !a.look_colour_open());
+    assert!(a.modal_form_open() && !a.look_colour_open());
     assert!(full_chips(&a).is_empty());
     assert!(a.key_down(VK_ESCAPE, Mods::NONE));
-    assert!(!a.look_open());
+    assert!(!a.modal_form_open());
     assert_eq!(
         full_chips(&a),
         ["Playlist"],
@@ -4354,14 +4354,14 @@ fn a_stored_look_is_read_at_start() {
 fn look_in_the_menu_opens_the_dialog_and_it_takes_every_key() {
     let mut a = app();
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     let before = a.playlist.focus();
     assert!(a.key_down(VK_DOWN, Mods::NONE), "the dialog had the key");
     assert!(a.char_in('x'));
     assert!(actions(&mut a).is_empty(), "nothing reached foobar2000");
     assert_eq!(a.playlist.focus(), before);
     a.key_down(VK_ESCAPE, Mods::NONE);
-    assert!(!a.look_open(), "Escape closed it");
+    assert!(!a.modal_form_open(), "Escape closed it");
     assert!(!a.key_down(VK_DOWN, Mods::NONE), "closed, it takes no key");
 }
 
@@ -4502,7 +4502,7 @@ fn a_right_click_under_the_look_dialog_selects_and_opens_nothing() {
         "nothing selected, nothing opened"
     );
     assert!(a.ctx.is_none());
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -4529,7 +4529,7 @@ fn the_look_dialog_lets_the_systems_own_keys_through() {
         ..Mods::NONE
     };
     assert!(a.key_down(0x33, altgr));
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -4604,7 +4604,7 @@ fn a_double_click_that_closes_the_look_dialog_does_not_reach_the_row_under_it() 
     let row = a.playlist.item_rect(r, 2).expect("the row");
     let (px, py) = ((r.right() - 10.0) as i32, row.cy() as i32);
     a.mouse_down(px, py);
-    assert!(!a.look_open(), "a press on the backdrop closed it");
+    assert!(!a.modal_form_open(), "a press on the backdrop closed it");
     a.mouse_up(px, py);
     a.double_click(px, py);
     a.mouse_up(px, py);
@@ -5550,7 +5550,10 @@ fn clicking_cancel_discards_the_draft_and_keeps_the_dialog_open() {
     assert_eq!(a.look.custom, before, "the colour came back");
     assert_eq!(saved_custom(), before, "the saved colour didn't change");
     assert_eq!(look_writes(), 0);
-    assert!(a.look_open(), "Cancel closed the picker, not the dialog");
+    assert!(
+        a.modal_form_open(),
+        "Cancel closed the picker, not the dialog"
+    );
 }
 
 #[test]
@@ -5563,7 +5566,10 @@ fn a_press_outside_the_picker_applies_the_draft_and_is_consumed() {
     let preview = picked_preview(&mut a);
     click(&mut a, 4.0, 4.0);
     assert!(!a.look_colour_open());
-    assert!(a.look_open(), "the outside press must not close the form");
+    assert!(
+        a.modal_form_open(),
+        "the outside press must not close the form"
+    );
     assert!(
         a.closing_click,
         "its release or second click must not reach the form"
@@ -5666,7 +5672,7 @@ fn the_look_rows_edit_menu_takes_input_and_select_all_targets_the_row() {
     assert!(a.look_text_menu.is_some());
     a.char_in('x');
     a.key_down(0x1B, Mods::NONE);
-    assert!(a.look_open() && a.look_text_menu.is_none());
+    assert!(a.modal_form_open() && a.look_text_menu.is_none());
     assert!(a.key_down(0x5D, Mods::NONE));
     assert!(
         a.look_text_menu.is_some(),
@@ -5963,7 +5969,7 @@ fn escape_from_a_picker_opened_on_text_that_is_no_colour_keeps_the_colour() {
         a.look_form.as_ref().unwrap().value(crate::look::ID_CUSTOM),
         Some(Value::Text("#12".into()))
     );
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -6028,7 +6034,7 @@ fn enter_on_the_focused_custom_accent_opens_the_picker() {
         Some(crate::look::ID_CUSTOM),
         "Enter opened the picker"
     );
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -6056,7 +6062,7 @@ fn a_lost_button_during_a_picker_drag_keeps_the_colour_and_ends_the_drag() {
     // A later move that still says the button is down does not take the square again.
     a.mouse_move_mods(px + 40, py, true, Mods::NONE);
     assert_eq!(picked_preview(&mut a), dragged, "the drag is over");
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -6240,7 +6246,7 @@ fn the_dialogs_open_and_save_buttons_ask_for_a_look_file_and_leave_the_dialog_op
     assert_eq!(actions(&mut a), vec!["LookFile(false)"]);
     a.look_outcome(Outcome::Action(crate::look::ID_SAVE_FILE));
     assert_eq!(actions(&mut a), vec!["LookFile(true)"]);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]

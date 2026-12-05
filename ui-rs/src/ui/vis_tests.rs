@@ -395,7 +395,7 @@ fn anything_else_moving_or_over_the_pane_makes_the_frame_the_whole_windows() {
         }),
         ("the Look dialog", |a| {
             a.open_look();
-            assert!(a.look_open());
+            assert!(a.modal_form_open());
         }),
     ];
     for (what, set) in cases {

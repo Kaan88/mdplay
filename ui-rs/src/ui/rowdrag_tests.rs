@@ -867,3 +867,17 @@ fn explorer_can_drop_after_the_last_collapsed_group() {
         a.pending.clear();
     }
 }
+
+#[test]
+fn custom_grouping_blocks_explorer_drops_and_their_markers() {
+    let mut a = drag_app(10);
+    let r = rect(&a);
+    let (x, y) = (r.cx() as i32, (r.y + 135.0) as i32);
+    a.set_grouping(crate::playlist::view::Grouping::Custom);
+    assert!(!a.files_drag_over(x, y));
+    assert!(a.insert_marker().is_none());
+    assert!(!a.files_dropped(vec![r"C:\example.flac".into()], x, y));
+    assert!(a.pending.is_empty());
+    assert!(a.key_down(0x1b, Mods::NONE));
+    assert!(a.files_drag_over(x, y));
+}

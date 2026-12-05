@@ -217,7 +217,7 @@ impl App {
     /// every input while open, and Layout Editing Mode edits the panes, not the playlist. The
     /// drop target asks it too, so OLE is told nothing may be copied (D-051).
     pub(crate) fn files_blocked(&self) -> bool {
-        self.look_form.is_some() || self.palette.is_some() || self.editing
+        self.modal_form_open() || self.palette.is_some() || self.editing
     }
 
     /// Files dragged from Explorer are over the window at a physical point (D-051): the marker

@@ -3094,7 +3094,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             let depth = with_app(|a| a.text_popup_depth()).unwrap_or(0);
             // The Look dialog and the command palette hold the keyboard: none of their keys is
             // one of foobar2000's shortcuts.
-            let dialog = with_app(|a| a.look_open() || a.palette_open()).unwrap_or(false);
+            let dialog = with_app(|a| a.modal_form_open() || a.palette_open()).unwrap_or(false);
             let consumed = with_app(|a| a.key_down(vk, mods)).unwrap_or(false);
             if (open && !with_app(|a| a.popup_open()).unwrap_or(true))
                 || (depth > 0 && with_app(|a| a.text_popup_depth()).is_some_and(|now| now < depth))

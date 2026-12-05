@@ -1711,7 +1711,7 @@ impl App {
             .look_text_menu
             .as_ref()
             .map(|_| self.scaled_form_style());
-        let form_open = self.look_open();
+        let form_open = self.modal_form_open();
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         // The closed menu's last pixels, taken before anything is drawn over them.
         let top_only = self.moving.top_only.take();
@@ -2463,7 +2463,7 @@ impl App {
         {
             self.cancel_drag();
         }
-        if self.look_open() {
+        if self.modal_form_open() {
             self.look_pointer(x, y, mods);
             return;
         }
@@ -2647,7 +2647,7 @@ impl App {
         if self.sort_note.take().is_some() {
             self.dirty = true;
         }
-        if self.look_open() {
+        if self.modal_form_open() {
             self.look_press(x, y, mods, 1);
             return;
         }
@@ -2849,7 +2849,7 @@ impl App {
         // The Album art pane's last click, kept only for a second press that reaches the pane.
         let art_click = self.panes.take_art_click();
         self.reset_caret();
-        if self.look_open() {
+        if self.modal_form_open() {
             self.look_press(px as f32 / self.scale, py as f32 / self.scale, mods, 2);
             return;
         }
@@ -2971,7 +2971,7 @@ impl App {
         if self.closing_click {
             return;
         }
-        if self.look_open() {
+        if self.modal_form_open() {
             self.look_release(x, y);
             return;
         }
@@ -3114,7 +3114,7 @@ impl App {
         }
         // The field would scroll away from its tab or row: the name typed is kept.
         self.rename_commit();
-        if self.look_open() {
+        if self.modal_form_open() {
             self.look_wheel(x, y, notches);
             return;
         }
@@ -3197,7 +3197,7 @@ impl App {
             }
             return true;
         }
-        if self.look_open() {
+        if self.modal_form_open() {
             return self.look_key(vk, mods);
         }
         if self.palette.is_some() {
@@ -3389,7 +3389,7 @@ impl App {
         self.menu.is_some()
             || self.ctx.is_some()
             || self.edit_menu.is_some()
-            || self.look_open()
+            || self.modal_form_open()
             || self.palette.is_some()
             || self.rename_menu_open()
             || self.name_menu_open()
@@ -3410,7 +3410,10 @@ impl App {
     }
 
     pub fn text_fields_open(&self) -> bool {
-        self.look_open() || self.palette_open() || self.rename_open() || self.name_field_open()
+        self.modal_form_open()
+            || self.palette_open()
+            || self.rename_open()
+            || self.name_field_open()
     }
 
     pub fn text_focus_lost(&mut self) {
@@ -3456,7 +3459,7 @@ impl App {
         self.tab_focus_pointer();
         self.reset_caret();
         // The Look dialog has the pointer: nothing under it is selected or opened.
-        if self.look_open() {
+        if self.modal_form_open() {
             self.look_right_press(px as f32 / self.scale, py as f32 / self.scale);
             return;
         }
@@ -3576,7 +3579,7 @@ impl App {
     pub fn right_up(&mut self, px: i32, py: i32, shift: bool) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.last_pointer = (x, y);
-        if self.look_open() || self.palette.is_some() {
+        if self.modal_form_open() || self.palette.is_some() {
             return;
         }
         if self.editing {
@@ -3626,7 +3629,7 @@ impl App {
 
     /// `WM_CONTEXTMENU` from the keyboard: the menu at the focused row, scrolled into view.
     pub fn context_key(&mut self, full: bool) {
-        if self.look_open() {
+        if self.modal_form_open() {
             if self.look_text_menu.is_none() {
                 self.look_keyboard_menu();
             }
@@ -3981,7 +3984,7 @@ impl App {
         if self.row_dragging() || self.pls_dragging() {
             return true;
         }
-        if self.look_open() {
+        if self.modal_form_open() {
             return self.look_char(ch);
         }
         if self.palette.is_some() {

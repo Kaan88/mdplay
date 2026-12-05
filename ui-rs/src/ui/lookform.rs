@@ -139,14 +139,14 @@ impl App {
     }
 
     /// Whether the dialog is open (it then has the input).
-    pub fn look_open(&self) -> bool {
+    pub fn modal_form_open(&self) -> bool {
         self.look_form.is_some() || self.group_form.is_some()
     }
 
     /// The Look dialog and the command palette take the pointer while they are open: no chip
     /// under them lights (D-055).
     pub(super) fn edit_pointer_modal(&self) -> bool {
-        self.look_open() || self.palette.is_some()
+        self.modal_form_open() || self.palette.is_some()
     }
 
     /// The pointer moved: a held number's value (its pace following Shift), a text drag in a

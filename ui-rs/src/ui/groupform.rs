@@ -223,6 +223,7 @@ impl App {
         self.menu = None;
         self.close_context();
         self.close_edit_menu();
+        self.files_drag_leave();
         self.look_form = None;
         self.group_form = Some(GroupForm::new(self.view.custom_seed()));
         self.look_held = false;
