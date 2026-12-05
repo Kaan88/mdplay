@@ -4,6 +4,19 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <new>
+
+// Fail a real notification allocation in this standalone test executable.
+static int allocations_before_failure = -1;
+
+void* operator new(size_t size) {
+	if (allocations_before_failure >= 0 && allocations_before_failure-- == 0) throw std::bad_alloc();
+	if (void* block = std::malloc(size ? size : 1)) return block;
+	throw std::bad_alloc();
+}
+
+void operator delete(void* block) noexcept { std::free(block); }
+void operator delete(void* block, size_t) noexcept { std::free(block); }
 
 #define CHECK(condition) do { \
 	if (!(condition)) { \
@@ -154,9 +167,58 @@ static void check_compact_font_is_created_only_on_demand() {
 	appearance.publish({}, listeners, ignore);
 }
 
+static void check_allocation_failure_keeps_the_published_theme() {
+	released.clear();
+	dui_appearance<CreateFontIndirectW, record_release> appearance;
+	cfg_listeners<ui_config_callback> listeners;
+	int notifications = 0;
+	const auto element_changed = [&](const GUID&) { ++notifications; };
+	dui_theme theme;
+	theme.px = 13;
+	theme.compact_px = 12;
+	appearance.publish(theme, listeners, element_changed);
+	const HFONT old_body = appearance.query_font(ui_font_default);
+	const HFONT old_compact = appearance.query_font(ui_font_tabs);
+	const HFONT old_console = appearance.query_font(ui_font_console);
+	const auto old_background = theme.back;
+	notifications = 0;
+	test_listener listener;
+	listener.fonts_changed = listener.colors_changed = [&] { ++notifications; };
+	listeners.add(&listener);
+	theme.px = 20;
+	theme.compact_px = 18;
+	theme.back = RGB(10, 20, 30);
+
+	for (int budget : {0, 1}) {
+		bool failed = false;
+		allocations_before_failure = budget;
+		try {
+			appearance.publish(theme, listeners, element_changed);
+		} catch (const std::bad_alloc&) {
+			failed = true;
+		}
+		allocations_before_failure = -1;
+		CHECK(failed && notifications == 0);
+		CHECK(released.empty());
+		CHECK(appearance.query_font(ui_font_default) == old_body);
+		CHECK(appearance.query_font(ui_font_statusbar) == old_compact);
+		t_ui_color color = 0;
+		CHECK(appearance.query_color(ui_color_background, color) && color == old_background);
+	}
+
+	appearance.publish(theme, listeners, element_changed);
+	CHECK(notifications == 4);
+	CHECK((released == std::vector<HFONT>{old_body, old_compact, old_console}));
+	CHECK(height(appearance.query_font(ui_font_default)) == 20);
+	CHECK(height(appearance.query_font(ui_font_statusbar)) == 18);
+	listeners.remove(&listener);
+	appearance.publish({}, listeners, element_changed);
+}
+
 int main() {
 	check_shutdown_during_element_notification();
 	check_font_dispatch_and_notifications();
 	check_compact_font_is_created_only_on_demand();
+	check_allocation_failure_keeps_the_published_theme();
 	std::puts("dui_appearance_test: all checks passed");
 }

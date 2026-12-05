@@ -62,6 +62,11 @@ public:
 		const bool colors = !ready || next.text != theme.text || next.back != theme.back ||
 			next.highlight != theme.highlight || next.selection != theme.selection || next.dark != theme.dark;
 		const bool font = !ready || next.px != theme.px || next.compact_px != theme.compact_px;
+		if (!colors && !font) return;
+
+		// Finish the allocations while the current theme still owns its fonts.
+		const auto callbacks = listeners.list;
+		const auto steps = theme_cycle(colors, font);
 		theme = next;
 		ready = true;
 
@@ -72,11 +77,11 @@ public:
 			fonts.normal = make_font(theme.px, L"Segoe UI");
 			fonts.mono = make_font(theme.px, L"Consolas");
 		}
-		for (cfg_step step : theme_cycle(colors, font)) {
+		for (cfg_step step : steps) {
 			switch (step) {
-			case cfg_step::listeners_fonts: notify(listeners, &ui_config_callback::ui_fonts_changed); break;
+			case cfg_step::listeners_fonts: notify(listeners, callbacks, &ui_config_callback::ui_fonts_changed); break;
 			case cfg_step::elements_fonts: notify_elements(ui_element_notify_font_changed); break;
-			case cfg_step::listeners_colors: notify(listeners, &ui_config_callback::ui_colors_changed); break;
+			case cfg_step::listeners_colors: notify(listeners, callbacks, &ui_config_callback::ui_colors_changed); break;
 			case cfg_step::elements_colors: notify_elements(ui_element_notify_colors_changed); break;
 			case cfg_step::drop_old_fonts:
 				if (old.normal) DropFont(old.normal);
@@ -96,13 +101,15 @@ private:
 	bool ready = false;
 	font_handles fonts;
 
-	static void notify(cfg_listeners<ui_config_callback>& listeners, void (ui_config_callback::*changed)()) {
-		listeners.each([&](ui_config_callback* cb) {
+	static void notify(const cfg_listeners<ui_config_callback>& listeners,
+	                   const std::vector<ui_config_callback*>& callbacks, void (ui_config_callback::*changed)()) {
+		for (auto* cb : callbacks) {
+			if (!listeners.has(cb)) continue;
 			try {
 				(cb->*changed)();
 			} catch (...) {
 			}
-		});
+		}
 	}
 
 	static HFONT make_font(int32_t px, const wchar_t* face) {
