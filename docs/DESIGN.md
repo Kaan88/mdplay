@@ -222,7 +222,10 @@ installed the parent HWND for hosted elements, `mdp_ui_ready` calls `UpdateWindo
 visible, restored or maximized window. This services the pending update region through the
 normal hook, software paint, frosted regions and GDI blits. Hidden and minimized windows
 paint when shown. File-drop registration follows on the same thread before the shim returns
-the window to foobar2000 (D-226).
+the window to foobar2000 (D-226). A message posted from `initquit::on_init` enables hosted
+element creation. Earlier paints draw the parent bitmap. Once enabled, the first sync tries
+each slot with its saved configuration and then its default. A failed slot shows a notice;
+removing and re-adding it, or importing its configuration, permits another attempt.
 
 Colours and shapes are read from a `Skin` (`theme.rs`), copied once per paint: the palette with
 the accent applied, the playing row's fill, the corners, the shadow strength, the playlist's row

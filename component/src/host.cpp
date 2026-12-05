@@ -1995,6 +1995,7 @@ namespace {
 				m_playlist.reset();
 				m_playlists.reset();
 			} catch (...) {}
+			mdp_ui_host_initialized();
 		}
 		void on_quit() override {
 			// The menu's manager is released on this thread too, when the UI shut down first or not

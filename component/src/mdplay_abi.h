@@ -15,6 +15,7 @@ typedef int32_t (__stdcall *mdp_hook_proc)(void* hwnd, uint32_t msg, uintptr_t w
 // ---- implemented by Rust (ui-rs/src/lib.rs), called by the shim ----------------------------
 void*   mdp_ui_init(mdp_hook_proc hook, uint32_t flags);   // creates the main window, returns its HWND (NULL on failure)
 void    mdp_ui_ready(void);                                // once the shim has set the hosted elements' parent
+void    mdp_ui_host_initialized(void);                     // initquit::on_init, after the host owns its window
 void    mdp_ui_shutdown(void);                              // saves placement, destroys the window
 void    mdp_ui_activate(void);
 void    mdp_ui_hide(void);

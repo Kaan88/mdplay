@@ -62,6 +62,7 @@ const WM_DROP_OVER: u32 = WM_APP + 0x32;
 const WM_DROP_LEAVE: u32 = WM_APP + 0x33;
 /// Files were dropped at the point in `wParam`/`lParam`; their names wait in `PENDING_DROP`.
 const WM_DROP_FILES: u32 = WM_APP + 0x34;
+const WM_HOST_INITIALIZED: u32 = WM_APP + 0x35;
 /// What OLE is told a file drag may do here, and what it is told when it may do nothing.
 const DROPEFFECT_COPY: u32 = 1;
 const DROPEFFECT_NONE: u32 = 0;
@@ -132,6 +133,7 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     // With timing enabled, keep the entry instant until a nonempty client paint has blitted.
     static STARTUP: Cell<Option<Instant>> = const { Cell::new(None) };
+    static HOSTED_READY: Cell<bool> = const { Cell::new(false) };
     static HOOK: Cell<Option<HookProc>> = const { Cell::new(None) };
     static HWND_MAIN: Cell<isize> = const { Cell::new(0) };
     /// What minimize and close do and when the icon shows (D-110), as the look last said: read
@@ -1972,6 +1974,23 @@ pub fn ready() {
     }
 }
 
+// A hosted element can ask foobar2000 for its main window during instantiate().
+// Post from initquit::on_init, after user_interface::init returned the HWND.
+pub fn host_initialized() {
+    let hwnd = HWND_MAIN.get() as HWND;
+    if hwnd.is_null() {
+        HOSTED_READY.set(true);
+    } else {
+        unsafe { PostMessageW(hwnd, WM_HOST_INITIALIZED, 0, 0) };
+    }
+}
+
+fn sync_hosted(sync: impl FnOnce()) {
+    if HOSTED_READY.get() {
+        sync();
+    }
+}
+
 /// The title bar tinted to the toolbar, dark or light (Windows 11 honours the caption colours;
 /// older Windows and Wine ignore them).
 fn set_caption(hwnd: HWND, dark: bool, bar: Rgb, text: Rgb) {
@@ -2572,8 +2591,18 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // The hosted elements follow the frame just drawn (D-039), after the paint. The app is
             // borrowed meanwhile: a message an element sends to this window from inside a call is
             // passed over as any re-entrant one is, and its activation is posted, not sent.
-            with_app(|a| a.dui_sync());
+            sync_hosted(|| {
+                with_app(|a| a.dui_sync());
+            });
             sync_window();
+            Some(0)
+        }
+        WM_HOST_INITIALIZED => {
+            HOSTED_READY.set(true);
+            if is_visible() {
+                with_app(|a| a.dui_sync());
+                sync_window();
+            }
             Some(0)
         }
         // A press in a hosted element's window: mdplay's popups close as for a press outside them.
@@ -3373,6 +3402,18 @@ unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap, cuts: &[[i32; 4]], paint: 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn early_paints_wait_for_the_host_before_syncing_elements() {
+        let calls = Cell::new(0);
+        let sync = || calls.set(calls.get() + 1);
+        HOSTED_READY.set(false);
+        sync_hosted(sync);
+        assert_eq!(calls.get(), 0);
+        host_initialized();
+        sync_hosted(sync);
+        assert_eq!(calls.get(), 1);
+    }
 
     #[test]
     fn close_and_minimize_follow_the_look_while_the_app_cannot_be_read() {

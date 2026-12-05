@@ -52,6 +52,11 @@ pub extern "C" fn mdp_ui_ready() {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn mdp_ui_host_initialized() {
+    guard("host initialized", win::host_initialized)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn mdp_ui_shutdown() {
     guard("shutdown", win::destroy)
 }
