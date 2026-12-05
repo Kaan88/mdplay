@@ -114,11 +114,23 @@ impl IconStatus {
         }
     }
 
-    /// An existing tray handles Explorer's broadcast itself. Only a missing tray needs
-    /// a fresh request from mdplay, even if its previous attempt was recently refused.
-    pub fn retry_on_restart(self) -> bool {
-        self == Self::Missing
+    /// An existing tray handles Explorer's broadcast itself. A pending attempt may have
+    /// missed it, so give that attempt one immediate retry if it fails.
+    pub fn on_restart(self) -> RestartAction {
+        match self {
+            Self::Missing => RestartAction::RetryNow,
+            Self::Making => RestartAction::RetryOnFailure,
+            Self::Shown | Self::Lost => RestartAction::Toolkit,
+        }
     }
+}
+
+/// How mdplay responds to `TaskbarCreated` for the current icon status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartAction {
+    RetryNow,
+    RetryOnFailure,
+    Toolkit,
 }
 
 /// What the window does about the icon now, from what the look wants and how the icon stands.

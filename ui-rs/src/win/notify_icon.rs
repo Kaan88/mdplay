@@ -12,7 +12,7 @@
 
 use super::{HWND_MAIN, WINDOW_LOOK, is_visible, offscreen, sync_frame, sync_window, with_app};
 use crate::host;
-use crate::tray::{self, ClickGate, HidePlan, IconStatus, IconStep, TrayAction};
+use crate::tray::{self, ClickGate, HidePlan, IconStatus, IconStep, RestartAction, TrayAction};
 use mdshared_ui::tray::{Event, Identity, Tray};
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -53,6 +53,7 @@ struct Given {
 /// An icon being made on a thread of its own.
 struct Making {
     rx: Receiver<io::Result<Tray>>,
+    retry_after_failure: bool,
 }
 
 thread_local! {
@@ -146,8 +147,7 @@ fn start_make(hwnd: HWND) {
             } else {
                 Err(io::Error::other("no picture for it"))
             };
-            // Not wanted any more (Explorer restarted meanwhile, or the window went): the icon
-            // is dropped here, with the error that hands it back.
+            // If the window went away, the receiver is gone and the send error drops the icon.
             if tx.send(tray).is_ok() {
                 unsafe { PostMessageW(target as HWND, WM_TRAY, MADE, 0) };
             }
@@ -155,7 +155,12 @@ fn start_make(hwnd: HWND) {
     match made {
         Ok(h) => {
             keep_worker(h);
-            MAKING.with(|m| *m.borrow_mut() = Some(Making { rx }));
+            MAKING.with(|m| {
+                *m.borrow_mut() = Some(Making {
+                    rx,
+                    retry_after_failure: false,
+                });
+            });
         }
         Err(e) => refused(&e.to_string()),
     }
@@ -172,7 +177,8 @@ fn refused(why: &str) {
 }
 
 fn took(answer: io::Result<Tray>) {
-    MAKING.with(|m| *m.borrow_mut() = None);
+    let retry_after_failure =
+        MAKING.with(|m| m.borrow_mut().take().is_some_and(|m| m.retry_after_failure));
     match answer {
         Ok(t) => {
             ICON.with(|i| *i.borrow_mut() = Some(t));
@@ -180,6 +186,7 @@ fn took(answer: io::Result<Tray>) {
             REFUSED.set(None);
             LOGGED.set(false);
         }
+        Err(_) if retry_after_failure => REFUSED.set(None),
         Err(e) => refused(&e.to_string()),
     }
 }
@@ -313,9 +320,17 @@ pub(super) fn restore(hwnd: HWND) {
 
 /// Handle the broadcast when there is no toolkit tray to do the re-add.
 pub(super) fn taskbar_created(hwnd: HWND) {
-    if icon_status().retry_on_restart() {
-        REFUSED.set(None);
-        sync(hwnd);
+    match icon_status().on_restart() {
+        RestartAction::RetryNow => {
+            REFUSED.set(None);
+            sync(hwnd);
+        }
+        RestartAction::RetryOnFailure => MAKING.with(|m| {
+            if let Some(pending) = m.borrow_mut().as_mut() {
+                pending.retry_after_failure = true;
+            }
+        }),
+        RestartAction::Toolkit => {}
     }
 }
 
@@ -401,4 +416,49 @@ pub(super) fn shutdown() {
     REFUSED.set(None);
     LOGGED.set(false);
     CLICKS.set(ClickGate::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tray::TrayShow;
+
+    #[test]
+    fn broadcast_during_creation_lets_a_failed_attempt_retry_exactly_once() {
+        fn pending() -> std::sync::mpsc::Sender<io::Result<Tray>> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            MAKING.with(|m| {
+                *m.borrow_mut() = Some(Making {
+                    rx,
+                    retry_after_failure: false,
+                });
+            });
+            tx
+        }
+
+        let hwnd = std::ptr::null_mut();
+        for kind in [io::ErrorKind::Other, io::ErrorKind::TimedOut] {
+            let first = pending();
+            taskbar_created(hwnd);
+            taskbar_created(hwnd);
+            assert_eq!(icon_status(), IconStatus::Making);
+            first.send(Err(io::Error::from(kind))).unwrap();
+            take_made(Duration::ZERO);
+            assert_eq!(
+                tray::icon_step(TrayShow::Always, false, icon_status(), may_try()),
+                IconStep::Make,
+                "a refusal after TaskbarCreated must retry without waiting"
+            );
+
+            let retry = pending();
+            retry.send(Err(io::Error::from(kind))).unwrap();
+            take_made(Duration::ZERO);
+            assert_eq!(
+                tray::icon_step(TrayShow::Always, false, icon_status(), may_try()),
+                IconStep::Nothing,
+                "the broadcast was already consumed by the first attempt"
+            );
+        }
+        shutdown();
+    }
 }

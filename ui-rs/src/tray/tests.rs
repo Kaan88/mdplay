@@ -259,9 +259,19 @@ fn a_tray_wake_reports_icon_loss_even_while_the_tray_exists() {
 }
 
 #[test]
-fn explorer_restart_only_resubmits_when_no_toolkit_tray_can_handle_it() {
-    assert!(IconStatus::reported(None, false).retry_on_restart());
-    assert!(!IconStatus::reported(None, true).retry_on_restart());
-    assert!(!IconStatus::reported(Some(true), false).retry_on_restart());
-    assert!(!IconStatus::reported(Some(false), false).retry_on_restart());
+fn explorer_restart_retries_now_for_a_missing_tray_and_on_failure_for_a_pending_tray() {
+    use RestartAction::{RetryNow, RetryOnFailure, Toolkit};
+    assert_eq!(IconStatus::reported(None, false).on_restart(), RetryNow);
+    assert_eq!(
+        IconStatus::reported(None, true).on_restart(),
+        RetryOnFailure
+    );
+    assert_eq!(
+        IconStatus::reported(Some(true), false).on_restart(),
+        Toolkit
+    );
+    assert_eq!(
+        IconStatus::reported(Some(false), false).on_restart(),
+        Toolkit
+    );
 }
