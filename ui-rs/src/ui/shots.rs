@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 266] = [
+const NAMES: [&str; 267] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -198,6 +198,7 @@ const NAMES: [&str; 266] = [
     "backdrop-menu",
     "backdrop-bars",
     "backdrop-cards-bars",
+    "backdrop-cards-edit-banner",
     "backdrop-card-corner-light",
     "backdrop-card-corner-dark-150",
     "backdrop-card-corner-light-150",
@@ -3188,6 +3189,13 @@ fn render_every_shot() {
         l.depth = crate::theme::Depth::Cards;
     });
     shot("backdrop-cards-bars", &mut a);
+    let mut a = backdrop(&|l| {
+        l.reach = crate::theme::Reach::Bars;
+        l.depth = Depth::Cards;
+    });
+    a.enter_edit();
+    a.paint();
+    shot("backdrop-cards-edit-banner", &mut a);
     for (name, scale, scheme) in [
         ("backdrop-card-corner-light", 1.0, Scheme::Light),
         ("backdrop-card-corner-dark-150", 1.5, Scheme::Dark),

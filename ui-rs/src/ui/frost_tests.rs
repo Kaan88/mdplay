@@ -627,6 +627,23 @@ fn shadowed_card_corner_uses_bar_key_when_the_whole_window_is_frosted() {
 }
 
 #[test]
+fn editing_banner_stays_opaque_at_each_corner_and_bottom_rule() {
+    let (mut a, mut sys) = frosted(|l| {
+        l.depth = crate::theme::Depth::Cards;
+        l.reach = Reach::Bars;
+    });
+    a.enter_edit();
+    a.sync_frost(&mut sys);
+    a.paint();
+    let r = a.banner_rect();
+    for x in [r.x, r.right() - 1.0] {
+        for y in [r.y, r.bottom() - 1.0] {
+            assert_eq!(alpha(&a, x, y), 255, "banner at {x},{y}");
+        }
+    }
+}
+
+#[test]
 fn a_nearly_covered_corner_keeps_almost_all_its_card_colour() {
     fake::reset();
     playlist(30);

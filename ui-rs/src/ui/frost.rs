@@ -45,6 +45,7 @@ pub(super) struct Chrome {
     /// With the Cards depth: the area the cards stand in, whose gaps are chrome, and each card
     /// (logical px), opaque but for the bars' tone left in its rounded-off corners.
     pub cards: Option<(Rect, Vec<Rect>)>,
+    pub opaque_banner: Option<Rect>,
     /// With the whole window frosted: the panes (logical px), keyed with their own, heavier veil
     /// (`App::frosted_panes`). With Cards these are the cards, left marked.
     pub panes: Vec<Rect>,
@@ -286,9 +287,6 @@ impl App {
             if self.skin.depth == Depth::Cards {
                 let mut all = Vec::new();
                 leaves(&self.lay.solve(main), &mut all);
-                if self.editing {
-                    all.push(self.banner_rect());
-                }
                 cards = Some((
                     Rect::new(0.0, lay.bars_end, self.w, lay.status.y - lay.bars_end),
                     all,
@@ -299,6 +297,8 @@ impl App {
             on,
             rects,
             cards,
+            opaque_banner: (on && self.editing && self.skin.depth == Depth::Cards)
+                .then(|| self.banner_rect()),
             panes,
             playlist,
             bar: self.skin.pal.bar,
@@ -438,6 +438,9 @@ pub(super) fn mark_chrome_within(
     }
     for r in &c.playlist {
         mark(p, *r, &mut playlist_areas);
+    }
+    if let Some(banner) = c.opaque_banner {
+        frost::finish_premultiplied(p.bmp, cut(p.dev_rect(banner)));
     }
     Marked {
         bars: areas,
