@@ -3594,3 +3594,23 @@ the fix, the first and gapless bursts were read at 0.125 s and the rebuilt clock
 3.3 ms on the same WAV fixture. See STATE for playback and stopped CPU, private memory
 and frame samples. Physical multi-monitor, high-rate multichannel output and Wine remain
 to be checked.
+
+## D-152. Size tap storage from the audio format and the device queue
+
+**2026-12-05.** Replaces the fixed tap ring in D-151. Each capture starts with the output's
+configured buffer duration plus 750 ms of headroom, converted to frames at the rate of the
+first decoded chunk and multiplied by its channel count. The main thread arms capture without allocating
+PCM storage. A higher-throughput format publishes a new FIFO section. If more PCM is queued
+than the current section can hold during the same run, the next section is larger and its
+capacity is kept for later chunks. A seek can open a section of the learned size while the
+reader discards the previous run. The reader drains old sections before freeing them.
+Four sections bound memory if the UI stops reading, after which one dropped chunk marks a gap.
+
+Stopping capture closes its generation, waits for any sample copy already in progress and
+releases the pending sections. No foobar2000 calls run inside that copy. The generation check
+rejects work prepared before removal or stop when a new capture has already started. The tap
+uses contiguous conversions on either side of a wrap. One tap still owns the writer end.
+
+The native visualizer allocates its UI scratch PCM at first read. The monitor's DWM phase is
+queried once visualizer frames run and the pane reuses layout bounds during a frame. Startup
+timing can report separate window, app construction, clock, drop target and window sync costs.

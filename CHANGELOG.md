@@ -16,6 +16,8 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Fixed
 
+- The visualizer tap sizes its PCM queue to the device buffer and input format. It grows
+  when the device needs more queued audio and frees the buffer when capture ends.
 - The visualizer resynchronizes the tap after seeks, gapless transitions and DSP edits. It
   captures from playback start, handles 8-channel 192 kHz input, and follows ReplayGain changes.
 - The loudness meter uses unit weight for 7.1 rear channels. Spectrogram resizes discard queued

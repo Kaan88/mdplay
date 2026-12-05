@@ -1,7 +1,7 @@
 # State
 
-`main` is at `f784805`, the merge that brings the native visualizer into mdplay.
-`mdplay-vis` carries its review fixes (D-151). The shared toolkit remains pinned at
+The performance baseline is main at `f784805`, the merge that brought the native visualizer into mdplay.
+`mdplay-vis` carries its review fixes and the follow-up budget work (D-151 and D-152). The shared toolkit remains pinned at
 `1fe58d6` in the UI and mockup. The plan is in `PLAN.md`, the code and testbed recipes
 in `CODE.md`, and the decisions in `DECISIONS.md`.
 
@@ -28,45 +28,51 @@ in `CODE.md`, and the decisions in `DECISIONS.md`.
 
 ## Verification
 
-- Windows release checks passed for the UI (fmt, Clippy with warnings denied, 1302 tests,
-  256 shots), mockup (fmt, Clippy, 350 tests), the shim and the DLL package. The sandbox
-  needed MSBuild's tracking disabled and a forced rebuild. The Spectrum and Spectrogram
-  shots show the bars and meter, and the sweep and frequency rows, respectively.
-- In a muted, off-screen testbed driven by posted messages, two 45 s sweep files played with
-  the tap first. It captured the first burst at 0.125 s, continued after seeks to 7 s and 41 s,
-  captured the next track from zero across a gapless transition, and recovered from removing
-  and re-adding the tap on the second track. The rebuilt run's burst timestamps were 3.3 ms
-  early against the WAV. Volume stayed muted. The testbed was closed.
-- The first-run and gapless shots showed integrated loudness without a partial marker.
-  A separate after-DSP run also read the first burst at startup and on a gapless transition.
-  The mid-track re-add showed partial figures after the source changed. Both sources retained
-  the original scale until foobar2000 restarted the decoder with the new -6 dB preamp.
-  The spectrogram cleared and began filling at the new height during a posted testbed resize.
-- The 8-channel 192 kHz capacity, 7.1 weighting and spectrogram column handoff are covered
-  by regression tests. Tested on one 144 Hz monitor. A physical monitor move, Wine,
-  8-channel playback through a device, timing through a duration-changing DSP, and a
-  sample-exact gain transition after DSP remain unverified.
+- Windows release checks passed for the UI (fmt, Clippy with warnings denied, 1304 tests,
+  256 shots), mockup (fmt, Clippy, 350 tests), the shim and the DLL package. The Spectrum
+  and Spectrogram shots were inspected. The build used MSBuild without file tracking in
+  the sandbox and linked the built SDK project outputs.
+- The tap sizes its FIFO from the actual audio format and the device buffer. It learns from
+  queue pressure, preserves unread audio through growth and frees the buffer on stop or removal.
+  Regression tests cover initial size, growth and order, 8-channel 192 kHz throughput, release
+  during a write, stale capture generations, and first-use PCM and DWM timing.
+- The muted testbed ran the tap across stereo and 8-channel 192 kHz WAVs. The first burst of the
+  gapless track arrived at 0.125 s with no capture gaps before removing the tap. Backward and
+  forward seeks resumed, and removing, re-adding and stopping the tap were checked. The tap
+  reported a release both on removal and at stop. Earlier D-151 checks covered ReplayGain
+  and a spectrogram resize.
+- Original review item 11 remains unconfirmed. The Tilt menu label was independently corrected.
+  A physical move across monitors, Wine, and timing through a duration-changing DSP remain open.
 
 ## Budgets
 
-A 15 s sample in the same muted stereo testbed, one process core, with moving bars.
-These are individual runs with timing logging enabled.
+Matched muted, off-screen moving-bar samples on one 144 Hz monitor. Playing measurements are
+20 s per build. UI startup is the shim's entry-to-return time, before the first paint.
+Startup entries show the median of three launches and the range in parentheses.
 
-| Measure | Before | After |
-|---|---:|---:|
-| Playing CPU | 2218.8 ms (14.78%) | 2859.4 ms (19.05%) |
-| Stopped CPU | 15.6 ms (0.10%) | 0.0 ms (0.00%) |
-| Playing private memory | 29.56 MiB | 57.68 MiB |
-| Stopped private memory after playback | 23.93 MiB | 51.49 MiB |
-| Logged UI startup, one sample | 135.19 ms | 101.13 ms |
+| Measure | main f784805 | Previous 1b97231 | D-152 |
+|---|---:|---:|---:|
+| Playing CPU, one core | 14.21% | 11.87% | 12.34% |
+| Analysis worker CPU, one core | 9.76% | 8.82% | 9.06% |
+| UI thread CPU, one core | 3.90% | 2.65% | 2.50% |
+| Playing private memory | 27.27 MiB | 58.32 MiB | 26.60 MiB |
+| Stopped private memory after playback | 22.20 MiB | 51.39 MiB | 18.55 MiB |
+| Stopped CPU | 15.6 ms / 15 s | 0 ms / 15 s | 0 ms / 60 s |
+| UI startup without tap | 78.06 (72.22–127.95) ms | 103.75 (85.25–104.20) ms | 72.56 (72.47–73.09) ms |
+| UI startup with tap | 80.21 (71.57–133.66) ms | 74.46 (73.99–79.72) ms | 74.95 (74.01–82.72) ms |
 
-The ring accounts for about 28 MiB of the private-memory increase. It is allocated when
-before-DSP capture is first armed and retained until unload. That exceeds the original memory
-budget with the tap in use. No before-DSP buffer is allocated for after-DSP-only playback.
-Steady playback delivered 284–289 frames per 2 s at a requested period of about 6.95 ms.
-The median interval was about 7.0 ms. Both startup samples exceeded the 50 ms budget.
-The full-window shot runner took 1.05 ms for Spectrum
-and 1.40 ms for Spectrogram, and 2.13 ms and 2.14 ms at 150%.
+The stereo PCM queue settled at 231,525 samples, about 0.88 MiB. The earlier 19.05% sample
+from D-151 did not recur under the matched fixture. In each build the analysis worker accounted
+for most of the process CPU. The moving bars ran near 288 frames per two seconds.
+The PCM scratch buffer and DWM blank-phase lookup are deferred until the visualizer runs.
+The same-profile Default UI comparison measured 26.3 vs 16.3 MiB playing and 14.9 vs
+7.6 MiB stopped before playback. The final build used 0 ms CPU in the 8 s paused sample.
+The shot runner measured full Spectrum paint at 1.01 ms at 100% and 2.25 ms at 150%, and
+Spectrogram at 0.97 ms and 2.15 ms respectively.
+
+Startup remains over 50 ms on every tested revision. The matched candidate timing attributes
+67–76 ms to general `App::new` construction, with under 0.1 ms in frame clock setup.
+The startup budget is still open.
 
 ## Next
 

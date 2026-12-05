@@ -1605,20 +1605,26 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   tries the segment boundary and catches up from there in ABI-sized pieces while the backlog is
   available. Later reads continue by sample index. A missing interval falls back to the newest
   0.2 s and marks a gap.
-- **The tap** (`tap.cpp`): an unmodified pass-through DSP the owner puts first. The main thread
-  provisions and publishes a ring once, with 2^23 floats and 4096 chunk headers. The first active
-  tap instance claims the writer end until destruction. Each published chunk carries its track
-  identity, run, time in that run, format and ReplayGain scale. The reader discards obsolete
-  heads at a seek or track change, waits for the matching flush or track, and releases each
-  chunk as playback reaches it. For a chain rebuilt mid-track it estimates the run origin from
-  the core stream's buffered frontier and the tap's queued duration. That estimate assumes a
+- **The tap** (`tap.cpp`) passes audio through and is placed first by the owner. The main thread
+  arms capture with the device's configured buffer duration. The first active tap instance owns
+  the writer and allocates PCM storage on its first chunk using the rate and channel count plus
+  750 ms of headroom. A larger format or pressure from a deeper device queue opens a new section.
+  The reader drains each sealed section in order and releases it. Further sections use the
+  capacity learned for that capture. When capture stops or the tap leaves first position, the
+  main thread closes the generation and waits for an in-flight copy before freeing its storage.
+  A packet still being prepared for the previous generation is rejected.
+- Each published chunk carries its track identity, run, time in that run, format and ReplayGain
+  scale. The reader discards obsolete heads at a seek or track change and holds each chunk until
+  playback reaches it. For a mid-track DSP rebuild it estimates the run origin from the core
+  stream's buffered frontier and the tap's queued duration. That estimate assumes a
   duration-preserving chain. When the tap is unavailable the pane reads after DSP and shows the
-  source note. The DSP settings callback updates the tap's position in the chain.
+  source note.
 - **ReplayGain**: the reader holds the gain in effect for the current decoder. It refreshes
   on a new track or when the core stream clock resets on a playback restart. Ordinary seeks
   preserve the decoder's gain. A mid-track DSP edit keeps it too. The core stream has no
   per-chunk gain metadata.
-- **The worker** (`vispro/worker.rs`): one thread, started at the first read, parked while
+- **The worker** (`vispro/worker.rs`): the pane allocates its PCM scratch space at the first read.
+  One thread starts at the first audio, parked while
   nothing comes, its loop under `catch_unwind`; `push` copies a read into its inbox (a second at
   most waiting, else a gap), `take` copies out the latest output and appends the spectrogram's
   columns. A change in column height discards pending columns at the old height.
@@ -1648,7 +1654,8 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   (`capped_period`), aimed 1.5 ms before DWM's next vertical blank when the window's monitor runs
   at DWM's rate and is the primary display (`on_grid`). Other monitors use their mode's refresh
   rate with no DWM phase. Window moves and display changes refresh the selected monitor. The
-  primary's grid is read again every 5 s while frames run; a frame earlier than half the display's period before is not a step. Each step
+  primary's grid is first read when the visualizer is running and refreshed every 5 s. A frame
+  earlier than half the display's period before is ignored. Each step
   reads, takes the output, lays new columns into the spectrogram's picture (`vis_picture`: its
   size follows the plot in device pixels and the analysis its rows), refreshes the figures shown
   at most every 100 ms (`READOUT_EVERY`), and works out what changed (`view::changed`: the bars
