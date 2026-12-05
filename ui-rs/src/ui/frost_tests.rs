@@ -625,3 +625,48 @@ fn shadowed_card_corner_uses_bar_key_when_the_whole_window_is_frosted() {
     a.key_sent((x, y, x + 1, y + 1), &mut sent);
     assert_eq!(sent[0], expected);
 }
+
+#[test]
+fn a_nearly_covered_corner_keeps_almost_all_its_card_colour() {
+    fake::reset();
+    playlist(30);
+    let mut a = App::new(1.5, 1650, 1050);
+    a.look.depth = crate::theme::Depth::Cards;
+    a.look.reach = Reach::Bars;
+    a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
+    a.apply_look();
+    a.refresh();
+    a.set_focused(true);
+    a.sync_frost(&mut Sys::new());
+    a.paint();
+    let pl = a.playlist_rect().unwrap();
+    let mut cards = Vec::new();
+    super::leaves(&a.lay.solve(a.main_rect()), &mut cards);
+    let r = *cards.iter().find(|r| super::centre_in(r, &pl)).unwrap();
+    let d = (
+        (r.x * 1.5).round() as i32,
+        (r.y * 1.5).round() as i32,
+        (r.right() * 1.5).round() as i32,
+        (r.bottom() * 1.5).round() as i32,
+    );
+    let radius = super::super::card_radius(&a.skin) * 1.5;
+    let (x, y, c) = (d.1..d.1 + 15)
+        .flat_map(|y| (d.0..d.0 + 15).map(move |x| (x, y)))
+        .map(|(x, y)| (x, y, super::card_coverage(d, radius, x, y)))
+        .find(|(_, _, c)| *c > 0.95 && *c < 0.999)
+        .expect("partly covered pixel");
+    let b = a.bitmap();
+    let i = (y as usize * b.width as usize + x as usize) * 4;
+    let original = u32::from_le_bytes(b.pixels[i..i + 4].try_into().unwrap());
+    assert_eq!(original >> 24, u32::from(MARK));
+    let keyed = a.frosted().unwrap().0.apply(original);
+    let opaque = original | 0xff000000;
+    assert_ne!(keyed, opaque);
+    let mut sent = [original];
+    a.key_sent(
+        (x as usize, y as usize, x as usize + 1, y as usize + 1),
+        &mut sent,
+    );
+    assert_eq!(sent[0], super::mix_premultiplied(opaque, keyed, 1.0 - c));
+    assert_ne!(sent[0], keyed);
+}
