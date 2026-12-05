@@ -1106,21 +1106,25 @@ with `op_flag_delay_ui`; its completion, inside its own try, finds the playlist 
 it is locked against adds, inserts there (clamped to its length) with an undo backup, the items
 selected and the first focused.
 
-**Rows dragged out** (D-200, D-201; `win/drag_out.rs`). A moving row drag that leaves the
+**Rows dragged out** (D-200, D-201, D-203 to D-205; `win/drag_out.rs`). A moving row drag that leaves the
 mdplay surface hands off to `DoDragDrop`. A hosted child window can also be a destination.
-The shim exports the selected tracks through `ole_interaction::create_dataobject`. It offers
-Copy and offers Move only when the source permits removal and the object accepts a Copy
-preference for ordinary Explorer drops. A target must return a successful, unambiguous Move
-before the shim can remove the captured rows. The shim rechecks the source playlist by GUID,
-the positions and handles of all the captured rows, and the lock. A structural edit to the
-source invalidates the snapshot, including edits that leave identical duplicate handles at
-the same positions.
+The shim exports the selected tracks through `ole_interaction::create_dataobject`. The
+default offer is Copy. Holding Shift at the handoff adds Move if the source allows removal.
+Releasing Shift cancels a Move-capable drag because OLE's offered effects are fixed. Removing
+the captured rows requires a Shift-held release and a successful, unambiguous Move. The shim
+rechecks the source playlist by GUID, the positions and handles of all captured rows, and the
+lock. A structural edit to the origin invalidates the snapshot and signals the OLE driver,
+even if an identical duplicate remains at an old index or another playlist is now active.
 
 During OLE's main-thread message loop, mdplay leaves the Rust app unborrowed. The source's
 callbacks and the modal driver catch panics. The modal scope owns cleanup of the source,
 the borrowed host data object and the held press. Escape, a refused drop and errors end the
-press without a playlist edit. A handback over mdplay uses the pointer position from the
-source and restores capture only if the drag still exists and the button remains held.
+press without a playlist edit. `WM_CLOSE` cancels and is reposted after the drag objects are
+released. `WM_NCDESTROY` proceeds and discards a pending close, while the driver's OLE reference
+keeps COM initialized until cleanup. Deactivation leaves the drag running. A selection change
+keeps the captured payload and clears the local handback, which would use the new selection.
+A handback over mdplay uses the point from the source and restores capture only if the drag
+still exists and the button remains held.
 The off-screen testbed bypasses the native OLE source loop, which reads physical pointer and
 keyboard state. Headless tests deliver simulated OLE outcomes and re-entrant messages.
 

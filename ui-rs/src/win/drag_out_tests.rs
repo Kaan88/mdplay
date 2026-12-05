@@ -84,14 +84,17 @@ fn close_is_swallowed_then_posted_once_after_the_drag_objects_are_freed() {
     dragging();
     let hwnd = std::ptr::null_mut();
     let freed = SOURCES.get().1;
+    let mut completed = false;
     simulate_drag(hwnd, false, NONE_POINT, |_, src, _| {
         assert!(intercept(hwnd, WM_CLOSE, 0));
         assert!(intercept(hwnd, WM_CLOSE, 0));
         assert_eq!(POSTED_CLOSE.get(), 0);
         assert_eq!(ask(src, false, MK_LBUTTON), DRAGDROP_S_CANCEL);
+        completed = true;
         (DRAGDROP_S_CANCEL, DROPEFFECT_NONE)
     });
     assert_eq!(POSTED_CLOSE.get(), 1);
+    assert!(completed);
     assert_eq!(SOURCES.get().1, freed + 1);
     assert!(!intercept(hwnd, WM_CLOSE, 0));
     teardown();
@@ -386,8 +389,8 @@ fn a_structural_origin_event_latches_cancellation_even_while_the_app_is_borrowed
     let mut continuation = S_OK;
     simulate_drag(std::ptr::null_mut(), false, NONE_POINT, |_, src, _| {
         with_app(|_| super::super::event(host::EV_DRAG_ORIGIN, 0.0));
-        super::super::event(host::EV_PLAYLIST, 0.0);
         continuation = ask(src, false, MK_LBUTTON);
+        super::super::event(host::EV_PLAYLIST, 0.0);
         (continuation, DROPEFFECT_NONE)
     });
     assert_eq!(continuation, DRAGDROP_S_CANCEL);

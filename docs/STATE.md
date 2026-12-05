@@ -15,12 +15,12 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
   names have undo and redo (D-157). Accepting an unchanged automatic tab title
   leaves it automatic, clears errors and accepts long host titles (D-161/D-164).
-- Row drags can leave mdplay through foobar2000's native OLE data object.
-  A successful Move removes the captured rows only from a still-valid source
-  playlist. Escape or a failed drop clears the press. The native drop target
-  also accepts foobar2000 track data as a copy (D-200/D-201). A tab reorder uses
-  the release point and honours the lock. Middle click closes a tab and double
-  click on the empty strip creates a playlist (D-202).
+- Outgoing rows use foobar2000's OLE data object. A held Shift-drag can Move
+  captured rows from a valid source. Deactivation and selection changes leave
+  the outgoing drag running. Structural origin edits cancel it, and a close
+  waits for cleanup (D-200/D-201, D-203 to D-205). Tab reorder uses the release
+  point and honours the lock. Middle click closes a tab and double click on the
+  empty strip creates a playlist (D-202).
 - The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
   repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
   changes. Wheel or keyboard navigation disarms the repeat. A row update
@@ -55,29 +55,21 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Both Rust workspaces passed formatting, release Clippy with warnings denied,
-and release tests (1,362 UI and 357 mockup). The shim, package build and import
-checks passed. The 275 shared shots match `84e67b1` byte for byte. The new
-`playlist-drag-out` shot shows the selected tracks with the internal insertion
-marker cleared during the OLE handoff.
+Formatting, release Clippy, 1,373 UI and 357 mockup tests, the shim, package
+build and import checks passed. All 276 shots match `7be121b` byte for byte.
+`playlist-drag-out` still shows the selected tracks without the inside marker.
+Posted testbed gestures verified empty-strip creation, tab reorder, middle
+click closure, and local Escape. The headless driver covers the modal outcomes.
 
-On the off-screen foobar2000 2.26.3 testbed, posted gestures created a third
-playlist by double-click, moved the first tab to the end, and closed a tab by
-middle click. A posted Escape cancelled a local row drag after it crossed the
-client edge. The OLE source loop is bypassed off-screen. The headless tests
-cover re-entrant input, cancellation, panic, failed and ambiguous effects,
-successful Move and Copy, and handing a drag back to mdplay.
-The release-point, cancellation, native-drop and tab-gesture regressions failed
-with their safeguards reverted. The shim likewise caught a reverted stale-source
-guard, and a separate probe caught a button release during recapture.
+A posted diagnostic in foobar2000 2.26.3 verified a native data object and
+`CF_HDROP` for a local WAV. `SetData` and `GetData` both succeeded for the Copy
+preference. Undoing a row insertion notified and invalidated the captured origin.
 
-Against `84e67b1`, the 15-second matched testbed run measured shim `ui_init`
-at 40.75 ms before and 46.47 ms after, excluding first paint. Stopped private
-memory was 13.0/12.7 MiB. Stopped, paused and stopped-minimized CPU time stayed
-at 0 ms. Warm row-drag paint was 1.15/1.03 ms and tab-reorder paint was
-1.09/1.36 ms. The new outgoing state painted in 1.01 ms, before the GDI blit.
-Fresh empty testbeds measured 20.54/21.83 ms shim init, 12.52/12.47 MiB
-private memory and 0/0 ms CPU over 60 seconds stopped.
+Against `7be121b`, fresh testbeds measured 11.21/15.37 ms shim `ui_init`
+before first paint, 12.91/12.50 MiB private memory, and 16/0 ms CPU over 60 s
+stopped. In 15-second samples both builds used 0 ms stopped or stopped-minimized
+and 16/0 ms paused. Warm row-drag, outgoing, and tab-reorder paint each took
+about 1 ms before and after, excluding the GDI blit.
 
 At 150% DPI, edit menus measured 5.63–6.05 ms p95 across four 121-frame runs,
 with a 7.20 ms maximum (D-178). The palette measured 4.04 ms median and 4.51 ms
@@ -142,8 +134,12 @@ D-151 to D-156 record toolkit and tray checks.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.
-- Verify the physical OLE drag to Explorer, another program and a separate
-  playlist window, including cursor feedback and cancellation inside native OLE.
+- Check the returned effect for mdplay's object in Default UI and for Explorer
+  on Shift-move. Also check actual OLE cursor feedback, handback and Escape.
+- Review edge cases: duplicates or stale indices when a foreign view targets
+  the origin, Escape or close during a target's `Drop` reporting Cancelled,
+  a marker left when `dt_drop` finds the app borrowed, and rebuilding the
+  data object when the pointer repeatedly crosses the window edge.
 - Column editing, group collapse, nested splits in tabs, repeat hosted elements
   and empty elements remain open. Locked playlists and native playlist dialogs
   retain the gaps in D-080 to D-088.
