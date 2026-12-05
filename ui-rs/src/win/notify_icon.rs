@@ -71,6 +71,11 @@ thread_local! {
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
     /// `init` has returned: an icon may be made.
     static IS_READY: Cell<bool> = const { Cell::new(false) };
+    static RETRY_WITHOUT_HIDE_WAIT: Cell<bool> = const { Cell::new(false) };
+}
+
+fn wait_for_hide_attempt() -> bool {
+    !RETRY_WITHOUT_HIDE_WAIT.take()
 }
 
 fn icon_status() -> IconStatus {
@@ -196,13 +201,20 @@ fn took(answer: io::Result<Tray>) {
         MAKING.with(|m| m.borrow_mut().take().is_some_and(|m| m.retry_after_failure));
     match answer {
         Ok(t) => {
+            RETRY_WITHOUT_HIDE_WAIT.set(false);
             ICON.with(|i| *i.borrow_mut() = Some(t));
             GIVEN.with(|g| *g.borrow_mut() = None);
             REFUSED.set(None);
             LOGGED.set(false);
         }
-        Err(_) if retry_after_failure => REFUSED.set(None),
-        Err(e) => refused(&e.to_string()),
+        Err(_) if retry_after_failure => {
+            REFUSED.set(None);
+            RETRY_WITHOUT_HIDE_WAIT.set(true);
+        }
+        Err(e) => {
+            RETRY_WITHOUT_HIDE_WAIT.set(false);
+            refused(&e.to_string());
+        }
     }
 }
 
@@ -294,7 +306,9 @@ pub(super) fn hide_to_tray(hwnd: HWND) {
     let mut plan = tray::hide_plan(icon_status() == IconStatus::Shown, making(), may_try());
     if plan == HidePlan::MakeAndWait {
         start_make(hwnd);
-        take_made(HIDE_WAIT);
+        if wait_for_hide_attempt() {
+            take_made(HIDE_WAIT);
+        }
         plan = tray::hide_plan(icon_status() == IconStatus::Shown, false, false);
     }
     if plan != HidePlan::Hide {
@@ -431,6 +445,7 @@ pub(super) fn shutdown() {
     REFUSED.set(None);
     LOGGED.set(false);
     CLICKS.set(ClickGate::default());
+    RETRY_WITHOUT_HIDE_WAIT.set(false);
 }
 
 #[cfg(test)]
@@ -463,6 +478,30 @@ mod tests {
             !used.get(),
             "a hung shell must not start another tray worker"
         );
+    }
+
+    #[test]
+    fn restart_retry_does_not_wait_again_in_hide() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        MAKING.with(|m| {
+            *m.borrow_mut() = Some(Making {
+                rx,
+                retry_after_failure: false,
+            })
+        });
+        taskbar_created(std::ptr::null_mut());
+        tx.send(Err(io::Error::from(io::ErrorKind::TimedOut)))
+            .unwrap();
+        take_made(Duration::ZERO);
+        assert!(
+            !wait_for_hide_attempt(),
+            "the restart retry must be asynchronous"
+        );
+        assert!(
+            wait_for_hide_attempt(),
+            "only the immediate retry skips the wait"
+        );
+        shutdown();
     }
 
     #[test]
