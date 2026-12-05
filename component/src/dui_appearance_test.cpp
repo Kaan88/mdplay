@@ -1,0 +1,104 @@
+#include "dui_appearance.h"
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+
+#define CHECK(condition) do { \
+	if (!(condition)) { \
+		std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
+		std::exit(1); \
+	} \
+} while (false)
+
+static int height(HFONT font) {
+	LOGFONTW spec{};
+	CHECK(GetObjectW(font, sizeof(spec), &spec) == sizeof(spec));
+	return -spec.lfHeight;
+}
+
+struct test_listener : ui_config_callback {
+	std::function<void()> fonts_changed, colors_changed;
+	void ui_fonts_changed() override { fonts_changed(); }
+	void ui_colors_changed() override { colors_changed(); }
+};
+
+static std::vector<HFONT> released;
+static BOOL WINAPI record_release(HGDIOBJ font) {
+	released.push_back(static_cast<HFONT>(font));
+	const BOOL ok = DeleteObject(font);
+	CHECK(ok != FALSE);
+	return ok;
+}
+
+static void check_font_dispatch_and_notifications() {
+	dui_appearance<CreateFontIndirectW, record_release> appearance;
+	cfg_listeners<ui_config_callback> listeners;
+	auto ignore = [](const GUID&) {};
+	CHECK(GetObjectType(appearance.query_font(ui_font_default)) == OBJ_FONT);
+
+	dui_theme theme;
+	theme.px = 13;
+	theme.compact_px = 12;
+	appearance.publish(theme, listeners, ignore);
+	const HFONT old_body = appearance.query_font(ui_font_default);
+	const HFONT old_compact = appearance.query_font(ui_font_tabs);
+	const HFONT old_console = appearance.query_font(ui_font_console);
+	CHECK(height(old_body) == 13);
+	CHECK(height(old_compact) == 12);
+	CHECK(height(old_console) == 13);
+	CHECK(old_body != old_compact && old_body != old_console);
+	CHECK(appearance.query_font(ui_font_statusbar) == old_compact);
+	CHECK(appearance.query_font(ui_font_playlists) == old_body);
+	CHECK(appearance.query_font(ui_font_lists) == old_body);
+
+	std::vector<int> calls;
+	const auto check_swap = [&] {
+		CHECK(released.empty());
+		CHECK(height(old_body) == 13);
+		CHECK(height(old_compact) == 12);
+		CHECK(height(old_console) == 13);
+		CHECK(height(appearance.query_font(ui_font_default)) == 20);
+		CHECK(height(appearance.query_font(ui_font_tabs)) == 18);
+		CHECK(height(appearance.query_font(ui_font_console)) == 20);
+		t_ui_color color = 0;
+		CHECK(appearance.query_color(ui_color_background, color) && color == RGB(11, 22, 33));
+	};
+	test_listener listener;
+	listener.fonts_changed = [&] { calls.push_back(1); check_swap(); };
+	listener.colors_changed = [&] { calls.push_back(3); check_swap(); };
+	listeners.add(&listener);
+	theme.px = 20;
+	theme.compact_px = 18;
+	theme.back = RGB(11, 22, 33);
+	const auto element_changed = [&](const GUID& what) {
+		CHECK(what == ui_element_notify_font_changed || what == ui_element_notify_colors_changed);
+		calls.push_back(what == ui_element_notify_font_changed ? 2 : 4);
+		check_swap();
+	};
+	appearance.publish(theme, listeners, element_changed);
+	CHECK((calls == std::vector<int>{1, 2, 3, 4}));
+	CHECK((released == std::vector<HFONT>{old_body, old_compact, old_console}));
+
+	calls.clear();
+	appearance.publish(theme, listeners, element_changed);
+	CHECK(calls.empty());
+	const HFONT body = appearance.query_font(ui_font_default);
+	const HFONT compact = appearance.query_font(ui_font_statusbar);
+	listener.colors_changed = [&] { calls.push_back(3); };
+	theme.dark = true;
+	appearance.publish(theme, listeners, [&](const GUID& what) {
+		CHECK(what == ui_element_notify_colors_changed);
+		calls.push_back(4);
+	});
+	CHECK((calls == std::vector<int>{3, 4}));
+	CHECK(appearance.query_font(ui_font_default) == body);
+	CHECK(appearance.query_font(ui_font_statusbar) == compact);
+
+	listeners.remove(&listener);
+	appearance.publish({}, listeners, ignore);
+}
+
+int main() {
+	check_font_dispatch_and_notifications();
+	std::puts("dui_appearance_test: all checks passed");
+}

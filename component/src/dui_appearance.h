@@ -1,0 +1,104 @@
+#pragma once
+
+#include "stdafx.h"
+#include "pure.h"
+
+struct dui_theme {
+	t_ui_color text = RGB(0, 0, 0), back = RGB(255, 255, 255), highlight = RGB(0, 120, 215),
+		selection = RGB(204, 228, 247);
+	bool dark = false;
+	int32_t px = 0, compact_px = 0;
+};
+
+// Both foobar2000 theme routes use these answers and share the font-change cycle.
+template <auto CreateFont = CreateFontIndirectW, auto DropFont = DeleteObject>
+class dui_appearance {
+public:
+	bool query_color(const GUID& what, t_ui_color& out) const {
+		if (!ready) return false;
+		if (what == ui_color_text) out = theme.text;
+		else if (what == ui_color_background) out = theme.back;
+		else if (what == ui_color_highlight) out = theme.highlight;
+		else if (what == ui_color_selection) out = theme.selection;
+		else if (what == ui_color_darkmode) out = theme.dark ? 0 : 0xFFFFFF;
+		else return false;
+		return true;
+	}
+
+	HFONT query_font(const GUID& what) const {
+		if (what == ui_font_console && fonts.mono) return fonts.mono;
+		if ((what == ui_font_tabs || what == ui_font_statusbar) && fonts.compact)
+			return fonts.compact;
+		return fonts.normal ? fonts.normal : system_font();
+	}
+
+	template <typename NotifyElements>
+	void publish(const dui_theme& next, cfg_listeners<ui_config_callback>& listeners,
+	             NotifyElements notify_elements) {
+		const bool colors = !ready || next.text != theme.text || next.back != theme.back ||
+			next.highlight != theme.highlight || next.selection != theme.selection || next.dark != theme.dark;
+		const bool font = !ready || next.px != theme.px || next.compact_px != theme.compact_px;
+		theme = next;
+		ready = true;
+
+		font_handles old;
+		if (font) {
+			old = fonts;
+			fonts = {make_font(theme.px, L"Segoe UI"), make_font(theme.compact_px, L"Segoe UI"),
+			         make_font(theme.px, L"Consolas")};
+		}
+		for (cfg_step step : theme_cycle(colors, font)) {
+			switch (step) {
+			case cfg_step::listeners_fonts: notify(listeners, &ui_config_callback::ui_fonts_changed); break;
+			case cfg_step::elements_fonts: notify_elements(ui_element_notify_font_changed); break;
+			case cfg_step::listeners_colors: notify(listeners, &ui_config_callback::ui_colors_changed); break;
+			case cfg_step::elements_colors: notify_elements(ui_element_notify_colors_changed); break;
+			case cfg_step::drop_old_fonts:
+				if (old.normal) DropFont(old.normal);
+				if (old.compact) DropFont(old.compact);
+				if (old.mono) DropFont(old.mono);
+				break;
+			}
+		}
+	}
+
+private:
+	struct font_handles {
+		HFONT normal = nullptr, compact = nullptr, mono = nullptr;
+	};
+	dui_theme theme;
+	bool ready = false;
+	font_handles fonts;
+
+	static void notify(cfg_listeners<ui_config_callback>& listeners, void (ui_config_callback::*changed)()) {
+		listeners.each([&](ui_config_callback* cb) {
+			try {
+				(cb->*changed)();
+			} catch (...) {
+			}
+		});
+	}
+
+	static HFONT make_font(int32_t px, const wchar_t* face) {
+		if (px <= 0) return nullptr;
+		LOGFONTW lf = {};
+		lf.lfHeight = -px;
+		lf.lfWeight = FW_NORMAL;
+		lf.lfCharSet = DEFAULT_CHARSET;
+		lf.lfQuality = CLEARTYPE_QUALITY;
+		wcsncpy_s(lf.lfFaceName, face, _TRUNCATE);
+		return CreateFont(&lf);
+	}
+
+	// Windows' own message font, retained for the process so a fallback handle stays valid.
+	static HFONT system_font() {
+		static HFONT f = [] {
+			NONCLIENTMETRICSW m = {};
+			m.cbSize = sizeof(m);
+			if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(m), &m, 0))
+				if (HFONT font = CreateFontIndirectW(&m.lfMessageFont)) return font;
+			return (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+		}();
+		return f;
+	}
+};

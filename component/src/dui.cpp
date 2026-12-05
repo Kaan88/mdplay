@@ -7,6 +7,7 @@
 #include "mdplay_abi.h"
 #include "pure.h"
 #include "dui.h"
+#include "dui_appearance.h"
 #include "shim_guards.h"
 #include <algorithm>
 #include <map>
@@ -90,65 +91,11 @@ static void catalog_read() {
 }
 
 // ---- the theme the elements are given -------------------------------------------------------
-struct dui_theme {
-	t_ui_color text = RGB(0, 0, 0), back = RGB(255, 255, 255), highlight = RGB(0, 120, 215),
-		selection = RGB(204, 228, 247);
-	bool dark = false;
-	int32_t px = 0, compact_px = 0;
-};
-static dui_theme g_theme;
-static bool g_theme_set = false;
-struct dui_fonts {
-	HFONT normal = nullptr, compact = nullptr, mono = nullptr;
-};
-static dui_fonts g_fonts;
+static dui_appearance<> g_appearance;
 static bool g_edit_mode = false;
 
 static t_ui_color colorref(uint32_t rgb) {
 	return RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
-}
-
-static HFONT make_font(int32_t px, const wchar_t* face) {
-	if (px <= 0) return nullptr;
-	LOGFONTW lf = {};
-	lf.lfHeight = -px;
-	lf.lfWeight = FW_NORMAL;
-	lf.lfCharSet = DEFAULT_CHARSET;
-	lf.lfQuality = CLEARTYPE_QUALITY;
-	wcsncpy_s(lf.lfFaceName, face, _TRUNCATE);
-	return CreateFontIndirectW(&lf);
-}
-
-// One answer for an element's colour query, from the element callback or the UI's config manager.
-static bool theme_color(const GUID& what, t_ui_color& out) {
-	if (!g_theme_set) return false;
-	if (what == ui_color_text) out = g_theme.text;
-	else if (what == ui_color_background) out = g_theme.back;
-	else if (what == ui_color_highlight) out = g_theme.highlight;
-	else if (what == ui_color_selection) out = g_theme.selection;
-	else if (what == ui_color_darkmode) out = g_theme.dark ? 0 : 0xFFFFFF;
-	else return false;
-	return true;
-}
-
-static HFONT theme_font(const GUID& what) {
-	if (what == ui_font_console && g_fonts.mono) return g_fonts.mono;
-	if ((what == ui_font_tabs || what == ui_font_statusbar) && g_fonts.compact)
-		return g_fonts.compact;
-	return g_fonts.normal;
-}
-
-// Before mdplay has told its font: Windows' own message font, made once and kept for the process
-// (a handle given out is never deleted under its holder).
-static HFONT system_font() {
-	static HFONT f = nullptr;
-	if (!f) {
-		NONCLIENTMETRICSW m = {};
-		m.cbSize = sizeof(m);
-		if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(m), &m, 0)) f = CreateFontIndirectW(&m.lfMessageFont);
-		if (!f) f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-	}
-	return f;
 }
 
 // ---- foobar2000's UI configuration, answered by mdplay (D-057) ---------------------------------
@@ -168,11 +115,8 @@ namespace {
 	public:
 		void add_callback(ui_config_callback* cb) override { listeners().add(cb); }
 		void remove_callback(ui_config_callback* cb) override { listeners().remove(cb); }
-		bool query_color(const GUID& what, t_ui_color& out) override { return theme_color(what, out); }
-		t_ui_font query_font(const GUID& what) override {
-			HFONT f = theme_font(what);
-			return f ? f : system_font();
-		}
+		bool query_color(const GUID& what, t_ui_color& out) override { return g_appearance.query_color(what, out); }
+		t_ui_font query_font(const GUID& what) override { return g_appearance.query_font(what); }
 	};
 }
 
@@ -182,17 +126,6 @@ static ui_config_manager::ptr g_mgr;
 ui_config_manager::ptr mdplay_config_manager_get() {
 	if (!g_mgr.is_valid()) g_mgr = fb2k::service_new<mdplay_config_manager>();
 	return g_mgr;
-}
-
-// Each registered listener told (pure.h's cfg_listeners: one may register or unregister from inside).
-static void cfg_callbacks_notify(bool colors, bool fonts) {
-	listeners().each([&](ui_config_callback* cb) {
-		try {
-			if (fonts) cb->ui_fonts_changed();
-			if (colors) cb->ui_colors_changed();
-		} catch (...) {
-		}
-	});
 }
 
 // ---- the instances ----------------------------------------------------------------------------
@@ -208,7 +141,7 @@ public:
 	// the element's, is ever changed back. Null when mdplay set nothing.
 	HWND layered = nullptr;
 
-	bool query_color(const GUID& what, t_ui_color& out) override { return theme_color(what, out); }
+	bool query_color(const GUID& what, t_ui_color& out) override { return g_appearance.query_color(what, out); }
 	bool request_activation(ui_element_instance::ptr) override {
 		// Every element is hidden in Layout Editing Mode: not now. (A tab behind another is not
 		// shown either, and that is what activation is for.)
@@ -219,7 +152,7 @@ public:
 		return true;
 	}
 	bool is_edit_mode_enabled() override { return g_edit_mode; }
-	t_ui_font query_font_ex(const GUID& what) override { return theme_font(what); }
+	t_ui_font query_font_ex(const GUID& what) override { return g_appearance.query_font(what); }
 	bool is_elem_visible(ui_element_instance::ptr) override { return shown; }
 };
 
@@ -601,31 +534,7 @@ void mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32
 	t.dark = dark != 0;
 	t.px = font_px > 0 && font_px < 200 ? font_px : 0;
 	t.compact_px = compact_font_px > 0 && compact_font_px < 200 ? compact_font_px : 0;
-	const bool colors = !g_theme_set || t.text != g_theme.text || t.back != g_theme.back ||
-		t.highlight != g_theme.highlight || t.selection != g_theme.selection || t.dark != g_theme.dark;
-	const bool font = !g_theme_set || t.px != g_theme.px || t.compact_px != g_theme.compact_px;
-	g_theme = t;
-	g_theme_set = true;
-	// The old fonts stay valid until everyone has heard of the new ones (pure.h's theme_cycle).
-	dui_fonts old;
-	if (font) {
-		old = g_fonts;
-		g_fonts = {make_font(t.px, L"Segoe UI"), make_font(t.compact_px, L"Segoe UI"),
-		           make_font(t.px, L"Consolas")};
-	}
-	for (cfg_step step : theme_cycle(colors, font)) {
-		switch (step) {
-		case cfg_step::listeners_fonts: cfg_callbacks_notify(false, true); break;
-		case cfg_step::elements_fonts: notify_all(ui_element_notify_font_changed); break;
-		case cfg_step::listeners_colors: cfg_callbacks_notify(true, false); break;
-		case cfg_step::elements_colors: notify_all(ui_element_notify_colors_changed); break;
-		case cfg_step::drop_old_fonts:
-			if (old.normal) DeleteObject(old.normal);
-			if (old.compact) DeleteObject(old.compact);
-			if (old.mono) DeleteObject(old.mono);
-			break;
-		}
-	}
+	g_appearance.publish(t, listeners(), notify_all);
 MDP_CATCH_VOID
 }
 

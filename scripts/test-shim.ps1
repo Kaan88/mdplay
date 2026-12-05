@@ -1,6 +1,5 @@
-# Builds and runs the shim's SDK-free test, component\src\pure_test.cpp: the row packer, the UTF-8
-# cut, the group starts and the group-build state machine in component\src\pure.h. It is not part
-# of the DLL. Fails if it does not compile cleanly at /W4 /WX or if any check fails.
+# Builds and runs the SDK-free shim tests and the hosted-appearance tests with the SDK's actual
+# GUIDs and GDI fonts. Neither executable is part of the DLL.
 #
 #   .\scripts\test-shim.ps1
 $ErrorActionPreference = "Stop"
@@ -18,3 +17,14 @@ cmd /c "`"$vcvars`" >nul && cl /nologo /std:c++20 /EHsc /W4 /WX /Fo`"$out\\`" /F
 if ($LASTEXITCODE -ne 0) { throw "pure_test.cpp did not compile" }
 & $exe
 if ($LASTEXITCODE -ne 0) { throw "pure_test failed (exit $LASTEXITCODE)" }
+
+$sdk = Join-Path $root "component\third_party\foobar2000_sdk"
+if (-not (Test-Path (Join-Path $sdk "foobar2000\SDK\ui_element.h"))) {
+    & (Join-Path $PSScriptRoot "fetch_sdk.ps1")
+}
+$src = Join-Path $root "component\src\dui_appearance_test.cpp"
+$exe = Join-Path $out "dui_appearance_test.exe"
+cmd /c "`"$vcvars`" >nul && cl /nologo /std:c++20 /EHsc /W4 /WX /DNDEBUG /external:W0 /external:I `"$sdk`" /external:I `"$sdk\foobar2000`" /Fo`"$out\\`" /Fe`"$exe`" `"$src`" user32.lib gdi32.lib"
+if ($LASTEXITCODE -ne 0) { throw "dui_appearance_test.cpp did not compile" }
+& $exe
+if ($LASTEXITCODE -ne 0) { throw "dui_appearance_test failed (exit $LASTEXITCODE)" }
