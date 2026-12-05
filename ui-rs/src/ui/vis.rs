@@ -219,6 +219,9 @@ impl Vis {
     /// The note the pane writes over its plot: the source it reads, when it is not the one asked
     /// for (D-141: no tap in the chain reads after DSP, and says so).
     pub(super) fn note(&self) -> Option<&'static str> {
+        if self.out.rate > 0 && self.settings.lo_hz >= self.out.rate as f32 / 2.0 {
+            return Some("Frequency range is above this track's Nyquist frequency.");
+        }
         if self.settings.source != VisSource::BeforeDsp || self.source.tap_live {
             return None;
         }

@@ -880,6 +880,19 @@ fn bars_hover_reports_a_real_minus_130_db_signal() {
     assert!(text.contains("-130.0 dBFS"), "{text}");
 }
 
+#[test]
+fn range_above_nyquist_shows_a_note_only_when_the_rate_is_known() {
+    let mut a = playing(spectrum_layout());
+    a.vis.settings.lo_hz = 23_000.0;
+    a.vis.settings.hi_hz = 24_000.0;
+    a.vis.out.rate = 0;
+    assert_eq!(a.vis.note(), None);
+    a.vis.out.rate = 44_100;
+    assert!(a.vis.note().unwrap().contains("Nyquist"));
+    a.vis.out.rate = 48_000;
+    assert_eq!(a.vis.note(), None);
+}
+
 // ---- a tooltip beside the pane or over it (D-133) ----
 
 fn meets(a: Rect, b: Rect) -> bool {
