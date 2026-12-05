@@ -1931,6 +1931,75 @@ static void check_tag_values() {
     CHECK(tag_values("a; ; b; ", "artist", fields) == (std::vector<std::string>{"a", "b"}));
 }
 
+static void check_field_target_writable() {
+    CHECK(field_target_writable("file://C:/tracks/a.wav", false));
+    CHECK(field_target_writable("file-relative://tracks/a.wav", false));
+    CHECK(!field_target_writable("https://example.invalid/stream", false));
+    CHECK(!field_target_writable("file://C:/tracks/a.wav", true));
+}
+
+static void check_field_edit_scope() {
+    const bool selected[] = { false, true, true };
+    size_t asked = 0;
+    const auto is_selected = [&](size_t i) { ++asked; return selected[i]; };
+    CHECK(field_edit_scope(3, 1, is_selected) == field_scope::selection);
+    CHECK(field_edit_scope(3, 0, is_selected) == field_scope::focus);
+    CHECK(field_edit_scope(3, SIZE_MAX, is_selected) == field_scope::none);
+    CHECK(asked == 2);
+}
+
+static void check_field_length() {
+    const auto read = [](size_t n) { return n == 0 ? "ab" : "cde"; };
+    std::vector<std::string> values;
+    CHECK(read_field_values(2, 8, read, values));
+    CHECK(values == (std::vector<std::string>{"ab", "cde"}));
+    values.clear();
+    CHECK(!read_field_values(2, 7, read, values));
+}
+
+static void check_field_newlines() {
+    std::vector<std::string> values;
+    CHECK(!read_field_values(1, 64, [](size_t) { return "line\nline"; }, values));
+    CHECK(!read_field_values(1, 64, [](size_t) { return "line\rline"; }, values));
+}
+
+static void check_field_draft_values() {
+    field_draft_values draft;
+    draft.add({"Allegro", "Adagio"});
+    draft.add({"Allegro", "Adagio"});
+    CHECK(!draft.multiple);
+    CHECK(draft.text() == "Allegro; Adagio");
+    // The displayed text can be identical while the raw arrays differ.
+    draft.add({"Allegro; Adagio"});
+    draft.add({"Allegro", "Adagio"});
+    CHECK(draft.multiple);
+    CHECK(draft.text().empty());
+}
+
+static void check_field_same_value_no_write() {
+    const std::vector<std::string> expected = {"Allegro", "Adagio"};
+    const auto read = [&](size_t i) { return expected[i].c_str(); };
+    CHECK(field_values_match(expected, expected.size(), read));
+    CHECK(!field_values_match(expected, 1, read));
+    CHECK(!field_values_match(expected, 2, [&](size_t i) { return read(1 - i); }));
+    CHECK(field_values_match({}, 0, read));
+}
+
+static void check_field_update_rechecks_writability() {
+    bool read_only[] = {false, false};
+    const auto writable = [&](size_t i) { return field_target_writable("file://track.wav", read_only[i]); };
+    const auto captured_count = std::size(read_only);
+    CHECK(writable(0) && writable(1));
+    bool submitted = false;
+    const auto submit = [&] { submitted = true; };
+    read_only[1] = true;
+    CHECK(submit_field_update(captured_count, writable, submit) == 0);
+    CHECK(!submitted);
+    read_only[1] = false;
+    CHECK(submit_field_update(captured_count, writable, submit) == captured_count);
+    CHECK(submitted);
+}
+
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -1982,6 +2051,13 @@ int main() {
     check_queue_marks();
     check_remove_selected();
     check_tag_values();
+    check_field_target_writable();
+    check_field_edit_scope();
+    check_field_length();
+    check_field_newlines();
+    check_field_draft_values();
+    check_field_same_value_no_write();
+    check_field_update_rechecks_writability();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

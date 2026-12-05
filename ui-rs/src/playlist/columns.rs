@@ -628,3 +628,149 @@ fn fmt_num(n: f32) -> String {
         format!("{n}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(pairs: &[(&str, &str)]) -> String {
+        let pairs: Vec<_> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        appearance::to_text(NAME, VERSION, &pairs)
+    }
+
+    #[test]
+    fn corrupt_document_uses_stock_columns() {
+        assert_eq!(
+            Columns::parse("not a columns file\ncolumn custom"),
+            Columns::default()
+        );
+    }
+
+    #[test]
+    fn corrupt_overrides_and_duplicate_ids_keep_the_original_column() {
+        let parsed = Columns::parse(&text(&[
+            ("column", "track"),
+            ("width", "NaN"),
+            ("shown", "maybe"),
+            ("column", "track"),
+            ("width", "300"),
+            ("column", "title"),
+        ]));
+        assert_eq!(
+            parsed.cols,
+            [Col::stock("track").unwrap(), Col::stock("title").unwrap()]
+        );
+    }
+
+    #[test]
+    fn parsed_widths_and_flex_weights_are_bounded() {
+        let parsed = Columns::parse(&text(&[
+            ("column", "track"),
+            ("width", "-4"),
+            ("column", "title"),
+            ("width", "5000"),
+            ("column", "artist-album"),
+            ("flex", "300"),
+        ]));
+        assert_eq!(parsed.get("track").unwrap().width, Width::Fixed(MIN_WIDTH));
+        assert_eq!(parsed.get("title").unwrap().width, Width::Fixed(MAX_WIDTH));
+        assert_eq!(
+            parsed.get("artist-album").unwrap().width,
+            Width::Flex(100.0)
+        );
+    }
+
+    #[test]
+    fn dragging_a_width_clamps_both_ends_and_rejects_nonfinite_values() {
+        let mut columns = Columns::default();
+        assert!(columns.set_width("track", -500.0));
+        assert_eq!(columns.get("track").unwrap().width, Width::Fixed(MIN_WIDTH));
+        assert!(columns.set_width("track", 9000.0));
+        assert_eq!(columns.get("track").unwrap().width, Width::Fixed(MAX_WIDTH));
+        assert!(!columns.set_width("track", f32::INFINITY));
+    }
+
+    #[test]
+    fn stored_column_text_over_the_byte_limit_is_refused() {
+        let mut config = text(&[("column", "track"), ("width", "120")]);
+        config.push_str(&"\n".repeat(MAX_TEXT - config.len()));
+        assert_eq!(
+            Columns::parse(&config).get("track").unwrap().width,
+            Width::Fixed(120.0)
+        );
+        config.push('\n');
+        assert_eq!(Columns::parse(&config), Columns::default());
+    }
+
+    #[test]
+    fn a_move_targets_the_visible_gap_across_hidden_columns() {
+        let mut cols = Columns::parse(&text(&[
+            ("column", "playing"),
+            ("column", "artist-album"),
+            ("shown", "no"),
+            ("column", "track"),
+            ("column", "title"),
+            ("column", "duration"),
+            ("shown", "no"),
+        ]));
+        assert!(cols.move_shown("playing", 2));
+        assert_eq!(
+            cols.shown()
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            ["track", "playing", "title"],
+        );
+        assert_eq!(
+            cols.cols
+                .iter()
+                .filter(|c| !c.shown)
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            ["artist-album", "duration"],
+        );
+    }
+
+    #[test]
+    fn single_field_accepts_bare_tags_and_refuses_expressions_and_computed_fields() {
+        assert_eq!(
+            single_field(" [ %ALBUM ARTIST% ] ").as_deref(),
+            Some("album artist")
+        );
+        assert_eq!(
+            single_field("%catalog-number%").as_deref(),
+            Some("catalog-number")
+        );
+        for invalid in [
+            "%length%",
+            "%title% %artist%",
+            "$meta(title)",
+            "%%",
+            "%_bad%",
+            "%rating%",
+        ] {
+            assert_eq!(single_field(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn edit_field_maps_stock_columns_and_respects_custom_scripts() {
+        assert_eq!(
+            Col::stock("title").unwrap().edit_field().as_deref(),
+            Some("title")
+        );
+        assert_eq!(
+            Col::stock("track").unwrap().edit_field().as_deref(),
+            Some("tracknumber")
+        );
+        assert_eq!(Col::stock("playing").unwrap().edit_field(), None);
+        let mut custom = Col::stock("title").unwrap();
+        custom.script = c"[%genre%]".into();
+        assert_eq!(custom.edit_field().as_deref(), Some("genre"));
+        custom.script = c"$upper(%genre%)".into();
+        assert_eq!(custom.edit_field(), None);
+    }
+}

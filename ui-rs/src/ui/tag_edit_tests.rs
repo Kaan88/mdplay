@@ -49,6 +49,76 @@ fn no_write(a: &mut App) {
     });
 }
 
+fn with_draft() -> App {
+    let mut a = app([true, false, false]);
+    begin(&mut a);
+    draft(&mut a, "discard");
+    a
+}
+
+#[test]
+fn selection_event_discards_the_draft() {
+    for value in [0.0, host::EV_SELECTION_FOCUS] {
+        let mut a = with_draft();
+        a.event(host::EV_SELECTION, value);
+        no_write(&mut a);
+    }
+}
+
+#[test]
+fn resize_discards_the_tag_draft() {
+    let mut a = with_draft();
+    a.resize(1080, 690, 1.0);
+    no_write(&mut a);
+}
+
+#[test]
+fn scrolling_the_playlist_discards_the_tag_draft() {
+    let mut a = with_draft();
+    a.wheel(600, 220, -1.0);
+    no_write(&mut a);
+}
+
+#[test]
+fn a_middle_press_discards_the_tag_draft() {
+    let mut a = with_draft();
+    a.middle_down(600, 220);
+    no_write(&mut a);
+}
+
+#[test]
+fn alt_discards_the_tag_draft_and_passes_the_key_on() {
+    let mut a = with_draft();
+    assert!(!a.key_down(
+        0x12,
+        Mods {
+            alt: true,
+            ..Mods::NONE
+        }
+    ));
+    no_write(&mut a);
+}
+
+#[test]
+fn enter_refuses_a_draft_that_reaches_the_abi_byte_limit() {
+    let mut a = with_draft();
+    let value = "é".repeat(host::FIELD_MAX / 2);
+    a.tag_edit.as_mut().unwrap().field.set_text(&value);
+    enter(&mut a);
+    assert_eq!(a.status_text(), VALUE_TOO_LONG);
+    no_write(&mut a);
+    assert!(valid_tag_value(&value[..value.len() - 2]));
+}
+
+#[test]
+fn the_submit_guard_refuses_line_breaks_and_embedded_nuls() {
+    // FieldInput also cleans single-line text. Test the guard directly with unclean input.
+    for value in ["part\npart", "part\rpart", "part\0part"] {
+        assert!(!valid_tag_value(value), "{value:?}");
+    }
+    assert!(valid_tag_value("Allegro; Adagio"));
+}
+
 #[test]
 fn enter_submits_only_the_edited_field_of_the_captured_selection() {
     let mut a = app([true, true, false]);

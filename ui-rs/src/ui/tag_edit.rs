@@ -13,6 +13,10 @@ pub(super) const UNWRITABLE: &str =
 const WRITE_FAILED: &str = "Foobar2000 could not start the tag update.";
 const VALUE_TOO_LONG: &str = "This tag is too long to edit here.";
 
+fn valid_tag_value(value: &str) -> bool {
+    value.len() < host::FIELD_MAX && !value.contains(['\0', '\r', '\n'])
+}
+
 pub(super) struct TagEdit {
     row: usize,
     col: usize,
@@ -85,7 +89,7 @@ impl App {
         let value = edit.field.text();
         if value == edit.original {
             host::pl_field_end();
-        } else if value.len() >= host::FIELD_MAX || value.contains(['\0', '\r', '\n']) {
+        } else if !valid_tag_value(value) {
             self.playlist_note = Some(VALUE_TOO_LONG);
             host::pl_field_end();
         } else {

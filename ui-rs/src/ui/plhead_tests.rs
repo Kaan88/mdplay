@@ -49,6 +49,38 @@ fn queued(a: &App) -> Vec<String> {
 }
 
 #[test]
+fn losing_keyboard_focus_cancels_a_column_reorder() {
+    let mut a = titled_app(10);
+    let (x, y) = head_point(&a, 3);
+    let (target, _) = head_point(&a, 1);
+    let (x, y, target) = (x as i32, y as i32, target as i32 - 8);
+    a.mouse_down(x, y);
+    a.mouse_move(target, y, true);
+    assert!(a.head_drag_marker().is_some());
+    a.text_focus_lost();
+    assert!(a.head_drag_marker().is_none());
+    a.mouse_up(target, y);
+    assert!(fake::with(|h| h.columns.is_empty()));
+    assert!(queued(&a).is_empty());
+}
+
+#[test]
+fn resizing_the_window_cancels_a_held_column_divider() {
+    let mut a = titled_app(10);
+    let (x, w) = a.playlist.spans(a.playlist_rect().unwrap())[2];
+    let y = a.playlist_head_rect().unwrap().cy() as i32;
+    let edge = (x + w) as i32;
+    a.mouse_down(edge, y);
+    a.mouse_move(edge + 32, y, true);
+    assert!(a.head_drag_marker().is_some());
+    a.resize(1100, 690, 1.0);
+    assert!(a.head_drag_marker().is_none());
+    a.mouse_up(edge + 32, y);
+    assert!(fake::with(|h| h.columns.is_empty()));
+    assert!(queued(&a).is_empty());
+}
+
+#[test]
 fn dragging_a_divider_saves_its_width_on_release_and_reloads_it() {
     let mut a = titled_app(10);
     let list = a.playlist_rect().unwrap();

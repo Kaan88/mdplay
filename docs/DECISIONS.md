@@ -4077,3 +4077,9 @@ Refines D-183. F2 and Enter check absolute and portable-relative file handles an
 cached read-only attribute. Skip a filesystem query on both paths. The asynchronous updater handles unknown
 attributes and changes that have not yet reached the cache. With timing enabled, log the time
 to read the draft and the time to enqueue the update.
+
+## D-186. Exercise the shim's tag rules directly
+
+The SDK-free shim tests use the same selection, cached writability, commit recheck, mixed
+value, input validation and same-value rules as the foobar2000 bridge. The Rust tests
+exercise the editor's dismissal routes and the stored column model.

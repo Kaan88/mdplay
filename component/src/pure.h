@@ -14,8 +14,10 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // Copies of MDP_ROW_SCRIPTS_MAX and MDP_CELL_MAX: this header must build without mdplay_abi.h, so
@@ -1813,4 +1815,71 @@ inline std::vector<std::string> tag_values(std::string_view text, std::string_vi
         at = end + 2;
     }
     return out;
+}
+
+inline bool field_target_writable(std::string_view path, bool known_read_only) {
+    return (path.starts_with("file://") || path.starts_with("file-relative://")) && !known_read_only;
+}
+
+enum class field_scope { none, focus, selection };
+
+template <typename IsSelected>
+field_scope field_edit_scope(size_t count, size_t focus, IsSelected is_selected) {
+    if (focus >= count) return field_scope::none;
+    return is_selected(focus) ? field_scope::selection : field_scope::focus;
+}
+
+// Keep enough room for the display separators and the final NUL. The editor is single-line.
+template <typename Read>
+bool read_field_values(size_t count, size_t cap, Read read, std::vector<std::string>& out) {
+    size_t bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const std::string_view value = read(i);
+        const size_t separator = i == 0 ? 0 : 2;
+        if (separator >= cap - bytes || value.size() >= cap - bytes - separator
+                || value.find_first_of("\r\n") != std::string_view::npos) return false;
+        bytes += value.size() + separator;
+        out.emplace_back(value);
+    }
+    return true;
+}
+
+struct field_draft_values {
+    std::optional<std::vector<std::string>> first;
+    bool multiple = false;
+
+    void add(std::vector<std::string> values) {
+        if (first) multiple |= *first != values;
+        else first.emplace(std::move(values));
+    }
+
+    std::string text() const {
+        std::string shown;
+        if (!first || multiple) return shown;
+        for (size_t i = 0; i < first->size(); ++i) {
+            if (i) shown += "; ";
+            shown += (*first)[i];
+        }
+        return shown;
+    }
+};
+
+template <typename Read>
+bool field_values_match(const std::vector<std::string>& expected, size_t count, Read read) {
+    if (expected.size() != count) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (expected[i] != read(i)) return false;
+    }
+    return true;
+}
+
+// Check each captured target again immediately before handing the batch to the updater.
+template <typename Writable, typename Submit>
+size_t submit_field_update(size_t count, Writable writable, Submit submit) {
+    if (count == 0) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!writable(i)) return 0;
+    }
+    submit();
+    return count;
 }

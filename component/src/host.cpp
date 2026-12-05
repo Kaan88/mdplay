@@ -1810,10 +1810,9 @@ static void read_multivalue_fields(pfc::string_base& fields) {
 // attributes and any permission change the cache has yet to see.
 static bool field_writable(const metadb_handle_ptr& h) {
 	if (!h.is_valid()) return false;
-	const std::string_view path(h->get_path());
-	if (!path.starts_with("file://") && !path.starts_with("file-relative://")) return false;
 	const auto stats = h->get_info_ref()->stats2_();
-	return !stats.attrib_valid(t_filestats2::attr_readonly) || stats.can_write();
+	return field_target_writable(h->get_path(),
+		stats.attrib_valid(t_filestats2::attr_readonly) && stats.is_readonly());
 }
 
 static bool field_values(const metadb_handle_ptr& h, const char* field, size_t cap,
@@ -1824,14 +1823,7 @@ static bool field_values(const metadb_handle_ptr& h, const char* field, size_t c
 	const t_size idx = fi.meta_find(field);
 	if (idx == pfc::infinite_size) return true;
 	const t_size n = fi.meta_enum_value_count(idx);
-	size_t bytes = 0;
-	for (t_size k = 0; k < n; ++k) {
-		const std::string_view value(fi.meta_enum_value(idx, k));
-		bytes += value.size() + (k ? 2 : 0);
-		if (bytes >= cap || value.find_first_of("\r\n") != std::string_view::npos) return false;
-		out.emplace_back(value);
-	}
-	return true;
+	return read_field_values(n, cap, [&](size_t k) { return fi.meta_enum_value(idx, k); }, out);
 }
 
 int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32_t* multiple) { MDP_TRY
@@ -1845,37 +1837,32 @@ int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32
 	auto pm = playlist_manager::get();
 	const t_size n = pm->activeplaylist_get_item_count();
 	const t_size focus = pm->activeplaylist_get_focus_item();
-	if (focus == pfc::infinite_size || focus >= n) return 0;
 	// The selection when the focused item is in it, as Default UI's inline edit takes it; else
 	// the focused item alone.
 	metadb_handle_list items;
-	if (pm->activeplaylist_is_item_selected(focus)) {
+	const auto scope = field_edit_scope(n, focus, [&](size_t i) {
+		return pm->activeplaylist_is_item_selected(i);
+	});
+	if (scope == field_scope::none) return 0;
+	if (scope == field_scope::selection) {
 		pm->activeplaylist_get_selected_items(items);
 	} else {
 		metadb_handle_ptr h;
 		if (pm->activeplaylist_get_item_handle(h, focus) && h.is_valid()) items.add_item(h);
 	}
 	// Refuse the whole selection when it includes an unwritable target.
-	std::vector<std::string> first;
-	bool differ = false;
+	field_draft_values draft;
 	for (t_size i = 0; i < items.get_count(); ++i) {
 		if (!field_writable(items[i])) return 0;
 		std::vector<std::string> v;
 		if (!field_values(items[i], field, static_cast<size_t>(cap), v)) return -1;
-		if (i == 0) first = std::move(v);
-		else differ |= v != first;
+		draft.add(std::move(v));
 	}
-	std::string shown;
-	if (!differ) {
-		for (size_t i = 0; i < first.size(); ++i) {
-			if (i) shown += "; ";
-			shown += first[i];
-		}
-	}
+	const auto shown = draft.text();
 	if (copy_out(shown.c_str(), shown.size(), buf, cap) < 0) return -1;
 	g_field_items = items;
 	g_field_name = field;
-	*multiple = differ ? 1 : 0;
+	*multiple = draft.multiple ? 1 : 0;
 	mdplay_timing("mdplay timing: F2 %zu tracks %.2f ms", (size_t)items.get_count(), ms_since(started));
 	return (int32_t)items.get_count();
 MDP_CATCH(-1)
@@ -1889,9 +1876,8 @@ public:
 	bool apply_filter(trackRef, t_filestats, file_info& info) override {
 		const t_size idx = info.meta_find(m_name.c_str());
 		const t_size have = idx == pfc::infinite_size ? 0 : info.meta_enum_value_count(idx);
-		bool same = have == m_values.size();
-		for (t_size k = 0; same && k < have; ++k) same = m_values[k] == info.meta_enum_value(idx, k);
-		if (same) return false;
+		if (field_values_match(m_values, have, [&](size_t k) { return info.meta_enum_value(idx, k); }))
+			return false;
 		info.meta_remove_field(m_name.c_str());
 		for (const auto& v : m_values) info.meta_add(m_name.c_str(), v.c_str());
 		return true;
@@ -1909,21 +1895,16 @@ int32_t mdp_host_pl_field_commit(const char* value) { MDP_TRY
 	g_field_name.clear();
 	if (!value || name.empty()) return -1;
 	const t_size n = items.get_count();
-	if (n == 0) return 0;
-	for (t_size i = 0; i < n; ++i) {
-		if (!field_writable(items[i])) return 0;
-	}
-	// foobar2000's updater writes off the main thread, with its own progress dialog shown only for
-	// a long write and its own report of the files it could not write (read-only, locked, a format
-	// that takes no tags).
-	pfc::string8 fields;
-	read_multivalue_fields(fields);
-	auto values = tag_values(value, name, fields.c_str());
-	auto filter = fb2k::service_new<field_filter>(std::move(name), std::move(values));
-	metadb_io_v2::get()->update_info_async(items, filter, core_api::get_main_window(),
-		metadb_io_v2::op_flag_delay_ui, nullptr);
-	mdplay_timing("mdplay timing: Enter %zu tracks %.2f ms", (size_t)n, ms_since(started));
-	return (int32_t)n;
+	return (int32_t)submit_field_update(n, [&](size_t i) { return field_writable(items[i]); }, [&] {
+		// The updater owns the file I/O and reports any failures after the cached check.
+		pfc::string8 fields;
+		read_multivalue_fields(fields);
+		auto values = tag_values(value, name, fields.c_str());
+		auto filter = fb2k::service_new<field_filter>(std::move(name), std::move(values));
+		metadb_io_v2::get()->update_info_async(items, filter, core_api::get_main_window(),
+			metadb_io_v2::op_flag_delay_ui, nullptr);
+		mdplay_timing("mdplay timing: Enter %zu tracks %.2f ms", (size_t)n, ms_since(started));
+	});
 MDP_CATCH(-1)
 }
 void mdp_host_pl_field_end(void) { MDP_TRY
