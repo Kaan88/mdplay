@@ -1,6 +1,8 @@
 // "mdplay tap" is a pass-through DSP. The owner puts it first in the chain. The playback
 // thread copies chunks into the ring while the visualizer requests them.
+#ifndef MDPLAY_TAP_CALLSITE_TEST
 #include "stdafx.h"
+#endif
 #include "pure.h"
 #include "tap.h"
 

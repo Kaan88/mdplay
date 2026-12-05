@@ -18,3 +18,9 @@ cmd /c "`"$vcvars`" >nul && cl /nologo /std:c++20 /EHsc /W4 /WX /Fo`"$out\\`" /F
 if ($LASTEXITCODE -ne 0) { throw "pure_test.cpp did not compile" }
 & $exe
 if ($LASTEXITCODE -ne 0) { throw "pure_test failed (exit $LASTEXITCODE)" }
+$src = Join-Path $root "component\src\tap_callsite_test.cpp"
+$exe = Join-Path $out "tap_callsite_test.exe"
+cmd /c "`"$vcvars`" >nul && cl /nologo /std:c++20 /EHsc /W4 /WX /Fo`"$out\\`" /Fe`"$exe`" `"$src`""
+if ($LASTEXITCODE -ne 0) { throw "tap_callsite_test.cpp did not compile" }
+& $exe
+if ($LASTEXITCODE -ne 0) { throw "tap_callsite_test failed (exit $LASTEXITCODE)" }
