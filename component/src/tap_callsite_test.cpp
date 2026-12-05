@@ -93,9 +93,50 @@ static void passive_callbacks_cannot_capture_or_advance_runs(unsigned flags) {
     g_tap_ring.stop();
 }
 
+static void queued_head_keeps_the_real_callback_track_alive_until_taken() {
+    auto track = std::make_shared<fake_track>();
+    std::weak_ptr<fake_track> weak = track;
+    test_track.value = track;
+    g_tap_ring.start(1);
+    {
+        mdplay_tap playback(dsp_entry::flag_playback);
+        abort_callback abort;
+        audio_chunk chunk;
+        CHECK(playback.on_chunk(&chunk, abort));
+        const auto* head = g_tap_ring.front();
+        CHECK(head && head->track_lifetime);
+        test_track.value.reset();
+        track.reset();
+    }
+    CHECK(!weak.expired());
+    const auto* head = g_tap_ring.front();
+    if (head) g_tap_ring.take(*head, 0, head->frames);
+    CHECK(weak.expired());
+    g_tap_ring.stop();
+}
+
+static void drain_releases_the_queued_track() {
+    auto track = std::make_shared<fake_track>();
+    std::weak_ptr<fake_track> weak = track;
+    tap_head head;
+    head.channels = 1;
+    head.track_lifetime = track;
+    tap_ring ring;
+    ring.provision(4, 4);
+    const float sample = 0.5f;
+    CHECK(ring.write(&sample, 1, head));
+    track.reset();
+    head = {};
+    CHECK(!weak.expired());
+    ring.drain();
+    CHECK(weak.expired());
+}
+
 int main() {
     passive_callbacks_cannot_capture_or_advance_runs(dsp_entry::flag_conversion);
     passive_callbacks_cannot_capture_or_advance_runs(0);
+    queued_head_keeps_the_real_callback_track_alive_until_taken();
+    drain_releases_the_queued_track();
     if (failed) return 1;
     std::puts("tap_callsite_test: all checks passed");
 }
