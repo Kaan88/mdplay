@@ -241,9 +241,10 @@ sorted by Track no descending, `playlist-sorted-asc` and `-desc` a click and a s
 `playlist-column-width-guide` and `playlist-column-order-guide` the active drag guides at 150%,
 `playlist-columns-arranged` the saved width and order with the sort arrow on its original column,
 `playlist-tag-selected` the selected raw tag, `playlist-tag-menu` the toolkit's edit menu,
-`playlist-tag-mixed` the mixed selection placeholder, `playlist-tag-read-only` the refused edit,
+`playlist-tag-mixed` the mixed selection placeholder, `playlist-tag-unwritable` the refused edit,
+`playlist-tag-needs-properties` the note for an unlisted field with multiple values,
 `playlist-tag-open-light-150`, `playlist-tag-mixed-light-150` and
-`playlist-tag-read-only-light-150` the open, mixed and refused states in Light at 150%,
+`playlist-tag-unwritable-light-150` the open, mixed and refused states in Light at 150%,
 `playlist-tag-batch-500` the narrow Track no editor with a 500-track count,
 `playlist-head-menu` the header's menu with Group by open, `playlist-group-none`, `-album`,
 `-artist`, `-directory` and `-date` each preset over the six albums (Grouper's undated album a

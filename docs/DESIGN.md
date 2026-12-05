@@ -889,10 +889,11 @@ from the focused track, or from the selection when it includes the focus. The sh
 `FieldInput` handles caret and selection gestures, keys,
 clipboard, the edit menu and its deadlines. Mixed values show a placeholder. Only a changed
 draft submitted with Enter queues a write. Escape, a press outside, focus loss, and a structural
-playlist or selection change release the captured handles. The editor shows the captured count
-for a batch (D-187). The shim checks the local path and cached read-only attribute at open and
-submit (D-185). The Properties Dialog's Multivalue fields setting controls which drafts split
-at semicolon-space (D-184). A field-only filter goes to `metadb_io_v2::update_info_async`.
+playlist or selection change release the captured handles. The editor shows the distinct handle
+count for a batch (D-187, D-189). The shim checks the local path at open and submit (D-189).
+The Properties Dialog's Multivalue fields setting controls which drafts split at semicolons.
+Other fields can be edited here when every target holds at most one value (D-188).
+A field-only filter goes to `metadb_io_v2::update_info_async`.
 Foobar2000 handles current file permissions and writes on its updater thread, then reports
 the resulting metadata event to the playlist.
 

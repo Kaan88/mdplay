@@ -4098,3 +4098,11 @@ Read failures are logged and use the same single-value policy for all fields.
 Recheck the freshly read values in the updater before replacing them. A draft
 also expires if the setting changes its interpretation. Configured fields split
 at bare semicolons and skip following spaces, as seen in native Properties.
+
+## D-189. Capture distinct local tag targets and let the updater check permissions
+
+Refines D-183 and supersedes D-185's cached attribute check. F2 and Enter
+check for local handles. The async updater checks current file permissions
+and reports failures. A cached read-only value can outlive a change on disk.
+Capture each distinct handle once, keeping the first occurrence, so the
+editor count and the updater see the same targets.

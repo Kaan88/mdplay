@@ -1970,6 +1970,15 @@ static void check_local_field_target() {
     CHECK(!is_local_field_target("https://example.invalid/stream"));
 }
 
+static void check_field_targets_are_unique() {
+    const int first = 0, second = 0, third = 0;
+    const int* entries[] = {&first, &second, &first, &third, &second};
+    std::vector<size_t> targets;
+    copy_unique_field_targets(std::size(entries), [&](size_t i) { return entries[i]; },
+        [&](size_t i) { targets.push_back(i); });
+    CHECK(targets == (std::vector<size_t>{0, 1, 3}));
+}
+
 static void check_field_edit_scope() {
     const bool selected[] = { false, true, true };
     size_t asked = 0;
@@ -2086,6 +2095,7 @@ int main() {
     check_unlisted_fields_keep_multiple_values();
     check_field_update_replaces_values_in_order();
     check_local_field_target();
+    check_field_targets_are_unique();
     check_field_edit_scope();
     check_field_length();
     check_field_newlines();

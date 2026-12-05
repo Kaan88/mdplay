@@ -17,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1823,6 +1824,14 @@ inline bool field_values_editable(bool split, size_t count) {
 
 inline bool is_local_field_target(std::string_view path) {
     return path.starts_with("file://") || path.starts_with("file-relative://");
+}
+
+template <typename HandleAt, typename Add>
+void copy_unique_field_targets(size_t count, HandleAt handle_at, Add add) {
+    std::unordered_set<decltype(handle_at(size_t{}))> seen;
+    for (size_t i = 0; i < count; ++i) {
+        if (seen.insert(handle_at(i)).second) add(i);
+    }
 }
 
 enum class field_scope { none, focus, selection };

@@ -1855,7 +1855,10 @@ int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32
 	});
 	if (scope == field_scope::none) return 0;
 	if (scope == field_scope::selection) {
-		pm->activeplaylist_get_selected_items(items);
+		metadb_handle_list entries;
+		pm->activeplaylist_get_selected_items(entries);
+		copy_unique_field_targets(entries.get_count(), [&](size_t i) { return entries[i].get_ptr(); },
+			[&](size_t i) { items.add_item(entries[i]); });
 	} else {
 		metadb_handle_ptr h;
 		if (pm->activeplaylist_get_item_handle(h, focus) && h.is_valid()) items.add_item(h);

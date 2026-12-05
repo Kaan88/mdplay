@@ -13,10 +13,10 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   Widths and order persist by column ID. Sorting remains a click gesture
   (D-180, D-181).
 - F2 edits the focused cell's raw tag on the selected tracks, or the focused
-  track alone when it is outside the selection. The editor shows the batch
-  size. Escape, outside presses and blur discard the draft. Open and Enter
-  use cached file attributes. Enter reads foobar2000's multi-value setting
-  and submits through its asynchronous updater (D-182 to D-187).
+  track alone when it is outside the selection. The editor counts distinct
+  handles. Escape, outside presses and blur discard the draft. Unlisted
+  fields with multiple values go to Properties. The asynchronous updater
+  checks local file permissions and reports errors (D-182 to D-189).
 
 - Playlists support virtual rows, groups, art, sorting, editing, selection and
   queue marks, tabs and a manager. The playlist's own Remove uses danger ink
@@ -58,26 +58,28 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Both Rust workspaces passed fmt, release Clippy with warnings denied, and
-release tests (1,371 UI and 365 mockup). Shim tests, package build and DLL
-import checks passed. In isolated copies, all 18 new Rust tests, four shot
-omission checks and ten C++ rule mutations failed as expected. The 286 shots
-include three editor states in Light at 150% and the 500-track count in Track
-no. The existing mixed shot shows the count. The other 281 shots match.
+Both Rust workspaces passed fmt, release Clippy with warnings denied and
+release tests (1,372 UI and 365 mockup). Shim tests, package build and DLL
+import checks passed. Four C++ and three Rust mutations failed as expected.
+The 287 shots add the Properties note. The other PNGs match, including the
+renamed unwritable shots, three states in Light at 150% and the 500-track count.
 
-The hidden testbed wrote one literal Title value, “Allegro; Adagio”, to its
-WAV. A WAV made read-only after F2 stayed byte-identical. In three trials
-with 20,000 selected entries referencing four WAVs, F2 took 1,792.40–2,650.87 ms
-before review and 4.03–4.31 ms after. Enter took 1,636.53–2,287.32 ms before
-and 13.00–14.37 ms after, including enqueueing the update.
+Native Preferences and the SDK reported the same multi-value field list.
+A two-Title FLAC kept its hash. Three entries referencing two WAVs opened
+and queued two targets. Clearing the Windows read-only flag left both cached
+flags set. The final build wrote the cleared WAV. Restoring read-only before
+Enter produced foobar2000's Information popup and left the WAV unchanged.
 
-The paired 20,000-item testbed measured shim init at 18.85–22.59 ms before
-and 18.02–32.65 ms after. Stopped private memory was 15.6 MiB on both builds,
-or 5.3 and 5.5 MiB above Default UI. Stopped CPU went from 0 to 16 ms over
-60 s. A separate final 60 s sample on the four-WAV fixture saw 0 ms CPU.
-The 100,000-item, 150% warm-paint peak was 3.00 ms before and 2.74 ms after.
-The new shots painted in 1.14–2.09 ms. Shim init excludes first paint and
-shot timing excludes the GDI blit.
+For 20,000 entries referencing four WAVs, F2 went from 4.03–4.31 ms to
+0.79–1.02 ms, and Enter from 13.00–14.37 ms to 1.44–1.76 ms. The earlier
+filesystem-query build took 1,792–2,651 ms at F2 and 1,637–2,287 ms at Enter.
+The matched 20,000-item startup control took 77.22–132.42 ms in shim init
+before and 76.25–77.65 ms after. Both exceed 50 ms before the first frame.
+Stopped private memory was 15.6 MiB in the prior run and 15.5 MiB now,
+7.7 MiB above the current Default UI. The component used 0 ms CPU in each
+60 s stopped, paused and minimized sample.
+The 100,000-item, 150% warm-paint peak went from 2.74 to 2.77 ms. The
+Properties-note shot took 0.96 ms. Shot timing excludes the GDI blit.
 
 D-176 to D-178 record the overlay frame benchmarks and shadow-path tests.
 
@@ -106,7 +108,6 @@ cleared the held scrollbar repeat. D-151 to D-156 record toolkit and tray checks
 ## Open items
 
 - Reject remapped field names such as %track number% in single_field.
-- Deduplicate track handles before the metadata updater.
 - Release captured field handles on quit.
 - Allow explicitly clearing a mixed selection to empty.
 - Use the same drop index when more than 16 text columns are configured.

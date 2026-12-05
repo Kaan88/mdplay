@@ -535,7 +535,7 @@ int32_t mdp_host_columns_get(char* buf, int32_t cap);       // the stored text, 
 void    mdp_host_columns_set(const char* value);            // called when a column changes
 // ---- F2's tag edit (D-182, D-188) ------------------------------------------------------------
 #define MDP_FIELD_NEEDS_PROPERTIES (-2) // The field has several values and the setting treats it as single.
-// Takes the items an edit of `field` writes (the active playlist's selection when its focused item
+// Takes the distinct track handles an edit of `field` writes (the selection when its focused item
 // is selected, else the focused item) and answers how many, 0 for an empty or unwritable selection,
 // -1 on a failure, or MDP_FIELD_NEEDS_PROPERTIES for a refused multi-value field.
 // `buf` gets their common value ("; " between values), "" with *multiple 1 when
