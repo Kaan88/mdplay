@@ -468,6 +468,9 @@ impl App {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_press(x, y);
         self.tab_focus_pointer();
+        if self.tag_other_press((x, y)) {
+            return;
+        }
         if self.look_form.is_some() {
             self.look_close_text_menu();
             self.look_cancel();

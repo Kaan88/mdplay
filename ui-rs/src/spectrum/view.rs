@@ -439,6 +439,7 @@ pub fn paint_pane(p: &mut Painter, r: Rect, s: &Scene, skin: &Skin) {
 
 /// What a step changed in the pane: the main view's part and the column's, as one rectangle;
 /// None for nothing. `readout` says whether the loudness figures were refreshed.
+#[cfg(test)]
 pub fn changed(
     r: Rect,
     s: &VisSettings,

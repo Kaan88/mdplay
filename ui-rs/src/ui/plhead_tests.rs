@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::host::fake;
+use crate::playlist::columns::COLUMNS;
 use crate::playlist::view::Grouping;
 
 /// A 1100x700 app over a flat playlist of `n` items whose titles sort in the reverse order of
@@ -45,6 +46,134 @@ fn click(a: &mut App, (x, y): (f32, f32)) {
 
 fn queued(a: &App) -> Vec<String> {
     a.pending.iter().map(|x| format!("{x:?}")).collect()
+}
+
+#[test]
+fn losing_keyboard_focus_cancels_a_column_reorder() {
+    let mut a = titled_app(10);
+    let (x, y) = head_point(&a, 3);
+    let (target, _) = head_point(&a, 1);
+    let (x, y, target) = (x as i32, y as i32, target as i32 - 8);
+    a.mouse_down(x, y);
+    a.mouse_move(target, y, true);
+    assert!(a.head_drag_marker().is_some());
+    a.text_focus_lost();
+    assert!(a.head_drag_marker().is_none());
+    a.mouse_up(target, y);
+    assert!(fake::with(|h| h.columns.is_empty()));
+    assert!(queued(&a).is_empty());
+}
+
+#[test]
+fn resizing_the_window_cancels_a_held_column_divider() {
+    let mut a = titled_app(10);
+    let (x, w) = a.playlist.spans(a.playlist_rect().unwrap())[2];
+    let y = a.playlist_head_rect().unwrap().cy() as i32;
+    let edge = (x + w) as i32;
+    a.mouse_down(edge, y);
+    a.mouse_move(edge + 32, y, true);
+    assert!(a.head_drag_marker().is_some());
+    a.resize(1100, 690, 1.0);
+    assert!(a.head_drag_marker().is_none());
+    a.mouse_up(edge + 32, y);
+    assert!(fake::with(|h| h.columns.is_empty()));
+    assert!(queued(&a).is_empty());
+}
+
+#[test]
+fn dragging_a_divider_saves_its_width_on_release_and_reloads_it() {
+    let mut a = titled_app(10);
+    let list = a.playlist_rect().unwrap();
+    let (left, width) = a.playlist.spans(list)[2];
+    let edge = (left + width) as i32;
+    let y = a.playlist_head_rect().unwrap().cy() as i32;
+    a.mouse_move(edge, y, false);
+    assert_eq!(a.cursor(), Cursor::SizeWe);
+    a.mouse_down(edge, y);
+    a.mouse_move(edge + 37, y, true);
+    assert!(fake::with(|h| h.columns.is_empty()));
+    assert_eq!(a.head_drag_marker(), Some(left + width + 37.0));
+    a.mouse_up(edge + 37, y);
+    assert!(queued(&a).is_empty(), "divider release must never sort");
+    assert_eq!(a.playlist.spans(list)[2].1, width + 37.0);
+    let reopened = App::new(1.0, 1100, 700);
+    assert_eq!(reopened.playlist.spans(list)[2].1, width + 37.0);
+}
+
+#[test]
+fn moving_a_title_saves_the_order_and_the_sort_arrow_follows_its_id() {
+    let mut a = titled_app(10);
+    a.playlist.set_sorted(Some((3, false)));
+    let (x, y) = head_point(&a, 3);
+    let (target, _) = head_point(&a, 1);
+    a.mouse_down(x as i32, y as i32);
+    a.mouse_move(target as i32 - 2, y as i32, true);
+    assert!(a.head_drag_marker().is_some());
+    assert!(fake::with(|h| h.columns.is_empty()));
+    a.mouse_up(target as i32 - 2, y as i32);
+    let ids = ["playing", "title", "artist-album", "track", "duration"];
+    assert_eq!(
+        a.playlist
+            .columns()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ids
+    );
+    assert_eq!(a.playlist.sorted(), Some((1, false)));
+    assert!(queued(&a).is_empty());
+    let mut reopened = App::new(1.0, 1100, 700);
+    assert_eq!(
+        reopened
+            .playlist
+            .columns()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ids
+    );
+    let title = head_point(&reopened, 1);
+    click(&mut reopened, title);
+    reopened.apply_actions();
+    assert_eq!(fake::with(|h| h.pl[0].clone()), "Item 9");
+}
+
+#[test]
+fn escaping_a_resize_and_losing_a_reorder_press_leave_the_columns_alone() {
+    let mut a = titled_app(10);
+    let list = a.playlist_rect().unwrap();
+    let spans = a.playlist.spans(list);
+    let edge = (spans[2].0 + spans[2].1) as i32;
+    let y = a.playlist_head_rect().unwrap().cy() as i32;
+    a.mouse_down(edge, y);
+    a.mouse_move(edge + 40, y, true);
+    assert!(a.key_down(0x1b, Mods::NONE));
+    a.mouse_up(edge + 40, y);
+    assert!(a.head_drag_marker().is_none());
+    assert_eq!(a.playlist.spans(list), spans);
+    let (x, _) = head_point(&a, 3);
+    a.mouse_down(x as i32, y);
+    let dest = spans[1].0 as i32 + 10;
+    a.mouse_move(dest, y, true);
+    a.cancel_drag();
+    a.mouse_up(dest, y);
+    assert!(a.head_drag_marker().is_none());
+    assert_eq!(a.playlist.columns()[3].id, "title");
+    assert!(fake::with(|h| h.columns.is_empty()));
+    assert!(queued(&a).is_empty());
+}
+
+#[test]
+fn a_reorder_released_off_the_header_never_saves_or_sorts() {
+    let mut a = titled_app(10);
+    let (x, y) = head_point(&a, 3);
+    let (target, _) = head_point(&a, 1);
+    a.mouse_down(x as i32, y as i32);
+    a.mouse_move(target as i32 - 2, y as i32, true);
+    assert!(a.head_drag_marker().is_some());
+    a.mouse_up(target as i32, y as i32 + 40);
+    assert!(fake::with(|h| h.columns.is_empty()));
+    assert!(queued(&a).is_empty());
 }
 
 #[test]
@@ -280,7 +409,7 @@ fn a_lost_capture_lets_go_of_a_header_press() {
 fn a_sort_delivers_what_was_latched_before_it_and_what_came_inside_it_before_the_answer() {
     let log = std::cell::RefCell::new(Vec::new());
     let answer = plhead::run_sort(
-        3,
+        COLUMNS[3].sort,
         true,
         || log.borrow_mut().push("deliver".to_string()),
         |s, d| {
@@ -302,7 +431,7 @@ fn a_sort_delivers_what_was_latched_before_it_and_what_came_inside_it_before_the
     // A column with no sort script asks foobar2000 nothing.
     let asked = std::cell::Cell::new(false);
     let answer = plhead::run_sort(
-        0,
+        COLUMNS[0].sort,
         false,
         || {},
         |_, _| {
@@ -322,7 +451,7 @@ fn the_sorts_own_event_latched_inside_it_does_not_take_the_arrow_away() {
     let mut a = titled_app(10);
     let held = std::cell::Cell::new(false);
     let answer = plhead::run_sort(
-        3,
+        a.sort_script(3).as_deref(),
         false,
         || {
             if held.take() {

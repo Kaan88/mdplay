@@ -4031,6 +4031,98 @@ The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
 
+## D-180. Persist playlist column geometry by stable ID
+
+Completes the stored geometry described in D-058. The five shipped columns keep their existing
+scripts, widths and order on a fresh profile. Foobar2000's configuration stores column IDs and
+overrides in a dedicated text key. Grouping keeps its own configuration. The playlist uses the
+same spans for drawing, tips and header hit tests. Moving columns moves the cached cells and
+the sort indicator with them.
+
+## D-181. A divider sizes the column and a title drag moves it
+
+Completes the header gestures described in D-058. The resize grip takes precedence over sorting.
+Resize and reorder show guides while held, and save only on a changed release. A title drag
+starts after five logical pixels and drops at a gap chosen by the visible columns' midpoints.
+A release outside the header discards a reorder. Escape or a lost press abandons either gesture.
+The header and rows retain their shared layout model, including the art column and scrollbar.
+
+## D-182. Edit raw tags through foobar2000's metadata updater
+
+The focused row determines the target. If it is selected, the edit covers the selection.
+The clicked editable column determines the field, with Title as the keyboard default. Track no
+edits the raw track number. A direct tag expression can name its own field. Computed columns
+have no writable field. Use `metadb_io_v2::update_info_async` with a field-only filter and retain
+the original track handles through submission. The filter compares existing values first.
+Separate values with semicolon-space, as in Properties. An empty changed value removes the field.
+
+## D-183. Submit a tag draft only on Enter
+
+Keep the draft in the toolkit's `FieldInput` with the ordinary caret, selection, clipboard and
+edit menu behavior. An untouched value, including a mixed-value placeholder, schedules no write.
+Escape and loss of focus discard the draft, as do an outside press or a changed selection or
+playlist. The bridge refuses a selection containing a stream or read-only file and checks again
+on Enter. Foobar2000 handles errors that occur during its asynchronous write.
+
+## D-184. Follow foobar2000's multi-value preference
+
+Refines D-182. Resolve the core's Properties Dialog preference through the SDK's
+`advconfig_entry_string` service and read its current semicolon-delimited field list at
+submission. Split a draft only for a field in that list. A missing setting leaves punctuation
+literal. An empty draft still removes the field.
+
+## D-185. Check writability from the metadata cache
+
+Refines D-183. F2 and Enter check absolute and portable-relative file handles and foobar2000's
+cached read-only attribute. Skip a filesystem query on both paths. The asynchronous updater handles unknown
+attributes and changes that have not yet reached the cache. With timing enabled, log the time
+to read the draft and the time to enqueue the update.
+
+## D-186. Exercise the shim's tag rules directly
+
+The SDK-free shim tests use the same selection, cached writability, commit recheck, mixed
+value, input validation and same-value rules as the foobar2000 bridge. The Rust tests
+exercise the editor's dismissal routes and the stored column model.
+
+## D-187. Show the captured track count beside the tag draft
+
+When F2 takes more than one track, put the count at the trailing edge of the editor.
+Reserve room so text selection and scrolling operate in the input portion. A narrow column
+can borrow space from the same row to fit the label. Enter still submits directly.
+
+## D-188. Preserve multiple values that require Properties
+
+Refines D-184. Check the Properties setting when opening and submitting a draft.
+A field outside the list is editable only when every target has at most one value.
+Read failures are logged and use the same single-value policy for all fields.
+Recheck the freshly read values in the updater before replacing them. A draft
+also expires if the setting changes its interpretation. Configured fields split
+at bare semicolons and skip following spaces, as seen in native Properties.
+
+## D-189. Capture distinct local tag targets and let the updater check permissions
+
+Refines D-183 and supersedes D-185's cached attribute check. F2 and Enter
+check for local handles. The async updater checks current file permissions
+and reports failures. A cached read-only value can outlive a change on disk.
+Capture each distinct handle once, keeping the first occurrence, so the
+editor count and the updater see the same targets.
+
+## D-230. Drop direct import of Default UI theme files
+
+**2026-12-06.** The owner dropped the Phase 7 import of `profile\theme.fth`
+because rebuilding a layout in mdplay's editor is quick. The FTH format is
+unpublished, and there is no supported read-only decoder. The foobar2000 SDK
+(2026-10-01)
+defines how to read a serialized `ui_element_config` and enumerate a
+container's ordered children once its configuration is available. It does
+not specify how to locate the layout root in an FTH file. The child
+enumerator has no accessors for splitter sizes, tab names or the selected
+tab. The theme import in Default UI preferences is a user-facing operation.
+
+What would change this: a format reference or supported decoder that identifies
+the root and describes stock container settings with defined bounds and version
+handling, together with a reason to import rather than rebuild layouts.
+
 ## D-220. Typed visualizer range endpoints in the Look form
 
 **2026-12-06.** The Look form exposes the frequency, bars and spectrogram range endpoints as text, beside the visualizer menu's presets. Finite values are clamped to the existing saved-setting limits and accepted only when the resulting pair is strictly ordered; the form reports errors and clamping while the last valid settings stay active. The shared form owns text input and undo.

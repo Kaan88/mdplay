@@ -14,8 +14,11 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 // Copies of MDP_ROW_SCRIPTS_MAX and MDP_CELL_MAX: this header must build without mdplay_abi.h, so
@@ -1777,4 +1780,129 @@ inline std::vector<cfg_step> theme_cycle(bool colors, bool fonts) {
     }
     if (fonts) out.push_back(cfg_step::drop_old_fonts);
     return out;
+}
+
+// ---- F2's tag edit (D-182) ---------------------------------------
+
+inline bool is_multivalue_field(std::string_view fields, std::string_view field) {
+    const auto upper = [](char c) { return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c; };
+    while (!fields.empty()) {
+        const size_t end = fields.find(';');
+        auto name = fields.substr(0, end);
+        const size_t first = name.find_first_not_of(" \t");
+        if (first != std::string_view::npos) {
+            name = name.substr(first, name.find_last_not_of(" \t") - first + 1);
+            if (std::equal(name.begin(), name.end(), field.begin(), field.end(),
+                    [&](char a, char b) { return upper(a) == upper(b); })) return true;
+        }
+        if (end == std::string_view::npos) break;
+        fields.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+// Only configured multi-value fields use the Properties separator. An empty draft removes a field.
+inline std::vector<std::string> tag_values(std::string_view text, bool split) {
+    if (text.empty()) return {};
+    if (!split) return {std::string(text)};
+    std::vector<std::string> out;
+    size_t at = 0;
+    while (at <= text.size()) {
+        const size_t end = text.find(';', at);
+        const size_t stop = end == std::string_view::npos ? text.size() : end;
+        if (stop > at) out.emplace_back(text.substr(at, stop - at));
+        if (end == std::string_view::npos) break;
+        at = end + 1;
+        while (at < text.size() && text[at] == ' ') ++at;
+    }
+    return out;
+}
+
+inline bool field_values_editable(bool split, size_t count) {
+    return split || count < 2;
+}
+
+inline bool is_local_field_target(std::string_view path) {
+    return path.starts_with("file://") || path.starts_with("file-relative://");
+}
+
+template <typename HandleAt, typename Add>
+void copy_unique_field_targets(size_t count, HandleAt handle_at, Add add) {
+    std::unordered_set<decltype(handle_at(size_t{}))> seen;
+    for (size_t i = 0; i < count; ++i) {
+        if (seen.insert(handle_at(i)).second) add(i);
+    }
+}
+
+enum class field_scope { none, focus, selection };
+
+template <typename IsSelected>
+field_scope field_edit_scope(size_t count, size_t focus, IsSelected is_selected) {
+    if (focus >= count) return field_scope::none;
+    return is_selected(focus) ? field_scope::selection : field_scope::focus;
+}
+
+// Keep enough room for the display separators and the final NUL. The editor is single-line.
+template <typename Read>
+bool read_field_values(size_t count, size_t cap, Read read, std::vector<std::string>& out) {
+    size_t bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const std::string_view value = read(i);
+        const size_t separator = i == 0 ? 0 : 2;
+        if (separator >= cap - bytes || value.size() >= cap - bytes - separator
+                || value.find_first_of("\r\n") != std::string_view::npos) return false;
+        bytes += value.size() + separator;
+        out.emplace_back(value);
+    }
+    return true;
+}
+
+struct field_draft_values {
+    std::optional<std::vector<std::string>> first;
+    bool multiple = false;
+
+    void add(std::vector<std::string> values) {
+        if (first) multiple |= *first != values;
+        else first.emplace(std::move(values));
+    }
+
+    std::string text() const {
+        std::string shown;
+        if (!first || multiple) return shown;
+        for (size_t i = 0; i < first->size(); ++i) {
+            if (i) shown += "; ";
+            shown += (*first)[i];
+        }
+        return shown;
+    }
+};
+
+template <typename Read>
+bool field_values_match(const std::vector<std::string>& expected, size_t count, Read read) {
+    if (expected.size() != count) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (expected[i] != read(i)) return false;
+    }
+    return true;
+}
+
+template <typename Read, typename Remove, typename Add>
+bool apply_field_values(bool split, const std::vector<std::string>& expected, size_t count,
+        Read read, Remove remove, Add add) {
+    if (!field_values_editable(split, count) || field_values_match(expected, count, read))
+        return false;
+    remove();
+    for (const auto& value : expected) add(value);
+    return true;
+}
+
+// Check each captured target again immediately before handing the batch to the updater.
+template <typename Writable, typename Submit>
+size_t submit_field_update(size_t count, Writable writable, Submit submit) {
+    if (count == 0) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!writable(i)) return 0;
+    }
+    submit();
+    return count;
 }

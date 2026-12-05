@@ -133,6 +133,18 @@ unsafe extern "C" {
     // The playlist view's own choices (D-059), its own cfg_var.
     fn mdp_host_view_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_view_set(value: *const c_char);
+    // The column model (D-180), its own cfg_var.
+    fn mdp_host_columns_get(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_columns_set(value: *const c_char);
+    // F2's tag edit (D-182): the items taken, their value, the write, the end.
+    fn mdp_host_pl_field_begin(
+        field: *const c_char,
+        buf: *mut c_char,
+        cap: i32,
+        multiple: *mut i32,
+    ) -> i32;
+    fn mdp_host_pl_field_commit(value: *const c_char) -> i32;
+    fn mdp_host_pl_field_end();
     // A look file's open or save dialog (D-042).
     fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32;
     // The saved layouts (D-070), their own cfg_var, and a layout file's dialog.
@@ -1510,6 +1522,65 @@ pub fn view_set(value: &str) {
     let s = c(value);
     unsafe { mdp_host_view_set(s.as_ptr()) }
 }
+/// The column model's stored text (D-180), empty when none; read one byte past the parser's
+/// limit, so a longer stored text is refused whole.
+pub fn columns_get() -> String {
+    read_cap(crate::playlist::columns::MAX_TEXT + 2, |b, cap| unsafe {
+        mdp_host_columns_get(b, cap)
+    })
+    .unwrap_or_default()
+}
+pub fn columns_set(value: &str) {
+    let s = c(value);
+    unsafe { mdp_host_columns_set(s.as_ptr()) }
+}
+/// What F2 found to edit (D-182): the value of the field over the items taken ("; " between a
+/// field's values; empty when they differ), whether those items' values differ, and how many
+/// items can be written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldRead {
+    pub value: String,
+    pub multiple: bool,
+    pub count: usize,
+}
+/// The longest field value F2 reads, in bytes.
+pub const FIELD_MAX: usize = 64 * 1024;
+pub const FIELD_NEEDS_PROPERTIES: i32 = -2;
+
+/// Takes the selection when the focus is in it, else the focused item. A count of zero
+/// means an empty or unwritable selection. Commit and cancel both release the snapshot.
+pub fn pl_field_begin(field: &str) -> Result<FieldRead, i32> {
+    let f = c(field);
+    let mut multiple = 0i32;
+    let mut count = -1i32;
+    let value = read_cap(FIELD_MAX, |b, cap| unsafe {
+        count = mdp_host_pl_field_begin(f.as_ptr(), b, cap, &mut multiple);
+        // The answer is the count of items, not the text's length: the text is read to its NUL.
+        if count < 0 {
+            -1
+        } else {
+            let bytes = std::slice::from_raw_parts(b.cast::<u8>(), cap as usize);
+            bytes.iter().position(|x| *x == 0).unwrap_or(0) as i32
+        }
+    })
+    .ok_or(count)?;
+    let count = usize::try_from(count).map_err(|_| count)?;
+    Ok(FieldRead {
+        value: if count == 0 { String::new() } else { value },
+        multiple: multiple != 0,
+        count,
+    })
+}
+/// Writes `value` to the field taken over the items taken, through foobar2000's tag updater off
+/// the main thread; how many files it was given (0 none, -1 a failure).
+pub fn pl_field_commit(value: &str) -> i32 {
+    let v = c(value);
+    unsafe { mdp_host_pl_field_commit(v.as_ptr()) }
+}
+/// Lets go of the items taken.
+pub fn pl_field_end() {
+    unsafe { mdp_host_pl_field_end() }
+}
 /// The longest path [`look_file_dialog`] takes, in bytes: Windows' longest, as UTF-8.
 const MAX_PATH_TEXT: usize = 32767 * 3;
 /// Asks for a look file to open, or (`save`) a path to save one to (D-042): the path, or None
@@ -1621,6 +1692,17 @@ pub mod fake {
         pub pl_sort_answer: Option<i32>,
         /// The playlist view's stored text (D-059).
         pub view: String,
+        /// The column model's stored text (D-180).
+        pub columns: String,
+        /// Per field, one value per item ("; " between values), for F2 (D-182); an item past the
+        /// end has none. Items in `fields_stream` are streams, never taken.
+        pub fields: HashMap<String, Vec<String>>,
+        pub fields_stream: Vec<usize>,
+        pub fields_read_only: Vec<usize>,
+        /// The shim refuses the draft because the field requires Properties.
+        pub field_needs_properties: bool,
+        /// The field and items F2 took, while taken.
+        pub field_taken: Option<(String, Vec<usize>)>,
         /// Makes `pl_groups` answer -2: the groups are being built.
         pub pl_groups_pending: bool,
         /// Answered by `pl_groups` verbatim, to feed the view maps that make no sense.
@@ -3758,6 +3840,112 @@ pub mod fake {
         with(|h| {
             h.view = v.clone();
             h.calls.push(format!("view set {v}"));
+        });
+    }
+    pub unsafe fn mdp_host_columns_get(buf: *mut c_char, cap: i32) -> i32 {
+        let s = with(|h| h.columns.clone());
+        put(&s, buf, cap)
+    }
+    pub unsafe fn mdp_host_columns_set(value: *const c_char) {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let v = unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            h.columns = v.clone();
+            h.calls.push(format!("columns set {v}"));
+        });
+    }
+    /// Capture the whole selection or the focused row, and refuse streams.
+    pub unsafe fn mdp_host_pl_field_begin(
+        field: *const c_char,
+        buf: *mut c_char,
+        cap: i32,
+        multiple: *mut i32,
+    ) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string and a writable flag.
+        let f = unsafe { std::ffi::CStr::from_ptr(field) }
+            .to_string_lossy()
+            .into_owned();
+        let answer = with(|h| {
+            let n = h.pl.len();
+            let focus = usize::try_from(h.pl_focus).ok().filter(|&i| i < n);
+            let sel = |i: usize| h.pl_selected.get(i).copied().unwrap_or(false);
+            let items: Vec<usize> = match focus {
+                Some(f) if sel(f) => (0..n).filter(|&i| sel(i)).collect(),
+                Some(f) => vec![f],
+                None => Vec::new(),
+            };
+            h.field_taken = None;
+            if h.field_needs_properties {
+                return Err(super::FIELD_NEEDS_PROPERTIES);
+            }
+            if items.iter().any(|i| h.fields_stream.contains(i)) {
+                return Ok((Vec::new(), String::new(), false));
+            }
+            let vals: Vec<String> = items
+                .iter()
+                .map(|&i| {
+                    h.fields
+                        .get(&f)
+                        .and_then(|v| v.get(i))
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect();
+            let differ = vals.windows(2).any(|w| w[0] != w[1]);
+            h.calls.push(format!("field begin {f} {items:?}"));
+            if !items.is_empty() {
+                h.field_taken = Some((f, items.clone()));
+            }
+            Ok((items, vals.first().cloned().unwrap_or_default(), differ))
+        });
+        let (items, value, differ) = match answer {
+            Ok(answer) => answer,
+            Err(reason) => return reason,
+        };
+        // SAFETY: as above.
+        unsafe { *multiple = i32::from(differ) };
+        let shown = if differ { "" } else { value.as_str() };
+        if put(shown, buf, cap) < 0 {
+            return -1;
+        }
+        items.len() as i32
+    }
+    pub unsafe fn mdp_host_pl_field_commit(value: *const c_char) -> i32 {
+        // SAFETY: the wrapper passes a NUL-terminated string.
+        let v = unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| {
+            let Some((f, items)) = h.field_taken.take() else {
+                return -1;
+            };
+            if h.field_needs_properties {
+                return super::FIELD_NEEDS_PROPERTIES;
+            }
+            if items.iter().any(|i| h.fields_stream.contains(i)) {
+                return 0;
+            }
+            h.calls.push(format!("field commit {f} {items:?} {v}"));
+            let col = h.fields.entry(f).or_default();
+            for &i in &items {
+                if h.fields_read_only.contains(&i) {
+                    continue;
+                }
+                if col.len() <= i {
+                    col.resize(i + 1, String::new());
+                }
+                col[i] = v.clone();
+            }
+            items.len() as i32
+        })
+    }
+    pub unsafe fn mdp_host_pl_field_end() {
+        with(|h| {
+            if h.field_taken.take().is_some() {
+                h.calls.push("field end".into());
+            }
         });
     }
     pub unsafe fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32 {

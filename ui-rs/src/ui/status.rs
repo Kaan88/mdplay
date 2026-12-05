@@ -109,7 +109,7 @@ impl App {
 
     pub(super) fn status_right(&self, order_in_toolbar: bool) -> String {
         // foobar2000's menu hint, or a refused sort's note (D-058), takes the whole bar while it lasts.
-        if self.status_override.is_some() || self.sort_note.is_some() {
+        if self.status_override.is_some() || self.playlist_note.is_some() {
             return String::new();
         }
         let order = (!order_in_toolbar && self.st.order_active > 0)
