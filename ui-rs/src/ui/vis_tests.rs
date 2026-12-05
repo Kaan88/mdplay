@@ -333,6 +333,19 @@ fn spectrogram_recolours_on_range_change_without_a_new_frame() {
 }
 
 #[test]
+fn idle_spectrogram_recolours_after_a_theme_only_change() {
+    let mut a = playing(spectrum_layout());
+    a.look.vis.mode = crate::spectrum::settings::Mode::Spectrogram;
+    a.apply_vis_look();
+    a.vis.picture.resize(8, 8);
+    a.vis.picture.add(&[160; 8], 8, &a.vis.settings, &a.skin);
+    let before = a.vis.picture.image.as_ref().unwrap().pixels.clone();
+    a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
+    a.apply_look();
+    assert_ne!(a.vis.picture.image.as_ref().unwrap().pixels, before);
+}
+
+#[test]
 fn a_frame_within_half_a_period_of_the_step_is_the_step() {
     // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
     // the frame would change nothing and the next step wait for a timer. Its steps come at the
