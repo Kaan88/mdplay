@@ -4030,3 +4030,137 @@ at 150% DPI and 60% Shadows. The p95 results were 5.63, 6.05, 5.79 and 5.69 ms.
 The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
+
+## D-225. Measure entry through the first nonempty client paint
+
+**2026-12-06.** Extends D-046 and D-168. With timing enabled, the UI thread records
+entry to window creation and consumes that timestamp at the end of the first
+nonempty paint with a device context, after both ordinary and frosted GDI calls.
+The phase log includes the graphics constructor inside app setup. The shim still
+times the Rust init call. Keep wall time, including the wait to enter WM_PAINT,
+as the startup budget. An empty update region at the off-screen test coordinates
+gave no first-blit sample. Use the never-shown desktop from CODE for this check.
+
+The timing-only build `c10f2ee` has the startup behavior of `84e67b1`. Each build
+used foobar2000 x64 2.26.3, a stopped profile with two saved four-minute silent tracks in one
+album, and two independently copied profiles per Windows launch context. Each copy's
+first process was profile-cold. Three restarts of one and two of the other supplied
+the warm samples. Windows file and font caches stayed enabled. The two files live in a sibling marked
+testbed within the same worktree, so the saved relative paths resolve in every copy,
+including the Default UI comparison. Preliminary timings used copied profiles whose
+paths no longer resolved. Those traces are excluded from the matched tables.
+
+## D-226. Present the pending first frame before registering file drops
+
+**2026-12-06.** The largest normal-account phase on main was waiting for the host's
+message loop to dispatch WM_PAINT. Once the shim sets the parent HWND for hosted
+elements, `mdp_ui_ready` services the invalid region of a visible, non-minimized
+window with `UpdateWindow`. The hooked window procedure still does the actual drawing
+and presentation. The frame and app use the same saved Look. The existing font worker
+overlaps window creation. Earlier presentation gives it less time before the draw.
+
+A trial that still registered drops before painting reached 50.78 and 53.62 ms in
+two of seven starts. File acceptance and OLE registration now run on the UI thread
+after the paint and before returning the HWND to foobar2000. The ordinary fallback
+and teardown remain in effect when OLE registration fails. The first-frame regression
+compares actual trace order on a private desktop. It failed on main's queued first
+paint and on a DLL with drop registration restored ahead of the synchronous paint.
+
+Normal-account phase medians in milliseconds follow. Each column summarizes phases
+independently. The two cold observations are averaged. The measured full span is
+computed separately in each process.
+
+| Wall-time phase | Main warm | Branch warm | Main cold | Branch cold |
+|---|---:|---:|---:|---:|
+| Window creation and show | 9.42 | 8.44 | 12.85 | 9.35 |
+| Graphics constructor | 0.24 | 0.33 | 0.36 | 0.33 |
+| Remaining app setup, including playlist | 15.02 | 10.12 | 25.98 | 12.03 |
+| Clock setup | 0.06 | 0.07 | 0.06 | 0.22 |
+| File-drop setup before paint | 11.15 | 0 | 11.68 | 0 |
+| Window sync | 2.49 | 0.28 | 0.33 | 1.10 |
+| Remaining init, including timing log | 0.73 | 0.42 | 1.27 | 0.45 |
+| Init return to paint dispatch | 47.96 | ≈0 | 65.88 | ≈0 |
+| BeginPaint and software draw | 21.83 | 17.51 | 28.92 | 20.02 |
+| GDI presentation | 0.19 | 0.32 | 0.35 | 0.31 |
+| **Entry to first blit** | **109.62** | **36.16** | **147.63** | **43.78** |
+| File-drop setup after paint | 0 | 5.19 | 0 | 5.98 |
+
+| Launch context and fixture | Main full spans (ms) | Branch full spans (ms) |
+|---|---|---|
+| Normal, five warm | 119.63, 107.68, 113.90, 109.62, 105.07 | 40.98, 44.21, 35.29, 36.16, 33.31 |
+| Normal, two cold | 172.96, 122.30 | 49.17, 38.39 |
+| Sandbox, five warm | 133.35, 126.46, 264.88, 138.96, 132.80 | 84.60, 94.54, 105.76, 93.40, 96.83 |
+| Sandbox, two cold | 223.48, 124.48 | 93.48, 96.57 |
+
+Each DLL ran under both accounts. Main graphics construction took 0.21–0.44 ms
+normally and 75.59–205.68 ms in the sandbox. The branch took 0.29–0.42 ms normally
+and 64.16–81.13 ms in the sandbox. The normal-account results are direct measurements.
+No estimated sandbox penalty was subtracted.
+
+## D-227. Keep synchronous small-playlist grouping for the first frame
+
+**2026-12-06.** Retains D-018. A preliminary normal-account private-memory run
+with unresolved media paths took 117.12 ms through the first blit, including
+103.08 ms inside the two-track host
+group build. The timer covers the item snapshot, metadata access, key formatting
+and installation. It does not distinguish which SDK call waited. The same build's
+five two-track follow-ups took 30.37–45.50 ms through first blit, with 4.14–8.19 ms
+in the group build. In five alternating runs a probe using the existing per-handle
+read took 5.79–9.18 ms for grouping. Both produced one album. Keep the batch path
+and the current first-frame headers. A verified metadata version or an SDK trace
+that isolates the occasional stall would justify revisiting the read.
+
+Five further launches using that preliminary profile passed the order test
+at 35.84, 41.30, 30.89, 40.42 and 40.51 ms. All 275 shot files match the baseline.
+The stopped and 150% scale shots took 0.83 and 1.89 ms before, 0.88 and 1.94 ms
+after. The largest branch shot time was 8.46 ms for the 150% colour picker (7.58 ms
+before). In the five-state 60 s probe, stopped / paused / stopped-minimized CPU
+growth was 0 / 0 / 0 ms before and 16 / 0 / 0 ms after. With both tracks
+accessible, paired 15 s samples gave private memory above Default UI of
+5.0 / 3.6 / 3.6 MiB stopped / playing / paused before and
+4.7 / 3.0 / 3.0 MiB after. The optional picker benchmark at 150% and default shadow
+measured 8.04 ms median in one run and 7.65 ms on repeat (12.53 ms p95).
+
+## D-228. Count the host's playlist load in the large-playlist budget
+
+**2026-12-06.** The 100,000-item cross-check repeated the testbed's 24 saved silent
+track entries in its closed portable playlist after the M3U import exceeded five
+minutes. Both DLLs read 100,000 entries and reported 25,000 groups on the worker.
+Two ordinary private-desktop starts measured 99.44 and 98.16 ms on main and 61.84
+and 59.49 ms on the branch. Five later starts of the delivery DLL measured 37.85,
+31.12, 29.01, 30.52 and 30.49 ms. All five passed the order regression.
+
+A separate shim probe accumulated time in each host read during initialization.
+Five starts spent 10.84–11.53 ms in playlist count, 2.50–4.93 ms in visible row
+formatting, 1.17–1.29 ms in group setup and 1.63–1.98 ms in the status total.
+The count and visible rows are inputs to this frame. Keep those calls inside the
+reported wall span. The worker still finishes the full group map after the first
+frame. None of these measurements establish a hard upper bound on host latency.
+
+## D-229. Compare both builds back to back on the same playable fixture
+
+**2026-12-06.** The absolute times varied while other jobs used the machine.
+After the other worktree benchmarks, run the normal-account two-track series again,
+baseline first and delivery build immediately afterwards. COM setup remains after
+presentation. The main thread enters the paint almost immediately on the branch.
+Values are independent medians in ms.
+
+| Phase | Main warm (5) | Branch warm (5) | Main cold (2) | Branch cold (2) |
+|---|---:|---:|---:|---:|
+| Window creation and show | 5.92 | 4.89 | 6.48 | 5.48 |
+| Graphics constructor | 0.28 | 0.21 | 0.27 | 0.20 |
+| Other app setup, including playlist | 5.04 | 3.68 | 7.40 | 4.50 |
+| Clock setup | 0.03 | 0.03 | 0.04 | 0.04 |
+| File-drop setup before paint | 5.13 | 0 | 6.50 | 0 |
+| Window sync | 0.54 | 0.24 | 0.41 | 0.19 |
+| Remaining init, including timing log | 0.27 | 0.28 | 0.33 | 0.22 |
+| Init return to paint dispatch | 27.90 | ≈0 | 37.93 | ≈0 |
+| BeginPaint and software draw | 8.18 | 10.28 | 15.19 | 9.91 |
+| GDI presentation | 0.19 | 0.19 | 0.31 | 0.20 |
+| **Entry to first blit** | **52.42** | **19.73** | **74.83** | **20.73** |
+| File-drop setup after paint | 0 | 4.27 | 0 | 4.57 |
+
+The main warm spans were 59.24, 49.42, 52.42, 62.52 and 48.97 ms. The cold spans
+were 90.02 and 59.64 ms. The branch measured 25.53, 19.73, 22.30, 19.33 and
+17.87 ms warm, and 22.01 and 19.44 ms cold. Across this repeat and D-226, all 14
+matched normal-account branch starts with playable tracks met the 50 ms budget.

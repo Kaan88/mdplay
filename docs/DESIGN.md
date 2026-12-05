@@ -214,8 +214,15 @@ Font enumeration still uses fontique's Windows backend, and GDI presents the sof
 The first text in a process costs 18–21 ms, nearly all DirectWrite building its system font
 collection, which the process shares (fontique's own context stays per thread): `warm.rs` makes
 that first lookup on a short-lived worker started first in `win::create`, a throwaway `Gfx`
-measuring a few samples, so the first paint finds it done; `win::destroy` joins it (D-046).
+measuring a few samples. It can overlap window creation. `win::destroy` joins it (D-046).
 Whether Wine shares the collection the same way is for Phase 8 (D-019).
+
+Window creation reads the saved Look once for the frame and the app. Once the shim has
+installed the parent HWND for hosted elements, `mdp_ui_ready` calls `UpdateWindow` for a
+visible, restored or maximized window. This services the pending update region through the
+normal hook, software paint, frosted regions and GDI blits. Hidden and minimized windows
+paint when shown. File-drop registration follows on the same thread before the shim returns
+the window to foobar2000 (D-226).
 
 Colours and shapes are read from a `Skin` (`theme.rs`), copied once per paint: the palette with
 the accent applied, the playing row's fill, the corners, the shadow strength, the playlist's row

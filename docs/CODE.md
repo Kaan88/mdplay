@@ -445,7 +445,7 @@ foobar2000 inherits them.
 | Variable | Effect |
 |---|---|
 | `MDPLAY_GROUP_SYNC_MAX=<n>` | the largest playlist whose groups are built on the main thread (default 2000); `0` sends every build to the worker, so the 60-item testbed can drive that path |
-| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first `WM_PAINT` comes after and is not in it), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, one per menu built, `mdplay timing: ctx_build N rows X ms`, one per column sort, `mdplay timing: sort N items X ms (order Y ms)` or `(in order already)` (D-058), and one per album art job, `mdplay timing: art B bytes WxH X ms (fetch Y ms)` or `mdplay timing: art none X ms` (written on the main thread when the result is installed; the times are the worker's), and for each visualisation stream the visualizer opens its first read, `mdplay: visualizer stream: N frames of C channels at R Hz from T s, ReplayGain S`, and `mdplay: visualizer stream let go` when it is released, every 2 s of visualizer frames `mdplay: visualizer frames: ...` (their intervals, D-148), and for a file of silence with a click a second `mdplay: visualizer click at T s shown at position P s: X ms` (the latency check, D-144), and `mdplay: foobar2000 asked to hide the window` or `... to activate the window` each time foobar2000 does |
+| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first presentation and file-drop setup have separate timing lines), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, one per menu built, `mdplay timing: ctx_build N rows X ms`, one per column sort, `mdplay timing: sort N items X ms (order Y ms)` or `(in order already)` (D-058), and one per album art job, `mdplay timing: art B bytes WxH X ms (fetch Y ms)` or `mdplay timing: art none X ms` (written on the main thread when the result is installed; the times are the worker's), and for each visualisation stream the visualizer opens its first read, `mdplay: visualizer stream: N frames of C channels at R Hz from T s, ReplayGain S`, and `mdplay: visualizer stream let go` when it is released, every 2 s of visualizer frames `mdplay: visualizer frames: ...` (their intervals, D-148), and for a file of silence with a click a second `mdplay: visualizer click at T s shown at position P s: X ms` (the latency check, D-144), and `mdplay: foobar2000 asked to hide the window` or `... to activate the window` each time foobar2000 does |
 | `MDPLAY_LOG_FILE=<path>` | with `MDPLAY_LOG_TIMING`, the same lines appended to that file, one open-append-close each, so an off-screen run whose console cannot be read gets them too |
 
 ## Measure
@@ -469,12 +469,28 @@ Frame time comes from the shot runner's per-state warm paint time. That is the p
 bitmap, not the `SetDIBitsToDevice` blit, and it runs off-screen, so it is a lower bound for what a
 window costs.
 
-Startup time is read from the shim's `ui_init` line (`MDPLAY_LOG_TIMING=1`, with
-`MDPLAY_LOG_FILE` for an off-screen run): it times `mdp_ui_init` from entry to return. That is
-the budget's span less the first paint, which runs afterwards from foobar2000's message loop and is
-not in it: 21–30 ms at 100 000 items before D-046's warm-up, 5.8–9.1 with it (probe build). For a cold figure, persist a playlist (`/add`, then `stop-testbed.ps1`)
-and start a fresh testbed process over it; take three starts per size, and read the
-`groups ... first` line beside it. The figures are in `docs/STATE.md`.
+Use the `full` field of `mdplay: first frame (ms)` for the 50 ms budget. Enable
+`MDPLAY_LOG_TIMING=1` and set `MDPLAY_LOG_FILE` to a worktree-local path. Run on the
+never-shown desktop in `vs-dui.ps1`. A window positioned at −32000,−32000 can get an empty
+paint rectangle. Only a nonempty client paint produces a sample.
+
+`startup phases` breaks window creation down by wall time. The app phase includes graphics
+construction and any synchronous playlist group build. `to_paint` runs from entry to
+`win::create` to the start of the first qualifying WM_PAINT, `draw` includes BeginPaint and
+software painting, and `present` ends immediately after the last GDI blit. The shim still
+times the entry and return of `mdp_ui_init`. It emits that line after `mdp_ui_ready` has
+serviced the pending paint and registered file drops. A hidden or minimized window waits
+for its ordinary paint when shown.
+
+For a matched run, persist a stopped playlist of silent tracks and close the testbed.
+Keep the media at paths that resolve from every testbed copy, including the Default UI
+copy. Check the saved paths in `profile/playlists-v2.0/*.fplite`. Copy the profile into
+two fresh testbeds per build and launch context. Use `-Items 0` to keep the
+playlist, with `-Starts 4` on one and `-Starts 3` on the other. Count each first process as
+profile-cold and the five repeat processes as warm. Windows file and font caches stay enabled.
+Keep DLL, profile, desktop and DPI matched across accounts. Report the measured graphics
+phase and wall span separately for each account (D-225). Add `-CheckFirstFrame` on the fixed
+build to run the presentation-order regression on each start.
 
 Against Default UI, and for large playlists (D-046), on a testbed of the script's own:
 
@@ -489,14 +505,13 @@ powershell.exe -NoProfile -File .\scripts\vs-dui.ps1 -Dir testbed-p7 -Items 1000
 on a desktop of its own that is never shown, so nothing reaches the screen or takes focus. It makes
 a fresh playlist of `-Items` entries (removing the testbed's `playlists-v2.0`; `-Items 0` keeps
 what is there), copies the testbed without foo_ui_mdplay as the Default UI side, and for each side
-prints the time until the main window shows over `-Starts` starts, the shim's `ui_init` and
-`groups` lines, and CPU time and private bytes over `-Seconds` stopped, playing and paused. The
-memory added is mdplay's private bytes less Default UI's. Use four-minute tracks (`-Seconds 240`
+prints the time until the main window shows over `-Starts` starts, the startup, first-frame
+and group timing lines, and CPU time and private bytes over `-Seconds` stopped, playing and
+paused. The memory added is mdplay's private bytes less Default UI's. Use four-minute tracks (`-Seconds 240`
 on `test-wavs.ps1`): with 2 s ones the seek bar crosses its width every 2 s and a track starts
 every 2 s, which is not what playing costs. The first `pl_count` of a start loads the playlist's
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
-mdplay's `ui_init`. mdplay's main-thread part of the budget is `ui_init` plus the first paint; the
-span to the first blit also holds 31–50 ms not attributed (D-046).
+mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
 
 ## Install
 

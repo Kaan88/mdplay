@@ -1,6 +1,6 @@
 # State
 
-`mdplay-shadowscroll` includes `main` at `885bb13`. The x64 foobar2000 UI
+`mdplay-startup` builds on `main` at `84e67b1`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -48,6 +48,15 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   and stop frees both (D-167, D-169, D-170).
 
 ## Verification and budgets
+
+On the two-track Windows testbed, the back-to-back normal-account comparison
+fell from 52.42 to 19.73 ms warm and 74.83 to 20.73 ms profile-cold, measured
+through the first blit. All 14 matched playable branch starts across two series
+met 50 ms. Managed sandbox graphics construction alone took 64.16–81.13 ms.
+At 100,000 items, two branch starts took 59.49–61.84 ms and five later starts
+took 29.01–37.85 ms. A preliminary two-item memory run with missing media took
+117.12 ms, including 103.08 ms in grouping. D-225 to D-229 give the phases,
+conditions and budget results. All 275 PNGs match main byte for byte.
 
 Both Rust workspaces passed formatting, release Clippy with warnings denied,
 and release tests (1,339 UI and 357 mockup). Shim, package build and import
@@ -106,8 +115,8 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
   succeeds (`win.rs`).
 - Set the neutral shadow multiplier before the visualizer-only paint returns
   early.
-- Profile startup through first paint. `Gfx::new` dominates under the managed
-  sandbox and the full span exceeded 50 ms in two of three `f904c6a` runs.
+- Investigate the intermittent first grouping stall and the 100,000-item
+  starts that still exceed 50 ms (D-227, D-228).
 - A Converter chain can claim the tap writer. Handle run epoch wraparound,
   possible reuse of a queued track address, and destruction after an interrupted
   write. Move the ReplayGain settings read off the playback thread when the SDK
