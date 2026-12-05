@@ -319,6 +319,11 @@ palette's 95th percentiles must stay under 8 ms.
 The test acquires the shared toolkit shadow lock before timing the batch so
 the reported wall time excludes other tests' paint-lock waits.
 
+The typed visualizer range shots show the Look form's fields
+(`visualizer-range-fields`), an inverted range (`visualizer-range-error`), a
+clamped endpoint (`visualizer-range-clamped`), and the spectrum drawn with custom
+frequency and level ranges (`spectrum-custom-range`).
+
 ## The testbed
 
 mdplay is never tried on a foobar2000 that is in use (D-009). Every run in foobar2000 happens in

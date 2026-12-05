@@ -1,6 +1,6 @@
 # State
 
-`mdplay-shadowscroll` includes `main` at `885bb13`. The x64 foobar2000 UI
+`mdplay-vranges` starts from `main` at `84e67b1`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -34,6 +34,9 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Visualizer
 
+- The Look form accepts exact frequency, bars and spectrogram range endpoints.
+  It saves valid ordered pairs, clamps finite values to the existing limits and
+  explains invalid entries. The pane menu's presets remain available (D-220).
 - Spectrum draws bars or a spectrogram with loudness or peaks. The optional
   first-in-chain tap distinguishes same-file gapless repeats, retires stale
   runs after seeks and track changes, and follows the clock through restart
@@ -49,9 +52,18 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Both Rust workspaces passed formatting, release Clippy with warnings denied,
-and release tests (1,339 UI and 357 mockup). Shim, package build and import
-checks passed. All 275 shots match `c5a989f` pixel for pixel, and all 273 shots
+The typed-range branch passes formatting, release Clippy with warnings denied,
+and release tests (1,343 UI and 357 mockup); the shim and package build pass.
+Its 279 shots include the fields, error, clamp and custom spectrum. A paired
+60-second testbed run used 14.7/14.5 MiB stopped and 17.6/18.0 MiB paused
+before/after; stopped and paused CPU stayed at zero in both. Stopped minimized
+used 0/31 ms CPU. A separate 10-second Default UI comparison puts added private
+memory at 7.4 MiB stopped and 6.3 MiB paused for the edited build; no equivalent
+baseline comparison was taken. `ui_init` was 92.90/188.87 ms under concurrent
+build load, above the target; the span through first paint was not measured.
+The 100,000-row 150% paging median was 1.99/2.26 ms, with maxima of 2.19/3.08 ms.
+
+At the earlier merge, all 275 shots matched `c5a989f` pixel for pixel, and all 273 shots
 shared with the pre-merge branch still match.
 Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
 differences are overlay shadows. Five new shots cover Shadows at zero and

@@ -1008,6 +1008,12 @@ pub(crate) const ID_STATUS_TRACK: u32 = 24;
 pub(crate) const ID_STATUS_SUMMARY: u32 = 25;
 pub(crate) const ID_STATUS_MARKS: u32 = 26;
 pub(crate) const ID_STATUS_FORMAT: u32 = 27;
+pub(crate) const ID_VIS_LOW: u32 = 28;
+pub(crate) const ID_VIS_HIGH: u32 = 29;
+pub(crate) const ID_VIS_FLOOR: u32 = 30;
+pub(crate) const ID_VIS_CEILING: u32 = 31;
+pub(crate) const ID_VIS_SPEC_FLOOR: u32 = 32;
+pub(crate) const ID_VIS_SPEC_CEILING: u32 = 33;
 // The Window section's (D-110, D-113): numbered apart, so other rows added meanwhile keep theirs.
 pub(crate) const ID_WINDOW_CLOSE: u32 = 110;
 pub(crate) const ID_TRAY_ICON: u32 = 111;
@@ -1182,6 +1188,33 @@ pub fn form(look: &Look) -> Form {
             &["Thin", "Full"],
             SCROLLS.iter().position(|s| *s == look.scroll).unwrap_or(0),
         ),
+        Row::header("Visualizer ranges"),
+        Row::text(ID_VIS_LOW, "Frequency low (Hz)", look.vis.lo_hz.to_string()),
+        Row::text(
+            ID_VIS_HIGH,
+            "Frequency high (Hz)",
+            look.vis.hi_hz.to_string(),
+        ),
+        Row::text(
+            ID_VIS_FLOOR,
+            "Bars floor (dBFS)",
+            look.vis.floor_db.to_string(),
+        ),
+        Row::text(
+            ID_VIS_CEILING,
+            "Bars ceiling (dBFS)",
+            look.vis.top_db.to_string(),
+        ),
+        Row::text(
+            ID_VIS_SPEC_FLOOR,
+            "Spectrogram floor (dBFS)",
+            look.vis.spec_floor_db.to_string(),
+        ),
+        Row::text(
+            ID_VIS_SPEC_CEILING,
+            "Spectrogram ceiling (dBFS)",
+            look.vis.spec_top_db.to_string(),
+        ),
         Row::header("Status bar"),
         Row::toggle(
             ID_STATUS_TRACK,
@@ -1241,6 +1274,7 @@ pub fn form(look: &Look) -> Form {
         .single_page()
         .style(look.form_style());
     f.set_edit_labels(EditLabels::ENGLISH);
+    f.set_undo(true);
     for &id in &DRAGGABLE {
         f.make_draggable(id);
     }

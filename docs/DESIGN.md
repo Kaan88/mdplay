@@ -1639,6 +1639,14 @@ foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
 
 ## The visualizer
 
+The Look form offers text fields for each frequency, bars and spectrogram range
+endpoint alongside the pane menu's presets (D-220). The shared settings form
+owns text input, selection, edit menus and undo. On each edit mdplay accepts only
+finite numbers, clamps frequencies to 10–24000 Hz and levels to -140–0 dBFS,
+and saves an endpoint only when the resulting pair is strictly ordered. A status
+under the field explains an invalid entry or a clamped value. The last valid
+settings remain in force while an invalid draft is visible.
+
 D-141 to D-150, D-166 to D-167 and D-169 to D-170. D-040 supplies the default look and motion. The analysis is
 `ui-rs/src/vispro/` (pure); the pane is `spectrum.rs` (the levels and their motion),
 `spectrum/view.rs` (the views), `spectrum/spectrogram.rs`, `spectrum/settings.rs`; the window's

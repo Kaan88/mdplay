@@ -164,6 +164,36 @@ fn a_silent_spectrum_tick_preserves_the_earlier_field_scroll_deadline() {
 }
 
 #[test]
+fn typed_visualizer_range_is_saved_and_undo_restores_it() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    assert!(
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_VIS_LOW)
+    );
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    a.key_down(0x41, ctrl);
+    for ch in "42".chars() {
+        a.char_in(ch);
+    }
+    assert_eq!(a.look.vis.lo_hz, 42.0);
+    assert_eq!(
+        crate::look::Look::parse(&a.look_file_text()).vis.lo_hz,
+        42.0
+    );
+    a.key_down(0x5A, ctrl);
+    assert_eq!(a.look.vis.lo_hz, 10.0);
+    a.key_down(0x5A, ctrl);
+    assert_eq!(a.look.vis.lo_hz, 30.0);
+}
+
+#[test]
 fn a_frame_within_half_a_period_of_the_step_is_the_step() {
     // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
     // the frame would change nothing and the next step wait for a timer. Its steps come at the

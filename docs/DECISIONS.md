@@ -4030,3 +4030,9 @@ at 150% DPI and 60% Shadows. The p95 results were 5.63, 6.05, 5.79 and 5.69 ms.
 The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
+
+## D-220. Typed visualizer range endpoints in the Look form
+
+**2026-12-06.** The Look form exposes the frequency, bars and spectrogram range endpoints as text, beside the visualizer menu's presets. Finite values are clamped to the existing saved-setting limits and accepted only when the resulting pair is strictly ordered; the form reports errors and clamping while the last valid settings stay active. The shared form owns text input and undo.
+
+Why: exact ranges are useful without losing the quick presets, and the existing limits keep analysis and drawing within their supported bounds. Would overturn it: a dedicated visualizer settings surface that offers the same input and validation more clearly.

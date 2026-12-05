@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 275] = [
+const NAMES: [&str; 279] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -252,6 +252,10 @@ const NAMES: [&str; 275] = [
     "spectrum-menu",
     "spectrum-hover",
     "spectrogram-hover",
+    "visualizer-range-fields",
+    "visualizer-range-error",
+    "visualizer-range-clamped",
+    "spectrum-custom-range",
     "toolbar-menu",
     "toolbar-menu-empty",
     "toolbar-menu-default",
@@ -4095,6 +4099,52 @@ fn render_every_shot() {
     let r = a.vis_rect().expect("shown");
     hover_at(&mut a, r.x + 420.0, r.y + 60.0);
     shot("spectrogram-hover", &mut a);
+
+    let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, true);
+    a.open_look();
+    a.paint();
+    assert!(
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_VIS_SPEC_CEILING)
+    );
+    shot("visualizer-range-fields", &mut a);
+    let bad = mdshared_ui::settings::Value::Text("18000".into());
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .set_value(crate::look::ID_VIS_LOW, bad.clone());
+    a.look_outcome(mdshared_ui::settings::Outcome::Changed {
+        id: crate::look::ID_VIS_LOW,
+        value: bad,
+    });
+    shot("visualizer-range-error", &mut a);
+    let clamped = mdshared_ui::settings::Value::Text("-25".into());
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .set_value(crate::look::ID_VIS_LOW, clamped.clone());
+    a.look_outcome(mdshared_ui::settings::Outcome::Changed {
+        id: crate::look::ID_VIS_LOW,
+        value: clamped,
+    });
+    shot("visualizer-range-clamped", &mut a);
+    let mut a = spectrum(
+        &|_| {},
+        &|s| {
+            s.lo_hz = 50.0;
+            s.hi_hz = 12_000.0;
+            s.floor_db = -90.0;
+            s.top_db = -6.0;
+        },
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    shot("spectrum-custom-range", &mut a);
 
     // The toolbar's own menu (D-045): a right click on Play, of a toolbar without Previous and
     // Random, its "Replace with" open on them; a right click on its empty part (Add, Reset).

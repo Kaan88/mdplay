@@ -10,6 +10,115 @@ use mdshared_ui::textfield::ContextAction;
 
 pub(super) type TextMenu = Cascade<ContextAction>;
 
+/// Apply a finite typed endpoint only if the resulting range remains ordered.
+fn typed_vis_range(
+    vis: &mut crate::spectrum::settings::VisSettings,
+    id: u32,
+    text: &str,
+) -> Option<Result<(bool, Option<f32>), &'static str>> {
+    use crate::look::*;
+    let (low, high, min, max, is_low) = match id {
+        ID_VIS_LOW => (&mut vis.lo_hz, &mut vis.hi_hz, 10.0, 24_000.0, true),
+        ID_VIS_HIGH => (&mut vis.lo_hz, &mut vis.hi_hz, 10.0, 24_000.0, false),
+        ID_VIS_FLOOR => (&mut vis.floor_db, &mut vis.top_db, -140.0, 0.0, true),
+        ID_VIS_CEILING => (&mut vis.floor_db, &mut vis.top_db, -140.0, 0.0, false),
+        ID_VIS_SPEC_FLOOR => (
+            &mut vis.spec_floor_db,
+            &mut vis.spec_top_db,
+            -140.0,
+            0.0,
+            true,
+        ),
+        ID_VIS_SPEC_CEILING => (
+            &mut vis.spec_floor_db,
+            &mut vis.spec_top_db,
+            -140.0,
+            0.0,
+            false,
+        ),
+        _ => return None,
+    };
+    let Ok(value) = text.trim().parse::<f32>() else {
+        return Some(Err("Enter a number."));
+    };
+    if !value.is_finite() {
+        return Some(Err("Enter a finite number."));
+    }
+    let bounded = value.clamp(min, max);
+    if (is_low && bounded >= *high) || (!is_low && bounded <= *low) {
+        return Some(Err("Low must be less than high."));
+    }
+    let target = if is_low { low } else { high };
+    let changed = *target != bounded;
+    *target = bounded;
+    Some(Ok((changed, (bounded != value).then_some(bounded))))
+}
+
+#[cfg(test)]
+mod typed_range_tests {
+    use super::*;
+    use crate::look::*;
+    use crate::spectrum::settings::VisSettings;
+
+    #[test]
+    fn endpoints_are_applied_and_round_trip_in_the_look() {
+        let mut look = Look::default();
+        for (id, value) in [
+            (ID_VIS_LOW, "42.5"),
+            (ID_VIS_HIGH, "18000"),
+            (ID_VIS_FLOOR, "-88.5"),
+            (ID_VIS_CEILING, "-3"),
+            (ID_VIS_SPEC_FLOOR, "-110"),
+            (ID_VIS_SPEC_CEILING, "-8"),
+        ] {
+            assert!(
+                typed_vis_range(&mut look.vis, id, value)
+                    .unwrap()
+                    .unwrap()
+                    .0
+            );
+        }
+        assert_eq!(Look::parse(&look.to_text()).vis, look.vis);
+    }
+
+    #[test]
+    fn invalid_and_inverted_values_do_not_change_the_saved_range() {
+        for text in ["", "abc", "NaN", "inf", "16000", "20000"] {
+            let mut vis = VisSettings::default();
+            let old = vis.clone();
+            assert!(
+                typed_vis_range(&mut vis, ID_VIS_LOW, text)
+                    .unwrap()
+                    .is_err(),
+                "{text}"
+            );
+            assert_eq!(vis, old);
+        }
+    }
+
+    #[test]
+    fn values_outside_limits_are_clamped_before_order_checking() {
+        let mut vis = VisSettings::default();
+        assert_eq!(
+            typed_vis_range(&mut vis, ID_VIS_LOW, "-20"),
+            Some(Ok((true, Some(10.0))))
+        );
+        assert_eq!(
+            typed_vis_range(&mut vis, ID_VIS_FLOOR, "-200"),
+            Some(Ok((true, Some(-140.0))))
+        );
+        assert_eq!(
+            typed_vis_range(&mut vis, ID_VIS_HIGH, "99999"),
+            Some(Ok((true, Some(24000.0))))
+        );
+        assert!(
+            typed_vis_range(&mut vis, ID_VIS_CEILING, "-999")
+                .unwrap()
+                .is_err()
+        );
+    }
+}
+
 /// Dim only the part of the background still visible around the Look card. This keeps
 /// repaints of the field edit menu from blending the opaque card's backing every time.
 pub(super) fn paint_form_behind_menu(
@@ -406,6 +515,32 @@ impl App {
             }
             Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
             Outcome::Changed { id, value } => {
+                if let Value::Text(text) = &value
+                    && let Some(result) = typed_vis_range(&mut self.look.vis, id, text)
+                {
+                    let status = match result {
+                        Err(message) => {
+                            Some((message.to_owned(), mdshared_ui::menu::ChipTone::Error))
+                        }
+                        Ok((changed, clamped)) => {
+                            if changed {
+                                host::look_set(&self.look.to_text());
+                                self.apply_vis_look();
+                            }
+                            clamped.map(|n| {
+                                (
+                                    format!("Applied {n} (limit)."),
+                                    mdshared_ui::menu::ChipTone::Warning,
+                                )
+                            })
+                        }
+                    };
+                    if let Some(form) = &mut self.look_form {
+                        form.set_status(id, status);
+                    }
+                    self.dirty = true;
+                    return;
+                }
                 let mut changed = self.look.set(id, &value);
                 // A colour given to the Custom accent row, picked or typed, is the accent the
                 // user wants: the accent becomes Custom, and the dialog's Accent row says so
