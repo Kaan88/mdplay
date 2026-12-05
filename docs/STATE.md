@@ -49,22 +49,26 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-The cleanup branch passed release formatting, Clippy with warnings denied and
-tests in both Rust workspaces (1,346 UI and 357 mockup), the shim tests, the
-component build and its import check. The shot runner produced all 275 existing
-shots; no new visible state was added. A testbed probe observed playback DSP
-context flag 1; it was removed before the final build. Actual Converter use is
-still to be checked.
+An off-screen testbed probe recorded 30 seek callbacks and 30 DSP flushes,
+with 20 inter-seek intervals below 250 ms. Every flush began after its paired
+callback, by 0.363–0.743 ms, and every flush was published after the callback's
+generation snapshot. The probe used the performance counter and was removed
+from the final build. This observation does not prove every scheduling order.
 
-Matched off-screen 10 s samples at `260df96` and after the later commits showed 0 ms CPU
-stopped and paused. Private memory was 14.9/15.0 MiB stopped and 21.7/22.0 MiB
-paused. Stopped minimized used 0 ms CPU and 18.7/18.6 MiB. Playing minimized
-used 47/141 ms CPU, so the short samples do not establish an idle comparison.
-The logged `ui_init` was 131.41/129.15 ms under the managed launch context;
-the span through first paint was not measured. At simulated 150% DPI the
-after-change overlay p95 was 5.55 ms for the edit menu and 4.25 ms for the
-palette; the picker median was 7.22 ms. No matched before-frame sample was
-collected for these changes.
+The review branch passed release formatting, Clippy with warnings denied and
+tests in both Rust workspaces (1,348 UI and 357 mockup), all shim tests, the
+component build and import check. All 275 shots are byte-identical to 84e67b1;
+no new visible state was added. A testbed probe observed playback DSP context
+flag 1. Actual Converter use remains to be checked.
+
+Matched off-screen 10 s samples before and after the review showed 0 ms CPU
+stopped and paused, with private memory 14.9/14.8 MiB stopped and 22.6/22.1 MiB
+paused. Playing used 141/344 ms CPU, and playing minimized 16/16 ms; stopped
+minimized used 0/0 ms and 17.7/17.6 MiB. The short samples do not establish
+a playing CPU comparison. Managed-context ui_init was 76.70/123.68 ms; first
+paint was not timed. At simulated 150% DPI, main/branch edit-menu p95 was
+5.60/5.86 ms, palette p95 4.32/4.60 ms and picker median 7.62/7.51 ms.
+Picker p95 was 8.32/8.03 ms and maximum 8.66/8.46 ms, above 8 ms.
 
 The earlier merge verification: both Rust workspaces passed formatting, release Clippy with warnings denied,
 and release tests (1,339 UI and 357 mockup). Shim, package build and import
@@ -125,6 +129,9 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
   flush already published when the latest seek was notified; if the matching
   flush arrived before that notification, capture can stay on the core stream
   until a later flush or track change.
+- Handle a spill-cap hit during format growth.
+- Bound the combined native-icon failure and fallback wait to one second.
+- Latch other held presses when capture is lost during a re-entrant host call.
 - Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original

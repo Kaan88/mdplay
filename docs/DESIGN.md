@@ -1658,8 +1658,9 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   0.2 s and marks a gap.
 - **The tap** (`tap.cpp`) passes audio through and is placed first by the owner. Its v4 DSP entry
   allows only an explicitly identified playback instance to capture; conversion and unknown
-  contexts stay passive. The main thread arms capture with the device's configured buffer
-  duration. The first active playback tap instance owns
+  contexts stay passive. A malformed preset also yields a valid passive instance instead of a
+  null result reported as successful by the SDK. The main thread arms capture with the device's
+  configured buffer duration. The first active playback tap instance owns
   the writer and allocates PCM storage on its first chunk using the rate and channel count plus
   750 ms of headroom. A larger format or pressure from a deeper device queue opens a new section.
   The reader drains each sealed section in order and releases it. Further sections use the
