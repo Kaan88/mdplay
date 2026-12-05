@@ -671,7 +671,6 @@ pub struct App {
     look_form: Option<mdshared_ui::settings::Form>,
     /// A primary press routed to the form, not its host-owned edit menu.
     look_held: bool,
-    look_apply_held: bool,
     look_text_menu: Option<lookform::TextMenu>,
     caret: text_caret::Blink,
     /// The press that closed the Look dialog or the command palette, or the click that ran a
@@ -880,7 +879,6 @@ impl App {
             look: crate::look::Look::load(),
             look_form: None,
             look_held: false,
-            look_apply_held: false,
             look_text_menu: None,
             caret: Default::default(),
             closing_click: false,

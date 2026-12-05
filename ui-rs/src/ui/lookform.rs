@@ -3,11 +3,10 @@
 
 use super::*;
 use mdshared_ui::appearance::AccentFrom;
-use mdshared_ui::colour_picker::PickerFocus;
 use mdshared_ui::keys::{KeyName, Mods as KeyMods};
 use mdshared_ui::settings::{Outcome, Value};
 use mdshared_ui::submenu::{Cascade, Outcome as MenuOutcome};
-use mdshared_ui::textfield::{ContextAction, EditLabels};
+use mdshared_ui::textfield::ContextAction;
 
 pub(super) type TextMenu = Cascade<ContextAction>;
 
@@ -20,7 +19,6 @@ impl App {
         self.look_form = Some(crate::look::form(&self.look));
         self.look_held = false;
         self.look_text_menu = None;
-        self.reset_picker_input();
         self.edit_chip_refresh();
         self.dirty = true;
     }
@@ -68,18 +66,11 @@ impl App {
             return;
         };
         let open_row = f.colour_open();
-        // An outside press on a picker left as it opened changes nothing, even on text that is
-        // no colour (the toolkit's, from 1fe58d6; D-075 and D-090). A press held on Apply is
-        // remembered: its release applies the same hex too (D-056).
-        self.look_apply_held = f.picker_rect().contains(x, y)
-            && f.picker_confirmation_layout().is_some_and(|layout| {
-                layout.apply.w > 0.0 && layout.apply.h > 0.0 && layout.apply.contains(x, y)
-            });
         let out = f.pointer_press((x, y), key_mods(mods), clicks, now, &mut self.gfx, scale);
         let picker_closed = open_row.is_some() && f.colour_open().is_none();
         self.closing_click = matches!(out, Outcome::Closed) || picker_closed;
         self.look_held = !self.closing_click;
-        self.look_picker_outcome(open_row.is_some(), out, false);
+        self.look_picker_outcome(out);
     }
 
     /// When a text drag held past a field's end scrolls next (a frame, D-043); none while
@@ -119,7 +110,6 @@ impl App {
     /// another button. A dragged value stays where it was; a pressed control does not act.
     pub(super) fn look_cancel(&mut self) {
         self.look_held = false;
-        self.look_apply_held = false;
         if let Some(f) = &mut self.look_form {
             let out = f.cancel();
             self.look_outcome(out);
@@ -134,12 +124,8 @@ impl App {
         let Some(f) = &mut self.look_form else {
             return;
         };
-        let was_open = f.colour_open().is_some();
-        let apply = std::mem::take(&mut self.look_apply_held)
-            && f.picker_confirmation_layout()
-                .is_some_and(|l| l.apply.contains(x, y));
         let out = f.pointer_release((x, y), now, &mut self.gfx);
-        self.look_picker_outcome(was_open, out, apply);
+        self.look_picker_outcome(out);
     }
 
     pub(super) fn look_wheel(&mut self, x: f32, y: f32, notches: f32) {
@@ -191,16 +177,8 @@ impl App {
         let Some(f) = &mut self.look_form else {
             return false;
         };
-        let was_picker = f.colour_open().is_some();
-        // The form says which stop has the keyboard (D-090): Space applies only on Apply.
-        let apply = was_picker
-            && (name == KeyName::Enter
-                || (name == KeyName::Space
-                    && !mods.ctrl
-                    && !mods.alt
-                    && f.picker_focus() == Some(PickerFocus::Apply)));
         let out = f.key(&name, key_mods(mods), None);
-        self.look_picker_outcome(was_picker, out, apply);
+        self.look_picker_outcome(out);
         true
     }
 
@@ -262,15 +240,9 @@ impl App {
         let Some(f) = &mut self.look_form else {
             return false;
         };
-        let Some(mut items) = f.context_menu(field) else {
+        let Some(items) = f.context_menu(field) else {
             return false;
         };
-        // This pin's Form has no label setter, unlike FieldInput and Palette.
-        for item in &mut items {
-            EditLabels::ENGLISH
-                .label(item.id)
-                .clone_into(&mut item.label);
-        }
         self.look_text_menu = Some(Cascade::at(
             items.into_iter().map(Into::into).collect(),
             at.0,
@@ -295,30 +267,16 @@ impl App {
         }
     }
 
-    fn reset_picker_input(&mut self) {
-        self.look_apply_held = false;
-    }
-
-    /// Press, release and key can open or close the picker: no held Apply outlives it.
-    /// Explicit Apply also chooses the same hex (D-056).
-    fn look_picker_outcome(&mut self, was_open: bool, out: Outcome, explicit_apply: bool) {
-        let open = self.look_colour_open();
-        if was_open != open {
-            self.reset_picker_input();
-        }
-        if was_open
-            && !open
-            && explicit_apply
+    /// Explicit Apply also chooses the same hex (D-056). A changed colour already reports
+    /// `Changed`, including a draft confirmed by an outside press.
+    fn look_picker_outcome(&mut self, out: Outcome) {
+        let custom = crate::look::ID_CUSTOM;
+        if let Some(form) = &mut self.look_form
+            && form.take_colour_applied() == Some(custom)
             && matches!(out, Outcome::Redraw)
-            && let Some(value @ Value::Text(_)) = self
-                .look_form
-                .as_ref()
-                .and_then(|f| f.value(crate::look::ID_CUSTOM))
+            && let Some(value @ Value::Text(_)) = form.value(custom)
         {
-            self.look_outcome(Outcome::Changed {
-                id: crate::look::ID_CUSTOM,
-                value,
-            });
+            self.look_outcome(Outcome::Changed { id: custom, value });
         } else {
             self.look_outcome(out);
         }
@@ -367,7 +325,6 @@ impl App {
             Outcome::Closed => {
                 self.look_form = None;
                 self.look_held = false;
-                self.reset_picker_input();
                 self.look_close_text_menu();
                 self.edit_chip_refresh();
                 self.dirty = true;
@@ -405,7 +362,6 @@ impl App {
         self.status_settings_changed();
         self.look_close_text_menu();
         self.look_held = false;
-        self.reset_picker_input();
         if let Some(f) = &mut self.look_form {
             f.set_rows(crate::look::form(&self.look).rows().to_vec());
         }

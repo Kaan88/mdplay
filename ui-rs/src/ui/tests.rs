@@ -7749,3 +7749,33 @@ fn shift_with_the_list_keys_on_an_empty_playlist_does_nothing() {
 fn mdplay_uses_swash_for_software_painted_text() {
     assert!(!app().gfx.directwrite());
 }
+
+#[test]
+fn look_uses_the_form_edit_labels_for_the_row_and_picker_hex() {
+    use mdshared_ui::textfield::{ContextAction, EditLabels};
+    let mut a = app();
+    a.choose(Choice::Look);
+    a.paint();
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .set_edit_labels(EditLabels::new("Cut", "Copy", "Paste", "Mark everything"));
+    let (x, _, y) = custom_field_points(&a);
+    let check = |a: &App| {
+        let menu = a.look_text_menu.as_ref().unwrap().menu(0).unwrap();
+        let select_all = menu
+            .items
+            .iter()
+            .find(|item| item.id == ContextAction::SelectAll)
+            .unwrap();
+        assert_eq!(select_all.label, "Mark everything");
+    };
+    a.right_down(x as i32, y as i32);
+    check(&a);
+    a.key_down(VK_ESCAPE, Mods::NONE);
+
+    open_custom_picker(&mut a);
+    let hex = a.look_form.as_ref().unwrap().picker_layout().unwrap().hex;
+    a.right_down(hex.cx() as i32, hex.cy() as i32);
+    check(&a);
+}
