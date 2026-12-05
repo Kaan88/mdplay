@@ -521,6 +521,19 @@ fn before_dsp_without_the_tap_reads_after_dsp_and_says_so() {
 }
 
 #[test]
+fn an_unavailable_first_tap_displays_the_stream_fallback() {
+    let mut a = playing(spectrum_layout());
+    a.vis.settings.source = crate::host::VisSource::BeforeDsp;
+    fake::with(|h| h.vis.as_mut().unwrap().tap_first = true);
+    frame(&mut a, 0);
+    assert!(!a.vis.source.tap);
+    assert_eq!(
+        a.vis.note(),
+        Some("After DSP: mdplay tap audio unavailable")
+    );
+}
+
+#[test]
 fn one_bar_moving_repaints_its_own_column_between_its_old_and_new_top() {
     use crate::spectrum::Levels;
     use crate::spectrum::settings::VisSettings;

@@ -16,6 +16,8 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Fixed
 
+- The visualizer keeps reading after DSP while the tap resynchronizes on a repeat, restart,
+  seek, output change or return to the pane. Tap PCM storage is capped at 64 MiB.
 - The visualizer tap sizes its PCM queue to the device buffer and input format. It grows
   when the device needs more queued audio and frees the buffer when capture ends.
 - The visualizer resynchronizes the tap after seeks, gapless transitions and DSP edits. It

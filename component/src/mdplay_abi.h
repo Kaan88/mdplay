@@ -431,6 +431,7 @@ int32_t mdp_host_dui_owns(void* wnd);
 #define MDP_VIS_TAP        2u          // flags: these frames came from the tap (before the DSP chain)
 #define MDP_VIS_TAP_LIVE   4u          // flags: the tap is first in the chain and running
 #define MDP_VIS_TAP_LATE   8u          // flags: the tap is in the chain, not first
+#define MDP_VIS_TAP_FIRST  16u         // flags: the tap is first but this read fell back
 
 // What a read of the audio heard gives with its frames.
 typedef struct mdp_vis_pcm {
@@ -453,7 +454,7 @@ typedef struct mdp_vis_pcm {
 int32_t mdp_host_vis_pcm(float* out, int32_t cap, int32_t source, mdp_vis_pcm* info);
 // Main thread. Remember the visible pane's source before playback starts; -1 means hidden.
 void    mdp_host_vis_prepare(int32_t source);
-// Main thread. Release the stream and stop copying tap audio when the pane stops reading.
+// Main thread. Close the pane's reader. A before-DSP pane can retain queued audio for resume.
 void    mdp_host_vis_close(void);
 
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------

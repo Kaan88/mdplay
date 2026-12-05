@@ -570,6 +570,8 @@ pub struct VisPcm {
     pub tap_live: bool,
     /// The tap is in the chain, but not first.
     pub tap_late: bool,
+    /// The tap is first, but this read used the core stream.
+    pub tap_first: bool,
     pub rg_scale: f32,
     pub track_time: f64,
 }
@@ -610,6 +612,7 @@ pub fn vis_pcm(out: &mut [f32], source: VisSource) -> (Option<VisPcm>, VisPcm) {
         tap: raw.flags & 2 != 0,
         tap_live: raw.flags & 4 != 0,
         tap_late: raw.flags & 8 != 0,
+        tap_first: raw.flags & 16 != 0,
         rg_scale: raw.rg_scale,
         track_time: raw.track_time,
     };
@@ -1789,6 +1792,7 @@ pub mod fake {
         pub gap: bool,
         /// The tap is first in the chain: a read before the DSP chain is the tap's.
         pub tap_live: bool,
+        pub tap_first: bool,
         /// A first read gives a fifth of a second, as the shim.s does after a start.
         pub started: bool,
     }
@@ -1838,6 +1842,7 @@ pub mod fake {
                 epoch: 1,
                 gap: false,
                 tap_live: false,
+                tap_first: false,
                 started: false,
             }
         }
@@ -3455,7 +3460,13 @@ pub mod fake {
                 return 0;
             };
             let tap = source == 1 && v.tap_live;
-            let flags = u32::from(v.gap) | if tap { 2 } else { 0 } | if v.tap_live { 4 } else { 0 };
+            let flags = u32::from(v.gap)
+                | if tap { 2 | 4 } else { 0 }
+                | if source == 1 && v.tap_first && !tap {
+                    16
+                } else {
+                    0
+                };
             v.gap = false;
             let ch = v.channels.max(1);
             let want = if v.started {

@@ -3783,3 +3783,32 @@ The full span to the first blit exceeded 50 ms twice. D-046 distinguishes the
 component's main-thread work from this wall span, which includes the interval
 between the shim returning and foobar2000 running the first paint. No startup
 code changed in the merge.
+
+## D-160. Use the core stream while the tap cannot deliver
+
+**2026-12-05.** Amends D-149, D-157 and D-158. The tap requests the SDK's track
+end marker so a gapless repeat of the same handle begins a new run. It remains a
+pass-through DSP and belongs first in the chain. The SDK's track mark can flush
+DSPs placed ahead of it.
+
+Every empty tap read falls back to the core stream. Both readers use one playback
+position per call and skip samples covered by the other source. The pause path
+keeps queued tap samples. When the pane is hidden the tap queue is released and
+the core stream stays open through playback to cover a later return.
+
+An output clock regression invalidates the tap clock independently of refreshing
+ReplayGain. A fresh run after a core restart can use the stream's new origin.
+A retained run or a mid-track DSP rebuild samples a stable published tail around
+the output frontier query. The origin is bounded by one potentially in-flight
+chunk and the probe's resolution. An older unadopted run can be discarded when
+its replacement is queued behind it. The reader observes the latest flush after
+each head. Consecutive seeks close together wait for the output clock to confirm
+the requested position because the SDK provides no shared seek identifier for
+the two threads.
+
+The reader checks for sustained clock divergence when DSPs follow the tap. A
+divergent run uses the core stream. PCM storage is allocated without clearing
+unused samples and is bounded at 64 MiB across sections. A run whose storage
+request exceeds that limit also uses the core stream. The 5 s buffer at eight
+channels and 192 kHz still fits. The pure tests cover the retained-run clock
+reset separately from the fresh DSP paths seen in the testbed.

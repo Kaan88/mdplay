@@ -115,7 +115,9 @@ impl Vis {
             self.pcm = vec![0.0; VIS_PCM_CAP].into_boxed_slice();
         }
         let (got, said) = host::vis_pcm(&mut self.pcm, source);
-        self.source = said;
+        if got.is_some() || !said.tap_first {
+            self.source = said;
+        }
         if let Some(p) = got {
             let n = p.frames * p.channels;
             if host::timing_on() && self.click.is_none() {
@@ -210,6 +212,8 @@ impl Vis {
         }
         Some(if self.source.tap_late {
             "After DSP: mdplay tap is not first in the DSP chain"
+        } else if self.source.tap_first {
+            "After DSP: mdplay tap audio unavailable"
         } else {
             "After DSP: add mdplay tap first in the DSP chain to see before it"
         })

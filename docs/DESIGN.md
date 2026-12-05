@@ -1598,7 +1598,7 @@ foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
 
 ## The visualizer
 
-D-141 to D-150 and D-157 to D-158. D-040 supplies the default look and motion. The analysis is
+D-141 to D-150, D-157, D-158 and D-160. D-040 supplies the default look and motion. The analysis is
 `ui-rs/src/vispro/` (pure); the pane is `spectrum.rs` (the levels and their motion),
 `spectrum/view.rs` (the views), `spectrum/spectrogram.rs`, `spectrum/settings.rs`; the window's
 side is `ui/vis.rs` (when it reads and paints) and `ui/vismenu.rs` (its menu and hover); the
@@ -1616,15 +1616,24 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   the writer and allocates PCM storage on its first chunk using the rate and channel count plus
   750 ms of headroom. A larger format or pressure from a deeper device queue opens a new section.
   The reader drains each sealed section in order and releases it. Further sections use the
-  capacity learned for that capture. When capture stops or the tap leaves first position, the
-  main thread closes the generation and waits for an in-flight copy before freeing its storage.
-  A packet still being prepared for the previous generation is rejected.
+  capacity learned for that capture. Across sections there is a 64 MiB limit on PCM storage.
+  The playback thread initializes only samples it copies. If a run hits the limit, the pane
+  uses the core stream. A new run or format can try again. At stop or tap removal the main
+  thread closes the capture generation and waits for an in-flight copy before freeing its
+  storage. A packet prepared for a previous generation is rejected.
 - Each published chunk carries its track identity, run, time in that run, format and ReplayGain
-  scale. The reader discards obsolete heads at a seek or track change and holds each chunk until
-  playback reaches it. For a mid-track DSP rebuild it estimates the run origin from the core
-  stream's buffered frontier and the tap's queued duration. That estimate assumes a
-  duration-preserving chain. When the tap is unavailable the pane reads after DSP and shows the
-  source note.
+  scale. The DSP requests track-end markers to distinguish consecutive plays of the same file.
+  The reader discards obsolete heads and holds each current chunk until playback reaches it.
+  It refreshes the flush epoch for each head. For closely spaced seeks it waits for the stream
+  clock to confirm the new position before anchoring the latest flush. An output clock reset
+  independently invalidates the tap clock. A fresh DSP can use the new stream origin. A retained
+  run or mid-track rebuild uses the output frontier, allowing for one in-flight chunk. Sustained
+  clock drift with DSPs after the tap sends that run to the core stream.
+- **Fallback**: every empty tap read tries the core stream. Both reads use the same playhead
+  snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
+  PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
+  playback, so the pane can read after DSP until the tap has caught up. When after-DSP audio
+  is used in that interval, the pane shows “After DSP: mdplay tap audio unavailable.”
 - **ReplayGain**: the reader holds the gain in effect for the current decoder. It refreshes
   on a new track or when the core stream clock resets on a playback restart. Ordinary seeks
   preserve the decoder's gain. A mid-track DSP edit keeps it too. The core stream has no
@@ -1667,7 +1676,7 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   at most every 100 ms (`READOUT_EVERY`), and works out what changed (`view::changed`: the bars
   that moved between their lowest and highest tops and caps, the column, the plot when the
   picture changed, the pane when the note changed). With nothing changed it paints nothing and
-  asks for the next frame itself. At rest the frames stop and the stream is let go.
+  asks for the next frame itself. At rest the frames stop. Playback stop releases both sources.
 - **The pane alone** (`vis_alone`, `paint_vis`): as D-040's, but clipped to what changed, out to
   whole device pixels (`vis_paint_rect`), and only that is sent (`vis_dirty_px`).
 - **The drawing** (`view::paint_pane`): the page; the canvas 16 px in, 10 down (the prototype's);

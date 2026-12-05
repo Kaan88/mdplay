@@ -34,24 +34,25 @@ public:
     bool on_chunk(audio_chunk* chunk, abort_callback&) override {
         try {
             const auto track = get_cur_file();
-            if (track != m_track) {
-                if (m_track.is_valid()) new_run(k_tap_track);
+            if (m_run.file(reinterpret_cast<uintptr_t>(track.get_ptr()), [] { return ++g_epochs; })) {
                 m_track = track;
                 m_have_gain = false;
             }
             const auto frames = static_cast<uint32_t>(chunk->get_sample_count());
             const auto rate = chunk->get_sample_rate();
             if (rate == 0) return true;
-            const double start = m_seconds;
-            m_seconds += static_cast<double>(frames) / rate;
+            const double start = m_run.seconds;
+            m_run.seconds += static_cast<double>(frames) / rate;
             const auto ticket = g_tap_ring.ticket();
             if (!ticket || !g_writer.claim(m_id)) return true;
             g_tap_seen.store(GetTickCount64(), std::memory_order_relaxed);
+            if (m_run.reason == k_tap_flush && m_sent_flush != m_run.epoch) publish_flush();
 
             tap_head head;
-            head.epoch = m_epoch;
-            head.reason = m_reason;
-            head.track = reinterpret_cast<uintptr_t>(m_track.get_ptr());
+            head.epoch = m_run.epoch;
+            head.reason = m_run.reason;
+            head.writer = m_id;
+            head.track = m_run.track;
             head.rate = rate;
             head.channels = chunk->get_channels();
             head.mask = chunk->get_channel_config();
@@ -68,25 +69,26 @@ public:
         return true;
     }
     void on_endofplayback(abort_callback&) override {}
-    void on_endoftrack(abort_callback&) override {}
+    void on_endoftrack(abort_callback&) override {
+        m_run.end_track(++g_epochs);
+        m_have_gain = false;
+    }
     void flush() override {
         // The core can flush a freshly created chain before it has any track.
-        new_run(m_track.is_valid() ? k_tap_flush : k_tap_start);
-        if (m_reason == k_tap_flush && g_writer.owns(m_id))
-            g_tap_flush.store(m_epoch, std::memory_order_release);
+        m_run.reset(++g_epochs, m_run.track != 0 ? k_tap_flush : k_tap_start);
+        if (m_run.reason == k_tap_flush && g_writer.owns(m_id)) publish_flush();
     }
     double get_latency() override { return 0; }
-    bool need_track_change_mark() override { return false; }
+    bool need_track_change_mark() override { return true; }
 
 private:
-    void new_run(uint32_t reason) {
-        m_epoch = ++g_epochs;
-        m_reason = reason;
-        m_seconds = 0;
+    void publish_flush() {
+        m_sent_flush = m_run.epoch;
+        g_tap_flush.store(m_sent_flush, std::memory_order_release);
     }
     const uint32_t m_id = ++g_epochs;
-    uint32_t m_epoch = m_id, m_reason = k_tap_start;
-    double m_seconds = 0;
+    tap_run m_run{m_id};
+    uint32_t m_sent_flush = 0;
     metadb_handle_ptr m_track;
     float m_gain = 1.0f;
     bool m_have_gain = false;
