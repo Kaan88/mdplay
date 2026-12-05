@@ -110,8 +110,7 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
   matching an earlier flush. A cap hit during a spill leaves the tap on the
   stream until seek or track change. Release the leftover stream after selecting
   After DSP while closed.
-- Share card corner coverage with the toolkit and fall back to accent on
-  `CopyIcon` refusal.
+- Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.

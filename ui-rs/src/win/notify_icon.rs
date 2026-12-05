@@ -119,6 +119,19 @@ fn let_go() {
     }
 }
 
+fn make_with_fallback<T>(
+    native: Option<impl FnOnce() -> io::Result<T>>,
+    fallback: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    match native {
+        Some(make) => match make() {
+            Err(e) if e.kind() != io::ErrorKind::TimedOut => fallback(),
+            result => result,
+        },
+        None => fallback(),
+    }
+}
+
 /// Starts making the icon on a thread of its own; its answer comes as `WM_TRAY` [`MADE`].
 fn start_make(hwnd: HWND) {
     if making() {
@@ -140,13 +153,15 @@ fn start_make(hwnd: HWND) {
                 name: "mdplay",
                 id: "mdplay",
             };
-            let tray = if let Some(icon) = icon {
-                Tray::from_hicon(&identity, icon.handle(), wake, Some(HIDE_WAIT))
-            } else if let Some(image) = tray::fallback_icon(size) {
-                Tray::new_within(&identity, &image, wake, HIDE_WAIT)
-            } else {
-                Err(io::Error::other("no picture for it"))
-            };
+            let tray = make_with_fallback(
+                icon.as_ref().map(|icon| {
+                    || Tray::from_hicon(&identity, icon.handle(), wake, Some(HIDE_WAIT))
+                }),
+                || match tray::fallback_icon(size) {
+                    Some(image) => Tray::new_within(&identity, &image, wake, HIDE_WAIT),
+                    None => Err(io::Error::other("no picture for it")),
+                },
+            );
             // If the window went away, the receiver is gone and the send error drops the icon.
             if tx.send(tray).is_ok() {
                 unsafe { PostMessageW(target as HWND, WM_TRAY, MADE, 0) };
@@ -422,6 +437,33 @@ pub(super) fn shutdown() {
 mod tests {
     use super::*;
     use crate::tray::TrayShow;
+
+    #[test]
+    fn refused_native_icon_uses_accent_fallback() {
+        let used = Cell::new(false);
+        let result = make_with_fallback(
+            Some(|| Err::<u8, _>(io::Error::other("CopyIcon refused"))),
+            || {
+                used.set(true);
+                Ok(7)
+            },
+        );
+        assert_eq!(result.unwrap(), 7);
+        assert!(used.get());
+        used.set(false);
+        let result = make_with_fallback(
+            Some(|| Err::<u8, _>(io::Error::from(io::ErrorKind::TimedOut))),
+            || {
+                used.set(true);
+                Ok(7)
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(
+            !used.get(),
+            "a hung shell must not start another tray worker"
+        );
+    }
 
     #[test]
     fn broadcast_during_creation_lets_a_failed_attempt_retry_exactly_once() {
