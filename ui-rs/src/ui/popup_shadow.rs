@@ -7,6 +7,16 @@ use mdshared_ui::textfield::FieldInput;
 
 type Clip = (i32, i32, i32, i32);
 
+#[cfg(test)]
+thread_local! {
+    static COVERED_SHADOW_STRIPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn covered_shadow_strips() -> usize {
+    COVERED_SHADOW_STRIPS.get()
+}
+
 fn intersect(a: Clip, b: Clip) -> Clip {
     (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3))
 }
@@ -62,6 +72,8 @@ pub(super) fn draw_card(
     let mut behind = Vec::new();
     shadow.set(1.0);
     for (l, t, r, b) in outside(bounds, opaque_band(p, card, look.radius)) {
+        #[cfg(test)]
+        COVERED_SHADOW_STRIPS.set(COVERED_SHADOW_STRIPS.get() + 1);
         let row_bytes = (r - l) as usize * 4;
         let first = t as usize * stride + l as usize * 4;
         let row_starts = (first..first + (b - t) as usize * stride).step_by(stride);

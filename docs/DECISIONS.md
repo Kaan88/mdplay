@@ -3998,3 +3998,12 @@ requires a median within 1 ms of main and p95 below 8 ms. The optimization
 preserves all 273 shared shot pixels.
 Remove the app compositing when the toolkit's covered shadow draw has a fast
 fractional blend and the stock menu card uses it before the frame.
+
+## D-177. Verify the palette and edit menu use covered shadows in a frame
+
+**2026-12-05.** Extends D-176. The pixel test alone cannot distinguish two
+draw paths intended to produce the same image. Separate tests open the command
+palette and the Look field's edit menu and paint through `App::paint`. Each
+checks for work on the visible shadow strips at 60% and checks that the 0% and
+100% draws take their original paths. The test-only count is local to the
+painting thread. The checks run without the optional timing benchmark.

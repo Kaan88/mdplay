@@ -1239,6 +1239,52 @@ fn clipping_the_picker_shadow_matches_an_unclipped_form() {
     }
 }
 
+fn open_timed_look_edit_menu(a: &mut App) {
+    a.choose(Choice::Look);
+    a.paint();
+    let r = a
+        .look_form
+        .as_ref()
+        .unwrap()
+        .control_rect(custom_accent_row(a));
+    right_click_at(a, r.right() - 20.0, r.cy(), false);
+    assert!(a.look_text_menu.is_some());
+}
+
+fn open_timed_palette(a: &mut App) {
+    assert!(a.key_unclaimed(0x50, ctrl_shift()));
+    a.apply_actions();
+    assert!(a.palette_open());
+}
+
+fn check_popup_covered_shadow(open: fn(&mut App)) {
+    host(None);
+    fake::fake_main_menus();
+    let mut a = new_app(1650, 1050, 1.5);
+    open(&mut a);
+    for (scale, expected) in [(0.0, false), (0.6, true), (1.0, false)] {
+        a.toolkit_shadow = scale;
+        a.dirty = true;
+        let before = popup_shadow::covered_shadow_strips();
+        a.paint();
+        assert_eq!(
+            popup_shadow::covered_shadow_strips() > before,
+            expected,
+            "covered shadow strips at scale {scale}"
+        );
+    }
+}
+
+#[test]
+fn palette_paint_uses_covered_shadow() {
+    check_popup_covered_shadow(open_timed_palette);
+}
+
+#[test]
+fn look_edit_menu_paint_uses_covered_shadow() {
+    check_popup_covered_shadow(open_timed_look_edit_menu);
+}
+
 /// Use an optimized build and an idle machine for this optional, off-screen benchmark.
 #[test]
 fn overlay_paint_timings() {
@@ -1271,22 +1317,8 @@ fn overlay_paint_timings() {
                     a.tip_due();
                     assert!(a.tip.shown().is_some());
                 }
-                "edit-menu" => {
-                    a.choose(Choice::Look);
-                    a.paint();
-                    let r = a
-                        .look_form
-                        .as_ref()
-                        .unwrap()
-                        .control_rect(custom_accent_row(&a));
-                    right_click_at(&mut a, r.right() - 20.0, r.cy(), false);
-                    assert!(a.look_text_menu.is_some());
-                }
-                "palette" => {
-                    assert!(a.key_unclaimed(0x50, ctrl_shift()));
-                    a.apply_actions();
-                    assert!(a.palette_open());
-                }
+                "edit-menu" => open_timed_look_edit_menu(&mut a),
+                "palette" => open_timed_palette(&mut a),
                 _ => unreachable!(),
             }
 
