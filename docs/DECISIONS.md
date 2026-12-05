@@ -4070,3 +4070,10 @@ Refines D-182. Resolve the core's Properties Dialog preference through the SDK's
 `advconfig_entry_string` service and read its current semicolon-delimited field list at
 submission. Split a draft only for a field in that list. A missing setting leaves punctuation
 literal. An empty draft still removes the field.
+
+## D-185. Check writability from the metadata cache
+
+Refines D-183. F2 and Enter check absolute and portable-relative file handles and foobar2000's
+cached read-only attribute. Skip a filesystem query on both paths. The asynchronous updater handles unknown
+attributes and changes that have not yet reached the cache. With timing enabled, log the time
+to read the draft and the time to enqueue the update.

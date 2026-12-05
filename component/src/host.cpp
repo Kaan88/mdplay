@@ -1806,11 +1806,14 @@ static void read_multivalue_fields(pfc::string_base& fields) {
 	if (advconfig_entry::g_find_t(entry, guid)) entry->get_state(fields);
 }
 
-// Check the current file, since the cached stats can precede a change to its attributes.
+// Only inspect foobar2000's cached attributes on the UI thread. The updater handles unknown
+// attributes and any permission change the cache has yet to see.
 static bool field_writable(const metadb_handle_ptr& h) {
-	if (!h.is_valid() || filesystem::g_is_remote_or_unrecognized(h->get_path())) return false;
-	const auto stats = filesystem::g_get_stats2(h->get_path(), stats2_canWrite, fb2k::noAbort);
-	return stats.attrib_valid(t_filestats2::attr_readonly) && stats.can_write();
+	if (!h.is_valid()) return false;
+	const std::string_view path(h->get_path());
+	if (!path.starts_with("file://") && !path.starts_with("file-relative://")) return false;
+	const auto stats = h->get_info_ref()->stats2_();
+	return !stats.attrib_valid(t_filestats2::attr_readonly) || stats.can_write();
 }
 
 static bool field_values(const metadb_handle_ptr& h, const char* field, size_t cap,
@@ -1832,6 +1835,7 @@ static bool field_values(const metadb_handle_ptr& h, const char* field, size_t c
 }
 
 int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32_t* multiple) { MDP_TRY
+	const auto started = std::chrono::steady_clock::now();
 	g_field_items.remove_all();
 	g_field_name.clear();
 	if (!field || !*field || !buf || cap <= 0 || !multiple) return -1;
@@ -1872,6 +1876,7 @@ int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32
 	g_field_items = items;
 	g_field_name = field;
 	*multiple = differ ? 1 : 0;
+	mdplay_timing("mdplay timing: F2 %zu tracks %.2f ms", (size_t)items.get_count(), ms_since(started));
 	return (int32_t)items.get_count();
 MDP_CATCH(-1)
 }
@@ -1897,6 +1902,7 @@ private:
 };
 
 int32_t mdp_host_pl_field_commit(const char* value) { MDP_TRY
+	const auto started = std::chrono::steady_clock::now();
 	metadb_handle_list items = g_field_items;
 	std::string name = std::move(g_field_name);
 	g_field_items.remove_all();
@@ -1916,6 +1922,7 @@ int32_t mdp_host_pl_field_commit(const char* value) { MDP_TRY
 	auto filter = fb2k::service_new<field_filter>(std::move(name), std::move(values));
 	metadb_io_v2::get()->update_info_async(items, filter, core_api::get_main_window(),
 		metadb_io_v2::op_flag_delay_ui, nullptr);
+	mdplay_timing("mdplay timing: Enter %zu tracks %.2f ms", (size_t)n, ms_since(started));
 	return (int32_t)n;
 MDP_CATCH(-1)
 }
