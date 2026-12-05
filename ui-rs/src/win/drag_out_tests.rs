@@ -15,6 +15,14 @@ const NONE_POINT: fn(HWND) -> Option<(i32, i32)> = |_| None;
 thread_local! {
     /// Where the fake pointer is over mdplay's own surface, for `over_fake`.
     static OVER: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    static POSTED_CLOSE: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn post_close(_: HWND) {
+    assert!(!running());
+    assert!(fake::with(|h| h.dragged.is_none()));
+    assert!(calls().iter().any(|c| c == "pl_drag_done 0"));
+    POSTED_CLOSE.set(POSTED_CLOSE.get() + 1);
 }
 
 fn over_fake(_: HWND) -> Option<(i32, i32)> {
@@ -54,6 +62,63 @@ fn titles() -> Vec<String> {
 
 fn teardown() {
     APP.with(|a| *a.borrow_mut() = None);
+}
+
+#[test]
+fn close_is_swallowed_then_posted_once_after_the_drag_objects_are_freed() {
+    dragging();
+    let hwnd = std::ptr::null_mut();
+    let freed = SOURCES.get().1;
+    after_move_with(hwnd, false, NONE_POINT, |_, src, _| {
+        assert!(intercept(hwnd, WM_CLOSE, 0));
+        assert!(intercept(hwnd, WM_CLOSE, 0));
+        assert_eq!(POSTED_CLOSE.get(), 0);
+        assert_eq!(ask(src, false, MK_LBUTTON), DRAGDROP_S_CANCEL);
+        (DRAGDROP_S_CANCEL, DROPEFFECT_NONE)
+    });
+    assert_eq!(POSTED_CLOSE.get(), 1);
+    assert_eq!(SOURCES.get().1, freed + 1);
+    assert!(!intercept(hwnd, WM_CLOSE, 0));
+    teardown();
+}
+
+#[test]
+fn cancelmode_cancels_ole_and_passes_through_without_posting_a_close() {
+    dragging();
+    let hwnd = std::ptr::null_mut();
+    let mut completed = false;
+    after_move_with(hwnd, false, NONE_POINT, |_, src, _| {
+        assert!(!intercept(hwnd, WM_CANCELMODE, 0));
+        assert_eq!(ask(src, false, MK_LBUTTON), DRAGDROP_S_CANCEL);
+        completed = true;
+        (DRAGDROP_S_CANCEL, DROPEFFECT_NONE)
+    });
+    assert!(completed);
+    assert_eq!(POSTED_CLOSE.get(), 0);
+    teardown();
+}
+
+#[test]
+fn ncdestroy_cancels_and_passes_through_and_discards_a_pending_close() {
+    let hwnd = std::ptr::null_mut();
+    for close_first in [false, true] {
+        dragging();
+        let mut completed = false;
+        after_move_with(hwnd, false, NONE_POINT, |_, src, _| {
+            if close_first {
+                assert!(intercept(hwnd, WM_CLOSE, 0));
+            }
+            assert!(!intercept(hwnd, WM_NCDESTROY, 0));
+            assert_eq!(ask(src, false, MK_LBUTTON), DRAGDROP_S_CANCEL);
+            teardown();
+            completed = true;
+            (DRAGDROP_S_CANCEL, DROPEFFECT_NONE)
+        });
+        assert!(!running());
+        assert!(completed);
+        assert!(fake::with(|h| h.dragged.is_none()));
+        assert_eq!(POSTED_CLOSE.get(), 0);
+    }
 }
 
 /// Asks the source, through its own table, what it answers one turn of OLE's loop.

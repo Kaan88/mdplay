@@ -4068,3 +4068,12 @@ recomputes its insertion gap at button-up, including when the pointer left the
 strip after its last move message. The release honours the reordering lock at
 that moment. Middle-button release on the pressed tab removes its playlist.
 A double click on the empty strip creates and activates a playlist at the end.
+
+## D-203. Defer the source window's close until the OLE drag has cleaned up
+
+**2026-12-06.** Refines D-201. `WM_CLOSE` requests cancellation and is reposted
+once after the modal drag and its data object have finished. The normal handler
+then chooses exit or hide-to-tray. `WM_CANCELMODE` and `WM_NCDESTROY` still go
+through their regular handlers and request cancellation. Destruction discards
+a deferred close. The drag's OLE apartment reference survives window teardown
+until the source and data object have been released.

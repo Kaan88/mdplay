@@ -24,6 +24,7 @@ use windows_sys::Win32::Foundation::{
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINT, RECT,
 };
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+use windows_sys::Win32::System::Ole::{DoDragDrop, OleInitialize, OleUninitialize};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
@@ -55,6 +56,14 @@ thread_local! {
     /// window's own drop target refuses the drag (its files are mdplay's own rows).
     static OUT: Cell<Option<HWND>> = const { Cell::new(None) };
     static CANCEL: Cell<bool> = const { Cell::new(false) };
+    static CLOSE: Cell<Close> = const { Cell::new(Close::None) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Close {
+    None,
+    Pending,
+    Destroyed,
 }
 
 /// Whether a drag out is running now.
@@ -74,6 +83,13 @@ pub(super) fn intercept(hwnd: HWND, msg: u32, wp: usize) -> bool {
         CANCEL.set(true);
     }
     match msg {
+        WM_CLOSE => {
+            if CLOSE.get() != Close::Destroyed {
+                CLOSE.set(Close::Pending);
+            }
+            return true;
+        }
+        WM_NCDESTROY => CLOSE.set(Close::Destroyed),
         WM_MOUSELEAVE => TRACKING.set(false),
         WM_NCMOUSELEAVE => NC_TRACKING.set(false),
         _ => {}
@@ -89,13 +105,14 @@ pub(super) fn intercept(hwnd: HWND, msg: u32, wp: usize) -> bool {
     )
 }
 
-struct Modal;
+struct Modal(HWND);
 
 impl Modal {
     fn enter(hwnd: HWND) -> Self {
         CANCEL.set(false);
+        CLOSE.set(Close::None);
         OUT.set(Some(hwnd));
-        Self
+        Self(hwnd)
     }
 }
 
@@ -103,6 +120,35 @@ impl Drop for Modal {
     fn drop(&mut self) {
         OUT.set(None);
         CANCEL.set(false);
+        // The OLE call and HostDrag (including unwinding cleanup) have both finished. Post
+        // rather than dispatch so the current mouse message can finish before exit or hide.
+        if CLOSE.replace(Close::None) == Close::Pending {
+            post_close(self.0);
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn post_close(hwnd: HWND) {
+    if unsafe { IsWindow(hwnd) } != 0 {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    }
+}
+
+#[cfg(test)]
+fn post_close(hwnd: HWND) {
+    tests::post_close(hwnd);
+}
+
+/// Keep the apartment alive through release of the drag objects even if window destruction
+/// has already released the registration's own reference.
+struct OleApartment(bool);
+
+impl Drop for OleApartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { OleUninitialize() };
+        }
     }
 }
 
@@ -381,21 +427,20 @@ pub(super) fn after_move(hwnd: HWND, x: i32, y: i32) {
     if offscreen() || running() || !with_app(|a| a.row_dragging()).unwrap_or(false) {
         return;
     }
+    let mut apartment = OleApartment(false);
     after_move_with(
         hwnd,
         client_is_own(hwnd, x, y),
         over_own,
         |obj, src, effects| {
-            use windows_sys::Win32::System::Ole::{DoDragDrop, OleInitialize, OleUninitialize};
             let init = unsafe { OleInitialize(std::ptr::null()) };
             if init < 0 {
                 return (init, DROPEFFECT_NONE);
             }
+            apartment.0 = true;
             let mut effect = DROPEFFECT_NONE;
             // SAFETY: the shim's object and our source, both alive for the call.
             let hr = unsafe { DoDragDrop(obj, src, effects, &mut effect) };
-            // This reference keeps OLE initialized even if the window is destroyed in the loop.
-            unsafe { OleUninitialize() };
             (hr, effect)
         },
     );
