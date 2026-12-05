@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 258] = [
+const NAMES: [&str; 260] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -46,6 +46,8 @@ const NAMES: [&str; 258] = [
     "playlist-empty",
     "playlist-many",
     "playlist-scrollbar-drag",
+    "playlist-scrollbar-hover",
+    "playlist-scrollbar-track-repeat",
     "playlist-selection",
     "playlist-tab",
     "playlist-columns",
@@ -1113,11 +1115,13 @@ fn check_toolkit_shadows(
     zero_shot: &'static str,
     shot: &mut dyn FnMut(&'static str, &mut App),
 ) {
-    let change = |a: &mut App, value| {
-        a.look_outcome(mdshared_ui::settings::Outcome::Changed {
-            id: crate::look::ID_SHADOW,
-            value: mdshared_ui::settings::Value::Number(value),
-        });
+    let change = |a: &mut App, number| {
+        let id = crate::look::ID_SHADOW;
+        let value = mdshared_ui::settings::Value::Number(number);
+        if let Some(form) = &mut a.look_form {
+            form.set_value(id, value.clone());
+        }
+        a.look_outcome(mdshared_ui::settings::Outcome::Changed { id, value });
         render(a);
     };
 
@@ -1442,6 +1446,63 @@ fn render_every_shot() {
     assert!(a.playlist.is_dragging(), "the thumb is held");
     shot("playlist-scrollbar-drag", &mut a);
     a.mouse_up(bx, (r.y + r.h * 0.5) as i32);
+
+    // Idle hover widens the thumb. On the track, a held press pages down twice
+    // before this frame. The pointer stays below the thumb on the track.
+    host(None);
+    active_playlist(100_000, &[], -1, -1);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("playlist visible");
+    let x = (r.right() - 4.0) as i32;
+    let y = (r.y + 6.0) as i32;
+    a.mouse_move(x, y, false);
+    assert!(a.scrollbar_deadline().is_none());
+    shot("playlist-scrollbar-hover", &mut a);
+    let track_y = (r.bottom() - 6.0) as i32;
+    a.mouse_down(x, track_y);
+    a.scrollbar_tick(a.scrollbar_deadline().expect("track press armed"));
+    assert_eq!(a.playlist.scroll(), f64::from(r.h) * 2.0);
+    shot("playlist-scrollbar-track-repeat", &mut a);
+    a.mouse_up(x, track_y);
+
+    // Keep the dimensions and row fixture fixed while timing paging and thumb drags.
+    // Each frame is timed after the input has loaded the visible rows.
+    for scale in [1.0, 1.5] {
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        let r = a.playlist_rect().expect("playlist visible");
+        let x = ((r.right() - 4.0) * scale) as i32;
+        let top = ((r.y + 6.0) * scale) as i32;
+        let bottom = ((r.bottom() - 6.0) * scale) as i32;
+        let samples = |times: &mut Vec<f64>, kind| {
+            times.sort_by(f64::total_cmp);
+            println!(
+                "100k scrollbar {kind} {scale:.1}x: warm paint median {:.2} ms, max {:.2} ms ({} frames)",
+                times[times.len() / 2],
+                times[times.len() - 1],
+                times.len()
+            );
+        };
+        a.mouse_down(x, bottom);
+        let mut paging = (0..20)
+            .map(|_| {
+                a.scrollbar_tick(a.scrollbar_deadline().expect("track repeats"));
+                render(&mut a)
+            })
+            .collect();
+        samples(&mut paging, "paging");
+        a.mouse_up(x, bottom);
+        a.wheel(x - 20, top, 100_000.0);
+        a.mouse_down(x, top);
+        assert!(a.playlist.is_dragging());
+        let mut drag = (1..=20)
+            .map(|step| {
+                a.mouse_move(x, top + (bottom - top) * step / 20, true);
+                render(&mut a)
+            })
+            .collect();
+        samples(&mut drag, "dragging");
+        a.mouse_up(x, bottom);
+    }
 
     // A selection of three rows, one of them the focus, and the playing mark on another.
     host(Some((61.0, 245.0, false)));

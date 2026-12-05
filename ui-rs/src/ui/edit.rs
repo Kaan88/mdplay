@@ -842,7 +842,7 @@ impl App {
             || self.split_drag.is_some()
             || self.vol_drag
             || self.seek_drag.is_some()
-            || self.playlist.is_dragging()
+            || self.playlist.scrollbar_held()
             || !self.main_rect().contains(x, y)
         {
             None

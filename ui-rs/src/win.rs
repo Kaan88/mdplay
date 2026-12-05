@@ -52,6 +52,8 @@ const ANIM_ID: usize = 3;
 /// A tooltip's wait (D-064): one shot, armed only while a tip waits to show; nothing runs while
 /// one shows or none waits.
 const TIP_ID: usize = 4;
+/// One shot for a held scrollbar track. An idle scrollbar or a thumb drag needs no timer.
+const SCROLLBAR_ID: usize = 5;
 /// A frame from the frame clock (D-043): posted by its thread, one at a time.
 const WM_FRAME: u32 = WM_APP + 0x31;
 /// A file drag's point over the window (D-051): `wParam` and `lParam` are client px.
@@ -93,7 +95,7 @@ const MK_CONTROL_BIT: usize = 0x0008;
 /// Every timer id this window may ever start. A test asserts no other appears (D-011: nothing
 /// polls; there is exactly one shot for the submenu hover).
 #[cfg_attr(not(test), allow(dead_code))]
-const TIMER_IDS: [usize; 4] = [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID];
+const TIMER_IDS: [usize; 5] = [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID, SCROLLBAR_ID];
 
 /// `SetTimer`, and in tests a note of which ids were used, so a timer added elsewhere fails the
 /// watchdog in the tests below.
@@ -105,6 +107,10 @@ fn set_timer(hwnd: HWND, id: usize, ms: u32) {
             t.push(id);
         }
     });
+    #[cfg(test)]
+    if hwnd.is_null() {
+        return;
+    }
     unsafe { SetTimer(hwnd, id, ms, None) };
 }
 
@@ -157,6 +163,7 @@ thread_local! {
     static DWELL_ARMED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// When the tooltip timer is armed for (see `sync_tip`).
     static TIP_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static SCROLLBAR_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// mdplay draws the title bar (L6): the caption is taken out of the frame and hit-tested
     /// here. Read before the window exists, so its first frame is already the right one.
     static CUSTOM_FRAME: Cell<bool> = const { Cell::new(false) };
@@ -1664,6 +1671,7 @@ fn sync_window() {
     }
     sync_dwell();
     sync_tip();
+    sync_scrollbar(hwnd as HWND);
 }
 
 /// The system's hover time (the Mouse control panel's, `SPI_GETMOUSEHOVERTIME`), which a
@@ -1676,9 +1684,8 @@ fn hover_ms() -> u32 {
     if ok != 0 && ms > 0 { ms } else { 400 }
 }
 
-/// How long until a tooltip due at `at` shows, as a timer's milliseconds: at least 1 (one already
-/// due comes at once).
-fn tip_ms(now: Instant, at: Instant) -> u32 {
+/// Milliseconds until a one-shot deadline, at least 1.
+fn deadline_ms(now: Instant, at: Instant) -> u32 {
     at.saturating_duration_since(now)
         .as_millis()
         .clamp(1, u32::MAX as u128) as u32
@@ -1695,35 +1702,59 @@ fn sync_tip() {
     let Some(want) = with_app(|a| a.tip_deadline()) else {
         return;
     };
-    match tip_change(TIP_ARMED.get(), want) {
-        TipOp::Keep => {}
-        TipOp::Arm(at) => {
-            TIP_ARMED.set(Some(at));
-            set_timer(hwnd as HWND, TIP_ID, tip_ms(Instant::now(), at));
+    sync_deadline(hwnd as HWND, TIP_ID, &TIP_ARMED, want);
+}
+
+fn sync_deadline(
+    hwnd: HWND,
+    id: usize,
+    armed: &'static std::thread::LocalKey<Cell<Option<Instant>>>,
+    want: Option<Instant>,
+) {
+    match deadline_change(armed.get(), want) {
+        DeadlineOp::Keep => {}
+        DeadlineOp::Arm(at) => {
+            armed.set(Some(at));
+            set_timer(hwnd, id, deadline_ms(Instant::now(), at));
         }
-        TipOp::Kill => {
-            TIP_ARMED.set(None);
-            unsafe { KillTimer(hwnd as HWND, TIP_ID) };
+        DeadlineOp::Kill => {
+            armed.set(None);
+            unsafe { KillTimer(hwnd, id) };
         }
     }
 }
 
-/// What the tooltip timer needs: nothing when it is armed for the time wanted (or none is armed
+fn sync_scrollbar(hwnd: HWND) {
+    let Some(want) = with_app(|a| a.scrollbar_deadline()) else {
+        return;
+    };
+    sync_deadline(hwnd, SCROLLBAR_ID, &SCROLLBAR_ARMED, want);
+}
+
+fn scrollbar_elapsed(hwnd: HWND, now: Instant) {
+    if SCROLLBAR_ARMED.get().is_some() && with_app(|a| a.scrollbar_tick(now)).is_some() {
+        SCROLLBAR_ARMED.set(None);
+        unsafe { KillTimer(hwnd, SCROLLBAR_ID) };
+        sync_window();
+    }
+}
+
+/// What a one-shot deadline timer needs: nothing when it is armed for the time wanted (or none is armed
 /// and none wanted), armed (again: `SetTimer` with the same id restarts it) for a new time, killed
 /// when nothing waits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum TipOp {
+enum DeadlineOp {
     Keep,
     Arm(Instant),
     Kill,
 }
 
-fn tip_change(armed: Option<Instant>, want: Option<Instant>) -> TipOp {
+fn deadline_change(armed: Option<Instant>, want: Option<Instant>) -> DeadlineOp {
     match (armed, want) {
-        (a, w) if a == w => TipOp::Keep,
-        (_, Some(at)) => TipOp::Arm(at),
-        (Some(_), None) => TipOp::Kill,
-        (None, None) => TipOp::Keep,
+        (a, w) if a == w => DeadlineOp::Keep,
+        (_, Some(at)) => DeadlineOp::Arm(at),
+        (Some(_), None) => DeadlineOp::Kill,
+        (None, None) => DeadlineOp::Keep,
     }
 }
 
@@ -2459,6 +2490,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 });
             }
             if wp as u32 == SIZE_MINIMIZED {
+                with_app(|a| a.cancel_scrollbar());
                 sync_frame(hwnd, None);
                 // Minimized by Win+M or Win+Down, which send no SC_MINIMIZE: hidden to the icon
                 // after the minimize is done, when minimize hides (D-114).
@@ -2590,6 +2622,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             TIP_ARMED.set(None);
             with_app(|a| a.tip_due());
             sync_window();
+            Some(0)
+        }
+        WM_TIMER if wp == SCROLLBAR_ID => {
+            scrollbar_elapsed(hwnd, Instant::now());
             Some(0)
         }
         // The pointer rested on a row long enough: its submenu opens (one shot, nothing repeats).
@@ -2791,6 +2827,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_KILLFOCUS => {
             if let Some((disarm, dirty)) = with_app(|a| {
+                a.cancel_scrollbar();
                 a.text_focus_lost();
                 (a.set_caret_window(false).then(|| a.next_frame()), a.dirty)
             }) {
@@ -2801,11 +2838,16 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
                 }
             }
+            sync_scrollbar(hwnd);
             None
         }
         WM_SHOWWINDOW if wp == 0 => {
-            with_app(|a| a.set_caret_window(false));
+            with_app(|a| {
+                a.cancel_scrollbar();
+                a.set_caret_window(false);
+            });
             sync_frame(hwnd, None);
+            sync_scrollbar(hwnd);
             None
         }
         WM_SETFOCUS | WM_SHOWWINDOW => {
@@ -2910,11 +2952,13 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 KillTimer(hwnd, TIMER_ID);
                 KillTimer(hwnd, DWELL_ID);
                 KillTimer(hwnd, TIP_ID);
+                KillTimer(hwnd, SCROLLBAR_ID);
             }
             stop_clock();
             TIMER_ON.set(false);
             DWELL_ARMED.set(None);
             TIP_ARMED.set(None);
+            SCROLLBAR_ARMED.set(None);
             HWND_MAIN.set(0);
             None
         }
@@ -3701,11 +3745,14 @@ mod tests {
     }
 
     #[test]
-    fn only_the_four_timers_the_window_needs_are_ever_started() {
+    fn only_the_timers_the_window_needs_are_ever_started() {
         // TIMER_IDS is the whole list: the seekbar's, the submenu hover's, the next frame of
-        // something moving and a tooltip's wait (D-064). Reading it here keeps the constant honest
+        // something moving, a tooltip's wait and a held track. Reading it here keeps the constant honest
         // if one is added, and every start goes through `set_timer`.
-        assert_eq!(TIMER_IDS, [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID]);
+        assert_eq!(
+            TIMER_IDS,
+            [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID, SCROLLBAR_ID]
+        );
         let mut ids = TIMER_IDS.to_vec();
         ids.sort_unstable();
         ids.dedup();
@@ -3961,6 +4008,56 @@ mod tests {
             assert!(PAINT_MISSED.get(), "{during}: kept for the next sync");
         }
         PAINT_MISSED.set(false);
+    }
+
+    #[test]
+    fn a_scrollbar_timer_only_exists_during_track_repeat() {
+        install_app();
+        crate::host::fake::with(|h| h.pl.resize(500, "Track".into()));
+        with_app(|a| a.refresh());
+        let hwnd = std::ptr::null_mut();
+        let (x, top, bottom) = with_app(|a| {
+            let r = a.playlist_rect().unwrap();
+            (
+                (r.right() - 4.0) as i32,
+                (r.y + 6.0) as i32,
+                (r.bottom() - 6.0) as i32,
+            )
+        })
+        .unwrap();
+        let press = |y| {
+            with_app(|a| a.mouse_down(x, y));
+            sync_scrollbar(hwnd);
+        };
+
+        sync_scrollbar(hwnd);
+        assert_eq!(SCROLLBAR_ARMED.get(), None);
+        press(top);
+        assert_eq!(SCROLLBAR_ARMED.get(), None, "thumb waits for moves");
+        with_app(|a| a.mouse_up(x, top));
+
+        press(bottom);
+        let due = SCROLLBAR_ARMED.get().expect("held track arms timer");
+        assert_eq!(with_app(|a| a.scrollbar_deadline()), Some(Some(due)));
+        // An early or stale timer message must not page before the due time.
+        let scroll = with_app(|a| a.playlist_scroll_for_test());
+        scrollbar_elapsed(hwnd, due - Duration::from_millis(1));
+        assert_eq!(with_app(|a| a.playlist_scroll_for_test()), scroll);
+
+        sync_scrollbar(hwnd);
+        assert_eq!(SCROLLBAR_ARMED.get(), Some(due));
+        scrollbar_elapsed(hwnd, due);
+        let paged = with_app(|a| a.playlist_scroll_for_test());
+        assert!(paged > scroll);
+        sync_scrollbar(hwnd);
+        assert_eq!(SCROLLBAR_ARMED.get(), Some(due + Duration::from_millis(50)));
+
+        handle(hwnd, WM_CAPTURECHANGED, 0, 1);
+        sync_scrollbar(hwnd);
+        assert_eq!(SCROLLBAR_ARMED.get(), None);
+        assert_eq!(with_app(|a| a.scrollbar_deadline()), Some(None));
+        handle(hwnd, WM_TIMER, SCROLLBAR_ID, 0);
+        assert_eq!(with_app(|a| a.playlist_scroll_for_test()), paged);
     }
 
     #[test]
@@ -4533,38 +4630,42 @@ mod tests {
         let now = Instant::now();
         let later = now + std::time::Duration::from_millis(400);
         assert_eq!(
-            tip_change(None, None),
-            TipOp::Keep,
+            deadline_change(None, None),
+            DeadlineOp::Keep,
             "nothing waits: no timer"
         );
         assert_eq!(
-            tip_change(None, Some(now)),
-            TipOp::Arm(now),
+            deadline_change(None, Some(now)),
+            DeadlineOp::Arm(now),
             "a tip starts to wait"
         );
         assert_eq!(
-            tip_change(Some(now), Some(now)),
-            TipOp::Keep,
+            deadline_change(Some(now), Some(now)),
+            DeadlineOp::Keep,
             "the same wait"
         );
         assert_eq!(
-            tip_change(Some(now), Some(later)),
-            TipOp::Arm(later),
+            deadline_change(Some(now), Some(later)),
+            DeadlineOp::Arm(later),
             "the wait moved"
         );
-        assert_eq!(tip_change(Some(later), None), TipOp::Kill, "shown, or gone");
+        assert_eq!(
+            deadline_change(Some(later), None),
+            DeadlineOp::Kill,
+            "shown, or gone"
+        );
     }
 
     #[test]
     fn a_tooltip_waits_at_least_a_millisecond_and_the_time_left() {
         let now = Instant::now();
         assert_eq!(
-            tip_ms(now, now + std::time::Duration::from_millis(400)),
+            deadline_ms(now, now + std::time::Duration::from_millis(400)),
             400
         );
-        assert_eq!(tip_ms(now, now), 1, "already due: at once");
+        assert_eq!(deadline_ms(now, now), 1, "already due: at once");
         assert_eq!(
-            tip_ms(now + std::time::Duration::from_millis(5), now),
+            deadline_ms(now + std::time::Duration::from_millis(5), now),
             1,
             "late: at once"
         );

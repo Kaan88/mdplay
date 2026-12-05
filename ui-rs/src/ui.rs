@@ -17,6 +17,7 @@ use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, Shade, mix};
 use mdshared_ui::glyph;
 use mdshared_ui::menu::{self, Entrance as MenuEntrance, Item, MarkedItem, Menu};
 use mdshared_ui::theme::Palette;
+use std::time::Instant;
 
 mod bar;
 mod caption;
@@ -1140,6 +1141,39 @@ impl App {
             .map(|(_, rows)| playlist::split_head(rows).1)
     }
 
+    #[cfg(test)]
+    pub(crate) fn playlist_scroll_for_test(&self) -> f64 {
+        self.playlist.scroll()
+    }
+
+    pub fn scrollbar_deadline(&self) -> Option<Instant> {
+        self.playlist.scrollbar_deadline()
+    }
+
+    pub fn scrollbar_tick(&mut self, now: Instant) {
+        if self.popup_open() {
+            self.cancel_scrollbar();
+            return;
+        }
+        let scrolled = self.playlist.scrollbar_tick(self.playlist_rect(), now);
+        self.scrollbar_changed(scrolled, scrolled);
+    }
+
+    pub fn cancel_scrollbar(&mut self) {
+        if self.playlist.scrollbar_held() {
+            self.pressed = Hit::None;
+        }
+        self.dirty |= self.playlist.scrollbar_cancel();
+    }
+
+    fn scrollbar_changed(&mut self, scrolled: bool, changed: bool) {
+        if scrolled {
+            self.cancel_show_playing();
+            self.reload_playlist();
+        }
+        self.dirty |= changed;
+    }
+
     /// Reads the playlist rows the view shows now; true when something drawn changed.
     fn reload_playlist(&mut self) -> bool {
         let changed = self.playlist.load(self.playlist_rect());
@@ -1547,7 +1581,7 @@ impl App {
     pub fn view_held(&self) -> bool {
         self.row_dragging()
             || self.pls_dragging()
-            || self.playlist.is_dragging()
+            || self.playlist.scrollbar_held()
             || self.playlist.insert().is_some()
             || self.rename.is_some()
             || self.editing
@@ -2239,7 +2273,10 @@ impl App {
             || self.split_drag.is_some()
             || self.vol_drag
             || self.seek_drag.is_some()
-            || self.playlist.is_dragging();
+            || self.playlist.scrollbar_held();
+        if self.playlist.scrollbar_held() || self.pressed == Hit::Playlist {
+            self.dirty |= self.playlist.scrollbar_cancel();
+        }
         // A right button released where no capture brings its up (outside the window) opens
         // nothing later.
         self.right_armed = false;
@@ -2272,10 +2309,6 @@ impl App {
             self.vol_drag = false;
             self.seek_drag = None;
             self.pressed = Hit::None;
-            self.dirty = true;
-        }
-        // A scrollbar drag ends where it is; the rows it scrolled to stay.
-        if self.playlist.end_drag() {
             self.dirty = true;
         }
         // A splitter drag that visibly moved the divider keeps the sizes it reached and is saved
@@ -2409,14 +2442,9 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.playlist.is_dragging() {
-            if let Some(r) = self.playlist_rect()
-                && self.playlist.drag_to(r, y)
-            {
-                self.cancel_show_playing();
-                self.reload_playlist();
-                self.dirty = true;
-            }
+        if self.playlist.scrollbar_held() {
+            let out = self.playlist.scrollbar_move(self.playlist_rect(), x, y);
+            self.scrollbar_changed(out.scrolled, out.changed);
             return;
         }
         if self.row_drag_move(x, y) {
@@ -2430,6 +2458,12 @@ impl App {
         }
         self.pls_hover_update(x, y);
         let h = self.hit(x, y);
+        if h == Hit::Playlist && !left_down {
+            let out = self.playlist.scrollbar_move(self.playlist_rect(), x, y);
+            self.dirty |= out.changed;
+        } else {
+            self.dirty |= self.playlist.scrollbar_leave();
+        }
         // An element is drawn under the divider's grab band too, so a divider can still be taken
         // hold of where the playlist reaches it.
         let split = if (h == Hit::None || h == Hit::Playlist) && self.main_rect().contains(x, y) {
@@ -2461,6 +2495,7 @@ impl App {
     }
 
     pub fn mouse_leave(&mut self) {
+        self.dirty |= self.playlist.scrollbar_leave();
         self.tip_leave();
         self.vis_hover(f32::MIN, f32::MIN, false);
         self.right_armed = false;
@@ -2518,6 +2553,7 @@ impl App {
     /// [`mouse_down`](Self::mouse_down), with the modifier keys held at the press, for the Look
     /// dialog's draggable number rows (Shift starts a drag at the fine pace).
     pub fn mouse_down_mods(&mut self, px: i32, py: i32, mods: Mods) {
+        self.dirty |= self.playlist.scrollbar_cancel();
         self.reset_caret();
         // The Album art pane's last click is a double click's first only up to its second press.
         if !self.art_second_press {
@@ -2647,10 +2683,16 @@ impl App {
             Hit::Playlist => {
                 self.playlist_keys = true;
                 if let Some(r) = self.playlist_rect() {
+                    let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+                    let bar = self.playlist.scrollbar_press(r, x, y, now);
+                    if bar.over {
+                        self.cancel_show_playing();
+                        self.scrollbar_changed(bar.scrolled, bar.changed);
+                        return;
+                    }
                     // A Ctrl click toggles its row, and with Shift adds the range from the anchor;
                     // neither starts a drag (D-085).
                     if mods.ctrl
-                        && !self.playlist.on_scrollbar(r, x, y)
                         && let Some(item) = self.playlist.row_at(r, x, y)
                     {
                         self.ctrl_press(item, mods.shift);
@@ -2666,7 +2708,6 @@ impl App {
                     // A Shift click extends from the anchor as the keys do, and starts no drag
                     // (D-052). On the scrollbar it is no row's press: as before.
                     if mods.shift
-                        && !self.playlist.on_scrollbar(r, x, y)
                         && let Some(item) = self.playlist.row_at(r, x, y)
                     {
                         // The user has taken hold of the view, as a press on a row does: a
@@ -2680,16 +2721,11 @@ impl App {
                         self.pressed = Hit::None;
                         return;
                     }
-                    match self.playlist.press(r, x, y) {
-                        Some(row) => self.row_press(row, x, y),
-                        // A press on the scrollbar moved the view even if no drag follows: the
-                        // rows that came in are read now, not on the next event, and a playing
-                        // row asked for earlier is no longer wanted (D-050). A header was taken
-                        // above (D-085).
-                        None => {
-                            self.cancel_show_playing();
-                            self.reload_playlist();
-                        }
+                    if let Some(row) = self.playlist.row_at(r, x, y) {
+                        self.row_press(row, x, y);
+                    } else {
+                        self.cancel_show_playing();
+                        self.reload_playlist();
                     }
                 }
             }
@@ -2827,6 +2863,13 @@ impl App {
 
     fn release(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if (self.playlist.scrollbar_held() || self.pressed == Hit::Playlist)
+            && self.playlist.scrollbar_release(self.playlist_rect(), x, y)
+        {
+            self.pressed = Hit::None;
+            self.dirty = true;
+            return;
+        }
         if self.closing_click {
             return;
         }
@@ -2879,11 +2922,6 @@ impl App {
             return;
         }
         if self.editing && self.edit_mouse_up(x, y) {
-            return;
-        }
-        if self.playlist.end_drag() {
-            self.pressed = Hit::None;
-            self.dirty = true;
             return;
         }
         if self.row_release() {
@@ -3369,7 +3407,7 @@ impl App {
             || self.vol_drag
             || self.seek_drag.is_some()
             || self.split_drag.is_some()
-            || self.playlist.is_dragging()
+            || self.playlist.scrollbar_held()
             || self.row_drag.is_some()
             || self.pls_press.is_some()
         {
@@ -3633,6 +3671,7 @@ impl App {
     /// The window lost the pointer's reason to show a popup (focus, a modal state, the frame): the
     /// playlist's menu closes, and so do the order dropdown, the main menu and a tooltip.
     pub fn close_popups_on_deactivate(&mut self) {
+        self.cancel_scrollbar();
         // A name being edited keeps what was typed, as an edit box losing the focus does.
         self.rename_commit();
         self.text_focus_lost();

@@ -3712,3 +3712,16 @@ of saved looks. A value of 100% restores the toolkit overlays' original shadow p
 The default 60% also applies to overlays that previously drew at full toolkit strength.
 
 Would change it if the toolkit exposes a setting on each painter.
+
+## D-158. Use Windows-style paging on the playlist scrollbar
+
+**2026-12-05.** Updates the playlist scrolling described in D-016. The owner chose
+the track paging in the toolkit's `scroll::BarPointer`. A track press pages toward the
+pointer at once, waits 200 ms and repeats every 50 ms while the thumb is short of the
+pointer. A thumb press keeps the grab point, and the playlist keeps the offset in f64.
+
+The Win32 loop follows the next repeat deadline with a one-shot timer. A lost press,
+lost capture, deactivation, or hiding cancels the hold and the repeat. Track paging
+and thumb drag keep the view under the user's control while their press is held.
+
+Would change it if the owner asks for a different track gesture.

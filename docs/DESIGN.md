@@ -159,8 +159,8 @@ foobar2000.exe's manifest. Only 100% has been seen on a real display.
 `sync_window`, which every path ends in) starts a 200 ms timer only when a track plays, is not
 paused, and the window is visible and not minimized; it stops it otherwise. The tick re-reads the
 position; between reads the bar runs on by itself (D-043, "Motion" below). The window's other
-timers are one-shots: the submenu dwell, the next frame and a tooltip's wait (D-064), each armed
-only while something waits.
+timers are one-shots for submenu dwell, the next frame, a tooltip's wait (D-064) and a held
+scrollbar track's next page (D-158). Each is armed while its deadline is pending.
 
 **Test mode:** `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with
 `SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow`, and neither reads nor writes the saved
@@ -938,8 +938,8 @@ nothing, and a cell that does not fit is elided. A header row: the header text i
 at 13 from `PAD`, elided at the row's end, then a `LINE` hairline at the row's centre to the right
 edge when at least 16 px are left; never filled, tinted or framed. Rows keep a 16 px gutter clear
 when the scrollbar shows. `mdshared-ui`'s overlay scrollbar (`scroll::scrollbar`) is drawn in the
-last 12 px while the rows are longer than the view, thin at rest and wider while dragged. An empty
-playlist says "The active playlist is empty." centred in `MUTED`.
+last 12 px while the rows are longer than the view, thin at rest and wider while hovered or
+held. An empty playlist says "The active playlist is empty." centred in `MUTED`.
 
 **Input.** A press on a row selects it and focuses it at once (`mark_selected` sets an overlay the
 next `load` clears) and asks foobar2000 to match through `pl_select`, which clears the old
@@ -948,11 +948,12 @@ selection, selects that item, focuses it and makes foobar2000 show it; a double-
 the pointer is on the scrollbar, which scrolls and plays nothing. A press on a header row selects
 its album (`header_at`; Shift adds it, Ctrl toggles it) and a double click plays its first item
 (D-086, below); `row_at` still answers the *item* at a point, none on a header. The wheel
-moves three rows a notch; a press on the scrollbar grabs the thumb where it was taken hold of (or
-jumps to the pointer off it) and the drag follows the pointer through
-`scroll::offset_for_thumb`; a press that jumps the view reads the rows it jumped to there and then,
-so a scrollbar click with no drag leaves no blank rows. Both scroll paths clamp at the ends and ask
-for no repaint at them.
+moves three rows a notch. The scrollbar uses `scroll::BarPointer` (D-158). It preserves the
+thumb's grab point and moves the playlist in f64 logical pixels. A track press moves one page
+and repeats after 200 ms, then every 50 ms, while the pointer remains beyond the thumb in the
+direction pressed. The Win32 loop arms a one-shot timer for that deadline. Release, capture
+loss, deactivation or hiding ends the hold. Each moved page or drag step formats the incoming
+visible rows before repaint. The wheel and scrollbar both clamp at the ends.
 Arrow keys, Page Up/Down, Home and End move the focus by one item, a page of view rows or to the
 ends (headers are never focused, so Down steps over a header onto the next album), select it and
 scroll it whole into view, with the header above it when it is its album's first item (when the view

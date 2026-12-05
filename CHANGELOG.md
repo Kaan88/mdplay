@@ -18,6 +18,8 @@ No version has been released yet: rename this section when the first one is, and
 
 - Look > Shadows also controls the shadows on tooltips, text-field edit menus and the
   command palette (D-157). A setting of 0% hides them.
+- Pressing the playlist scrollbar track scrolls one page. Holding the press repeats after
+  200 ms and then every 50 ms until release or until the thumb reaches the press (D-158).
 
 - The Spectrum pane is now a visualizer of mdplay's own (D-140 to D-149): it analyses the audio
   heard itself, every sample once, after the DSP chain (foobar2000's stream) or before it (add the

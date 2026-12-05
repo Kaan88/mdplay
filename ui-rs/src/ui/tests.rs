@@ -1314,7 +1314,7 @@ fn the_wheel_over_the_playlist_scrolls_only_there() {
     let (x, y) = row_point(&a, 4);
     let (_, shown) = playlist::visible_rows(playlist_area(&a), 0.0);
     a.wheel(x, y, -1.0);
-    assert_eq!(a.playlist.scroll(), 3.0 * playlist::ROW_H);
+    assert_eq!(a.playlist.scroll(), f64::from(3.0 * playlist::ROW_H));
     assert!(a.playlist_keys);
     // The rows the notch brought in were read, not drawn blank.
     let (first, now) = playlist::visible_rows(playlist_area(&a), a.playlist.scroll());
@@ -1522,7 +1522,7 @@ fn a_key_that_scrolls_back_to_unchanged_focus_reads_the_selection_there() {
     assert!(a.playlist.is_selected(0));
     // Scroll far from the focused first row with the wheel, which reads only that window.
     a.wheel(x, y, -30.0);
-    assert!(a.playlist.scroll() > playlist::ROW_H * 5.0);
+    assert!(a.playlist.scroll() > f64::from(playlist::ROW_H * 5.0));
     // Up scrolls back to the sole selected and anchored row without selecting it again.
     assert!(a.key_down(VK_UP, Mods::NONE));
     assert!(queued(&a).is_empty());
@@ -1638,21 +1638,34 @@ fn a_dpi_change_reads_the_rows_that_came_into_view() {
 }
 
 #[test]
-fn a_press_on_the_scrollbar_track_reads_the_rows_it_jumped_to() {
+fn a_held_scrollbar_track_reads_each_page_and_stops_on_lost_press() {
     let mut a = app();
     fake_playlist(5_000);
     a.refresh();
     let r = playlist_area(&a);
-    // A press low in the track below the thumb jumps the view down without any drag.
+    // A press low in the track below the thumb pages without dragging.
     let (x, y) = ((r.right() - 4.0) as i32, (r.bottom() - 6.0) as i32);
     a.mouse_down(x, y);
-    assert!(a.playlist.scroll() > 0.0, "the press jumped the view");
-    let top = (a.playlist.scroll() / playlist::ROW_H).floor() as usize;
+    assert_eq!(a.playlist.scroll(), f64::from(r.h));
+    let top = (a.playlist.scroll() / f64::from(playlist::ROW_H)).ceil() as usize;
     assert!(
         !a.playlist.title(top).is_empty(),
         "row {top} was read on the press, not left blank"
     );
+    let due = a.scrollbar_deadline().expect("held track");
+    a.scrollbar_tick(due);
+    assert_eq!(a.playlist.scroll(), 2.0 * f64::from(r.h));
+    let row = (a.playlist.scroll() / f64::from(playlist::ROW_H)).ceil() as usize;
+    assert!(!a.playlist.title(row).is_empty(), "repeat reads row {row}");
+    assert!(queued(&a).is_empty(), "the press never selects a row");
+
+    let next = a.scrollbar_deadline().expect("held track repeats");
+    a.mouse_move(x, y, false);
+    assert!(a.scrollbar_deadline().is_none());
+    a.scrollbar_tick(next);
     a.mouse_up(x, y);
+    assert_eq!(a.playlist.scroll(), 2.0 * f64::from(r.h));
+    assert!(queued(&a).is_empty(), "a late release does nothing");
 }
 
 #[test]
@@ -1767,7 +1780,7 @@ fn down_steps_over_a_header_onto_the_next_album() {
     assert!(a.key_down(VK_DOWN, Mods::NONE));
     assert_eq!(queued(&a), ["PlSelect(10)"], "the header is stepped over");
     apply(&mut a);
-    assert_eq!(a.playlist.scroll(), 11.0 * playlist::ROW_H);
+    assert_eq!(a.playlist.scroll(), f64::from(11.0 * playlist::ROW_H));
     assert_eq!(
         a.playlist.row_kind_at(r, r.x + 40.0, r.y + 1.0),
         Some(playlist::rows::Row::Header(1)),
@@ -3015,7 +3028,7 @@ fn the_wheel_still_scrolls_the_playlist_while_editing() {
     a.enter_edit();
     let r = a.playlist_rect().expect("a playlist");
     a.wheel(r.cx() as i32, r.cy() as i32, -1.0);
-    assert_eq!(a.playlist.scroll(), 3.0 * playlist::ROW_H);
+    assert_eq!(a.playlist.scroll(), f64::from(3.0 * playlist::ROW_H));
 }
 
 #[test]
@@ -6498,7 +6511,7 @@ fn page_keys_move_the_view_a_page_of_rows_and_land_on_an_item() {
     // A page of rows, not a page of items: the headers in between moved the rows too.
     assert_eq!(
         a.playlist.scroll(),
-        page as f32 * playlist::ROW_H,
+        page as f64 * f64::from(playlist::ROW_H),
         "the view scrolled a page of rows"
     );
     // The focused row kept its place on screen, so the list moved a page under it.
@@ -6629,7 +6642,11 @@ fn a_new_track_follows_its_row_when_the_one_before_was_on_screen() {
     let was = a.playlist.scroll();
     fake::with(|h| h.pl_playing = 121);
     a.event(host::EV_NEW_TRACK, 0.0);
-    assert_eq!(a.playlist.scroll(), was + playlist::ROW_H, "one row on");
+    assert_eq!(
+        a.playlist.scroll(),
+        was + f64::from(playlist::ROW_H),
+        "one row on"
+    );
     assert!(a.playlist.item_rect(r, 121).is_some());
     // A track whose row is already whole, one row above, moves nothing at all.
     let was = a.playlist.scroll();
