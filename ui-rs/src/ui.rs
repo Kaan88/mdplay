@@ -1463,7 +1463,10 @@ impl App {
         // playlist switch): the release would move other items, or to another place. It ends.
         match kind {
             host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => {
-                self.cancel_scrollbar();
+                if self.playlist.scrollbar_cancel_hold() {
+                    self.pressed = Hit::None;
+                    self.dirty = true;
+                }
                 self.row_drag_cancel();
                 // The items moved or another playlist came: the order the arrow named is gone, and
                 // so is the reason a sort was refused (D-058). The sort's own reorder comes inside

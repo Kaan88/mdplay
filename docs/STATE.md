@@ -16,7 +16,9 @@ its decisions.
   and grouping presets, selection and queue marks, editing through foobar2000,
   internal reorder and file drops. The scrollbar uses the toolkit pointer, with
   f64 scroll offsets, hover and Windows-style track paging. Switches and count changes
-  cancel the hold. Navigation supersedes a pending track repeat (D-159).
+  cancel the hold. Navigation supersedes a pending track repeat (D-159). Idle hover is
+  rechecked after a row update, and a deferred metadata-only event preserves a valid
+  scrollbar press (D-160).
 - **Tabs and tools** (D-038, D-062 to D-066, D-080, D-131, D-132). Playlist and layout
   tab keyboard navigation, playlist management and a command palette that searches
   the main menu. Tooltips include the seek position.
@@ -43,7 +45,7 @@ its decisions.
 ## Verified on Windows
 
 Formatting and release Clippy with warnings denied passed in both Rust workspaces. The
-component passed 1,310 Rust tests, and the mockup passed 354. The shim's pure
+component passed 1,312 Rust tests, and the mockup passed 355. The shim's pure
 tests, MSBuild x64 Release package and DLL import check passed. No pin or
 dependency changes. The shadow endpoint, track paging and Win32 timer tests each
 failed at their expected assertion in a reversion probe. Each of the 256 baseline
@@ -62,10 +64,9 @@ the default 60%. The differences are in `look-colour*`, `look-picker-edit-menu`,
 `playlist-scrollbar-hover` shows the wide thumb under hover.
 `playlist-scrollbar-track-repeat` shows the visible rows after the first page and
 one repeat. All changed and added shots were reviewed. The previous 100% Look
-dialog shot and the existing playlist thumb-drag shot matched main. All 260
-shots were pixel-identical before and after the review when rendered in the same
-environment. The three palette checkmark differences against the earlier archive
-also appeared in the freshly rendered pre-review shots.
+dialog shot and the existing playlist thumb-drag shot matched main. All 260 old
+shots match the pre-fix branch. `playlist-scrollbar-hover-after-append` shows the
+wide thumb under a stationary pointer after an appended track.
 
 A posted-message testbed with 100,000 tracks and 25,000 groups moved exactly
 365.9 logical px per page. The first repeat frame arrived 204 ms after the first
@@ -76,6 +77,10 @@ testbed also handled 20 posted thumb moves from top to bottom. Review tests cove
 same-count playlist switches, clear and refill, group-row changes, mockup deactivation,
 popup hover, and wheel and keyboard interruption. The test timer registry confirms the
 Win32 kill path removes the registration, including when a held timer is cancelled.
+The follow-up tests cover hover during a same-count event, append and disappearing
+or returning bar. They also deliver events after a borrow and verify that structural
+changes subsume metadata in both arrival orders. All seven reversion probes failed
+at their expected assertions.
 
 ## Budgets
 
@@ -119,12 +124,17 @@ before review and 0.91 / 0.92 ms after. At 150% they were 2.02 / 2.00 ms before
 and 1.97 / 1.97 ms after. The stopped shot took 0.84 ms before and 0.83 ms after.
 The 150% scale shot took 1.85 ms on both runs.
 
+For D-160, both 100,000-item testbeds used 0 ms CPU in each 60 s stopped and
+minimized sample and closed cleanly. Shim `ui_init` was 28.26 / 27.16 ms and
+stopped private memory was 15.89 / 15.28 MiB before / after. The DLL grew by
+2,048 bytes. Headless paging and dragging medians were 1.08 / 1.00 ms at 100%
+and 2.03 / 2.17 ms at 150%. The first-paint trace was outside this recheck.
+
 ## Open items
 
 - Latch scrollbar cancellation when capture or focus is lost during a re-entrant host call.
 - Record the scrollbar deadline as armed after `SetTimer` succeeds.
 - Set the neutral shadow multiplier before the visualizer-only paint returns early.
-
 - If foobar2000 returns a non-null `HICON` that `CopyIcon` refuses, the tray still needs
   the accent fallback. If the font warm-up starts painting glyphs, it must select
   Swash before doing so. The pin and tray review's measurements are in D-151 to D-156.

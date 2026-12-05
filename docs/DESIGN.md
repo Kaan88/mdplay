@@ -956,7 +956,10 @@ thumb's grab point and moves the playlist in f64 logical pixels. A track press m
 and repeats after 200 ms, then every 50 ms, while the pointer remains beyond the thumb in the
 direction pressed. The Win32 loop arms a one-shot timer for that deadline. Release, capture
 loss, deactivation or hiding ends the hold. A structural playlist event or a change in the
-track or row count invalidates a grab. A wheel scroll or playlist navigation key gives the
+track or row count invalidates a grab. Once the updated rows are loaded, the playlist
+rechecks the last idle pointer position against the current scrollbar. Deferred metadata-only
+changes retain their classification unless a structural playlist event is pending (D-160).
+A wheel scroll or playlist navigation key gives the
 new offset priority over the old track target. The press stays held until release, with
 repeat suspended for that press. Popup drawing clears underlying scrollbar hover. The
 keyboard-opened palette clears it on open, including if it closes before a frame is drawn.

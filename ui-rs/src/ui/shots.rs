@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 260] = [
+const NAMES: [&str; 261] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -48,6 +48,7 @@ const NAMES: [&str; 260] = [
     "playlist-scrollbar-drag",
     "playlist-scrollbar-hover",
     "playlist-scrollbar-track-repeat",
+    "playlist-scrollbar-hover-after-append",
     "playlist-selection",
     "playlist-tab",
     "playlist-columns",
@@ -1537,6 +1538,20 @@ fn render_every_shot() {
         samples(&mut drag, "dragging");
         a.mouse_up(x, bottom);
     }
+
+    // Appending a track keeps the thumb wide under a pointer that has not moved.
+    host(None);
+    active_playlist(40, &[2], 2, -1);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("playlist visible");
+    a.mouse_move((r.right() - 4.0) as i32, (r.y + 6.0) as i32, false);
+    active_playlist(41, &[2], 2, -1);
+    a.event(crate::host::EV_PLAYLIST, 0.0);
+    assert!(
+        a.playlist.scrollbar_hovered(),
+        "the pointer stayed over the updated bar"
+    );
+    shot("playlist-scrollbar-hover-after-append", &mut a);
 
     // A selection of three rows, one of them the focus, and the playing mark on another.
     host(Some((61.0, 245.0, false)));

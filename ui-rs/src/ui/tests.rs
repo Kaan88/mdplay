@@ -1669,6 +1669,49 @@ fn a_held_scrollbar_track_reads_each_page_and_stops_on_lost_press() {
 }
 
 #[test]
+fn playlist_updates_recheck_scrollbar_hover_without_a_pointer_move() {
+    let mut a = app();
+    fake_playlist(500);
+    a.refresh();
+    let r = playlist_area(&a);
+    let (x, y) = ((r.right() - 4.0) as i32, (r.y + 6.0) as i32);
+    a.mouse_move(x, y, false);
+    assert!(a.playlist.scrollbar_hovered());
+
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert!(
+        a.playlist.scrollbar_hovered(),
+        "a same-count structural event keeps valid idle hover"
+    );
+    fake_playlist(501);
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert!(
+        a.playlist.scrollbar_hovered(),
+        "adding a row keeps valid idle hover"
+    );
+
+    fake_playlist(1);
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert!(
+        !a.playlist.scrollbar_hovered(),
+        "a vanished bar cannot hover"
+    );
+    fake_playlist(500);
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert!(
+        a.playlist.scrollbar_hovered(),
+        "a returning bar sees the still pointer"
+    );
+
+    a.mouse_leave();
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert!(
+        !a.playlist.scrollbar_hovered(),
+        "the last point is gone after a leave"
+    );
+}
+
+#[test]
 fn changing_playlists_with_the_same_count_invalidates_a_held_track() {
     let mut a = app();
     fake_playlist(5_000);

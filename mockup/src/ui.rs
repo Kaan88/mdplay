@@ -813,8 +813,9 @@ impl App {
         }
         match kind {
             host::EV_PLAYLIST => {
-                if value != host::EV_PLAYLIST_INFO {
-                    self.cancel_scrollbar();
+                if value != host::EV_PLAYLIST_INFO && self.playlist.scrollbar_cancel_hold() {
+                    self.pressed = Hit::None;
+                    self.dirty = true;
                 }
                 self.playlist.invalidate();
             }

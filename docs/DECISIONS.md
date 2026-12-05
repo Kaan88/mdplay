@@ -3739,3 +3739,18 @@ the current thumb and pointer before each repeat. A viewport move initiated by t
 therefore keeps its offset when a stale timer message arrives.
 
 Would change it if the owner wants a held track to resume paging after explicit navigation.
+
+## D-160. Keep idle hover and retain deferred metadata-only events
+
+**2026-12-05.** Refines D-159. A playlist update cancels a held scrollbar press when
+it changes the playlist or row count. The updated bar is hit-tested against the last
+idle pointer position, so appending an item under a stationary pointer keeps the wide
+thumb where it still belongs. Leaving the viewport or transferring the pointer to a
+popup discards the position.
+
+The Win32 latches in the component and mockup distinguish structural from metadata-only
+playlist events. A structural event subsumes any pending metadata-only event. A metadata
+event delivered alone keeps the current grab, as it does on immediate delivery, as long
+as reloading the playlist leaves the row count unchanged.
+
+Would change it if the host reports a geometry change through a new event kind.

@@ -1253,8 +1253,9 @@ fn sync_timer() {
 type LatchBits = u16;
 const _: () = assert!(LATCHED.len() <= LatchBits::BITS as usize);
 
-const LATCHED: [(i32, f64); 9] = [
+const LATCHED: [(i32, f64); 10] = [
     (host::EV_PLAYLIST, 0.0),
+    (host::EV_PLAYLIST, host::EV_PLAYLIST_INFO),
     (host::EV_GROUPS, 0.0),
     (host::EV_SELECTION, 0.0),
     // Keep both callbacks if they arrived: the selection change can end a drag, then the focus
@@ -1269,14 +1270,13 @@ const LATCHED: [(i32, f64); 9] = [
     (host::EV_QUEUE, 0.0),
 ];
 
-/// Remembers an event the app could not take now. Selection focus has its own slot; other values
-/// are coalesced as before (in particular, a deferred playlist change counts as structural).
+/// Remembers an event the app could not take now. Metadata and focus each have their own slot.
 /// Kinds outside `LATCHED` only ask for a re-read, which the next refresh does anyway.
 fn latch(kind: i32, value: f64) {
-    let value = if kind == host::EV_SELECTION && value == host::EV_SELECTION_FOCUS {
-        value
-    } else {
-        0.0
+    let value = match kind {
+        host::EV_PLAYLIST if value == host::EV_PLAYLIST_INFO => value,
+        host::EV_SELECTION if value == host::EV_SELECTION_FOCUS => value,
+        _ => 0.0,
     };
     if let Some(k) = LATCHED.iter().position(|l| *l == (kind, value)) {
         PENDING_EVENTS.set(PENDING_EVENTS.get() | 1 << k);
@@ -1286,11 +1286,18 @@ fn latch(kind: i32, value: f64) {
 /// The latched events, each once, in `LATCHED` order; the latch is empty afterwards.
 fn take_latched() -> Vec<(i32, f64)> {
     let bits = PENDING_EVENTS.replace(0);
+    let mut playlist_delivered = false;
     LATCHED
         .iter()
         .enumerate()
-        .filter(|(k, _)| bits & 1 << k != 0)
-        .map(|(_, event)| *event)
+        .filter_map(|(k, &event)| {
+            if bits & 1 << k == 0 || (event.0 == host::EV_PLAYLIST && playlist_delivered) {
+                return None;
+            }
+            // The structural playlist event comes first and subsumes metadata.
+            playlist_delivered |= event.0 == host::EV_PLAYLIST;
+            Some(event)
+        })
         .collect()
 }
 
@@ -3982,7 +3989,15 @@ mod tests {
         for &(kind, value) in LATCHED.iter() {
             latch(kind, value);
         }
-        assert_eq!(take_latched(), LATCHED, "each kind once");
+        let expected: Vec<_> = LATCHED
+            .into_iter()
+            .filter(|&event| event != (host::EV_PLAYLIST, host::EV_PLAYLIST_INFO))
+            .collect();
+        assert_eq!(
+            take_latched(),
+            expected,
+            "each kind once, with structural changes first"
+        );
         assert!(take_latched().is_empty());
     }
 
@@ -4873,6 +4888,54 @@ mod tests {
         assert!(groups_asked() > 0, "the latched EV_GROUPS was delivered");
         assert!(take_latched().is_empty(), "and the latch is empty");
         APP.with(|a| *a.borrow_mut() = None);
+    }
+
+    #[test]
+    fn deferred_playlist_metadata_preserves_repeat_and_structural_changes_cancel_it() {
+        use crate::host::EV_PLAYLIST_INFO;
+
+        for (values, want) in [
+            (&[EV_PLAYLIST_INFO, EV_PLAYLIST_INFO][..], EV_PLAYLIST_INFO),
+            (&[EV_PLAYLIST_INFO, 0.0], 0.0),
+            (&[0.0, EV_PLAYLIST_INFO], 0.0),
+        ] {
+            take_latched();
+            install_app();
+            crate::host::fake::with(|h| h.pl.resize(500, "Track".into()));
+            let deadline = with_app(|a| {
+                a.refresh();
+                let r = a.playlist_rect().unwrap();
+                a.mouse_down((r.right() - 4.0) as i32, (r.bottom() - 6.0) as i32);
+                a.scrollbar_deadline().expect("track repeat is armed")
+            })
+            .unwrap();
+
+            APP.with(|slot| {
+                let _held = slot.borrow_mut();
+                for &value in values {
+                    event(host::EV_PLAYLIST, value);
+                }
+                deliver_latched(); // Still borrowed: retain the same classification.
+            });
+
+            let mut delivered = Vec::new();
+            deliver_latched_with(|a, kind, value| {
+                delivered.push((kind, value));
+                a.event(kind, value);
+            });
+            assert_eq!(delivered, [(host::EV_PLAYLIST, want)]);
+            let before = with_app(|a| a.playlist_scroll_for_test()).unwrap();
+            if want == EV_PLAYLIST_INFO {
+                assert_eq!(with_app(|a| a.scrollbar_deadline()), Some(Some(deadline)));
+                with_app(|a| a.scrollbar_tick(deadline));
+                assert!(with_app(|a| a.playlist_scroll_for_test()).unwrap() > before);
+            } else {
+                assert_eq!(with_app(|a| a.scrollbar_deadline()), Some(None));
+                with_app(|a| a.scrollbar_tick(deadline));
+                assert_eq!(with_app(|a| a.playlist_scroll_for_test()), Some(before));
+            }
+            assert!(take_latched().is_empty());
+        }
     }
 
     #[test]
