@@ -9,11 +9,13 @@
 // inside `MDP_TRY`.
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1264,6 +1266,11 @@ inline size_t tap_sample_capacity(double seconds, uint32_t rate, uint32_t channe
 constexpr size_t k_tap_heads = 4096;
 constexpr size_t k_tap_pcm_limit = (64u << 20) / sizeof(float);
 
+#ifdef MDPLAY_TAP_TEST_HOOK
+inline void (*tap_test_stop_before_wait)() = nullptr;
+inline void (*tap_test_before_notify)() = nullptr;
+#endif
+
 // Only the first active instance owns the writer end. Release in the DSP destructor publishes
 // its last write to the next owner, including the writer's non-atomic state.
 class tap_writer {
@@ -1389,6 +1396,8 @@ class tap_capture {
     enum state : uint64_t { off, ready, writing, stopping };
     static constexpr uint64_t state_mask = 3;
     std::atomic<uint64_t> life{off};
+    std::mutex completion_lock;
+    std::condition_variable completion;
     std::atomic<section*> first{nullptr};
     section* reader = nullptr;
     section* writer = nullptr;
@@ -1405,8 +1414,12 @@ class tap_capture {
     void finish_write(uint64_t ticket) {
         auto was = (ticket & ~state_mask) | writing;
         if (!life.compare_exchange_strong(was, ticket, std::memory_order_release, std::memory_order_relaxed)) {
+            std::lock_guard lock(completion_lock);
             life.store(ticket & ~state_mask, std::memory_order_release);
-            life.notify_one();
+#ifdef MDPLAY_TAP_TEST_HOOK
+            if (tap_test_before_notify) tap_test_before_notify();
+#endif
+            completion.notify_one();
         }
     }
 
@@ -1433,8 +1446,13 @@ public:
     void stop() {
         const auto generation = life.load(std::memory_order_relaxed) & ~state_mask;
         const auto closed = generation | stopping;
-        if ((life.exchange(closed, std::memory_order_acq_rel) & state_mask) == writing)
-            life.wait(closed, std::memory_order_acquire);
+        if ((life.exchange(closed, std::memory_order_acq_rel) & state_mask) == writing) {
+#ifdef MDPLAY_TAP_TEST_HOOK
+            if (tap_test_stop_before_wait) tap_test_stop_before_wait();
+#endif
+            std::unique_lock lock(completion_lock);
+            completion.wait(lock, [&] { return life.load(std::memory_order_acquire) != closed; });
+        }
         auto* head = reader ? reader : first.load(std::memory_order_relaxed);
         while (head) {
             auto* next = head->next.load(std::memory_order_relaxed);

@@ -8,7 +8,9 @@
 // check of their own. The art queue's newest-first order, its 16-job cap, the results table's
 // take-once rule and the id wrap each have one too.
 #include <cmath>
+#include <chrono>
 #include <limits>
+#define MDPLAY_TAP_TEST_HOOK
 #include "pure.h"
 #include "status_totals.h"
 #include "titleformat_cache.h"
@@ -1861,6 +1863,50 @@ static void check_tap_writer_replacement_after_interrupted_write() {
     owner.release(2);
 }
 
+static std::atomic<bool> tap_stop_entered{false}, tap_writer_published{false}, tap_notify_allowed{false};
+static void tap_test_stop_hook() {
+    tap_stop_entered.store(true, std::memory_order_release);
+    while (!tap_writer_published.load(std::memory_order_acquire)) std::this_thread::yield();
+}
+static void tap_test_notify_hook() {
+    tap_writer_published.store(true, std::memory_order_release);
+    while (!tap_notify_allowed.load(std::memory_order_acquire)) std::this_thread::yield();
+}
+static void check_tap_stop_waits_for_writer_notification() {
+    tap_capture capture;
+    capture.start(1);
+    std::atomic<bool> copying{false}, finish{false}, stopped{false};
+    struct delayed {
+        std::atomic<bool>& copying;
+        std::atomic<bool>& finish;
+        operator float() const {
+            copying.store(true, std::memory_order_release);
+            while (!finish.load(std::memory_order_acquire)) std::this_thread::yield();
+            throw 1;
+        }
+    } sample{copying, finish};
+    tap_head h;
+    h.rate = 44100;
+    h.channels = 1;
+    tap_test_stop_before_wait = tap_test_stop_hook;
+    tap_test_before_notify = tap_test_notify_hook;
+    std::thread writer([&] { try { capture.write(capture.ticket(), &sample, 1, h); } catch (...) {} });
+    while (!copying.load(std::memory_order_acquire)) std::this_thread::yield();
+    std::thread stopper([&] { capture.stop(); stopped.store(true, std::memory_order_release); });
+    while (!tap_stop_entered.load(std::memory_order_acquire)) std::this_thread::yield();
+    finish.store(true, std::memory_order_release);
+    while (!tap_writer_published.load(std::memory_order_acquire)) std::this_thread::yield();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    while (!stopped.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < until)
+        std::this_thread::yield();
+    CHECK(!stopped.load(std::memory_order_acquire));
+    tap_notify_allowed.store(true, std::memory_order_release);
+    writer.join();
+    stopper.join();
+    tap_test_stop_before_wait = nullptr;
+    tap_test_before_notify = nullptr;
+}
+
 // ---- editing the playlist (D-085) ----
 static void check_select_playlist_mode() {
     constexpr size_t no_playlist = std::numeric_limits<size_t>::max();
@@ -2039,6 +2085,7 @@ int main() {
     check_tap_spill_recovers_without_new_epoch();
     check_tap_stop_during_write();
     check_tap_writer_replacement_after_interrupted_write();
+    check_tap_stop_waits_for_writer_notification();
     check_mm_order();
     check_art();
     check_art_kinds();
