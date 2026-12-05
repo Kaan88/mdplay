@@ -1656,21 +1656,26 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   tries the segment boundary and catches up from there in ABI-sized pieces while the backlog is
   available. Later reads continue by sample index. A missing interval falls back to the newest
   0.2 s and marks a gap.
-- **The tap** (`tap.cpp`) passes audio through and is placed first by the owner. The main thread
-  arms capture with the device's configured buffer duration. The first active tap instance owns
+- **The tap** (`tap.cpp`) passes audio through and is placed first by the owner. Its v4 DSP entry
+  allows only an explicitly identified playback instance to capture; conversion and unknown
+  contexts stay passive. The main thread arms capture with the device's configured buffer
+  duration. The first active playback tap instance owns
   the writer and allocates PCM storage on its first chunk using the rate and channel count plus
   750 ms of headroom. A larger format or pressure from a deeper device queue opens a new section.
   The reader drains each sealed section in order and releases it. Further sections use the
   capacity learned for that capture. Across sections there is a 64 MiB limit on PCM storage.
-  The playback thread initializes only samples it copies. If a run hits the limit, the pane
-  uses the core stream. A new run or format can try again. At stop or tap removal the main
-  thread closes the capture generation and waits for an in-flight copy before freeing its
-  storage. A packet prepared for a previous generation is rejected.
+  The playback thread initializes only samples it copies. A format that needs more than the
+  cap falls back to the core stream; a transient spill at the cap drops a chunk and retries as
+  the reader makes room. At stop or tap removal the main thread closes the capture generation
+  and waits for an in-flight copy and its notification before freeing its storage. A packet
+  prepared for a previous generation is rejected.
 - Each published chunk carries its track identity, run, time in that run, format and ReplayGain
-  scale. The DSP requests track-end markers to distinguish consecutive plays of the same file.
+  scale. A shared track handle keeps the identity alive until the head is consumed. The DSP
+  requests track-end markers to distinguish consecutive plays of the same file.
   The reader discards obsolete heads and holds each current chunk until playback reaches it.
   It refreshes the flush epoch for each head. For closely spaced seeks it waits for the stream
-  clock to confirm the new position before anchoring the latest flush. An output clock reset
+  clock to confirm the new position and requires a flush newer than the latest seek notification
+  before anchoring it. An ambiguous earlier flush stays on the core stream. An output clock reset
   independently invalidates the tap clock. A fresh DSP can use the new stream origin. A retained
   run or mid-track rebuild uses the output frontier, allowing for one in-flight chunk. Sustained
   clock drift with DSPs after the tap sends that run to the core stream.
@@ -1788,8 +1793,9 @@ suppresses the repeated click within the shell's double-click interval.
 
 `win/notify_icon.rs` owns the toolkit's `Tray` on the main thread. The shim loads the
 foobar2000 icon there and transfers the owned `HICON` to mdplay's maker thread. The toolkit
-copies it in `Tray::from_hicon` and mdplay releases the original. If the host gives no icon,
-the maker calls `Tray::new_within` with the fallback image. Both initial shell waits are
+copies it in `Tray::from_hicon` and mdplay releases the original. If the host gives no icon or
+native icon creation fails without a timeout, the maker calls `Tray::new_within` with the
+fallback image. Both initial shell waits are
 bounded at one second. The maker posts its result to the window so ordinary window events
 can return promptly. A request to hide can wait up to a second for that result, then
 minimizes if the icon is unavailable. Dropping an icon can wait on the toolkit's worker,
@@ -1801,6 +1807,7 @@ reads `Tray::is_shown`, drops a lost tray and restores a window hidden to it. A 
 starts a 10 s delay before the next event can retry. mdplay's own `TaskbarCreated`
 handler retries immediately when the tray is missing. During creation it records the broadcast
 on the pending attempt. If that attempt fails, the next sync retries immediately once (D-155).
+The retry does not add a second hide wait after the pending attempt has already failed.
 A shell that never answers can keep a timed-out toolkit thread alive until the process exits
 (D-152).
 

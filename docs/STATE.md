@@ -1,6 +1,6 @@
 # State
 
-`mdplay-shadowscroll` includes `main` at `885bb13`. The x64 foobar2000 UI
+`mdplay-cleanup` is based on `main` at `84e67b1`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -49,7 +49,24 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Both Rust workspaces passed formatting, release Clippy with warnings denied,
+The cleanup branch passed release formatting, Clippy with warnings denied and
+tests in both Rust workspaces (1,346 UI and 357 mockup), the shim tests, the
+component build and its import check. The shot runner produced all 275 existing
+shots; no new visible state was added. A testbed probe observed playback DSP
+context flag 1; it was removed before the final build. Actual Converter use is
+still to be checked.
+
+Matched off-screen 10 s samples at `260df96` and after the later commits showed 0 ms CPU
+stopped and paused. Private memory was 14.9/15.0 MiB stopped and 21.7/22.0 MiB
+paused. Stopped minimized used 0 ms CPU and 18.7/18.6 MiB. Playing minimized
+used 47/141 ms CPU, so the short samples do not establish an idle comparison.
+The logged `ui_init` was 131.41/129.15 ms under the managed launch context;
+the span through first paint was not measured. At simulated 150% DPI the
+after-change overlay p95 was 5.55 ms for the edit menu and 4.25 ms for the
+palette; the picker median was 7.22 ms. No matched before-frame sample was
+collected for these changes.
+
+The earlier merge verification: both Rust workspaces passed formatting, release Clippy with warnings denied,
 and release tests (1,339 UI and 357 mockup). Shim, package build and import
 checks passed. All 275 shots match `c5a989f` pixel for pixel, and all 273 shots
 shared with the pre-merge branch still match.
