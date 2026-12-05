@@ -939,6 +939,7 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
     let b = a.geom().buttons[crate::theme::ToolItem::Next as usize];
     rest(&mut a, b.cx(), b.cy());
     shot("tip-button", &mut a);
+    check_shadow_sample(&mut a, "tooltip", (128, 108));
     check_toolkit_shadows(&mut a, "tip-button-no-shadow", shot);
     // A playlist's name its tab cuts off, whole under the tab.
     host(Some((61.0, 245.0, false)));
@@ -1106,6 +1107,39 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
         "the strip over the one playlist"
     );
     shot("playlist-single-tab", &mut a);
+}
+
+/// Sample the shadow just outside this overlay. Leave mdplay's other paint strengths
+/// alone so the reference pixels differ only by the toolkit overlay shadows.
+fn check_shadow_sample(a: &mut App, overlay: &str, (x, y): (usize, usize)) {
+    let index = (y * a.bmp.width as usize + x) * 4;
+    let pixel = |a: &App| -> [u8; 3] { a.bmp.pixels[index..index + 3].try_into().unwrap() };
+    let actual = pixel(a);
+    let applied = a.toolkit_shadow;
+
+    a.toolkit_shadow = 0.0;
+    render(a);
+    let background = pixel(a);
+    a.toolkit_shadow = 1.0;
+    render(a);
+    let full = pixel(a);
+    a.toolkit_shadow = applied;
+    render(a);
+
+    // Calculate the expected darkening from the reference pixels, without asking a
+    // painter to render at an expected scale of 60%.
+    assert!(
+        (0..3).any(|c| i16::from(background[c]) - i16::from(full[c]) >= 8),
+        "{overlay}: the sample must contain a visible shadow"
+    );
+    for c in 0..3 {
+        let full_darkening = f32::from(background[c]) - f32::from(full[c]);
+        let actual_darkening = f32::from(background[c]) - f32::from(actual[c]);
+        assert!(
+            (actual_darkening - 0.6 * full_darkening).abs() <= 1.0,
+            "{overlay}: one 60% multiplication in channel {c}, got {actual_darkening} from {full_darkening}"
+        );
+    }
 }
 
 /// Compare the actual Look row against the toolkit's zero and original scale. Force
@@ -2709,6 +2743,7 @@ fn render_every_shot() {
     a.choose(Choice::Look);
     open_accent_picker(&mut a);
     shot("look-colour", &mut a);
+    check_shadow_sample(&mut a, "colour picker", (592, 290));
     let picker = a
         .look_form
         .as_ref()
@@ -2796,6 +2831,7 @@ fn render_every_shot() {
     right_click_at(&mut a, c.right() - 20.0, c.cy(), false);
     assert!(a.look_text_menu.is_some());
     shot("look-row-edit-menu", &mut a);
+    check_shadow_sample(&mut a, "field edit menu", (802, 244));
 
     // A picker changed from incomplete text saves its draft on an outside press (D-075).
     for (scheme, name) in [
@@ -3294,6 +3330,7 @@ fn render_every_shot() {
     };
     let mut a = palette(&|_| {});
     shot("palette", &mut a);
+    check_shadow_sample(&mut a, "command palette", (872, 408));
     for ch in "play".chars() {
         a.char_in(ch);
     }
