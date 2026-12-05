@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include "pure.h"
+#include "drag_origin.h"
 #include "status_totals.h"
 #include "titleformat_cache.h"
 #include <cstdio>
@@ -1916,7 +1917,20 @@ static void check_remove_selected() {
     CHECK(pm.calls.empty() && copies == 0);
 }
 
+static int g_drag_origin_events = 0;
+
+void mdp_ui_event(int32_t kind, double value) {
+    CHECK(kind == MDP_EV_DRAG_ORIGIN && value == 0.0);
+    ++g_drag_origin_events;
+}
+
 static void check_drag_origin_callbacks() {
+    bool unchanged = true;
+    const auto find_origin = [] { return size_t{2}; };
+    CHECK(!invalidate_drag_origin(true, unchanged, 1, find_origin) && unchanged);
+    CHECK(invalidate_drag_origin(true, unchanged, 2, find_origin) && !unchanged);
+    CHECK(!invalidate_drag_origin(true, unchanged, 2, find_origin));
+
     struct FakeBase {
         enum : unsigned {
             flag_on_items_added = 1, flag_on_items_removed = 2, flag_on_items_reordered = 4,
@@ -1940,7 +1954,7 @@ static void check_drag_origin_callbacks() {
         int counts_changed = 0;
         Callbacks() : drag_playlist_events(32) {}
         void origin_changed(size_t pl) override {
-            invalidate_drag_origin(live, unchanged, pl, [&] {
+            notify_drag_origin_change(live, unchanged, pl, [&] {
                 ++lookups;
                 if (fail_lookup) throw std::runtime_error("no playlist manager");
                 return current;
@@ -1962,37 +1976,47 @@ static void check_drag_origin_callbacks() {
     };
     for (const auto& probe : probes) {
         Callbacks cb;
+        const int before = g_drag_origin_events;
         CHECK((cb.subscribed & probe.flag) != 0);
         if (cb.subscribed & probe.flag) {
             probe.notify(cb, 1);
             CHECK(cb.unchanged);
+            CHECK(g_drag_origin_events == before);
             probe.notify(cb, 2);
             CHECK(!cb.unchanged);
+            CHECK(g_drag_origin_events == before + 1);
             probe.notify(cb, 2);
+            CHECK(g_drag_origin_events == before + 1);
             CHECK(cb.lookups == 2);
             CHECK(cb.counts_changed == (probe.counts ? 3 : 0));
         }
     }
 
     Callbacks removed;
+    const int before_removal = g_drag_origin_events;
     CHECK((removed.subscribed & FakeBase::flag_on_playlists_removed) != 0);
     if (removed.subscribed & FakeBase::flag_on_playlists_removed) {
         removed.on_playlists_removed(0, 3, 2);
         CHECK(removed.unchanged);
+        CHECK(g_drag_origin_events == before_removal);
         removed.current = static_cast<size_t>(-1);
         removed.on_playlists_removed(0, 2, 1);
         CHECK(!removed.unchanged);
+        CHECK(g_drag_origin_events == before_removal + 1);
         CHECK(removed.counts_changed == 2);
     }
 
     Callbacks idle;
+    const int before_idle = g_drag_origin_events;
     idle.live = false;
     idle.on_items_reordered(2, nullptr, 0);
     CHECK(idle.unchanged && idle.lookups == 0);
+    CHECK(g_drag_origin_events == before_idle);
     Callbacks unresolved;
     unresolved.fail_lookup = true;
     unresolved.on_items_replaced(2, 0, 0);
     CHECK(!unresolved.unchanged);
+    CHECK(g_drag_origin_events == before_idle + 1);
 }
 
 static void check_remove_dragged() {

@@ -2,6 +2,7 @@
 #include "stdafx.h"
 #include "mdplay_abi.h"
 #include "pure.h"
+#include "drag_origin.h"
 #include "timing.h"
 #include "dui.h"
 #include "vis.h"
@@ -986,9 +987,9 @@ static drag_out g_drag;
 // A duplicate of a dragged handle could occupy the same index after an edit. Do not remove
 // by index after any structural change to the source playlist, even if the handles still match.
 static void drag_origin_changed(t_size pl) noexcept {
-	if (invalidate_drag_origin(g_drag.obj.is_valid(), g_drag.origin_unchanged, pl, [] {
+	notify_drag_origin_change(g_drag.obj.is_valid(), g_drag.origin_unchanged, pl, [] {
 		return playlist_manager_v5::get()->find_playlist_by_guid(g_drag.playlist);
-	})) mdp_ui_event(MDP_EV_DRAG_ORIGIN, 0);
+	});
 }
 
 // The clipboard's data object when foobar2000 can read items from it, else empty.
