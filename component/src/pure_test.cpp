@@ -1396,6 +1396,21 @@ static tap_action tap_route(const tap_clock& c, const tap_head& h, uintptr_t tra
 }
 
 static void check_tap_regressions() {
+    std::atomic<uint32_t> epochs{UINT32_MAX - 1};
+    CHECK(tap_next_epoch(epochs) == UINT32_MAX);
+    CHECK(tap_next_epoch(epochs) == 1);
+    tap_clock wrap_clock;
+    wrap_clock.have = true;
+    wrap_clock.epoch = UINT32_MAX - 1;
+    wrap_clock.tracks = 1;
+    tap_head wrap_head;
+    wrap_head.track = 10;
+    wrap_head.epoch = UINT32_MAX;
+    CHECK(tap_route(wrap_clock, wrap_head, 10, 1, 1, 1) == tap_action::discard);
+    wrap_head.epoch = 1;
+    wrap_head.reason = k_tap_flush;
+    CHECK(tap_route(wrap_clock, wrap_head, 10, 1, 1, 1) == tap_action::anchor);
+
     bool keep = true;
     bool released = false;
     tap_select_after(-1, keep, [&] { released = true; });

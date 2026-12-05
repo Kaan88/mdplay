@@ -34,7 +34,7 @@ public:
     bool on_chunk(audio_chunk* chunk, abort_callback&) override {
         try {
             const auto track = get_cur_file();
-            if (m_run.file(reinterpret_cast<uintptr_t>(track.get_ptr()), [] { return ++g_epochs; })) {
+            if (m_run.file(reinterpret_cast<uintptr_t>(track.get_ptr()), [] { return tap_next_epoch(g_epochs); })) {
                 m_track = track;
                 m_have_gain = false;
             }
@@ -70,12 +70,12 @@ public:
     }
     void on_endofplayback(abort_callback&) override {}
     void on_endoftrack(abort_callback&) override {
-        m_run.end_track(++g_epochs);
+        m_run.end_track(tap_next_epoch(g_epochs));
         m_have_gain = false;
     }
     void flush() override {
         // The core can flush a freshly created chain before it has any track.
-        m_run.reset(++g_epochs, m_run.track != 0 ? k_tap_flush : k_tap_start);
+        m_run.reset(tap_next_epoch(g_epochs), m_run.track != 0 ? k_tap_flush : k_tap_start);
         if (m_run.reason == k_tap_flush && g_writer.owns(m_id)) publish_flush();
     }
     double get_latency() override { return 0; }
@@ -86,7 +86,7 @@ private:
         m_sent_flush = m_run.epoch;
         g_tap_flush.store(m_sent_flush, std::memory_order_release);
     }
-    const uint32_t m_id = ++g_epochs;
+    const uint32_t m_id = tap_next_epoch(g_epochs);
     tap_run m_run{m_id};
     uint32_t m_sent_flush = 0;
     metadb_handle_ptr m_track;

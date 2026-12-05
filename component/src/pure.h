@@ -1193,6 +1193,12 @@ enum tap_reason : uint32_t {
     k_tap_flush = 2,  // a flush (a seek)
 };
 
+inline uint32_t tap_next_epoch(std::atomic<uint32_t>& epochs) {
+    uint32_t next;
+    do { next = ++epochs; } while (next == 0);
+    return next;
+}
+
 // One chunk the tap copied: its place in the ring and in its run.
 struct tap_head {
     uint32_t epoch = 0;     // the run (changes with each start, track or flush)
@@ -1623,7 +1629,10 @@ inline tap_action tap_route_front(const tap_clock& c, const tap_head& h, uintptr
     const uint32_t flush = read_flush();
     const bool track_changed = c.tracks != tracks;
     const bool seek_pending = !track_changed && c.seeks != seeks;
-    if (seek_pending && flush != 0 && h.epoch < flush) return tap_action::discard;
+    // Live queued runs are separated by far fewer than half the sequence space.
+    const uint32_t behind = flush - h.epoch;
+    if (seek_pending && flush != 0 && behind != 0 && behind < 0x80000000u)
+        return tap_action::discard;
     if ((track_changed || seek_pending) && c.have && h.epoch == c.epoch) return tap_action::discard;
     if (h.track != track) return track_changed ? tap_action::discard : tap_action::wait;
     if (c.have && c.epoch == h.epoch) return c.rebase ? tap_action::anchor : tap_action::play;
