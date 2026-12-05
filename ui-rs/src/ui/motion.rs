@@ -154,6 +154,7 @@ impl App {
             self.seek_due,
             self.palette_next(),
             self.rename_next(),
+            self.tag_next(),
             self.name_next(),
             self.look_next(),
         ]
@@ -175,6 +176,7 @@ impl App {
         self.row_drag_frame();
         self.palette_frame(now);
         self.rename_frame(now);
+        self.tag_frame(now);
         self.name_frame(now);
         self.look_frame(now);
         self.caret_frame(now);

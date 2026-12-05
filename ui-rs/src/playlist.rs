@@ -80,13 +80,15 @@ fn columns_min() -> f32 {
     cols_min(&COLUMNS)
 }
 
-/// The width columns `cols` need before they are cut (D-170): what [`columns_min`] is for any
+/// The width columns `cols` need before they are cut (D-180): what [`columns_min`] is for any
 /// model, each flexible one at its minimum.
 fn cols_min<C: columns::HasWidth>(cols: &[C]) -> f32 {
-    let (fixed, flex) = cols.iter().fold((0.0f32, 0.0f32), |(f, n), c| match c.width() {
-        columns::Width::Fixed(w) => (f + w.max(0.0), n),
-        columns::Width::Flex(_) => (f, n + 1.0),
-    });
+    let (fixed, flex) = cols
+        .iter()
+        .fold((0.0f32, 0.0f32), |(f, n), c| match c.width() {
+            columns::Width::Fixed(w) => (f + w.max(0.0), n),
+            columns::Width::Flex(_) => (f, n + 1.0),
+        });
     fixed + flex * columns::FLEX_MIN + GUTTER
 }
 
@@ -200,13 +202,10 @@ pub struct Playlist {
     /// The column the playlist was last sorted by here and whether descending, drawn as an arrow
     /// in its header until the playlist's items change (D-058).
     sorted: Option<(usize, bool)>,
-    /// The columns drawn, in order (D-170): the model's shown ones.
+    /// The columns drawn, in order (D-180): the model's shown ones.
     cols: Vec<Col>,
     /// The scripts of the columns that have one, in order: what one row's format call takes.
     scripts: Vec<CString>,
-    /// Whether the rating columns draw stars: the play-count component's commands were found
-    /// (D-174). Plain text otherwise.
-    stars: bool,
 }
 
 impl Default for Playlist {
@@ -240,7 +239,6 @@ impl Default for Playlist {
             sorted: None,
             cols: Vec::new(),
             scripts: Vec::new(),
-            stars: false,
         }
         .with_columns(Columns::default().shown())
     }
@@ -775,7 +773,7 @@ impl Playlist {
         std::mem::replace(&mut self.sorted, sorted) != sorted
     }
 
-    /// The columns drawn, in order (D-170).
+    /// The columns drawn, in order (D-180).
     pub fn columns(&self) -> &[Col] {
         &self.cols
     }
@@ -785,7 +783,7 @@ impl Playlist {
         self
     }
 
-    /// Draws `cols` from now on (the model's shown columns, D-170). The cells are formatted
+    /// Draws `cols` from now on (the model's shown columns, D-180). The cells are formatted
     /// again only when the scripts changed (a width, an order of the same scripts or a name
     /// costs no host call: the cells are moved to their new places); the sort arrow follows its
     /// column by id. Returns whether anything drawn changed.
@@ -827,21 +825,12 @@ impl Playlist {
         let sorted_id = self
             .sorted
             .and_then(|(k, d)| self.cols.get(k).map(|c| (c.id.clone(), d)));
-        self.sorted = sorted_id.and_then(|(id, d)| cols.iter().position(|c| c.id == id).map(|k| (k, d)));
+        self.sorted =
+            sorted_id.and_then(|(id, d)| cols.iter().position(|c| c.id == id).map(|k| (k, d)));
         self.cols = cols;
         // The cover column's room depends on the columns' least width.
         self.groups_stale = true;
         true
-    }
-
-    /// Whether rating columns draw stars (the play-count component is there, D-174); whether
-    /// that changed.
-    pub fn set_stars(&mut self, on: bool) -> bool {
-        std::mem::replace(&mut self.stars, on) != on
-    }
-
-    pub fn stars(&self) -> bool {
-        self.stars
     }
 
     /// The Playing column's span among `spans`, when it is shown and not cut to nothing.
@@ -1831,7 +1820,7 @@ impl Playlist {
                 let bar = Rect::new(cells.x, row.y + 3.0, 3.0, (row.h - 6.0).max(0.0));
                 p.rbox(bar, 1.5, pal.accent);
             }
-            // In the Playing column, where it is shown (D-170); never over the cover column.
+            // In the Playing column, where it is shown (D-180); never over the cover column.
             if !skin.prototype
                 && let Some(&(sx, _)) = self.mark_span(spans)
             {
@@ -1860,11 +1849,6 @@ impl Playlist {
             let texts = self.cols.iter().zip(spans).filter(|(c, _)| c.has_script());
             for ((col, &(sx, sw)), cell) in texts.zip(cells) {
                 if sw <= 0.0 || cell.s.is_empty() {
-                    continue;
-                }
-                // Stars, with the play-count component there to set them (D-174).
-                if col.kind == Kind::Rating && self.stars {
-                    paint_stars(p, pal, Rect::new(sx, row.y, sw, row.h), stars_of(&cell.s));
                     continue;
                 }
                 let (face, color) = if skin.prototype {
@@ -1955,60 +1939,13 @@ const FOCUS: f32 = 0.55;
 /// number and the duration muted, the playing row's number in the accent and its title in the
 /// accent and semibold.
 fn cell_style(id: &str, playing: bool, pal: &Palette) -> (Face, Rgb) {
-    // By the stock column's id, wherever it now stands (D-170).
+    // By the stock column's id, wherever it now stands (D-180).
     match (id, playing) {
         ("track", true) => (Face::Ui, pal.accent),
         ("title", true) => (Face::Semibold, pal.accent),
         ("track", false) | ("duration", _) => (Face::Ui, pal.muted),
         _ => (Face::Ui, pal.text),
     }
-}
-
-/// The stars a rating cell's text gives: its first digit, 0 to 5 (anything else none).
-pub fn stars_of(text: &str) -> u8 {
-    match text.trim().chars().next().and_then(|c| c.to_digit(10)) {
-        Some(d) if d <= 5 => d as u8,
-        _ => 0,
-    }
-}
-
-/// The five stars' boxes in a rating cell `span` (D-174): `STAR` px squares from the padding.
-pub fn star_rects(span: Rect) -> [Rect; 5] {
-    std::array::from_fn(|k| {
-        Rect::new(
-            span.x + PAD + k as f32 * STAR,
-            span.cy() - STAR / 2.0,
-            STAR,
-            STAR,
-        )
-    })
-}
-
-/// A star's box in the rating cell.
-pub const STAR: f32 = 14.0;
-
-/// Five stars in a rating cell, the first `n` filled in the accent, the rest faint outlines' ink;
-/// cut to the cell.
-fn paint_stars(p: &mut Painter, pal: &Palette, span: Rect, n: u8) {
-    let old = p.clip(span);
-    for (k, r) in star_rects(span).iter().enumerate() {
-        let colour = if (k as u8) < n {
-            pal.accent
-        } else {
-            mix(pal.page, pal.muted, 0.45)
-        };
-        p.polygon(&star_points(r.cx(), r.cy(), 5.5), colour);
-    }
-    p.restore(old);
-}
-
-/// A five-pointed star's ten points about a centre, outer radius `r`, the first point up.
-fn star_points(cx: f32, cy: f32, r: f32) -> [(f32, f32); 10] {
-    std::array::from_fn(|k| {
-        let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
-        let rr = if k % 2 == 0 { r } else { r * 0.45 };
-        (cx + rr * a.cos(), cy + rr * a.sin())
-    })
 }
 
 /// A rounded row's box inside its columns: clear of the scrollbar's gutter, a pixel off its

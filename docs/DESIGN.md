@@ -845,7 +845,7 @@ that reads the host is
 `Playlist::load` (and `reveal`, which formats rows it scrolls into view), and painting reads what
 they read, so a paint never calls into foobar2000.
 
-**Columns.** The model is fixed and not stored: Default UI's stock five, Playing (24 px, the
+**Columns.** The default model is Default UI's stock five: Playing (24 px, the
 playing mark), Artist/album `[%album artist%][ - %album%]` (flex 1.0), Track no
 `$if(%tracknumber%,[%discnumber%.]%tracknumber%)` (60 px, right; nothing, not `?`, without a
 number, D-060), Title / track artist `%title%[ '//' %track artist%]` (flex 1.4; the `//` quoted, as foobar2000 otherwise reads a comment, D-058) and Duration
@@ -854,7 +854,10 @@ the row less the scrollbar gutter: the fixed ones their width, the rest shared b
 flexible one at least `FLEX_MIN` = 48 px, left to right, cut at the right edge and never negative.
 `columns::text_x` places a cell's text `PAD` = 6 px inside its span; right-aligned text that does
 not fit is laid out as left-aligned, so it is elided at its own right and never drawn over the
-column to its left. Both are pure, so a resize re-formats nothing.
+column to its left. Both are pure, so a resize re-formats nothing. D-180 gives the columns stable
+IDs. `App::new` reads widths and order from their own foobar2000 configuration key before the
+first load. The header and rows consume the same ordered spans, and the sort arrow follows its
+column ID after a move.
 
 **The column header** (D-058). `playlist::split_head` takes `HEAD_H` = 24 px off the top of the
 rows' area (under the tab strip or the edit band) when it has room for that and one row;
@@ -868,10 +871,27 @@ under a triangle at the middle of its top edge (up ascending). A press on a colu
 (win.rs's and the tests' one path) delivers the latched events, calls `mdp_host_pl_sort` (stable
 `sort_by_format_get_order`; an order already in place leaves no undo step; else one undo step and
 the reorder; -1 for `filter_reorder` or a refused reorder; a `sort` timing line), delivers again
-(the reorder's own `MDP_EV_PLAYLIST` came inside the call), then `sort_done` sets the arrow, or on a refusal `sort_note`, which the status bar
+(the reorder's own `MDP_EV_PLAYLIST` came inside the call), then `sort_done` sets the arrow, or on a refusal the playlist note, which the status bar
 shows until the next press or structural playlist change. A structural `MDP_EV_PLAYLIST` clears the
 arrow. A right press and release on the header opens its menu on `ctx` (`head_menu`, its own
 `MenuKey::Head`): Sort by <column> either way, Group by.
+
+**Header drags** (D-181). The nearest divider in the toolkit's four-pixel grip uses the
+horizontal resize cursor. Dragging shows an accent guide and releasing saves the width in logical
+pixels, clamped to 16–4000. A resized flexible column becomes fixed. A five-pixel movement of a
+title leaves the sort gesture and places a guide at the insertion gap. Release in the header
+saves the order. Escape, lost capture, and focus loss discard the current gesture.
+
+**F2 tag editing** (D-182, D-183). With the playlist focused, F2 opens the last editable cell's
+field on the focused row, or Title by default. Stock Title and Track no edit `title` and
+`tracknumber` respectively. The shim captures foobar2000 track handles and reads raw metadata
+from the focused track, or from the selection when it includes the focus. Every target must be
+a writable local file. The shared `FieldInput` handles caret and selection gestures, keys,
+clipboard, the edit menu and its deadlines. Mixed values show a placeholder. Only a changed
+draft submitted with Enter queues a write. Escape, a press outside, focus loss, and a structural
+playlist or selection change release the captured handles. The shim rechecks file attributes
+and submits a field-only filter to `metadb_io_v2::update_info_async`. Foobar2000 writes on its
+updater thread and reports the resulting metadata event to the playlist.
 
 **Groups.** The key and header script is the grouping's (D-059, `Grouping::script`): Artist /
 album by default, `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']'

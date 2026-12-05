@@ -770,7 +770,7 @@ pub unsafe extern "C" fn mdp_host_view_get(buf: *mut c_char, cap: i32) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_view_set(_value: *const c_char) {}
-/// The column model (D-170): not kept by the mockup, so every run shows the stock columns.
+/// The column model (D-180): not kept by the mockup, so every run shows the stock columns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_columns_get(buf: *mut c_char, cap: i32) -> i32 {
     if buf.is_null() || cap <= 0 {
@@ -782,11 +782,7 @@ pub unsafe extern "C" fn mdp_host_columns_get(buf: *mut c_char, cap: i32) -> i32
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_columns_set(_value: *const c_char) {}
 /// Every script compiles in the mockup.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mdp_host_tf_check(_script: *const c_char) -> i32 {
-    1
-}
-/// F2's tag edit (D-173): the mockup has no tags to write, so nothing is taken.
+/// F2's tag edit (D-182): the mockup has no tags to write, so nothing is taken.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_field_begin(
     _field: *const c_char,
@@ -809,15 +805,6 @@ pub unsafe extern "C" fn mdp_host_pl_field_commit(_value: *const c_char) -> i32 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_field_end() {}
-/// The rating column (D-174): no play-count component in the mockup.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mdp_host_rating_available() -> i32 {
-    0
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mdp_host_rating_set(_index: i32, _stars: i32) -> i32 {
-    0
-}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_log(text: *const c_char) {
     if let Some(t) = unsafe { text_of(text) } {

@@ -40,17 +40,12 @@ impl Playlist {
         let cells = self.text.get(&item)?;
         let row_y = self.row_y(rect, self.map().row_of(item));
         let playing = self.playing == Some(item);
-        let texts = self
-            .cols
-            .iter()
-            .zip(&spans)
-            .filter(|(c, _)| c.has_script());
+        let texts = self.cols.iter().zip(&spans).filter(|(c, _)| c.has_script());
         for (n, ((col, &(sx, sw)), cell)) in texts.zip(cells).enumerate() {
             if x < sx || x >= sx + sw {
                 continue;
             }
-            // Stars are never cut text (D-174).
-            if sw <= 0.0 || cell.s.is_empty() || (col.kind == Kind::Rating && self.stars) {
+            if sw <= 0.0 || cell.s.is_empty() {
                 return None;
             }
             let face = if skin.prototype {

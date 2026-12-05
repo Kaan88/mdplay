@@ -4030,3 +4030,36 @@ at 150% DPI and 60% Shadows. The p95 results were 5.63, 6.05, 5.79 and 5.69 ms.
 The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
+
+## D-180. Persist playlist column geometry by stable ID
+
+Completes the stored geometry described in D-058. The five shipped columns keep their existing
+scripts, widths and order on a fresh profile. Foobar2000's configuration stores column IDs and
+overrides in a dedicated text key. Grouping keeps its own configuration. The playlist uses the
+same spans for drawing, tips and header hit tests. Moving columns moves the cached cells and
+the sort indicator with them.
+
+## D-181. A divider sizes the column and a title drag moves it
+
+Completes the header gestures described in D-058. The resize grip takes precedence over sorting.
+Resize and reorder show guides while held, and save only on a changed release. A title drag
+starts after five logical pixels and drops at a gap chosen by the visible columns' midpoints.
+A release outside the header discards a reorder. Escape or a lost press abandons either gesture.
+The header and rows retain their shared layout model, including the art column and scrollbar.
+
+## D-182. Edit raw tags through foobar2000's metadata updater
+
+The focused row determines the target. If it is selected, the edit covers the selection.
+The clicked editable column determines the field, with Title as the keyboard default. Track no
+edits the raw track number. A direct tag expression can name its own field. Computed columns
+have no writable field. Use `metadb_io_v2::update_info_async` with a field-only filter and retain
+the original track handles through submission. The filter compares existing values first.
+Separate values with semicolon-space, as in Properties. An empty changed value removes the field.
+
+## D-183. Submit a tag draft only on Enter
+
+Keep the draft in the toolkit's `FieldInput` with the ordinary caret, selection, clipboard and
+edit menu behavior. An untouched value, including a mixed-value placeholder, schedules no write.
+Escape and loss of focus discard the draft, as do an outside press or a changed selection or
+playlist. The bridge refuses a selection containing a stream or read-only file and checks again
+on Enter. Foobar2000 handles errors that occur during its asynchronous write.

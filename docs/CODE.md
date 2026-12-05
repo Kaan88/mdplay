@@ -238,6 +238,10 @@ minimum, cells elided and the right columns cut; `playlist-grouped-150` `playlis
 150%; the column header (D-058 to D-060): `playlist-head-light` on Light, `playlist-head-150` at 150%
 sorted by Track no descending, `playlist-sorted-asc` and `-desc` a click and a second click on Title
 / track artist, `playlist-sort-locked` the status bar's note for a locked playlist,
+`playlist-column-width-guide` and `playlist-column-order-guide` the active drag guides at 150%,
+`playlist-columns-arranged` the saved width and order with the sort arrow on its original column,
+`playlist-tag-selected` the selected raw tag, `playlist-tag-menu` the toolkit's edit menu,
+`playlist-tag-mixed` the mixed selection placeholder, `playlist-tag-read-only` the refused edit,
 `playlist-head-menu` the header's menu with Group by open, `playlist-group-none`, `-album`,
 `-artist`, `-directory` and `-date` each preset over the six albums (Grouper's undated album a
 blank group by date), `playlist-streams` a radio playlist of made-up streams with no header band,

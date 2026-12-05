@@ -530,27 +530,20 @@ void    mdp_host_look_set(const char* value);               // called when a cho
 // ---- the playlist view's own choices (D-059): its grouping, as text, its own cfg_var ------------
 int32_t mdp_host_view_get(char* buf, int32_t cap);          // the stored text, "" when none
 void    mdp_host_view_set(const char* value);               // called when a choice changes
-// ---- the column model (D-170): the playlist's columns as text, its own cfg_var ------------------
+// ---- the column model (D-180): the playlist's columns as text, its own cfg_var ------------------
 int32_t mdp_host_columns_get(char* buf, int32_t cap);       // the stored text, "" when none
 void    mdp_host_columns_set(const char* value);            // called when a column changes
-// 1 when foobar2000 compiles `script`, else 0 (the column editor's check, D-172).
-int32_t mdp_host_tf_check(const char* script);
-// ---- F2's tag edit (D-173) -------------------------------------------------------------------
+// ---- F2's tag edit (D-182) -------------------------------------------------------------------
 // Takes the items an edit of `field` writes (the active playlist's selection when its focused item
-// is selected, else the focused item; streams left out) and answers how many, 0 for none, -1 on a
-// failure. `buf` gets their common value ("; " between a field's values), "" with *multiple 1
-// when the items' values differ. The items stay taken (as handles) until _end or the next _begin.
+// is selected, else the focused item) and answers how many, 0 for an empty or unwritable selection,
+// -1 on a failure. `buf` gets their common value ("; " between values), "" with *multiple 1 when
+// the items' values differ. The handles stay taken until commit, cancel or the next begin.
 int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32_t* multiple);
 // Writes `value` (split at "; " into values; empty removes the field) to the items taken, through
-// metadb_io_v2::update_info_async off the main thread: the items given, 0 none, -1 nothing taken.
+// metadb_io_v2::update_info_async after rechecking writability. Returns the number queued, 0 for an
+// unwritable selection and -1 on failure. Consumes the captured handles even when refused.
 int32_t mdp_host_pl_field_commit(const char* value);
 void    mdp_host_pl_field_end(void);
-// ---- the rating column (D-174): the play-count component's own context menu commands --------
-// 1 when a Rating command is offered for the active playlist's first item, 0 when not, -1 unknown
-// (no item to ask with).
-int32_t mdp_host_rating_available(void);
-// Runs the command rating item `index` `stars` (1..5; 0 the "<not set>" one): 1 when one ran.
-int32_t mdp_host_rating_set(int32_t index, int32_t stars);
 // The open (save 0) or save (save 1) dialog for a look file (D-042), modal over foobar2000's
 // window: the chosen path in UTF-8 and its length, 0 when cancelled, -1 on failure.
 int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap);

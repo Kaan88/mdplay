@@ -47,7 +47,7 @@ static cfg_string g_cfg_layout_presets(guid_cfg_layout_presets, "");
 // {5D0B7E21-8A4C-4F3E-B6D9-2C71E9A04F58}
 static const GUID guid_cfg_view = { 0x5d0b7e21, 0x8a4c, 0x4f3e, { 0xb6, 0xd9, 0x2c, 0x71, 0xe9, 0xa0, 0x4f, 0x58 } };
 static cfg_string g_cfg_view(guid_cfg_view, "");
-// The playlist's column model (D-170): its columns, widths, order and scripts as mdplay's text.
+// The playlist's column model (D-180): its columns, widths, order and scripts as mdplay's text.
 static const GUID guid_cfg_columns = { 0x9a3f61c2, 0x47d8, 0x4b0e, { 0x8e, 0x15, 0x3c, 0x92, 0xd7, 0x6a, 0x04, 0xb1 } };
 static cfg_string g_cfg_columns(guid_cfg_columns, "");
 
@@ -1792,33 +1792,35 @@ MDP_CATCH(-1)
 }
 void mdp_host_columns_set(const char* v) { MDP_TRY g_cfg_columns.set(v ? v : ""); MDP_CATCH_VOID
 }
-int32_t mdp_host_tf_check(const char* script) { MDP_TRY
-	if (!script) return 0;
-	titleformat_object::ptr obj;
-	return titleformat_compiler::get()->compile(obj, script) && obj.is_valid() ? 1 : 0;
-MDP_CATCH(0)
-}
-
-// ---- F2's tag edit (D-173) ----------------------------------------------------------------------
+// ---- F2's tag edit (D-182) ----------------------------------------------------------------------
 // The items F2 took and the field it edits, from its begin to its end: the handles, never indices,
 // so a playlist change in between writes to the items the edit started on.
 static metadb_handle_list g_field_items;
 static std::string g_field_name;
 
-// The field's values on one item, as Properties shows them: "; " between them.
-static std::string field_value(const metadb_handle_ptr& h, const char* field) {
-	std::string out;
+// Check the current file, since the cached stats can precede a change to its attributes.
+static bool field_writable(const metadb_handle_ptr& h) {
+	if (!h.is_valid() || filesystem::g_is_remote_or_unrecognized(h->get_path())) return false;
+	const auto stats = filesystem::g_get_stats2(h->get_path(), stats2_canWrite, fb2k::noAbort);
+	return stats.attrib_valid(t_filestats2::attr_readonly) && stats.can_write();
+}
+
+static bool field_values(const metadb_handle_ptr& h, const char* field, size_t cap,
+		std::vector<std::string>& out) {
 	metadb_info_container::ptr info = h->get_info_ref();
-	if (!info.is_valid()) return out;
+	if (!info.is_valid()) return false;
 	const file_info& fi = info->info();
 	const t_size idx = fi.meta_find(field);
-	if (idx == pfc::infinite_size) return out;
+	if (idx == pfc::infinite_size) return true;
 	const t_size n = fi.meta_enum_value_count(idx);
-	for (t_size k = 0; k < n && out.size() < 65536; ++k) {
-		if (k) out += "; ";
-		out += fi.meta_enum_value(idx, k);
+	size_t bytes = 0;
+	for (t_size k = 0; k < n; ++k) {
+		const std::string_view value(fi.meta_enum_value(idx, k));
+		bytes += value.size() + (k ? 2 : 0);
+		if (bytes >= cap || value.find_first_of("\r\n") != std::string_view::npos) return false;
+		out.emplace_back(value);
 	}
-	return out;
+	return true;
 }
 
 int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32_t* multiple) { MDP_TRY
@@ -1841,26 +1843,28 @@ int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32
 		metadb_handle_ptr h;
 		if (pm->activeplaylist_get_item_handle(h, focus) && h.is_valid()) items.add_item(h);
 	}
-	// A stream, or anything foobar2000 cannot open as a file, has no tags of its own to write.
-	metadb_handle_list keep;
-	for (t_size i = 0; i < items.get_count(); ++i) {
-		const metadb_handle_ptr& h = items[i];
-		if (h.is_valid() && !filesystem::g_is_remote_or_unrecognized(h->get_path())) keep.add_item(h);
-	}
-	// The first item's value, compared with each next one only until one differs.
-	std::string first;
+	// Refuse the whole selection when it includes an unwritable target.
+	std::vector<std::string> first;
 	bool differ = false;
-	for (t_size i = 0; i < keep.get_count() && !differ; ++i) {
-		std::string v = field_value(keep[i], field);
+	for (t_size i = 0; i < items.get_count(); ++i) {
+		if (!field_writable(items[i])) return 0;
+		std::vector<std::string> v;
+		if (!field_values(items[i], field, static_cast<size_t>(cap), v)) return -1;
 		if (i == 0) first = std::move(v);
-		else differ = v != first;
+		else differ |= v != first;
 	}
-	g_field_items = keep;
+	std::string shown;
+	if (!differ) {
+		for (size_t i = 0; i < first.size(); ++i) {
+			if (i) shown += "; ";
+			shown += first[i];
+		}
+	}
+	if (copy_out(shown.c_str(), shown.size(), buf, cap) < 0) return -1;
+	g_field_items = items;
 	g_field_name = field;
 	*multiple = differ ? 1 : 0;
-	const std::string shown = differ ? std::string() : first;
-	copy_out(shown.c_str(), utf8_cut(shown.c_str(), shown.size(), (size_t)(cap - 1)), buf, cap);
-	return (int32_t)keep.get_count();
+	return (int32_t)items.get_count();
 MDP_CATCH(-1)
 }
 
@@ -1885,14 +1889,21 @@ private:
 };
 
 int32_t mdp_host_pl_field_commit(const char* value) { MDP_TRY
-	if (!value || g_field_name.empty()) return -1;
-	const t_size n = g_field_items.get_count();
+	metadb_handle_list items = g_field_items;
+	std::string name = std::move(g_field_name);
+	g_field_items.remove_all();
+	g_field_name.clear();
+	if (!value || name.empty()) return -1;
+	const t_size n = items.get_count();
 	if (n == 0) return 0;
+	for (t_size i = 0; i < n; ++i) {
+		if (!field_writable(items[i])) return 0;
+	}
 	// foobar2000's updater writes off the main thread, with its own progress dialog shown only for
 	// a long write and its own report of the files it could not write (read-only, locked, a format
 	// that takes no tags).
-	auto filter = fb2k::service_new<field_filter>(g_field_name, split_values(value));
-	metadb_io_v2::get()->update_info_async(g_field_items, filter, core_api::get_main_window(),
+	auto filter = fb2k::service_new<field_filter>(std::move(name), split_values(value));
+	metadb_io_v2::get()->update_info_async(items, filter, core_api::get_main_window(),
 		metadb_io_v2::op_flag_delay_ui, nullptr);
 	return (int32_t)n;
 MDP_CATCH(-1)
@@ -1903,39 +1914,6 @@ void mdp_host_pl_field_end(void) { MDP_TRY
 MDP_CATCH_VOID
 }
 
-// ---- the rating column (D-174) ------------------------------------------------------------------
-// The play-count component's own Rating commands, found by name in the context menu foobar2000
-// builds for one item: mdplay writes no rating itself.
-static contextmenu_node* rating_node(service_ptr_t<contextmenu_manager>& m, t_size index, int32_t stars) {
-	auto pm = playlist_manager::get();
-	metadb_handle_ptr h;
-	if (!pm->activeplaylist_get_item_handle(h, index) || !h.is_valid()) return nullptr;
-	metadb_handle_list items;
-	items.add_item(h);
-	m = contextmenu_manager::g_create();
-	m->init_context(items, contextmenu_manager::flag_view_full);
-	return rating_command(m->get_root(), (int)stars);
-}
-int32_t mdp_host_rating_available(void) { MDP_TRY
-	if (!has_active_playlist()) return -1;
-	auto pm = playlist_manager::get();
-	if (pm->activeplaylist_get_item_count() == 0) return -1;
-	service_ptr_t<contextmenu_manager> m;
-	return rating_node(m, 0, 1) ? 1 : 0;
-MDP_CATCH(-1)
-}
-int32_t mdp_host_rating_set(int32_t index, int32_t stars) { MDP_TRY
-	if (index < 0 || stars < 0 || stars > 5 || !has_active_playlist()) return 0;
-	auto pm = playlist_manager::get();
-	if ((t_size)index >= pm->activeplaylist_get_item_count()) return 0;
-	service_ptr_t<contextmenu_manager> m;
-	contextmenu_node* node = rating_node(m, (t_size)index, stars);
-	if (!node) return 0;
-	// As ctx_run: the node's own execute, inside the guard, never the manager's noexcept one.
-	node->execute();
-	return 1;
-MDP_CATCH(0)
-}
 int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap) { MDP_TRY
 	pfc::string8 path;
 	const char* title = save ? "Save look file" : "Open look file";

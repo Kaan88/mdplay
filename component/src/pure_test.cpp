@@ -1927,54 +1927,6 @@ static void check_split_values() {
     CHECK(split_values("a; ; b; ") == (std::vector<std::string>{"a", "b"}));
 }
 
-static void check_rating_command() {
-    // foo_playcount's tree: Playback Statistics > Rating > 1..5, <not set>.
-    test_node r1, r2, r3, r4, r5, unset;
-    r1.name = "1"; r2.name = "2"; r3.name = "3"; r4.name = "4"; r5.name = "5";
-    unset.name = "<not set>";
-    test_node rating;
-    rating.type = k_sdk_group;
-    rating.name = "&Rating";
-    rating.children = {&r1, &r2, &r3, &r4, &r5, &unset};
-    test_node stats;
-    stats.type = k_sdk_group;
-    stats.name = "Playback Statistics";
-    test_node other;
-    other.name = "Mark as played";
-    stats.children = {&other, &rating};
-    test_node play;
-    play.name = "Play";
-    test_node root;
-    root.type = k_sdk_group;
-    root.children = {&play, &stats};
-    CHECK(rating_command(&root, 1) == &r1);
-    CHECK(rating_command(&root, 5) == &r5);
-    CHECK(rating_command(&root, 0) == &unset);
-    CHECK(rating_command(&root, 6) == nullptr);
-    CHECK(rating_command(&root, -1) == nullptr);
-    // A popup named Rating with no such child, before the real one, is passed over.
-    test_node empty_rating;
-    empty_rating.type = k_sdk_group;
-    empty_rating.name = "RATING";
-    test_node odd;
-    odd.name = "Five stars";
-    empty_rating.children = {&odd};
-    test_node root2;
-    root2.type = k_sdk_group;
-    root2.children = {&empty_rating, &stats};
-    CHECK(rating_command(&root2, 3) == &r3);
-    // No component: none; a command named "1" outside a Rating popup is not taken.
-    test_node lone;
-    lone.name = "1";
-    test_node root3;
-    root3.type = k_sdk_group;
-    root3.children = {&play, &lone};
-    CHECK(rating_command(&root3, 1) == nullptr);
-    CHECK(rating_command<test_node>(nullptr, 1) == nullptr);
-    // A command is never walked into.
-    CHECK(rating_command(&r1, 1) == nullptr);
-}
-
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -2026,7 +1978,6 @@ int main() {
     check_queue_marks();
     check_remove_selected();
     check_split_values();
-    check_rating_command();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

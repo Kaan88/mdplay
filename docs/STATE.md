@@ -1,6 +1,6 @@
 # State
 
-`mdplay-shadowscroll` includes `main` at `885bb13`. The x64 foobar2000 UI
+`mdplay-columns` includes `main` at `84e67b1`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -8,6 +8,15 @@ at `487c9bf8` and use Swash. The native UI uses `windows-sys` 0.61.2.
 See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
+
+- Playlist header dividers resize columns and title drags reorder them.
+  Widths and order persist by column ID. Sorting remains a click gesture
+  (D-180, D-181).
+- F2 edits the focused cell's raw tag on the selected tracks, or the focused
+  track alone when it is outside the selection. Enter submits through
+  foobar2000's asynchronous metadata updater. Escape, outside presses and
+  blur discard the draft. Read-only files are checked at open and submit
+  (D-182, D-183).
 
 - Playlists support virtual rows, groups, art, sorting, editing, selection and
   queue marks, tabs and a manager. The playlist's own Remove uses danger ink
@@ -49,13 +58,30 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Both Rust workspaces passed formatting, release Clippy with warnings denied,
-and release tests (1,339 UI and 357 mockup). Shim, package build and import
-checks passed. All 275 shots match `c5a989f` pixel for pixel, and all 273 shots
-shared with the pre-merge branch still match.
-Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
-differences are overlay shadows. Five new shots cover Shadows at zero and
-scrollbar hover and repeat.
+Both Rust workspaces passed fmt, release Clippy with warnings denied, and
+release tests (1,353 UI and 357 mockup). The SDK-free shim, component package
+and import checks passed. Each of the 14 new Rust tests and the shim's
+multi-value check failed with its corresponding change reverted in a test
+copy. The 275 existing shots are byte-identical to main. Seven new shots
+cover the two drag guides, the arranged columns, tag selection, the edit
+menu, mixed values and read-only refusal.
+
+On the isolated Windows testbed, posted drags persisted a 102 px Track no
+column and Title before Artist/album across restart. Only the focused
+disposable WAV changed on a single Unicode title submission, with its artist
+and album preserved. A batch submission changed exactly two selected WAVs,
+both with two tag values. WAV hashes stayed unchanged on unchanged Enter,
+Escape, outside click, focus loss and read-only refusal before or after F2.
+All testbeds were closed.
+
+The same 20,000-item playlist measured shim init at 39.49–46.72 ms on main
+and 27.90–37.97 ms with the feature. Stopped private memory was 16.0 and
+15.5 MiB, or 5.8 and 5.2 MiB over Default UI. Stopped CPU was 0 and 47 ms
+over 60 s. A repeat on the final package measured 40.17 ms init, 14.29 MiB
+private and 0 ms CPU over 60 s stopped. These init times exclude first paint.
+At 150% DPI the 100,000-row shot fixture's maximum paging or dragging paint
+was 3.35 ms before and 3.00 ms after. The seven new states painted in
+0.97–2.29 ms. Paint timings exclude the GDI blit.
 
 At 150% DPI and default Shadows, four separate 121-frame edit-menu runs gave
 5.63, 6.05, 5.79 and 5.69 ms p95. The slowest frame took 7.20 ms (D-178).
@@ -81,18 +107,10 @@ respectively. The `f784805` comparison measured 27.27 MiB and 14.21%.
 The D-166 testbed sampled 284–289 frames per two seconds of steady playback
 at a requested period of about 6.95 ms. The median interval was about 7 ms.
 
-Main's previous off-screen stopped smoke test measured 10.26 ms median shim
-`ui_init`, 0 ms CPU over 10 s and 12.72 MiB private memory. D-168 records the
-launch-context startup split and full-span overruns. The earlier 100,000-item
-scrollbar run measured 0 ms CPU over 60 s stopped or minimized and 27.16 ms shim
-init after D-174. On the merge, the off-screen 100,000-item testbed measured
-28.02 ms shim `ui_init` and zero CPU growth over 60 s stopped and 60 s minimized.
-Private memory was 15.64 and 15.61 MiB respectively. The posted paging and drag
-probe measured 206.29 ms to the first repeat and 61.32–64.37 ms thereafter.
-Paging and drag paints peaked at 1.88 ms and 1.53 ms. Posted minimize and hide
-messages cleared the held repeat. Both testbed runs closed cleanly.
-The overlay optimization runs on existing paints with a popup open and retains
-no extra buffers. D-151 to D-156 record toolkit and tray checks.
+D-168 records the startup split and full-span overruns in earlier runs.
+D-174's 100,000-item off-screen test measured 28.02 ms shim init and zero CPU
+growth over 60 s stopped and minimized. Its posted minimize and hide messages
+cleared the held scrollbar repeat. D-151 to D-156 record toolkit and tray checks.
 
 ## Open items
 
@@ -123,6 +141,6 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.
-- Column editing, group collapse, external row dragging, nested splits in
+- A column editor, group collapse, external row dragging, nested splits in
   tabs, repeat hosted elements and empty elements remain open. Locked playlists
   and native playlist dialogs retain the gaps in D-080 to D-088.

@@ -1,5 +1,5 @@
 //! The playlist view's columns (D-017): the shipped model, Default UI's stock five, the column
-//! model the owner edits (D-170: [`Columns`], kept as one text in its own configuration key), and
+//! model the owner edits (D-180: [`Columns`], kept as one text in its own configuration key), and
 //! the pure geometry that lays them out across a row. Nothing here calls the host or draws.
 //!
 //! Each column has a name the column header shows and a sort script a click on that header sorts
@@ -22,7 +22,7 @@ pub enum Cell {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
     Left,
-    /// Centred in its column (D-170); too wide, laid out as left-aligned text.
+    /// Centred in its column (D-180); too wide, laid out as left-aligned text.
     Center,
     Right,
 }
@@ -178,7 +178,7 @@ impl HasWidth for Col {
     }
 }
 
-// ---- the column model (D-170) ----
+// ---- the column model (D-180) ----
 
 /// The stored text's name, version and size at most; a longer text is read as the default.
 const NAME: &str = "mdplay-columns";
@@ -186,7 +186,7 @@ const VERSION: u32 = 1;
 pub const MAX_TEXT: usize = 64 * 1024;
 /// Columns kept at most; more in a stored text are left out.
 pub const MAX_COLUMNS: usize = 32;
-/// Text and rating columns shown at most: what one `pl_format_row` call takes
+/// Text columns shown at most: what one `pl_format_row` call takes
 /// (`MDP_ROW_SCRIPTS_MAX`). Shown columns past it are drawn as hidden.
 pub const MAX_SHOWN_TEXT: usize = 16;
 /// The narrowest a fixed column is made by a drag or a typed width, logical px.
@@ -195,11 +195,6 @@ pub const MIN_WIDTH: f32 = 16.0;
 pub const MAX_WIDTH: f32 = 4000.0;
 /// The ids of the stock five, in [`COLUMNS`]'s order.
 pub const STOCK_IDS: [&str; 5] = ["playing", "artist-album", "track", "title", "duration"];
-/// The rating column's id (D-174).
-pub const RATING_ID: &str = "rating";
-/// The rating column's script: foo_playcount's field, nothing when there is none.
-pub const RATING: &CStr = c"[%rating%]";
-
 /// What a column of the model shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -207,9 +202,6 @@ pub enum Kind {
     Playing,
     /// Its script's text.
     Text,
-    /// Stars from its script's number (1 to 5), set by a click through the play-count
-    /// component's own commands; plain text when that component is not installed (D-174).
-    Rating,
 }
 
 impl Kind {
@@ -217,7 +209,6 @@ impl Kind {
         match self {
             Kind::Playing => "playing",
             Kind::Text => "text",
-            Kind::Rating => "rating",
         }
     }
 }
@@ -264,20 +255,8 @@ pub fn cstring(s: &str) -> CString {
 }
 
 impl Col {
-    /// The stock column of id `id` (one of [`STOCK_IDS`] or [`RATING_ID`]), as shipped.
+    /// The stock column of id `id` (one of [`STOCK_IDS`]), as shipped.
     pub fn stock(id: &str) -> Option<Col> {
-        if id == RATING_ID {
-            return Some(Col {
-                id: RATING_ID.into(),
-                name: "Rating".into(),
-                kind: Kind::Rating,
-                script: RATING.into(),
-                sort: None,
-                width: Width::Fixed(84.0),
-                align: Align::Left,
-                shown: false,
-            });
-        }
         let k = STOCK_IDS.iter().position(|s| *s == id)?;
         let c = &COLUMNS[k];
         let (kind, script) = match c.cell {
@@ -325,12 +304,12 @@ impl Col {
         }
     }
 
-    /// Whether it has a script formatted for each row (text and rating columns).
+    /// Whether it has a script formatted for each row (text columns).
     pub fn has_script(&self) -> bool {
         self.kind != Kind::Playing
     }
 
-    /// The tag F2 edits in this column (D-173): the stock Title and Track no columns' own
+    /// The tag F2 edits in this column (D-182): the stock Title and Track no columns' own
     /// fields while their scripts are the stock ones, and for any other text column the field its
     /// script names when the script is one field alone (`%field%` or `[%field%]`) that is a tag
     /// (not a field foobar2000 makes up, such as `%length%` or `%path%`). None otherwise.
@@ -430,22 +409,16 @@ pub struct Columns {
 }
 
 impl Default for Columns {
-    /// The stock five, then the rating column hidden.
+    /// The stock five.
     fn default() -> Columns {
-        let mut cols: Vec<Col> = STOCK_IDS.iter().filter_map(|id| Col::stock(id)).collect();
-        cols.extend(Col::stock(RATING_ID));
         Columns {
-            cols,
+            cols: STOCK_IDS.iter().filter_map(|id| Col::stock(id)).collect(),
             extra: Vec::new(),
         }
     }
 }
 
 impl Columns {
-    pub fn all(&self) -> &[Col] {
-        &self.cols
-    }
-
     pub fn get(&self, id: &str) -> Option<&Col> {
         self.cols.iter().find(|c| c.id == id)
     }
@@ -476,18 +449,6 @@ impl Columns {
             .collect()
     }
 
-    /// Shows or hides column `id`; the last shown column is never hidden. True when it changed.
-    pub fn set_shown(&mut self, id: &str, on: bool) -> bool {
-        let shown = self.cols.iter().filter(|c| c.shown).count();
-        match self.get_mut(id) {
-            Some(c) if c.shown != on && (on || shown > 1) => {
-                c.shown = on;
-                true
-            }
-            _ => false,
-        }
-    }
-
     /// Moves column `id` to stand before shown column `gap` of the shown ones (`gap` past the
     /// last: after the last shown one), the hidden ones keeping their places among the rest.
     /// True when the order changed.
@@ -495,7 +456,9 @@ impl Columns {
         let Some(from) = self.index_of(id) else {
             return false;
         };
-        let shown: Vec<usize> = (0..self.cols.len()).filter(|&i| self.cols[i].shown).collect();
+        let shown: Vec<usize> = (0..self.cols.len())
+            .filter(|&i| self.cols[i].shown)
+            .collect();
         // Where in the whole list the gap is: before that shown column, or after the last one.
         let to = match shown.get(gap) {
             Some(&i) => i,
@@ -522,33 +485,6 @@ impl Columns {
         match self.get_mut(id) {
             Some(c) if c.width != w => {
                 c.width = w;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Adds a new column of the owner's after the last, shown; its id. None at [`MAX_COLUMNS`].
-    pub fn add(&mut self) -> Option<String> {
-        if self.cols.len() >= MAX_COLUMNS {
-            return None;
-        }
-        let id = (1..=MAX_COLUMNS)
-            .map(|n| format!("c{n}"))
-            .find(|id| self.get(id).is_none())?;
-        self.cols.push(Col::custom(&id));
-        Some(id)
-    }
-
-    /// Removes column `id`; the last column is never removed, and something always stays shown.
-    /// True when it went.
-    pub fn remove(&mut self, id: &str) -> bool {
-        match self.index_of(id) {
-            Some(i) if self.cols.len() > 1 => {
-                self.cols.remove(i);
-                if !self.cols.iter().any(|c| c.shown) {
-                    self.cols[0].shown = true;
-                }
                 true
             }
             _ => false,
@@ -638,7 +574,6 @@ impl Columns {
                 "name" => c.name = v.chars().take(256).collect(),
                 "kind" => match v.trim() {
                     "text" => c.kind = Kind::Text,
-                    "rating" => c.kind = Kind::Rating,
                     "playing" => c.kind = Kind::Playing,
                     _ => {}
                 },

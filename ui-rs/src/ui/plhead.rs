@@ -7,7 +7,29 @@ use super::edit::grouping_menu;
 use super::*;
 use crate::ctxmenu::{Entry, Level, Node as MenuNode};
 use crate::host::Sorted;
+use crate::playlist::columns::{MAX_WIDTH, MIN_WIDTH};
 use crate::playlist::view::Grouping;
+
+const REORDER_SLOP: f32 = 5.0;
+
+pub(super) enum HeadDrag {
+    Resize {
+        col: usize,
+        press_x: f32,
+        left: f32,
+        width: f32,
+    },
+    Reorder {
+        col: usize,
+        press_at: (f32, f32),
+        gap: Option<(usize, f32)>,
+        moved: bool,
+    },
+}
+
+fn resized_width(press_x: f32, width: f32, x: f32) -> f32 {
+    (width + x - press_x).round().clamp(MIN_WIDTH, MAX_WIDTH)
+}
 
 /// What the status bar says while a sort is refused, until the next press or playlist change.
 pub const LOCKED_NOTE: &str = "This playlist is locked: foobar2000 does not let it be sorted.";
@@ -24,7 +46,7 @@ pub(super) const CMD_GROUP: u32 = 100;
 /// caller hands the answer to [`App::sort_done`] only after this returns, so the arrow is set after
 /// the sort's own playlist event and that event does not take it away (D-058).
 /// `script` is the column's sort script as the app answered it ([`App::sort_script`]), None for a
-/// column that does not sort (D-170: the columns are the owner's, so the app is asked).
+/// column that does not sort (D-180).
 pub fn run_sort(
     script: Option<&std::ffi::CStr>,
     desc: bool,
@@ -57,7 +79,99 @@ impl App {
         Some(self.playlist.head_column_at(list, x))
     }
 
-    // ---- the left button: sorting ----
+    fn head_edge(&self, x: f32, y: f32) -> Option<(usize, f32, f32)> {
+        if !self.playlist_head_rect()?.contains(x, y) {
+            return None;
+        }
+        self.playlist
+            .spans(self.playlist_rect()?)
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, (_, w))| w > 0.0)
+            .filter(|&(_, (left, w))| (x - left - w).abs() <= mdshared_ui::table::EDGE_GRIP)
+            .min_by(|&(_, (a, aw)), &(_, (b, bw))| {
+                (x - a - aw).abs().total_cmp(&(x - b - bw).abs())
+            })
+            .map(|(col, (left, width))| (col, left, width))
+    }
+
+    pub(super) fn head_resize_cursor(&self, x: f32, y: f32) -> bool {
+        match self.head_drag {
+            Some(HeadDrag::Resize { .. }) => true,
+            Some(HeadDrag::Reorder { .. }) => false,
+            None => !self.editing && !self.popup_open() && self.head_edge(x, y).is_some(),
+        }
+    }
+
+    fn head_gap(&self, x: f32, y: f32) -> Option<(usize, f32)> {
+        let head = self.playlist_head_rect()?;
+        if !head.contains(x, y) {
+            return None;
+        }
+        let spans = self.playlist.spans(self.playlist_rect()?);
+        let mut cols = spans
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, (_, w))| w > 0.0)
+            .peekable();
+        let &(_, (first, _)) = cols.peek()?;
+        if x < first {
+            return None;
+        }
+        let mut last = None;
+        for (i, (left, w)) in cols {
+            if x < left + w / 2.0 {
+                return Some((i, left));
+            }
+            last = Some((i + 1, left + w));
+        }
+        last
+    }
+
+    pub(super) fn head_move(&mut self, x: f32, y: f32) -> bool {
+        let gap = if matches!(self.head_drag, Some(HeadDrag::Reorder { .. })) {
+            self.head_gap(x, y)
+        } else {
+            None
+        };
+        match &mut self.head_drag {
+            Some(HeadDrag::Resize { .. }) => self.dirty = true,
+            Some(HeadDrag::Reorder {
+                col,
+                press_at,
+                gap: target,
+                moved,
+            }) => {
+                *moved |= (x - press_at.0).abs().max((y - press_at.1).abs()) >= REORDER_SLOP;
+                if *moved {
+                    self.dirty |= self.head_press.take().is_some();
+                    let gap = gap.filter(|&(i, _)| i != *col && i != *col + 1);
+                    self.dirty |= *target != gap;
+                    *target = gap;
+                }
+            }
+            None => return false,
+        }
+        true
+    }
+
+    pub(super) fn head_drag_marker(&self) -> Option<f32> {
+        match self.head_drag.as_ref()? {
+            HeadDrag::Resize {
+                press_x,
+                left,
+                width,
+                ..
+            } => Some(left + resized_width(*press_x, *width, self.last_pointer.0)),
+            HeadDrag::Reorder { gap, .. } => gap.map(|(_, x)| x),
+        }
+    }
+
+    pub(super) fn head_cancel(&mut self) {
+        self.dirty |= self.head_press.take().is_some() | self.head_drag.take().is_some();
+    }
+
+    // ---- the left button: size, move or sort ----
 
     /// A press on the header: held on its column for the release. True when it was the header's.
     pub(super) fn head_mouse_down(&mut self, x: f32, y: f32) -> bool {
@@ -66,8 +180,26 @@ impl App {
         };
         // The list keys stay with the playlist, as a press on its rows gives them.
         self.playlist_keys = true;
-        self.head_press = col.filter(|c| self.sort_script(*c).is_some());
-        self.sort_note = None;
+        self.head_drag = if let Some((col, left, width)) = self.head_edge(x, y) {
+            Some(HeadDrag::Resize {
+                col,
+                press_x: x,
+                left,
+                width,
+            })
+        } else {
+            col.map(|col| HeadDrag::Reorder {
+                col,
+                press_at: (x, y),
+                gap: None,
+                moved: false,
+            })
+        };
+        self.head_press = col.filter(|c| {
+            !matches!(self.head_drag, Some(HeadDrag::Resize { .. }))
+                && self.sort_script(*c).is_some()
+        });
+        self.playlist_note = None;
         self.dirty = true;
         true
     }
@@ -75,8 +207,38 @@ impl App {
     /// The release of a header press: a sort when it is still over the column it was pressed on.
     /// True when there was a header press.
     pub(super) fn head_release(&mut self, x: f32, y: f32) -> bool {
+        if self.head_drag.is_some() {
+            self.head_move(x, y);
+        }
+        let drag = self.head_drag.take();
+        let change = match drag {
+            Some(HeadDrag::Resize {
+                col,
+                press_x,
+                width,
+                ..
+            }) if (x - press_x).abs() >= 1.0 => {
+                let id = &self.playlist.columns()[col].id;
+                self.columns.set_width(id, resized_width(press_x, width, x))
+            }
+            Some(HeadDrag::Reorder {
+                col,
+                gap: Some((gap, _)),
+                ..
+            }) => {
+                let id = &self.playlist.columns()[col].id;
+                self.columns.move_shown(id, gap)
+            }
+            _ => false,
+        };
+        if change {
+            self.playlist.set_columns(self.columns.shown());
+            host::columns_set(&self.columns.to_text());
+            self.reload_playlist();
+        }
         let Some(col) = self.head_press.take() else {
-            return false;
+            self.dirty |= drag.is_some();
+            return drag.is_some();
         };
         self.dirty = true;
         if self.head_at(x, y) == Some(Some(col)) {
@@ -114,9 +276,9 @@ impl App {
         match answer {
             Sorted::Done => {
                 self.playlist.set_sorted(Some((col, desc)));
-                self.sort_note = None;
+                self.playlist_note = None;
             }
-            Sorted::Locked => self.sort_note = Some(LOCKED_NOTE),
+            Sorted::Locked => self.playlist_note = Some(LOCKED_NOTE),
             Sorted::Nothing | Sorted::Failed => {}
         }
         self.dirty = true;
@@ -170,7 +332,9 @@ impl App {
     pub(super) fn head_menu_level(&self, col: Option<usize>) -> Level {
         let sortable = col.filter(|c| self.sort_script(*c).is_some());
         let cols = self.playlist.columns();
-        let name = sortable.and_then(|c| cols.get(c)).map_or("", |c| c.name.as_str());
+        let name = sortable
+            .and_then(|c| cols.get(c))
+            .map_or("", |c| c.name.as_str());
         let node = |label: String, enabled: bool, sep: bool, kind: Entry| MenuNode {
             label,
             hint: String::new(),

@@ -133,11 +133,10 @@ unsafe extern "C" {
     // The playlist view's own choices (D-059), its own cfg_var.
     fn mdp_host_view_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_view_set(value: *const c_char);
-    // The column model (D-170), its own cfg_var; a script checked for the column editor.
+    // The column model (D-180), its own cfg_var.
     fn mdp_host_columns_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_columns_set(value: *const c_char);
-    fn mdp_host_tf_check(script: *const c_char) -> i32;
-    // F2's tag edit (D-173): the items taken, their value, the write, the end.
+    // F2's tag edit (D-182): the items taken, their value, the write, the end.
     fn mdp_host_pl_field_begin(
         field: *const c_char,
         buf: *mut c_char,
@@ -146,9 +145,6 @@ unsafe extern "C" {
     ) -> i32;
     fn mdp_host_pl_field_commit(value: *const c_char) -> i32;
     fn mdp_host_pl_field_end();
-    // The rating column's commands (D-174): the play-count component's own.
-    fn mdp_host_rating_available() -> i32;
-    fn mdp_host_rating_set(index: i32, stars: i32) -> i32;
     // A look file's open or save dialog (D-042).
     fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32;
     // The saved layouts (D-070), their own cfg_var, and a layout file's dialog.
@@ -1526,7 +1522,7 @@ pub fn view_set(value: &str) {
     let s = c(value);
     unsafe { mdp_host_view_set(s.as_ptr()) }
 }
-/// The column model's stored text (D-170), empty when none; read one byte past the parser's
+/// The column model's stored text (D-180), empty when none; read one byte past the parser's
 /// limit, so a longer stored text is refused whole.
 pub fn columns_get() -> String {
     read_cap(crate::playlist::columns::MAX_TEXT + 2, |b, cap| unsafe {
@@ -1538,13 +1534,7 @@ pub fn columns_set(value: &str) {
     let s = c(value);
     unsafe { mdp_host_columns_set(s.as_ptr()) }
 }
-/// Whether foobar2000 compiles `script` (the column editor's check, D-172). Its own error text
-/// for a script that compiles but calls what does not exist comes in the formatted text.
-pub fn tf_check(script: &CStr) -> bool {
-    unsafe { mdp_host_tf_check(script.as_ptr()) == 1 }
-}
-
-/// What F2 found to edit (D-173): the value of the field over the items taken ("; " between a
+/// What F2 found to edit (D-182): the value of the field over the items taken ("; " between a
 /// field's values; empty when they differ), whether those items' values differ, and how many
 /// items can be written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1556,9 +1546,8 @@ pub struct FieldRead {
 /// The longest field value F2 reads, in bytes.
 pub const FIELD_MAX: usize = 64 * 1024;
 
-/// Takes the items F2 edits (the selection when the focus is in it, else the focused item;
-/// streams left out) and reads `field` over them. None when the shim failed; a count of 0 when
-/// nothing taken can be written. The items stay taken until [`pl_field_end`].
+/// Takes the selection when the focus is in it, else the focused item. A count of zero
+/// means an empty or unwritable selection. Commit and cancel both release the snapshot.
 pub fn pl_field_begin(field: &str) -> Option<FieldRead> {
     let f = c(field);
     let mut multiple = 0i32;
@@ -1589,23 +1578,6 @@ pub fn pl_field_commit(value: &str) -> i32 {
 /// Lets go of the items taken.
 pub fn pl_field_end() {
     unsafe { mdp_host_pl_field_end() }
-}
-/// Whether the play-count component's rating commands are there (D-174): None while there is no
-/// item to ask with.
-pub fn rating_available() -> Option<bool> {
-    match unsafe { mdp_host_rating_available() } {
-        1 => Some(true),
-        0 => Some(false),
-        _ => None,
-    }
-}
-/// Rates item `index` of the active playlist `stars` (1 to 5; 0 takes the rating away) through
-/// the component's own command; whether one ran.
-pub fn rating_set(index: usize, stars: u8) -> bool {
-    let Ok(i) = i32::try_from(index) else {
-        return false;
-    };
-    unsafe { mdp_host_rating_set(i, i32::from(stars.min(5))) == 1 }
 }
 /// The longest path [`look_file_dialog`] takes, in bytes: Windows' longest, as UTF-8.
 const MAX_PATH_TEXT: usize = 32767 * 3;
@@ -1718,19 +1690,15 @@ pub mod fake {
         pub pl_sort_answer: Option<i32>,
         /// The playlist view's stored text (D-059).
         pub view: String,
-        /// The column model's stored text (D-170).
+        /// The column model's stored text (D-180).
         pub columns: String,
-        /// Scripts the fake's compiler refuses (`tf_check`).
-        pub tf_bad: Vec<String>,
-        /// Per field, one value per item ("; " between values), for F2 (D-173); an item past the
+        /// Per field, one value per item ("; " between values), for F2 (D-182); an item past the
         /// end has none. Items in `fields_stream` are streams, never taken.
         pub fields: HashMap<String, Vec<String>>,
         pub fields_stream: Vec<usize>,
+        pub fields_read_only: Vec<usize>,
         /// The field and items F2 took, while taken.
         pub field_taken: Option<(String, Vec<usize>)>,
-        /// The play-count component is installed (D-174); each rating set, as (item, stars).
-        pub rating_ok: bool,
-        pub ratings: Vec<(i32, i32)>,
         /// Makes `pl_groups` answer -2: the groups are being built.
         pub pl_groups_pending: bool,
         /// Answered by `pl_groups` verbatim, to feed the view maps that make no sense.
@@ -3884,12 +3852,7 @@ pub mod fake {
             h.calls.push(format!("columns set {v}"));
         });
     }
-    pub unsafe fn mdp_host_tf_check(script: *const c_char) -> i32 {
-        // SAFETY: the wrapper passes a NUL-terminated string.
-        let s = unsafe { std::ffi::CStr::from_ptr(script) }.to_string_lossy();
-        with(|h| i32::from(!h.tf_bad.iter().any(|b| *b == s)))
-    }
-    /// The shim's rule: the selection when the focus is in it, else the focus; streams left out.
+    /// The shim's rule: take the whole selection or the focused row, and refuse unwritable items.
     pub unsafe fn mdp_host_pl_field_begin(
         field: *const c_char,
         buf: *mut c_char,
@@ -3904,12 +3867,18 @@ pub mod fake {
             let n = h.pl.len();
             let focus = usize::try_from(h.pl_focus).ok().filter(|&i| i < n);
             let sel = |i: usize| h.pl_selected.get(i).copied().unwrap_or(false);
-            let mut items: Vec<usize> = match focus {
+            let items: Vec<usize> = match focus {
                 Some(f) if sel(f) => (0..n).filter(|&i| sel(i)).collect(),
                 Some(f) => vec![f],
                 None => Vec::new(),
             };
-            items.retain(|i| !h.fields_stream.contains(i));
+            h.field_taken = None;
+            if items
+                .iter()
+                .any(|i| h.fields_stream.contains(i) || h.fields_read_only.contains(i))
+            {
+                return (Vec::new(), String::new(), false);
+            }
             let vals: Vec<String> = items
                 .iter()
                 .map(|&i| {
@@ -3922,7 +3891,9 @@ pub mod fake {
                 .collect();
             let differ = vals.windows(2).any(|w| w[0] != w[1]);
             h.calls.push(format!("field begin {f} {items:?}"));
-            h.field_taken = Some((f.clone(), items.clone()));
+            if !items.is_empty() {
+                h.field_taken = Some((f, items.clone()));
+            }
             (items, vals.first().cloned().unwrap_or_default(), differ)
         });
         // SAFETY: as above.
@@ -3939,9 +3910,15 @@ pub mod fake {
             .to_string_lossy()
             .into_owned();
         with(|h| {
-            let Some((f, items)) = h.field_taken.clone() else {
+            let Some((f, items)) = h.field_taken.take() else {
                 return -1;
             };
+            if items
+                .iter()
+                .any(|i| h.fields_stream.contains(i) || h.fields_read_only.contains(i))
+            {
+                return 0;
+            }
             h.calls.push(format!("field commit {f} {items:?} {v}"));
             let col = h.fields.entry(f).or_default();
             for &i in &items {
@@ -3959,26 +3936,6 @@ pub mod fake {
                 h.calls.push("field end".into());
             }
         });
-    }
-    pub unsafe fn mdp_host_rating_available() -> i32 {
-        with(|h| {
-            h.calls.push("rating available".into());
-            if h.pl.is_empty() {
-                -1
-            } else {
-                i32::from(h.rating_ok)
-            }
-        })
-    }
-    pub unsafe fn mdp_host_rating_set(index: i32, stars: i32) -> i32 {
-        with(|h| {
-            if !h.rating_ok || index < 0 || index as usize >= h.pl.len() {
-                return 0;
-            }
-            h.ratings.push((index, stars));
-            h.calls.push(format!("rating set {index} {stars}"));
-            1
-        })
     }
     pub unsafe fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32 {
         let s = with(|h| {
