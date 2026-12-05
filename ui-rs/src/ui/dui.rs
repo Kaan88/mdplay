@@ -456,10 +456,6 @@ pub fn tab_title(h: &Hosted, tab: &Tab) -> String {
 impl super::App {
     /// Brings what is hosted in line with the layout as it is drawn now (after each frame).
     pub fn dui_sync(&mut self) {
-        // The theme first, hosted slot or not: foobar2000 answers its UI configuration (its dark
-        // mode, colours and fonts, for every element and core dialog) from it (D-057). One
-        // comparison when nothing changed.
-        self.send_theme();
         // No hosted slot and nothing held: nothing more to do, not even a solve.
         if !self.dui.any() && !has_slot(self.lay.root()) {
             return;

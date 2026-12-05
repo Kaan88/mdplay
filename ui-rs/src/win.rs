@@ -2619,6 +2619,12 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             sync_window();
             None
         }
+        WM_DWMCOLORIZATIONCOLORCHANGED => {
+            let color = [(wp >> 16) as u8, (wp >> 8) as u8, wp as u8];
+            with_app(|a| a.colorization_changed(color));
+            sync_window();
+            None
+        }
         WM_GETMINMAXINFO => {
             unsafe {
                 let s = scale_of(hwnd);
@@ -4088,6 +4094,28 @@ mod tests {
         });
         APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
         crate::host::fake::with(|h| h.calls.clear());
+    }
+
+    #[test]
+    fn dwm_colorization_publishes_the_system_accent_before_paint() {
+        install_app();
+        let hwnd = std::ptr::null_mut();
+        let calls = || {
+            host::fake::with(|h| std::mem::take(&mut h.calls))
+                .into_iter()
+                .filter(|call| call.starts_with("dui_theme "))
+                .collect::<Vec<_>>()
+        };
+        with_app(|a| assert!(a.open_look_file("mdplay-look 1\nscheme dark\naccent theme\n")));
+        calls();
+        handle(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0xff445566, 0);
+        assert!(calls().is_empty(), "a theme accent ignores the desktop");
+        with_app(|a| assert!(a.open_look_file("mdplay-look 1\nscheme dark\naccent system\n")));
+        let before = calls();
+        handle(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0xffeeddcc, 0);
+        let after = calls();
+        assert_eq!(after.len(), 1);
+        assert_ne!(before, after);
     }
 
     #[test]

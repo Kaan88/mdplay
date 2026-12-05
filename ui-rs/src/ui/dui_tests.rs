@@ -527,8 +527,6 @@ fn the_theme_goes_to_the_shim_once_and_again_only_when_it_changes() {
     a.dui_sync();
     assert_eq!(themes(&dui_calls()), 0);
     a.resize(1100, 700, 2.0);
-    a.paint();
-    a.dui_sync();
     let calls = dui_calls();
     let t: Vec<&String> = calls
         .iter()
@@ -537,7 +535,7 @@ fn the_theme_goes_to_the_shim_once_and_again_only_when_it_changes() {
     assert_eq!(t.len(), 1, "{calls:?}");
     assert!(
         t[0].ends_with(" 26 24"),
-        "body and compact fonts follow the scale: {}",
+        "body and compact fonts follow the scale before a paint: {}",
         t[0]
     );
 }
@@ -552,7 +550,6 @@ fn hosted_elements_receive_the_current_look_in_light_and_dark() {
              accent #345678\ncolour.selection #456789\n"
         )));
         let accent = dui::hex(a.skin.pal.accent);
-        a.dui_sync();
         let calls = dui_calls();
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(

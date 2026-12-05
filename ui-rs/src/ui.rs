@@ -1056,6 +1056,9 @@ impl App {
         // A new size or scale moves the panes and their chips under a still pointer.
         self.edit_chip_refresh();
         self.dirty = true;
+        if rescaled {
+            self.send_theme();
+        }
     }
 
     pub fn bitmap(&self) -> &Bitmap {
