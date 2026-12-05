@@ -1236,8 +1236,8 @@ impl Playlist {
 
     /// Where a drop at height `y` lands, the height held inside the view (a drag above or below
     /// it drops at its first or last row on screen). On an item, before it in its upper half and
-    /// after it in its lower; on an album's header, before its first item; on the blank rows after
-    /// an album, after its last; below the rows, at the end. An empty playlist takes it at 0.
+    /// after it in its lower; on a header, before its first item, or after its last item in the
+    /// lower half of a collapsed header. Pad rows land after the album. An empty playlist takes it at 0.
     pub fn insert_at(&self, rect: Rect, y: f32) -> Option<Insert> {
         if self.count == 0 {
             return Some(Insert { to: 0, line: 0 });
@@ -1258,6 +1258,15 @@ impl Playlist {
                 to: i + 1,
                 line: r + 1,
             },
+            Some(header @ (Row::Header(_) | Row::Sub(_)))
+                if map.collapsed(header) && pos - r as f64 >= 0.5 =>
+            {
+                let (first, len) = map.header_items(header)?;
+                Insert {
+                    to: first + len,
+                    line: r + 1,
+                }
+            }
             Some(Row::Header(g)) | Some(Row::Sub(g)) => Insert {
                 to: map.group_start(g).unwrap_or(0),
                 line: r,

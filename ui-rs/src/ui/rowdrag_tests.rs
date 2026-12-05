@@ -839,3 +839,31 @@ fn the_marker_stays_right_of_the_covers_and_inside_the_view() {
         v.y + 1.5
     )));
 }
+
+#[test]
+fn explorer_can_drop_after_the_last_collapsed_group() {
+    let mut a = drag_app(8);
+    fake::with(|h| h.pl_keys = Some((0..8).map(|i| format!("Album {}", i / 4)).collect()));
+    a.event(host::EV_PLAYLIST, 0.0);
+    let r = rect(&a);
+    let last = (0..a.playlist.rows())
+        .find(|&row| {
+            let (x, y) = at_row(&a, row, 0.5);
+            a.playlist.row_kind_at(r, x as f32, y as f32) == Some(Row::Header(1))
+        })
+        .expect("the last album header");
+    let (_, y) = at_row(&a, last, 0.5);
+    let x = (r.x + 10.0) as i32;
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    assert_eq!(a.playlist.rows(), last + 1);
+
+    for (fraction, to, line) in [(0.25, 4, last), (0.75, 8, last + 1)] {
+        let (x, y) = at_row(&a, last, fraction);
+        assert!(a.files_drag_over(x, y));
+        assert_eq!(a.insert_marker(), Some(Insert { to, line }));
+        assert!(a.files_dropped(vec![r"C:\end.flac".into()], x, y));
+        assert_eq!(queued(&a), [format!(r#"PlAdd(["C:\\end.flac"], {to})"#)]);
+        a.pending.clear();
+    }
+}
