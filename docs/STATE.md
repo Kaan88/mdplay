@@ -104,8 +104,6 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
   re-entrant host call while track paging is held (`win.rs`).
 - Record the scrollbar repeat deadline as armed only after `SetTimer`
   succeeds (`win.rs`).
-- Set the neutral shadow multiplier before the visualizer-only paint returns
-  early.
 - Profile startup through first paint. `Gfx::new` dominates under the managed
   sandbox and the full span exceeded 50 ms in two of three `f904c6a` runs.
 - A Converter chain can claim the tap writer. Handle run epoch wraparound,

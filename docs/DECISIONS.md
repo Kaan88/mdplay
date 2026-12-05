@@ -4030,3 +4030,10 @@ at 150% DPI and 60% Shadows. The p95 results were 5.63, 6.05, 5.79 and 5.69 ms.
 The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
+
+## D-235. Start partial paints at the neutral shadow multiplier
+
+**2026-12-06.** Extends D-171. Set the toolkit shadow multiplier to 1 before
+choosing a full or partial paint. The borrowed multiplier is still restored on
+exit. A partial visualizer paint must not inherit another caller's multiplier.
+Would change if the toolkit makes the multiplier local to each painter.

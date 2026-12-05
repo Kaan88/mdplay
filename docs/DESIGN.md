@@ -274,7 +274,9 @@ prototype.
   number and title are in the accent, the title semibold (`playlist::cell_style`), with no ▶;
   numbers and durations are muted; the focus frame is at 55% and left off a selected row.
 - **Shadows** follow the Look setting when the saved look loads and when the open form
-  changes (D-171). Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
+  changes (D-171). Every paint starts at the neutral toolkit multiplier, including a
+  visualizer-only or seek-only paint, before applying the overlay setting (D-235).
+  Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
   strengths and the light-scheme factor where used. The painter applies the toolkit scale
   to the command palette, Look form, field edit menus and tooltips. The Look card passes
   a strength of 1 through 100%, and passes the full strength above 100% for imported settings
