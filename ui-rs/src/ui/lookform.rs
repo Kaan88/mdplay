@@ -10,6 +10,23 @@ use mdshared_ui::textfield::ContextAction;
 
 pub(super) type TextMenu = Cascade<ContextAction>;
 
+fn range_status(
+    result: &Result<(bool, Option<f32>), &'static str>,
+    applied: bool,
+) -> Option<(String, mdshared_ui::menu::ChipTone)> {
+    match result {
+        Err(message) => Some(((*message).to_owned(), mdshared_ui::menu::ChipTone::Error)),
+        Ok((_, clamped)) => clamped.map(|n| {
+            let message = if applied {
+                format!("Applied {n} (limit).")
+            } else {
+                format!("Will clamp to {n} when the range is valid.")
+            };
+            (message, mdshared_ui::menu::ChipTone::Warning)
+        }),
+    }
+}
+
 fn range_pair(id: u32) -> Option<(u32, u32)> {
     use crate::look::*;
     match id {
@@ -69,6 +86,23 @@ mod typed_range_tests {
     use super::*;
     use crate::look::*;
     use crate::spectrum::settings::VisSettings;
+
+    #[test]
+    fn a_clamped_draft_does_not_claim_to_have_been_applied() {
+        let clamped = Ok((true, Some(10.0)));
+        assert!(
+            range_status(&clamped, false)
+                .unwrap()
+                .0
+                .starts_with("Will clamp")
+        );
+        assert!(
+            range_status(&clamped, true)
+                .unwrap()
+                .0
+                .starts_with("Applied")
+        );
+    }
 
     #[test]
     fn endpoints_are_applied_and_round_trip_in_the_look() {
@@ -567,20 +601,12 @@ impl App {
                     }
                     let low_result = typed_vis_range(&mut next, low_id, &low).unwrap();
                     let high_result = typed_vis_range(&mut next, high_id, &high).unwrap();
-                    let status = |result: &Result<(bool, Option<f32>), &'static str>| match result {
-                        Err(message) => {
-                            Some(((*message).to_owned(), mdshared_ui::menu::ChipTone::Error))
-                        }
-                        Ok((_, clamped)) => clamped.map(|n| {
-                            (
-                                format!("Applied {n} (limit)."),
-                                mdshared_ui::menu::ChipTone::Warning,
-                            )
-                        }),
-                    };
-                    let (mut low_status, mut high_status) =
-                        (status(&low_result), status(&high_result));
-                    if low_result.is_ok() && high_result.is_ok() {
+                    let applied = low_result.is_ok() && high_result.is_ok();
+                    let (mut low_status, mut high_status) = (
+                        range_status(&low_result, applied),
+                        range_status(&high_result, applied),
+                    );
+                    if applied {
                         if self.look.vis != next {
                             self.look.vis = next;
                             host::look_set(&self.look.to_text());

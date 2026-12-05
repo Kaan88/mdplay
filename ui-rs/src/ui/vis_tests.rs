@@ -267,6 +267,43 @@ fn loading_a_look_clears_range_error_and_clamp_status() {
 }
 
 #[test]
+fn clamp_warning_waits_for_the_other_endpoint_to_be_valid() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_HIGH);
+    a.key_down(0x41, ctrl);
+    a.key_down(0x08, Mods::NONE);
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_LOW);
+    a.key_down(0x41, ctrl);
+    for ch in "-25".chars() {
+        a.char_in(ch);
+    }
+    a.paint();
+    let drawn = a.bitmap().pixels.clone();
+    a.look_form.as_mut().unwrap().set_status(
+        crate::look::ID_VIS_LOW,
+        Some((
+            "Will clamp to 10 when the range is valid.".into(),
+            mdshared_ui::menu::ChipTone::Warning,
+        )),
+    );
+    a.dirty = true;
+    a.paint();
+    assert_eq!(a.bitmap().pixels, drawn);
+}
+
+#[test]
 fn frequency_change_discards_spectrogram_history_and_pending_columns() {
     let mut a = playing(spectrum_layout());
     a.look.vis.mode = crate::spectrum::settings::Mode::Spectrogram;

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 281] = [
+const NAMES: [&str; 282] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -255,6 +255,7 @@ const NAMES: [&str; 281] = [
     "visualizer-range-fields",
     "visualizer-range-error",
     "visualizer-range-clamped",
+    "visualizer-range-pending-clamp",
     "spectrum-custom-range",
     "spectrum-above-nyquist",
     "spectrum-dense-bars",
@@ -4142,6 +4143,17 @@ fn render_every_shot() {
         .unwrap()
         .focus_row(crate::look::ID_VIS_SPEC_CEILING);
     shot("visualizer-range-clamped", &mut a);
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_HIGH);
+    a.key_down(0x41, ctrl);
+    a.key_down(0x08, Mods::NONE);
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_SPEC_CEILING);
+    shot("visualizer-range-pending-clamp", &mut a);
     let mut a = spectrum(
         &|_| {},
         &|s| {
