@@ -50,7 +50,7 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 ## Verification and budgets
 
 Both Rust workspaces passed formatting, release Clippy with warnings denied,
-and release tests (1,338 UI and 357 mockup). Shim, package build and import
+and release tests (1,339 UI and 357 mockup). Shim, package build and import
 checks passed. All 275 shots match `c5a989f` pixel for pixel, and all 273 shots
 shared with the pre-merge branch still match.
 Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
@@ -78,6 +78,8 @@ The tap ring's earlier playing-process private memory was 58.32 MiB at
 `1b97231` (D-166). The adaptive queue brought it down to 26.60 MiB at
 `b871719`. Matched moving-bar playback used 11.87% and 12.34% of one core
 respectively. The `f784805` comparison measured 27.27 MiB and 14.21%.
+The D-166 testbed sampled 284–289 frames per two seconds of steady playback
+at a requested period of about 6.95 ms. The median interval was about 7 ms.
 
 Main's previous off-screen stopped smoke test measured 10.26 ms median shim
 `ui_init`, 0 ms CPU over 10 s and 12.72 MiB private memory. D-168 records the

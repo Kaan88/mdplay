@@ -1322,16 +1322,43 @@ fn look_edit_menu_paint_uses_covered_shadow() {
     check_popup_covered_shadow(open_timed_look_edit_menu);
 }
 
+#[test]
+fn overlay_timing_selector_rejects_a_typo() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "ui::shots::overlay_paint_timings", "--nocapture"])
+        .env("MDPLAY_OVERLAY_TIMINGS", "edit_menu")
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "an unknown selector passed");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("unknown MDPLAY_OVERLAY_TIMINGS selector"),
+        "{error}"
+    );
+    assert!(
+        error.contains("1 (all), picker, tooltip, edit-menu, palette"),
+        "{error}"
+    );
+}
+
 /// Use an optimized build and an idle machine for this optional, off-screen benchmark.
 #[test]
 fn overlay_paint_timings() {
-    let Ok(selection) = std::env::var("MDPLAY_OVERLAY_TIMINGS") else {
+    let Some(selection) = std::env::var_os("MDPLAY_OVERLAY_TIMINGS") else {
         return;
     };
+    let selection = selection.to_string_lossy();
+    let overlays = ["picker", "tooltip", "edit-menu", "palette"];
+    assert!(
+        selection == "1" || overlays.contains(&selection.as_ref()),
+        "unknown MDPLAY_OVERLAY_TIMINGS selector {selection:?}. Valid selectors are 1 (all), {}",
+        overlays.join(", ")
+    );
 
+    let mut measured_frames = 0;
     let mut over_budget = Vec::new();
     for (w, h, dpi) in [(1100, 700, 1.0), (1650, 1050, 1.5)] {
-        for overlay in ["picker", "tooltip", "edit-menu", "palette"] {
+        for overlay in overlays {
             if selection != "1" && selection != overlay {
                 continue;
             }
@@ -1387,6 +1414,7 @@ fn overlay_paint_timings() {
                     let start = Instant::now();
                     a.paint_with_shadows(&shadow);
                     *ms = start.elapsed().as_secs_f64() * 1000.0;
+                    measured_frames += 1;
                 }
                 frames.sort_by(f64::total_cmp);
                 let [median, p95, max] = [frames[60], frames[114], frames[120]];
@@ -1407,6 +1435,11 @@ fn overlay_paint_timings() {
             }
         }
     }
+    assert!(
+        measured_frames > 0,
+        "MDPLAY_OVERLAY_TIMINGS={selection:?} measured zero frames. Valid selectors are 1 (all), {}",
+        overlays.join(", ")
+    );
     assert!(
         over_budget.is_empty(),
         "150% default Shadows exceeded the 8 ms paint budget: {}",
