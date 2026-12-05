@@ -130,6 +130,11 @@ impl App {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn caption_is_maximized(&self) -> bool {
+        self.maximized
+    }
+
     /// A caption button was clicked: Windows is asked to do what it says.
     pub(super) fn press_cap(&mut self, b: WinButton) {
         self.pending.push(Action::Window(b));

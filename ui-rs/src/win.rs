@@ -1917,6 +1917,25 @@ fn deliver_window_changes(hwnd: HWND) {
     }
 }
 
+fn install_startup_app(w: u32, h: u32, scale: f32) {
+    // App::new gets the client size and DPI directly. The maximize state comes
+    // from the WM_SIZE that Win32 can send before the app exists.
+    latch_window_change(|p| {
+        p.extent = None;
+        p.dpi = None;
+    });
+    APP.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let mut app = App::new(scale, w, h);
+        latch_window_change(|p| {
+            if let Some(maximized) = p.maximized.take() {
+                app.set_maximized(maximized);
+            }
+        });
+        *slot = Some(app);
+    });
+}
+
 pub fn create(hook: Option<HookProc>) -> isize {
     let entered = Instant::now();
     // The first text's font lookup on a worker, done by the first paint (D-046); `destroy`
@@ -1982,13 +2001,7 @@ pub fn create(hook: Option<HookProc>) -> isize {
 
         let (w, h) = client_size(hwnd);
         let window_shown = Instant::now();
-        // App::new reads the geometry already applied by Win32 before the app existed.
-        latch_window_change(|p| {
-            p.extent = None;
-            p.dpi = None;
-            p.maximized = None;
-        });
-        APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
+        install_startup_app(w, h, scale_of(hwnd));
         let state_loaded = Instant::now();
         // Tooltips wait the system's hover time (D-064).
         with_app(|a| a.set_tip_delay(hover_ms()));
@@ -4248,6 +4261,22 @@ mod tests {
         assert!(theme_calls().is_empty());
         sync_window();
         assert_eq!(theme_calls().len(), 1);
+        assert!(PENDING_WINDOW.get() == WindowChanges::EMPTY);
+    }
+
+    #[test]
+    fn a_maximized_restart_has_the_restore_caption_on_its_first_frame() {
+        host::fake::reset();
+        assert!(APP.with(|a| a.borrow().is_none()));
+        handle(std::ptr::null_mut(), WM_SIZE, SIZE_MAXIMIZED as WPARAM, 0);
+        assert_eq!(PENDING_WINDOW.get().maximized, Some(true));
+
+        install_startup_app(1100, 700, 1.5);
+        assert_eq!(with_app(|a| a.caption_is_maximized()), Some(true));
+        assert_eq!(
+            with_app(|a| (a.bitmap().width, a.bitmap().height)),
+            Some((1100, 700))
+        );
         assert!(PENDING_WINDOW.get() == WindowChanges::EMPTY);
     }
 
