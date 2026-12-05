@@ -14,8 +14,51 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 No version has been released yet: rename this section when the first one is, and start a new empty
 `## Unreleased` above it.
 
+### Fixed
+
+- Brief tap fallbacks no longer flash a source note or reset analysis on each source change.
+  The note for a tap later in the chain explains the risk to gapless playback.
+- The visualizer keeps reading after DSP while the tap resynchronizes on a repeat, restart,
+  seek, output change or return to the pane. Tap PCM storage is capped at 64 MiB.
+- The visualizer tap sizes its PCM queue to the device buffer and input format. It grows
+  when the device needs more queued audio and frees the buffer when capture ends.
+- The visualizer resynchronizes the tap after seeks, gapless transitions and DSP edits. It
+  captures from playback start, handles 8-channel 192 kHz input, and follows ReplayGain changes.
+- The loudness meter uses unit weight for 7.1 rear channels. Spectrogram resizes discard queued
+  columns at the previous height. Frame pacing follows the window's monitor when it moves.
+- The Tilt menu identifies zero tilt as flat for pink noise.
+
 ### Changed
 
+- Look > Shadows also controls the shadows on tooltips, text-field edit menus and the
+  command palette (D-171). A setting of 0% hides them.
+- Opening the Look colour picker at fractional Shadows skips shadow work covered by
+  the picker card, keeping the default 150% paint within budget (D-175).
+- Field edit menus and the command palette blend fractional shadows using the fast
+  stock shadow pass, with the same visible pixels (D-176).
+- Pressing the playlist scrollbar track scrolls one page. Holding the press repeats after
+  200 ms and then every 50 ms until release or until the thumb reaches the press (D-172).
+  Changing playlists or row counts cancels the hold. Wheel and keyboard scrolling stop
+  the current repeat, and opening the command palette clears scrollbar hover (D-173).
+  Playlist updates recheck hover under a stationary pointer, and a deferred metadata-only
+  update keeps the current scrollbar press when the rows still fit the same geometry (D-174).
+
+- Keep album art frosted at the lower corners of a tab card with the Side backdrop.
+- Clear old validation errors when an unchanged automatic tab title is accepted, including long hosted titles.
+
+- Corrected antialiased card edges and kept the layout-edit banner opaque over a backdrop.
+- Accepting an unchanged automatic tab title no longer creates a name override or undo step.
+
+- Name fields support undo and redo; the playlist menu draws Remove in the danger color.
+- Rounded card corners stay smooth over a translucent backdrop, including their shadows.
+
+- The Spectrum pane is now a visualizer of mdplay's own (D-140 to D-149): it analyses the audio
+  heard itself, every sample once, after the DSP chain (foobar2000's stream) or before it (add the
+  new "mdplay tap" DSP first in the chain). Its bars read each band's level in dBFS; a loudness
+  column (EBU R 128: momentary, short-term, integrated, LRA, DR or PSR and true peak, measured before
+  ReplayGain) takes the L and R meters' place; a spectrogram is a view of its own. It runs at the
+  display's rate, its frames aimed at the refresh, with a cap; a right click on the pane sets it, and
+  the settings are kept in the look. Saved layouts naming the Spectrum keep it.
 - The playlist tabs' and the playlist manager's right-click menu is Default UI's (D-080):
   Rename, Remove and Add new playlist, Move left and right, Save all playlists..., Save
   playlist..., Load playlist..., Restore (removed playlists, Clear history), Lock reordering, and

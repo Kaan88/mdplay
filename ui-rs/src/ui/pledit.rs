@@ -33,7 +33,7 @@ const VK_Z: u32 = 0x5A;
 /// Their ids sit above any the shim answers (those are a nonnegative `i32`).
 const OWN_BASE: u32 = 0xFFFF_FF00;
 const OWN_PLAY: u32 = OWN_BASE;
-const OWN_REMOVE: u32 = OWN_BASE + 1;
+pub(super) const OWN_REMOVE: u32 = OWN_BASE + 1;
 const OWN_CROP: u32 = OWN_BASE + 2;
 const OWN_CUT: u32 = OWN_BASE + 3;
 const OWN_COPY: u32 = OWN_BASE + 4;

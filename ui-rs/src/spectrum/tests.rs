@@ -1,4 +1,5 @@
 use super::*;
+use crate::vispro::signal;
 
 fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
@@ -36,40 +37,55 @@ fn a_magnitude_is_read_in_decibels_between_the_floor_and_the_top() {
     assert_eq!(meter_level(at(-60.0)), 0.0);
 }
 
-/// Half an FFT of 2048 at 44.1 kHz with one loud bin at `hz`, the rest at -90 dB.
-fn tone(hz: f32) -> Vec<f32> {
-    let mut bins = vec![10f32.powf(-90.0 / 20.0); 1024];
-    bins[(hz / (22_050.0 / 1024.0)) as usize] = 0.5;
-    bins
+/// The bars' heights an engine reads from `secs` of `samples` at `rate` (D-142's band power).
+fn bars_of(samples: &[f32], rate: u32) -> [f32; MAX_BARS] {
+    use crate::vispro::engine::{Config, Engine, Pcm};
+    let mut e = Engine::new(Config::default());
+    e.feed(&Pcm {
+        samples,
+        rate,
+        channels: 2,
+        mask: 3,
+        track: 1,
+        epoch: 1,
+        gap: false,
+        track_time: 0.0,
+    });
+    let o = e.output();
+    let mut out = [0.0; MAX_BARS];
+    bar_levels(&o.bands, &o.layout, FLOOR_DB, TOP_DB, 0.0, &mut out);
+    out
 }
 
 #[test]
 fn a_tone_lights_the_bar_of_its_frequency_and_no_other() {
-    let b = bands(&tone(1000.0), 44_100);
+    let b = bars_of(&signal::sine(44_100, 0.5, 1000.0, -18.0, 2), 44_100);
     let lit: Vec<usize> = (0..BANDS).filter(|i| b[*i] > 0.0).collect();
     assert!(!lit.is_empty() && lit.len() <= 2, "{lit:?}");
     let at = (freq_pos(1000.0) * BANDS as f32) as usize;
     assert!(lit.contains(&at), "1 kHz is bar {at}: {lit:?}");
-    assert!(close(b[at], db_level(0.5, FLOOR_DB, TOP_DB)));
-    // The low bars, narrower than a bin, each take the bin they start in.
-    let low = bands(&tone(60.0), 44_100);
+    // Its band reads its level: -18 dBFS, 54 dB of the 60 above the floor.
+    assert!((b[at] - 0.9).abs() < 0.01, "{}", b[at]);
+    // The low bars, narrower than a bin, still show a low tone.
+    let low = bars_of(&signal::sine(44_100, 0.5, 60.0, -18.0, 2), 44_100);
     assert!(low.iter().any(|v| *v > 0.0));
 }
 
 #[test]
 fn nothing_past_half_the_rate_and_nothing_from_nothing() {
-    // At 8 kHz the bins stop at 4 kHz: the bars above it stay empty, however loud the bins.
-    let loud = vec![1.0_f32; 512];
-    let b = bands(&loud, 8000);
+    // At 8 kHz the bins stop at 4 kHz: the bars above it stay empty, however loud the noise.
+    let b = bars_of(&signal::white(8000, 1.0, 2, 1.0, 3), 8000);
     let edge = (freq_pos(4000.0) * BANDS as f32) as usize;
-    assert!(b[..edge].iter().all(|v| *v == 1.0));
-    assert!(b[edge + 1..].iter().all(|v| *v == 0.0), "{b:?}");
-    assert_eq!(bands(&[], 44_100), [0.0; BANDS]);
-    assert_eq!(bands(&loud, 0), [0.0; BANDS]);
-    // A bin that is not a number is passed over.
-    let mut odd = tone(1000.0);
-    odd.iter_mut().for_each(|v| *v = f32::NAN);
-    assert_eq!(bands(&odd, 44_100), [0.0; BANDS]);
+    assert!(b[..edge - 1].iter().all(|v| *v > 0.5), "{:?}", &b[..edge]);
+    assert!(b[edge + 1..].iter().all(|v| *v == 0.0), "{:?}", &b[..BANDS]);
+    let mut out = [1.0; MAX_BARS];
+    bar_levels(&[], &[], FLOOR_DB, TOP_DB, 0.0, &mut out);
+    assert_eq!(out, [0.0; MAX_BARS]);
+    // A band that is not a number, or a range that is not one, is no bar.
+    bar_levels(&[f32::NAN; 4], &[], FLOOR_DB, TOP_DB, 0.0, &mut out);
+    assert_eq!(out, [0.0; MAX_BARS]);
+    bar_levels(&[0.0; 4], &[], TOP_DB, FLOOR_DB, 0.0, &mut out);
+    assert_eq!(out, [0.0; MAX_BARS]);
 }
 
 #[test]
@@ -157,7 +173,7 @@ fn the_pane_is_the_page_and_its_bars_stand_square_on_the_baseline() {
     let mut gfx = Gfx::new();
     let r = Rect::new(0.0, 0.0, 600.0, 200.0);
     let lv = Levels {
-        bars: [0.5; BANDS],
+        bars: [0.5; MAX_BARS],
         meters: [0.5; 2],
         ..Levels::default()
     };

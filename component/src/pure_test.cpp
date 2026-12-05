@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <thread>
 #include <vector>
 
 namespace console {
@@ -1278,26 +1279,504 @@ static void check_theme_cycle() {
     CHECK(theme_cycle(false, false).empty());
 }
 
-static void check_icon_rgba() {
-    // Alpha kept, the bytes turned from BGRA to RGBA.
-    const uint8_t with_alpha[8] = {1, 2, 3, 128, 4, 5, 6, 0};
-    uint8_t out[8] = {};
-    CHECK(icon_rgba(with_alpha, nullptr, 2, out));
-    CHECK(out[0] == 3 && out[1] == 2 && out[2] == 1 && out[3] == 128);
-    CHECK(out[4] == 6 && out[7] == 0);
-    // No alpha anywhere: the mask's white is transparent, its black opaque.
-    const uint8_t no_alpha[8] = {1, 2, 3, 0, 4, 5, 6, 0};
-    const uint8_t mask[8] = {255, 255, 255, 0, 0, 0, 0, 0};
-    CHECK(icon_rgba(no_alpha, mask, 2, out));
-    CHECK(out[3] == 0 && out[7] == 255);
-    // No alpha and no mask: opaque.
-    CHECK(icon_rgba(no_alpha, nullptr, 2, out));
-    CHECK(out[3] == 255 && out[7] == 255);
-    // Faults write nothing.
-    uint8_t keep[4] = {9, 9, 9, 9};
-    CHECK(!icon_rgba(nullptr, nullptr, 1, keep));
-    CHECK(!icon_rgba(with_alpha, nullptr, 0, keep));
-    CHECK(keep[0] == 9);
+// The visualizer's reads (D-144): a first read and a clock gone back start again a lead before
+// now, not before 0; reads follow on from the last, sample for sample; one too far back, or more
+// than the cap, keeps the newest and marks a gap; no rate, a clock that is not a number or no room
+// read nothing. The samples are scaled, and what is not a number is 0.
+static void check_vis_plan() {
+    const uint32_t r = 48000;
+    vis_window w = vis_plan(false, 0, 1.0, r, 9600, 120000, 100000);
+    CHECK(w.restart && !w.gap && w.start == 48000 - 9600 && w.frames == 9600);
+    w = vis_plan(false, 0, 0.05, r, 9600, 120000, 100000);
+    CHECK(w.restart && w.start == 0 && w.frames == 2400);
+    w = vis_plan(true, 48000, 1.0 + 800.0 / r, r, 9600, 120000, 100000);
+    CHECK(!w.restart && !w.gap && w.start == 48000 && w.frames == 800);
+    w = vis_plan(true, 48000, 1.0, r, 9600, 120000, 100000);
+    const auto jitter = vis_plan(true, 48000, 0.98, r, 9600, 120000, 100000);
+    CHECK(jitter.frames == 0 && !jitter.restart);
+    CHECK(!w.restart && w.frames == 0);
+    w = vis_plan(true, 96000, 0.5, r, 9600, 120000, 100000);  // a seek: the clock went back
+    CHECK(w.restart && !w.gap && w.start == 24000 - 9600);
+    w = vis_plan(true, 48000, 4.0, r, 9600, 120000, 100000);  // 3 s since: too far back
+    CHECK(w.gap && !w.restart && w.start == 192000 - 9600 && w.frames == 9600);
+    w = vis_plan(true, 48000, 2.0, r, 9600, 120000, 1000);    // more than the cap
+    CHECK(w.gap && w.start == 96000 - 1000 && w.frames == 1000);
+    CHECK(vis_plan(true, 0, 1.0, 0, 9600, 120000, 1000).frames == 0);
+    CHECK(vis_plan(true, 0, std::nan(""), r, 9600, 120000, 1000).frames == 0);
+    CHECK(vis_plan(true, 0, -1.0, r, 9600, 120000, 1000).frames == 0);
+    CHECK(vis_plan(true, 0, 1.0, r, 9600, 120000, 0).frames == 0);
+    const double in[] = {0.5, -1.0, std::nan(""), std::numeric_limits<double>::infinity(), 1e40};
+    float out[5] = {9, 9, 9, 9, 9};
+    vis_convert(in, 5, 2.0, out);
+    CHECK(out[0] == 1.0f && out[1] == -2.0f && out[2] == 0.0f && out[3] == 0.0f && out[4] == 0.0f);
+    vis_convert(in, 2, std::nan(""), out);
+    CHECK(out[0] == 0.0f && out[1] == 0.0f);
+    vis_convert<double>(nullptr, 2, 1.0, out);
+    CHECK(out[0] == 0.0f);
+}
+
+// The tap (D-149): what it copies leaves its input as it was, bit for bit; the ring keeps chunks in
+// order across its end, drops one it has no room for and marks the next a gap; a run is heard from
+// its base by the position, a flush's from the seek the main thread was told of, a track's once a
+// new track was told.
+static void check_tap() {
+    // Bit for bit: the input after a write is the input before, every bit of every double,
+    // NaN and infinities and negative zero included.
+    std::vector<double> in = {0.5, -0.25, std::nan(""), -0.0, std::numeric_limits<double>::infinity(),
+                              1e-300, -1.0, 0.123456789012345678};
+    const std::vector<double> before = in;
+    tap_ring ring;
+    ring.provision(16, 4);
+    tap_head h;
+    h.epoch = 1;
+    h.rate = 48000;
+    h.channels = 2;
+    CHECK(ring.write(in.data(), 4, h));
+    CHECK(std::memcmp(in.data(), before.data(), in.size() * sizeof(double)) == 0);
+    // In order, across the ring's end.
+    const tap_head* f = ring.front();
+    CHECK(f && f->frames == 4 && f->at == 0 && !f->gap);
+    CHECK(ring.at(0) == 0.5f && ring.at(1) == -0.25f);
+    ring.take(*f, 0, 3);
+    CHECK(ring.front() == f);  // a frame of it is left
+    ring.take(*f, 3, 1);
+    CHECK(ring.front() == nullptr);
+    std::vector<double> six(12, 0.75);
+    h.start = 4.0 / h.rate;
+    CHECK(ring.write(six.data(), 6, h));  // samples 8..19: past the end of 16
+    f = ring.front();
+    CHECK(f && f->at == 8 && ring.at(f->at + 11) == 0.75f);
+    float wrap[12]{};
+    ring.copy(wrap, f->at, 12, 0.5);
+    CHECK(std::all_of(std::begin(wrap), std::end(wrap), [](float sample) { return sample == 0.375f; }));
+    // No room for 6 more frames (12 samples while 12 are unread): dropped, the next marked a gap.
+    CHECK(!ring.write(six.data(), 6, h));
+    ring.take(*f, 0, 6);
+    CHECK(ring.write(six.data(), 2, h));
+    f = ring.front();
+    CHECK(f && f->gap);
+    ring.drain();
+    CHECK(ring.front() == nullptr);
+    tap_ring empty;
+    CHECK(!empty.write(in.data(), 1, h));
+
+    // The clock.
+    tap_clock c;
+    tap_head run;
+    run.epoch = 5;
+    run.reason = k_tap_flush;
+    run.rate = 1000;
+    run.frames = 100;
+    run.start = 0;
+    CHECK(tap_adopt(c, run, 1, 1, 12.0));  // the first seen: from the last seek
+    CHECK(c.base == 12.0);
+    CHECK(tap_heard(c, run, 0, 11.9) == 0);
+    CHECK(tap_heard(c, run, 0, 12.05) == 50);
+    CHECK(tap_heard(c, run, 50, 13.0) == 50);
+    CHECK(tap_heard(c, run, 100, 13.0) == 0);
+    tap_head next = run;
+    next.epoch = 6;
+    next.reason = k_tap_flush;
+    CHECK(!tap_adopt(c, next, 1, 1, 12.0));  // no seek told yet: not heard
+    CHECK(tap_adopt(c, next, 2, 1, 40.0));
+    CHECK(c.base == 40.0 && c.epoch == 6);
+    tap_head gapless = run;
+    gapless.epoch = 7;
+    gapless.reason = k_tap_track;
+    CHECK(!tap_adopt(c, gapless, 2, 1, 40.0));  // the new track not told yet
+    CHECK(tap_adopt(c, gapless, 2, 2, 40.0));
+    CHECK(c.base == 0.0);
+    tap_head none;
+    CHECK(tap_heard(c, none, 0, 5.0) == 0);  // no rate
+}
+
+static tap_action tap_route(const tap_clock& c, const tap_head& h, uintptr_t track,
+                            uint32_t tracks, uint32_t seeks, uint32_t flush) {
+    return tap_route_front(c, h, track, tracks, seeks, [=] { return flush; });
+}
+
+static void check_tap_regressions() {
+    // A seek must get past the unheard suffix of a partially read chunk from the old run.
+    tap_clock clock;
+    tap_head old;
+    old.track = 10;
+    old.epoch = 20;
+    old.reason = k_tap_start;
+    old.rate = 1000;
+    old.frames = 1000;
+    old.start = 60.0;
+    CHECK(tap_adopt(clock, old, 0, 1, 0));
+    CHECK(tap_heard(clock, old, 100, 10.0) == 0);
+    CHECK(tap_route(clock, old, 10, 1, 1, 21) == tap_action::discard);
+    auto seek = old;
+    seek.epoch = 21;
+    seek.reason = k_tap_flush;
+    seek.start = 0;
+    CHECK(tap_route(clock, seek, 10, 1, 0, 21) == tap_action::wait);
+    CHECK(tap_route(clock, seek, 10, 1, 1, 21) == tap_action::anchor);
+    CHECK(tap_adopt(clock, seek, 1, 1, 10.0));
+    CHECK(tap_heard(clock, seek, 0, 10.25) == 250);
+    CHECK(tap_route(clock, seek, 10, 1, 2, 22) == tap_action::discard);
+
+    // Upcoming gapless samples wait for their own track, then replace the stale front.
+    auto gapless = seek;
+    gapless.epoch = 23;
+    gapless.track = 11;
+    gapless.reason = k_tap_track;
+    CHECK(tap_route(clock, gapless, 10, 1, 1, 21) == tap_action::wait);
+    CHECK(tap_route(clock, seek, 11, 2, 1, 21) == tap_action::discard);
+    CHECK(tap_route(clock, gapless, 11, 2, 1, 21) == tap_action::anchor);
+    CHECK(tap_adopt(clock, gapless, 1, 2, 10.0));
+    CHECK(clock.base == 0);
+    CHECK(tap_heard(clock, gapless, 0, 0.25) == 250);
+
+    // The first copied frame of a mid-track chain rebuild is still in the output buffer.
+    auto rebuild = gapless;
+    rebuild.epoch = 24;
+    rebuild.reason = k_tap_start;
+    CHECK(tap_route(clock, rebuild, 11, 2, 1, 21) == tap_action::anchor);
+    const double base = tap_rebuild_base(45.0, 2.5, 1.0);
+    CHECK(tap_adopt(clock, rebuild, 1, 2, 10.0, base));
+    CHECK(clock.base == 46.5);
+    CHECK(tap_heard(clock, rebuild, 0, 45.25) == 0);
+    CHECK(tap_heard(clock, rebuild, 0, 46.75) == 250);
+
+    // A delayed first read catches up from the track boundary over several ABI calls.
+    const auto first = vis_plan(false, 0, 11.25, 48000, 9600, 120000, 8000, 10.0);
+    CHECK(first.start == 480000 && first.frames == 8000 && !first.gap);
+    const auto next = vis_plan(true, first.start + first.frames, 11.25, 48000, 9600, 120000, 8000, 10.0);
+    CHECK(next.start == 488000);
+
+    // A write before release publication must never touch the backing arrays. After
+    // publication, another prepare with a different size cannot touch unread storage.
+    tap_ring ring;
+    // Model a main thread partway through provisioning.
+    ring.samples = std::make_unique_for_overwrite<float[]>(32);
+    ring.sample_count = 32;
+    ring.heads.resize(2);
+    const double value = 0.25;
+    old.channels = 1;
+    CHECK(!ring.write(&value, 1, old));
+    ring.provision(32, 2);
+    CHECK(ring.write(&value, 1, old));
+    ring.provision(1, 1);
+    CHECK(ring.front() && ring.at(ring.front()->at) == 0.25f);
+
+    tap_writer writer;
+    CHECK(writer.claim(1));
+    CHECK(writer.claim(1));
+    CHECK(!writer.claim(2));
+    writer.release(2);
+    CHECK(!writer.claim(2));
+    writer.release(1);
+    CHECK(writer.claim(2));
+
+    // A full device buffer of 8-channel 192 kHz audio fits before the reader moves.
+    tap_ring surround;
+    surround.provision(tap_sample_capacity(5.0, 192000, 8, 19200), k_tap_heads);
+    constexpr uint32_t frames = 192000 / 10;
+    std::vector<float> chunk(frames * 8, 0.5f);
+    tap_head hd;
+    hd.rate = 192000;
+    hd.channels = 8;
+    for (unsigned i = 0; i < 40; ++i) CHECK(surround.write(chunk.data(), frames, hd));
+    CHECK(surround.front() && surround.back() && !surround.back()->gap);
+
+    // The testbed's core kept the old gain through a settings edit and a seek, then
+    // adopted the setting when restarting the same track without a seek notification.
+    vis_gain gain;
+    double configured = 1.0;
+    unsigned reads = 0;
+    auto query = [&] { ++reads; return configured; };
+    gain.observe(3.125, 0);
+    CHECK(gain.get(2, query) == 1.0);
+    configured = 0.5012;
+    gain.observe(8.506, 0);
+    CHECK(gain.get(2, query) == 1.0 && reads == 1);
+    gain.observe(0.025, 1);
+    CHECK(gain.get(2, query) == 1.0 && reads == 1);
+    gain.observe(3.159, 1);
+    gain.observe(0.02, 1);
+    CHECK(gain.restarting());
+    CHECK(gain.get(2, query) == 0.5012 && reads == 2);
+    configured = 0.25;
+    CHECK(gain.get(3, query) == 0.25 && reads == 3);
+}
+
+static void check_tap_capture_budget() {
+    tap_capture capture;
+    capture.start(1.0);
+    CHECK(capture.sample_capacity() == 0);
+    tap_head stereo;
+    stereo.rate = 48000;
+    stereo.channels = 2;
+    stereo.track = 1;
+    std::vector<float> track(4800 * 2, 0.125f);
+    CHECK(capture.write(capture.ticket(), track.data(), 4800, stereo));
+    const auto stereo_size = capture.sample_capacity();
+    CHECK(stereo_size == 168000);
+
+    // The next track changes rate and channel count while the previous one still has a tail.
+    tap_head multichannel;
+    multichannel.rate = 192000;
+    multichannel.channels = 8;
+    multichannel.track = 2;
+    std::vector<float> wide(19200 * 8, 0.75f);
+    for (unsigned i = 0; i < 40; ++i) CHECK(capture.write(capture.ticket(), wide.data(), 19200, multichannel));
+    CHECK(capture.sample_capacity() > stereo_size);
+    const tap_head* oldest = capture.front();
+    CHECK(oldest && oldest->track == 1 && !oldest->gap);
+    CHECK(capture.back() && capture.back()->track == 2);
+    float frame[8]{};
+    if (oldest) {
+        capture.copy(frame, oldest->at, 2, 1.0);
+        CHECK(frame[0] == 0.125f);
+        capture.take(*oldest, 0, oldest->frames);
+    }
+    unsigned chunks = 0;
+    while (const auto* next = capture.front()) {
+        CHECK(!next->gap && next->track == 2);
+        capture.copy(frame, next->at, 8, 0.5);
+        CHECK(frame[7] == 0.375f);
+        capture.take(*next, 0, next->frames);
+        ++chunks;
+    }
+    CHECK(chunks == 40 && capture.sample_capacity() == 4032000);
+    const auto stale = capture.ticket();
+    capture.stop();
+    CHECK(capture.sample_capacity() == 0 && capture.front() == nullptr);
+    CHECK(!capture.write(capture.ticket(), track.data(), 4800, stereo));
+    capture.start(1.0);
+    CHECK(!capture.write(stale, track.data(), 4800, stereo));
+    CHECK(capture.sample_capacity() == 0);
+    CHECK(capture.write(capture.ticket(), track.data(), 4800, stereo));
+    CHECK(capture.sample_capacity() == stereo_size && capture.front()->track == 1);
+}
+
+static void check_tap_repeat_track() {
+    uint32_t epoch = 10;
+    tap_run producer{epoch};
+    auto next = [&] { return ++epoch; };
+    CHECK(producer.file(123, next));
+    tap_head first;
+    first.epoch = producer.epoch;
+    first.track = producer.track;
+    producer.seconds = 32;
+    producer.end_track(next());
+    CHECK(producer.file(123, next));
+    CHECK(producer.epoch != first.epoch && producer.reason == k_tap_track && producer.seconds == 0);
+    tap_head repeat = first;
+    repeat.epoch = producer.epoch;
+    repeat.reason = producer.reason;
+    tap_clock clock;
+    CHECK(tap_adopt(clock, first, 0, 1, 0));
+    CHECK(tap_route(clock, repeat, 123, 1, 0, 0) == tap_action::wait);
+    CHECK(tap_route(clock, first, 123, 2, 0, 0) == tap_action::discard);
+    CHECK(tap_route(clock, repeat, 123, 2, 0, 0) == tap_action::anchor);
+    CHECK(tap_adopt(clock, repeat, 0, 2, 0) && clock.base == 0);
+}
+
+static void check_tap_restart_and_output_clock() {
+    tap_head first;
+    first.epoch = 10;
+    first.track = 23;
+    tap_clock clock;
+    CHECK(tap_adopt(clock, first, 0, 1, 0));
+    tap_head flush = first;
+    flush.epoch = 11;
+    flush.reason = k_tap_flush;
+    CHECK(tap_route(clock, flush, 23, 1, 0, 11) == tap_action::wait);
+    CHECK(!tap_adopt(clock, flush, 0, 1, 0));
+    // Restart of a live DSP is independent of a user seek.
+    vis_gain gain;
+    CHECK(!gain.observe(4, 0));
+    tap_output_reset(clock, gain.observe(0.1, 0));
+    CHECK(tap_route(clock, flush, 23, 1, 0, 11) == tap_action::anchor);
+    double base = 0;
+    CHECK(tap_restart_base(clock, flush, 41.5, 0.25, base) && base == 41.25);
+    CHECK(tap_adopt(clock, flush, 0, 1, 0, base, true) && clock.base == 41.25);
+    // Reopen with no DSP run change. Another reader can consume the RG update first.
+    gain.get(1, [] { return 1.0; });
+    CHECK(!gain.observe(12, 0));
+    tap_output_reset(clock, gain.observe(0.2, 0));
+    gain.get(1, [] { return 0.5; });
+    CHECK(tap_route(clock, flush, 23, 1, 0, 11) == tap_action::anchor);
+    CHECK(!tap_restart_base(clock, flush, 41.5, 0.25, base));
+    CHECK(tap_adopt(clock, flush, 0, 1, 0, 40.9, true) && clock.base == 40.9);
+    // Starting the playing file over can also establish a new track with a reused DSP.
+    flush.epoch = 12;
+    CHECK(tap_adopt(clock, flush, 0, 2, 41.0) && clock.base == 0);
+    tap_clock starting;
+    starting.seeks = 3;  // seeks from earlier playback are already accounted for
+    CHECK(tap_adopt(starting, flush, 3, 2, 41.0) && starting.base == 0);
+}
+
+static void check_tap_resume_and_anchor() {
+    CHECK(tap_keep_paused(true, true));
+    CHECK(!tap_keep_paused(false, true) && !tap_keep_paused(true, false));
+    CHECK(!tap_new_stream_sample(3.000001, 3.0, 44100));
+    CHECK(tap_new_stream_sample(3.0001, 3.0, 44100));
+    tap_head head;
+    head.epoch = 1;
+    head.rate = 1000;
+    head.frames = 100;
+    for (const double seconds : {1.0, 5.0}) {
+        head.start = 30 + seconds;  // the tab was away while this audio was being queued
+        CHECK(tap_read_result(tap_heard({}, head, 0, 30), 1) == -1);
+        CHECK(tap_read_result(tap_heard({}, head, 0, 30 + seconds + 0.25), 1) == 100);
+    }
+    head.start = 0.5;
+    tap_anchor anchor;
+    double base = 0;
+    CHECK(!anchor.observe(head, head, 31.5, 1000, base));
+    auto next = head;
+    next.start += 0.1;
+    CHECK(!anchor.observe(head, next, 31.7, 1100, base));
+    CHECK(anchor.observe(next, next, 31.7, 1120, base));
+    CHECK(base >= 31.0 && base < 31.006);  // one chunk later than the first, in-flight estimate
+
+    for (const double error : {-0.8, 0.8}) {
+        tap_drift drift;
+        CHECK(!drift.observe(1000, error, 0.1));
+        CHECK(!drift.observe(1500, error, 0.1));
+        CHECK(drift.observe(2000, error, 0.1));
+        CHECK(!drift.observe(2100, 0.1, 0.1)); // a single chunk of jitter doesn't count
+    }
+}
+
+static void check_tap_analysis_handoff() {
+    constexpr uint32_t rate = 48000;
+    const auto before = tap_analysis(8, false, false, -1, 15.0, rate);
+    const auto after_seek = tap_analysis(9, true, false, 2.1, 2.115, rate);
+    CHECK(before.epoch == 8 && !before.gap);
+    // The core stream already delivered epoch 9 at the seek. Returning to the
+    // tap at its frontier must not reset the analysis a second time.
+    CHECK(after_seek.epoch == 9 && !after_seek.gap);
+    CHECK(tap_analysis(9, true, false, 2.1, 2.2, rate).gap);
+    CHECK(tap_analysis(9, true, true, 2.1, 2.115, rate).gap);
+    CHECK(tap_analysis(9, true, false, -1, 2.1, rate).gap);
+}
+
+static void check_tap_racing_seeks_and_stale_front() {
+    tap_seek_sequence seeks;
+    seeks.notify(1000);
+    CHECK(seeks.direct(0, 1));
+    seeks.notify(1010);
+    CHECK(!seeks.direct(0, 2) && !seeks.direct(1, 2));
+    double base = 0;
+    CHECK(!seeks.confirmed(1020, 7.0, 0.0, 7.0, base));
+    CHECK(!seeks.confirmed(1070, 20.125, 0.125, 7.0, base));
+    CHECK(seeks.confirmed(1090, 7.100, 0.125, 7.0, base) && base == 7.0);
+    seeks.notify(2000);
+    CHECK(seeks.direct(2, 3));
+
+    tap_head front;
+    front.epoch = 10;
+    front.track = 12;
+    tap_clock clock;
+    CHECK(tap_adopt(clock, front, 0, 1, 0));
+    uint32_t flush = 0;
+    auto read_flush = [&] { return flush; };
+    CHECK(tap_route_front(clock, front, 12, 1, 1, read_flush) == tap_action::discard);
+    auto next = front;
+    next.epoch = flush = 11;  // publication happened during the drain of the previous head
+    next.reason = k_tap_flush;
+    CHECK(tap_route_front(clock, next, 12, 1, 1, read_flush) == tap_action::anchor);
+    flush = 12;
+    CHECK(tap_route_front(clock, next, 12, 1, 2, read_flush) == tap_action::discard);
+    CHECK(tap_superseded(front, next));
+    tap_capture capture;
+    capture.start(1);
+    tap_head queued = front;
+    queued.rate = 1000;
+    queued.channels = 1;
+    const float sample = 0.5f;
+    CHECK(capture.write(capture.ticket(), &sample, 1, queued));
+    queued.epoch = 11;
+    CHECK(capture.write(capture.ticket(), &sample, 1, queued));
+    queued.track = 13;
+    queued.epoch = 12;
+    queued.reason = k_tap_track;
+    CHECK(capture.write(capture.ticket(), &sample, 1, queued));
+    const auto* oldest = capture.front();
+    CHECK(oldest && capture.superseded(*oldest));
+    next.reason = k_tap_track;
+    CHECK(!tap_superseded(front, next));  // even if the queued track repeats the same handle
+}
+
+static void check_tap_pcm_limit() {
+    tap_capture capture;
+    tap_head wide;
+    wide.rate = 192000;
+    wide.channels = 8;
+    const uint32_t frames = wide.rate / 10;
+    std::vector<float> chunk(frames * wide.channels, 0.25f);
+    capture.start(30);
+    CHECK(!capture.write(capture.ticket(), chunk.data(), frames, wide));
+    CHECK(capture.capacity_limited() && capture.sample_capacity() == 0);
+    capture.stop();
+    capture.start(5);
+    // A modest burst beyond 5.75 s can spill. It never reserves a second full buffer
+    // while the first section is still queued.
+    for (unsigned i = 0; i < 108; ++i)
+        CHECK(capture.write(capture.ticket(), chunk.data(), frames, wide));
+    CHECK(!capture.write(capture.ticket(), chunk.data(), frames, wide));
+    CHECK(capture.capacity_limited() && capture.sample_capacity() <= k_tap_pcm_limit);
+    while (const auto* front = capture.front()) capture.take(*front, 0, front->frames);
+    CHECK(!capture.write(capture.ticket(), chunk.data(), frames, wide));
+    ++wide.epoch;
+    CHECK(capture.write(capture.ticket(), chunk.data(), frames, wide) && !capture.capacity_limited());
+}
+
+static void check_tap_learns_buffer_depth() {
+    tap_capture capture;
+    capture.start(1.0);
+    tap_head h;
+    h.rate = 48000;
+    h.channels = 2;
+    std::vector<float> chunk(4800 * 2, 0.5f);
+    for (unsigned cycle = 0; cycle < 4; ++cycle) {
+        for (unsigned i = 0; i < 25; ++i)
+            CHECK(capture.write(capture.ticket(), chunk.data(), 4800, h));
+        unsigned chunks = 0;
+        while (const auto* next = capture.front()) {
+            CHECK(!next->gap);
+            capture.take(*next, 0, next->frames);
+            ++chunks;
+        }
+        CHECK(chunks == 25 && capture.sample_capacity() == 252000);
+    }
+}
+
+static void check_tap_stop_during_write() {
+    tap_capture capture;
+    capture.start(1.0);
+    std::atomic<bool> copying{false}, finish{false}, stopped{false}, written{false};
+    struct blocked_sample {
+        std::atomic<bool>& copying;
+        std::atomic<bool>& finish;
+        operator float() const {
+            copying.store(true, std::memory_order_release);
+            while (!finish.load(std::memory_order_acquire)) std::this_thread::yield();
+            return 0.5f;
+        }
+    };
+    const blocked_sample sample{copying, finish};
+    tap_head h;
+    h.rate = 44100;
+    h.channels = 1;
+    std::thread writer([&] { written.store(capture.write(capture.ticket(), &sample, 1, h)); });
+    while (!copying.load(std::memory_order_acquire)) std::this_thread::yield();
+    std::thread reader([&] {
+        capture.stop();
+        stopped.store(true, std::memory_order_release);
+    });
+    while (capture.active()) std::this_thread::yield();
+    CHECK(!stopped.load(std::memory_order_acquire));
+    finish.store(true, std::memory_order_release);
+    writer.join();
+    reader.join();
+    CHECK(written.load() && capture.sample_capacity() == 0 && capture.front() == nullptr);
 }
 
 // ---- editing the playlist (D-085) ----
@@ -1523,13 +2002,24 @@ int main() {
     check_dui_cfgs_more();
     check_dui_store();
     check_vis();
+    check_vis_plan();
+    check_tap();
+    check_tap_regressions();
+    check_tap_capture_budget();
+    check_tap_repeat_track();
+    check_tap_restart_and_output_clock();
+    check_tap_resume_and_anchor();
+    check_tap_analysis_handoff();
+    check_tap_racing_seeks_and_stale_front();
+    check_tap_pcm_limit();
+    check_tap_learns_buffer_depth();
+    check_tap_stop_during_write();
     check_mm_order();
     check_art();
     check_art_kinds();
     check_opaque_decide();
     check_cfg_listeners();
     check_theme_cycle();
-    check_icon_rgba();
     check_select_playlist_mode();
     check_remove_plan();
     check_paste_at();

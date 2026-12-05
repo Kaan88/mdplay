@@ -99,6 +99,8 @@ impl App {
             enabled,
             checked: false,
             radio: false,
+            danger: false,
+
             sep_before: sep,
             access: None,
             kind,

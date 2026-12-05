@@ -288,6 +288,7 @@ fn the_looks_covers_are_soft_and_the_classic_ones_are_not() {
 
 /// `f` drawn over a 1100 x 700 window of one grey, at 100%.
 fn drawn_form(mut f: Form, pal: &Palette) -> Vec<u8> {
+    let _shadow = crate::theme::ShadowScale::borrow();
     use mdshared_text::Bitmap;
     use mdshared_ui::gfx::{Gfx, Painter, Rect};
     let mut bmp = Bitmap::new(1100, 700);
