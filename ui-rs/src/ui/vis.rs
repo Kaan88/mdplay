@@ -82,7 +82,7 @@ impl Default for Vis {
             levels: Levels::with_bars(settings.bars),
             drawn: Levels::with_bars(settings.bars),
             settings,
-            pcm: vec![0.0; VIS_PCM_CAP].into_boxed_slice(),
+            pcm: Box::default(),
             worker,
             out: Output::default(),
             columns: Vec::new(),
@@ -111,6 +111,9 @@ impl Vis {
     /// Reads the audio heard since the last read and hands it to the analysis; takes the
     /// analysis's latest. Whether there is an output to draw.
     fn read(&mut self, source: VisSource) -> bool {
+        if self.pcm.is_empty() {
+            self.pcm = vec![0.0; VIS_PCM_CAP].into_boxed_slice();
+        }
         let (got, said) = host::vis_pcm(&mut self.pcm, source);
         self.source = said;
         if let Some(p) = got {
@@ -323,9 +326,14 @@ impl App {
         self.vis.settings.source
     }
 
-    pub(super) fn vis_prepare(&self) {
-        let visible = !self.editing && self.vis_rect().is_some();
+    pub(super) fn vis_prepare(&self, solved: &Solved) {
+        let pane = shown_rect(self.lay.root(), solved, spectrum::ELEMENT);
+        let visible = !self.editing && pane.is_some_and(|(r, _)| r.w > 0.0 && r.h > 0.0);
         host::vis_prepare(visible.then_some(self.vis_source()));
+    }
+
+    pub fn vis_clock_running(&self) -> bool {
+        self.vis.open
     }
 
     fn vis_live(&self) -> bool {
@@ -335,11 +343,17 @@ impl App {
     /// When the spectrum's next frame is due: while its pane shows and it plays or still settles;
     /// never in Layout Editing Mode.
     pub(super) fn vis_next(&self) -> Option<Instant> {
-        if self.editing || self.vis_rect().is_none() {
+        if self.editing
+            || (self.vis.last.is_none() && !self.vis_live())
+            || self.vis_rect().is_none()
+        {
             return None;
         }
-        let rest = self.vis.last.is_none() && !self.vis_live();
-        if rest {
+        self.vis_deadline()
+    }
+
+    fn vis_deadline(&self) -> Option<Instant> {
+        if self.vis.last.is_none() && !self.vis_live() {
             return None;
         }
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
@@ -353,10 +367,14 @@ impl App {
     /// it, or toward nothing; a frame of the pane alone is then asked for. The stream is let go
     /// once nothing moves or the pane is gone.
     pub(super) fn vis_frame(&mut self) {
-        if self.vis_next().is_none() {
+        if self.editing || self.vis_deadline().is_none() {
             self.vis_rest();
             return;
         }
+        let Some(pane) = self.vis_rect() else {
+            self.vis_rest();
+            return;
+        };
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         // The timer is shared: a frame another motion asked for, before this one's is due, is not
         // a step (the bars rise by a share of the way each step).
@@ -383,7 +401,7 @@ impl App {
                 meters = Some(self.vis.targets());
             }
         }
-        let picture = self.vis_picture();
+        let picture = self.vis_picture(pane);
         self.vis.drawn.clone_from(&self.vis.levels);
         let target = &self.vis.target[..];
         let mo = self.vis.settings.motion;
@@ -398,17 +416,15 @@ impl App {
         // did paints what it changed (D-145).
         let changed = if note != self.vis.note_drawn {
             self.vis.note_drawn = note;
-            self.vis_rect()
+            Some(pane)
         } else {
-            self.vis_rect().and_then(|r| {
-                view::changed(
-                    r,
-                    &self.vis.settings,
-                    &self.vis.drawn,
-                    &self.vis.levels,
-                    figures,
-                )
-            })
+            view::changed(
+                pane,
+                &self.vis.settings,
+                &self.vis.drawn,
+                &self.vis.levels,
+                figures,
+            )
         };
         let changed = match (changed, picture) {
             (Some(a), Some(b)) => Some(view::union(a, b)),
@@ -428,21 +444,20 @@ impl App {
             self.vis_close();
         }
         if !self.vis.pending {
-            self.update_frame_deadline(self.vis_next());
+            self.update_frame_deadline(self.vis_deadline());
         }
     }
 
     /// The spectrogram (D-146): its picture follows the plot's size in device pixels (and the
     /// analysis its rows), and takes the columns the analysis made. The plot when anything in it
     /// is to be drawn again.
-    fn vis_picture(&mut self) -> Option<Rect> {
+    fn vis_picture(&mut self, pane: Rect) -> Option<Rect> {
         use crate::spectrum::settings::Mode;
         if self.vis.settings.mode != Mode::Spectrogram {
             self.vis.columns.clear();
             return None;
         }
-        let r = self.vis_rect()?;
-        let g = view::geom(r, self.vis.levels.count, self.vis.settings.column)?;
+        let g = view::geom(pane, self.vis.levels.count, self.vis.settings.column)?;
         let s = self.scale;
         let rows = (g.plot.h * s).round().max(0.0) as usize;
         let cols = (g.plot.w * s).round().max(0.0) as usize;
@@ -565,12 +580,12 @@ impl App {
             && self.rename.is_none()
             // A tooltip over the pane makes the frame the whole window's (D-064); one beside it
             // leaves the pane's frames its own (D-133).
-            && !self.tip_over_pane(self.vis_rect())
+            && (!self.tip_over_window() || !self.tip_over_pane(self.vis_rect()))
     }
 
     /// What a frame of the pane alone paints: its changed part, out to whole device pixels so
     /// the paint and the blit cover the same ones; the pane when nothing narrower is known.
-    fn vis_paint_rect(&self) -> Option<(Rect, Rect)> {
+    fn vis_paint_rect(&self) -> Option<(Rect, Rect, Rect)> {
         let (r, holder) = self.vis_place()?;
         let d = self.vis.dirty.unwrap_or(r);
         let s = self.scale;
@@ -578,7 +593,7 @@ impl App {
         let y0 = (d.y.max(r.y) * s).floor() / s;
         let x1 = (d.right().min(r.right()) * s).ceil() / s;
         let y1 = (d.bottom().min(r.bottom()) * s).ceil() / s;
-        (x1 > x0 && y1 > y0).then(|| (Rect::new(x0, y0, x1 - x0, y1 - y0), holder))
+        (x1 > x0 && y1 > y0).then(|| (Rect::new(x0, y0, x1 - x0, y1 - y0), r, holder))
     }
 
     /// The spectrum's pane alone painted into the frame, within what changed (D-145); the rest of
@@ -588,9 +603,8 @@ impl App {
     pub(super) fn paint_vis(&mut self) {
         self.vis.pending = false;
         let place = self.vis_paint_rect();
-        let pane = self.vis_rect();
         self.vis.dirty = None;
-        let (Some((d, holder)), Some(r)) = (place, pane) else {
+        let Some((d, r, holder)) = place else {
             return;
         };
         let main = self.main_rect();
@@ -617,12 +631,28 @@ impl App {
         if !self.vis_alone() {
             return None;
         }
-        let (r, _) = self.vis_paint_rect()?;
+        let (r, _, _) = self.vis_paint_rect()?;
         let s = self.scale;
         let x0 = (r.x * s).round() as i32;
         let y0 = (r.y * s).round() as i32;
         let x1 = (r.right() * s).round() as i32;
         let y1 = (r.bottom() * s).round() as i32;
         Some([x0, y0, x1 - x0, y1 - y0])
+    }
+}
+
+#[cfg(test)]
+mod pcm_tests {
+    use super::*;
+
+    #[test]
+    fn the_pcm_buffer_is_allocated_at_first_read_and_reused() {
+        let mut vis = Vis::default();
+        assert!(vis.pcm.is_empty());
+        vis.read(VisSource::AfterDsp);
+        let storage = vis.pcm.as_ptr();
+        assert_eq!(vis.pcm.len(), VIS_PCM_CAP);
+        vis.read(VisSource::AfterDsp);
+        assert_eq!(vis.pcm.as_ptr(), storage);
     }
 }

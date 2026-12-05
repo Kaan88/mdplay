@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1202,7 +1203,17 @@ struct tap_head {
 // A ring of the tap's samples and their chunks: one writer (the playback thread), one reader (the
 // main thread). The writer publishes a chunk's head after its samples; the reader takes heads in
 // order. Indices only grow; positions are them modulo the capacities.
-constexpr size_t k_tap_samples = size_t(1) << 23;  // >5 s at 8 channels, 192 kHz
+// Give the device's queued audio room for a scheduling delay and an in-flight chunk.
+// The producer can open a second section if the actual queue briefly exceeds this.
+inline double tap_buffer_seconds(double device_seconds) {
+    return (device_seconds > 0 && device_seconds < 60 ? device_seconds : 1.0) + 0.75;
+}
+
+inline size_t tap_sample_capacity(double seconds, uint32_t rate, uint32_t channels, uint32_t frames) {
+    if (!(seconds > 0 && seconds <= 61) || rate == 0 || rate > 768000 ||
+        channels == 0 || channels > 32 || frames == 0 || frames > rate * 10) return 0;
+    return std::max<size_t>(static_cast<size_t>(seconds * rate + 0.999999), frames) * channels;
+}
 constexpr size_t k_tap_heads = 4096;
 
 // Only the first active instance owns the writer end. Release in the DSP destructor publishes
@@ -1231,7 +1242,7 @@ public:
     bool dropped = false;  // writer's: a chunk was dropped since the last written
 
     void provision(size_t sample_cap, size_t head_cap) {
-        // The main thread provisions once. Until publication, the writer cannot touch storage,
+        // Provision before publishing a section. A standalone ring refuses writes until ready,
         // including on allocation failure. The arrays never move after publication.
         if (ready() || sample_cap == 0 || head_cap == 0) return;
         samples.resize(sample_cap);
@@ -1253,11 +1264,14 @@ public:
             dropped = true;
             return false;
         }
-        const size_t cap = samples.size();
-        for (uint64_t i = 0; i < n; ++i) samples[(sw + i) % cap] = static_cast<float>(in[i]);
+        const size_t pos = sw % samples.size();
+        const size_t first = std::min<size_t>(n, samples.size() - pos);
+        auto narrow = [](const T& sample) { return static_cast<float>(sample); };
+        std::transform(in, in + first, samples.data() + pos, narrow);
+        std::transform(in + first, in + n, samples.data(), narrow);
         h.at = sw;
         h.frames = frames;
-        h.gap = dropped;
+        h.gap = h.gap || dropped;
         dropped = false;
         heads[hw % heads.size()] = h;
         s_write.store(sw + n, std::memory_order_release);
@@ -1293,6 +1307,170 @@ public:
         return &heads[(end - 1) % heads.size()];
     }
     float at(uint64_t i) const { return samples[i % samples.size()]; }
+    bool sample_space(size_t n) const {
+        return s_write.load(std::memory_order_relaxed) + n - s_read.load(std::memory_order_acquire) <= samples.size();
+    }
+    void copy(float* out, uint64_t at, size_t n, double scale) const {
+        const size_t pos = at % samples.size();
+        const size_t first = std::min(n, samples.size() - pos);
+        vis_convert(samples.data() + pos, first, scale, out);
+        vis_convert(samples.data(), n - first, scale, out + first);
+    }
+};
+
+// Sections of the tap's FIFO. A growing producer publishes a new section without moving old
+// samples. The reader retires sealed sections after their last head has been taken. Only start
+// and stop use the lifetime gate. While a stop waits on the main thread, the producer only copies
+// or allocates ordinary memory and calls no host code.
+class tap_capture {
+    struct section {
+        tap_ring ring;
+        std::atomic<section*> next{nullptr};
+    };
+    enum state : uint64_t { off, ready, writing, stopping };
+    static constexpr uint64_t state_mask = 3;
+    std::atomic<uint64_t> life{off};
+    std::atomic<section*> first{nullptr};
+    section* reader = nullptr;
+    section* writer = nullptr;
+    std::atomic<size_t> allocated{0};
+    std::atomic<unsigned> sections{0};
+    double seconds = 0;
+    bool dropped = false;  // producer's
+    uint32_t last_epoch = 0;
+    static constexpr unsigned max_sections = 4;
+
+    void finish_write(uint64_t ticket) {
+        auto was = (ticket & ~state_mask) | writing;
+        if (!life.compare_exchange_strong(was, ticket, std::memory_order_release, std::memory_order_relaxed)) {
+            life.store(ticket & ~state_mask, std::memory_order_release);
+            life.notify_one();
+        }
+    }
+
+public:
+    ~tap_capture() { stop(); }
+    bool active() const {
+        const auto current = life.load(std::memory_order_acquire) & state_mask;
+        return current == ready || current == writing;
+    }
+    uint64_t ticket() const {
+        const auto current = life.load(std::memory_order_acquire);
+        return (current & state_mask) == ready ? current : 0;
+    }
+    size_t sample_capacity() const { return allocated.load(std::memory_order_relaxed); }
+
+    void start(double device_seconds) {
+        if (active()) return;
+        seconds = tap_buffer_seconds(device_seconds);
+        const auto generation = (life.load(std::memory_order_relaxed) & ~state_mask) + 4;
+        life.store(generation | ready, std::memory_order_release);
+    }
+
+    void stop() {
+        const auto generation = life.load(std::memory_order_relaxed) & ~state_mask;
+        const auto closed = generation | stopping;
+        if ((life.exchange(closed, std::memory_order_acq_rel) & state_mask) == writing)
+            life.wait(closed, std::memory_order_acquire);
+        auto* head = reader ? reader : first.load(std::memory_order_relaxed);
+        while (head) {
+            auto* next = head->next.load(std::memory_order_relaxed);
+            delete head;
+            head = next;
+        }
+        reader = writer = nullptr;
+        first.store(nullptr, std::memory_order_relaxed);
+        allocated.store(0, std::memory_order_relaxed);
+        sections.store(0, std::memory_order_relaxed);
+        dropped = false;
+        life.store(generation, std::memory_order_release);
+    }
+
+    template <typename T>
+    bool write(uint64_t ticket, const T* in, uint32_t frames, tap_head h) {
+        // A packet prepared before a stop must not be accepted into a freshly armed capture.
+        if ((ticket & state_mask) != ready) return false;
+        auto was = ticket;
+        const auto busy = (ticket & ~state_mask) | writing;
+        if (!life.compare_exchange_strong(was, busy, std::memory_order_acquire, std::memory_order_relaxed))
+            return false;
+        struct release {
+            tap_capture& capture;
+            uint64_t ticket;
+            ~release() { capture.finish_write(ticket); }
+        } guard{*this, ticket};
+        size_t capacity = tap_sample_capacity(seconds, h.rate, h.channels, frames);
+        if (capacity == 0 || !in) return false;
+        h.gap = dropped;
+        if (writer && capacity <= writer->ring.samples.size()) {
+            if (writer->ring.write(in, frames, h)) {
+                last_epoch = h.epoch;
+                dropped = false;
+                return true;
+            }
+            // A device can queue more than the configured duration. Learn from sample pressure
+            // within a run so its FIFO stops rotating between equally small sections. A seek
+            // can leave old samples in the queue briefly, so it keeps the learned capacity.
+            capacity = writer->ring.samples.size();
+            if (last_epoch == h.epoch && !writer->ring.sample_space(size_t(frames) * h.channels)) {
+                const size_t limit = tap_sample_capacity(std::min(seconds + 6.0, 61.0), h.rate, h.channels, frames);
+                capacity = std::max(capacity, std::min(limit, capacity + capacity / 2));
+            }
+        }
+        if (sections.load(std::memory_order_acquire) >= max_sections) {
+            dropped = true;
+            return false;
+        }
+        try {
+            auto next = std::make_unique<section>();
+            next->ring.provision(capacity, k_tap_heads);
+            if (!next->ring.write(in, frames, h)) {
+                dropped = true;
+                return false;
+            }
+            allocated.fetch_add(capacity, std::memory_order_relaxed);
+            sections.fetch_add(1, std::memory_order_relaxed);
+            auto* newest = next.release();
+            if (writer) writer->next.store(newest, std::memory_order_release);
+            else first.store(newest, std::memory_order_release);
+            writer = newest;
+            last_epoch = h.epoch;
+            dropped = false;
+            return true;
+        } catch (...) {
+            dropped = true;
+            return false;
+        }
+    }
+
+    const tap_head* front() {
+        if (!reader) reader = first.load(std::memory_order_acquire);
+        while (reader) {
+            if (const auto* h = reader->ring.front()) return h;
+            auto* next = reader->next.load(std::memory_order_acquire);
+            if (!next) break;
+            // Acquiring the link also publishes any final writes to the sealed section.
+            if (const auto* h = reader->ring.front()) return h;
+            allocated.fetch_sub(reader->ring.samples.size(), std::memory_order_relaxed);
+            delete reader;
+            reader = next;
+            sections.fetch_sub(1, std::memory_order_release);
+        }
+        return nullptr;
+    }
+
+    const tap_head* back() const {
+        const tap_head* last = nullptr;
+        for (auto* node = reader; node; node = node->next.load(std::memory_order_acquire)) {
+            if (const auto* h = node->ring.back()) last = h;
+        }
+        return last;
+    }
+
+    void take(const tap_head& h, uint32_t from, uint32_t frames) { reader->ring.take(h, from, frames); }
+    void copy(float* out, uint64_t at, size_t n, double scale) const {
+        reader->ring.copy(out, at, n, scale);
+    }
 };
 
 // When a run of the tap's audio is heard (D-149): a run begun by a flush from the position of the

@@ -4,8 +4,7 @@
 #include "pure.h"
 #include "tap.h"
 
-tap_ring g_tap_ring;
-std::atomic<bool> g_tap_capture{false};
+tap_capture g_tap_ring;
 std::atomic<uint64_t> g_tap_seen{0};
 std::atomic<uint32_t> g_tap_flush{0};
 std::atomic<bool> g_tap_rg_by_track{false};
@@ -45,7 +44,8 @@ public:
             if (rate == 0) return true;
             const double start = m_seconds;
             m_seconds += static_cast<double>(frames) / rate;
-            if (!g_tap_capture.load(std::memory_order_acquire) || !g_writer.claim(m_id)) return true;
+            const auto ticket = g_tap_ring.ticket();
+            if (!ticket || !g_writer.claim(m_id)) return true;
             g_tap_seen.store(GetTickCount64(), std::memory_order_relaxed);
 
             tap_head head;
@@ -62,7 +62,7 @@ public:
                 m_have_gain = true;
             }
             head.rg_scale = m_gain;
-            g_tap_ring.write(chunk->get_data(), frames, head);
+            g_tap_ring.write(ticket, chunk->get_data(), frames, head);
         } catch (...) {
         }
         return true;

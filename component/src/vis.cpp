@@ -43,6 +43,7 @@ uint64_t g_tap_wait_since = 0;
 uint32_t g_tap_wait_run = 0;
 bool g_tap_gap = false;
 int g_tap_place = -1;
+size_t g_tap_last_capacity = 0;
 
 int chain_tap_place(const dsp_chain_config& chain) {
     for (t_size i = 0; i < chain.get_count(); ++i) {
@@ -61,21 +62,23 @@ int tap_place() {
 }
 
 void stop_capture() {
-    g_tap_capture.store(false, std::memory_order_release);
+    if (g_tap_enabled_at == 0) return;
+    g_tap_ring.stop();
     g_tap_enabled_at = 0;
+    if (g_tap_last_capacity != 0) mdplay_timing("mdplay: tap released its PCM buffer");
+    g_tap_last_capacity = 0;
 }
 
 void start_capture(uint64_t now) {
     if (g_tap_enabled_at != 0) return;
-    g_tap_ring.provision(k_tap_samples, k_tap_heads);
-    g_tap_ring.drain();
+    g_tap_seen.store(0, std::memory_order_relaxed);
+    g_tap_ring.start(output_manager::get()->getCoreConfig().m_buffer_length);
     // Keep the accepted run and event counters over a pause. New seeks and tracks still have
     // to retire its queued audio when the reader comes back.
     g_tap_from = 0;
     g_tap_gap = g_tap_clock.tracks == g_track && g_playing.is_valid();
     g_tap_wait_run = 0;
     g_tap_enabled_at = now;
-    g_tap_capture.store(true, std::memory_order_release);
 }
 
 class tap_chain_callback : public dsp_config_callback {
@@ -178,10 +181,7 @@ int32_t read_tap(float* out, int32_t cap, mdp_vis_pcm* info, uint64_t now) {
         }
         const double inv = 1.0 / gain;
         const uint64_t at = f->at + static_cast<uint64_t>(g_tap_from) * f->channels;
-        for (size_t i = 0; i < static_cast<size_t>(k) * f->channels; ++i) {
-            const double v = static_cast<double>(g_tap_ring.at(at + i)) * inv;
-            out[written + i] = (v == v && v < 1e30 && v > -1e30) ? static_cast<float>(v) : 0.0f;
-        }
+        g_tap_ring.copy(out + written, at, static_cast<size_t>(k) * f->channels, inv);
         written += static_cast<size_t>(k) * f->channels;
         const uint32_t from = g_tap_from;
         g_tap_from = from + k == f->frames ? 0 : from + k;
@@ -189,6 +189,12 @@ int32_t read_tap(float* out, int32_t cap, mdp_vis_pcm* info, uint64_t now) {
         if (k < n) break;
     }
     if (written == 0) return 0;
+    const size_t capacity = g_tap_ring.sample_capacity();
+    if (capacity != g_tap_last_capacity) {
+        g_tap_last_capacity = capacity;
+        mdplay_timing("mdplay: tap buffer %zu samples (%u channels, %u Hz)", capacity, first.channels, first.rate);
+    }
+    if (gap) mdplay_timing("mdplay: tap gap at %.3f s", t0);
     const uint32_t frames = static_cast<uint32_t>(written / first.channels);
     if (info) {
         info->rate = first.rate;

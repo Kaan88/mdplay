@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <thread>
 #include <vector>
 
 namespace console {
@@ -1343,6 +1344,9 @@ static void check_tap() {
     CHECK(ring.write(six.data(), 6, h));  // samples 8..19: past the end of 16
     f = ring.front();
     CHECK(f && f->at == 8 && ring.at(f->at + 11) == 0.75f);
+    float wrap[12]{};
+    ring.copy(wrap, f->at, 12, 0.5);
+    CHECK(std::all_of(std::begin(wrap), std::end(wrap), [](float sample) { return sample == 0.375f; }));
     // No room for 6 more frames (12 samples while 12 are unread): dropped, the next marked a gap.
     CHECK(!ring.write(six.data(), 6, h));
     ring.take(*f, 0, 6);
@@ -1461,7 +1465,7 @@ static void check_tap_regressions() {
 
     // A full device buffer of 8-channel 192 kHz audio fits before the reader moves.
     tap_ring surround;
-    surround.provision(k_tap_samples, k_tap_heads);
+    surround.provision(tap_sample_capacity(5.0, 192000, 8, 19200), k_tap_heads);
     constexpr uint32_t frames = 192000 / 10;
     std::vector<float> chunk(frames * 8, 0.5f);
     tap_head hd;
@@ -1489,6 +1493,107 @@ static void check_tap_regressions() {
     CHECK(gain.get(2, query) == 0.5012 && reads == 2);
     configured = 0.25;
     CHECK(gain.get(3, query) == 0.25 && reads == 3);
+}
+
+static void check_tap_capture_budget() {
+    tap_capture capture;
+    capture.start(1.0);
+    CHECK(capture.sample_capacity() == 0);
+    tap_head stereo;
+    stereo.rate = 48000;
+    stereo.channels = 2;
+    stereo.track = 1;
+    std::vector<float> track(4800 * 2, 0.125f);
+    CHECK(capture.write(capture.ticket(), track.data(), 4800, stereo));
+    const auto stereo_size = capture.sample_capacity();
+    CHECK(stereo_size == 168000);
+
+    // The next track changes rate and channel count while the previous one still has a tail.
+    tap_head multichannel;
+    multichannel.rate = 192000;
+    multichannel.channels = 8;
+    multichannel.track = 2;
+    std::vector<float> wide(19200 * 8, 0.75f);
+    for (unsigned i = 0; i < 40; ++i) CHECK(capture.write(capture.ticket(), wide.data(), 19200, multichannel));
+    CHECK(capture.sample_capacity() > stereo_size);
+    const tap_head* oldest = capture.front();
+    CHECK(oldest && oldest->track == 1 && !oldest->gap);
+    CHECK(capture.back() && capture.back()->track == 2);
+    float frame[8]{};
+    if (oldest) {
+        capture.copy(frame, oldest->at, 2, 1.0);
+        CHECK(frame[0] == 0.125f);
+        capture.take(*oldest, 0, oldest->frames);
+    }
+    unsigned chunks = 0;
+    while (const auto* next = capture.front()) {
+        CHECK(!next->gap && next->track == 2);
+        capture.copy(frame, next->at, 8, 0.5);
+        CHECK(frame[7] == 0.375f);
+        capture.take(*next, 0, next->frames);
+        ++chunks;
+    }
+    CHECK(chunks == 40 && capture.sample_capacity() == 4032000);
+    const auto stale = capture.ticket();
+    capture.stop();
+    CHECK(capture.sample_capacity() == 0 && capture.front() == nullptr);
+    CHECK(!capture.write(capture.ticket(), track.data(), 4800, stereo));
+    capture.start(1.0);
+    CHECK(!capture.write(stale, track.data(), 4800, stereo));
+    CHECK(capture.sample_capacity() == 0);
+    CHECK(capture.write(capture.ticket(), track.data(), 4800, stereo));
+    CHECK(capture.sample_capacity() == stereo_size && capture.front()->track == 1);
+}
+
+static void check_tap_learns_buffer_depth() {
+    tap_capture capture;
+    capture.start(1.0);
+    tap_head h;
+    h.rate = 48000;
+    h.channels = 2;
+    std::vector<float> chunk(4800 * 2, 0.5f);
+    for (unsigned cycle = 0; cycle < 4; ++cycle) {
+        for (unsigned i = 0; i < 25; ++i)
+            CHECK(capture.write(capture.ticket(), chunk.data(), 4800, h));
+        unsigned chunks = 0;
+        while (const auto* next = capture.front()) {
+            CHECK(!next->gap);
+            capture.take(*next, 0, next->frames);
+            ++chunks;
+        }
+        CHECK(chunks == 25 && capture.sample_capacity() == 252000);
+    }
+}
+
+static void check_tap_stop_during_write() {
+    tap_capture capture;
+    capture.start(1.0);
+    std::atomic<bool> copying{false}, finish{false}, stopped{false}, written{false};
+    struct blocked_sample {
+        std::atomic<bool>& copying;
+        std::atomic<bool>& finish;
+        operator float() const {
+            copying.store(true, std::memory_order_release);
+            while (!finish.load(std::memory_order_acquire)) std::this_thread::yield();
+            return 0.5f;
+        }
+    };
+    const blocked_sample sample{copying, finish};
+    tap_head h;
+    h.rate = 44100;
+    h.channels = 1;
+    std::thread writer([&] { written.store(capture.write(capture.ticket(), &sample, 1, h)); });
+    while (!copying.load(std::memory_order_acquire)) std::this_thread::yield();
+    std::thread reader([&] {
+        capture.stop();
+        stopped.store(true, std::memory_order_release);
+    });
+    while (capture.active()) std::this_thread::yield();
+    CHECK(!stopped.load(std::memory_order_acquire));
+    finish.store(true, std::memory_order_release);
+    writer.join();
+    reader.join();
+    CHECK(written.load() && capture.sample_capacity() == 0 && capture.front() == nullptr);
 }
 
 static void check_icon_rgba() {
@@ -1680,6 +1785,9 @@ int main() {
     check_vis_plan();
     check_tap();
     check_tap_regressions();
+    check_tap_capture_budget();
+    check_tap_learns_buffer_depth();
+    check_tap_stop_during_write();
     check_mm_order();
     check_art();
     check_art_kinds();

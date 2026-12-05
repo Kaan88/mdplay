@@ -1516,7 +1516,12 @@ fn frame_timing(
 fn sync_period(hwnd: HWND) {
     let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     let (monitor, primary) = monitor_hz(mon);
-    let dwm = if primary { dwm_timing() } else { None };
+    let running = with_app(|a| a.vis_clock_running()).unwrap_or(false);
+    let dwm = if primary && running {
+        dwm_timing()
+    } else {
+        None
+    };
     let (hz, grid) = frame_timing(monitor, primary, dwm);
     FRAME_MONITOR.set(mon);
     let period = crate::frameclock::period(hz);
@@ -1529,7 +1534,7 @@ fn sync_period(hwnd: HWND) {
         a.set_frame_period(period);
         a.set_vis_grid(grid);
     });
-    GRID_AT.set(Some(Instant::now()));
+    GRID_AT.set(running.then(Instant::now));
 }
 
 thread_local! {
@@ -1541,12 +1546,17 @@ thread_local! {
 
 /// Reads the blanks again when they were read more than 5 s ago.
 fn refresh_grid(hwnd: HWND) {
-    if GRID_AT
-        .get()
-        .is_none_or(|t| t.elapsed() > Duration::from_secs(5))
-    {
+    if grid_due(
+        GRID_AT.get(),
+        with_app(|a| a.vis_clock_running()).unwrap_or(false),
+        Instant::now(),
+    ) {
         sync_period(hwnd);
     }
+}
+
+fn grid_due(last: Option<Instant>, running: bool, now: Instant) -> bool {
+    running && last.is_none_or(|t| now.saturating_duration_since(t) > Duration::from_secs(5))
 }
 
 /// Starts the frame clock for a window: its frames are `WM_FRAME` posted to it.
@@ -1769,6 +1779,7 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
 }
 
 pub fn create(hook: Option<HookProc>) -> isize {
+    let entered = Instant::now();
     // The first text's font lookup on a worker, done by the first paint (D-046); `destroy`
     // joins it.
     crate::warm::start();
@@ -1831,7 +1842,9 @@ pub fn create(hook: Option<HookProc>) -> isize {
         }
 
         let (w, h) = client_size(hwnd);
+        let window_shown = Instant::now();
         APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
+        let state_loaded = Instant::now();
         // Tooltips wait the system's hover time (D-064).
         with_app(|a| a.set_tip_delay(hover_ms()));
         // Showing it activated it before the app existed: that WM_ACTIVATE found no app. The
@@ -1839,11 +1852,24 @@ pub fn create(hook: Option<HookProc>) -> isize {
         // the window inactive, and so must the backdrop.
         FOCUS.set(Some(GetForegroundWindow() == hwnd));
         start_clock(hwnd);
+        let clock_started = Instant::now();
         // Files and folders dragged from Explorer come as WM_DROPFILES (D-036), and while they
         // are over the window its drop target shows where they would land (D-051).
         windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         register_drop_target(hwnd);
+        let drop_registered = Instant::now();
         sync_window();
+        if host::timing_on() {
+            let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1000.0;
+            host::timing(&format!(
+                "mdplay: startup phases (ms) window {:.2}, app {:.2}, clock {:.2}, drop {:.2}, sync {:.2}",
+                ms(entered, window_shown),
+                ms(window_shown, state_loaded),
+                ms(state_loaded, clock_started),
+                ms(clock_started, drop_registered),
+                ms(drop_registered, Instant::now()),
+            ));
+        }
         // The notification area icon, when the look wants one at start, is made after `init`
         // returns (D-110).
         PostMessageW(hwnd, notify_icon::WM_TRAY, notify_icon::READY, 0);
@@ -4887,6 +4913,15 @@ mod tests {
 #[cfg(test)]
 mod visualizer_monitor_tests {
     use super::*;
+
+    #[test]
+    fn blank_phase_is_first_read_when_visualizer_frames_run() {
+        let now = Instant::now();
+        assert!(!grid_due(None, false, now));
+        assert!(grid_due(None, true, now));
+        assert!(!grid_due(Some(now), true, now));
+        assert!(grid_due(Some(now), true, now + Duration::from_secs(6)));
+    }
 
     #[test]
     fn equal_refresh_rates_do_not_share_the_primarys_blank_phase() {
