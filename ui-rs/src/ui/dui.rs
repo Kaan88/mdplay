@@ -52,6 +52,16 @@ pub fn has_slot(node: &Node) -> bool {
     }
 }
 
+// Tab captions can acquire an element name when the catalog arrives. In a
+// plain split, a successfully hosted child covers an already blank pane.
+fn hosted_tab(node: &Node) -> bool {
+    match node {
+        Node::Tabs(_) => has_slot(node),
+        Node::Split(split) => split.children.iter().any(hosted_tab),
+        Node::Slot(_) => false,
+    }
+}
+
 /// Every hosted slot under `node`, kept and not shown, at `rect` (a tab behind another).
 fn kept(node: &Node, rect: Rect, out: &mut Vec<Want>) {
     match node {
@@ -466,10 +476,10 @@ impl super::App {
         }
         let hide = self.editing || self.look_form.is_some();
         // The tabs and chips name the elements: the catalog is read once, the first time a hosted
-        // slot is in the layout, and the frame drawn before it is drawn again.
+        // slot is in the layout. Only visible labels or failure notices need another frame.
         if self.dui.catalog_read().is_none() {
             self.dui.catalog();
-            self.dirty = true;
+            self.dirty |= hide || hosted_tab(self.lay.root());
         }
         self.dui.set_edit_mode(self.editing);
         // Before any element is made or placed this frame, so none shows see-through (D-057).

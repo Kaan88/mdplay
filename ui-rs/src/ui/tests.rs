@@ -511,6 +511,8 @@ fn an_override_wins_until_it_is_reverted() {
 
     let mut a = app();
     a.paint();
+    a.set_status_override(None);
+    assert!(!a.dirty, "the host reverts an absent override at startup");
     a.set_status_override(Some("hint".into()));
     assert!(a.dirty);
     assert_eq!(a.status_text(), "hint");

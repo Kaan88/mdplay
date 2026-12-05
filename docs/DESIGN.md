@@ -60,17 +60,14 @@ not compile kept as a null entry (one compile, not one per row per frame), bound
 with a wholesale clear as the last resort. The status bar keeps one draft and one fallback
 separately, so editing cannot evict column scripts. All are cleared at shutdown. The shim registers
 callbacks, both forwarding to `mdp_ui_event`: a `play_callback_static` (new track, stop, pause,
-seek, time, volume, dynamic info, edited) and, between `initquit::on_init` and `on_quit`,
-`playlist_callback_single` handlers for the playback order and for the active playlist
-(`MDP_EV_PLAYLIST` when its items change, `MDP_EV_SELECTION` when the selection or focus moves).
-`on_init` makes its two callbacks inside a `try`: an allocation that threw there would unwind
-through foobar2000's own start-up, so a failure only leaves the callbacks out. Nothing subscribes to
-`on_items_modified_fromplayback`, which would fire on every playback tick. Every playlist content
-callback marks the album groups stale before it raises `MDP_EV_PLAYLIST` (see the playlist view);
-`on_items_modified` marks them stale as an info-only change. At its end `on_init` raises one
-`MDP_EV_PLAYLIST`, because the first load inside `mdp_ui_init` ran before the callbacks were
-registered; it keeps the groups that load built when the active playlist and its item count are the
-ones the build saw, so a start runs one group pass, not two (D-018 names the residual risk).
+seek, time, volume, dynamic info, edited) and three playlist listeners for order, active playlist
+content and selection, and the playlist list. mdplay registers the listeners before reading the
+initial snapshot. They observe same-count replacements and metadata edits through startup.
+Construction unwinds all three on failure. If the listeners are absent at `initquit::on_init`,
+the shim retries, invalidates groups and reconciles the strip before the rows. It releases the
+listeners at quit. Nothing subscribes to `on_items_modified_fromplayback`, which would fire on
+every playback tick. Every playlist content callback marks the album groups stale before raising
+`MDP_EV_PLAYLIST`. A metadata edit uses info-only invalidation.
 `mdp_host_shutdown` marks the groups stale too, which aborts a running build and makes its late
 completion find a newer generation.
 
@@ -226,6 +223,10 @@ the window to foobar2000 (D-226). A message posted from `initquit::on_init` enab
 element creation. Earlier paints draw the parent bitmap. Once enabled, the first sync tries
 each slot with its saved configuration and then its default. A failed slot shows a notice;
 removing and re-adding it, or importing its configuration, permits another attempt.
+Exposures reuse the retained bitmap until a full
+frame or a spectrum or seek band changes. Catalog discovery redraws captions in tabbed
+or editing layouts and redraws failure notices. Plain successful child panes remain blank underneath.
+The core clears its status override at startup. An unchanged override reuses the painted status.
 
 Colours and shapes are read from a `Skin` (`theme.rs`), copied once per paint: the palette with
 the accent applied, the playing row's fill, the corners, the shadow strength, the playlist's row
@@ -1167,7 +1168,7 @@ of the playlist element when `strip_shown` (two playlists or more; one too with 
 loads, and when the names or their order changed closes the tabs' menu and forgets the press,
 the right and middle presses, the rename and the drop target; it reveals the active tab and
 row, and reloads the view when the strip came or went (its rows moved, and a removal may bring
-no other event). `on_init` posts `MDP_EV_PLAYLISTS` before `MDP_EV_PLAYLIST` for the same
+no other event). The late-registration fallback delivers `MDP_EV_PLAYLISTS` before `MDP_EV_PLAYLIST` for the same
 reason. A rename is committed when another playlist made active scrolls the strip, and a press
 outside its visible part (`shown`) is not the field's. `MDP_EV_PLAYLISTS` runs it
 alone; other events through `refresh`. Input: `pls_mouse_down` (activate, start a press), `pls_drag_move`

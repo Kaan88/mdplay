@@ -1301,8 +1301,10 @@ impl App {
     }
 
     pub fn set_status_override(&mut self, text: Option<String>) {
-        self.status_override = text;
-        self.dirty = true;
+        if self.status_override != text {
+            self.status_override = text;
+            self.dirty = true;
+        }
     }
 
     /// The window title and the icon's tooltip from the look's scripts (D-111, D-113).
@@ -1612,6 +1614,16 @@ impl App {
     }
 
     // ---- painting ----
+
+    /// An exposure can blit the retained bitmap. Rasterize only a changed frame or band.
+    pub fn paint_if_needed(&mut self) -> bool {
+        if self.dirty || self.vis.pending || self.seek_pending {
+            self.paint();
+            true
+        } else {
+            false
+        }
+    }
 
     pub fn paint(&mut self) {
         let shadow = crate::theme::ShadowScale::borrow();

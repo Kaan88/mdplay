@@ -1916,6 +1916,7 @@ pub fn create(hook: Option<HookProc>) -> isize {
         let window_shown = Instant::now();
         let gfx = mdshared_ui::gfx::Gfx::new();
         let gfx_ready = Instant::now();
+        host::watch_playlists();
         APP.with(|a| *a.borrow_mut() = Some(App::with_window(scale_of(hwnd), w, h, look, gfx)));
         let state_loaded = Instant::now();
         // Tooltips wait the system's hover time (D-064).
@@ -2550,7 +2551,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     if let Ok(mut g) = a.try_borrow_mut()
                         && let Some(app) = g.as_mut()
                     {
-                        app.paint();
+                        app.paint_if_needed();
                         let drawn = paint_start.map(|_| Instant::now());
                         // The frosted areas are left out of the opaque blit and sent once, keyed:
                         // sent twice, a frame DWM composed between the two showed them opaque, a

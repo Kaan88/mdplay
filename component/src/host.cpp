@@ -614,17 +614,6 @@ uint32_t mdp_host_status_flags(void) { MDP_TRY
 MDP_CATCH(0)
 }
 
-// Whether the groups still describe the active playlist as it is now: the state is ready or building
-// and both the playlist and its item count are the ones the build saw. Used at init, where the first
-// load has already built the groups and a second pass would double the start cost.
-static bool groups_current() {
-	if (g_groups.fsm.st != group_fsm::ready && g_groups.fsm.st != group_fsm::building) return false;
-	auto pm = playlist_manager::get();
-	const t_size pl = pm->get_active_playlist();
-	if (pl == pfc::infinite_size) return g_groups.playlist == pfc::infinite_size;
-	return pl == g_groups.playlist && pm->activeplaylist_get_item_count() == g_groups.count;
-}
-
 int32_t mdp_host_pl_count(void) { MDP_TRY
 	if (!has_active_playlist()) return 0;
 	return (int32_t)playlist_manager::get()->activeplaylist_get_item_count();
@@ -1963,38 +1952,28 @@ namespace {
 		void on_items_removed(t_size, const bit_array&, t_size, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
 	};
 
+	// Construct all three listeners together. A failed constructor unregisters the
+	// preceding listeners and leaves on_init free to retry.
+	struct playlist_watches {
+		mdplay_order_callback order;
+		mdplay_playlist_callback playlist;
+		mdplay_playlists_callback playlists;
+	};
+	static std::unique_ptr<playlist_watches> g_watches;
+
 	class mdplay_initquit : public initquit {
-		std::unique_ptr<mdplay_order_callback> m_order;
-		std::unique_ptr<mdplay_playlist_callback> m_playlist;
-		std::unique_ptr<mdplay_playlists_callback> m_playlists;
 	public:
 		void on_init() override {
-			// An allocation that throws here would unwind out of foobar2000's own init chain: the
-			// callback is a nicety, the component is not, so a failure leaves it out.
-			try {
-				m_order = std::make_unique<mdplay_order_callback>();
-				m_playlist = std::make_unique<mdplay_playlist_callback>();
-				m_playlists = std::make_unique<mdplay_playlists_callback>();
-				// on_init runs after the main window exists, so the first load inside mdp_ui_init
-				// came before these callbacks were registered, and whatever changed in between would
-				// otherwise leave stale cells. The groups need no second pass, though: that load
-				// already built them, so they are kept when the playlist and its item count are
-				// still the ones the build saw; invalidating here would run the pass twice at every
-				// start. Residual risk: a change between that load and here that keeps the count (a
-				// tag edit, an in-place replace) is unseen, and the headers show the old text until
-				// the next change.
-				if (!groups_current()) groups_invalidate(false);
-				// The playlists first: one created, renamed or moved before this callback was
-				// registered would otherwise wait for the next change, and the strip they bring
-				// or take away decides the rows' rect the playlist's reload reads for (D-037).
-				mdp_ui_event(MDP_EV_PLAYLISTS, 0);
-				mdp_ui_event(MDP_EV_PLAYLIST, 0);
-			} catch (std::exception const& e) {
-				mdplay_report_exception(e);
-				m_order.reset();
-				m_playlist.reset();
-				m_playlists.reset();
-			} catch (...) {}
+			if (!g_watches) {
+				mdp_host_watch_playlists();
+				// Early registration failed, or another UI is active. Reconcile
+				// even a same-count change made during the unobserved interval.
+				try {
+					groups_invalidate(false);
+					mdp_ui_event(MDP_EV_PLAYLISTS, 0);
+					mdp_ui_event(MDP_EV_PLAYLIST, 0);
+				} catch (std::exception const& e) { mdplay_report_exception(e); } catch (...) {}
+			}
 			mdp_ui_host_initialized();
 		}
 		void on_quit() override {
@@ -2002,10 +1981,13 @@ namespace {
 			// at all; the earlier release leaves nothing here. Nothing may unwind out of a callback.
 			try { ctx_release(); } catch (...) {}
 			try { mdp_host_art_cancel_all(); } catch (...) {}
-			m_order.reset();
-			m_playlist.reset();
-			m_playlists.reset();
+			g_watches.reset();
 		}
 	};
 	static initquit_factory_t<mdplay_initquit> g_initquit;
+}
+
+void mdp_host_watch_playlists(void) { MDP_TRY
+	if (!g_watches) g_watches = std::make_unique<playlist_watches>();
+MDP_CATCH_VOID
 }

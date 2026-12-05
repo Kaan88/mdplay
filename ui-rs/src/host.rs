@@ -30,6 +30,7 @@ unsafe extern "C" {
     fn mdp_host_format_own(script: *const c_char, slot: i32, buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_status_total(count: *mut i32, seconds: *mut f64) -> i32;
     fn mdp_host_status_flags() -> u32;
+    fn mdp_host_watch_playlists();
     fn mdp_host_pl_count() -> i32;
     fn mdp_host_pl_focus() -> i32;
     fn mdp_host_pl_playing() -> i32;
@@ -1553,6 +1554,13 @@ pub fn layout_file_dialog(save: bool) -> Result<Option<String>, ()> {
     }
     Ok((!path.is_empty()).then_some(path))
 }
+pub fn watch_playlists() {
+    #[cfg(not(test))]
+    unsafe {
+        mdp_host_watch_playlists()
+    };
+}
+
 pub fn log(text: &str) {
     let s = c(text);
     unsafe { mdp_host_log(s.as_ptr()) }

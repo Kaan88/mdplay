@@ -886,3 +886,17 @@ fn the_seek_time_recuts_a_hosted_element_only_when_its_place_changes() {
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(calls[0].starts_with("dui_place"), "{calls:?}");
 }
+
+#[test]
+fn exposed_hosted_panes_reuse_the_frame_until_its_pixels_change() {
+    let layout = Layout::parse(&format!("(mdplay-layout 1 (slot {}))", slot(CONSOLE))).unwrap();
+    let mut app = hosting(layout);
+    assert!(app.dui.is_live(&slot(CONSOLE)));
+    assert!(!app.paint_if_needed(), "the child covers the blank pane");
+    app.enter_edit();
+    assert!(app.paint_if_needed(), "editing draws the chip");
+    assert!(
+        !app.paint_if_needed(),
+        "an exposure can blit those pixels again"
+    );
+}

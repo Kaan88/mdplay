@@ -87,6 +87,7 @@ int32_t mdp_host_format_own(const char* script, int32_t slot, char* buf, int32_t
 // ---- the active playlist (the playlist view) -----------------------------------------------
 // Read index by index, so the view asks only for the rows it draws. A playlist item's text is
 // formatted with that item as the context, which is what gives %list_index% and friends.
+void    mdp_host_watch_playlists(void);                     // subscribe before the initial playlist snapshot
 int32_t mdp_host_pl_count(void);                            // items in the active playlist, 0 if none
 int32_t mdp_host_pl_focus(void);                            // the focused item, -1 when none
 int32_t mdp_host_pl_playing(void);                          // the item playing in the active playlist, -1
