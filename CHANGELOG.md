@@ -16,6 +16,8 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Fixed
 
+- Brief tap fallbacks no longer flash a source note or reset analysis on each source change.
+  The note for a tap later in the chain explains the risk to gapless playback.
 - The visualizer keeps reading after DSP while the tap resynchronizes on a repeat, restart,
   seek, output change or return to the pane. Tap PCM storage is capped at 64 MiB.
 - The visualizer tap sizes its PCM queue to the device buffer and input format. It grows

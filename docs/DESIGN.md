@@ -1598,7 +1598,7 @@ foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
 
 ## The visualizer
 
-D-141 to D-150, D-157, D-158 and D-160. D-040 supplies the default look and motion. The analysis is
+D-141 to D-150, D-157, D-158 and D-160 to D-161. D-040 supplies the default look and motion. The analysis is
 `ui-rs/src/vispro/` (pure); the pane is `spectrum.rs` (the levels and their motion),
 `spectrum/view.rs` (the views), `spectrum/spectrogram.rs`, `spectrum/settings.rs`; the window's
 side is `ui/vis.rs` (when it reads and paints) and `ui/vismenu.rs` (its menu and hover); the
@@ -1632,8 +1632,11 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
 - **Fallback**: every empty tap read tries the core stream. Both reads use the same playhead
   snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
   PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
-  playback, so the pane can read after DSP until the tap has caught up. When after-DSP audio
-  is used in that interval, the pane shows “After DSP: mdplay tap audio unavailable.”
+  playback, so the pane can read after DSP until the tap has caught up. Both sources share the
+  transport's analysis epoch. A short output-clock wobble waits for the next unread sample.
+  The pane shows “After DSP: mdplay tap audio unavailable” after 450 ms of fallback, using its
+  running frame times. The wrong-position note appears immediately and warns that the SDK's
+  track mark can flush DSPs ahead of the tap and affect gapless playback.
 - **ReplayGain**: the reader holds the gain in effect for the current decoder. It refreshes
   on a new track or when the core stream clock resets on a playback restart. Ordinary seeks
   preserve the decoder's gain. A mid-track DSP edit keeps it too. The core stream has no

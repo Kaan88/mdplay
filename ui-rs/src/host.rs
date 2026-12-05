@@ -1793,6 +1793,7 @@ pub mod fake {
         /// The tap is first in the chain: a read before the DSP chain is the tap's.
         pub tap_live: bool,
         pub tap_first: bool,
+        pub tap_late: bool,
         /// A first read gives a fifth of a second, as the shim.s does after a start.
         pub started: bool,
     }
@@ -1843,6 +1844,7 @@ pub mod fake {
                 gap: false,
                 tap_live: false,
                 tap_first: false,
+                tap_late: false,
                 started: false,
             }
         }
@@ -3466,7 +3468,8 @@ pub mod fake {
                     16
                 } else {
                     0
-                };
+                }
+                | if source == 1 && v.tap_late { 8 } else { 0 };
             v.gap = false;
             let ch = v.channels.max(1);
             let want = if v.started {

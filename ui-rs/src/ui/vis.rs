@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 /// How often the loudness figures are refreshed: faster cannot be read, and each costs text.
 pub const READOUT_EVERY: Duration = Duration::from_millis(100);
+const TAP_NOTE_DELAY: Duration = Duration::from_millis(450);
 
 /// The visualizer's state between frames.
 pub struct Vis {
@@ -37,6 +38,9 @@ pub struct Vis {
     readout_at: Option<Instant>,
     /// What the last read said of the source (the tap live or not), for the pane's note.
     pub source: VisPcm,
+    /// Short excursions to the core stream are common around playback transitions.
+    tap_fallback_since: Option<Instant>,
+    show_tap_fallback: bool,
     /// The spectrogram's picture (D-146).
     pub picture: spectrum::spectrogram::Picture,
     /// The bars' heights the output gives, kept.
@@ -89,6 +93,8 @@ impl Default for Vis {
             readout: Readout::default(),
             readout_at: None,
             source: VisPcm::default(),
+            tap_fallback_since: None,
+            show_tap_fallback: false,
             picture: Default::default(),
             target: Box::new([0.0; MAX_BARS]),
             open: false,
@@ -110,13 +116,19 @@ impl Default for Vis {
 impl Vis {
     /// Reads the audio heard since the last read and hands it to the analysis; takes the
     /// analysis's latest. Whether there is an output to draw.
-    fn read(&mut self, source: VisSource) -> bool {
+    fn read(&mut self, source: VisSource, now: Instant) -> bool {
         if self.pcm.is_empty() {
             self.pcm = vec![0.0; VIS_PCM_CAP].into_boxed_slice();
         }
         let (got, said) = host::vis_pcm(&mut self.pcm, source);
-        if got.is_some() || !said.tap_first {
+        if got.is_some() || !said.tap_first || !self.source.tap_live {
             self.source = said;
+        }
+        if source == VisSource::BeforeDsp && self.source.tap_first {
+            let since = *self.tap_fallback_since.get_or_insert(now);
+            self.show_tap_fallback = now.saturating_duration_since(since) >= TAP_NOTE_DELAY;
+        } else {
+            self.clear_tap_fallback();
         }
         if let Some(p) = got {
             let n = p.frames * p.channels;
@@ -210,13 +222,21 @@ impl Vis {
         if self.settings.source != VisSource::BeforeDsp || self.source.tap_live {
             return None;
         }
-        Some(if self.source.tap_late {
-            "After DSP: mdplay tap is not first in the DSP chain"
+        if self.source.tap_late {
+            Some(
+                "After DSP: mdplay tap is not first. DSPs ahead of it can be flushed on track changes, affecting gapless playback.",
+            )
         } else if self.source.tap_first {
-            "After DSP: mdplay tap audio unavailable"
+            self.show_tap_fallback
+                .then_some("After DSP: mdplay tap audio unavailable")
         } else {
-            "After DSP: add mdplay tap first in the DSP chain to see before it"
-        })
+            Some("After DSP: add mdplay tap first in the DSP chain to see before it")
+        }
+    }
+
+    fn clear_tap_fallback(&mut self) {
+        self.tap_fallback_since = None;
+        self.show_tap_fallback = false;
     }
 
     /// The pane, whole (a paint of the window).
@@ -312,6 +332,10 @@ pub fn shown_rect(node: &Node, s: &Solved, element: &str) -> Option<(Rect, Rect)
 }
 
 impl App {
+    pub(crate) fn vis_clear_fallback_note(&mut self) {
+        self.vis.clear_tap_fallback();
+    }
+
     /// The spectrum's pane as it shows now; None when it is not shown.
     pub(super) fn vis_rect(&self) -> Option<Rect> {
         self.vis_place().map(|(pane, _)| pane)
@@ -401,7 +425,7 @@ impl App {
         let mut meters = None;
         if self.vis_live() {
             self.vis.open = true;
-            if self.vis.read(self.vis_source()) {
+            if self.vis.read(self.vis_source(), now) {
                 meters = Some(self.vis.targets());
             }
         }
@@ -565,6 +589,7 @@ impl App {
     fn vis_close(&mut self) {
         if self.vis.open {
             self.vis.open = false;
+            self.vis.clear_tap_fallback();
             host::vis_close();
         }
     }
@@ -652,11 +677,12 @@ mod pcm_tests {
     #[test]
     fn the_pcm_buffer_is_allocated_at_first_read_and_reused() {
         let mut vis = Vis::default();
+        let now = Instant::now();
         assert!(vis.pcm.is_empty());
-        vis.read(VisSource::AfterDsp);
+        vis.read(VisSource::AfterDsp, now);
         let storage = vis.pcm.as_ptr();
         assert_eq!(vis.pcm.len(), VIS_PCM_CAP);
-        vis.read(VisSource::AfterDsp);
+        vis.read(VisSource::AfterDsp, now);
         assert_eq!(vis.pcm.as_ptr(), storage);
     }
 }

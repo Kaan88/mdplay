@@ -166,7 +166,7 @@ int32_t read_tap(float* out, int32_t cap, mdp_vis_pcm* info, uint64_t now, doubl
     size_t written = 0;
     tap_head first{};
     double t0 = 0, gain = 1.0;
-    bool gap = false;
+    bool resumed = false, dropped = false;
     while (const tap_head* f = g_tap_ring.front()) {
         if (written && (f->epoch != first.epoch || f->rate != first.rate ||
                         f->channels != first.channels || f->mask != first.mask ||
@@ -250,7 +250,8 @@ int32_t read_tap(float* out, int32_t cap, mdp_vis_pcm* info, uint64_t now, doubl
                 return scale;
             });
             t0 = g_tap_clock.base + f->start + static_cast<double>(g_tap_from) / f->rate;
-            gap = g_tap_gap || (f->gap && g_tap_from == 0);
+            resumed = g_tap_gap;
+            dropped = f->gap && g_tap_from == 0;
             g_tap_gap = false;
         }
         const double inv = 1.0 / gain;
@@ -268,7 +269,8 @@ int32_t read_tap(float* out, int32_t cap, mdp_vis_pcm* info, uint64_t now, doubl
         g_tap_last_capacity = capacity;
         mdplay_timing("mdplay: tap buffer %zu samples (%u channels, %u Hz)", capacity, first.channels, first.rate);
     }
-    if (gap) mdplay_timing("mdplay: tap gap at %.3f s", t0);
+    const auto analysis = tap_analysis(g_epoch, resumed, dropped, g_stream_end, t0, first.rate);
+    if (analysis.gap) mdplay_timing("mdplay: tap gap at %.3f s", t0);
     const uint32_t frames = static_cast<uint32_t>(written / first.channels);
     if (g_stream_end >= 0)
         mdplay_timing("mdplay: tap resumed at position %.3f", pos);
@@ -281,8 +283,8 @@ int32_t read_tap(float* out, int32_t cap, mdp_vis_pcm* info, uint64_t now, doubl
         info->mask = first.mask;
         info->frames = frames;
         info->track = g_track;
-        info->epoch = 0x80000000u | first.epoch;
-        info->flags = MDP_VIS_TAP | MDP_VIS_TAP_LIVE | (gap ? MDP_VIS_GAP : 0u);
+        info->epoch = analysis.epoch;
+        info->flags = MDP_VIS_TAP | MDP_VIS_TAP_LIVE | (analysis.gap ? MDP_VIS_GAP : 0u);
         info->rg_scale = static_cast<float>(gain);
         info->track_time = t0;
     }

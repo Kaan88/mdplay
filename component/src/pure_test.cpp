@@ -1292,6 +1292,8 @@ static void check_vis_plan() {
     w = vis_plan(true, 48000, 1.0 + 800.0 / r, r, 9600, 120000, 100000);
     CHECK(!w.restart && !w.gap && w.start == 48000 && w.frames == 800);
     w = vis_plan(true, 48000, 1.0, r, 9600, 120000, 100000);
+    const auto jitter = vis_plan(true, 48000, 0.98, r, 9600, 120000, 100000);
+    CHECK(jitter.frames == 0 && !jitter.restart);
     CHECK(!w.restart && w.frames == 0);
     w = vis_plan(true, 96000, 0.5, r, 9600, 120000, 100000);  // a seek: the clock went back
     CHECK(w.restart && !w.gap && w.start == 24000 - 9600);
@@ -1642,6 +1644,19 @@ static void check_tap_resume_and_anchor() {
     }
 }
 
+static void check_tap_analysis_handoff() {
+    constexpr uint32_t rate = 48000;
+    const auto before = tap_analysis(8, false, false, -1, 15.0, rate);
+    const auto after_seek = tap_analysis(9, true, false, 2.1, 2.115, rate);
+    CHECK(before.epoch == 8 && !before.gap);
+    // The core stream already delivered epoch 9 at the seek. Returning to the
+    // tap at its frontier must not reset the analysis a second time.
+    CHECK(after_seek.epoch == 9 && !after_seek.gap);
+    CHECK(tap_analysis(9, true, false, 2.1, 2.2, rate).gap);
+    CHECK(tap_analysis(9, true, true, 2.1, 2.115, rate).gap);
+    CHECK(tap_analysis(9, true, false, -1, 2.1, rate).gap);
+}
+
 static void check_tap_racing_seeks_and_stale_front() {
     tap_seek_sequence seeks;
     seeks.notify(1000);
@@ -1935,6 +1950,7 @@ int main() {
     check_tap_repeat_track();
     check_tap_restart_and_output_clock();
     check_tap_resume_and_anchor();
+    check_tap_analysis_handoff();
     check_tap_racing_seeks_and_stale_front();
     check_tap_pcm_limit();
     check_tap_learns_buffer_depth();

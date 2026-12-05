@@ -2497,6 +2497,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             if wp as u32 == SIZE_MINIMIZED {
                 host::vis_prepare(None);
                 host::vis_close();
+                with_app(|a| a.vis_clear_fallback_note());
                 sync_frame(hwnd, None);
                 // Minimized by Win+M or Win+Down, which send no SC_MINIMIZE: hidden to the icon
                 // after the minimize is done, when minimize hides (D-114).
@@ -2857,7 +2858,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         WM_SHOWWINDOW if wp == 0 => {
             host::vis_prepare(None);
             host::vis_close();
-            with_app(|a| a.set_caret_window(false));
+            with_app(|a| {
+                a.vis_clear_fallback_note();
+                a.set_caret_window(false);
+            });
             sync_frame(hwnd, None);
             None
         }

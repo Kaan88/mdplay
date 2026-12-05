@@ -1096,8 +1096,8 @@ inline void vis_peaks(const T* data, size_t frames, unsigned channels, float out
 
 // Where the next read of the visualisation stream starts and how many frames it takes, in frames
 // of the stream's clock (seconds times the rate). `have`: a read was made since the stream's
-// clock last started, ending at frame `last_end`. `now`: the clock, seconds. A clock behind the
-// last read, or no last read, starts again `lead` frames before now (not before 0); a last read
+// clock last started, ending at frame `last_end`. `now`: the clock, seconds. A substantial clock
+// regression or no last read starts again `lead` frames before now (not before 0); a last read
 // further back than `back` frames, or more frames than `cap`, keeps only the newest and marks a
 // gap. Nothing to read: frames 0.
 struct vis_window {
@@ -1118,7 +1118,11 @@ inline vis_window vis_plan(bool have, int64_t last_end, double now, uint32_t rat
             return {start, std::min(now_f - start, cap), true, false};
         }
     }
-    if (!have || now_f < last_end) {
+    const bool regressed = have && now_f < last_end;
+    // The output clock can wobble around the last read, especially on unpause.
+    // Wait for a new sample. Larger regressions still start a new window.
+    if (regressed && last_end - now_f <= rate / 10) return w;
+    if (!have || regressed) {
         w.restart = true;
         w.start = now_f - lead < 0 ? 0 : now_f - lead;
     } else if (now_f - last_end > back) {
@@ -1692,6 +1696,22 @@ inline int32_t tap_read_result(size_t samples, uint32_t channels) {
 
 inline bool tap_new_stream_sample(double position, double delivered, uint32_t rate) {
     return delivered < 0 || position - delivered >= 1.0 / rate;
+}
+
+struct tap_analysis_stamp {
+    uint32_t epoch;
+    bool gap;
+};
+
+// The transport owns the analysis epoch. A source handoff only drops history if
+// there is missing audio, including a hole the core stream did not already cover.
+inline tap_analysis_stamp tap_analysis(uint32_t epoch, bool resumed, bool dropped,
+                                       double stream_end, double start, uint32_t rate) {
+    // On rejoining the tap, the core clock and the playback position can differ
+    // by an output tick. A marked drop still needs sample-accurate coverage.
+    const double skew = resumed && !dropped ? 0.025 : 0.0;
+    const bool covered = stream_end >= 0 && rate != 0 && start <= stream_end + 1.0 / rate + skew;
+    return {epoch, (resumed || dropped) && !covered};
 }
 
 // How many frames of `h`, from frame `from`, are heard at track time `now` under clock `c`.

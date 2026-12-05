@@ -3812,3 +3812,25 @@ unused samples and is bounded at 64 MiB across sections. A run whose storage
 request exceeds that limit also uses the core stream. The 5 s buffer at eight
 channels and 192 kHz still fits. The pure tests cover the retained-run clock
 reset separately from the fresh DSP paths seen in the testbed.
+
+## D-161. Keep analysis continuous through short tap fallbacks
+
+**2026-12-05.** Amends D-160. The off-screen probe showed the fallback note for
+roughly 180 ms on a seek and 400 ms on an unpause. The source changes also
+changed the analysis epoch. The note now waits 450 ms on the running frame clock,
+and the delay clears on tap recovery or when the pane stops reading. The
+wrong-position note immediately explains the risk of flushing earlier DSPs.
+
+Both sources report the transport's analysis epoch. A tap gap covered by the
+stream no longer clears analysis again at the handoff. Capture resumption
+allows 25 ms of clock skew and marked drops require sample-accurate coverage.
+A backwards output clock step within 100 ms of the read cursor waits for new samples. Seeks,
+track or format changes, larger clock resets and uncovered gaps still reset
+analysis as before.
+
+The hidden and minimized CPU samples for main and D-160 overlap. A release
+trial left the visualizer without PCM after returning to the pane until the tap
+caught up through the output queue. The core backlog therefore remains held
+while a before-DSP pane is hidden. STATE records the paired private-memory
+measurement and the accepted exception for the tap's 64 MiB PCM cap and pause
+retention.

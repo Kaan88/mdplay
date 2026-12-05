@@ -521,16 +521,42 @@ fn before_dsp_without_the_tap_reads_after_dsp_and_says_so() {
 }
 
 #[test]
-fn an_unavailable_first_tap_displays_the_stream_fallback() {
+fn brief_tap_fallback_is_quiet_and_a_sustained_fallback_gets_a_note() {
     let mut a = playing(spectrum_layout());
     a.vis.settings.source = crate::host::VisSource::BeforeDsp;
     fake::with(|h| h.vis.as_mut().unwrap().tap_first = true);
     frame(&mut a, 0);
     assert!(!a.vis.source.tap);
+    assert_eq!(a.vis.note(), None);
+    frame(&mut a, 449);
+    assert_eq!(a.vis.note(), None);
+    fake::with(|h| h.vis.as_mut().unwrap().tap_live = true);
+    frame(&mut a, 20);
+    assert_eq!(a.vis.note(), None);
+    fake::with(|h| h.vis.as_mut().unwrap().tap_live = false);
+    frame(&mut a, 20);
+    assert_eq!(a.vis.note(), None);
+    frame(&mut a, 450);
     assert_eq!(
         a.vis.note(),
         Some("After DSP: mdplay tap audio unavailable")
     );
+    // Pausing or hiding starts a fresh delay even if the tap still cannot deliver.
+    a.vis_rest();
+    assert_eq!(a.vis.note(), None);
+    frame(&mut a, 1000);
+    assert_eq!(a.vis.note(), None);
+}
+
+#[test]
+fn a_tap_late_in_the_chain_warns_about_gapless_playback_immediately() {
+    let mut a = playing(spectrum_layout());
+    a.vis.settings.source = crate::host::VisSource::BeforeDsp;
+    fake::with(|h| h.vis.as_mut().unwrap().tap_late = true);
+    frame(&mut a, 0);
+    let note = a.vis.note().expect("the tap placement note");
+    assert!(note.contains("DSPs ahead of it can be flushed"));
+    assert!(note.contains("gapless playback"));
 }
 
 #[test]
