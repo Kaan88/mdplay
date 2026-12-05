@@ -34,8 +34,12 @@ public:
     bool on_chunk(audio_chunk* chunk, abort_callback&) override {
         try {
             const auto track = get_cur_file();
+            auto identity = m_track_lifetime;
+            if (track.is_valid() && (!identity || track.get_ptr() != m_track.get_ptr()))
+                identity = std::make_shared<metadb_handle_ptr>(track);
             if (m_run.file(reinterpret_cast<uintptr_t>(track.get_ptr()), [] { return tap_next_epoch(g_epochs); })) {
                 m_track = track;
+                m_track_lifetime = std::move(identity);
                 m_have_gain = false;
             }
             const auto frames = static_cast<uint32_t>(chunk->get_sample_count());
@@ -53,6 +57,7 @@ public:
             head.reason = m_run.reason;
             head.writer = m_id;
             head.track = m_run.track;
+            tap_hold_track(head, m_track_lifetime);
             head.rate = rate;
             head.channels = chunk->get_channels();
             head.mask = chunk->get_channel_config();
@@ -90,6 +95,7 @@ private:
     tap_run m_run{m_id};
     uint32_t m_sent_flush = 0;
     metadb_handle_ptr m_track;
+    std::shared_ptr<const void> m_track_lifetime;
     float m_gain = 1.0f;
     bool m_have_gain = false;
 };

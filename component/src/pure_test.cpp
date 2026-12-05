@@ -1320,6 +1320,27 @@ static void check_vis_plan() {
 // its base by the position, a flush's from the seek the main thread was told of, a track's once a
 // new track was told.
 static void check_tap() {
+    auto identity = std::make_shared<int>(7);
+    std::weak_ptr<int> weak = identity;
+    tap_head held;
+    tap_hold_track(held, identity);
+    held.rate = 1000;
+    held.channels = 1;
+    tap_ring queue;
+    queue.provision(4, 4);
+    const float one = 1.0f;
+    const float pair[] = {one, one};
+    CHECK(queue.write(pair, 2, held));
+    held = {};
+    identity.reset();
+    CHECK(!weak.expired());
+    const auto* item = queue.front();
+    if (item) queue.take(*item, 0, 1);
+    CHECK(!weak.expired());
+    item = queue.front();
+    if (item) queue.take(*item, 1, 1);
+    CHECK(weak.expired());
+
     // Bit for bit: the input after a write is the input before, every bit of every double,
     // NaN and infinities and negative zero included.
     std::vector<double> in = {0.5, -0.25, std::nan(""), -0.0, std::numeric_limits<double>::infinity(),

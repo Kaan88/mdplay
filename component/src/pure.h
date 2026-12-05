@@ -1205,6 +1205,7 @@ struct tap_head {
     uint32_t reason = 0;    // tap_reason of the run
     uint32_t writer = 0;    // identity of the DSP instance
     uintptr_t track = 0;    // identity only, never dereferenced by the reader
+    std::shared_ptr<const void> track_lifetime; // keeps that identity alive while queued
     double start = 0;       // seconds of the run before this chunk, including format changes
     uint32_t rate = 0, channels = 0, mask = 0;
 
@@ -1213,6 +1214,10 @@ struct tap_head {
     float rg_scale = 1.0f;  // the ReplayGain scale applied before the chain (divided out on reading)
     bool gap = false;       // chunks were dropped just before this one (the ring was full)
 };
+
+inline void tap_hold_track(tap_head& head, const std::shared_ptr<const void>& identity) {
+    head.track_lifetime = identity;
+}
 
 // Request an end marker even when two successive plays share a metadb handle.
 struct tap_run {
@@ -1336,7 +1341,11 @@ public:
     void take(const tap_head& h, uint32_t from, uint32_t frames) {
         const uint64_t end = h.at + static_cast<uint64_t>(from + frames) * h.channels;
         s_read.store(end, std::memory_order_release);
-        if (from + frames >= h.frames) h_read.store(h_read.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+        if (from + frames >= h.frames) {
+            const auto read = h_read.load(std::memory_order_relaxed);
+            heads[read % heads.size()].track_lifetime.reset();
+            h_read.store(read + 1, std::memory_order_release);
+        }
     }
     // Everything written so far dropped (a stop, a reader that was away).
     void drain() {
@@ -1346,6 +1355,8 @@ public:
         if (end == h_read.load(std::memory_order_relaxed)) return;
         const tap_head& last = heads[(end - 1) % heads.size()];
         s_read.store(last.at + static_cast<uint64_t>(last.frames) * last.channels, std::memory_order_release);
+        for (auto i = h_read.load(std::memory_order_relaxed); i != end; ++i)
+            heads[i % heads.size()].track_lifetime.reset();
         h_read.store(end, std::memory_order_release);
     }
     const tap_head* back() const {

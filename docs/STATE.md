@@ -102,9 +102,8 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
   the palette (D-175/D-176).
 - Profile startup through first paint. `Gfx::new` dominates under the managed
   sandbox and the full span exceeded 50 ms in two of three `f904c6a` runs.
-- A Converter chain can claim the tap writer. Handle possible reuse of a queued
-  track address and destruction after an interrupted
-  write. Move the ReplayGain settings read off the playback thread when the SDK
+- A Converter chain can claim the tap writer. Handle destruction after an
+  interrupted write. Move the ReplayGain settings read off the playback thread when the SDK
   provides a supported route.
 - Handle a seek during a chain-edit flush and prevent burst confirmation from
   matching an earlier flush.
