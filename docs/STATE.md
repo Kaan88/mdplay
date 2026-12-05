@@ -108,8 +108,7 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
   provides a supported route.
 - Handle a seek during a chain-edit flush and prevent burst confirmation from
   matching an earlier flush. A cap hit during a spill leaves the tap on the
-  stream until seek or track change. Release the leftover stream after selecting
-  After DSP while closed.
+  stream until seek or track change.
 - Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original

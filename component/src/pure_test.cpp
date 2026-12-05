@@ -1396,6 +1396,15 @@ static tap_action tap_route(const tap_clock& c, const tap_head& h, uintptr_t tra
 }
 
 static void check_tap_regressions() {
+    bool keep = true;
+    bool released = false;
+    tap_select_after(-1, keep, [&] { released = true; });
+    CHECK(released && !keep);
+    keep = true;
+    released = false;
+    tap_select_after(1, keep, [&] { released = true; });
+    CHECK(!released && !keep);
+
     // A seek must get past the unheard suffix of a partially read chunk from the old run.
     tap_clock clock;
     tap_head old;

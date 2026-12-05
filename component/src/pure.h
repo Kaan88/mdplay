@@ -1586,6 +1586,12 @@ inline bool tap_keep_paused(bool requested, bool paused) {
     return requested && paused;
 }
 
+template <typename Release>
+inline void tap_select_after(int previous, bool& keep, Release release) {
+    if (previous < 0 && keep) release();
+    keep = false;
+}
+
 // Whether the run of `h` can be taken up now, given the main thread's counts of seeks and new
 // tracks and the last seek's target; sets the clock's base when it can.
 inline bool tap_adopt(tap_clock& c, const tap_head& h, uint32_t seeks, uint32_t tracks,

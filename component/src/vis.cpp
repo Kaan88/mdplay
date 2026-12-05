@@ -359,9 +359,11 @@ void mdplay_vis_stop() {
 
 void mdp_host_vis_prepare(int32_t source) { MDP_TRY
     if (source == g_requested) return;
+    const auto previous = g_requested;
     g_requested = source;
     if (source != MDP_VIS_BEFORE_DSP) stop_capture();
-    if (source == MDP_VIS_AFTER_DSP) g_keep_stream = false;
+    if (source == MDP_VIS_AFTER_DSP)
+        tap_select_after(previous, g_keep_stream, [] { g_vis.release(); });
 MDP_CATCH_VOID
 }
 
