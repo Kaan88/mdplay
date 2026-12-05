@@ -194,6 +194,14 @@ impl App {
             if self.frost.areas.contains(d) {
                 continue;
             }
+            // A frosted child can occupy only part of a tab-stack card (for example,
+            // album art below its tab strip). Those pixels already use the bars' key.
+            let bar_children: Vec<_> = self
+                .frost
+                .areas
+                .iter()
+                .filter(|r| r.0 >= d.0 && r.1 >= d.1 && r.2 <= d.2 && r.3 <= d.3)
+                .collect();
             let pane = layers
                 .iter()
                 .find(|(_, rs)| rs.contains(d))
@@ -209,6 +217,12 @@ impl App {
                 };
                 for y in s.1..s.3 {
                     for x in s.0..s.2 {
+                        if bar_children
+                            .iter()
+                            .any(|r| x >= r.0 && x < r.2 && y >= r.1 && y < r.3)
+                        {
+                            continue;
+                        }
                         let o = (y * stride + x) * 4;
                         let v = u32::from_le_bytes(
                             self.bmp.pixels[o..o + 4].try_into().expect("pixel"),

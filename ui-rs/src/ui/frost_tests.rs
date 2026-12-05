@@ -695,3 +695,60 @@ fn a_nearly_covered_corner_keeps_almost_all_its_card_colour() {
     assert_eq!(sent[0], super::mix_premultiplied(opaque, keyed, 1.0 - c));
     assert_ne!(sent[0], keyed);
 }
+
+#[test]
+fn side_frost_keeps_the_art_in_a_tab_stacks_lower_corners_keyed_as_bars() {
+    for scale in [1.0, 1.5] {
+        fake::reset();
+        playlist(30);
+        let mut a = App::new(scale, (1100.0 * scale) as u32, (700.0 * scale) as u32);
+        a.look.depth = crate::theme::Depth::Cards;
+        a.look.reach = Reach::Side;
+        a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
+        a.apply_look();
+        a.set_layout(crate::layout::Layout::parse("(mdplay-layout 1 (split h 0.3 0 0.7 0 (tabs 0 (slot album-art) (slot console)) (slot playlist)))").unwrap());
+        a.refresh();
+        a.set_focused(true);
+        a.sync_frost(&mut Sys::new());
+        a.paint();
+        let art = a.lay.element_rect(a.main_rect(), "album-art").unwrap();
+        let mut cards = Vec::new();
+        super::leaves(&a.lay.solve(a.main_rect()), &mut cards);
+        let card = cards[0];
+        let d = (
+            (card.x * scale).round() as i32,
+            (card.y * scale).round() as i32,
+            (card.right() * scale).round() as i32,
+            (card.bottom() * scale).round() as i32,
+        );
+        let radius = super::super::card_radius(&a.skin) * scale;
+        let art_top = (art.y * scale).round() as i32;
+        let bars = a.frosted().unwrap().0;
+        let bmp = a.bitmap();
+        let (x, y, v) = (d.3 - 16..d.3)
+            .filter(|&y| y >= art_top)
+            .flat_map(|y| (d.0..d.0 + 16).map(move |x| (x, y)))
+            .filter_map(|(x, y)| {
+                let cov = super::card_coverage(d, radius, x, y);
+                let i = (y as usize * bmp.width as usize + x as usize) * 4;
+                let v = u32::from_le_bytes(bmp.pixels[i..i + 4].try_into().unwrap());
+                (cov > 0.0
+                    && cov < 1.0
+                    && v >> 24 == u32::from(MARK)
+                    && bars.apply(v) != (v | 0xff00_0000))
+                    .then_some((x, y, v))
+            })
+            .next()
+            .expect("partially covered art pixel");
+        let mut pixel = [v];
+        a.key_sent(
+            (x as usize, y as usize, x as usize + 1, y as usize + 1),
+            &mut pixel,
+        );
+        assert_eq!(
+            pixel[0],
+            bars.apply(v),
+            "art must use the bar key at {scale}"
+        );
+    }
+}
