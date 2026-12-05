@@ -7977,6 +7977,33 @@ fn an_album_retag_hides_stale_header_ranges_until_the_rebuild_finishes() {
 }
 
 #[test]
+fn a_reorder_below_the_view_keeps_the_top_track_when_headers_return() {
+    for (track, line) in [(0, 1.25), (16, 19.25)] {
+        let mut a = app();
+        grouped_playlist(160, 8);
+        a.refresh();
+        let r = playlist_area(&a);
+        a.playlist.scroll_by(line, r);
+        let (x, _) = row_point(&a, 0);
+        let top = |a: &App| a.playlist.row_at(r, x as f32, r.y + 1.0);
+        let scroll = a.playlist.scroll();
+        assert_eq!(top(&a), Some(track));
+
+        fake::with(|h| {
+            h.pl.swap(105, 121);
+            h.pl_keys.as_mut().unwrap().swap(105, 121);
+            h.pl_groups_pending = true;
+        });
+        a.event(host::EV_PLAYLIST, 0.0);
+        assert_eq!(top(&a), Some(track));
+        fake::with(|h| h.pl_groups_pending = false);
+        a.event(host::EV_GROUPS, 0.0);
+        assert_eq!(top(&a), Some(track));
+        assert_eq!(a.playlist.scroll(), scroll);
+    }
+}
+
+#[test]
 fn keyboard_folding_keeps_its_header_in_view_after_each_toggle() {
     let mut a = app();
     grouped_playlist(160, 40);

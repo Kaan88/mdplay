@@ -165,6 +165,8 @@ pub struct Playlist {
     /// The last group answer was "not ready yet": the rows drawn are the flat ones or a map built
     /// for another state, so a row is not where it will be (D-050).
     groups_pending: bool,
+    /// Where the top track was before a structural refresh temporarily hid the headers.
+    rebuild_anchor: Option<TrackAnchor>,
     /// Header texts already formatted, by the group's first item.
     heads: HashMap<usize, String>,
     /// Subgroup header texts already formatted, by the subgroup's first item (D-190).
@@ -225,6 +227,7 @@ impl Default for Playlist {
             pending_folds: None,
             groups_stale: true,
             groups_pending: false,
+            rebuild_anchor: None,
             heads: HashMap::new(),
             subs: HashMap::new(),
             cover_keys: HashMap::new(),
@@ -274,6 +277,13 @@ pub fn starts_with(cell: &str, needle: &str) -> bool {
 /// An item index from a host value: anything outside the playlist is none.
 fn index(v: i32, count: usize) -> Option<usize> {
     usize::try_from(v).ok().filter(|i| *i < count)
+}
+
+#[derive(Clone, Copy)]
+struct TrackAnchor {
+    item: usize,
+    offset: f64,
+    pending_scroll: f64,
 }
 
 impl Playlist {
@@ -367,6 +377,9 @@ impl Playlist {
             };
             if self.set_map(new) {
                 changed = true;
+            }
+            if !self.groups_pending {
+                self.rebuild_anchor = None;
             }
         }
         let top = max_scroll(self.rows(), rect);
@@ -621,9 +634,9 @@ impl Playlist {
     /// Installs a new row map, keeping the item at the top of the window where it was: the anchor
     /// is the top row's item (a header's group's first item), and the scroll moves by the headers
     /// that came or went above it. When the anchor is the first item of an album and the old map
-    /// drew no header above it, its new header becomes the top row instead, so groups arriving
-    /// under a view at the top (or at an album's first track) do not hide that album's header
-    /// above the window. Returns whether the map changed.
+    /// drew no header above it, its new header normally becomes the top row. A scrolled viewport
+    /// waiting for a structural rebuild keeps that track at the same offset as the headers return.
+    /// Returns whether the map changed.
     fn set_map(&mut self, new: RowMap) -> bool {
         if new == self.map {
             return false;
@@ -632,7 +645,17 @@ impl Playlist {
             self.scrollbar_cancel_hold();
         }
         let old = &self.map;
-        if old.count() > 0 && new.count() > 0 && self.scroll.is_finite() {
+        let rebuild_anchor = self.rebuild_anchor.filter(|_| new.has_groups()).and_then(|anchor| {
+            if anchor.pending_scroll == self.scroll {
+                Some(anchor)
+            } else {
+                self.top_track_anchor()
+            }
+        });
+        if let Some(anchor) = rebuild_anchor {
+            let row = new.row_of(anchor.item.min(new.count() - 1));
+            self.scroll = (row as f64 * f64::from(ROW_H) - anchor.offset).max(0.0);
+        } else if old.count() > 0 && new.count() > 0 && self.scroll.is_finite() {
             let top = (self.scroll.max(0.0) / f64::from(ROW_H)).floor() as usize;
             let top_row = old.row(top);
             let anchor = match top_row {
@@ -672,7 +695,34 @@ impl Playlist {
     /// A structural event invalidates every header's item range, including on a same-count change.
     pub fn discard_group_map(&mut self) -> bool {
         self.pending_folds = None;
-        self.set_map(RowMap::flat(self.count))
+        let keep_track = self.map.has_groups() || self.rebuild_anchor.is_some();
+        let anchor = self
+            .rebuild_anchor
+            .take()
+            .filter(|anchor| anchor.pending_scroll == self.scroll)
+            .or_else(|| if keep_track { self.top_track_anchor() } else { None });
+        let changed = self.set_map(RowMap::flat(self.count));
+        self.rebuild_anchor = anchor.map(|anchor| TrackAnchor {
+            pending_scroll: self.scroll,
+            ..anchor
+        });
+        changed
+    }
+
+    fn top_track_anchor(&self) -> Option<TrackAnchor> {
+        let pitch = f64::from(ROW_H);
+        let top = (self.scroll.max(0.0) / pitch).floor() as usize;
+        let map = self.map();
+        let item = match map.row(top)? {
+            Row::Item(item) => item,
+            Row::Header(g) | Row::Sub(g) => map.group_start(g)?,
+            Row::Pad(_) => map.nearest_item(top, true)?,
+        };
+        Some(TrackAnchor {
+            item,
+            offset: map.row_of(item) as f64 * pitch - self.scroll,
+            pending_scroll: self.scroll,
+        })
     }
 
     /// The groups a pending build was making are ready (EV_GROUPS): only they are read again. No
