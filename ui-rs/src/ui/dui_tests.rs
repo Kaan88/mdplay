@@ -771,26 +771,34 @@ fn a_menu_fading_out_stays_cut_out_until_it_has_gone() {
 }
 
 #[test]
-fn with_cards_an_element_sits_inside_its_cards_rounded_corners() {
+fn a_hosted_child_never_covers_a_pixel_of_the_card_border() {
     let mut a = hosting(peak_layout());
-    a.look.depth = crate::theme::Depth::Cards;
-    a.apply_look();
-    a.pending.clear();
-    a.paint();
-    dui_calls();
-    a.dui_sync();
-    let k = (card_radius(&a.skin) * 0.3).max(1.0);
-    assert!(k > 1.0, "Cards' corners are rounder than the hairline");
-    let pane = a
-        .lay
-        .element_rect(a.main_rect(), &slot(PEAK))
-        .expect("placed");
-    let [x, y, w, h] = dui::to_px(pane.inset(k), 1.0);
-    let calls = dui_calls();
-    assert!(
-        calls.contains(&format!("dui_place 1 {x},{y},{w},{h} 1 []")),
-        "{calls:?}"
-    );
+    assert!(a.open_look_file("mdplay-look 1\nscheme light\ndepth cards\n"));
+    let mut gfx = Gfx::new();
+    for scale in [1.0, 1.25, 1.5, 1.75] {
+        let (w, h) = ((1100.0 * scale) as u32, (700.0 * scale) as u32);
+        a.resize(w, h, scale);
+        dui_calls();
+        a.dui_sync();
+        let [cx, cy, cw, ch] = placed_child();
+        let pane = a.lay.element_rect(a.main_rect(), &slot(PEAK)).unwrap();
+        // Rasterize the very same outline with maximum contrast so even the faintest
+        // rendered part of the border is visible, then check every pixel it touches.
+        let mut bitmap = Bitmap::new(w, h);
+        Painter::new(&mut bitmap, &mut gfx, scale).outline(pane, card_radius(&a.skin), [255; 3]);
+        let mut touched = 0;
+        for (i, pixel) in bitmap.pixels.as_chunks::<4>().0.iter().enumerate() {
+            if pixel[0] != 0 {
+                let (x, y) = (i as i32 % w as i32, i as i32 / w as i32);
+                assert!(
+                    x < cx || x >= cx + cw || y < cy || y >= cy + ch,
+                    "border pixel ({x}, {y}) inside child at scale {scale}"
+                );
+                touched += 1;
+            }
+        }
+        assert!(touched > 0, "the card has a painted outline");
+    }
 }
 
 #[test]

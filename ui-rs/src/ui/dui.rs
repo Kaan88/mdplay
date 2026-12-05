@@ -121,6 +121,15 @@ pub fn to_px(r: Rect, scale: f32) -> PxRect {
     [x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)]
 }
 
+/// Clearance from a rounded card's snapped edges to the child window, in device pixels.
+fn card_clearance(radius: f32) -> i32 {
+    // The border's inner arc has one pixel less radius. Move half a pixel inside it
+    // to clear the antialiasing ramp, then project that distance onto the corner's
+    // diagonal. The first pixel centre is half a pixel past the child window's edge.
+    let inside = (radius - 1.5).max(0.0) * std::f32::consts::FRAC_1_SQRT_2;
+    (radius - inside - 0.5).ceil().max(1.0) as i32
+}
+
 fn overlaps(a: PxRect, b: PxRect) -> bool {
     a[2] > 0
         && a[3] > 0
@@ -450,17 +459,10 @@ impl super::App {
         let solved = self.lay.solve(self.main_rect());
         let mut want = Vec::new();
         wants(self.lay.root(), &solved, &mut want);
-        // Leave the hairline and a pixel of matching page around a styled square panel.
-        // Cards already leave room for their rounded corners.
-        let inset = if self.skin.depth == Depth::Cards {
-            (super::card_radius(&self.skin) * 0.3).max(1.0)
-        } else if self.look.hosted_panel_style {
-            0.0
-        } else {
-            1.0
-        };
-        for w in &mut want {
-            w.rect = w.rect.inset(inset);
+        if self.skin.depth != Depth::Cards && !self.look.hosted_panel_style {
+            for w in &mut want {
+                w.rect = w.rect.inset(1.0);
+            }
         }
         let hide = self.editing || self.look_form.is_some();
         // The tabs and chips name the elements: the catalog is read once, the first time a hosted
@@ -476,7 +478,9 @@ impl super::App {
         let scale = self.scale;
         // Snap the pane's edges first, just as Painter::frame does. Leave one pixel for the
         // outline and one for the page on each edge, regardless of fractional pane coordinates.
-        let inset_px = if self.look.hosted_panel_style && self.skin.depth != Depth::Cards {
+        let inset_px = if self.skin.depth == Depth::Cards {
+            card_clearance(super::card_radius(&self.skin) * scale)
+        } else if self.look.hosted_panel_style {
             2
         } else {
             0
