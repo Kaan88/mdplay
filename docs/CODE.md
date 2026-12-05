@@ -244,6 +244,7 @@ sorted by Track no descending, `playlist-sorted-asc` and `-desc` a click and a s
 `playlist-tag-mixed` the mixed selection placeholder, `playlist-tag-read-only` the refused edit,
 `playlist-tag-open-light-150`, `playlist-tag-mixed-light-150` and
 `playlist-tag-read-only-light-150` the open, mixed and refused states in Light at 150%,
+`playlist-tag-batch-500` the narrow Track no editor with a 500-track count,
 `playlist-head-menu` the header's menu with Group by open, `playlist-group-none`, `-album`,
 `-artist`, `-directory` and `-date` each preset over the six albums (Grouper's undated album a
 blank group by date), `playlist-streams` a radio playlist of made-up streams with no header band,

@@ -885,13 +885,16 @@ saves the order. Escape, lost capture, and focus loss discard the current gestur
 **F2 tag editing** (D-182, D-183). With the playlist focused, F2 opens the last editable cell's
 field on the focused row, or Title by default. Stock Title and Track no edit `title` and
 `tracknumber` respectively. The shim captures foobar2000 track handles and reads raw metadata
-from the focused track, or from the selection when it includes the focus. Every target must be
-a writable local file. The shared `FieldInput` handles caret and selection gestures, keys,
+from the focused track, or from the selection when it includes the focus. The shared
+`FieldInput` handles caret and selection gestures, keys,
 clipboard, the edit menu and its deadlines. Mixed values show a placeholder. Only a changed
 draft submitted with Enter queues a write. Escape, a press outside, focus loss, and a structural
-playlist or selection change release the captured handles. The shim rechecks file attributes
-and submits a field-only filter to `metadb_io_v2::update_info_async`. Foobar2000 writes on its
-updater thread and reports the resulting metadata event to the playlist.
+playlist or selection change release the captured handles. The editor shows the captured count
+for a batch (D-187). The shim checks the local path and cached read-only attribute at open and
+submit (D-185). The Properties Dialog's Multivalue fields setting controls which drafts split
+at semicolon-space (D-184). A field-only filter goes to `metadb_io_v2::update_info_async`.
+Foobar2000 handles current file permissions and writes on its updater thread, then reports
+the resulting metadata event to the playlist.
 
 **Groups.** The key and header script is the grouping's (D-059, `Grouping::script`): Artist /
 album by default, `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']'

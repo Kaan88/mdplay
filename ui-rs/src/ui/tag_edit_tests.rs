@@ -57,6 +57,27 @@ fn with_draft() -> App {
 }
 
 #[test]
+fn a_batch_shows_the_count_and_reserves_room_in_a_narrow_column() {
+    let mut a = app([true, true, false]);
+    a.tag_column = Some("track".into());
+    let list = a.playlist_rect().unwrap();
+    let track_width = a.playlist.spans(list)[2].1;
+    begin(&mut a);
+    let edit = a.tag_edit.as_ref().unwrap();
+    let label = edit.batch.as_ref().unwrap();
+    assert_eq!(label.text, "Editing 2 tracks");
+    let area = a.tag_area().unwrap();
+    assert!(area.frame().w > track_width);
+    assert!(area.frame().right() - area.text().area.right() >= label.width + BATCH_GAP);
+    a.tag_cancel();
+
+    let mut a = app([true, false, false]);
+    begin(&mut a);
+    assert!(a.tag_edit.as_ref().unwrap().batch.is_none());
+    a.tag_cancel();
+}
+
+#[test]
 fn selection_event_discards_the_draft() {
     for value in [0.0, host::EV_SELECTION_FOCUS] {
         let mut a = with_draft();

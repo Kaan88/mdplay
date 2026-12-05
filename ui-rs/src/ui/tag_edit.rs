@@ -12,9 +12,18 @@ pub(super) const UNWRITABLE: &str =
     "Tag editing needs a writable local file for every selected track.";
 const WRITE_FAILED: &str = "Foobar2000 could not start the tag update.";
 const VALUE_TOO_LONG: &str = "This tag is too long to edit here.";
+const FIELD_PAD: f32 = 5.0;
+const BATCH_TEXT_SIZE: f32 = 11.0;
+const BATCH_GAP: f32 = 8.0;
+const BATCH_INPUT_WIDTH: f32 = 64.0;
 
 fn valid_tag_value(value: &str) -> bool {
     value.len() < host::FIELD_MAX && !value.contains(['\0', '\r', '\n'])
+}
+
+struct BatchLabel {
+    text: String,
+    width: f32,
 }
 
 pub(super) struct TagEdit {
@@ -22,6 +31,7 @@ pub(super) struct TagEdit {
     col: usize,
     original: String,
     mixed: bool,
+    batch: Option<BatchLabel>,
     field: TextField,
     pub(super) input: FieldInput,
 }
@@ -61,11 +71,17 @@ impl App {
         let mut text = TextField::new();
         text.set_text(&read.value);
         text.select_all();
+        let batch = (read.count > 1).then(|| {
+            let text = format!("Editing {} tracks", read.count);
+            let width = self.text_w(Face::Ui, BATCH_TEXT_SIZE, &text);
+            BatchLabel { text, width }
+        });
         self.tag_edit = Some(Box::new(TagEdit {
             row,
             col,
             original: read.value,
             mixed: read.multiple,
+            batch,
             field: text,
             input: FieldInput::new().labels(EditLabels::ENGLISH),
         }));
@@ -113,17 +129,31 @@ impl App {
         let edit = self.tag_edit.as_ref()?;
         let list = self.playlist_rect()?;
         let row = self.playlist.item_rect(list, edit.row)?;
-        let (x, w) = *self.playlist.spans(list).get(edit.col)?;
+        let spans = self.playlist.spans(list);
+        let (mut x, mut w) = *spans.get(edit.col)?;
         let y = (row.y + 1.0).max(list.y);
         let h = (row.bottom() - 1.0).min(list.bottom()) - y;
         if w < 12.0 || h <= 0.0 {
             return None;
         }
+        let label_room = if let Some(batch) = &edit.batch {
+            let (right_x, right_w) = *spans.last()?;
+            let right = right_x + right_w;
+            let label_room = batch.width.ceil() + BATCH_GAP + 1.0;
+            // A narrow track-number cell can borrow space on the same row for the count.
+            w = w
+                .max(BATCH_INPUT_WIDTH + label_room + 2.0 * FIELD_PAD)
+                .min(right - list.x);
+            x = x.min(right - w);
+            label_room.min((w - 2.0 * FIELD_PAD - 12.0).max(0.0))
+        } else {
+            0.0
+        };
         let frame = Rect::new(x, y, w, h);
         Some(FieldArea::new(
             frame,
             FieldHit {
-                area: Rect::new(x + 5.0, y, w - 10.0, h),
+                area: Rect::new(x + FIELD_PAD, y, w - 2.0 * FIELD_PAD - label_room, h),
                 face: Face::Ui,
                 size: 12.0,
                 scale: self.scale,
@@ -332,5 +362,18 @@ pub(super) fn paint(
         true,
         caret,
     );
+    if let Some(batch) = &edit.batch {
+        let right = frame.right() - FIELD_PAD;
+        let room = (right - text.area.right() - BATCH_GAP).max(0.0);
+        p.text(
+            Face::Ui,
+            BATCH_TEXT_SIZE,
+            right - batch.width.min(room),
+            frame.cy(),
+            &batch.text,
+            pal.muted,
+            room,
+        );
+    }
     p.restore(clip);
 }

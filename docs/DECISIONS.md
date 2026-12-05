@@ -4083,3 +4083,9 @@ to read the draft and the time to enqueue the update.
 The SDK-free shim tests use the same selection, cached writability, commit recheck, mixed
 value, input validation and same-value rules as the foobar2000 bridge. The Rust tests
 exercise the editor's dismissal routes and the stored column model.
+
+## D-187. Show the captured track count beside the tag draft
+
+When F2 takes more than one track, put the count at the trailing edge of the editor.
+Reserve room so text selection and scrolling operate in the input portion. A narrow column
+can borrow space from the same row to fit the label. Enter still submits directly.

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 285] = [
+const NAMES: [&str; 286] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -76,6 +76,7 @@ const NAMES: [&str; 285] = [
     "playlist-tag-open-light-150",
     "playlist-tag-mixed-light-150",
     "playlist-tag-read-only-light-150",
+    "playlist-tag-batch-500",
     "playlist-sorted-asc",
     "playlist-sorted-desc",
     "playlist-sort-locked",
@@ -2081,7 +2082,10 @@ fn render_every_shot() {
     host(None);
     active_playlist(40, &[7], 7, -1);
     fake::with(|h| {
-        h.fields.insert("title".into(), (1..=40).map(|i| format!("Track title {i}")).collect());
+        h.fields.insert(
+            "title".into(),
+            (1..=40).map(|i| format!("Track title {i}")).collect(),
+        );
     });
     let mut a = new_app(1650, 1050, 1.5);
     set_look(&mut a, |l| l.base.scheme = Scheme::Light);
@@ -2101,6 +2105,22 @@ fn render_every_shot() {
     assert!(a.tag_area().is_none());
     assert_eq!(a.status_text(), tag_edit::UNWRITABLE);
     shot("playlist-tag-read-only-light-150", &mut a);
+
+    host(None);
+    active_playlist(500, &[], 7, -1);
+    fake::with(|h| {
+        h.pl_selected.fill(true);
+        h.fields.insert(
+            "tracknumber".into(),
+            (1..=500).map(|i| i.to_string()).collect(),
+        );
+    });
+    let mut a = new_app(1100, 700, 1.0);
+    a.tag_column = Some("track".into());
+    a.playlist_keys = true;
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert!(a.tag_area().is_some());
+    shot("playlist-tag-batch-500", &mut a);
 
     // A click on Title / track artist sorts the playlist by it (D-058): foobar2000's order,
     // ascending, the arrow up on that column, its name in the text colour.
