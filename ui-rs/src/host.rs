@@ -3856,7 +3856,7 @@ pub mod fake {
             h.calls.push(format!("columns set {v}"));
         });
     }
-    /// The shim's rule: take the whole selection or the focused row, and refuse unwritable items.
+    /// Capture the whole selection or the focused row, and refuse streams.
     pub unsafe fn mdp_host_pl_field_begin(
         field: *const c_char,
         buf: *mut c_char,
@@ -3880,10 +3880,7 @@ pub mod fake {
             if h.field_needs_properties {
                 return Err(super::FIELD_NEEDS_PROPERTIES);
             }
-            if items
-                .iter()
-                .any(|i| h.fields_stream.contains(i) || h.fields_read_only.contains(i))
-            {
+            if items.iter().any(|i| h.fields_stream.contains(i)) {
                 return Ok((Vec::new(), String::new(), false));
             }
             let vals: Vec<String> = items
@@ -3927,15 +3924,15 @@ pub mod fake {
             if h.field_needs_properties {
                 return super::FIELD_NEEDS_PROPERTIES;
             }
-            if items
-                .iter()
-                .any(|i| h.fields_stream.contains(i) || h.fields_read_only.contains(i))
-            {
+            if items.iter().any(|i| h.fields_stream.contains(i)) {
                 return 0;
             }
             h.calls.push(format!("field commit {f} {items:?} {v}"));
             let col = h.fields.entry(f).or_default();
             for &i in &items {
+                if h.fields_read_only.contains(&i) {
+                    continue;
+                }
                 if col.len() <= i {
                     col.resize(i + 1, String::new());
                 }

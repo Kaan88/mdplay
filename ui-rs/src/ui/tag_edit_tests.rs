@@ -240,23 +240,26 @@ fn a_structural_playlist_event_ends_the_edit_before_enter_can_retarget_it() {
 }
 
 #[test]
-fn a_read_only_file_prevents_opening_the_editor_for_the_selection() {
+fn a_stream_prevents_opening_the_editor_for_the_selection() {
     let mut a = app([true, true, false]);
-    fake::with(|h| h.fields_read_only.push(1));
+    fake::with(|h| h.fields_stream.push(1));
     assert!(a.key_down(0x71, Mods::NONE));
     assert_eq!(a.status_text(), UNWRITABLE);
     no_write(&mut a);
 }
 
 #[test]
-fn a_file_that_became_read_only_refuses_the_entire_write() {
+fn a_read_only_file_is_left_for_the_async_updater() {
     let mut a = app([true, true, false]);
-    begin(&mut a);
-    draft(&mut a, "discard");
     fake::with(|h| h.fields_read_only.push(1));
+    begin(&mut a);
+    draft(&mut a, "replacement");
     enter(&mut a);
-    assert_eq!(a.status_text(), UNWRITABLE);
-    no_write(&mut a);
+    assert_ne!(a.status_text(), UNWRITABLE);
+    assert_eq!(titles(), ["replacement", "second", "third"]);
+    assert!(fake::with(|h| h
+        .calls
+        .contains(&"field commit title [0, 1] replacement".to_owned())));
 }
 
 #[test]

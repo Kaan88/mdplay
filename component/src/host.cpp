@@ -1816,13 +1816,9 @@ static bool field_allows_splitting(std::string_view field) {
 	return false;
 }
 
-// Only inspect foobar2000's cached attributes on the UI thread. The updater handles unknown
-// attributes and any permission change the cache has yet to see.
-static bool field_writable(const metadb_handle_ptr& h) {
-	if (!h.is_valid()) return false;
-	const auto stats = h->get_info_ref()->stats2_();
-	return field_target_writable(h->get_path(),
-		stats.attrib_valid(t_filestats2::attr_readonly) && stats.is_readonly());
+// File attributes in the metadb can be stale. The updater checks current permissions.
+static bool field_local_target(const metadb_handle_ptr& h) {
+	return h.is_valid() && is_local_field_target(h->get_path());
 }
 
 static t_size field_value_count(const file_info& info, t_size idx) {
@@ -1867,7 +1863,7 @@ int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32
 	const bool split = field_allows_splitting(field);
 	field_draft_values draft;
 	for (t_size i = 0; i < items.get_count(); ++i) {
-		if (!field_writable(items[i])) return 0;
+		if (!field_local_target(items[i])) return 0;
 		std::vector<std::string> v;
 		const auto result = field_values(items[i], field, split, static_cast<size_t>(cap), v);
 		if (result < 0) return result;
@@ -1922,8 +1918,8 @@ int32_t mdp_host_pl_field_commit(const char* value) { MDP_TRY
 		}
 	}
 	if (split != g_field_split) return -1;
-	return (int32_t)submit_field_update(n, [&](size_t i) { return field_writable(items[i]); }, [&] {
-		// The updater owns the file I/O and reports any failures after the cached check.
+	return (int32_t)submit_field_update(n, [&](size_t i) { return field_local_target(items[i]); }, [&] {
+		// The updater owns the file I/O and reports permission failures.
 		auto filter = fb2k::service_new<field_filter>(std::move(name), tag_values(value, split), split);
 		metadb_io_v2::get()->update_info_async(items, filter, core_api::get_main_window(),
 			metadb_io_v2::op_flag_delay_ui, nullptr);

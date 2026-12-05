@@ -1821,8 +1821,8 @@ inline bool field_values_editable(bool split, size_t count) {
     return split || count < 2;
 }
 
-inline bool field_target_writable(std::string_view path, bool known_read_only) {
-    return (path.starts_with("file://") || path.starts_with("file-relative://")) && !known_read_only;
+inline bool is_local_field_target(std::string_view path) {
+    return path.starts_with("file://") || path.starts_with("file-relative://");
 }
 
 enum class field_scope { none, focus, selection };

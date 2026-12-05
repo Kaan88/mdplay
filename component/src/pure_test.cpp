@@ -1964,11 +1964,10 @@ static void check_field_update_replaces_values_in_order() {
     CHECK(operations.empty());
 }
 
-static void check_field_target_writable() {
-    CHECK(field_target_writable("file://C:/tracks/a.wav", false));
-    CHECK(field_target_writable("file-relative://tracks/a.wav", false));
-    CHECK(!field_target_writable("https://example.invalid/stream", false));
-    CHECK(!field_target_writable("file://C:/tracks/a.wav", true));
+static void check_local_field_target() {
+    CHECK(is_local_field_target("file://C:/tracks/a.wav"));
+    CHECK(is_local_field_target("file-relative://tracks/a.wav"));
+    CHECK(!is_local_field_target("https://example.invalid/stream"));
 }
 
 static void check_field_edit_scope() {
@@ -2018,17 +2017,17 @@ static void check_field_same_value_no_write() {
     CHECK(field_values_match({}, 0, read));
 }
 
-static void check_field_update_rechecks_writability() {
-    bool read_only[] = {false, false};
-    const auto writable = [&](size_t i) { return field_target_writable("file://track.wav", read_only[i]); };
-    const auto captured_count = std::size(read_only);
+static void check_field_update_rechecks_local_targets() {
+    std::string_view paths[] = {"file://first.wav", "file://second.wav"};
+    const auto writable = [&](size_t i) { return is_local_field_target(paths[i]); };
+    const auto captured_count = std::size(paths);
     CHECK(writable(0) && writable(1));
     bool submitted = false;
     const auto submit = [&] { submitted = true; };
-    read_only[1] = true;
+    paths[1] = "https://example.invalid/stream";
     CHECK(submit_field_update(captured_count, writable, submit) == 0);
     CHECK(!submitted);
-    read_only[1] = false;
+    paths[1] = "file://second.wav";
     CHECK(submit_field_update(captured_count, writable, submit) == captured_count);
     CHECK(submitted);
 }
@@ -2086,13 +2085,13 @@ int main() {
     check_tag_values();
     check_unlisted_fields_keep_multiple_values();
     check_field_update_replaces_values_in_order();
-    check_field_target_writable();
+    check_local_field_target();
     check_field_edit_scope();
     check_field_length();
     check_field_newlines();
     check_field_draft_values();
     check_field_same_value_no_write();
-    check_field_update_rechecks_writability();
+    check_field_update_rechecks_local_targets();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

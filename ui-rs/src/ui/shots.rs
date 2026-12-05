@@ -72,11 +72,11 @@ const NAMES: [&str; 287] = [
     "playlist-tag-selected",
     "playlist-tag-menu",
     "playlist-tag-mixed",
-    "playlist-tag-read-only",
+    "playlist-tag-unwritable",
     "playlist-tag-needs-properties",
     "playlist-tag-open-light-150",
     "playlist-tag-mixed-light-150",
-    "playlist-tag-read-only-light-150",
+    "playlist-tag-unwritable-light-150",
     "playlist-tag-batch-500",
     "playlist-sorted-asc",
     "playlist-sorted-desc",
@@ -2075,12 +2075,12 @@ fn render_every_shot() {
     assert!(a.key_down(0x71, Mods::NONE));
     shot("playlist-tag-mixed", &mut a);
     a.key_down(0x1b, Mods::NONE);
-    fake::with(|h| h.fields_read_only.push(4));
+    fake::with(|h| h.fields_stream.push(4));
     assert!(a.key_down(0x71, Mods::NONE));
     assert_eq!(a.status_text(), tag_edit::UNWRITABLE);
-    shot("playlist-tag-read-only", &mut a);
+    shot("playlist-tag-unwritable", &mut a);
     fake::with(|h| {
-        h.fields_read_only.clear();
+        h.fields_stream.clear();
         h.field_needs_properties = true;
     });
     assert!(a.key_down(0x71, Mods::NONE));
@@ -2108,11 +2108,11 @@ fn render_every_shot() {
     assert!(a.tag_area().is_some());
     shot("playlist-tag-mixed-light-150", &mut a);
     a.key_down(0x1b, Mods::NONE);
-    fake::with(|h| h.fields_read_only.push(8));
+    fake::with(|h| h.fields_stream.push(8));
     assert!(a.key_down(0x71, Mods::NONE));
     assert!(a.tag_area().is_none());
     assert_eq!(a.status_text(), tag_edit::UNWRITABLE);
-    shot("playlist-tag-read-only-light-150", &mut a);
+    shot("playlist-tag-unwritable-light-150", &mut a);
 
     host(None);
     active_playlist(500, &[], 7, -1);
