@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 241] = [
+const NAMES: [&str; 275] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -46,6 +46,9 @@ const NAMES: [&str; 241] = [
     "playlist-empty",
     "playlist-many",
     "playlist-scrollbar-drag",
+    "playlist-scrollbar-hover",
+    "playlist-scrollbar-track-repeat",
+    "playlist-scrollbar-hover-after-append",
     "playlist-selection",
     "playlist-tab",
     "playlist-columns",
@@ -79,6 +82,7 @@ const NAMES: [&str; 241] = [
     "playlist-art-pending",
     "playlist-art-150",
     "playlist-menu",
+    "playlist-menu-remove-danger",
     "playlist-menu-submenu",
     "playlist-menu-keyboard",
     "playlist-menu-edge",
@@ -93,6 +97,7 @@ const NAMES: [&str; 241] = [
     "playlist-drop-marker-light",
     "playlist-tabs",
     "playlist-tabs-rename",
+    "playlist-tabs-rename-undo",
     "playlist-tabs-rename-edit-menu",
     "playlist-tabs-menu",
     "playlist-tabs-menu-contents",
@@ -103,6 +108,9 @@ const NAMES: [&str; 241] = [
     "playlist-tabs-drop",
     "playlist-tabs-many",
     "playlist-tabs-cards",
+    "playlist-tabs-cards-light",
+    "playlist-tabs-cards-150",
+    "playlist-tabs-cards-150-light",
     "playlists-manager",
     "playlists-manager-move",
     "playlists-manager-menu",
@@ -120,6 +128,7 @@ const NAMES: [&str; 241] = [
     "layout-edit-strip-end",
     "layouts-menu",
     "layouts-name",
+    "layouts-name-undo",
     "layouts-name-taken",
     "layouts-name-menu",
     "layouts-delete",
@@ -142,9 +151,11 @@ const NAMES: [&str; 241] = [
     "look-dialog-light",
     "look-dialog-150-max",
     "look-dialog-file",
+    "look-dialog-window",
     "look-colour",
     "look-colour-preview",
     "look-picker-edit-menu",
+    "look-picker-edit-menu-no-shadow",
     "look-colour-light",
     "look-colour-150",
     "look-colour-not-a-colour",
@@ -191,6 +202,11 @@ const NAMES: [&str; 241] = [
     "backdrop-menu",
     "backdrop-bars",
     "backdrop-cards-bars",
+    "backdrop-cards-side-art-tabs",
+    "backdrop-cards-edit-banner",
+    "backdrop-card-corner-light",
+    "backdrop-card-corner-dark-150",
+    "backdrop-card-corner-light-150",
     "backdrop-150",
     "backdrop-window",
     "backdrop-window-light",
@@ -212,6 +228,7 @@ const NAMES: [&str; 241] = [
     "tab-sub-layout",
     "tab-sub-layout-edit",
     "tab-rename",
+    "tab-rename-undo",
     "tab-split-menu",
     "dui-instances-edit",
     "spectrum",
@@ -219,6 +236,22 @@ const NAMES: [&str; 241] = [
     "spectrum-cards",
     "spectrum-150",
     "spectrum-still",
+    "spectrum-peaks",
+    "spectrum-partial",
+    "spectrum-psr-grid",
+    "spectrum-note",
+    "spectrum-tap-fallback",
+    "spectrum-tap-late",
+    "spectrogram",
+    "spectrogram-spek",
+    "spectrogram-fire",
+    "spectrogram-ice",
+    "spectrogram-mono",
+    "spectrogram-light",
+    "spectrogram-150",
+    "spectrum-menu",
+    "spectrum-hover",
+    "spectrogram-hover",
     "toolbar-menu",
     "toolbar-menu-empty",
     "toolbar-menu-default",
@@ -243,6 +276,7 @@ const NAMES: [&str; 241] = [
     "menubar-radio",
     "menubar-radio-none",
     "tip-button",
+    "tip-button-no-shadow",
     "tip-tab",
     "tip-stack-tab",
     "tip-cell",
@@ -292,17 +326,53 @@ fn host(playing: Option<(f64, f64, bool)>) {
     }
 }
 
-/// Half an FFT of 2048 at 44.1 kHz shaped like a track: loud in the bass, falling off toward the
-/// top, with a few peaks; `gain` scales it.
-fn track_bins(gain: f32) -> Vec<f32> {
-    (0..1024)
-        .map(|i| {
-            let hz = (i as f32 + 0.5) * 22_050.0 / 1024.0;
-            let tilt = -16.0 - 5.5 * (hz / 60.0).max(1.0).log2();
-            let ripple = 6.0 * (hz.ln() * 5.3).sin() + 4.0 * (hz.ln() * 13.1).cos();
-            gain * 10f32.powf((tilt + ripple) / 20.0)
-        })
-        .collect()
+/// A second of stereo audio at 48 kHz shaped like a track: pink noise falling off toward the top,
+/// a bass line and a few tones over it, the left a little louder; `gain` scales it. Fed to the
+/// visualizer as the fake's audio (D-144).
+fn track_pcm(gain: f32) -> fake::FakeVis {
+    use crate::vispro::signal;
+    let rate = 48_000;
+    let mut s = signal::pink(rate, 1.0, 2, 0.5 * gain as f64, 21);
+    for (hz, db) in [
+        (55.0, -14.0),
+        (110.0, -18.0),
+        (440.0, -24.0),
+        (1760.0, -30.0),
+        (5200.0, -38.0),
+    ] {
+        let t = signal::sine(rate, 1.0, hz, db + 20.0 * (gain as f64).log10(), 2);
+        for (a, b) in s.iter_mut().zip(t) {
+            *a += b;
+        }
+    }
+    for f in s.as_chunks_mut::<2>().0 {
+        f[1] *= 0.88;
+    }
+    fake::FakeVis::of(s, rate, 2)
+}
+
+/// Four seconds at 48 kHz of a log sweep from 100 Hz to 10 kHz at -18 dBFS over the track at a
+/// third of its level: a line rising straight on the spectrogram's log scale, over the track's
+/// lines and noise.
+fn sweep_pcm() -> fake::FakeVis {
+    let rate = 48_000;
+    let mut v = track_pcm(0.3);
+    let n = rate as usize * 4;
+    let (f0, f1) = (100.0_f64, 10_000.0_f64);
+    let k = (f1 / f0).ln() / 4.0;
+    let a = 10f64.powf(-18.0 / 20.0);
+    let len = v.samples.len() / 2;
+    let mut s = Vec::with_capacity(n * 2);
+    for j in 0..n {
+        let t = j as f64 / rate as f64;
+        let phase = 2.0 * std::f64::consts::PI * f0 * ((k * t).exp() - 1.0) / k;
+        let x = (a * phase.sin()) as f32;
+        let at = (j % len) * 2;
+        s.push(v.samples[at] + x);
+        s.push(v.samples[at + 1] + x);
+    }
+    v.samples = s;
+    v
 }
 
 fn new_app(w: u32, h: u32, scale: f32) -> App {
@@ -884,6 +954,8 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
     let b = a.geom().buttons[crate::theme::ToolItem::Next as usize];
     rest(&mut a, b.cx(), b.cy());
     shot("tip-button", &mut a);
+    check_shadow_sample(&mut a, "tooltip", (128, 108));
+    check_toolkit_shadows(&mut a, "tip-button-no-shadow", shot);
     // A playlist's name its tab cuts off, whole under the tab.
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[13, 14], 14, 12);
@@ -1052,14 +1124,327 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
     shot("playlist-single-tab", &mut a);
 }
 
+/// Sample the shadow just outside this overlay. Leave mdplay's other paint strengths
+/// alone so the reference pixels differ only by the toolkit overlay shadows.
+fn check_shadow_sample(a: &mut App, overlay: &str, (x, y): (usize, usize)) {
+    let index = (y * a.bmp.width as usize + x) * 4;
+    let pixel = |a: &App| -> [u8; 3] { a.bmp.pixels[index..index + 3].try_into().unwrap() };
+    let actual = pixel(a);
+    let applied = a.toolkit_shadow;
+
+    a.toolkit_shadow = 0.0;
+    render(a);
+    let background = pixel(a);
+    a.toolkit_shadow = 1.0;
+    render(a);
+    let full = pixel(a);
+    a.toolkit_shadow = applied;
+    render(a);
+
+    // Calculate the expected darkening from the reference pixels, without asking a
+    // painter to render at an expected scale of 60%.
+    assert!(
+        (0..3).any(|c| i16::from(background[c]) - i16::from(full[c]) >= 8),
+        "{overlay}: the sample must contain a visible shadow"
+    );
+    for c in 0..3 {
+        let full_darkening = f32::from(background[c]) - f32::from(full[c]);
+        let actual_darkening = f32::from(background[c]) - f32::from(actual[c]);
+        assert!(
+            (actual_darkening - 0.6 * full_darkening).abs() <= 1.0,
+            "{overlay}: one 60% multiplication in channel {c}, got {actual_darkening} from {full_darkening}"
+        );
+    }
+}
+
+/// Compare the actual Look row against the toolkit's zero and original scale. Force
+/// the reference scale independently of the path that applies a Look change.
+fn check_toolkit_shadows(
+    a: &mut App,
+    zero_shot: &'static str,
+    shot: &mut dyn FnMut(&'static str, &mut App),
+) {
+    let change = |a: &mut App, number| {
+        let id = crate::look::ID_SHADOW;
+        let value = mdshared_ui::settings::Value::Number(number);
+        if let Some(form) = &mut a.look_form {
+            form.set_value(id, value.clone());
+        }
+        a.look_outcome(mdshared_ui::settings::Outcome::Changed { id, value });
+        render(a);
+    };
+
+    change(a, 100);
+    let full = a.bmp.pixels.clone();
+    a.toolkit_shadow = 1.0;
+    render(a);
+    assert!(
+        a.bmp.pixels == full,
+        "{zero_shot}: 100% matches the original shadow"
+    );
+
+    change(a, 0);
+    let zero = a.bmp.pixels.clone();
+    a.toolkit_shadow = 0.0;
+    render(a);
+    assert!(a.bmp.pixels == zero, "{zero_shot}: 0% hides the shadow");
+    assert!(zero != full, "{zero_shot}: the fixture shows a shadow");
+    shot(zero_shot, a);
+}
+
 /// Paints a state and returns the time of a second, warm paint in milliseconds (the first one
 /// loads the fonts).
 fn render(a: &mut App) -> f64 {
-    a.paint();
+    let shadow = crate::theme::ShadowScale::borrow();
+    a.paint_with_shadows(&shadow);
     a.dirty = true;
     let t = Instant::now();
-    a.paint();
+    a.paint_with_shadows(&shadow);
     t.elapsed().as_secs_f64() * 1000.0
+}
+
+#[test]
+fn clipping_the_picker_shadow_matches_an_unclipped_form() {
+    host(None);
+    let mut a = new_app(1650, 1050, 1.5);
+    a.choose(Choice::Look);
+    open_accent_picker(&mut a);
+    let mut form = a.look_form.take().unwrap();
+    let shadow = crate::theme::ShadowScale::borrow();
+    for (w, h, dpi) in [(1650, 1050, 1.5), (801, 551, 1.25), (1100, 700, 1.0)] {
+        let window = Rect::new(0.0, 0.0, w as f32 / dpi, h as f32 / dpi);
+        for _ in 0..2 {
+            let mut actual = Bitmap::new(w, h);
+            actual.clear([59, 86, 143]);
+            let mut expected = actual.clone();
+            shadow.set(0.6);
+            lookform::paint_form(
+                &mut form,
+                &mut Painter::new(&mut actual, &mut a.gfx, dpi),
+                &a.skin.pal,
+                window,
+                true,
+                &shadow,
+                0.6,
+            );
+            assert_eq!(mdshared_ui::gfx::shadow_scale(), 0.6);
+            form.draw(
+                &mut Painter::new(&mut expected, &mut a.gfx, dpi),
+                &a.skin.pal,
+                window,
+                true,
+            );
+            assert!(actual.pixels == expected.pixels, "form at {w}×{h}, {dpi}");
+        }
+    }
+}
+
+#[test]
+fn clipping_the_edit_menu_backdrop_matches_the_whole_form() {
+    for (w, h, dpi, nested) in [(1650, 1050, 1.5, false), (801, 551, 1.25, true)] {
+        host(None);
+        let mut a = new_app(w, h, dpi);
+        a.choose(Choice::Look);
+        if nested {
+            open_accent_picker(&mut a);
+        }
+        let style = a.scaled_form_style();
+        let mut form = a.look_form.take().unwrap();
+        let window = Rect::new(0.0, 0.0, w as f32 / dpi, h as f32 / dpi);
+        let mut actual = Bitmap::new(w, h);
+        actual.clear([59, 86, 143]);
+        let mut expected = actual.clone();
+        let pal = &a.skin.pal;
+        let shadow = theme::ShadowScale::borrow();
+        shadow.set(0.6);
+        lookform::paint_form_behind_menu(
+            &mut form,
+            &mut Painter::new(&mut actual, &mut a.gfx, dpi),
+            pal,
+            window,
+            true,
+            style,
+            (&shadow, 0.6),
+        );
+        form.draw(
+            &mut Painter::new(&mut expected, &mut a.gfx, dpi),
+            pal,
+            window,
+            true,
+        );
+        assert!(actual.pixels == expected.pixels, "form at {w}×{h}, {dpi}");
+    }
+}
+
+fn open_timed_look_edit_menu(a: &mut App) {
+    a.choose(Choice::Look);
+    a.paint();
+    let r = a
+        .look_form
+        .as_ref()
+        .unwrap()
+        .control_rect(custom_accent_row(a));
+    right_click_at(a, r.right() - 20.0, r.cy(), false);
+    assert!(a.look_text_menu.is_some());
+}
+
+fn open_timed_palette(a: &mut App) {
+    assert!(a.key_unclaimed(0x50, ctrl_shift()));
+    a.apply_actions();
+    assert!(a.palette_open());
+}
+
+fn check_popup_covered_shadow(open: fn(&mut App)) {
+    host(None);
+    fake::fake_main_menus();
+    let mut a = new_app(1650, 1050, 1.5);
+    open(&mut a);
+    for (scale, expected) in [(0.0, false), (0.6, true), (1.0, false)] {
+        a.toolkit_shadow = scale;
+        a.dirty = true;
+        let before = popup_shadow::covered_shadow_strips();
+        a.paint();
+        assert_eq!(
+            popup_shadow::covered_shadow_strips() > before,
+            expected,
+            "covered shadow strips at scale {scale}"
+        );
+    }
+}
+
+#[test]
+fn palette_paint_uses_covered_shadow() {
+    check_popup_covered_shadow(open_timed_palette);
+}
+
+#[test]
+fn look_edit_menu_paint_uses_covered_shadow() {
+    check_popup_covered_shadow(open_timed_look_edit_menu);
+}
+
+#[test]
+fn overlay_timing_selector_rejects_a_typo() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "ui::shots::overlay_paint_timings", "--nocapture"])
+        .env("MDPLAY_OVERLAY_TIMINGS", "edit_menu")
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "an unknown selector passed");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("unknown MDPLAY_OVERLAY_TIMINGS selector"),
+        "{error}"
+    );
+    assert!(
+        error.contains("1 (all), picker, tooltip, edit-menu, palette"),
+        "{error}"
+    );
+}
+
+/// Use an optimized build and an idle machine for this optional, off-screen benchmark.
+#[test]
+fn overlay_paint_timings() {
+    let Some(selection) = std::env::var_os("MDPLAY_OVERLAY_TIMINGS") else {
+        return;
+    };
+    let selection = selection.to_string_lossy();
+    let overlays = ["picker", "tooltip", "edit-menu", "palette"];
+    assert!(
+        selection == "1" || overlays.contains(&selection.as_ref()),
+        "unknown MDPLAY_OVERLAY_TIMINGS selector {selection:?}. Valid selectors are 1 (all), {}",
+        overlays.join(", ")
+    );
+
+    let mut measured_frames = 0;
+    let mut over_budget = Vec::new();
+    for (w, h, dpi) in [(1100, 700, 1.0), (1650, 1050, 1.5)] {
+        for overlay in overlays {
+            if selection != "1" && selection != overlay {
+                continue;
+            }
+            host(Some((61.0, 245.0, false)));
+            grouped_playlist(&[14, 15, 16], 15, 12);
+            fake::fake_main_menus();
+            let mut a = new_app(w, h, dpi);
+            set_look(&mut a, |l| {
+                l.base.accent = mdshared_ui::appearance::AccentFrom::Custom(l.custom);
+            });
+            match overlay {
+                "picker" => {
+                    a.choose(Choice::Look);
+                    open_accent_picker(&mut a);
+                }
+                "tooltip" => {
+                    a.paint();
+                    let b = a.geom().buttons[crate::theme::ToolItem::Next as usize];
+                    hover_at(&mut a, b.cx(), b.cy());
+                    a.moving
+                        .clock
+                        .advance_ms(mdshared_ui::anim::document::TIP_DELAY.as_millis() as u64);
+                    a.tip_due();
+                    assert!(a.tip.shown().is_some());
+                }
+                "edit-menu" => open_timed_look_edit_menu(&mut a),
+                "palette" => open_timed_palette(&mut a),
+                _ => unreachable!(),
+            }
+
+            // Isolate the toolkit multiplier while leaving the rest of Look at its default.
+            // The reverted case also restores the Look card's explicit style from main.
+            let strengths: &[(&str, f32)] = if overlay == "picker" {
+                &[("0.0", 0.0), ("0.6", 0.6), ("1.0", 1.0), ("reverted", 1.0)]
+            } else {
+                &[("0.6", 0.6)]
+            };
+            for &(label, strength) in strengths {
+                a.toolkit_shadow = strength;
+                if label == "reverted" {
+                    a.look_form.as_mut().unwrap().set_style(a.look.form_style());
+                }
+                // The toolkit scale is process-wide. Acquire the test-only lock before
+                // warmup so waiting for another test's painter is outside the measurement.
+                let shadow = theme::ShadowScale::borrow();
+                for _ in 0..5 {
+                    a.dirty = true;
+                    a.paint_with_shadows(&shadow);
+                }
+                let mut frames = [0.0; 121];
+                for ms in &mut frames {
+                    a.dirty = true;
+                    let start = Instant::now();
+                    a.paint_with_shadows(&shadow);
+                    *ms = start.elapsed().as_secs_f64() * 1000.0;
+                    measured_frames += 1;
+                }
+                frames.sort_by(f64::total_cmp);
+                let [median, p95, max] = [frames[60], frames[114], frames[120]];
+                if dpi == 1.5 && strength == 0.6 {
+                    let (sample, ms) = match overlay {
+                        "picker" => ("median", median),
+                        "edit-menu" | "palette" => ("p95", p95),
+                        _ => ("", 0.0),
+                    };
+                    if ms >= 8.0 {
+                        over_budget.push(format!("{overlay} {sample} {ms:.2} ms"));
+                    }
+                }
+                println!(
+                    "overlay {overlay} {dpi:.1}x {label}: median {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+                    median, p95, max,
+                );
+            }
+        }
+    }
+    assert!(
+        measured_frames > 0,
+        "MDPLAY_OVERLAY_TIMINGS={selection:?} measured zero frames. Valid selectors are 1 (all), {}",
+        overlays.join(", ")
+    );
+    assert!(
+        over_budget.is_empty(),
+        "150% default Shadows exceeded the 8 ms paint budget: {}",
+        over_budget.join(", ")
+    );
 }
 
 #[test]
@@ -1354,6 +1739,77 @@ fn render_every_shot() {
     assert!(a.playlist.is_dragging(), "the thumb is held");
     shot("playlist-scrollbar-drag", &mut a);
     a.mouse_up(bx, (r.y + r.h * 0.5) as i32);
+
+    // Idle hover widens the thumb. On the track, a held press pages down twice
+    // before this frame. The pointer stays below the thumb on the track.
+    host(None);
+    active_playlist(100_000, &[], -1, -1);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("playlist visible");
+    let x = (r.right() - 4.0) as i32;
+    let y = (r.y + 6.0) as i32;
+    a.mouse_move(x, y, false);
+    assert!(a.scrollbar_deadline().is_none());
+    shot("playlist-scrollbar-hover", &mut a);
+    let track_y = (r.bottom() - 6.0) as i32;
+    a.mouse_down(x, track_y);
+    a.scrollbar_tick(a.scrollbar_deadline().expect("track press armed"));
+    assert_eq!(a.playlist.scroll(), f64::from(r.h) * 2.0);
+    shot("playlist-scrollbar-track-repeat", &mut a);
+    a.mouse_up(x, track_y);
+
+    // Keep the dimensions and row fixture fixed while timing paging and thumb drags.
+    // Each frame is timed after the input has loaded the visible rows.
+    for scale in [1.0, 1.5] {
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        let r = a.playlist_rect().expect("playlist visible");
+        let x = ((r.right() - 4.0) * scale) as i32;
+        let top = ((r.y + 6.0) * scale) as i32;
+        let bottom = ((r.bottom() - 6.0) * scale) as i32;
+        let samples = |times: &mut Vec<f64>, kind| {
+            times.sort_by(f64::total_cmp);
+            println!(
+                "100k scrollbar {kind} {scale:.1}x: warm paint median {:.2} ms, max {:.2} ms ({} frames)",
+                times[times.len() / 2],
+                times[times.len() - 1],
+                times.len()
+            );
+        };
+        a.mouse_down(x, bottom);
+        let mut paging = (0..20)
+            .map(|_| {
+                a.scrollbar_tick(a.scrollbar_deadline().expect("track repeats"));
+                render(&mut a)
+            })
+            .collect();
+        samples(&mut paging, "paging");
+        a.mouse_up(x, bottom);
+        a.wheel(x - 20, top, 100_000.0);
+        a.mouse_down(x, top);
+        assert!(a.playlist.is_dragging());
+        let mut drag = (1..=20)
+            .map(|step| {
+                a.mouse_move(x, top + (bottom - top) * step / 20, true);
+                render(&mut a)
+            })
+            .collect();
+        samples(&mut drag, "dragging");
+        a.mouse_up(x, bottom);
+    }
+
+    // Appending a track keeps the thumb wide under a pointer that has not moved.
+    host(None);
+    active_playlist(40, &[2], 2, -1);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().expect("playlist visible");
+    a.mouse_move((r.right() - 4.0) as i32, (r.y + 6.0) as i32, false);
+    active_playlist(41, &[2], 2, -1);
+    a.event(crate::host::EV_PLAYLIST, 0.0);
+    assert!(
+        a.playlist.scrollbar_hovered(),
+        "the pointer stayed over the updated bar"
+    );
+    shot("playlist-scrollbar-hover-after-append", &mut a);
 
     // A selection of three rows, one of them the focus, and the playing mark on another.
     host(Some((61.0, 245.0, false)));
@@ -1706,6 +2162,10 @@ fn render_every_shot() {
         .row_rect(OWN + 3);
     hover_at(&mut a, sort.cx(), sort.cy());
     shot("playlist-menu", &mut a);
+    let remove = cascade(&a).menu(0).unwrap().row_rect(1);
+    hover_at(&mut a, remove.cx(), remove.cy());
+    frames_for(&mut a, 300);
+    shot("playlist-menu-remove-danger", &mut a);
 
     // Utilities open beside its row and its own ReplayGain open beside that: both parents lit, and
     // a row lit in the deepest menu.
@@ -1930,6 +2390,21 @@ fn render_every_shot() {
     a.pending.clear();
     assert!(a.rename.is_some());
     shot("playlist-tabs-rename", &mut a);
+    a.key_down(
+        0x5A,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    shot("playlist-tabs-rename-undo", &mut a);
+    a.key_down(
+        0x59,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
     a.caret_period_for_test(None);
     a.key_down(
         0x41,
@@ -2082,6 +2557,22 @@ fn render_every_shot() {
     a.refresh();
     a.paint();
     shot("playlist-tabs-cards", &mut a);
+    for (name, scale, scheme) in [
+        ("playlist-tabs-cards-light", 1.0, Scheme::Light),
+        ("playlist-tabs-cards-150", 1.5, Scheme::Dark),
+        ("playlist-tabs-cards-150-light", 1.5, Scheme::Light),
+    ] {
+        host(Some((61.0, 245.0, false)));
+        grouped_playlist(&[13, 14], 14, 12);
+        playlists(&PLAYLISTS, 1, 2);
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        set_look(&mut a, |l| {
+            l.depth = Depth::Cards;
+            l.base.scheme = scheme;
+        });
+        a.refresh();
+        shot(name, &mut a);
+    }
 
     // The playlist manager in the album art's place: a row per playlist with its count, Library
     // Viewer Selection active, Late night playing, the pointer on Radio.
@@ -2324,6 +2815,17 @@ fn render_every_shot() {
     a.close_edit_menu();
     a.paint();
     shot("layouts-name", &mut a);
+    a.char_in('X');
+    a.key_down(0x24, Mods::NONE);
+    a.char_in('Y');
+    a.key_down(
+        0x5A,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    shot("layouts-name-undo", &mut a);
 
     // A rename to a name another has: refused in the banner, the field kept.
     a.layouts_cancel();
@@ -2533,6 +3035,23 @@ fn render_every_shot() {
     a.dirty = true;
     shot("look-dialog-file", &mut a);
 
+    // The Window section (D-110, D-113): close hides, the icon always, a title script of its own,
+    // the tooltip's left empty (its placeholder shown).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    fake::with(|h| {
+        h.look = "mdplay-look 1\nwindow-close close-hides\ntray-icon always\n\
+                  title-format %title% - foobar2000\n"
+            .into();
+    });
+    let mut a = new_app(1100, 700, 1.0);
+    a.choose(Choice::Look);
+    a.paint();
+    let f = a.look_form.as_mut().expect("open");
+    assert!(f.focus_row(crate::look::ID_TRAY_FORMAT));
+    a.dirty = true;
+    shot("look-dialog-window", &mut a);
+
     // The custom accent's confirming picker, showing the old colour and the draft.
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
@@ -2543,6 +3062,7 @@ fn render_every_shot() {
     a.choose(Choice::Look);
     open_accent_picker(&mut a);
     shot("look-colour", &mut a);
+    check_shadow_sample(&mut a, "colour picker", (592, 290));
     let picker = a
         .look_form
         .as_ref()
@@ -2568,6 +3088,7 @@ fn render_every_shot() {
     );
     assert!(a.look_text_menu.is_some());
     shot("look-picker-edit-menu", &mut a);
+    check_toolkit_shadows(&mut a, "look-picker-edit-menu-no-shadow", &mut shot);
 
     // The same on the light scheme.
     host(Some((61.0, 245.0, false)));
@@ -2629,6 +3150,7 @@ fn render_every_shot() {
     right_click_at(&mut a, c.right() - 20.0, c.cy(), false);
     assert!(a.look_text_menu.is_some());
     shot("look-row-edit-menu", &mut a);
+    check_shadow_sample(&mut a, "field edit menu", (802, 244));
 
     // A picker changed from incomplete text saves its draft on an outside press (D-075).
     for (scheme, name) in [
@@ -3064,6 +3586,40 @@ fn render_every_shot() {
         l.depth = crate::theme::Depth::Cards;
     });
     shot("backdrop-cards-bars", &mut a);
+    let mut a = backdrop(&|l| {
+        l.reach = crate::theme::Reach::Side;
+        l.depth = Depth::Cards;
+        l.base.scheme = Scheme::Light;
+    });
+    a.set_layout(Layout::parse("(mdplay-layout 1 (split h 0.3 0 0.7 0 (tabs 0 (slot album-art) (slot console)) (slot playlist)))").unwrap());
+    a.refresh();
+    shot("backdrop-cards-side-art-tabs", &mut a);
+    let mut a = backdrop(&|l| {
+        l.reach = crate::theme::Reach::Bars;
+        l.depth = Depth::Cards;
+    });
+    a.enter_edit();
+    a.paint();
+    shot("backdrop-cards-edit-banner", &mut a);
+    for (name, scale, scheme) in [
+        ("backdrop-card-corner-light", 1.0, Scheme::Light),
+        ("backdrop-card-corner-dark-150", 1.5, Scheme::Dark),
+        ("backdrop-card-corner-light-150", 1.5, Scheme::Light),
+    ] {
+        let mut a = title_bar(
+            (1100.0 * scale) as u32,
+            (700.0 * scale) as u32,
+            scale,
+            &|l| {
+                l.depth = Depth::Cards;
+                l.reach = crate::theme::Reach::Bars;
+                l.base.scheme = scheme;
+            },
+        );
+        a.set_focused(true);
+        a.sync_frost(&mut Shows);
+        shot(name, &mut a);
+    }
     let mut a = title_bar(1650, 1050, 1.5, &|_| {});
     a.set_focused(true);
     a.sync_frost(&mut Shows);
@@ -3127,6 +3683,7 @@ fn render_every_shot() {
     };
     let mut a = palette(&|_| {});
     shot("palette", &mut a);
+    check_shadow_sample(&mut a, "command palette", (872, 408));
     for ch in "play".chars() {
         a.char_in(ch);
     }
@@ -3265,6 +3822,17 @@ fn render_every_shot() {
     a.edit_command("spectrum", super::edit::CMD_RENAME_TAB);
     a.paint();
     shot("tab-rename", &mut a);
+    a.char_in('X');
+    a.key_down(0x24, Mods::NONE);
+    a.char_in('Y');
+    a.key_down(
+        0x5A,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    shot("tab-rename-undo", &mut a);
     // The layout menu on a tab that is one pane: Split inside the tab, its sides open.
     a.layouts_cancel();
     a.set_layout(gaps);
@@ -3321,43 +3889,212 @@ fn render_every_shot() {
     a.dui_sync();
     shot("dui-instances-edit", &mut a);
 
-    // mdplay's own spectrum and peak meter (D-040), its tab the one showing: a track's spectrum,
-    // louder a moment ago, so the caps hold above the bars and the meters' above theirs; Light,
-    // Cards, at 150%; and at rest (stopped), the caps on the floor.
-    let spectrum =
-        |look: &dyn Fn(&mut crate::look::Look), w: u32, h: u32, scale: f32, play: bool| {
-            host(play.then_some((61.0, 245.0, false)));
-            grouped_playlist(&[14, 15, 16], 15, 12);
-            let mut a = new_app(w, h, scale);
-            set_look(&mut a, look);
-            let mut l = Layout::default_layout();
-            let (path, i) = l
-                .stack_of(crate::spectrum::ELEMENT)
-                .expect("a Spectrum tab");
-            assert!(l.set_active(&path, i));
-            a.set_layout(l);
-            a.refresh();
-            a.paint();
-            for (frames, gain, peaks) in [(8, 1.0, [0.92, 0.81]), (5, 0.35, [0.55, 0.48])] {
-                fake::with(|h| h.vis = Some((track_bins(gain), peaks, 44_100)));
-                for _ in 0..frames {
-                    a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
-                    a.frame_due();
-                    a.paint();
-                }
+    // mdplay's own visualizer (D-040, D-141), its tab the one showing: a track heard for 8 s (the
+    // loudness column's figures), then louder a moment ago, so the caps hold above the bars and
+    // the meters' above theirs; Light, Cards, at 150%; and at rest (stopped), the caps on the
+    // floor and no figures.
+    let spectrum = |look: &dyn Fn(&mut crate::look::Look),
+                    vis: &dyn Fn(&mut crate::spectrum::settings::VisSettings),
+                    feed: &dyn Fn(&mut App),
+                    w: u32,
+                    h: u32,
+                    scale: f32,
+                    play: bool| {
+        host(play.then_some((61.0, 245.0, false)));
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        let mut a = new_app(w, h, scale);
+        set_look(&mut a, look);
+        vis(&mut a.look.vis);
+        a.apply_vis_look();
+        let mut l = Layout::default_layout();
+        let (path, i) = l
+            .stack_of(crate::spectrum::ELEMENT)
+            .expect("a Spectrum tab");
+        assert!(l.set_active(&path, i));
+        a.set_layout(l);
+        a.refresh();
+        a.paint();
+        if play {
+            feed(&mut a);
+        }
+        for (frames, gain) in [(8, 1.0), (5, 0.35)] {
+            fake::with(|h| h.vis = Some(track_pcm(gain)));
+            for _ in 0..frames {
+                a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+                a.frame_due();
+                a.paint();
             }
-            a
-        };
-    let mut a = spectrum(&|_| {}, 1100, 700, 1.0, true);
+        }
+        a
+    };
+    // 8 s of the track, half a second a read.
+    let heard = |a: &mut App| {
+        fake::with(|h| {
+            let mut v = track_pcm(0.7);
+            v.per_read = 24_000;
+            h.vis = Some(v);
+        });
+        for _ in 0..16 {
+            a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+            a.frame_due();
+        }
+        a.paint();
+    };
+    let none = |_: &mut crate::spectrum::settings::VisSettings| {};
+    let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, true);
     shot("spectrum", &mut a);
-    let mut a = spectrum(&|l| l.base.scheme = Scheme::Light, 1100, 700, 1.0, true);
+    let mut a = spectrum(
+        &|l| l.base.scheme = Scheme::Light,
+        &none,
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
     shot("spectrum-light", &mut a);
-    let mut a = spectrum(&|l| l.depth = Depth::Cards, 1100, 700, 1.0, true);
+    let mut a = spectrum(
+        &|l| l.depth = Depth::Cards,
+        &none,
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
     shot("spectrum-cards", &mut a);
-    let mut a = spectrum(&|_| {}, 1650, 1050, 1.5, true);
+    let mut a = spectrum(&|_| {}, &none, &heard, 1650, 1050, 1.5, true);
     shot("spectrum-150", &mut a);
-    let mut a = spectrum(&|_| {}, 1100, 700, 1.0, false);
+    let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, false);
     shot("spectrum-still", &mut a);
+    // D-040's peak meters in the column instead (a setting).
+    use crate::spectrum::settings::{Badge, Column, Mode, Palette};
+    let mut a = spectrum(
+        &|_| {},
+        &|s| s.column = Column::Peaks,
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    shot("spectrum-peaks", &mut a);
+    // A seek in the middle: the track's figures are partial, muted with a tilde (D-143).
+    let seek = |a: &mut App| {
+        heard(a);
+        fake::with(|h| h.vis.as_mut().unwrap().epoch = 2);
+        for _ in 0..16 {
+            a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+            a.frame_due();
+        }
+        a.paint();
+    };
+    let mut a = spectrum(&|_| {}, &none, &seek, 1100, 700, 1.0, true);
+    shot("spectrum-partial", &mut a);
+    // The badge as PSR and true peak, with a target line at -14 LUFS; and the grid with 80 bars.
+    let mut a = spectrum(
+        &|_| {},
+        &|s| {
+            s.badge = Badge::PsrTp;
+            s.target = Some(-14.0);
+            s.grid = true;
+            s.bars = 80;
+        },
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    shot("spectrum-psr-grid", &mut a);
+    // Before DSP asked for, no tap in the chain: it reads after DSP and says so (D-141).
+    let mut a = spectrum(
+        &|_| {},
+        &|s| s.source = crate::host::VisSource::BeforeDsp,
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    shot("spectrum-note", &mut a);
+    fake::with(|h| h.vis.as_mut().expect("the spectrum fixture").tap_first = true);
+    a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+    a.frame_due();
+    a.moving.clock.advance_ms(450);
+    a.frame_due();
+    shot("spectrum-tap-fallback", &mut a);
+    fake::with(|h| {
+        let stream = h.vis.as_mut().expect("the spectrum fixture");
+        stream.tap_first = false;
+        stream.tap_late = true;
+    });
+    a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+    a.frame_due();
+    shot("spectrum-tap-late", &mut a);
+    // The spectrogram (D-146): 12 s of a sweep over the track, filling the plot, in each palette;
+    // Light; at 150%.
+    let swept = |a: &mut App| {
+        fake::with(|h| {
+            let mut v = sweep_pcm();
+            v.per_read = 12_000;
+            h.vis = Some(v);
+        });
+        for _ in 0..48 {
+            a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+            a.frame_due();
+        }
+        a.paint();
+    };
+    for (name, p) in [
+        ("spectrogram", Palette::Accent),
+        ("spectrogram-spek", Palette::Spek),
+        ("spectrogram-fire", Palette::Fire),
+        ("spectrogram-ice", Palette::Ice),
+        ("spectrogram-mono", Palette::Mono),
+    ] {
+        let mut a = spectrum(
+            &|_| {},
+            &|s| {
+                s.mode = Mode::Spectrogram;
+                s.palette = p;
+            },
+            &swept,
+            1100,
+            700,
+            1.0,
+            true,
+        );
+        shot(name, &mut a);
+    }
+    let spec = |s: &mut crate::spectrum::settings::VisSettings| s.mode = Mode::Spectrogram;
+    let mut a = spectrum(
+        &|l| l.base.scheme = Scheme::Light,
+        &spec,
+        &swept,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    shot("spectrogram-light", &mut a);
+    let mut a = spectrum(&|_| {}, &spec, &swept, 1650, 1050, 1.5, true);
+    shot("spectrogram-150", &mut a);
+    // The pane's own menu (D-147), by a right click on the bars; the hover readout over the bars
+    // and over the spectrogram.
+    let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, true);
+    let r = a.vis_rect().expect("shown");
+    a.right_down((r.x + 120.0) as i32, (r.y + 40.0) as i32);
+    a.right_up((r.x + 120.0) as i32, (r.y + 40.0) as i32, false);
+    shot("spectrum-menu", &mut a);
+    let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, true);
+    let r = a.vis_rect().expect("shown");
+    hover_at(&mut a, r.x + 300.0, r.y + 70.0);
+    shot("spectrum-hover", &mut a);
+    let mut a = spectrum(&|_| {}, &spec, &swept, 1100, 700, 1.0, true);
+    let r = a.vis_rect().expect("shown");
+    hover_at(&mut a, r.x + 420.0, r.y + 60.0);
+    shot("spectrogram-hover", &mut a);
 
     // The toolbar's own menu (D-045): a right click on Play, of a toolbar without Previous and
     // Random, its "Replace with" open on them; a right click on its empty part (Add, Reset).

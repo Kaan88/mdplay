@@ -509,6 +509,10 @@ int32_t mdp_host_format_status(const char* script, int32_t fallback, char* buf, 
 	return script ? format_now_playing(g_tf_cache.get_status(script, fallback != 0, tf_compile), buf, cap) : -1;
 MDP_CATCH(-1)
 }
+int32_t mdp_host_format_own(const char* script, int32_t slot, char* buf, int32_t cap) { MDP_TRY
+	return script ? format_now_playing(g_tf_cache.get_own(script, slot, tf_compile), buf, cap) : -1;
+MDP_CATCH(-1)
+}
 
 // ---- the active playlist (the playlist view) -------------------------------------------------
 
@@ -1734,6 +1738,11 @@ void mdp_host_cmd(int32_t cmd) { MDP_TRY
 	}
 MDP_CATCH_VOID
 }
+void* mdp_host_main_icon(int32_t size) { MDP_TRY
+	if (size < 1 || size > 256) return nullptr;
+	return ui_control::get()->load_main_icon((unsigned)size, (unsigned)size);
+MDP_CATCH(nullptr)
+}
 int32_t mdp_host_key(uint32_t vk) { MDP_TRY
 	return keyboard_shortcut_manager::get()->on_keydown_auto(vk) ? 1 : 0;
 MDP_CATCH(0)
@@ -1824,6 +1833,8 @@ MDP_CATCH(-1)
 }
 void mdp_host_log(const char* text) { MDP_TRY console::info(text); MDP_CATCH_VOID
 }
+void mdp_host_timing(const char* text) { MDP_TRY if (text) mdplay_timing("%s", text); MDP_CATCH_VOID
+}
 void mdp_host_shutdown(void) { MDP_TRY
 	// A posted completion then finds a newer generation and does nothing, and a running build is
 	// aborted so foobar2000's shutdown does not wait on it.
@@ -1850,12 +1861,12 @@ namespace {
 	public:
 		unsigned get_flags() override {
 			return flag_on_playback_new_track | flag_on_playback_stop | flag_on_playback_pause | flag_on_playback_seek |
-				flag_on_playback_time | flag_on_volume_change | flag_on_playback_dynamic_info_track | flag_on_playback_edited;
+				flag_on_playback_starting | flag_on_playback_time | flag_on_volume_change | flag_on_playback_dynamic_info_track | flag_on_playback_edited;
 		}
-		void on_playback_starting(play_control::t_track_command, bool) override {}
-		void on_playback_new_track(metadb_handle_ptr) override { mdp_ui_event(MDP_EV_NEW_TRACK, 0); }
-		void on_playback_stop(play_control::t_stop_reason r) override { mdp_ui_event(MDP_EV_STOP, (double)r); }
-		void on_playback_seek(double t) override { mdp_ui_event(MDP_EV_SEEK, t); }
+		void on_playback_starting(play_control::t_track_command, bool) override { mdplay_vis_starting(); }
+		void on_playback_new_track(metadb_handle_ptr t) override { mdplay_vis_new_track(t); mdp_ui_event(MDP_EV_NEW_TRACK, 0); }
+		void on_playback_stop(play_control::t_stop_reason r) override { mdplay_vis_stop(); mdp_ui_event(MDP_EV_STOP, (double)r); }
+		void on_playback_seek(double t) override { mdplay_vis_seek(t); mdp_ui_event(MDP_EV_SEEK, t); }
 		void on_playback_pause(bool p) override { mdp_ui_event(MDP_EV_PAUSE, p ? 1 : 0); }
 		// The same item, its info or its stream title changed (a tag write, the play count, a
 		// radio stream's title): the rows are re-read, and nothing treats it as a new track (D-050).
@@ -1895,7 +1906,10 @@ namespace {
 	class mdplay_order_callback : public playlist_callback_single_impl_base {
 	public:
 		mdplay_order_callback() : playlist_callback_single_impl_base(flag_on_playback_order_changed) {}
-		void on_playback_order_changed(t_size index) override { mdp_ui_event(MDP_EV_ORDER, (double)index); }
+		        void on_playback_order_changed(t_size index) override {
+            mdplay_vis_order(playlist_manager::get()->playback_order_get_name(index));
+            mdp_ui_event(MDP_EV_ORDER, (double)index);
+        }
 	};
 }
 

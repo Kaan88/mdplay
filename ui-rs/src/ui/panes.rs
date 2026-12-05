@@ -959,6 +959,8 @@ impl App {
             checked,
             // One of several: the toolkit's radio dot (D-063).
             radio: true,
+            danger: false,
+
             sep_before: sep,
             access: None,
             kind: Entry::Command(id),
@@ -969,6 +971,8 @@ impl App {
             enabled: true,
             checked: false,
             radio: false,
+            danger: false,
+
             sep_before: sep,
             access: None,
             kind: Entry::Sub(Level { nodes }),
@@ -1018,6 +1022,11 @@ impl App {
 
     /// Runs a pane command from either menu: the look changes, is saved and applied.
     pub(super) fn pane_command(&mut self, id: u32) {
+        // The visualizer's menu runs through here too (D-147).
+        if id >= super::vismenu::BASE {
+            self.vis_command(id);
+            return;
+        }
         let before = (
             self.look.art_follows,
             self.look.art_column,
@@ -1183,6 +1192,8 @@ impl App {
             checked,
             // One of several: the toolkit's radio dot (D-063).
             radio: true,
+            danger: false,
+
             sep_before: sep,
             access: None,
             kind: Entry::Command(id),

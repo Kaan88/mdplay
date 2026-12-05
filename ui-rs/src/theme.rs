@@ -7,6 +7,40 @@ use mdshared_ui::gfx::{Rgb, mix, rgb};
 use mdshared_ui::menu;
 use mdshared_ui::theme::{DARK, LIGHT, Palette};
 
+/// The toolkit's scale is process-wide. Borrow it only during painting and restore it
+/// on exit, including if a draw unwinds. In tests the toolkit is still a release dependency,
+/// so parallel painters must share its scale.
+pub(crate) struct ShadowScale {
+    previous: f32,
+    #[cfg(test)]
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl ShadowScale {
+    pub(crate) fn borrow() -> Self {
+        #[cfg(test)]
+        let lock = {
+            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        };
+        Self {
+            previous: mdshared_ui::gfx::shadow_scale(),
+            #[cfg(test)]
+            _lock: lock,
+        }
+    }
+
+    pub(crate) fn set(&self, scale: f32) {
+        mdshared_ui::gfx::set_shadow_scale(scale);
+    }
+}
+
+impl Drop for ShadowScale {
+    fn drop(&mut self) {
+        self.set(self.previous);
+    }
+}
+
 pub const BG: Rgb = rgb(0x141414);
 pub const BAR: Rgb = rgb(0x1b1b1b);
 pub const TEXT: Rgb = rgb(0xd8d8d8);

@@ -78,6 +78,7 @@
     <ClCompile Include="src\dui.cpp" />
     <ClCompile Include="src\skin.cpp" />
     <ClCompile Include="src\vis.cpp" />
+    <ClCompile Include="src\tap.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\stdafx.h" />
@@ -88,6 +89,7 @@
     <ClInclude Include="src\dui.h" />
     <ClInclude Include="src\skin.h" />
     <ClInclude Include="src\vis.h" />
+    <ClInclude Include="src\tap.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="third_party\foobar2000_sdk\foobar2000\SDK\foobar2000_SDK.vcxproj">

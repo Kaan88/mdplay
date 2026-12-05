@@ -8,10 +8,12 @@
 // sizes. `ctx_flatten` and `select_playlist_range` can call SDK methods, so the shim runs them
 // inside `MDP_TRY`.
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1088,6 +1090,638 @@ inline void vis_peaks(const T* data, size_t frames, unsigned channels, float out
         if (l > out[0]) out[0] = l;
         if (r > out[1]) out[1] = r;
     }
+}
+
+// ---- the visualizer's audio (D-144) ------------------------------------------------------------
+
+// Where the next read of the visualisation stream starts and how many frames it takes, in frames
+// of the stream's clock (seconds times the rate). `have`: a read was made since the stream's
+// clock last started, ending at frame `last_end`. `now`: the clock, seconds. A substantial clock
+// regression or no last read starts again `lead` frames before now (not before 0); a last read
+// further back than `back` frames, or more frames than `cap`, keeps only the newest and marks a
+// gap. Nothing to read: frames 0.
+struct vis_window {
+    int64_t start = 0;
+    int64_t frames = 0;
+    bool restart = false;
+    bool gap = false;
+};
+inline vis_window vis_plan(bool have, int64_t last_end, double now, uint32_t rate, int64_t lead,
+                           int64_t back, int64_t cap, double begin = -1.0) {
+    vis_window w;
+    if (rate == 0 || !(now == now) || now < 0 || now > 1e9 || cap <= 0) return w;
+    const int64_t now_f = static_cast<int64_t>(now * rate);
+    if (!have && begin >= 0 && begin <= now) {
+        const int64_t start = static_cast<int64_t>(begin * rate);
+        if (now_f - start <= back) {
+            // Catch up from the first frame, returning a prefix if one ABI read cannot hold it.
+            return {start, std::min(now_f - start, cap), true, false};
+        }
+    }
+    const bool regressed = have && now_f < last_end;
+    // The output clock can wobble around the last read, especially on unpause.
+    // Wait for a new sample. Larger regressions still start a new window.
+    if (regressed && last_end - now_f <= rate / 10) return w;
+    if (!have || regressed) {
+        w.restart = true;
+        w.start = now_f - lead < 0 ? 0 : now_f - lead;
+    } else if (now_f - last_end > back) {
+        w.gap = true;
+        w.start = now_f - lead < 0 ? 0 : now_f - lead;
+    } else {
+        w.start = last_end;
+    }
+    w.frames = now_f - w.start;
+    if (w.frames > cap) {
+        if (begin < 0 || w.restart || w.gap) w.start = now_f - cap;
+        w.frames = cap;
+        if (!w.restart && begin < 0) w.gap = true;
+    }
+    if (w.frames < 0) w.frames = 0;
+    return w;
+}
+
+// `n` samples into `out`, each times `scale`; a sample that is not a finite number, or a scale
+// that is not, gives 0.
+template <typename T>
+inline void vis_convert(const T* in, size_t n, double scale, float* out) {
+    if (!out) return;
+    const bool ok = scale == scale && scale < 1e300 && scale > -1e300;
+    for (size_t i = 0; i < n; ++i) {
+        const double v = in ? static_cast<double>(in[i]) * (ok ? scale : 0.0) : 0.0;
+        out[i] = (v == v && v < 1e30 && v > -1e30) ? static_cast<float>(v) : 0.0f;
+    }
+}
+
+// foobar2000 applies ReplayGain when it opens the playback decoder. A settings edit and an
+// ordinary seek leave that decoder's gain in effect. A restart without a seek notification
+// resets the core stream clock while the track position continues.
+class vis_gain {
+    uint32_t track = 0, seeks = 0;
+    double last_clock = -1.0, scale = 1.0;
+    bool valid = false, restart = false;
+public:
+    bool observe(double clock, uint32_t seek) {
+        if (!(clock >= 0)) return false;
+        const bool reset = seek == seeks && last_clock >= 0 && clock + 0.1 < last_clock;
+        restart = restart || reset;
+        last_clock = clock;
+        seeks = seek;
+        return reset;
+    }
+    bool restarting() const { return restart; }
+    void forget_clock() { last_clock = -1.0; }
+    template <typename Query>
+    double get(uint32_t playing, Query query) {
+        if (!valid || playing != track || restart) {
+            const double gain = query();
+            scale = gain > 0 && gain < 1e6 ? gain : 1.0;
+            track = playing;
+            valid = true;
+            restart = false;
+        }
+        return scale;
+    }
+};
+
+// ---- the tap: audio before the DSP chain (D-149) -------------------------------------------------
+
+// Why a run of the tap's audio began.
+enum tap_reason : uint32_t {
+    k_tap_start = 0,  // a new chain (a playback start)
+    k_tap_track = 1,  // a new track without a flush (gapless)
+    k_tap_flush = 2,  // a flush (a seek)
+};
+
+// One chunk the tap copied: its place in the ring and in its run.
+struct tap_head {
+    uint32_t epoch = 0;     // the run (changes with each start, track or flush)
+    uint32_t reason = 0;    // tap_reason of the run
+    uint32_t writer = 0;    // identity of the DSP instance
+    uintptr_t track = 0;    // identity only, never dereferenced by the reader
+    double start = 0;       // seconds of the run before this chunk, including format changes
+    uint32_t rate = 0, channels = 0, mask = 0;
+
+    uint32_t frames = 0;
+    uint64_t at = 0;        // the ring's sample index of its first sample
+    float rg_scale = 1.0f;  // the ReplayGain scale applied before the chain (divided out on reading)
+    bool gap = false;       // chunks were dropped just before this one (the ring was full)
+};
+
+// Request an end marker even when two successive plays share a metadb handle.
+struct tap_run {
+    uint32_t epoch, reason = k_tap_start;
+    uintptr_t track = 0;
+    double seconds = 0;
+
+    void reset(uint32_t next, tap_reason why) {
+        epoch = next;
+        reason = why;
+        seconds = 0;
+    }
+    void end_track(uint32_t next) {
+        reset(next, k_tap_track);
+        track = 0;
+    }
+    template <typename Next>
+    bool file(uintptr_t id, Next next) {
+        if (id == track) return false;
+        if (track != 0) reset(next(), k_tap_track);
+        track = id;
+        return true;
+    }
+};
+
+inline bool tap_superseded(const tap_head& front, const tap_head& back) {
+    return front.epoch != back.epoch && front.track == back.track && back.reason != k_tap_track;
+}
+
+// A ring of the tap's samples and their chunks: one writer (the playback thread), one reader (the
+// main thread). The writer publishes a chunk's head after its samples; the reader takes heads in
+// order. Indices only grow; positions are them modulo the capacities.
+// Give the device's queued audio room for a scheduling delay and an in-flight chunk.
+// The producer can open a second section if the actual queue briefly exceeds this.
+inline double tap_buffer_seconds(double device_seconds) {
+    return (device_seconds > 0 && device_seconds < 60 ? device_seconds : 1.0) + 0.75;
+}
+
+inline size_t tap_sample_capacity(double seconds, uint32_t rate, uint32_t channels, uint32_t frames) {
+    if (!(seconds > 0 && seconds <= 61) || rate == 0 || rate > 768000 ||
+        channels == 0 || channels > 32 || frames == 0 || frames > rate * 10) return 0;
+    return std::max<size_t>(static_cast<size_t>(seconds * rate + 0.999999), frames) * channels;
+}
+constexpr size_t k_tap_heads = 4096;
+constexpr size_t k_tap_pcm_limit = (64u << 20) / sizeof(float);
+
+// Only the first active instance owns the writer end. Release in the DSP destructor publishes
+// its last write to the next owner, including the writer's non-atomic state.
+class tap_writer {
+    std::atomic<uint32_t> owner{0};
+public:
+    bool claim(uint32_t id) {
+        uint32_t current = owner.load(std::memory_order_acquire);
+        return current == id || (current == 0 && owner.compare_exchange_strong(current, id));
+    }
+    bool owns(uint32_t id) const { return owner.load(std::memory_order_acquire) == id; }
+    void release(uint32_t id) {
+        owner.compare_exchange_strong(id, 0, std::memory_order_release, std::memory_order_relaxed);
+    }
+};
+
+struct tap_ring {
+private:
+    std::atomic<bool> published{false};
+public:
+    std::unique_ptr<float[]> samples;
+    size_t sample_count = 0;
+    std::vector<tap_head> heads;
+    std::atomic<uint64_t> s_write{0}, s_read{0};
+    std::atomic<uint64_t> h_write{0}, h_read{0};
+    bool dropped = false;  // writer's: a chunk was dropped since the last written
+
+    void provision(size_t sample_cap, size_t head_cap) {
+        // Provision before publishing a section. A standalone ring refuses writes until ready,
+        // including on allocation failure. The arrays never move after publication.
+        if (ready() || sample_cap == 0 || head_cap == 0) return;
+        // Only written samples are read. Avoid initializing the unused pages on playback.
+        auto pcm = std::make_unique_for_overwrite<float[]>(sample_cap);
+        heads.resize(head_cap);
+        samples = std::move(pcm);
+        sample_count = sample_cap;
+        published.store(true, std::memory_order_release);
+    }
+    bool ready() const { return published.load(std::memory_order_acquire); }
+
+    // The writer: a chunk of `frames` interleaved frames copied in, or dropped (and the next marked
+    // a gap) when there is no room. `in` is only read.
+    template <typename T>
+    bool write(const T* in, uint32_t frames, tap_head h) {
+        if (!ready() || !in) return false;
+        const uint64_t n = static_cast<uint64_t>(frames) * h.channels;
+        const uint64_t sw = s_write.load(std::memory_order_relaxed);
+        const uint64_t hw = h_write.load(std::memory_order_relaxed);
+        if (n == 0 || n > sample_count || sw + n - s_read.load(std::memory_order_acquire) > sample_count ||
+            hw - h_read.load(std::memory_order_acquire) >= heads.size()) {
+            dropped = true;
+            return false;
+        }
+        const size_t pos = sw % sample_count;
+        const size_t first = std::min<size_t>(n, sample_count - pos);
+        auto narrow = [](const T& sample) { return static_cast<float>(sample); };
+        std::transform(in, in + first, samples.get() + pos, narrow);
+        std::transform(in + first, in + n, samples.get(), narrow);
+        h.at = sw;
+        h.frames = frames;
+        h.gap = h.gap || dropped;
+        dropped = false;
+        heads[hw % heads.size()] = h;
+        s_write.store(sw + n, std::memory_order_release);
+        h_write.store(hw + 1, std::memory_order_release);
+        return true;
+    }
+
+    // The reader: the oldest head not yet taken, or none.
+    const tap_head* front() const {
+        const uint64_t hr = h_read.load(std::memory_order_relaxed);
+        if (hr == h_write.load(std::memory_order_acquire)) return nullptr;
+        return &heads[hr % heads.size()];
+    }
+    // `frames` frames of the front chunk taken: the chunk goes when it is all taken.
+    void take(const tap_head& h, uint32_t from, uint32_t frames) {
+        const uint64_t end = h.at + static_cast<uint64_t>(from + frames) * h.channels;
+        s_read.store(end, std::memory_order_release);
+        if (from + frames >= h.frames) h_read.store(h_read.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    }
+    // Everything written so far dropped (a stop, a reader that was away).
+    void drain() {
+        // Use one published head boundary for both indices. A writer may publish another
+        // chunk between these stores, and that chunk must remain readable.
+        const uint64_t end = h_write.load(std::memory_order_acquire);
+        if (end == h_read.load(std::memory_order_relaxed)) return;
+        const tap_head& last = heads[(end - 1) % heads.size()];
+        s_read.store(last.at + static_cast<uint64_t>(last.frames) * last.channels, std::memory_order_release);
+        h_read.store(end, std::memory_order_release);
+    }
+    const tap_head* back() const {
+        const uint64_t end = h_write.load(std::memory_order_acquire);
+        if (end == h_read.load(std::memory_order_relaxed)) return nullptr;
+        return &heads[(end - 1) % heads.size()];
+    }
+    float at(uint64_t i) const { return samples[i % sample_count]; }
+    bool sample_space(size_t n) const {
+        return s_write.load(std::memory_order_relaxed) + n - s_read.load(std::memory_order_acquire) <= sample_count;
+    }
+    void copy(float* out, uint64_t at, size_t n, double scale) const {
+        const size_t pos = at % sample_count;
+        const size_t first = std::min(n, sample_count - pos);
+        vis_convert(samples.get() + pos, first, scale, out);
+        vis_convert(samples.get(), n - first, scale, out + first);
+    }
+};
+
+// Sections of the tap's FIFO. A growing producer publishes a new section without moving old
+// samples. The reader retires sealed sections after their last head has been taken. Only start
+// and stop use the lifetime gate. While a stop waits on the main thread, the producer only copies
+// or allocates ordinary memory and calls no host code.
+class tap_capture {
+    struct section {
+        tap_ring ring;
+        std::atomic<section*> next{nullptr};
+        uint32_t rate = 0, channels = 0;  // writer's last successfully copied format
+    };
+    enum state : uint64_t { off, ready, writing, stopping };
+    static constexpr uint64_t state_mask = 3;
+    std::atomic<uint64_t> life{off};
+    std::atomic<section*> first{nullptr};
+    section* reader = nullptr;
+    section* writer = nullptr;
+    std::atomic<size_t> allocated{0};
+    std::atomic<unsigned> sections{0};
+    double seconds = 0;
+    bool dropped = false;  // producer's
+    uint32_t last_epoch = 0;
+    std::atomic<bool> limited{false};
+    uint32_t blocked_epoch = 0;
+    uint32_t blocked_rate = 0, blocked_channels = 0;
+    static constexpr unsigned max_sections = 4;
+
+    void finish_write(uint64_t ticket) {
+        auto was = (ticket & ~state_mask) | writing;
+        if (!life.compare_exchange_strong(was, ticket, std::memory_order_release, std::memory_order_relaxed)) {
+            life.store(ticket & ~state_mask, std::memory_order_release);
+            life.notify_one();
+        }
+    }
+
+public:
+    ~tap_capture() { stop(); }
+    bool active() const {
+        const auto current = life.load(std::memory_order_acquire) & state_mask;
+        return current == ready || current == writing;
+    }
+    uint64_t ticket() const {
+        const auto current = life.load(std::memory_order_acquire);
+        return (current & state_mask) == ready ? current : 0;
+    }
+    size_t sample_capacity() const { return allocated.load(std::memory_order_relaxed); }
+    bool capacity_limited() const { return limited.load(std::memory_order_acquire); }
+
+    void start(double device_seconds) {
+        if (active()) return;
+        seconds = tap_buffer_seconds(device_seconds);
+        const auto generation = (life.load(std::memory_order_relaxed) & ~state_mask) + 4;
+        life.store(generation | ready, std::memory_order_release);
+    }
+
+    void stop() {
+        const auto generation = life.load(std::memory_order_relaxed) & ~state_mask;
+        const auto closed = generation | stopping;
+        if ((life.exchange(closed, std::memory_order_acq_rel) & state_mask) == writing)
+            life.wait(closed, std::memory_order_acquire);
+        auto* head = reader ? reader : first.load(std::memory_order_relaxed);
+        while (head) {
+            auto* next = head->next.load(std::memory_order_relaxed);
+            delete head;
+            head = next;
+        }
+        reader = writer = nullptr;
+        first.store(nullptr, std::memory_order_relaxed);
+        allocated.store(0, std::memory_order_relaxed);
+        sections.store(0, std::memory_order_relaxed);
+        dropped = false;
+        limited.store(false, std::memory_order_relaxed);
+        life.store(generation, std::memory_order_release);
+    }
+
+    template <typename T>
+    bool write(uint64_t ticket, const T* in, uint32_t frames, tap_head h) {
+        // A packet prepared before a stop must not be accepted into a freshly armed capture.
+        if ((ticket & state_mask) != ready) return false;
+        auto was = ticket;
+        const auto busy = (ticket & ~state_mask) | writing;
+        if (!life.compare_exchange_strong(was, busy, std::memory_order_acquire, std::memory_order_relaxed))
+            return false;
+        struct release {
+            tap_capture& capture;
+            uint64_t ticket;
+            ~release() { capture.finish_write(ticket); }
+        } guard{*this, ticket};
+        size_t capacity = tap_sample_capacity(seconds, h.rate, h.channels, frames);
+        if (capacity == 0 || !in) return false;
+        if (limited.load(std::memory_order_relaxed) && blocked_epoch == h.epoch &&
+            blocked_rate == h.rate && blocked_channels == h.channels) return false;
+        const auto reject_capacity = [&] {
+            blocked_epoch = h.epoch;
+            blocked_rate = h.rate;
+            blocked_channels = h.channels;
+            limited.store(true, std::memory_order_release);
+            dropped = true;
+            return false;
+        };
+        if (capacity > k_tap_pcm_limit) return reject_capacity();
+        h.gap = dropped;
+        if (writer && (capacity <= writer->ring.sample_count ||
+                       (writer->rate == h.rate && writer->channels == h.channels))) {
+            if (writer->ring.write(in, frames, h)) {
+                writer->rate = h.rate;
+                writer->channels = h.channels;
+                last_epoch = h.epoch;
+                dropped = false;
+                if (limited.load(std::memory_order_relaxed))
+                    limited.store(false, std::memory_order_release);
+                return true;
+            }
+            // A device can queue more than the configured duration. Learn from sample pressure
+            // within a run so its FIFO stops rotating between equally small sections. A seek
+            // can leave old samples in the queue briefly, so it keeps the learned capacity.
+            capacity = std::max(capacity, writer->ring.sample_count);
+            if (last_epoch == h.epoch && !writer->ring.sample_space(size_t(frames) * h.channels)) {
+                const size_t limit = tap_sample_capacity(std::min(seconds + 6.0, 61.0), h.rate, h.channels, frames);
+                capacity = std::max(capacity, std::min(limit, capacity + capacity / 2));
+            }
+        }
+        // Fit a spill section beside unread audio already charged to the cap. A short
+        // burst at a supported rate need not fit a second full device buffer.
+        capacity = std::min(capacity, k_tap_pcm_limit - allocated.load(std::memory_order_relaxed));
+        if (capacity < size_t(frames) * h.channels) return reject_capacity();
+        if (sections.load(std::memory_order_acquire) >= max_sections) {
+            dropped = true;
+            return false;
+        }
+        try {
+            auto next = std::make_unique<section>();
+            next->ring.provision(capacity, k_tap_heads);
+            next->rate = h.rate;
+            next->channels = h.channels;
+            if (!next->ring.write(in, frames, h)) {
+                dropped = true;
+                return false;
+            }
+            allocated.fetch_add(capacity, std::memory_order_relaxed);
+            sections.fetch_add(1, std::memory_order_relaxed);
+            auto* newest = next.release();
+            if (writer) writer->next.store(newest, std::memory_order_release);
+            else first.store(newest, std::memory_order_release);
+            writer = newest;
+            last_epoch = h.epoch;
+            dropped = false;
+            if (limited.load(std::memory_order_relaxed))
+                limited.store(false, std::memory_order_release);
+            return true;
+        } catch (...) {
+            dropped = true;
+            return false;
+        }
+    }
+
+    const tap_head* front() {
+        if (!reader) reader = first.load(std::memory_order_acquire);
+        while (reader) {
+            if (const auto* h = reader->ring.front()) return h;
+            auto* next = reader->next.load(std::memory_order_acquire);
+            if (!next) break;
+            // Acquiring the link also publishes any final writes to the sealed section.
+            if (const auto* h = reader->ring.front()) return h;
+            allocated.fetch_sub(reader->ring.sample_count, std::memory_order_relaxed);
+            delete reader;
+            reader = next;
+            sections.fetch_sub(1, std::memory_order_release);
+        }
+        return nullptr;
+    }
+
+    const tap_head* back() const {
+        const tap_head* last = nullptr;
+        for (auto* node = reader; node; node = node->next.load(std::memory_order_acquire)) {
+            if (const auto* h = node->ring.back()) last = h;
+        }
+        return last;
+    }
+
+    // A stale unadopted run can precede its replacement and an already queued next track.
+    bool superseded(const tap_head& front) const {
+        for (auto* node = reader; node; node = node->next.load(std::memory_order_acquire)) {
+            const auto& ring = node->ring;
+            const auto end = ring.h_write.load(std::memory_order_acquire);
+            for (auto i = ring.h_read.load(std::memory_order_relaxed); i != end; ++i) {
+                const auto& h = ring.heads[i % ring.heads.size()];
+                if (h.epoch == front.epoch) continue;
+                return tap_superseded(front, h);
+            }
+        }
+        return false;
+    }
+
+    void take(const tap_head& h, uint32_t from, uint32_t frames) { reader->ring.take(h, from, frames); }
+    void copy(float* out, uint64_t at, size_t n, double scale) const {
+        reader->ring.copy(out, at, n, scale);
+    }
+};
+
+// When a run of the tap's audio is heard (D-149): a run begun by a flush from the position of the
+// seek the main thread was told of after the run before was taken up; one begun by a start or a
+// track from 0, once the main thread was told of a new track. Until then it is not heard yet.
+struct tap_clock {
+    bool have = false;
+    uint32_t epoch = 0;
+    double base = 0;          // the track's time at the run's frame 0
+    uint32_t seeks = 0, tracks = 0;  // the main thread's counts when the run was taken up
+    bool rebase = false;      // the output clock reset independently of the DSP
+};
+
+inline void tap_output_reset(tap_clock& c, bool reset) {
+    if (reset) c.rebase = true;
+}
+
+// A fresh DSP after a core restart starts with the new stream clock. A retained DSP
+// still counts from its old run, so it needs a buffered-frontier measurement instead.
+inline bool tap_restart_base(const tap_clock& c, const tap_head& h, double pos, double clock, double& base) {
+    if (!c.rebase || (c.have && c.epoch == h.epoch) || h.reason == k_tap_track || !(clock >= 0))
+        return false;
+    base = std::max(0.0, pos - clock);
+    return true;
+}
+
+inline bool tap_keep_paused(bool requested, bool paused) {
+    return requested && paused;
+}
+
+// Whether the run of `h` can be taken up now, given the main thread's counts of seeks and new
+// tracks and the last seek's target; sets the clock's base when it can.
+inline bool tap_adopt(tap_clock& c, const tap_head& h, uint32_t seeks, uint32_t tracks,
+                      double seek_to, double start_at = 0.0, bool rebuilt = false) {
+    if (c.have && c.epoch == h.epoch && !c.rebase) return true;
+    const bool track_changed = c.tracks != tracks;
+    if (!rebuilt && c.rebase) return false;
+    if (!rebuilt && c.have && !track_changed &&
+        (h.reason == k_tap_track || (h.reason == k_tap_flush && seeks == c.seeks))) return false;
+    const bool matching_seek = seeks != c.seeks && (!track_changed || !c.have);
+    const double base = rebuilt || h.reason == k_tap_start ? start_at :
+                        h.reason == k_tap_flush && matching_seek ? seek_to : 0.0;
+    c = {true, h.epoch, base, seeks, tracks, false};
+    return true;
+}
+
+enum class tap_action { discard, wait, play, anchor };
+
+// Acquiring a post-flush head publishes the signal. Refresh it after acquiring each head
+// so an earlier snapshot cannot cause the first new chunk to be dropped.
+template <typename ReadFlush>
+inline tap_action tap_route_front(const tap_clock& c, const tap_head& h, uintptr_t track,
+                                  uint32_t tracks, uint32_t seeks, ReadFlush read_flush) {
+    const uint32_t flush = read_flush();
+    const bool track_changed = c.tracks != tracks;
+    const bool seek_pending = !track_changed && c.seeks != seeks;
+    if (seek_pending && flush != 0 && h.epoch < flush) return tap_action::discard;
+    if ((track_changed || seek_pending) && c.have && h.epoch == c.epoch) return tap_action::discard;
+    if (h.track != track) return track_changed ? tap_action::discard : tap_action::wait;
+    if (c.have && c.epoch == h.epoch) return c.rebase ? tap_action::anchor : tap_action::play;
+    if (seek_pending && h.reason == k_tap_track) return tap_action::wait;
+    if (seek_pending && h.reason == k_tap_flush && h.epoch != flush) return tap_action::wait;
+    if (!track_changed && (h.reason == k_tap_track ||
+        (h.reason == k_tap_flush && !seek_pending && !c.rebase))) return tap_action::wait;
+    return tap_action::anchor;
+}
+
+struct tap_seek_sequence {
+    uint64_t last = 0;
+    bool close = false;
+
+    void notify(uint64_t now) {
+        close = last != 0 && now - last < 250;
+        last = now;
+    }
+    bool direct(uint32_t adopted, uint32_t requested) const {
+        return requested - adopted == 1 && !close;
+    }
+    bool confirmed(uint64_t now, double position, double clock, double target, double& base) const {
+        if (last == 0 || now - last < 40 || !(clock >= 0.02)) return false;
+        const double origin = position - clock;
+        if (origin < target - 0.125 || origin > target + 0.125) return false;
+        base = target;
+        return true;
+    }
+};
+
+inline double tap_rebuild_base(double position, double queued, double run_end) {
+    return std::max(0.0, position + queued - run_end);
+}
+
+inline double tap_end(const tap_head& h) {
+    return h.start + static_cast<double>(h.frames) / h.rate;
+}
+
+// The tap publishes before the output has the chunk. Intersect origin bounds from stable
+// tail samples, allowing one in-flight chunk and the frontier search's 5 ms resolution.
+// Use the later bound if the whole chunk could still be in flight.
+struct tap_anchor {
+    uint32_t epoch = 0;
+    uint64_t since = 0;
+    double earliest = 0, latest = 0;
+
+    bool observe(const tap_head& before, const tap_head& after, double frontier,
+                 uint64_t now, double& base) {
+        if (before.epoch != after.epoch || tap_end(before) != tap_end(after)) return false;
+        const double low = tap_rebuild_base(frontier, 0, tap_end(after));
+        const double high = tap_rebuild_base(frontier, 0.005, after.start);
+        if (since == 0 || epoch != after.epoch || low > latest || high < earliest) {
+            epoch = after.epoch;
+            since = now;
+            earliest = low;
+            latest = high;
+        }
+        earliest = std::max(earliest, low);
+        latest = std::min(latest, high);
+        base = latest;
+        return now - since >= 100;
+    }
+};
+
+struct tap_drift {
+    uint64_t since = 0;
+    bool observe(uint64_t now, double error, double chunk_seconds) {
+        if (error >= -0.25 - chunk_seconds && error <= 0.25 + chunk_seconds) {
+            since = 0;
+            return false;
+        }
+        if (since == 0) since = now;
+        return now - since >= 1000;
+    }
+};
+
+// Give the core stream a chance on every empty tap read, including a future-only queue.
+inline int32_t tap_read_result(size_t samples, uint32_t channels) {
+    return samples == 0 ? -1 : static_cast<int32_t>(samples / channels);
+}
+
+inline bool tap_new_stream_sample(double position, double delivered, uint32_t rate) {
+    return delivered < 0 || position - delivered >= 1.0 / rate;
+}
+
+struct tap_analysis_stamp {
+    uint32_t epoch;
+    bool gap;
+};
+
+// The transport owns the analysis epoch. A source handoff only drops history if
+// there is missing audio, including a hole the core stream did not already cover.
+inline tap_analysis_stamp tap_analysis(uint32_t epoch, bool resumed, bool dropped,
+                                       double stream_end, double start, uint32_t rate) {
+    // On rejoining the tap, the core clock and the playback position can differ
+    // by an output tick. A marked drop still needs sample-accurate coverage.
+    const double skew = resumed && !dropped ? 0.025 : 0.0;
+    const bool covered = stream_end >= 0 && rate != 0 && start <= stream_end + 1.0 / rate + skew;
+    return {epoch, (resumed || dropped) && !covered};
+}
+
+// How many frames of `h`, from frame `from`, are heard at track time `now` under clock `c`.
+inline uint32_t tap_heard(const tap_clock& c, const tap_head& h, uint32_t from, double now) {
+    if (h.rate == 0 || from >= h.frames) return 0;
+    const double t0 = c.base + (h.start + static_cast<double>(from) / h.rate);
+    if (now <= t0) return 0;
+    const double n = (now - t0) * h.rate;
+    const uint32_t left = h.frames - from;
+    return n >= left ? left : static_cast<uint32_t>(n);
 }
 
 // What to do with a hosted element's window for the compositor (D-057), from what is known now:

@@ -38,7 +38,7 @@ impl Playlist {
             return None;
         }
         let cells = self.text.get(&item)?;
-        let row_y = rect.y + self.map().row_of(item) as f32 * ROW_H - self.scroll;
+        let row_y = self.row_y(rect, self.map().row_of(item));
         let playing = self.playing == Some(item);
         let texts = COLUMNS
             .iter()

@@ -20,8 +20,40 @@ mod real {
     pub mod look;
     pub mod playlist;
     pub mod theme;
+    pub mod tray;
+    pub mod vispro;
+    /// MOCKUP: the real `spectrum.rs` draws the visualizer through `ui::vismenu`, which the
+    /// mockup's forked `ui.rs` does not have; the look needs only the visualizer's settings
+    /// (`vis-*` keys, D-147), compiled here unchanged, with the few constants and the motion they
+    /// take from `spectrum.rs` mirrored (the same values as there).
+    pub mod spectrum {
+        pub mod settings;
+        pub const BANDS: usize = 48;
+        pub const MAX_BARS: usize = 256;
+        pub const LO_HZ: f32 = 30.0;
+        pub const HI_HZ: f32 = 16_000.0;
+        pub const FLOOR_DB: f32 = -72.0;
+        pub const TOP_DB: f32 = -12.0;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct Motion {
+            pub rise: f32,
+            pub fall: f32,
+            pub hold: f32,
+            pub cap_fall: f32,
+        }
+        impl Default for Motion {
+            fn default() -> Self {
+                Motion {
+                    rise: 0.6,
+                    fall: 1.6,
+                    hold: 0.5,
+                    cap_fall: 0.7,
+                }
+            }
+        }
+    }
 }
-use real::{art, host, layout, look, playlist, theme};
+use real::{art, host, layout, look, playlist, spectrum, theme, tray, vispro};
 
 mod covers;
 mod ctxmenu;

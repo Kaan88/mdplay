@@ -150,7 +150,9 @@ component's commands, Spotify via foo_librespot.
   - [x] The tab strip hidden when there is one playlist (Default UI's option; D-132)
   - [x] Album art: a double click opens foobar2000's viewer; front, back and disc art cycled
         (D-120: and the artist picture; from the pane's menu, a click and the wheel)
-  - [ ] The window title from foobar2000's own title format setting (check, then fix)
+  - [x] The window title from foobar2000's own title format setting (check, then fix): Default
+        UI's is not readable, so the look's own script (D-113)
+  - [x] A notification area icon with Default UI's minimize, close and icon choices (D-110 to D-112)
   - [x] The seek bar: a tooltip with the time under the pointer; check the wheel on the volume
         (D-131; tooltips fade, D-130)
 
@@ -177,6 +179,11 @@ The owner's look from `mockup/html`, as a setting with their choice as the defau
 - [x] Feed them mdplay's theme through the element callback (colours, fonts, dark mode), so they match (D-039)
 - [x] Built-in spectrum and peak meter drawn with the Painter (Wine-safe replacements for Direct2D visualisations) (D-040)
 - [x] The owner's current WebView panels keep working as-is at this point (D-041; foo_webview2 hosted; off-screen testbed, on screen unverified)
+- [x] Visualizer: the owner's visualizer_pro made native (D-140 to D-149): its own analysis of the audio heard
+      (after DSP from the stream, before DSP from "mdplay tap"), bars by band power, a BS.1770 / EBU R 128 loudness
+      column, a spectrogram, the display's rate aimed at the blank, its settings in the look and the pane's menu
+- [ ] Visualizer, on screen: the owner looks (a 1 kHz -20 dBFS tone sits on -20, a sweep draws a straight line,
+      smoothness at the monitor's rate) and puts mdplay tap first in the DSP chain to see before DSP
 
 ### 5. mdplay WebView element (better visualizer feed): dropped (D-041), foo_webview2 is hosted instead
 Kept as a record of what was dropped, not to be built:

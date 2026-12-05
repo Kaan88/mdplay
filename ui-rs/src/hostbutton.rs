@@ -147,12 +147,24 @@ mod tests {
         let pics: Vec<Vec<u8>> = states.iter().map(|s| painted(80, 26, *s)).collect();
         for (i, a) in pics.iter().enumerate() {
             for (j, b) in pics.iter().enumerate().skip(i + 1) {
-                assert!(a != b, "states {} and {} look the same", states[i], states[j]);
+                assert!(
+                    a != b,
+                    "states {} and {} look the same",
+                    states[i],
+                    states[j]
+                );
             }
-            assert_eq!(&a[..4], &[0x20, 0x20, 0x20, 0xff], "corner is what was behind");
+            assert_eq!(
+                &a[..4],
+                &[0x20, 0x20, 0x20, 0xff],
+                "corner is what was behind"
+            );
         }
         // Disabled ignores the ring and the hover: the one quiet drawing.
-        assert_eq!(painted(80, 26, DISABLED), painted(80, 26, DISABLED | FOCUSED | HOT));
+        assert_eq!(
+            painted(80, 26, DISABLED),
+            painted(80, 26, DISABLED | FOCUSED | HOT)
+        );
     }
 
     #[test]

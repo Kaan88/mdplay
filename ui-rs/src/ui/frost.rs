@@ -45,6 +45,7 @@ pub(super) struct Chrome {
     /// With the Cards depth: the area the cards stand in, whose gaps are chrome, and each card
     /// (logical px), opaque but for the bars' tone left in its rounded-off corners.
     pub cards: Option<(Rect, Vec<Rect>)>,
+    pub opaque_banner: Option<Rect>,
     /// With the whole window frosted: the panes (logical px), keyed with their own, heavier veil
     /// (`App::frosted_panes`). With Cards these are the cards, left marked.
     pub panes: Vec<Rect>,
@@ -185,34 +186,61 @@ impl App {
             }
         }
         let c = self.frost_corner;
-        if c == 0 {
-            return;
-        }
         let [r0, g0, b0] = self.skin.pal.bar;
         let bar = (u32::from(r0) << 16) | (u32::from(g0) << 8) | u32::from(b0);
         let mark = u32::from(frost::MARK) << 24;
         let stride = self.bmp.width as usize;
-        for d in layers.iter().flat_map(|(_, rs)| rs.iter()) {
+        for d in &self.frost_cards {
+            if self.frost.areas.contains(d) {
+                continue;
+            }
+            // A frosted child can occupy only part of a tab-stack card (for example,
+            // album art below its tab strip). Those pixels already use the bars' key.
+            let bar_children: Vec<_> = self
+                .frost
+                .areas
+                .iter()
+                .filter(|r| r.0 >= d.0 && r.1 >= d.1 && r.2 <= d.2 && r.3 <= d.3)
+                .collect();
+            let pane = layers
+                .iter()
+                .find(|(_, rs)| rs.contains(d))
+                .map(|(key, _)| key);
             let (cw, ch) = (
                 c.min(d.2.saturating_sub(d.0)),
                 c.min(d.3.saturating_sub(d.1)),
             );
             let (right, foot) = (d.2.saturating_sub(cw), d.3.saturating_sub(ch));
-            let squares = [(d.0, d.1), (right, d.1), (d.0, foot), (right, foot)];
-            for (x, y) in squares {
+            for (x, y) in [(d.0, d.1), (right, d.1), (d.0, foot), (right, foot)] {
                 let Some(s) = frost::overlap((x, y, x + cw, y + ch), area) else {
                     continue;
                 };
                 for y in s.1..s.3 {
                     for x in s.0..s.2 {
+                        if bar_children
+                            .iter()
+                            .any(|r| x >= r.0 && x < r.2 && y >= r.1 && y < r.3)
+                        {
+                            continue;
+                        }
                         let o = (y * stride + x) * 4;
-                        let v = u32::from_le_bytes([
-                            self.bmp.pixels[o],
-                            self.bmp.pixels[o + 1],
-                            self.bmp.pixels[o + 2],
-                            self.bmp.pixels[o + 3],
-                        ]);
-                        if v & 0xff00_0000 == mark && v & 0xff_ffff == bar {
+                        let v = u32::from_le_bytes(
+                            self.bmp.pixels[o..o + 4].try_into().expect("pixel"),
+                        );
+                        if v & 0xff00_0000 != mark {
+                            continue;
+                        }
+                        let coverage = card_coverage(
+                            (d.0 as i32, d.1 as i32, d.2 as i32, d.3 as i32),
+                            super::card_radius(&self.skin) * self.scale,
+                            x as i32,
+                            y as i32,
+                        );
+                        if coverage < 1.0 {
+                            let inner = pane.map_or(v | 0xff00_0000, |key| key.apply(v));
+                            buf[(y - area.1) * w + (x - area.0)] =
+                                mix_premultiplied(inner, bars.apply(v), 1.0 - coverage);
+                        } else if pane.is_some() && v & 0xffffff == bar {
                             buf[(y - area.1) * w + (x - area.0)] = bars.apply(v);
                         }
                     }
@@ -273,10 +301,6 @@ impl App {
             if self.skin.depth == Depth::Cards {
                 let mut all = Vec::new();
                 leaves(&self.lay.solve(main), &mut all);
-                if self.editing {
-                    // The banner is drawn over the cards' area: opaque, as a card.
-                    all.push(self.banner_rect());
-                }
                 cards = Some((
                     Rect::new(0.0, lay.bars_end, self.w, lay.status.y - lay.bars_end),
                     all,
@@ -287,6 +311,8 @@ impl App {
             on,
             rects,
             cards,
+            opaque_banner: (on && self.editing && self.skin.depth == Depth::Cards)
+                .then(|| self.banner_rect()),
             panes,
             playlist,
             bar: self.skin.pal.bar,
@@ -362,6 +388,7 @@ pub(super) struct Marked {
     /// With Cards, the side of the square at each card's corner (device px) where the bars'
     /// tone is the rounding's; 0 otherwise.
     pub corner: usize,
+    pub cards: Vec<Area>,
 }
 
 /// `mark_chrome` for the device px of `within` alone (x0, y0, x1, y1): what a whole paint marks
@@ -386,6 +413,7 @@ pub(super) fn mark_chrome_within(
     let mut pane_areas = Vec::new();
     let mut playlist_areas = Vec::new();
     let mut corner_px = 0;
+    let mut card_areas = Vec::new();
     let mark = |p: &mut Painter, r: Rect, to: &mut Vec<Area>| {
         let d = cut(p.dev_rect(r));
         frost::mark(p.bmp, d);
@@ -400,12 +428,19 @@ pub(super) fn mark_chrome_within(
         let corner = (r.2 - r.0).max(0) + 1;
         corner_px = corner as usize;
         for card in cards {
+            let d = p.dev_rect(*card);
+            card_areas.push((
+                d.0.max(0) as usize,
+                d.1.max(0) as usize,
+                d.2.max(0) as usize,
+                d.3.max(0) as usize,
+            ));
             // With the whole window frosted a card stays marked, keyed as a pane.
             if c.panes.contains(card) || c.playlist.contains(card) {
                 continue;
             }
             let d = p.dev_rect(*card);
-            unmark_card(p.bmp, d, cut(d), c.bar, corner);
+            unmark_card(p.bmp, d, cut(d), c.bar, corner, c.radius * p.scale);
         }
     }
     // Then the bars and, as the look says, the art pane, whether it is a card or not.
@@ -418,18 +453,51 @@ pub(super) fn mark_chrome_within(
     for r in &c.playlist {
         mark(p, *r, &mut playlist_areas);
     }
+    if let Some(banner) = c.opaque_banner {
+        frost::finish_premultiplied(p.bmp, cut(p.dev_rect(banner)));
+    }
     Marked {
         bars: areas,
         panes: pane_areas,
         playlist: playlist_areas,
         corner: corner_px,
+        cards: card_areas,
     }
 }
 
-/// Gives the pixels of a card back their full alpha, except those of exactly the bars' tone within
-/// `corner` device px of a corner, which are the corners rounded off (`round_off`) and stay
-/// chrome. Anything else of the bars' tone inside the card (a chip of Layout Editing Mode) is
-/// the card's.
+/// Interpolates premultiplied BGRA pixels without changing their alpha convention.
+fn mix_premultiplied(inner: u32, outer: u32, outside: f32) -> u32 {
+    let mut result = 0;
+    for shift in [0, 8, 16, 24] {
+        let a = ((inner >> shift) & 255) as f32;
+        let b = ((outer >> shift) & 255) as f32;
+        result |= ((a + (b - a) * outside).round() as u32) << shift;
+    }
+    result
+}
+
+/// Whether a device pixel is partially or wholly outside the card's rounded shape.
+fn card_coverage(d: (i32, i32, i32, i32), radius: f32, x: i32, y: i32) -> f32 {
+    let radius = radius
+        .max(0.0)
+        .min((d.2 - d.0) as f32 / 2.0)
+        .min((d.3 - d.1) as f32 / 2.0);
+    let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+    let dx = (d.0 as f32 + radius - x)
+        .max(x - (d.2 as f32 - radius))
+        .max(0.0);
+    let dy = (d.1 as f32 + radius - y)
+        .max(y - (d.3 as f32 - radius))
+        .max(0.0);
+    if dx <= 0.0 || dy <= 0.0 {
+        1.0
+    } else {
+        (radius - dx.hypot(dy) + 0.5).clamp(0.0, 1.0)
+    }
+}
+
+/// Makes the card opaque except for its rounded edge and bar-colored corner pixels.
+/// Shadowed pixels outside the arc still belong to the backdrop.
 /// Only the pixels inside `only` are touched.
 fn unmark_card(
     bmp: &mut mdshared_text::Bitmap,
@@ -437,6 +505,7 @@ fn unmark_card(
     only: (i32, i32, i32, i32),
     bar: Rgb,
     corner: i32,
+    radius: f32,
 ) {
     let (w, h) = (bmp.width as i32, bmp.height as i32);
     let (x0, x1) = (only.0.clamp(0, w) as usize, only.2.clamp(0, w) as usize);
@@ -448,7 +517,10 @@ fn unmark_card(
             let i = (y * stride + x) * 4;
             let px = &mut bmp.pixels[i..i + 4];
             let in_corner = near(x as i32, d.0, d.2) && near(y as i32, d.1, d.3);
-            if !in_corner || [px[2], px[1], px[0]] != bar {
+            if !in_corner
+                || ([px[2], px[1], px[0]] != bar
+                    && card_coverage(d, radius, x as i32, y as i32) >= 1.0)
+            {
                 px[3] = 255;
             }
         }

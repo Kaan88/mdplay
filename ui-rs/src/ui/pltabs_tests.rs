@@ -1440,3 +1440,20 @@ fn only_the_playlist_pane_offers_the_single_tab_choice() {
         |n| matches!(n.kind, crate::ctxmenu::Entry::Command(id) if id == edit::CMD_SINGLE_TAB)
     ));
 }
+
+#[test]
+fn rename_undo_and_redo_keep_the_initial_name_out_of_history() {
+    let mut a = tabs_app(3);
+    a.start_rename(1, true);
+    assert!(!a.rename.as_ref().unwrap().field.can_undo());
+    a.char_in('X');
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    a.key_down(0x5A, ctrl);
+    assert_eq!(a.rename.as_ref().unwrap().field.text(), "List 1");
+    assert!(!a.rename.as_ref().unwrap().field.can_undo());
+    a.key_down(0x59, ctrl);
+    assert_eq!(a.rename.as_ref().unwrap().field.text(), "X");
+}

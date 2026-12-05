@@ -1201,6 +1201,8 @@ Known: the stream's resolution makes the lowest bars pairs of equal height (a bi
 
 Would overturn it: the owner wanting a finer bass (a larger FFT, a few more microseconds a frame),
 a separate peak meter element, different ranges, or the cost while playing growing past the budget.
+Replaced by D-141, D-144 and D-145 (its data, its read and its bands and column; its motion and look stand).
+
 
 ## D-041. No WebView element of mdplay's own; foobar2000's WebView2 panel is hosted instead
 
@@ -1336,6 +1338,8 @@ is open. All are fixed, each with a test that fails with it reverted.
 Would overturn it: the owner finding 60 frames a second not worth its CPU while playing (then a
 frame rate in Look... or the spectrum at 30), or a display where the clock's frames fall out of
 step with its refresh visibly (then a wait on DWM's vertical blank).
+Replaced in part by D-148 (the visualizer's 16 ms step; the rate of the window's own monitor; frames aimed at the blank).
+
 
 ## D-044. The backdrop through the whole window, the panes and the playlist letting through less
 
@@ -2856,6 +2860,90 @@ rule, a radio item shows a dot and not a check, stands.
 Would change it: the toolkit's radio mark or picker answering differently; the owner wanting
 the dot muted or in the icons' column again.
 
+## D-110. A notification area icon, with mdplay's own minimize, close and icon choices; `hide` hides to it
+
+**2026-11-29.** Replaces D-066 ("`hide` keeps minimizing"), as its "would change it" foresaw.
+
+- **Default UI's choices are its own.** foo_ui_std.dll's preferences page has "Window minimize and
+  close" (Default: close exits / Minimize hides, close exits / Close hides) and "System tray icon"
+  (Show only when foobar2000 is hidden / Show always), with "Window title" and "System tray icon
+  tooltip" scripts. The SDK has no way to read any of them (`ui.h`, `config_object.h`'s
+  `standard_config_objects` name none); the core's advanced "title formatting settings
+  (deprecated, provided for compatibility with old components only)" are not what Default UI
+  uses. Found by reading the SDK headers and the strings of the program files; Default UI was not
+  run. So mdplay keeps the same choices itself, with Default UI's defaults: close exits, the icon
+  only while hidden.
+- **Where:** a Window section of the Look dialog (mdplay's one settings page), saved in the look as
+  `window-close` (`exits`, `minimize-hides`, `close-hides`) and `tray-icon` (`hidden`, `always`),
+  written only when not the default. A look file opened leaves them (and D-113's scripts) as they
+  were: they say how this foobar2000 behaves, not how a look looks.
+- **The icon is the toolkit's `tray`** (rule 5): `Shell_NotifyIconW` on a hidden window and thread of
+  its own, which puts the icon back on `TaskbarCreated`. It exists only while wanted (always, or
+  while the window is hidden to it); it is made after `init` returns (a posted `WM_TRAY`), never
+  inside it; dropping it deletes the icon and ends the thread; `shutdown` drops it. Its picture is
+  foobar2000's main icon (`ui_control::load_main_icon` at the small icon size, read to RGBA by the
+  shim's `mdp_host_main_icon`; a 24-bit icon takes its alpha from the mask), or an accent disc if
+  there is none.
+- **Hiding:** `SW_HIDE` after the icon is up; if the shell refuses an icon, the window minimizes
+  instead, so it is never hidden with nothing to bring it back. Minimize (`SC_MINIMIZE`, from either
+  title bar or the taskbar) hides with "Minimize hides"; `WM_CLOSE` hides with "Close hides"
+  (Exit in the menus still exits). foobar2000's `hide` always hides to the icon; `activate` shows a
+  hidden window again. In a test (`MDPLAY_TEST_OFFSCREEN`) a window shown again is not activated.
+
+Would change it: an SDK way to read Default UI's settings; the owner wanting the choices elsewhere
+than the Look dialog.
+
+## D-111. The icon's tooltip is a title format script, read on events
+
+**2026-11-29.** The tooltip is the window title (D-113) unless the look's `tray-format` script is
+set; then that script's text while a track plays or is paused, else the title. It is read where the
+title is, with the playback events (never on the seek bar's tick), and the icon is told only when it
+changed. Windows keeps 127 UTF-16 units; the toolkit cuts at a character.
+
+## D-112. The icon's clicks and its menu
+
+**2026-11-29.** A click (or Enter on the icon) hides a window in sight and brings back any other
+(hidden or minimized); a middle click plays or pauses. The right click shows the system's own menu
+(`TrackPopupMenuEx`, by the toolkit): Play or Pause (named for what it does now), Stop (greyed while
+stopped), Previous, Next; Restore or Hide; Exit. Not mdplay's drawn menu: mdplay's menus live inside
+its window (STATE: "the menu stays inside mdplay's window"), which is hidden when the icon matters
+most, and a drawn popup would need a window of its own. The menu is given to the icon when the
+playback state or the window's visibility changes, never on a timer. What an item does is read with
+the state when it is chosen.
+
+## D-113. The window title follows the look's own title format script
+
+**2026-11-29.** Default UI's "Window title" script cannot be read (D-110), so mdplay has its own:
+`title-format` in the look, edited in the Window section. Empty (the default) keeps the title as it
+was, `[%artist% - ]%title% [mdplay]`; set, the title is the script's text as it comes while a track
+plays or is paused, and "mdplay" when stopped or when the text is empty. The title is now read only
+on events, no longer on each seek bar tick, so a script with `%playback_time%` does not run. The
+look's text keeps `%` in these scripts as it does the status bar's.
+
+## D-114. The icon is made off the main thread, a refusal waits, and Explorer's restart makes it anew
+
+**2026-11-29.** Replaces part of D-110 (how the icon is made and how close and minimize decide).
+Review of D-110 to D-113 found: a refused icon (no Explorer, a hung shell) was asked for again on
+every `sync_window`, each time a thread, a window, `NIM_ADD` and a console line, with the main
+thread waiting in the toolkit's `Tray::new` while `NIM_ADD` hung; after an Explorer restart the
+toolkit's re-add could fail unheard, leaving a hidden window with no icon; a double click on the
+icon restored then hid; and `WM_CLOSE` read "Close hides" from the app, which a re-entrant close
+finds borrowed, and then exited foobar2000.
+
+Now: the icon is made on a thread of mdplay's own and its answer posted back; hiding waits for it
+up to a second, then minimizes. A refusal is remembered: asked again after 10 s or on
+`TaskbarCreated`, which mdplay's own window registers and lets through the message filter; the
+console hears it once until an icon is made. On `TaskbarCreated` the icon is dropped and made anew;
+a hidden window whose icon cannot be made is shown. A second click within the double click time
+does nothing. Close and minimize decide from the look's choices kept in a `Cell` at each
+`sync_window`. A window minimized without `SC_MINIMIZE` (Win+M, Win+Down) hides when minimize hides,
+posted after the minimize, and never when the icon was refused (the minimize stands in for it).
+The title's and tooltip's scripts have their own cache slots in the shim.
+
+Would change it: the toolkit making its icon without blocking, reporting a lost icon as an event,
+and catching panics in its window procedure (asked of it), after which mdplay's own thread and
+`TaskbarCreated` handling can go.
+
 ## D-130. Tooltips fade in and out, very fast, by the look's motion
 
 **2026-11-29.** Changes D-064's "a fade, left out to keep a tip one paint": the owner asked for
@@ -3096,3 +3184,849 @@ that blocks it.
 Would change it: the owner wanting the viewer on the kind chosen even when the track lacks it;
 a
 touchpad user finding a whole notch's swipe too long for one picture.
+
+## D-140. Where foobar2000's audio can be read: the facts the visualizer is built on
+
+**2026-11-29.** Phase 0 of the visualizer (`docs/PLAN.md`, Phase 4's Visualizer item). The SDK
+does not say where `visualisation_stream` reads the audio, nor where ReplayGain is applied, so
+they were measured in a testbed (foobar2000 2.26, x64) with a probe build of the shim that was
+never committed: two DSPs of its own put in the testbed's chain, A first (it passed the audio
+on and logged its input) and B last (it multiplied by 1e-7 and doubled the sample rate by
+repeating each sample, so the output was -140 dBFS, silent), ReplayGain set to track mode with
+"apply gain" and a -6 dB preamp for files without ReplayGain info, the volume at -100 dB, and a
+44.1 kHz stereo sine at 0.00998 (-40 dBFS) with no ReplayGain tags.
+
+- **The visualisation stream is after the whole DSP chain and before the volume.** It read peak
+  4.986e-10 at 88 200 Hz: A's input times B's 1e-7 at B's doubled rate, and the -100 dB volume
+  not in it. So foobar2000's stream shows the audio a DSP has changed (an equalizer, a
+  resampler, a limiter), and never the volume.
+- **ReplayGain is applied before the DSP chain.** A's input peaked at 0.004986, the file's
+  0.009979 times 0.4996 (-6.0 dB), the preamp. A DSP first in the chain sees the audio after
+  ReplayGain. The scale is `t_replaygain_config::query_scale` of the track and the core's
+  settings (`replaygain_manager`), a plain gain, so it can be divided out exactly.
+- **The stream's clock is the playing position.** `get_absolute_time` read within 10 ms of
+  `playback_get_position` throughout; it starts at 0 on a playback start and on a seek (a seek to
+  12 s read 0.198 at position 12.0), so after a seek it is the position less the seek target.
+- **Its range.** Audio is there from at least 3 s before "now" (5 s is refused; asking
+  `request_backlog(10)` changed nothing) to at least 1 s after it (2 s refused): what the output
+  has buffered. A read of a length gives the nearest whole number of samples, and two reads of
+  consecutive times are the samples of one read of both, sample for sample (2316 of 2316 equal),
+  so reading by sample-exact times from the last read's end loses and repeats nothing.
+- **A read is cheap:** 0.64 µs for 16.7 ms of audio (1000 reads in 0.64 ms), `get_absolute_time`
+  0.03 µs, `playback_get_position` 0.05 µs.
+- **`audio_sample` is a double** on x64 (`audio_math.h`, `sizeof` 8 in the probe).
+- **A DSP runs ahead of what is heard** by the output's buffer: A had processed 0.9 to 3.3 s more
+  than the position (the testbed's buffer). `flush()` is called on a seek, and the samples after
+  it start at the seek target. A playback start or a new track does not flush; a new track is
+  seen as a change of `get_cur_file`.
+
+Not checked: a gapless change between two tracks (the probe's two-track run played another
+item); a stream (radio); output buffers longer than the testbed's; foobar2000 versions other
+than 2.26.
+
+What follows from it (D-141): the after-DSP source is the stream, read by timestamp; the
+before-DSP source is a DSP of mdplay's own the owner puts first in the chain, which sees the
+audio after ReplayGain, so it divides the track's ReplayGain scale out (the owner wants loudness
+before ReplayGain), and which must hold what it copies until the position reaches it, up to the
+output's buffer.
+
+Would change it: a foobar2000 version that applies ReplayGain elsewhere, or a stream whose range
+is shorter than a frame of the display (then a read timer while the main thread is busy).
+
+## D-141. The visualizer: mdplay's own analysis of the audio heard, in place of the Spectrum's
+
+**2026-11-29.** The owner's plan (`visualizer_pro`, the page they ran in foo_webview2, made
+native) and their answers to it. Replaces D-040's data (foobar2000's own 2048-point spectrum and
+its peaks) and, once the pane draws from it (D-145), D-040's bands; D-040's motion, the pane's
+look and its rules for when it runs stand.
+
+- **One analysis, many views.** `ui-rs/src/vispro/` is pure: an engine fed the samples heard, in
+  order, that keeps the spectrum's bands, the spectrogram's columns, the channels' peaks and a
+  loudness meter. The views (bars, spectrogram, the loudness column) draw from what it keeps,
+  behind one trait, so another view is a new drawing, not a new analysis.
+- **Two sources, chosen in the pane's settings** (the owner's answer 1): after the DSP chain,
+  foobar2000's visualisation stream read by timestamp (D-140), the default, which needs nothing of
+  the owner; before the DSP chain, a pass-through DSP of mdplay's own ("mdplay tap") that the owner
+  adds first in their chain themselves. mdplay never edits the chain. Without the tap in the
+  chain the pane reads after DSP and says so.
+- **Loudness before ReplayGain** (answer 2): the track's ReplayGain scale (D-140: applied before
+  the chain, a plain gain) is divided out of what either source gives. After the DSP chain that
+  is exact only for a chain that is linear (none, an equalizer at a fixed gain); a limiter or a
+  compressor in the chain makes it approximate. Before the chain it is exact.
+- **It replaces the Spectrum pane** (answer 3): the `spectrum` element stays, so saved layouts
+  keep working, today's look is its default style, and the loudness column takes the place of
+  the L and R peak meters (which stay as a setting).
+- **The display's own rate** (answer 4), with a cap as a setting.
+- **Dropped** (answer 5): radial, centered, waveform, the page's "hiresTI DR", its bass cut, its
+  themes and presets, its HUD and track text, its popup window and the page's workarounds for the
+  WebView host (activity hash, seam matching, overlap guessing).
+- **Its own FFT, no new dependency.** A real radix-2 FFT in f32 (`vispro/fft.rs`, about 150
+  lines, tested against a direct transform from 16 to 8192 points and by Parseval). `realfft`
+  with `rustfft` would add about eight crates to `Cargo.lock` and 200 to 400 KB to the DLL for two
+  to four times the speed; not asked for unless the measured cost says so.
+
+Would change it: the owner wanting the after-DSP view only (then the tap is dropped), or the
+cost while playing measured past what they accept.
+
+## D-142. A band's level is its power: a tone reads its dBFS in any band, noise per octave flat
+
+**2026-11-29.** The page took the mean power of a band's bins, which read a tone up to 19 dB low
+in a wide band, and took 5.5 dB off the bass to make it look right; foobar2000's spectrum (D-040)
+was each band's loudest bin.
+
+- **Band power**: a band's bins' powers summed (the band's first and last bin by the share of
+  them inside it) and divided by the Hann window's noise bandwidth (1.5 bins). Each bin's power
+  is (2|X|/Σw)², so a sine reads its peak in dBFS wherever it falls, on a bin or between two (to
+  0.1 dB at 0, -20 and -60 dBFS, 50 Hz to 19 kHz, at 44.1 to 192 kHz: tested), and pink noise
+  reads flat across bands of equal width in octaves (±1 dB, tested), white noise rising 3 dB an
+  octave (a tilt of -3 dB an octave makes it flat; the tilt is a setting, 0 by default). No bass
+  cut.
+- **A band narrower than the window's main lobe is widened** to four bins about its middle, so a
+  tone in it still reads whole. The price: broadband noise in such a band reads high by
+  10·log10(4 / its width in bins), up to about 7.6 dB in the lowest of 48 bars from 30 Hz at 8192
+  points (tested), and neighbours that narrow share their bins (pairs or more of equal height),
+  as D-040's did. A finer bass needs a longer transform: a setting (up to 16384 points at 48 kHz,
+  doubled with the rate), at its cost.
+- **The transform follows the rate**: the size at 48 kHz (8192 by default) is doubled at 88.2 and
+  96 kHz and again at 176.4 and 192, so a bin stays 5.4 to 5.9 Hz wide; 32768 at most.
+- **Every channel's own transform**, their powers averaged (Stereo), so content in antiphase
+  stays (the page's "sum" was the middle and lost it); Left, Right, Mid ((L+R)/2) and Side
+  ((L−R)/2) are settings, the last two from the same two transforms.
+- **Analyses come at a rate of their own**, by the samples (60 a second by default, a setting),
+  not by the display: an 8192-point window sees 170 ms, so analysing at 240 Hz would compute
+  nearly the same spectrum four times. The bars move every frame by time (D-040's motion).
+- **Measured** (`engine::tests::an_analysis_is_timed`, release, this machine, pink noise at
+  48 kHz stereo): 252 µs an analysis with the meter at 4096 points, 319 at 8192, 297 with 600
+  spectrogram rows, 453 at 16384; the meter alone 10.9 ms for a second of audio. At 100 analyses
+  a second and 8192 points that is 3.2% of a core on the worker; at 60, about 2.4%.
+
+Would change it: the owner preferring the loudest bin's look (a setting could bring it back), or
+a cost the owner does not accept (a faster FFT, D-141).
+
+## D-143. Loudness after BS.1770-4 and EBU R 128, with what is and is not checked
+
+**2026-11-29.** The page's meter was close; the native one fixes what the audit found.
+
+- **K weighting** from the analytic form at any rate, stage 2's numerator 1, −2, 1 as the
+  standard's table (the page divided it by a0: 0.043 dB low); at 48 kHz the coefficients are the
+  table's to 1e-9 (tested). At 997 Hz the filter gains 0.691 dB within 0.005 at 44.1 and 48 kHz
+  and within 0.03 at 96 and 192 (the constant was made for the 48 kHz filter).
+- **Channel weights from the channel mask**: 1.41 for the surrounds, the LFE left out, 1 for the
+  rest (the page weighed every channel 1).
+- **Windows by 10 ms sub-blocks**, gating blocks every 100 ms with 75% overlap; integrated and LRA
+  from fixed histograms (0.1 and 0.05 LU), not lists that grow for as long as the stream plays.
+- **True peak** by a polyphase interpolator of the standard's kind, 4x up to 88.2 kHz, 2x to
+  176.4, none above; its taps are designed here (a windowed sinc, 24 a phase, Kaiser β = 7), not
+  the standard's example table, which this was written without. Each phase passes up to 0.4 of
+  the rate within 0.5 dB and never gains (tested); the page's Catmull-Rom read an fs/4 sine 1.07
+  dB low.
+- **Readouts are the measured values**; only the bars are eased. M max, S max, the track's true
+  peak, PSR (the last 3 s' true peak less S) and DR14 (TT's definition: a sine reads 0, not the
+  plan's 3.0, which took the usual RMS) are kept. The page's "hiresTI DR" is dropped (D-141).
+- **What is checked, and how**: signals synthesised as EBU Tech 3341 and 3342 describe theirs,
+  the expected values worked out from each signal with BS.1770's arithmetic; they agree with the
+  documents' figures as far as this author remembers them, and the documents were not at hand.
+  Tech 3341 cases 1 and 2 (a stereo sine at -23 and -33 dBFS: M, S and I within 0.1), 3, 4 and 5
+  (the gates: -23.0 within 0.1), 9 (S held at -23 through alternating levels), 12 (M likewise);
+  true peak by sines whose peaks fall between samples at fs/4, fs/6, fs/8 and 997 Hz, at 44.1,
+  48, 96 and 192 kHz, within +0.2/−0.4 dB (each fades in over 20 ms: a sine that starts at full
+  height is a step, which rings over it); Tech 3342 cases 1 to 4 (LRA 10, 5, 20 and 15 within 1
+  LU). **Not covered**: Tech 3341 cases 7 and 8 and Tech 3342 cases 5 and 6 (real programme,
+  which cannot be synthesised), Tech 3341 case 6 (its 5.0 levels were not established; a 5.0
+  and a 5.1 signal of levels chosen here are checked against the weights instead), and cases
+  10, 11, 13 and 14 (maximum S and M of varying signals).
+- **What a figure covers**: everything from the start of a track, every sample once (D-144). A
+  seek, a gap in what was read or a track picked up after its first half second marks the
+  track's figures partial; a new track starts them again.
+
+Would change it: the documents' own values differing from these (then the test is corrected to
+them), or the owner wanting the page's hiresTI DR back.
+
+## D-144. The visualizer reads every sample heard once, by timestamp, and analyses off the main thread
+
+**2026-11-29.** Phase 2 of the visualizer, on D-140's facts. Replaces D-040's read
+(`mdp_host_vis_read`: foobar2000's own 2048-point spectrum and the peaks of the last 1/30 s).
+
+- **The read** (`mdp_host_vis_pcm`, `vis.cpp`): each frame while the pane shows and it plays, the
+  audio from where the last read ended to the stream's "now", in frames of its rate
+  (`pure.h` `vis_plan`): a first read, or one after the clock went back (a seek, a start),
+  starts 0.2 s before now (the analysis's window), not before 0; a last read more than 2.5 s back
+  (the stream keeps about 3) or more than the buffer holds keeps the newest and says a gap. The
+  frames come as floats, the playing track's ReplayGain scale divided out (D-141), with the rate,
+  channels, channel mask, a track counter (each new track) and an epoch (each seek, stop or
+  restart, from the play callbacks), and the track's position at the first frame. A read costs
+  under a microsecond of foobar2000's (D-140).
+- **The worker** (`vispro/worker.rs`): one thread of mdplay's own, started at the first read
+  (never at start: nothing is added to `ui_init`), parked on a condition variable while nothing
+  comes, its body under `catch_unwind`. The main thread copies each read into the worker's inbox
+  and takes the latest output; nothing is allocated per frame once the buffers have their size.
+  Tests and shots run the engine inline.
+- **The stream is still let go at rest** (D-040's rule): a resume reads on from where the last
+  read ended when the audio is still there, and says a gap otherwise.
+- **What a figure covers**: a new track starts the meter again; a seek, a gap, or a track picked
+  up after its first half second marks it partial (D-143).
+
+Measured (testbed, the Spectrum shown, `measure.ps1 -Seconds 20`, the silent file; before is
+`main` 9aa36ee): stopped 0 ms against 0, playing 2.66% against 1.41% (the 60 analyses a second
+on the worker: D-142's 1.2%), paused 31 ms against 16, playing minimized 109 ms against 62,
+stopped minimized 0 against 0; private memory 23.9 MiB playing against 22.4. Latency (a 24-bit
+file of digital silence with a one-sample click of 16 LSB, -114 dBFS, a second): the click was
+shown 15.4 to 29.1 ms after the stream's clock passed it, under two of the pane's 16 ms frames;
+one frame of it is the worker's (the frame takes the output of the read before).
+
+Would change it: a worker that falls behind on a slow machine (then fewer analyses a second), or
+the owner wanting the stream held while paused.
+
+## D-145. The pane's views: bars and a loudness column, each frame painting only what changed
+
+**2026-11-29.** Phase 3. Replaces D-040's bands and its right column; D-040's motion and look
+stand as the default style.
+
+- **Views over one analysis** (`spectrum/view.rs`): the main view (Bars, Spectrogram) and the
+  column (Loudness, Peaks, none) are each a `View` (`paint`, `changed`) in a static list, drawn
+  from one `Scene` (the levels, the output, the figures shown, the settings, the spectrogram's
+  picture, a note). Another view is another entry.
+- **The bars** are D-040's: 48 from 30 Hz to 16 kHz, -72 to -12 dB, now of band power in dBFS
+  (D-142), the same motion; the labels where they fall on the scale.
+- **The loudness column** takes the L and R meters' place (the owner's answer 3; Peaks stays a
+  setting): two bars, M and S on -46 to -6 LUFS (the page's scale) with D-040's meter motion,
+  an optional target line, and the figures M, S, I, LRA and a badge (DR14, or PSR and the track's
+  true peak). The figures are the measured values, refreshed ten times a second (faster cannot be
+  read, and each is text to draw); what was not heard whole is muted with a tilde.
+- **A frame paints what changed**: the bars that moved, from the lowest of their old and new
+  tops and caps to the highest; the column when its bars moved or its figures were refreshed;
+  the whole pane when the note changed. That rectangle, out to whole device pixels, is painted
+  (clipped) and sent; the picture is the same as a whole paint's (the test of D-040 holds).
+- **The source's note**: with Before DSP chosen and no tap live, "After DSP: add mdplay tap first
+  in the DSP chain to see before it" over the plot (D-141).
+
+Frame time (shot runner, warm paint of the whole window, release): `spectrum` 1.01 ms,
+`-light` 1.01, `-cards` 1.52, `-150` 2.24, `-still` 0.93, `-peaks` 1.04, `-partial` 1.00,
+`-psr-grid` 1.02, `-note` 0.99.
+
+Would change it: the owner wanting the figures faster, or the L and R meters back by default.
+
+## D-146. The spectrogram: a column a device pixel, a row a device pixel, colours from a table
+
+**2026-11-29.** Phase 4.
+
+- The analysis makes a column every `rate / px_per_s` samples exactly (60 a second by default), so
+  the time axis is true and is labelled (seconds back from now); each row is a log-spaced band of
+  the frequency range, one device pixel high, top high, as band power (D-142) in half-dB bytes.
+- The picture (`spectrum/spectrogram.rs`) keeps the bytes and their pixels at the plot's device
+  size, the newest column at the right; new columns move each row left (a `copy_within`) and
+  are coloured through a 256-entry table made from the palette (Accent: the page to the accent to
+  white; Spek, Fire, Ice, Mono), the range (-120 to -20 dBFS by default) and the gamma (1.2);
+  a new table recolours the picture from its bytes without analysing again. A new plot size
+  starts it empty and asks the analysis for as many rows. Pause freezes it, stop leaves it.
+- A frame with new columns paints the plot; one without, nothing.
+
+Frame time: `spectrogram` 1.02 ms, the palettes 0.97 to 0.98, `-light` 0.98, `-150` 2.06.
+
+Would change it: the owner wanting a frequency range of its own for the spectrogram, or columns
+kept across a resize.
+
+## D-148. The visualizer at the display's own rate, its frames aimed at the vertical blank
+
+**2026-11-29.** Phase 5; the owner's answer 4. Amends D-043: its "The spectrum steps every
+16 ms" is replaced, and its "the rate is the primary display's" and "frames are not locked to the
+vertical blank" (Known) are answered. The frame clock, its one-shot frames and D-011 stand.
+
+- **The monitor the window is on**: its display mode's rate (`MonitorFromWindow`,
+  `EnumDisplaySettingsExW`, whole Hz), read at start, on `WM_DISPLAYCHANGE` and at the end of a
+  move or resize (`WM_EXITSIZEMOVE`); DWM's exact rate when it is that one. Every motion's period
+  follows it (60 to 240 Hz, D-043's bounds), not only the visualizer's.
+- **The visualizer steps at that period**, or a cap's (a setting: the display's, half of it, 60
+  a second), instead of every 16 ms.
+- **Aimed at the blank**: where DWM gives its last vertical blank and its period
+  (`DwmGetCompositionTimingInfo`'s `qpcVBlank`, placed in time with `QueryPerformanceCounter`)
+  and the window's monitor runs at DWM's rate, each visualizer frame is aimed 1.5 ms before the
+  blank nearest its time (`on_grid`: never earlier than half a period before it), so frames do
+  not beat against the refresh. The blanks are read again every 5 s while frames run. Where DWM
+  cannot say (Wine) or the window is on a monitor of another rate, frames run by time as before.
+  No `DwmFlush`, no DXGI.
+- **The timing log** (MDPLAY_LOG_TIMING) writes, every 2 s of frames, their intervals' 10th, 50th
+  and 90th percentile and the longest against the period asked for.
+- `windows-sys` gains the `Win32_System_Performance` feature (QueryPerformanceCounter): the same
+  crate, nothing new in `Cargo.lock`.
+
+Would change it: frames that still beat visibly (then `DwmFlush` on the clock thread while the
+visualizer moves), or the cost at a high rate past what the owner accepts (then the cap's
+default becomes 60).
+
+## D-147. The visualizer's settings: `vis-*` keys in the look and the pane's own menu
+
+**2026-11-29.** Phase 6.
+
+- **Kept in the look's text** (D-042), so a look file carries them: `vis-mode` (bars,
+  spectrogram), `vis-column` (loudness, peaks, none), `vis-source` (after-dsp, before-dsp),
+  `vis-bars`, `vis-hz` (`30..16000`), `vis-db` (`-72..-12`), `vis-fft`, `vis-channel` (stereo,
+  left, right, mid, side), `vis-tilt`, `vis-rise`, `vis-fall`, `vis-hold`, `vis-cap-fall`,
+  `vis-caps`, `vis-grid`, `vis-labels`, `vis-hover` (on, off), `vis-palette` (accent, spek, fire,
+  ice, mono), `vis-spec-db`, `vis-gamma`, `vis-speed` (px a second), `vis-badge` (dr, psr),
+  `vis-target` (none or LUFS), `vis-rate` (display, half, 60), `vis-analyses`. Only what differs
+  from the default is written (the look's text is 4 KiB at most); a value out of reason keeps the
+  default; an unknown `vis-` key is kept for a later version, as the look's other keys are.
+- **The pane's menu** (a right click on the pane, the window's cascade as the Album art pane's,
+  D-076): View, Column, Read (after or before DSP), Bars, Frequencies, Level range, Channels,
+  Resolution, Tilt, Motion, Loudness (badge, target line), Spectrogram (palette, speed), Frame
+  rate, and Caps, Grid, Frequencies and Hover readout as checks. Each choice is saved and applied
+  at once; the menu offers a few values of each, the look file any in range.
+- **The hover readout**: over the bars, the band's middle frequency, its nearest note with the
+  cents off and the band's level in dBFS (untilted); over the spectrogram, the row's frequency,
+  note and level and how long ago; a hairline at the pointer. A move over the pane or out of it
+  paints the window whole (as other hovers do).
+- **Dropped from the page** (D-141): themes and their colours (the scheme and accent colour the
+  pane; "spek", "fire", "ice" and "mono" stay as spectrogram palettes), presets, the bass cut,
+  visual compression, the bin average mode, analysis averages, the resolution scale, scroll
+  pixels an update, the HUD, track text and debug figures, the popup window, radial and centered.
+
+Would change it: the owner wanting a value the menu does not offer (the look file takes it now),
+or the settings in the Look dialog instead.
+
+## D-149. "mdplay tap": the audio before the DSP chain, by a pass-through DSP the owner adds
+
+**2026-11-29.** Phase 7; the owner's answer 1 (D-141).
+
+- **The DSP** (`component/src/tap.cpp`): "mdplay tap" in Preferences > Playback > DSP Manager,
+  no settings. It returns every chunk as it came (it only reads it; `get_latency` 0,
+  `need_track_change_mark` false), so it changes nothing that is heard. The owner puts it first
+  in the chain; mdplay never edits the chain. It sees the audio after ReplayGain (D-140), whose
+  scale it reads once per track and the reader divides out.
+- **It copies only while asked**: while the visualizer reads before DSP (each read moves a 2 s
+  deadline on), into a ring of 2^20 floats (4 MiB: about 10 s of 48 kHz stereo, made at the first
+  such read, never otherwise) and 1024 chunk heads, one writer and one reader with atomic
+  indices (`pure.h` `tap_ring`): on the playback thread, a copy and nothing else. A chunk with no
+  room is dropped and the next marked a gap.
+- **Heard by the position** (`tap_clock`): the tap runs ahead of what is heard by the output's
+  buffer (D-140: up to 3.3 s in the testbed), so each chunk is held until the playing position
+  reaches it. A run of chunks begins with the chain (a playback start), a new track without a
+  flush (gapless), or a flush (a seek); a flush's run is heard from the seek the main thread was
+  told of, a start's or a track's from 0 once the main thread was told of the new track; a run
+  whose event does not come within 3 s is taken up anyway.
+- **Live or not**: the reader reads the chain at most once a second; the tap is live when it is
+  first and has seen a chunk in the last 2 s. Otherwise the visualizer reads the stream and the
+  pane says so (D-141): "not first in the DSP chain", or "add mdplay tap first".
+- **Checked**: `pure_test` (the input is the same bit for bit after a write, NaN, infinities and
+  -0 included; the ring's order across its end, its drop and gap; the clock's runs). In the
+  testbed with the tap put first in its chain by an uncommitted probe (as the owner would by
+  hand) and a -6 dB ReplayGain preamp: the visualizer read the tap (the clicks' times exact,
+  0.5000 s), the -114 dBFS clicks shown 0.1 to 25.5 ms after the position passed them, at the
+  display's 144 Hz (D-148).
+
+Not checked: a seek or a gapless change with the tap live in foobar2000 (the probe did not seek;
+the clock's rules are unit-tested); the tap's sync after a seek is only as exact as the decoder's
+seek (an MP3 frame); with an output buffer longer than the ring holds, the oldest audio is
+dropped and the track's figures marked partial.
+
+Would change it: the owner preferring mdplay to put the tap in the chain itself, or a reason to
+read before ReplayGain without dividing it out.
+
+## D-150. The visualizer's cost, measured: what playing at the display's rate costs
+
+**2026-11-29.** Phase 8. `measure.ps1 -Seconds 20` in a testbed of its own, the Spectrum tab
+shown, the silent test file (rule 7: so the bars do not move and the pane paints nothing; what
+it measures is the reads, the analysis on the worker and the frames), a 144 Hz display; `main`
+9aa36ee as before.
+
+| State | Before (D-043's spectrum) | After, at the display's 144 Hz | After, capped at 60 |
+|---|---|---|---|
+| Stopped | 0 ms | 0 ms | 0 ms |
+| Playing | 281 ms (1.41%) | 734 ms (3.67%) | 766 ms (3.83%) |
+| Paused | 16 ms | 16 ms | 0 ms |
+| Playing, minimized | 62 ms | 31 ms | 62 ms |
+| Stopped, minimized | 0 ms | 0 ms | 0 ms |
+| Private memory playing | 22.4 MiB | 23.1 MiB | 23.7 MiB |
+| Private memory stopped, minimized | 15.8 MiB | 17.7 MiB | 17.4 MiB |
+
+- **No CPU at rest** (D-011): stopped, paused and minimized are as before.
+- **Playing costs about 2.3% of a core more**, the same at 60 frames a second as at 144: it is
+  the analysis (60 transforms of 8192 points a second on two channels and the meter, D-142's
+  timing says about 2.4%), not the frames. On real audio the pane also paints what moved, which
+  these runs cannot show (the shot runner: 0.93 to 2.24 ms for the whole window, a frame of the
+  pane alone less). Not measured: real audio's paint cost at 144 Hz (rule 7).
+- **Memory**: +0.7 to 1.3 MiB playing; +1.6 to 1.9 MiB stopped after playing (the worker's
+  engine and buffers are kept once made); +4 MiB more while the tap's ring is in use (before DSP
+  chosen).
+- **Startup**: nothing at start (the worker and the stream are made at the first read): `ui_init`
+  12.0 ms in the testbed's log against 11.5 to 12.1 before; not measured with `vs-dui.ps1`.
+- **Frames** (the timing log, 144 Hz, the grid on): 284 to 289 frames in 2 s, intervals p10
+  5.1 to 5.6 ms, p50 7.0, p90 8.2 to 10.4, the longest 10.2 to 21.9 ms.
+- **The DLL**: 5172 KB against 4958.
+
+Would change it: the owner finding 2.3% of a core while playing too much (then 30 analyses a
+second, or 4096 points, each about half; or a faster FFT, D-141).
+
+## D-151. Move the toolkit pin and keep Swash glyph rasterization
+
+**2026-12-05.** Updates the pin in D-005 and D-090. Keeps the software painting choice in
+D-019. `ui-rs/` and `mockup/` move from `1fe58d6` to `487c9bf8`, 868 commits.
+The Windows build of the toolkit defaults to DirectWrite glyph coverage since `a6101d71`.
+The component and mockup each select Swash on their own painter with `Gfx::set_directwrite`.
+Fontique still uses DirectWrite for font discovery. The interface is composed into a bitmap
+and presented with GDI. The import check found GDI, DWM and DirectWrite among its graphics APIs.
+
+With the new pin held constant, switching on DirectWrite changed pixels in all 256 shots.
+With Swash selected, 254 shots match main pixel for pixel. `look-colour-keys` and
+`look-picker-edit-menu` show the toolkit's new hex-field focus outline and inner glow
+(`01046bb3`, `26494fae`). The two changes are confined to the hex field and were viewed.
+The downstream pin adopts that focus style. The existing Look field and general interface
+typography remain on Swash. Wine and owner visual approval are pending.
+
+No deprecation warning was emitted by either workspace under release Clippy with warnings
+denied. The pin upgrades transitive `notify` from 8.2.1 to 9.0.0 and adds the toolkit's
+`unicode-normalization`, `tinyvec` and `xxhash-rust` packages to each lockfile.
+Existing locked Windows crates supply the DirectWrite API used by the toolkit.
+The optional access, host, widget undo and shadow controls were reviewed and left at
+their existing settings.
+
+## D-152. Use the toolkit's native tray icon, timeout and recovery report
+
+**2026-12-05.** Replaces the RGBA bridge in D-110 and the unconditional drop and re-add
+on `TaskbarCreated` in D-114. The tray's revised popup loop also supersedes the backend
+described in D-112. `mdp_host_main_icon` now returns an owned `HICON`, copied by
+`Tray::from_hicon` and released by mdplay. The fallback accent icon uses
+`Tray::new_within`. Both wait one second on mdplay's existing maker worker, which is
+still needed to keep regular window events unblocked. Hiding can wait up to a second.
+A shell that never answers can keep its timed-out toolkit worker alive until process exit.
+
+The toolkit attempts to recover the icon on Explorer restart. On its wake, mdplay reads
+`is_shown`, drops a lost tray and restores a window that depended on it. Refused creation
+and a reported loss both start the 10 s retry delay. A later `TaskbarCreated` can retry
+immediately when the tray is missing. The double-click gate still acts once.
+
+An off-screen foobar2000 fixture on a private desktop accepted the icon and opened its
+native context menu. Posted Play and Stop changed the tooltip while the menu stayed open.
+The private taskbar recorded the update from `NIM_MODIFY`. Posted `TaskbarCreated` and
+a simulated shell refusal exercised re-add, the retry delay and restoration. Two icon
+clicks dispatched one hide. Escape dismissed the menu and the testbed shut down cleanly.
+A separate probe exited cleanly from the stopped testbed with its menu still open.
+An earlier run needed forced cleanup. Live Explorer restart and a hung Explorer remain
+unverified.
+
+## D-153. Let the Look form supply edit labels and explicit Apply
+
+**2026-12-05.** Replaces the local Apply-press tracker left by D-090 and the edit-menu label
+rewrite described in D-056. The Look form receives English labels through `set_edit_labels`
+and returns them for its rows and the picker's hex field. The form reports Apply, Enter
+and Space on Apply through `take_colour_applied`, including a choice of the existing hex.
+The ordinary outcome still saves a changed draft on an outside press (D-075). Cancel
+and Escape discard the draft.
+
+The Rust suite covers both edit menus, unchanged Apply by mouse and keyboard, changed
+draft dismissal, and Cancel and Escape. The two changed shots are the toolkit's focus
+treatment documented in D-151.
+
+## D-154. Move the component's direct Windows bindings to 0.61.2
+
+**2026-12-05.** Updates the version used by the Windows bindings in D-148 and the
+OLE file-drop bridge in D-051. [Dependabot PR #1](https://github.com/Kaan88/mdplay/pull/1) proposed the version bump.
+`Win32_System_Com_StructuredStorage` supplies the bindings for the existing
+`STGMEDIUM` and `ReleaseStgMedium` uses. One lockfile edge switches from 0.59.0
+to 0.61.2. Both packages were already present.
+
+With the toolkit and Look and tray changes held constant, the x64 release DLL was
+6,158,336 bytes before and after. The import table now names `combase.dll`
+for `CoCreateFreeThreadedMarshaler` and `CoTaskMemFree` instead of sourcing those
+symbols from `ole32.dll`. The latter is still imported for the other OLE calls.
+The component passes the static-CRT import check and starts in Windows foobar2000.
+
+## D-155. Remember an Explorer restart during tray creation
+
+**2026-12-05.** Refines D-152's `TaskbarCreated` handling. The window records the
+broadcast on the pending attempt when the toolkit has yet to hand mdplay a tray.
+A successful attempt consumes that record. A refusal or timeout consumes it and clears
+the backoff, so the normal tray sync can retry once immediately if the icon is still
+wanted. A second failure follows the 10 s rule. Several broadcasts during the same
+attempt share a single retry.
+
+Both regression tests fail with the former Making policy restored. In the private
+off-screen taskbar fixture, a posted `TaskbarCreated` during a held first `NIM_ADD`
+led to a successful replacement within 41 ms of refusing the first add. The preceding
+DLL sent only the initial add. Live Explorer logon and restart are unverified.
+
+## D-156. Price the D-151 pin increase and repeat the idle measurements
+
+**2026-12-05.** Adds the package price for D-151 and repeats the idle comparison in
+the pin's state report. Main (`f784805`) and the original pin branch (`137151d`)
+were rebuilt in Release x64 with Rust 1.100.0, fat LTO and MSVC linker maps. The DLLs
+matched the original sizes of 5,624,832 and 6,158,336 bytes. The D-155 review build is
+also 6,158,336 bytes.
+
+| On-disk section | Increase in bytes |
+|---|---:|
+| `.text` | 371,712 |
+| `.rdata` | 155,648 |
+| `.pdata` | 6,144 |
+| Total | 533,504 |
+
+The next table estimates linked text by the interval between adjacent function
+addresses in the linker maps, with the owning package inferred from the symbol name.
+It includes alignment and code inlined into those functions. Read-only data and
+unwind metadata do not have a reliable package attribution from these maps.
+
+| Package or group | Estimated text increase in bytes |
+|---|---:|
+| `mdshared-ui` | 257,056 |
+| `parley` | 33,536 |
+| `mdshared-text` | 31,584 |
+| Rust `core` | 30,176 |
+| Rust `alloc` | 7,483 |
+| `hashbrown` | 6,816 |
+| `swash` | 1,552 |
+| `zeno` | 1,296 |
+| `windows-core` | 976 |
+| `windows` | 832 |
+| `unicode-normalization` | 640 |
+| `tinyvec` | 528 |
+| `mdshared-app` | 0 |
+| `notify`, `xxhash-rust` | No separately named retained text |
+| Remaining named and unassigned text, net | -763 |
+
+Within `mdshared-ui`, the largest estimated increases are `menu` (93,216 bytes),
+`settings` (47,408), `submenu` (43,856) and `textfield` (40,816). The tray added
+11,968 bytes of named text. DirectWrite-related code is present in the linked image.
+The map attributes an estimated 12,176 additional bytes to function names containing
+DirectWrite or `DWriteCreateFactory` across packages.
+
+Both DLLs were run in identically seeded testbeds without playback, off-screen.
+The process CPU times below are in ms over 45 s per state. The minimized state was
+checked with `IsIconic`.
+
+| Run | Main stopped | Main minimized | Reviewed branch stopped | Reviewed branch minimized |
+|---|---:|---:|---:|---:|
+| 1 | 0 | 0 | 0 | 0 |
+| 2 | 0 | 0 | 15.625 | 0 |
+| 3 | 15.625 | 0 | 0 | 0 |
+
+Each build had one stopped sample at one processor-accounting tick and three minimized
+samples at zero. These runs show no repeatable idle increase from the branch.
+
+
+## D-157. Name fields keep their own undo history
+
+**2026-12-05.** The saved-layout, layout-tab and playlist rename fields opt in to the toolkit's field undo after the initial text and selection. Ctrl+Z and Ctrl+Y edit the name without creating an initial undo step. Would change it: an owner preference for a different editing convention.
+
+## D-158. Mark the playlist Remove command as dangerous
+
+**2026-12-05.** mdplay's own Remove row uses the toolkit's danger ink. Host-provided rows remain unchanged, including rows with the same label. The flag survives menu placement. Would change it: a different owner preference for destructive actions.
+
+## D-159. Preserve the backdrop through rounded card edges
+
+**2026-12-05.** Refines the card-corner marking in D-034 and D-044: pixels partly or wholly outside the rounded card retain the bar backdrop key even when a shadow changed their RGB value. The same geometry is used when a whole-window pane key would otherwise cover the corner. This avoids opaque square points around the curve. Would change it: a shared toolkit primitive that carries coverage through backdrop composition.
+
+
+## D-160. Blend the rounded edge and preserve the editing banner
+
+**2026-12-05.** Refines D-159: the card coverage controls the blend between its own premultiplied pixel and the bars' keyed backdrop at partial edge pixels. A square layout-editing banner stays opaque and is not a rounded card. The playlist card, rather than the art card, verifies whole-window key selection. The fix applies at 100% and 150%. Would change it: a shared painter primitive that carries rounded coverage into backdrop composition.
+
+## D-161. Keep unchanged automatic tab titles automatic
+
+**2026-12-05.** Refines D-103: accepting an unmodified automatic title, including after field undo, leaves the title automatic and records no layout edit. An explicitly named tab keeps its existing behavior. Would change it: an owner preference to turn a displayed automatic title into an override explicitly.
+
+
+## D-162. Warm backdrop card paint after the small changes
+
+**2026-12-05.** Ten separate release shot-runner executions on the same Windows machine,
+main `f904c6a` versus the reviewed branch: `backdrop-cards-bars` median 1.855 versus 2.06 ms,
+maximum 2.69 versus 2.12 ms. The timing is a warm whole-window paint, before the keyed blit;
+it does not measure composition or live frame scheduling. Would change this measurement: a
+representative live testbed comparison of the paint and keyed presentation together.
+
+
+## D-163. Keep a frosted art child keyed through its tab card
+
+**2026-12-05.** Refines D-160: with Cards and Reach::Side, the art pane below a tab strip is a bars-keyed child of the larger rounded card. Its lower-corner pixels keep that key instead of being blended toward an opaque card. A tab-stack art shot covers the result. Would change it: a different backdrop policy for hosted card contents.
+
+## D-164. Clear the error when an automatic title is accepted unchanged
+
+**2026-12-05.** Refines D-161: check an unchanged automatic title before validating override length, because a hosted title can exceed the 64-character override limit. Accepting it clears any earlier name-validation note, including after undo. Would change it: a change in the accepted-name policy for automatic titles.
+
+
+## D-165. Repeat warm backdrop-card paint at the follow-up tip
+
+**2026-12-05.** Adds to D-162. Ten independent Windows release shot-runner executions at
+the follow-up tip gave a `backdrop-cards-bars` median of 2.06 ms and maximum of 3.54 ms.
+D-162 recorded ten main runs at 1.855 ms median and 2.69 ms maximum. This times warm
+whole-window paint and excludes the subsequent keyed blit. Would change it: a representative
+live measurement of painting and keyed presentation together.
+
+## D-166. Retire obsolete tap runs, keep the first samples, and use the window's monitor
+
+**2026-12-05.** Amends the read and capture policy in D-144 and D-149. The visible pane tells
+the shim its requested source before playback starts. The playback-start hook opens the
+visualisation stream and arms the tap if it is first. The after-DSP reader uses the track or
+seek boundary when the backlog holds it, then continues by sample index. It returns the
+earliest portion first when the boundary is available and a single read cannot hold it.
+
+The main thread publishes a 2^23-float, 4096-head ring after initialization. The first active
+tap claims the writer until destruction. The reader matches chunks by track and flush
+generation and retires obsolete heads before checking how much of a chunk has played. A
+DSP rebuilt during a track has no sample-zero timestamp. Its origin is estimated once from
+the playing position, the output stream's buffered frontier and the tap's queued duration.
+This assumes that the rest of the chain preserves duration. The after-DSP stream covers
+capture while the tap clock cannot yet be established. The ring holds over five seconds at
+8 channels and 192 kHz. Its private-memory cost is recorded in STATE and is incurred once
+before-DSP capture is armed.
+
+ReplayGain follows the settings applied by the decoder. In the muted testbed, changing the
+preamp from 0 to -6 dB through the SDK left a 0.045776 raw peak in place through a seek.
+`playback_control_v3::restart` reset the stream clock without a seek callback and changed the
+raw peak to 0.022943. The reader keeps the active scale through the settings edit and the
+seek, then refreshes it on the decoder restart or the next track. The SDK exposes no
+per-chunk gain metadata.
+
+Amends D-143's channel weights. A 7.1 mask with rear and side pairs weighs the rear pair
+at 1.0 and the sides at 1.41. A 5.1 rear pair used as surrounds keeps 1.41 and LFE is excluded.
+Amends D-146 so pending columns at the old spectrogram height are discarded. Amends
+D-148 so the selected monitor is checked on window moves, including programmatic moves.
+DWM's blank phase is used on the primary display when its refresh matches. Other displays'
+mode rates set their periods. D-142's noise response is reflected in the Tilt menu.
+
+The testbed reproduced the original timing loss after seeks and mid-track re-add. With
+the fix, the first and gapless bursts were read at 0.125 s and the rebuilt clock was within
+3.3 ms on the same WAV fixture. See STATE for playback and stopped CPU, private memory
+and frame samples. Physical multi-monitor, high-rate multichannel output and Wine remain
+to be checked.
+
+## D-167. Size tap storage from the audio format and the device queue
+
+**2026-12-05.** Replaces the fixed tap ring in D-166. Each capture starts with the output's
+configured buffer duration plus 750 ms of headroom, converted to frames at the rate of the
+first decoded chunk and multiplied by its channel count. The main thread arms capture without allocating
+PCM storage. A higher-throughput format publishes a new FIFO section. If more PCM is queued
+than the current section can hold during the same run, the next section is larger and its
+capacity is kept for later chunks. A seek can open a section of the learned size while the
+reader discards the previous run. The reader drains old sections before freeing them.
+Four sections bound memory if the UI stops reading, after which one dropped chunk marks a gap.
+
+Stopping capture closes its generation, waits for any sample copy already in progress and
+releases the pending sections. No foobar2000 calls run inside that copy. The generation check
+rejects work prepared before removal or stop when a new capture has already started. The tap
+uses contiguous conversions on either side of a wrap. One tap still owns the writer end.
+
+The native visualizer allocates its UI scratch PCM at first read. The monitor's DWM phase is
+queried once visualizer frames run and the pane reuses layout bounds during a frame. Startup
+timing can report separate window, app construction, clock, drop target and window sync costs.
+
+## D-168. Compare startup timings in the same Windows launch context
+
+**2026-12-05.** The visualizer merge keeps the toolkit pin, Swash, Look and tray
+changes from D-151 to D-156 and the visualizer changes from D-166 and D-167. The
+shim suite keeps the tap regressions. The removed icon pixel test covered the
+RGBA conversion retired by the tray change.
+
+Both historical `ui_init` readings use the shim line described in CODE. The
+pin migration logged 10.27–12.36 ms on `f784805` with an empty playlist, and the
+visualizer review logged 72.22–127.95 ms with two saved items. Repeating both
+original DLLs under both Windows launch contexts with the same two-item
+playlist reproduced the timing split. Each DLL was fast under the normal
+account and slow in the managed sandbox. The split follows the launch context.
+
+A disposable `f904c6a` probe timed `Gfx::new` separately. Its 0.32–0.79 ms
+normal-account range and 66.99–122.88 ms sandbox range account for most of the
+split. The probe did not time the constructor's system calls individually. Its
+normal-account `ui_init` plus first paint exceeded 50 ms once in three runs.
+The full span to the first blit exceeded 50 ms twice. D-046 distinguishes the
+component's main-thread work from this wall span, which includes the interval
+between the shim returning and foobar2000 running the first paint. No startup
+code changed in the merge.
+
+## D-169. Use the core stream while the tap cannot deliver
+
+**2026-12-05.** Amends D-149, D-166 and D-167. The tap requests the SDK's track
+end marker so a gapless repeat of the same handle begins a new run. It remains a
+pass-through DSP and belongs first in the chain. The SDK's track mark can flush
+DSPs placed ahead of it.
+
+Every empty tap read falls back to the core stream. Both readers use one playback
+position per call and skip samples covered by the other source. The pause path
+keeps queued tap samples. When the pane is hidden the tap queue is released and
+the core stream stays open through playback to cover a later return.
+
+An output clock regression invalidates the tap clock independently of refreshing
+ReplayGain. A fresh run after a core restart can use the stream's new origin.
+A retained run or a mid-track DSP rebuild samples a stable published tail around
+the output frontier query. The origin is bounded by one potentially in-flight
+chunk and the probe's resolution. An older unadopted run can be discarded when
+its replacement is queued behind it. The reader observes the latest flush after
+each head. Consecutive seeks close together wait for the output clock to confirm
+the requested position because the SDK provides no shared seek identifier for
+the two threads.
+
+The reader checks for sustained clock divergence when DSPs follow the tap. A
+divergent run uses the core stream. PCM storage is allocated without clearing
+unused samples and is bounded at 64 MiB across sections. A run whose storage
+request exceeds that limit also uses the core stream. The 5 s buffer at eight
+channels and 192 kHz still fits. The pure tests cover the retained-run clock
+reset separately from the fresh DSP paths seen in the testbed.
+
+## D-170. Keep analysis continuous through short tap fallbacks
+
+**2026-12-05.** Amends D-169. The off-screen probe showed the fallback note for
+roughly 180 ms on a seek and 400 ms on an unpause. The source changes also
+changed the analysis epoch. The note now waits 450 ms on the running frame clock,
+and the delay clears on tap recovery or when the pane stops reading. The
+wrong-position note immediately explains the risk of flushing earlier DSPs.
+
+Both sources report the transport's analysis epoch. A tap gap covered by the
+stream no longer clears analysis again at the handoff. Capture resumption
+allows 25 ms of clock skew and marked drops require sample-accurate coverage.
+A backwards output clock step within 100 ms of the read cursor waits for new samples. Seeks,
+track or format changes, larger clock resets and uncovered gaps still reset
+analysis as before.
+
+The hidden and minimized CPU samples for main and D-169 overlap. A release
+trial left the visualizer without PCM after returning to the pane until the tap
+caught up through the output queue. The core backlog therefore remains held
+while a before-DSP pane is hidden. STATE records the paired private-memory
+measurement and the accepted exception for the tap's 64 MiB PCM cap and pause
+retention.
+
+## D-171. Let Shadows reach the toolkit overlays
+
+**2026-12-05.** Extends D-026. The saved look and edits to the Shadows row set the scale
+for toolkit overlays. mdplay scopes the toolkit's process-wide setting to the part of the
+paint that uses it, so existing cover, card, menu and cast-shadow strengths apply once.
+The Look card shares the toolkit scale with the edit menus and retains the extended range
+of saved looks. A value of 100% restores the toolkit overlays' original shadow pixels.
+The default 60% also applies to overlays that previously drew at full toolkit strength.
+
+Would change it if the toolkit exposes a setting on each painter.
+
+## D-172. Use Windows-style paging on the playlist scrollbar
+
+**2026-12-05.** Updates the playlist scrolling described in D-016. The owner chose
+the track paging in the toolkit's `scroll::BarPointer`. A track press pages toward the
+pointer at once, waits 200 ms and repeats every 50 ms while the thumb is short of the
+pointer. A thumb press keeps the grab point, and the playlist keeps the offset in f64.
+
+The Win32 loop follows the next repeat deadline with a one-shot timer. A lost press,
+lost capture, deactivation, or hiding cancels the hold and the repeat. Track paging
+and thumb drag keep the view under the user's control while their press is held.
+
+Would change it if the owner asks for a different track gesture.
+
+## D-173. Invalidate a stale scrollbar target without moving the playlist
+
+**2026-12-05.** Refines D-172. Switching playlists or changing the rows cancels the hold,
+and mockup deactivation cancels its hold. Popup drawing drops hover on the underlying
+scrollbar. Opening the command palette drops it immediately.
+
+A wheel scroll or playlist navigation key supersedes a held track's automatic target.
+The track stays visibly held and the pending repeat is disarmed. Release ends the hold
+and a fresh track press can page again. During an uninterrupted hold, the toolkit checks
+the current thumb and pointer before each repeat. A viewport move initiated by the user
+therefore keeps its offset when a stale timer message arrives.
+
+Would change it if the owner wants a held track to resume paging after explicit navigation.
+
+## D-174. Keep idle hover and retain deferred metadata-only events
+
+**2026-12-05.** Refines D-173. A playlist update cancels a held scrollbar press when
+it changes the playlist or row count. The updated bar is hit-tested against the last
+idle pointer position, so appending an item under a stationary pointer keeps the wide
+thumb where it still belongs. Leaving the viewport or transferring the pointer to a
+popup discards the position.
+
+The Win32 latches in the component and mockup distinguish structural from metadata-only
+playlist events. A structural event subsumes any pending metadata-only event. A metadata
+event delivered alone keeps the current grab, as it does on immediate delivery, as long
+as reloading the playlist leaves the row count unchanged.
+
+Would change it if the host reports a geometry change through a new event kind.
+
+## D-175. Skip shadow blending under the opaque colour picker
+
+**2026-12-05.** Refines D-171. The toolkit's stock flyout paints its shadow with
+`Painter::shadow_with`. At a scale of 1 it uses ten fast translucent fills. At a
+fractional scale `shadow_toward` evaluates and replays the ten blends for each
+pixel so the resulting darkening scales correctly. The flyout covers most of
+those pixels with its opaque frame. The picker uses the same blur and one
+shadow call at every strength.
+
+Until the toolkit can skip that covered area itself, mdplay splits the form's
+paint around the picker's opaque interior. The border, rounded ends and halo
+keep the ordinary toolkit drawing. The interior uses no shadows while its pixel
+coverage is known. The one-pass reference and clipped draws match after resize
+and at 100%, 125% and 150% DPI. The benchmark times full warm paints, excluding
+window presentation.
+
+Three runs of 41 warm frames per case gave these medians in milliseconds. The
+picker sweep isolates the toolkit multiplier. The reverted run restores the
+original Look card style and toolkit scale, which matches main at 150%.
+
+| Picker shadow scale | Before at 100% DPI | Fixed at 100% DPI | Before at 150% DPI | Fixed at 150% DPI |
+| --- | ---: | ---: | ---: | ---: |
+| 0% | 2.03 | 1.99 | 4.40 | 4.41 |
+| 60% | 5.29 | 3.34 | 11.76 | 7.13 |
+| 100% | 3.00 | 2.98 | 6.65 | 6.48 |
+| Original rendering | | 2.96 | | 6.61 |
+
+At default Shadows, the fixed picker stayed below 8 ms in all 123 measured
+150% frames. The other overlays still use the toolkit's fractional path.
+
+| Overlay | Main at 100% DPI | Branch at 100% DPI | Main at 150% DPI | Branch at 150% DPI |
+| --- | ---: | ---: | ---: | ---: |
+| Tooltip | 0.99 | 1.06 | 2.14 | 2.35 |
+| Field edit menu | 2.64 | 3.57 | 5.78 | 7.92 |
+| Command palette | 1.59 | 2.75 | 3.44 | 6.13 |
+
+Remove the workaround when the toolkit's `flyout::draw_card` calls its existing
+`Painter::shadow_under_frame(r, RADIUS, pal.dark, 1.0)` before `frame`. That
+operation preserves the visible pixels while avoiding the same work inside the
+toolkit, with a single form pass.
+
+## D-176. Blend the stock shadow once around edit menus and the command palette
+
+**2026-12-05.** Extends D-175. The palette already skips the covered interior,
+but the fractional shadow still evaluates the ten rounded boxes at every visible
+pixel. mdplay draws the toolkit's unscaled shadow in strips around the opaque
+interior, then interpolates the RGB result with the saved backing pixels using
+the same rounding as the fractional toolkit path. The toolkit draws the content
+above it with its shadow disabled. The palette's own edit menu is private to the
+widget, so its bounds use the normal toolkit draw on the original backing pixels.
+No buffers are retained across paints. The tooltip stays on the stock path.
+
+The off-screen test compares the two draws with mixed RGB and alpha, an offset,
+clipping and fractional DPI. The 121-frame overlay benchmark gates the 150% p95.
+On the merge with `885bb13`, the edit menu went from 7.91 to 5.68 ms median
+and 8.92 to 5.99 ms p95. The palette went from 6.05 to 4.04 ms median and
+6.36 to 4.51 ms p95. Main's medians were 5.82 and 3.43 ms, respectively.
+Both cases pass with the fix and fail the comparison when reverted, which
+requires a median within 1 ms of main and p95 below 8 ms. The optimization
+preserves all 273 shared shot pixels.
+Remove the app compositing when the toolkit's covered shadow draw has a fast
+fractional blend and the stock menu card uses it before the frame.
+
+## D-177. Verify the palette and edit menu use covered shadows in a frame
+
+**2026-12-05.** Extends D-176. The pixel test alone cannot distinguish two
+draw paths intended to produce the same image. Separate tests open the command
+palette and the Look field's edit menu and paint through `App::paint`. Each
+checks for work on the visible shadow strips at 60% and checks that the 0% and
+100% draws take their original paths. The test-only count is local to the
+painting thread. The checks run without the optional timing benchmark.
+
+## D-178. Skip the backdrop under the opaque Look card during edit-menu paints
+
+**2026-12-05.** Refines D-176. While the Look field's edit menu is open, place
+the form first and clip the existing toolkit backdrop draw around the opaque
+band. Draw the form with its backdrop step already done, then draw the menu
+above it. Leave the rounded ends in the dimmed area. This adds no retained
+pixels. The pixel tests cover fractional DPI and an overlapping colour picker.
+
+Full warm edit-menu paints on `c5a989f` reached 10.11, 10.07 and 12.37 ms p95
+while Rust builds were active. A comparison with active compilers also reached
+14.07 ms p95 on main `885bb13` and 16.82 ms on `c5a989f`. Without active
+compilers at launch, the same executables measured 5.96 and 6.85 ms p95. Build
+contention reproduces the slowdown even in a single-test process. The review
+run's process load and binary were unavailable for comparison.
+
+The benchmark times the same whole-frame drawing after acquiring the test-only
+toolkit shadow lock. It still reports wall time and uses the original 8 ms p95
+gate for the edit menu. Four separate test processes each timed 121 warm frames
+at 150% DPI and 60% Shadows. The p95 results were 5.63, 6.05, 5.79 and 5.69 ms.
+The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
+was running at the start or end of the samples. All 275 shots match `c5a989f`
+pixel for pixel.
