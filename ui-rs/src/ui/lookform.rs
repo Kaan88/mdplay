@@ -656,6 +656,16 @@ impl App {
         self.look_held = false;
         if let Some(f) = &mut self.look_form {
             f.set_rows(crate::look::form(&self.look).rows().to_vec());
+            for id in [
+                crate::look::ID_VIS_LOW,
+                crate::look::ID_VIS_HIGH,
+                crate::look::ID_VIS_FLOOR,
+                crate::look::ID_VIS_CEILING,
+                crate::look::ID_VIS_SPEC_FLOOR,
+                crate::look::ID_VIS_SPEC_CEILING,
+            ] {
+                f.set_status(id, None);
+            }
         }
         self.dirty = true;
         true

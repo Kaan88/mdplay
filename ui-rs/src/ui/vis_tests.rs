@@ -221,6 +221,39 @@ fn changing_the_other_endpoint_revalidates_and_saves_both_drafts() {
 }
 
 #[test]
+fn loading_a_look_clears_range_error_and_clamp_status() {
+    for draft in ["bad", "-100"] {
+        let mut a = playing(spectrum_layout());
+        a.open_look();
+        a.paint();
+        let id = crate::look::ID_VIS_LOW;
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.paint();
+        let spacing = |a: &App| {
+            let f = a.look_form.as_ref().unwrap();
+            let index = |id| f.rows().iter().position(|r| r.id() == Some(id)).unwrap();
+            f.control_rect(index(crate::look::ID_VIS_HIGH)).y - f.control_rect(index(id)).y
+        };
+        let normal = spacing(&a);
+        a.key_down(
+            0x41,
+            Mods {
+                ctrl: true,
+                ..Mods::NONE
+            },
+        );
+        for ch in draft.chars() {
+            a.char_in(ch);
+        }
+        a.paint();
+        assert!(spacing(&a) > normal, "the status is visible for {draft}");
+        assert!(a.open_look_file(&crate::look::Look::default().to_text()));
+        a.paint();
+        assert_eq!(spacing(&a), normal, "the status was cleared for {draft}");
+    }
+}
+
+#[test]
 fn a_frame_within_half_a_period_of_the_step_is_the_step() {
     // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
     // the frame would change nothing and the next step wait for a timer. Its steps come at the
