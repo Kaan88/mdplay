@@ -781,7 +781,6 @@ pub unsafe extern "C" fn mdp_host_columns_get(buf: *mut c_char, cap: i32) -> i32
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_columns_set(_value: *const c_char) {}
-/// Every script compiles in the mockup.
 /// F2's tag edit (D-182): the mockup has no tags to write, so nothing is taken.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_field_begin(

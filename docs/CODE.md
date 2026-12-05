@@ -457,6 +457,9 @@ foobar2000 inherits them.
 
 ## Measure
 
+With timing enabled, `F2` reports the captured track count and draft preparation time.
+`Enter` reports the track count and time to enqueue the asynchronous update.
+
 The budgets are in `docs/PLAN.md`; the figures reached so far are in `docs/STATE.md`. Measure before
 and after a change that could move one.
 
