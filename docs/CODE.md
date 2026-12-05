@@ -490,7 +490,22 @@ playlist, with `-Starts 4` on one and `-Starts 3` on the other. Count each first
 profile-cold and the five repeat processes as warm. Windows file and font caches stay enabled.
 Keep DLL, profile, desktop and DPI matched across accounts. Report the measured graphics
 phase and wall span separately for each account (D-225). Add `-CheckFirstFrame` on the fixed
-build to run the presentation-order regression on each start.
+build to check a nonempty presentation, successful OLE drop registration and the return order
+on each start. The drop trace ends in `registered` or `failed <API> <HRESULT>`. CI exercises
+the trace parser and the window startup sequence without a portable host.
+
+For the hosted comparison, install the same Spotify component in both marked testbeds.
+Keep the ordinary layout in one. Import this layout in the other and save the stopped
+profile before making its cold copies. Both hosted children should be visible alongside
+the playlist. The Console GUID here comes from the installed element catalog.
+
+```
+(mdplay-layout 1
+  (split h 0.45 0 0.275 0 0.275 0
+    (slot playlist)
+    (slot dui.5b652d25-ce44-4737-99bb-a3cf2aeb35cc)
+    (slot dui.c8a54f61-2b7d-4e93-910c-5a6e24f83bd7)))
+```
 
 Against Default UI, and for large playlists (D-046), on a testbed of the script's own:
 

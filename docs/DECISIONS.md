@@ -4164,3 +4164,122 @@ The main warm spans were 59.24, 49.42, 52.42, 62.52 and 48.97 ms. The cold spans
 were 90.02 and 59.64 ms. The branch measured 25.53, 19.73, 22.30, 19.33 and
 17.87 ms warm, and 22.01 and 19.44 ms cold. Across this repeat and D-226, all 14
 matched normal-account branch starts with playable tracks met the 50 ms budget.
+
+#### Startup review measurements
+
+The baseline is the runtime from main at `84e67b1` with the timing probe from `c10f2ee`.
+The middle column in each layout is the branch submitted for review at `1da6239`.
+Each build used the same foobar2000 2.26.3 x64 program files, two playable silent tracks,
+Spotify component and unopened Windows desktop. For each layout, two newly seeded profiles
+provided two cold starts and five further processes provided the warm starts. Windows file
+and font caches stayed enabled. The hosted layout contained a playlist and two visible
+native children. The installed catalog identified Console as
+`5b652d25-ce44-4737-99bb-a3cf2aeb35cc` and Spotify as `c8a54f61-2b7d-4e93-910c-5a6e24f83bd7`.
+Both native child HWNDs were confirmed on every measured hosted start. The first-frame
+timer ends at the parent's first nonempty GDI presentation. The reviewed build created
+both children after UI init returned on all seven starts. The earlier branch created both
+inside init on all seven.
+
+**Warm medians in milliseconds**
+
+Each phase is aggregated independently.
+
+| Phase | Plain main | Plain pre-review | Plain fixed | Hosted main | Hosted pre-review | Hosted fixed |
+|---|---:|---:|---:|---:|---:|---:|
+| Window creation and show | 6.47 | 5.16 | 4.74 | 4.52 | 4.80 | 4.50 |
+| Graphics construction | 0.26 | 0.22 | 0.20 | 0.21 | 0.21 | 0.21 |
+| Remaining app state and playlist load | 3.89 | 3.65 | 3.42 | 2.84 | 3.16 | 3.32 |
+| Frame clock | 0.03 | 0.03 | 0.03 | 0.02 | 0.03 | 0.03 |
+| Drop setup before paint | 5.02 | 0 | 0 | 4.08 | 0 | 0 |
+| Window sync | 0.23 | 0.20 | 0.19 | 0.16 | 0.15 | 0.15 |
+| Remaining init | 0.24 | 0.22 | 0.19 | 0.22 | 0.23 | 0.18 |
+| Init return to paint dispatch | 24.59 | ≈0 | ≈0 | 21.59 | ≈0 | ≈0 |
+| Software draw including BeginPaint | 5.83 | 9.19 | 9.47 | 4.81 | 8.21 | 8.90 |
+| GDI presentation | 0.19 | 0.19 | 0.18 | 0.16 | 0.55 | 0.18 |
+| **Entry to first blit** | **53.48** | **18.41** | **18.69** | **40.47** | **17.70** | **18.16** |
+| Drop setup after paint | 0 | 4.93 | 7.75 | 0 | 2.38 | 4.96 |
+
+**Profile-cold medians in milliseconds**
+
+| Phase | Plain main | Plain pre-review | Plain fixed | Hosted main | Hosted pre-review | Hosted fixed |
+|---|---:|---:|---:|---:|---:|---:|
+| Window creation and show | 7.19 | 5.54 | 4.27 | 4.80 | 4.47 | 4.65 |
+| Graphics construction | 0.33 | 0.20 | 0.21 | 0.21 | 0.21 | 0.24 |
+| Remaining app state and playlist load | 9.39 | 4.55 | 3.19 | 3.13 | 3.31 | 3.80 |
+| Frame clock | 0.04 | 0.03 | 0.03 | 0.04 | 0.04 | 0.04 |
+| Drop setup before paint | 5.83 | 0 | 0 | 4.06 | 0 | 0 |
+| Window sync | 2.29 | 0.17 | 0.20 | 0.16 | 0.14 | 0.23 |
+| Remaining init | 0.68 | 0.19 | 0.20 | 0.18 | 0.19 | 0.23 |
+| Init return to paint dispatch | 31.93 | ≈0 | ≈0 | 23.03 | ≈0 | ≈0 |
+| Software draw including BeginPaint | 10.04 | 11.62 | 9.31 | 5.00 | 9.15 | 10.67 |
+| GDI presentation | 0.26 | 0.20 | 0.18 | 0.17 | 0.17 | 0.29 |
+| **Entry to first blit** | **67.97** | **22.48** | **17.57** | **40.77** | **17.67** | **20.16** |
+| Drop setup after paint | 0 | 8.27 | 4.35 | 0 | 2.26 | 5.56 |
+
+A temporary counter at the full raster pass, after the partial-paint return, recorded full
+draws through the stopped startup and exit. A second probe recorded each successful native
+child creation. The launcher sampled kernel plus user CPU time for the host process two
+seconds after launch, before sending /exit. This includes deferred setup and host work.
+The Windows CPU accounting increment was 15.625 ms.
+
+| Layout and measure | Main | Pre-review | Fixed |
+|---|---:|---:|---:|
+| Plain full paints across seven starts | 2 each | 3 on six, 2 on one | 2 each |
+| Hosted full paints across seven starts | 2 each | 2 each | 1 each |
+| Plain startup CPU, warm / cold median (ms) | 140.63 / 187.50 | 125.00 / 164.06 | 125.00 / 148.44 |
+| Hosted startup CPU, warm / cold median (ms) | 140.63 / 203.13 | 125.00 / 179.69 | 125.00 / 171.88 |
+
+The second plain paint draws the missing-art glyph after the art worker replies. The hosted
+layout has no album-art pane. An unchanged status override previously invalidated both
+layouts at startup. The fixed traces show successful OLE registration on every run.
+Across five further starts with 100,000 items and 25,000 groups, main took 49.74–62.29 ms
+and the fixed build took 27.65–35.08 ms. The grouping worker finished after the first blit.
+
+The normal-account budgets above are raw wall times. To isolate the managed account's
+graphics cost, seven new processes per account ran the same test executable and timed
+only the first `Gfx::new` without a window or warm-up worker. The medians were 1.57 ms
+normally (1.47–1.84) and 77.87 ms managed (75.74–156.37). The in-host graphics phase
+above includes the benefit of the normal worker head start. D-226 contains the separate
+managed whole-window runs. No fixed overhead was subtracted from a first-frame span.
+
+The actual main and fixed shot executables rendered all 275 PNGs byte for byte identically.
+The slowest warm shot took 7.32 and 7.36 ms respectively. The two-track Default UI comparison
+measured added private memory of 4.5 / 4.4 MiB stopped, 2.6 / 3.1 MiB playing and 2.6 / 2.4 MiB
+paused (main / fixed). Fault-injection builds made the early hosted gate, raster reuse,
+unchanged status and presentation/drop ordering checks fail. The previous PowerShell
+checker also failed the new trace suite when presented with an outcome-free drop line.
+
+In the separate 60 s state sweep, both builds used 0 ms stopped, paused and stopped-minimized.
+Main / fixed playback CPU was 578 / 906 ms visible and 281 / 156 ms minimized.
+The measured worktree release package also passed the first-frame checker on both layouts
+with the probes removed (17.32 ms plain and 18.18 ms hosted).
+
+The 150% edit-menu p95 crossed 8 ms in two full-overlay runs of the fixed executable
+(8.30 ms in a preliminary run and 8.02 ms in the first matched pair). Reversing the
+order gave 7.73 ms on main and 6.68 ms fixed. Four further paired 121-frame edit-menu
+processes gave 6.51, 5.74, 5.55, 5.54 ms on main and 6.00, 6.15, 5.51, 6.27 ms fixed.
+The reverse-order picker medians were 7.44 / 7.42 ms and palette p95s were 6.57 / 6.05 ms.
+
+The first three paired 60 s stopped samples used a fresh process per sample, a two-second
+startup window and five more seconds to settle. Main used 0, 15.625 and 15.625 ms of process
+CPU at 22.03%, 15.87% and 11.91% whole-machine utilization. The fixed release used 31.25,
+0 and 0 ms at 16.08%, 12.63% and 12.81%. The builds, frame tests and playback measurements
+in this worktree had finished. Other worktrees were still compiling.
+
+During a further 20-minute check, fresh trials began after a five-second interval at or below
+10% total utilization with no observed compiler processes. One main trial sustained that level
+over 60 s (9.82% machine use, 15.625 ms process CPU). The four fixed trials averaged 22.73%,
+12.26%, 11.09% and 13.54% machine use. They consumed 0, 0, 15.625 and 31.25 ms of process CPU.
+
+For a final matched check, both stopped processes ran on separate private desktops for 12 minutes.
+Counters were sampled about once a second. Starting with the lowest system load and excluding
+overlapping intervals gave the following three windows. Process CPU did not enter the selection.
+
+| Interval (s) | Machine busy | Main CPU (ms) | Fixed CPU (ms) |
+|---:|---:|---:|---:|
+| 60.68 | 19.84% | 0 | 31.25 |
+| 60.65 | 17.44% | 15.625 | 0 |
+| 60.57 | 14.1% | 31.25 | 62.5 |
+
+Shared-machine activity prevented three qualifying quiet windows per build. The repeated
+whole-process samples establish the observed variation. A quiet-machine zero-CPU result remains open.

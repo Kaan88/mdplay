@@ -49,18 +49,20 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-On the two-track Windows testbed, the back-to-back normal-account comparison
-fell from 52.42 to 19.73 ms warm and 74.83 to 20.73 ms profile-cold, measured
-through the first blit. All 14 matched playable branch starts across two series
-met 50 ms. Managed sandbox graphics construction alone took 64.16–81.13 ms.
-At 100,000 items, two branch starts took 59.49–61.84 ms and five later starts
-took 29.01–37.85 ms. A preliminary two-item memory run with missing media took
-117.12 ms, including 103.08 ms in grouping. D-225 to D-229 give the phases,
-conditions and budget results. All 275 PNGs match main byte for byte.
+On the normal-account two-track testbed, main / pre-review / fixed warm first-blit medians
+were 53.48 / 18.41 / 18.69 ms without hosted slots and 40.47 / 17.70 / 18.16 ms with
+Console and Spotify. All 14 fixed starts met 50 ms (17.46–26.19 ms). Full paints fell
+from usually three to two on the plain layout and from two to one with the native children.
+Both children were created after init returned on all seven hosted starts. The second plain
+frame displays the art worker's missing-cover glyph. At 100,000 items the fixed build took
+27.65–35.08 ms across five starts. D-225 to D-229 give the account controls and phases.
+The separate 60 s stopped, paused and stopped-minimized runs all read zero. The repeated
+stopped samples varied on the shared machine. Three quiet samples per build remain unverified.
 
 Both Rust workspaces passed formatting, release Clippy with warnings denied,
-and release tests (1,339 UI and 357 mockup). Shim, package build and import
-checks passed. All 275 shots match `c5a989f` pixel for pixel, and all 273 shots
+and release tests (1,342 UI and 357 mockup). Shim, package build and import
+checks passed. All 275 PNGs match main at `84e67b1` byte for byte. The slowest warm shot
+took 7.36 ms, against 7.32 ms on main. All 273 shots
 shared with the pre-merge branch still match.
 Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
 differences are overlay shadows. Five new shots cover Shadows at zero and
@@ -105,6 +107,9 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
 
 ## Open items
 
+- Check whether the core hook observes WM_PAINT before UI init returns,
+  an element pumps messages during instantiation, font warm-up loses its head start,
+  or a minimized launch reports the time until restore as its first-frame span.
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including

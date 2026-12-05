@@ -678,16 +678,16 @@ fn ole_counted(hr: HRESULT) -> bool {
 
 /// Initializes OLE for the window, remembering that the count it raised is mdplay's to undo.
 /// `init` is `OleInitialize` (a fake in the tests, which must not touch the real OLE state).
-fn ole_begin(init: impl FnOnce() -> HRESULT) -> bool {
+fn ole_begin(init: impl FnOnce() -> HRESULT) -> Result<(), HRESULT> {
     let hr = init();
     if ole_counted(hr) {
         OLE_OWNED.set(true);
-        true
+        Ok(())
     } else {
         host::log(&format!(
             "mdplay: OLE not initialized on this thread (0x{hr:08x}): no marker while files are dragged"
         ));
-        false
+        Err(hr)
     }
 }
 
@@ -699,7 +699,7 @@ fn offer_target(
     register: impl FnOnce(HWND, *mut c_void) -> HRESULT,
     hwnd: HWND,
     target: *mut c_void,
-) -> bool {
+) -> Result<(), HRESULT> {
     let hr = register(hwnd, target);
     if hr < 0 {
         host::log(&format!(
@@ -707,21 +707,19 @@ fn offer_target(
         ));
         // SAFETY: made here, and OLE did not keep it.
         unsafe { drop(Box::from_raw(target as *mut DropTarget)) };
-        return false;
+        return Err(hr);
     }
     // SAFETY: the object is alive, held by OLE from here on.
     unsafe { dt_release(target) };
-    true
+    Ok(())
 }
 
 /// Makes the window OLE's drop target, so a file drag is seen while it is over the window and not
 /// only when it is dropped (D-051). Best effort: OLE may not be initializable on this thread, and
 /// then a drag shows no marker while `WM_DROPFILES` still adds what is dropped.
-fn register_drop_target(hwnd: HWND) {
+fn register_drop_target(hwnd: HWND) -> Result<(), (&'static str, HRESULT)> {
     // SAFETY: OLE's own count for this thread, undone by `destroy`.
-    if !ole_begin(|| unsafe { OleInitialize(std::ptr::null()) }) {
-        return;
-    }
+    ole_begin(|| unsafe { OleInitialize(std::ptr::null()) }).map_err(|hr| ("OleInitialize", hr))?;
     let target = Box::new(DropTarget {
         vtbl: &DROP_TARGET_VTBL,
         refs: std::sync::atomic::AtomicU32::new(1),
@@ -730,7 +728,8 @@ fn register_drop_target(hwnd: HWND) {
     });
     let p = Box::into_raw(target) as *mut c_void;
     // SAFETY: a window of this thread; OLE keeps a reference until `RevokeDragDrop`.
-    offer_target(|h, t| unsafe { RegisterDragDrop(h, t) }, hwnd, p);
+    offer_target(|h, t| unsafe { RegisterDragDrop(h, t) }, hwnd, p)
+        .map_err(|hr| ("RegisterDragDrop", hr))
 }
 
 /// The edges of `hwnd`'s monitor that have an auto-hide taskbar: left, top, right, bottom.
@@ -1960,19 +1959,34 @@ pub fn ready() {
     if hwnd.is_null() {
         return;
     }
-    if is_visible() {
-        unsafe { UpdateWindow(hwnd) };
+    present_then_register(
+        is_visible(),
+        || unsafe {
+            UpdateWindow(hwnd);
+        },
+        || {
+            let from = host::timing_on().then(Instant::now);
+            unsafe { windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1) };
+            let result = register_drop_target(hwnd);
+            if let Some(from) = from {
+                let outcome = match result {
+                    Ok(()) => "registered".to_owned(),
+                    Err((api, hr)) => format!("failed {api} 0x{hr:08x}"),
+                };
+                host::timing(&format!(
+                    "mdplay: startup drop {:.2} ms {outcome}",
+                    from.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+        },
+    );
+}
+
+fn present_then_register(visible: bool, present: impl FnOnce(), register: impl FnOnce()) {
+    if visible {
+        present();
     }
-    // File drops are ready before returning the window to the host (D-036, D-051).
-    let from = host::timing_on().then(Instant::now);
-    unsafe { windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1) };
-    register_drop_target(hwnd);
-    if let Some(from) = from {
-        host::timing(&format!(
-            "mdplay: startup drop {:.2} ms",
-            from.elapsed().as_secs_f64() * 1000.0
-        ));
-    }
+    register();
 }
 
 // A hosted element can ask foobar2000 for its main window during instantiate().
@@ -3405,6 +3419,25 @@ unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap, cuts: &[[i32; 4]], paint: 
 mod tests {
 
     #[test]
+    fn startup_presents_before_registering_drops_and_hidden_windows_still_register() {
+        for visible in [true, false] {
+            let events = RefCell::new(Vec::new());
+            present_then_register(
+                visible,
+                || events.borrow_mut().push("paint"),
+                || events.borrow_mut().push("register"),
+            );
+            events.borrow_mut().push("returned");
+            let expected: &[&str] = if visible {
+                &["paint", "register", "returned"]
+            } else {
+                &["register", "returned"]
+            };
+            assert_eq!(&*events.borrow(), expected);
+        }
+    }
+
+    #[test]
     fn early_paints_wait_for_the_host_before_syncing_elements() {
         let calls = Cell::new(0);
         let sync = || calls.set(calls.get() + 1);
@@ -4715,7 +4748,7 @@ mod tests {
             unsafe { (DROP_TARGET_VTBL.add_ref)(p) };
             S_OK
         };
-        assert!(offer_target(register, std::ptr::null_mut(), t));
+        assert_eq!(offer_target(register, std::ptr::null_mut(), t), Ok(()));
         // Only OLE's reference is left: ours went, so one release here is not the last.
         assert_eq!(
             unsafe { (DROP_TARGET_VTBL.add_ref)(t) },
@@ -4729,23 +4762,27 @@ mod tests {
         assert_eq!(freed() - before, 1);
         // A registration OLE refuses frees the object here.
         let t = target();
-        assert!(!offer_target(|_hwnd, _p| E_FAIL, std::ptr::null_mut(), t));
+        assert_eq!(
+            offer_target(|_hwnd, _p| E_FAIL, std::ptr::null_mut(), t),
+            Err(E_FAIL)
+        );
         assert_eq!(freed() - before, 2);
     }
 
     #[test]
     fn an_ole_initialization_that_answers_s_false_is_mdplays_to_undo_too() {
         OLE_OWNED.set(false);
-        assert!(ole_begin(|| S_OK));
+        assert_eq!(ole_begin(|| S_OK), Ok(()));
         assert!(OLE_OWNED.get(), "S_OK raised the count");
         OLE_OWNED.set(false);
         // S_FALSE means it was already initialized on this thread, by foobar2000: the call still
         // raised the count, so this thread owes it one `OleUninitialize`.
-        assert!(ole_begin(|| 1));
+        assert_eq!(ole_begin(|| 1), Ok(()));
         assert!(OLE_OWNED.get(), "S_FALSE is a call of ours to balance");
         OLE_OWNED.set(false);
         // RPC_E_CHANGED_MODE: a failure, which raised nothing.
-        assert!(!ole_begin(|| 0x8001_0106u32 as i32));
+        let changed_mode = 0x8001_0106u32 as i32;
+        assert_eq!(ole_begin(|| changed_mode), Err(changed_mode));
         assert!(!OLE_OWNED.get(), "a failure raised nothing");
     }
 

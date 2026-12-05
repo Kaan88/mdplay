@@ -92,6 +92,9 @@ jobs:
       - name: No C++ runtime dependency
         shell: pwsh
         run: ./scripts/check_dll.ps1
+      - name: First-frame trace assertions
+        shell: pwsh
+        run: ./tests/first-frame-traces.ps1
       - name: The shim's pure test (pure_test.cpp, not part of the DLL)
         shell: pwsh
         run: ./scripts/test-shim.ps1
