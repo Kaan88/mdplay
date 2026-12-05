@@ -71,11 +71,12 @@ thread_local! {
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
     /// `init` has returned: an icon may be made.
     static IS_READY: Cell<bool> = const { Cell::new(false) };
-    static RETRY_WITHOUT_HIDE_WAIT: Cell<bool> = const { Cell::new(false) };
 }
 
-fn wait_for_hide_attempt() -> bool {
-    !RETRY_WITHOUT_HIDE_WAIT.take()
+#[cfg(test)]
+thread_local! {
+    static TEST_FAKE_MAKER: Cell<bool> = const { Cell::new(false) };
+    static TEST_HIDE_WAITS: Cell<u32> = const { Cell::new(0) };
 }
 
 fn icon_status() -> IconStatus {
@@ -139,6 +140,10 @@ fn make_with_fallback<T>(
 
 /// Starts making the icon on a thread of its own; its answer comes as `WM_TRAY` [`MADE`].
 fn start_make(hwnd: HWND) {
+    #[cfg(test)]
+    if TEST_FAKE_MAKER.get() {
+        return;
+    }
     if making() {
         return;
     }
@@ -196,30 +201,35 @@ fn refused(why: &str) {
     }
 }
 
-fn took(answer: io::Result<Tray>) {
+fn took(answer: io::Result<Tray>) -> bool {
     let retry_after_failure =
         MAKING.with(|m| m.borrow_mut().take().is_some_and(|m| m.retry_after_failure));
     match answer {
         Ok(t) => {
-            RETRY_WITHOUT_HIDE_WAIT.set(false);
             ICON.with(|i| *i.borrow_mut() = Some(t));
             GIVEN.with(|g| *g.borrow_mut() = None);
             REFUSED.set(None);
             LOGGED.set(false);
+            false
         }
         Err(_) if retry_after_failure => {
             REFUSED.set(None);
-            RETRY_WITHOUT_HIDE_WAIT.set(true);
+            true
         }
         Err(e) => {
-            RETRY_WITHOUT_HIDE_WAIT.set(false);
             refused(&e.to_string());
+            false
         }
     }
 }
 
 /// Takes the icon being made, if its answer has come (waiting up to `wait`).
-fn take_made(wait: Duration) {
+fn take_made(wait: Duration) -> bool {
+    #[cfg(test)]
+    if !wait.is_zero() && TEST_FAKE_MAKER.get() {
+        TEST_HIDE_WAITS.set(TEST_HIDE_WAITS.get() + 1);
+        return false;
+    }
     let answer = MAKING.with(|m| {
         let m = m.borrow();
         let m = m.as_ref()?;
@@ -231,7 +241,7 @@ fn take_made(wait: Duration) {
         })
     });
     match answer {
-        None | Some(Err(false)) => {}
+        None | Some(Err(false)) => false,
         Some(Ok(a)) => took(a),
         Some(Err(true)) => took(Err(io::Error::other("the icon's thread ended"))),
     }
@@ -299,14 +309,14 @@ pub(super) fn sync(hwnd: HWND) {
 /// minimized instead.
 pub(super) fn hide_to_tray(hwnd: HWND) {
     IS_READY.set(true);
-    take_made(Duration::ZERO);
+    let retry_without_wait = take_made(Duration::ZERO);
     if icon_status() == IconStatus::Lost {
         discard_lost_icon();
     }
     let mut plan = tray::hide_plan(icon_status() == IconStatus::Shown, making(), may_try());
     if plan == HidePlan::MakeAndWait {
         start_make(hwnd);
-        if wait_for_hide_attempt() {
+        if !retry_without_wait {
             take_made(HIDE_WAIT);
         }
         plan = tray::hide_plan(icon_status() == IconStatus::Shown, false, false);
@@ -445,13 +455,41 @@ pub(super) fn shutdown() {
     REFUSED.set(None);
     LOGGED.set(false);
     CLICKS.set(ClickGate::default());
-    RETRY_WITHOUT_HIDE_WAIT.set(false);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tray::TrayShow;
+
+    #[test]
+    fn later_hide_waits_after_a_restart_failure_delivered_outside_hide() {
+        shutdown();
+        TEST_FAKE_MAKER.set(true);
+        TEST_HIDE_WAITS.set(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        MAKING.with(|m| {
+            *m.borrow_mut() = Some(Making {
+                rx,
+                retry_after_failure: false,
+            })
+        });
+        let hwnd = std::ptr::null_mut();
+        hide_to_tray(hwnd);
+        assert_eq!(TEST_HIDE_WAITS.get(), 1, "the initial hide waited");
+        taskbar_created(hwnd);
+        tx.send(Err(io::Error::from(io::ErrorKind::TimedOut)))
+            .unwrap();
+        message(hwnd, MADE);
+        hide_to_tray(hwnd);
+        assert_eq!(
+            TEST_HIDE_WAITS.get(),
+            2,
+            "a later hide must wait for its own attempt"
+        );
+        TEST_FAKE_MAKER.set(false);
+        shutdown();
+    }
 
     #[test]
     fn refused_native_icon_uses_accent_fallback() {
@@ -481,7 +519,10 @@ mod tests {
     }
 
     #[test]
-    fn restart_retry_does_not_wait_again_in_hide() {
+    fn hide_consuming_restart_failure_does_not_wait_again() {
+        shutdown();
+        TEST_FAKE_MAKER.set(true);
+        TEST_HIDE_WAITS.set(0);
         let (tx, rx) = std::sync::mpsc::channel();
         MAKING.with(|m| {
             *m.borrow_mut() = Some(Making {
@@ -492,15 +533,13 @@ mod tests {
         taskbar_created(std::ptr::null_mut());
         tx.send(Err(io::Error::from(io::ErrorKind::TimedOut)))
             .unwrap();
-        take_made(Duration::ZERO);
-        assert!(
-            !wait_for_hide_attempt(),
-            "the restart retry must be asynchronous"
+        hide_to_tray(std::ptr::null_mut());
+        assert_eq!(
+            TEST_HIDE_WAITS.get(),
+            0,
+            "the consuming hide does not wait again"
         );
-        assert!(
-            wait_for_hide_attempt(),
-            "only the immediate retry skips the wait"
-        );
+        TEST_FAKE_MAKER.set(false);
         shutdown();
     }
 
