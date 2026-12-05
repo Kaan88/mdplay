@@ -48,8 +48,9 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 window could not be made; `shutdown` calls `mdp_ui_shutdown` and then `mdp_host_shutdown` (releases
 the cached compiled title-format scripts). `activate`, `hide`, `is_visible`, the status bar override
 and `show_now_playing` forward to Rust. `hide` hides the window to the notification area icon
-(D-110, "The notification area icon" below). `mdp_host_main_icon` reads foobar2000's main icon to
-RGBA for it (`icon_rgba` in `pure.h`). `query_capability` answers no to everything.
+(D-110). `mdp_host_main_icon` returns an owned Win32 icon handle to the tray maker.
+See [The notification area icon](#the-notification-area-icon). `query_capability` answers
+no to each query.
 
 `host.cpp` holds the wrappers. Every `mdp_host_*` runs under `MDP_TRY`/`MDP_CATCH`: a C++ exception
 is reported with `console::complain` and the function returns a safe default (D-007). Compiled
@@ -207,7 +208,9 @@ spectrum sends its band, not the whole frame clipped, D-043). `WM_ERASEBKGND` is
 `dirty` says whether a repaint is needed; `sync_window` invalidates the window when it is set.
 The painter's font family list is fixed in the shared crate ("Segoe UI Variable Text, Segoe UI,
 Inter, ..."), so Segoe UI wins over Inter;
-changing that is a change in the shared repo.
+changing that is a change in the shared repo. The component and mockup use Swash for glyph
+coverage by opting out of the toolkit's DirectWrite rasteriser on their painters (D-151).
+Font enumeration still uses fontique's Windows backend, and GDI presents the software bitmap.
 The first text in a process costs 18–21 ms, nearly all DirectWrite building its system font
 collection, which the process shares (fontique's own context stays per thread): `warm.rs` makes
 that first lookup on a short-lived worker started first in `win::create`, a throwaway `Gfx`
@@ -301,7 +304,8 @@ prototype.
   `Form::context_menu` for the row's or picker's hex edit actions (D-056). A shared
   `Cascade` draws them above the form, takes presses and keys first, and dispatches through
   `Form::apply_context_action`; Escape or an outside press closes only the edit menu.
-  The host supplies the English `EditLabels` on this pin, whose form has no label setter.
+  `look::form` configures the English words through `Form::set_edit_labels`, which gives them
+  to both the form's text rows and the picker hex menu (D-153).
   Its number rows (`look::DRAGGABLE`) are dragged by their value (D-047): a move goes to
   `pointer_motion` with the mouse message's Shift and Ctrl (`pointer_with` for a number), each
   step a `Changed`; `Form::pointer_cursor_at` at `last_pointer` gives resize over a draggable
@@ -319,9 +323,11 @@ prototype.
   the chosen accent. Leave is not forwarded to the
   open picker, so a held square or strip cannot jump to an edge. Which stop has the keyboard
   is the form's answer, `Form::picker_focus` (D-090): the hex caret blinks only on `Hex`, and
-  Space counts as an explicit Apply only on `Apply`. The press, release and key routes share
-  one transition handler; a press held on Apply (for the unchanged-colour Apply case) does
-  not outlive an open or a close.
+  Space activates Apply when that button has focus. After press, release and key, mdplay
+  reads `Form::take_colour_applied`. An explicit Apply with an unchanged hex reports a
+  redraw, so mdplay selects Custom from the row's existing colour. A changed colour follows
+  the ordinary form change path and saves once (D-153). The focused hex field uses the
+  toolkit's accent outline and inner glow (D-151).
 - **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
   (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
   foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
@@ -1592,7 +1598,7 @@ foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
 
 ## The visualizer
 
-D-141 to D-149 (D-040's look and motion stand as its default style). The analysis is
+D-141 to D-150 and D-157 to D-158. D-040 supplies the default look and motion. The analysis is
 `ui-rs/src/vispro/` (pure); the pane is `spectrum.rs` (the levels and their motion),
 `spectrum/view.rs` (the views), `spectrum/spectrogram.rs`, `spectrum/settings.rs`; the window's
 side is `ui/vis.rs` (when it reads and paints) and `ui/vismenu.rs` (its menu and hover); the
@@ -1719,37 +1725,34 @@ the title is empty; read on events only.
 
 ## The notification area icon
 
-`tray.rs` is pure: the look's choices (`WindowClose`, `TrayShow`), whether the icon is wanted
-(`icon_wanted`: always, or while the window is hidden to it), what a click, a middle click and each
-menu item do (`TrayAction`), the menu (`menu`), the tooltip (`tooltip`) and mdplay's own icon for a
-foobar2000 that gives none. It also decides, for `win.rs` to do (D-114): what the window does about
-the icon (`icon_step`: make, drop, give, nothing, or show a hidden window that can have no icon),
-whether a refused icon may be asked for again (`may_try`: after `RETRY_AFTER`, 10 s, or when
-Explorer starts), how hiding goes (`hide_plan`: hide, make and wait, or minimize), whether a window
-the system minimized hides (`minimized_hides`), what close does (`close_route`), what foobar2000's
-`activate` does (`activate_step`), and the click that a double click repeats (`ClickGate`, within
-the system's double click time).
+`tray.rs` holds the look's choices (`WindowClose`, `TrayShow`), the tray's status and the
+window action for that status, the menu, tooltip and fallback accent icon. `ClickGate`
+suppresses the repeated click within the shell's double-click interval.
 
-`win/notify_icon.rs` holds the toolkit's `mdshared_ui::tray::Tray` while it is wanted. It is made
-on a thread of its own (`mdplay-tray-make`; foobar2000's icon is read before, on the main thread),
-whose answer comes back as `WM_TRAY` `MADE`: the shell can hang on `NIM_ADD`, and the toolkit's
-`Tray::new` waits for it. A refusal is remembered and said on the console once. Dropped icons are
-dropped on a thread too (their drop waits for `NIM_DELETE`); every such thread is joined at
-shutdown. `sync` (from every `sync_window`) does `icon_step` and gives a changed tooltip
-(`App::tray_tip`, read with the title on events, D-111) or menu (on a change of playing, paused or
-visible); `hide_to_tray` hides when the icon is up, else starts one and waits for it up to a second,
-else minimizes; `restore` shows the window (`SW_SHOWNOACTIVATE` off screen in a test); `message`
-runs on `WM_TRAY`: events (`wParam` 0), ready (1, posted once by `init`, so a first icon is made
-after it), made (2), minimized (3). mdplay's window registers `TaskbarCreated`, lets it through
-`ChangeWindowMessageFilterEx` (an elevated foobar2000), and on it drops the icon and makes a new
-one, not trusting the toolkit's own re-add, whose failure nobody hears; refused while hidden, the
-window comes back. `WM_CLOSE` and `SC_MINIMIZE` decide from `WINDOW_LOOK`, the look's choices as the
-last `sync_window` read them, never from the app, which a re-entrant close finds borrowed.
-`WM_SIZE` `SIZE_MINIMIZED` (Win+M, Win+Down) posts `MINIMIZED`, which hides when minimize hides and
-an icon can be had. foobar2000's `hide` always hides, its `activate` shows a hidden window again.
-The icon's own window procedure and menu are the toolkit's (D-112). The window title's and the
-tooltip's scripts are compiled in slots of their own in the shim (`mdp_host_format_own`), so the
-Look dialog's drafts never evict a column's script from the shared cache.
+`win/notify_icon.rs` owns the toolkit's `Tray` on the main thread. The shim loads the
+foobar2000 icon there and transfers the owned `HICON` to mdplay's maker thread. The toolkit
+copies it in `Tray::from_hicon` and mdplay releases the original. If the host gives no icon,
+the maker calls `Tray::new_within` with the fallback image. Both initial shell waits are
+bounded at one second. The maker posts its result to the window so ordinary window events
+can return promptly. A request to hide can wait up to a second for that result, then
+minimizes if the icon is unavailable. Dropping an icon can wait on the toolkit's worker,
+so mdplay drops it off the main thread during normal use and joins its own workers at shutdown.
+
+The toolkit handles Explorer's `TaskbarCreated` while it owns a tray. It tries to add the icon
+again and then to update an existing shell entry. If both fail, it wakes mdplay. `WM_TRAY`
+reads `Tray::is_shown`, drops a lost tray and restores a window hidden to it. A refusal
+starts a 10 s delay before the next event can retry. mdplay's own `TaskbarCreated`
+handler retries immediately when the tray is missing. During creation it records the broadcast
+on the pending attempt. If that attempt fails, the next sync retries immediately once (D-155).
+A shell that never answers can keep a timed-out toolkit thread alive until the process exits
+(D-152).
+
+The tooltip and menu are sent when they change. The toolkit's native popup handles updates
+during its modal menu loop, including closing the popup before finishing a drop. Title and
+tooltip scripts have dedicated compilation slots in the shim (`mdp_host_format_own`, D-111).
+`WM_CLOSE` and `SC_MINIMIZE` read the settings cached in `WINDOW_LOOK`. A system minimize
+observed in `WM_SIZE` posts `MINIMIZED` so mdplay can hide after Windows finishes minimizing.
+foobar2000's `hide` and `activate` go through the same window routing.
 
 Windows 11 may keep an icon it accepted in the taskbar's overflow (`^`), out of sight. The window
 is still never lost: starting foobar2000 again calls `activate`, which brings it back.

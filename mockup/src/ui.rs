@@ -525,7 +525,12 @@ impl App {
 
     pub fn new(scale: f32, w_px: u32, h_px: u32) -> App {
         let mut app = App {
-            gfx: Gfx::new(),
+            gfx: {
+                let mut gfx = Gfx::new();
+                // Keep mdplay's Swash glyphs across the toolkit's Windows default change.
+                gfx.set_directwrite(false);
+                gfx
+            },
             bmp: Bitmap::new(1, 1),
             scale,
             w: 0.0,

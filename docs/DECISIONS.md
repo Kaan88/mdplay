@@ -3557,7 +3557,153 @@ it measures is the reads, the analysis on the worker and the frames), a 144 Hz d
 Would change it: the owner finding 2.3% of a core while playing too much (then 30 analyses a
 second, or 4096 points, each about half; or a faster FFT, D-141).
 
-## D-151. Retire obsolete tap runs, keep the first samples, and use the window's monitor
+## D-151. Move the toolkit pin and keep Swash glyph rasterization
+
+**2026-12-05.** Updates the pin in D-005 and D-090. Keeps the software painting choice in
+D-019. `ui-rs/` and `mockup/` move from `1fe58d6` to `487c9bf8`, 868 commits.
+The Windows build of the toolkit defaults to DirectWrite glyph coverage since `a6101d71`.
+The component and mockup each select Swash on their own painter with `Gfx::set_directwrite`.
+Fontique still uses DirectWrite for font discovery. The interface is composed into a bitmap
+and presented with GDI. The import check found GDI, DWM and DirectWrite among its graphics APIs.
+
+With the new pin held constant, switching on DirectWrite changed pixels in all 256 shots.
+With Swash selected, 254 shots match main pixel for pixel. `look-colour-keys` and
+`look-picker-edit-menu` show the toolkit's new hex-field focus outline and inner glow
+(`01046bb3`, `26494fae`). The two changes are confined to the hex field and were viewed.
+The downstream pin adopts that focus style. The existing Look field and general interface
+typography remain on Swash. Wine and owner visual approval are pending.
+
+No deprecation warning was emitted by either workspace under release Clippy with warnings
+denied. The pin upgrades transitive `notify` from 8.2.1 to 9.0.0 and adds the toolkit's
+`unicode-normalization`, `tinyvec` and `xxhash-rust` packages to each lockfile.
+Existing locked Windows crates supply the DirectWrite API used by the toolkit.
+The optional access, host, widget undo and shadow controls were reviewed and left at
+their existing settings.
+
+## D-152. Use the toolkit's native tray icon, timeout and recovery report
+
+**2026-12-05.** Replaces the RGBA bridge in D-110 and the unconditional drop and re-add
+on `TaskbarCreated` in D-114. The tray's revised popup loop also supersedes the backend
+described in D-112. `mdp_host_main_icon` now returns an owned `HICON`, copied by
+`Tray::from_hicon` and released by mdplay. The fallback accent icon uses
+`Tray::new_within`. Both wait one second on mdplay's existing maker worker, which is
+still needed to keep regular window events unblocked. Hiding can wait up to a second.
+A shell that never answers can keep its timed-out toolkit worker alive until process exit.
+
+The toolkit attempts to recover the icon on Explorer restart. On its wake, mdplay reads
+`is_shown`, drops a lost tray and restores a window that depended on it. Refused creation
+and a reported loss both start the 10 s retry delay. A later `TaskbarCreated` can retry
+immediately when the tray is missing. The double-click gate still acts once.
+
+An off-screen foobar2000 fixture on a private desktop accepted the icon and opened its
+native context menu. Posted Play and Stop changed the tooltip while the menu stayed open.
+The private taskbar recorded the update from `NIM_MODIFY`. Posted `TaskbarCreated` and
+a simulated shell refusal exercised re-add, the retry delay and restoration. Two icon
+clicks dispatched one hide. Escape dismissed the menu and the testbed shut down cleanly.
+A separate probe exited cleanly from the stopped testbed with its menu still open.
+An earlier run needed forced cleanup. Live Explorer restart and a hung Explorer remain
+unverified.
+
+## D-153. Let the Look form supply edit labels and explicit Apply
+
+**2026-12-05.** Replaces the local Apply-press tracker left by D-090 and the edit-menu label
+rewrite described in D-056. The Look form receives English labels through `set_edit_labels`
+and returns them for its rows and the picker's hex field. The form reports Apply, Enter
+and Space on Apply through `take_colour_applied`, including a choice of the existing hex.
+The ordinary outcome still saves a changed draft on an outside press (D-075). Cancel
+and Escape discard the draft.
+
+The Rust suite covers both edit menus, unchanged Apply by mouse and keyboard, changed
+draft dismissal, and Cancel and Escape. The two changed shots are the toolkit's focus
+treatment documented in D-151.
+
+## D-154. Move the component's direct Windows bindings to 0.61.2
+
+**2026-12-05.** Updates the version used by the Windows bindings in D-148 and the
+OLE file-drop bridge in D-051. [Dependabot PR #1](https://github.com/Kaan88/mdplay/pull/1) proposed the version bump.
+`Win32_System_Com_StructuredStorage` supplies the bindings for the existing
+`STGMEDIUM` and `ReleaseStgMedium` uses. One lockfile edge switches from 0.59.0
+to 0.61.2. Both packages were already present.
+
+With the toolkit and Look and tray changes held constant, the x64 release DLL was
+6,158,336 bytes before and after. The import table now names `combase.dll`
+for `CoCreateFreeThreadedMarshaler` and `CoTaskMemFree` instead of sourcing those
+symbols from `ole32.dll`. The latter is still imported for the other OLE calls.
+The component passes the static-CRT import check and starts in Windows foobar2000.
+
+## D-155. Remember an Explorer restart during tray creation
+
+**2026-12-05.** Refines D-152's `TaskbarCreated` handling. The window records the
+broadcast on the pending attempt when the toolkit has yet to hand mdplay a tray.
+A successful attempt consumes that record. A refusal or timeout consumes it and clears
+the backoff, so the normal tray sync can retry once immediately if the icon is still
+wanted. A second failure follows the 10 s rule. Several broadcasts during the same
+attempt share a single retry.
+
+Both regression tests fail with the former Making policy restored. In the private
+off-screen taskbar fixture, a posted `TaskbarCreated` during a held first `NIM_ADD`
+led to a successful replacement within 41 ms of refusing the first add. The preceding
+DLL sent only the initial add. Live Explorer logon and restart are unverified.
+
+## D-156. Price the D-151 pin increase and repeat the idle measurements
+
+**2026-12-05.** Adds the package price for D-151 and repeats the idle comparison in
+the pin's state report. Main (`f784805`) and the original pin branch (`137151d`)
+were rebuilt in Release x64 with Rust 1.100.0, fat LTO and MSVC linker maps. The DLLs
+matched the original sizes of 5,624,832 and 6,158,336 bytes. The D-155 review build is
+also 6,158,336 bytes.
+
+| On-disk section | Increase in bytes |
+|---|---:|
+| `.text` | 371,712 |
+| `.rdata` | 155,648 |
+| `.pdata` | 6,144 |
+| Total | 533,504 |
+
+The next table estimates linked text by the interval between adjacent function
+addresses in the linker maps, with the owning package inferred from the symbol name.
+It includes alignment and code inlined into those functions. Read-only data and
+unwind metadata do not have a reliable package attribution from these maps.
+
+| Package or group | Estimated text increase in bytes |
+|---|---:|
+| `mdshared-ui` | 257,056 |
+| `parley` | 33,536 |
+| `mdshared-text` | 31,584 |
+| Rust `core` | 30,176 |
+| Rust `alloc` | 7,483 |
+| `hashbrown` | 6,816 |
+| `swash` | 1,552 |
+| `zeno` | 1,296 |
+| `windows-core` | 976 |
+| `windows` | 832 |
+| `unicode-normalization` | 640 |
+| `tinyvec` | 528 |
+| `mdshared-app` | 0 |
+| `notify`, `xxhash-rust` | No separately named retained text |
+| Remaining named and unassigned text, net | -763 |
+
+Within `mdshared-ui`, the largest estimated increases are `menu` (93,216 bytes),
+`settings` (47,408), `submenu` (43,856) and `textfield` (40,816). The tray added
+11,968 bytes of named text. DirectWrite-related code is present in the linked image.
+The map attributes an estimated 12,176 additional bytes to function names containing
+DirectWrite or `DWriteCreateFactory` across packages.
+
+Both DLLs were run in identically seeded testbeds without playback, off-screen.
+The process CPU times below are in ms over 45 s per state. The minimized state was
+checked with `IsIconic`.
+
+| Run | Main stopped | Main minimized | Reviewed branch stopped | Reviewed branch minimized |
+|---|---:|---:|---:|---:|
+| 1 | 0 | 0 | 0 | 0 |
+| 2 | 0 | 0 | 15.625 | 0 |
+| 3 | 15.625 | 0 | 0 | 0 |
+
+Each build had one stopped sample at one processor-accounting tick and three minimized
+samples at zero. These runs show no repeatable idle increase from the branch.
+
+
+## D-157. Retire obsolete tap runs, keep the first samples, and use the window's monitor
 
 **2026-12-05.** Amends the read and capture policy in D-144 and D-149. The visible pane tells
 the shim its requested source before playback starts. The playback-start hook opens the
@@ -3595,9 +3741,9 @@ the fix, the first and gapless bursts were read at 0.125 s and the rebuilt clock
 and frame samples. Physical multi-monitor, high-rate multichannel output and Wine remain
 to be checked.
 
-## D-152. Size tap storage from the audio format and the device queue
+## D-158. Size tap storage from the audio format and the device queue
 
-**2026-12-05.** Replaces the fixed tap ring in D-151. Each capture starts with the output's
+**2026-12-05.** Replaces the fixed tap ring in D-157. Each capture starts with the output's
 configured buffer duration plus 750 ms of headroom, converted to frames at the rate of the
 first decoded chunk and multiplied by its channel count. The main thread arms capture without allocating
 PCM storage. A higher-throughput format publishes a new FIFO section. If more PCM is queued
@@ -3614,3 +3760,26 @@ uses contiguous conversions on either side of a wrap. One tap still owns the wri
 The native visualizer allocates its UI scratch PCM at first read. The monitor's DWM phase is
 queried once visualizer frames run and the pane reuses layout bounds during a frame. Startup
 timing can report separate window, app construction, clock, drop target and window sync costs.
+
+## D-159. Compare startup timings in the same Windows launch context
+
+**2026-12-05.** The visualizer merge keeps the toolkit pin, Swash, Look and tray
+changes from D-151 to D-156 and the visualizer changes from D-157 and D-158. The
+shim suite keeps the tap regressions. The removed icon pixel test covered the
+RGBA conversion retired by the tray change.
+
+Both historical `ui_init` readings use the shim line described in CODE. The
+pin migration logged 10.27–12.36 ms on `f784805` with an empty playlist, and the
+visualizer review logged 72.22–127.95 ms with two saved items. Repeating both
+original DLLs under both Windows launch contexts with the same two-item
+playlist reproduced the timing split. Each DLL was fast under the normal
+account and slow in the managed sandbox. The split follows the launch context.
+
+A disposable `f904c6a` probe timed `Gfx::new` separately. Its 0.32–0.79 ms
+normal-account range and 66.99–122.88 ms sandbox range account for most of the
+split. The probe did not time the constructor's system calls individually. Its
+normal-account `ui_init` plus first paint exceeded 50 ms once in three runs.
+The full span to the first blit exceeded 50 ms twice. D-046 distinguishes the
+component's main-thread work from this wall span, which includes the interval
+between the shim returning and foobar2000 running the first paint. No startup
+code changed in the merge.

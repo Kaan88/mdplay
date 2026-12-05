@@ -1596,28 +1596,6 @@ static void check_tap_stop_during_write() {
     CHECK(written.load() && capture.sample_capacity() == 0 && capture.front() == nullptr);
 }
 
-static void check_icon_rgba() {
-    // Alpha kept, the bytes turned from BGRA to RGBA.
-    const uint8_t with_alpha[8] = {1, 2, 3, 128, 4, 5, 6, 0};
-    uint8_t out[8] = {};
-    CHECK(icon_rgba(with_alpha, nullptr, 2, out));
-    CHECK(out[0] == 3 && out[1] == 2 && out[2] == 1 && out[3] == 128);
-    CHECK(out[4] == 6 && out[7] == 0);
-    // No alpha anywhere: the mask's white is transparent, its black opaque.
-    const uint8_t no_alpha[8] = {1, 2, 3, 0, 4, 5, 6, 0};
-    const uint8_t mask[8] = {255, 255, 255, 0, 0, 0, 0, 0};
-    CHECK(icon_rgba(no_alpha, mask, 2, out));
-    CHECK(out[3] == 0 && out[7] == 255);
-    // No alpha and no mask: opaque.
-    CHECK(icon_rgba(no_alpha, nullptr, 2, out));
-    CHECK(out[3] == 255 && out[7] == 255);
-    // Faults write nothing.
-    uint8_t keep[4] = {9, 9, 9, 9};
-    CHECK(!icon_rgba(nullptr, nullptr, 1, keep));
-    CHECK(!icon_rgba(with_alpha, nullptr, 0, keep));
-    CHECK(keep[0] == 9);
-}
-
 // ---- editing the playlist (D-085) ----
 static void check_select_playlist_mode() {
     constexpr size_t no_playlist = std::numeric_limits<size_t>::max();
@@ -1794,7 +1772,6 @@ int main() {
     check_opaque_decide();
     check_cfg_listeners();
     check_theme_cycle();
-    check_icon_rgba();
     check_select_playlist_mode();
     check_remove_plan();
     check_paste_at();

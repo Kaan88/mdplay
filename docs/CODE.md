@@ -33,15 +33,15 @@ The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
 |---|---|
 | Rust | 1.99.1, `x86_64-pc-windows-msvc` (`README.md`, and `RUST_TOOLCHAIN` in `.github/workflows/ci.yml`). There is no `rust-toolchain` file: the installed toolchain is used, and this checkout has 1.99.1. |
 | Rust edition | 2024 (`ui-rs/Cargo.toml`). |
-| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app`, `rev = 1fe58d6870485f71e969d47f60e77c8606ebc405` on `Kaan88/markdown-shared-rs`, all at the same commit (D-005): shared `main` of 2026-11-29 (PR #88), with `textfield::FieldInput`, the palette's and the settings forms' pointer routes and `cancel` (D-053), the colour picker's `Form::picker_focus` and the menus' radio mark (D-090); `mockup/` pins the same. A local `[patch]` in a repository-root `.cargo/config.toml` (ignored by git) can stand in for an unpushed shared branch while both sides are built; none is in use. |
-| windows-sys | 0.59, features: Foundation, Dwm, Gdi, LibraryLoader, HiDpi, KeyboardAndMouse, WindowsAndMessaging. |
+| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app` at `487c9bf8e3386f42340d715db716c1ba932ad6ee` in both workspaces (D-151). mdplay opts out of the default DirectWrite glyph rasteriser. The tray and Look form opt-ins are in D-152 and D-153. |
+| windows-sys | `ui-rs` uses `0.61.2` (D-154). The OLE file-drop bridge enables `Win32_System_Com_StructuredStorage` for its existing medium type and release function. `mockup/` and the toolkit still use `0.59`. |
 | Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
 | Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |
 | C++ | MSVC, Release x64 only. `build.ps1` picks the toolset: `v145` for MSVC 14.5x, else `v143`; `-PlatformToolset` overrides it. |
 | foobar2000 SDK | `component/third_party/foobar2000_sdk` (ignored), put there by `fetch_sdk.ps1`: it keeps an existing copy; else copies from `-From` or the sibling `foobar_plugin` checkout; else downloads `SDK-2026-10-01.7z` (`-Version`) into a fresh temporary folder, checks the archive against a pinned SHA-256 and unpacks it with Windows' own `tar.exe`. `-From none` skips the local copy, so only the download runs; CI does not pass it — `build.ps1` calls the script with no arguments and the default local path does not exist on a runner, so the download is what CI gets. `-Dest` is refused if it exists, is not empty and holds no `foobar2000\SDK\foobar2000_SDK.vcxproj` (a half-made copy must be deleted, or a new `-Dest` given). |
 
-Moving the shared pin is a deliberate step: change both `rev` lines in `ui-rs/Cargo.toml`, build
-mdplay, build the other apps that pin it, and only then commit.
+Move the shared pin in all three dependency lines in each manifest. Review toolkit changes,
+run both mdplay workspaces' checks, compare shots and prepare the toolkit catalogue update.
 
 ## Build
 

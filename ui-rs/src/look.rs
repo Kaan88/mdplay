@@ -14,6 +14,7 @@ use mdshared_app::backdrop::Backdrop;
 use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
 use mdshared_ui::gfx::{Rgb, mix};
 use mdshared_ui::settings::{Form, Row, Style, Value};
+use mdshared_ui::textfield::EditLabels;
 use mdshared_ui::theme::Palette;
 
 /// The stored text's size at most; a longer one is read as far as this.
@@ -1239,6 +1240,7 @@ pub fn form(look: &Look) -> Form {
     let mut f = Form::new("Look", rows)
         .single_page()
         .style(look.form_style());
+    f.set_edit_labels(EditLabels::ENGLISH);
     for &id in &DRAGGABLE {
         f.make_draggable(id);
     }

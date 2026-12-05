@@ -95,6 +95,44 @@ pub fn icon_wanted(show: TrayShow, hidden: bool) -> bool {
     show == TrayShow::Always || hidden
 }
 
+/// The toolkit's reported icon state, or the state of mdplay's pending creation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconStatus {
+    Missing,
+    Making,
+    Shown,
+    Lost,
+}
+
+impl IconStatus {
+    pub fn reported(shown: Option<bool>, making: bool) -> Self {
+        match shown {
+            Some(true) => Self::Shown,
+            Some(false) => Self::Lost,
+            None if making => Self::Making,
+            None => Self::Missing,
+        }
+    }
+
+    /// An existing tray handles Explorer's broadcast itself. A pending attempt may have
+    /// missed it, so give that attempt one immediate retry if it fails.
+    pub fn on_restart(self) -> RestartAction {
+        match self {
+            Self::Missing => RestartAction::RetryNow,
+            Self::Making => RestartAction::RetryOnFailure,
+            Self::Shown | Self::Lost => RestartAction::Toolkit,
+        }
+    }
+}
+
+/// How mdplay responds to `TaskbarCreated` for the current icon status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartAction {
+    RetryNow,
+    RetryOnFailure,
+    Toolkit,
+}
+
 /// What the window does about the icon now, from what the look wants and how the icon stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IconStep {
@@ -104,6 +142,8 @@ pub enum IconStep {
     Make,
     /// Take the icon away.
     Drop,
+    /// The toolkit reported that Explorer could not put the icon back.
+    DropLost,
     /// The icon is up and wanted: give it a changed tooltip or menu.
     Give,
     /// The window is hidden with no icon and none can be made now: show the window again, so it
@@ -111,18 +151,15 @@ pub enum IconStep {
     Restore,
 }
 
-/// [`IconStep`] for the look's `show`, the window `hidden` to the icon, the icon `up`, one
-/// being `making`, and whether the shell may be asked again (`may_try`: no refusal within the
-/// back-off, or Explorer has started since).
-pub fn icon_step(show: TrayShow, hidden: bool, up: bool, making: bool, may_try: bool) -> IconStep {
-    match (icon_wanted(show, hidden), up) {
-        (true, true) => IconStep::Give,
-        (false, true) => IconStep::Drop,
-        (false, false) => IconStep::Nothing,
-        (true, false) if making => IconStep::Nothing,
-        (true, false) if may_try => IconStep::Make,
-        (true, false) if hidden => IconStep::Restore,
-        (true, false) => IconStep::Nothing,
+/// Decide what to do after reading the tray's status, including on a toolkit wake.
+pub fn icon_step(show: TrayShow, hidden: bool, status: IconStatus, may_try: bool) -> IconStep {
+    match (icon_wanted(show, hidden), status) {
+        (_, IconStatus::Lost) => IconStep::DropLost,
+        (true, IconStatus::Shown) => IconStep::Give,
+        (false, IconStatus::Shown) => IconStep::Drop,
+        (true, IconStatus::Missing) if may_try => IconStep::Make,
+        (true, IconStatus::Missing) if hidden => IconStep::Restore,
+        _ => IconStep::Nothing,
     }
 }
 
