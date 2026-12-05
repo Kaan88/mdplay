@@ -186,6 +186,7 @@ unsafe extern "C" {
     fn mdp_host_dui_opaque(on: i32);
     fn mdp_host_dui_owns(wnd: usize) -> i32;
     fn mdp_host_vis_pcm(out: *mut f32, cap: i32, source: i32, info: *mut RawVisPcm) -> i32;
+    fn mdp_host_vis_prepare(source: i32);
     fn mdp_host_vis_close();
 }
 
@@ -620,6 +621,15 @@ pub fn vis_pcm(out: &mut [f32], source: VisSource) -> (Option<VisPcm>, VisPcm) {
 
 /// The visualizer's stream released: foobar2000 stops keeping its data for mdplay, the tap stops
 /// copying.
+pub fn vis_prepare(source: Option<VisSource>) {
+    let source = match source {
+        None => -1,
+        Some(VisSource::AfterDsp) => 0,
+        Some(VisSource::BeforeDsp) => 1,
+    };
+    unsafe { mdp_host_vis_prepare(source) }
+}
+
 pub fn vis_close() {
     unsafe { mdp_host_vis_close() }
 }
@@ -3471,6 +3481,8 @@ pub mod fake {
             frames as i32
         })
     }
+    pub unsafe fn mdp_host_vis_prepare(_source: i32) {}
+
     pub unsafe fn mdp_host_vis_close() {
         with(|h| h.calls.push("vis_close".to_string()));
     }

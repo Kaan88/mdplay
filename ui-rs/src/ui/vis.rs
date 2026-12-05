@@ -323,6 +323,11 @@ impl App {
         self.vis.settings.source
     }
 
+    pub(super) fn vis_prepare(&self) {
+        let visible = !self.editing && self.vis_rect().is_some();
+        host::vis_prepare(visible.then_some(self.vis_source()));
+    }
+
     fn vis_live(&self) -> bool {
         self.st.play.playing && !self.st.play.paused
     }

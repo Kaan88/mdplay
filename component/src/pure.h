@@ -1106,10 +1106,17 @@ struct vis_window {
     bool gap = false;
 };
 inline vis_window vis_plan(bool have, int64_t last_end, double now, uint32_t rate, int64_t lead,
-                           int64_t back, int64_t cap) {
+                           int64_t back, int64_t cap, double begin = -1.0) {
     vis_window w;
     if (rate == 0 || !(now == now) || now < 0 || now > 1e9 || cap <= 0) return w;
     const int64_t now_f = static_cast<int64_t>(now * rate);
+    if (!have && begin >= 0 && begin <= now) {
+        const int64_t start = static_cast<int64_t>(begin * rate);
+        if (now_f - start <= back) {
+            // Catch up from the first frame, returning a prefix if one ABI read cannot hold it.
+            return {start, std::min(now_f - start, cap), true, false};
+        }
+    }
     if (!have || now_f < last_end) {
         w.restart = true;
         w.start = now_f - lead < 0 ? 0 : now_f - lead;
@@ -1121,9 +1128,9 @@ inline vis_window vis_plan(bool have, int64_t last_end, double now, uint32_t rat
     }
     w.frames = now_f - w.start;
     if (w.frames > cap) {
-        w.start = now_f - cap;
+        if (begin < 0 || w.restart || w.gap) w.start = now_f - cap;
         w.frames = cap;
-        if (!w.restart) w.gap = true;
+        if (!w.restart && begin < 0) w.gap = true;
     }
     if (w.frames < 0) w.frames = 0;
     return w;
@@ -1141,6 +1148,34 @@ inline void vis_convert(const T* in, size_t n, double scale, float* out) {
     }
 }
 
+// foobar2000 applies ReplayGain when it opens the playback decoder. A settings edit and an
+// ordinary seek leave that decoder's gain in effect. A restart without a seek notification
+// resets the core stream clock while the track position continues.
+class vis_gain {
+    uint32_t track = 0, seeks = 0;
+    double last_clock = -1.0, scale = 1.0;
+    bool valid = false, restart = false;
+public:
+    void observe(double clock, uint32_t seek) {
+        if (!(clock >= 0)) return;
+        if (seek == seeks && last_clock >= 0 && clock + 0.1 < last_clock) restart = true;
+        last_clock = clock;
+        seeks = seek;
+    }
+    bool restarting() const { return restart; }
+    template <typename Query>
+    double get(uint32_t playing, Query query) {
+        if (!valid || playing != track || restart) {
+            const double gain = query();
+            scale = gain > 0 && gain < 1e6 ? gain : 1.0;
+            track = playing;
+            valid = true;
+            restart = false;
+        }
+        return scale;
+    }
+};
+
 // ---- the tap: audio before the DSP chain (D-149) -------------------------------------------------
 
 // Why a run of the tap's audio began.
@@ -1154,8 +1189,10 @@ enum tap_reason : uint32_t {
 struct tap_head {
     uint32_t epoch = 0;     // the run (changes with each start, track or flush)
     uint32_t reason = 0;    // tap_reason of the run
+    uintptr_t track = 0;    // identity only, never dereferenced by the reader
+    double start = 0;       // seconds of the run before this chunk, including format changes
     uint32_t rate = 0, channels = 0, mask = 0;
-    uint64_t start = 0;     // frames of the run before this chunk
+
     uint32_t frames = 0;
     uint64_t at = 0;        // the ring's sample index of its first sample
     float rg_scale = 1.0f;  // the ReplayGain scale applied before the chain (divided out on reading)
@@ -1165,20 +1202,43 @@ struct tap_head {
 // A ring of the tap's samples and their chunks: one writer (the playback thread), one reader (the
 // main thread). The writer publishes a chunk's head after its samples; the reader takes heads in
 // order. Indices only grow; positions are them modulo the capacities.
+constexpr size_t k_tap_samples = size_t(1) << 23;  // >5 s at 8 channels, 192 kHz
+constexpr size_t k_tap_heads = 4096;
+
+// Only the first active instance owns the writer end. Release in the DSP destructor publishes
+// its last write to the next owner, including the writer's non-atomic state.
+class tap_writer {
+    std::atomic<uint32_t> owner{0};
+public:
+    bool claim(uint32_t id) {
+        uint32_t current = owner.load(std::memory_order_acquire);
+        return current == id || (current == 0 && owner.compare_exchange_strong(current, id));
+    }
+    bool owns(uint32_t id) const { return owner.load(std::memory_order_acquire) == id; }
+    void release(uint32_t id) {
+        owner.compare_exchange_strong(id, 0, std::memory_order_release, std::memory_order_relaxed);
+    }
+};
+
 struct tap_ring {
+private:
+    std::atomic<bool> published{false};
+public:
     std::vector<float> samples;
     std::vector<tap_head> heads;
     std::atomic<uint64_t> s_write{0}, s_read{0};
     std::atomic<uint64_t> h_write{0}, h_read{0};
     bool dropped = false;  // writer's: a chunk was dropped since the last written
 
-    void reset_storage(size_t sample_cap, size_t head_cap) {
-        samples.assign(sample_cap, 0.0f);
-        heads.assign(head_cap, tap_head{});
-        s_write = s_read = h_write = h_read = 0;
-        dropped = false;
+    void provision(size_t sample_cap, size_t head_cap) {
+        // The main thread provisions once. Until publication, the writer cannot touch storage,
+        // including on allocation failure. The arrays never move after publication.
+        if (ready() || sample_cap == 0 || head_cap == 0) return;
+        samples.resize(sample_cap);
+        heads.resize(head_cap);
+        published.store(true, std::memory_order_release);
     }
-    bool ready() const { return !samples.empty() && !heads.empty(); }
+    bool ready() const { return published.load(std::memory_order_acquire); }
 
     // The writer: a chunk of `frames` interleaved frames copied in, or dropped (and the next marked
     // a gap) when there is no room. `in` is only read.
@@ -1219,8 +1279,18 @@ struct tap_ring {
     }
     // Everything written so far dropped (a stop, a reader that was away).
     void drain() {
-        s_read.store(s_write.load(std::memory_order_acquire), std::memory_order_release);
-        h_read.store(h_write.load(std::memory_order_acquire), std::memory_order_release);
+        // Use one published head boundary for both indices. A writer may publish another
+        // chunk between these stores, and that chunk must remain readable.
+        const uint64_t end = h_write.load(std::memory_order_acquire);
+        if (end == h_read.load(std::memory_order_relaxed)) return;
+        const tap_head& last = heads[(end - 1) % heads.size()];
+        s_read.store(last.at + static_cast<uint64_t>(last.frames) * last.channels, std::memory_order_release);
+        h_read.store(end, std::memory_order_release);
+    }
+    const tap_head* back() const {
+        const uint64_t end = h_write.load(std::memory_order_acquire);
+        if (end == h_read.load(std::memory_order_relaxed)) return nullptr;
+        return &heads[(end - 1) % heads.size()];
     }
     float at(uint64_t i) const { return samples[i % samples.size()]; }
 };
@@ -1237,19 +1307,20 @@ struct tap_clock {
 
 // Whether the run of `h` can be taken up now, given the main thread's counts of seeks and new
 // tracks and the last seek's target; sets the clock's base when it can.
-inline bool tap_adopt(tap_clock& c, const tap_head& h, uint32_t seeks, uint32_t tracks, double seek_to) {
+inline bool tap_adopt(tap_clock& c, const tap_head& h, uint32_t seeks, uint32_t tracks, double seek_to, double start_at = 0.0) {
     if (c.have && c.epoch == h.epoch) return true;
     bool ok = false;
     double base = 0;
     if (!c.have) {
         // The first run seen: a flush's from the last seek, a start's or a track's from 0.
         ok = true;
-        base = h.reason == k_tap_flush ? seek_to : 0.0;
+        base = h.reason == k_tap_flush ? seek_to : h.reason == k_tap_start ? start_at : 0.0;
     } else if (h.reason == k_tap_flush) {
         ok = seeks != c.seeks;
         base = seek_to;
     } else {
-        ok = tracks != c.tracks;
+        ok = tracks != c.tracks || h.reason == k_tap_start;
+        base = h.reason == k_tap_start ? start_at : 0.0;
     }
     if (!ok) return false;
     c.have = true;
@@ -1260,10 +1331,31 @@ inline bool tap_adopt(tap_clock& c, const tap_head& h, uint32_t seeks, uint32_t 
     return true;
 }
 
+enum class tap_action { discard, wait, play, anchor };
+
+// Take stale audio out of the way before testing whether the front chunk has been heard.
+// The newest flush supersedes older ones, and its audio waits for the seek notification.
+inline tap_action tap_route(const tap_clock& c, const tap_head& h, uintptr_t track,
+                            uint32_t tracks, uint32_t seeks, uint32_t flush) {
+    const bool track_changed = c.tracks != tracks;
+    const bool seek_pending = !track_changed && c.seeks != seeks;
+    if (seek_pending && flush != 0 && h.epoch < flush) return tap_action::discard;
+    if ((track_changed || seek_pending) && c.have && h.epoch == c.epoch) return tap_action::discard;
+    if (h.track != track) return track_changed ? tap_action::discard : tap_action::wait;
+    if (c.have && c.epoch == h.epoch) return tap_action::play;
+    if (seek_pending && (h.reason != k_tap_flush || h.epoch != flush)) return tap_action::discard;
+    if (h.reason == k_tap_flush && !seek_pending && !track_changed) return tap_action::wait;
+    return tap_action::anchor;
+}
+
+inline double tap_rebuild_base(double position, double queued, double run_end) {
+    return std::max(0.0, position + queued - run_end);
+}
+
 // How many frames of `h`, from frame `from`, are heard at track time `now` under clock `c`.
 inline uint32_t tap_heard(const tap_clock& c, const tap_head& h, uint32_t from, double now) {
     if (h.rate == 0 || from >= h.frames) return 0;
-    const double t0 = c.base + static_cast<double>(h.start + from) / h.rate;
+    const double t0 = c.base + (h.start + static_cast<double>(from) / h.rate);
     if (now <= t0) return 0;
     const double n = (now - t0) * h.rate;
     const uint32_t left = h.frames - from;

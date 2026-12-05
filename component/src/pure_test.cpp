@@ -1323,7 +1323,7 @@ static void check_tap() {
                               1e-300, -1.0, 0.123456789012345678};
     const std::vector<double> before = in;
     tap_ring ring;
-    ring.reset_storage(16, 4);
+    ring.provision(16, 4);
     tap_head h;
     h.epoch = 1;
     h.rate = 48000;
@@ -1339,7 +1339,7 @@ static void check_tap() {
     ring.take(*f, 3, 1);
     CHECK(ring.front() == nullptr);
     std::vector<double> six(12, 0.75);
-    h.start = 4;
+    h.start = 4.0 / h.rate;
     CHECK(ring.write(six.data(), 6, h));  // samples 8..19: past the end of 16
     f = ring.front();
     CHECK(f && f->at == 8 && ring.at(f->at + 11) == 0.75f);
@@ -1382,6 +1382,113 @@ static void check_tap() {
     CHECK(c.base == 0.0);
     tap_head none;
     CHECK(tap_heard(c, none, 0, 5.0) == 0);  // no rate
+}
+
+static void check_tap_regressions() {
+    // A seek must get past the unheard suffix of a partially read chunk from the old run.
+    tap_clock clock;
+    tap_head old;
+    old.track = 10;
+    old.epoch = 20;
+    old.reason = k_tap_start;
+    old.rate = 1000;
+    old.frames = 1000;
+    old.start = 60.0;
+    CHECK(tap_adopt(clock, old, 0, 1, 0));
+    CHECK(tap_heard(clock, old, 100, 10.0) == 0);
+    CHECK(tap_route(clock, old, 10, 1, 1, 21) == tap_action::discard);
+    auto seek = old;
+    seek.epoch = 21;
+    seek.reason = k_tap_flush;
+    seek.start = 0;
+    CHECK(tap_route(clock, seek, 10, 1, 0, 21) == tap_action::wait);
+    CHECK(tap_route(clock, seek, 10, 1, 1, 21) == tap_action::anchor);
+    CHECK(tap_adopt(clock, seek, 1, 1, 10.0));
+    CHECK(tap_heard(clock, seek, 0, 10.25) == 250);
+    CHECK(tap_route(clock, seek, 10, 1, 2, 22) == tap_action::discard);
+
+    // Upcoming gapless samples wait for their own track, then replace the stale front.
+    auto gapless = seek;
+    gapless.epoch = 23;
+    gapless.track = 11;
+    gapless.reason = k_tap_track;
+    CHECK(tap_route(clock, gapless, 10, 1, 1, 21) == tap_action::wait);
+    CHECK(tap_route(clock, seek, 11, 2, 1, 21) == tap_action::discard);
+    CHECK(tap_route(clock, gapless, 11, 2, 1, 21) == tap_action::anchor);
+    CHECK(tap_adopt(clock, gapless, 1, 2, 10.0));
+    CHECK(clock.base == 0);
+    CHECK(tap_heard(clock, gapless, 0, 0.25) == 250);
+
+    // The first copied frame of a mid-track chain rebuild is still in the output buffer.
+    auto rebuild = gapless;
+    rebuild.epoch = 24;
+    rebuild.reason = k_tap_start;
+    CHECK(tap_route(clock, rebuild, 11, 2, 1, 21) == tap_action::anchor);
+    const double base = tap_rebuild_base(45.0, 2.5, 1.0);
+    CHECK(tap_adopt(clock, rebuild, 1, 2, 10.0, base));
+    CHECK(clock.base == 46.5);
+    CHECK(tap_heard(clock, rebuild, 0, 45.25) == 0);
+    CHECK(tap_heard(clock, rebuild, 0, 46.75) == 250);
+
+    // A delayed first read catches up from the track boundary over several ABI calls.
+    const auto first = vis_plan(false, 0, 11.25, 48000, 9600, 120000, 8000, 10.0);
+    CHECK(first.start == 480000 && first.frames == 8000 && !first.gap);
+    const auto next = vis_plan(true, first.start + first.frames, 11.25, 48000, 9600, 120000, 8000, 10.0);
+    CHECK(next.start == 488000);
+
+    // A write before release publication must never touch the backing arrays. After
+    // publication, another prepare with a different size cannot touch unread storage.
+    tap_ring ring;
+    // Model a main thread partway through provisioning.
+    ring.samples.resize(32);
+    ring.heads.resize(2);
+    const double value = 0.25;
+    old.channels = 1;
+    CHECK(!ring.write(&value, 1, old));
+    ring.provision(32, 2);
+    CHECK(ring.write(&value, 1, old));
+    ring.provision(1, 1);
+    CHECK(ring.front() && ring.at(ring.front()->at) == 0.25f);
+
+    tap_writer writer;
+    CHECK(writer.claim(1));
+    CHECK(writer.claim(1));
+    CHECK(!writer.claim(2));
+    writer.release(2);
+    CHECK(!writer.claim(2));
+    writer.release(1);
+    CHECK(writer.claim(2));
+
+    // A full device buffer of 8-channel 192 kHz audio fits before the reader moves.
+    tap_ring surround;
+    surround.provision(k_tap_samples, k_tap_heads);
+    constexpr uint32_t frames = 192000 / 10;
+    std::vector<float> chunk(frames * 8, 0.5f);
+    tap_head hd;
+    hd.rate = 192000;
+    hd.channels = 8;
+    for (unsigned i = 0; i < 40; ++i) CHECK(surround.write(chunk.data(), frames, hd));
+    CHECK(surround.front() && surround.back() && !surround.back()->gap);
+
+    // The testbed's core kept the old gain through a settings edit and a seek, then
+    // adopted the setting when restarting the same track without a seek notification.
+    vis_gain gain;
+    double configured = 1.0;
+    unsigned reads = 0;
+    auto query = [&] { ++reads; return configured; };
+    gain.observe(3.125, 0);
+    CHECK(gain.get(2, query) == 1.0);
+    configured = 0.5012;
+    gain.observe(8.506, 0);
+    CHECK(gain.get(2, query) == 1.0 && reads == 1);
+    gain.observe(0.025, 1);
+    CHECK(gain.get(2, query) == 1.0 && reads == 1);
+    gain.observe(3.159, 1);
+    gain.observe(0.02, 1);
+    CHECK(gain.restarting());
+    CHECK(gain.get(2, query) == 0.5012 && reads == 2);
+    configured = 0.25;
+    CHECK(gain.get(3, query) == 0.25 && reads == 3);
 }
 
 static void check_icon_rgba() {
@@ -1572,6 +1679,7 @@ int main() {
     check_vis();
     check_vis_plan();
     check_tap();
+    check_tap_regressions();
     check_mm_order();
     check_art();
     check_art_kinds();

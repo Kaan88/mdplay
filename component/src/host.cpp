@@ -1890,9 +1890,9 @@ namespace {
 	public:
 		unsigned get_flags() override {
 			return flag_on_playback_new_track | flag_on_playback_stop | flag_on_playback_pause | flag_on_playback_seek |
-				flag_on_playback_time | flag_on_volume_change | flag_on_playback_dynamic_info_track | flag_on_playback_edited;
+				flag_on_playback_starting | flag_on_playback_time | flag_on_volume_change | flag_on_playback_dynamic_info_track | flag_on_playback_edited;
 		}
-		void on_playback_starting(play_control::t_track_command, bool) override {}
+		void on_playback_starting(play_control::t_track_command, bool) override { mdplay_vis_starting(); }
 		void on_playback_new_track(metadb_handle_ptr t) override { mdplay_vis_new_track(t); mdp_ui_event(MDP_EV_NEW_TRACK, 0); }
 		void on_playback_stop(play_control::t_stop_reason r) override { mdplay_vis_stop(); mdp_ui_event(MDP_EV_STOP, (double)r); }
 		void on_playback_seek(double t) override { mdplay_vis_seek(t); mdp_ui_event(MDP_EV_SEEK, t); }
@@ -1935,7 +1935,10 @@ namespace {
 	class mdplay_order_callback : public playlist_callback_single_impl_base {
 	public:
 		mdplay_order_callback() : playlist_callback_single_impl_base(flag_on_playback_order_changed) {}
-		void on_playback_order_changed(t_size index) override { mdp_ui_event(MDP_EV_ORDER, (double)index); }
+		        void on_playback_order_changed(t_size index) override {
+            mdplay_vis_order(playlist_manager::get()->playback_order_get_name(index));
+            mdp_ui_event(MDP_EV_ORDER, (double)index);
+        }
 	};
 }
 
