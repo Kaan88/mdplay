@@ -8096,6 +8096,24 @@ fn playback_follow_keeps_the_fold_closed_until_show_now_playing() {
 }
 
 #[test]
+fn playback_follow_continues_from_a_visible_folded_header() {
+    let mut a = app();
+    grouped_playlist(160, 40);
+    a.refresh();
+    fold_album_by_click(&mut a, 0);
+    let r = playlist_area(&a);
+    fake::with(|h| h.pl_playing = 5);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(a.playlist.item_rect(r, 5).is_none());
+    assert!(a.playlist.item_rect(r, 79).is_none());
+
+    fake::with(|h| h.pl_playing = 79);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(a.playlist.item_rect(r, 79).is_some());
+    assert!(a.playlist.item_rect(r, 5).is_none());
+}
+
+#[test]
 fn selection_events_tint_a_collapsed_header_and_delete_removes_its_hidden_track() {
     let mut a = app();
     grouped_playlist(12, 4);

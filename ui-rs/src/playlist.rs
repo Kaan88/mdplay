@@ -1456,12 +1456,11 @@ impl Playlist {
         self.map().edge_item(end)
     }
 
-    /// Whether the row of the item that played *before* the playing one now drawn is whole on
-    /// screen: the test a new track's scroll is decided by (D-050). A read that already saw the
-    /// new track still answers for the row the user was watching.
+    /// Whether the previous playing track's visible row, or its enclosing folded header, is
+    /// whole on screen. A read that already saw the new track answers for the old row (D-050).
     pub fn was_playing_visible(&self, rect: Rect) -> bool {
         self.prev_playing
-            .is_some_and(|p| self.item_rect(rect, p).is_some())
+            .is_some_and(|p| p < self.count && self.row_rect(rect, self.map().row_of(p)).is_some())
     }
 
     /// Scrolls the least that brings the playing row whole, as a key's move does: the row that
