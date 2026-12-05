@@ -30,6 +30,7 @@ use windows_sys::core::{GUID, HRESULT};
 
 use crate::HookProc;
 
+mod drag_out;
 mod notify_icon;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -421,7 +422,8 @@ fn drop_effect(files: bool, allowed: u32, blocked: bool) -> u32 {
 
 /// Whether the app would refuse a drop now; with no app there is nothing to drop into.
 fn drag_blocked() -> bool {
-    with_app(|a| a.files_blocked()).unwrap_or(true)
+    // mdplay's own rows on their way out are never dropped back on it as files (D-180).
+    drag_out::running() || with_app(|a| a.files_blocked()).unwrap_or(true)
 }
 
 /// OLE's drop target for mdplay's window (D-051): the only thing Windows tells a drag over the
@@ -2546,6 +2548,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 )
             });
             run_actions();
+            // A row drag off mdplay's own surface goes on out of the window as OLE's (D-180).
+            if wp & 1 != 0 {
+                drag_out::after_move(hwnd, lo_i16(lp), hi_i16(lp));
+            }
             sync_cursor(hwnd);
             Some(0)
         }
@@ -2811,8 +2817,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_CAPTURECHANGED => {
-            // Capture went to another window (Alt+Tab, a dialog): the drag cannot continue.
-            if lp != hwnd as isize {
+            // Capture went to another window (Alt+Tab, a dialog): the drag cannot continue. A
+            // drag out's own loop takes it too, and that ends nothing (D-180).
+            if lp != hwnd as isize && !drag_out::running() {
                 TEST_DOWN.set(false);
                 with_app(|a| a.cancel_drag());
                 sync_cursor(hwnd);

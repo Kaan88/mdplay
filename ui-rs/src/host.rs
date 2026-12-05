@@ -1,6 +1,6 @@
 //! The shim's C ABI (component/src/mdplay_abi.h) as safe wrappers. Main thread only.
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_void};
 
 #[cfg(test)]
 use fake::*;
@@ -53,6 +53,9 @@ unsafe extern "C" {
     fn mdp_host_pl_select_mod(first: i32, count: i32, mode: i32, focus: i32);
     fn mdp_host_pl_remove(crop: i32) -> i32;
     fn mdp_host_pl_copy(cut: i32) -> i32;
+    // Rows dragged out of mdplay (D-180).
+    fn mdp_host_pl_drag_begin(obj: *mut *mut c_void, effects: *mut u32) -> i32;
+    fn mdp_host_pl_drag_done(moved: i32) -> i32;
     fn mdp_host_pl_can_paste() -> i32;
     fn mdp_host_pl_paste() -> i32;
     fn mdp_host_pl_undo(redo: i32) -> i32;
@@ -896,6 +899,24 @@ pub fn pl_copy(cut: bool) -> Edited {
     edited(unsafe { mdp_host_pl_copy(i32::from(cut)) })
 }
 
+/// foobar2000's own data object of the active playlist's selection, for a drag out of mdplay
+/// (D-180), and the drop effects the drag may offer (OLE's `DROPEFFECT` bits). The shim keeps the
+/// object, and the items and their places, until [`pl_drag_done`]. None with nothing selected or
+/// on an error.
+pub fn pl_drag_begin() -> Option<(*mut c_void, u32)> {
+    let mut obj = std::ptr::null_mut();
+    let mut effects = 0u32;
+    let r = unsafe { mdp_host_pl_drag_begin(&mut obj, &mut effects) };
+    (r == 1 && !obj.is_null() && effects != 0).then_some((obj, effects))
+}
+
+/// The drag out ended (D-180). `moved`: its target moved the items, so those still where they were
+/// leave their playlist, one undo step. Done when some were removed, Nothing when none (or not
+/// `moved`), Locked when the playlist now refuses it. The shim forgets the drag either way.
+pub fn pl_drag_done(moved: bool) -> Edited {
+    edited(unsafe { mdp_host_pl_drag_done(i32::from(moved)) })
+}
+
 /// Whether the clipboard holds something foobar2000 can paste as items.
 pub fn pl_can_paste() -> bool {
     unsafe { mdp_host_pl_can_paste() == 1 }
@@ -1650,6 +1671,10 @@ pub mod fake {
         /// Run (outside the fake's own borrow) whenever the clipboard is asked about: a test's
         /// probe of where the read happens.
         pub on_can_paste: Option<fn()>,
+        /// The effects a drag out offers (D-180); 0 is read as copy and move.
+        pub drag_effects: u32,
+        /// A drag out has begun and not ended: the selected items' titles it carries.
+        pub dragged: Option<Vec<String>>,
     }
 
     impl Host {
@@ -2858,6 +2883,42 @@ pub mod fake {
         with(|h| {
             h.calls.push(format!("pl_remove {crop}"));
             h.pl_remove(crop != 0)
+        })
+    }
+    /// A drag out of the fake playlist: its selection, under a stand-in object never read.
+    pub unsafe fn mdp_host_pl_drag_begin(obj: *mut *mut c_void, effects: *mut u32) -> i32 {
+        with(|h| {
+            h.calls.push("pl_drag_begin".into());
+            h.pl_selected.resize(h.pl.len(), false);
+            let picked: Vec<String> =
+                h.pl.iter()
+                    .zip(&h.pl_selected)
+                    .filter(|(_, s)| **s)
+                    .map(|(t, _)| t.clone())
+                    .collect();
+            if picked.is_empty() {
+                return 0;
+            }
+            h.dragged = Some(picked);
+            unsafe {
+                *obj = std::ptr::NonNull::<u8>::dangling().as_ptr().cast();
+                *effects = if h.drag_effects == 0 {
+                    3
+                } else {
+                    h.drag_effects
+                };
+            }
+            1
+        })
+    }
+    /// The drag's end: a move removes the selection as the shim's removal does.
+    pub unsafe fn mdp_host_pl_drag_done(moved: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_drag_done {moved}"));
+            if h.dragged.take().is_none() || moved == 0 {
+                return 0;
+            }
+            h.pl_remove(false)
         })
     }
     pub unsafe fn mdp_host_pl_copy(cut: i32) -> i32 {

@@ -44,6 +44,7 @@ use mdshared_ui::chrome::WinButton;
 use motion::{MenuKey, Moving};
 pub use pledit::{run_edit, with_own_rows};
 pub use plhead::run_sort;
+pub use rowdrag::DragOutEnd;
 
 pub const STATUS_PLAYING: &str = crate::look::DEFAULT_STATUS_SCRIPT;
 pub const STATUS_STOPPED: &str = "Playback stopped.";

@@ -1437,6 +1437,50 @@ static void check_remove_selected() {
     CHECK(pm.calls.empty() && copies == 0);
 }
 
+static void check_remove_dragged() {
+    const size_t none = static_cast<size_t>(-1);
+    struct fake_playlist {
+        std::vector<int> items{10, 11, 12, 13, 14};
+        uint32_t mask = 0;
+        std::vector<std::string> calls;
+        size_t playlist_get_item_count(size_t) { return items.size(); }
+        int playlist_get_item_handle(size_t, size_t i) { return items[i]; }
+        uint32_t playlist_lock_get_filter_mask(size_t) { return mask; }
+        void playlist_undo_backup(size_t) { calls.push_back("backup"); }
+    };
+    std::vector<uint8_t> removed;
+    auto remove = [&](size_t, const std::vector<uint8_t>& m) { removed = m; };
+    // A move: the items carried go, one undo step first.
+    fake_playlist pm;
+    CHECK(remove_dragged(pm, 0, none, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 2);
+    CHECK((pm.calls == std::vector<std::string>{"backup"}));
+    CHECK((removed == std::vector<uint8_t>{0, 1, 0, 1, 0}));
+    // An item no longer at its place (moved, removed, replaced) stays; the rest go.
+    pm = {};
+    removed.clear();
+    pm.items = {10, 13, 12, 11};
+    CHECK(remove_dragged(pm, 0, none, {1, 3, 7}, std::vector<int>{11, 13, 17}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+    pm.items = {10, 11, 12};
+    CHECK(remove_dragged(pm, 0, none, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 1);
+    CHECK((removed == std::vector<uint8_t>{0, 1, 0}));
+    // Locked against removals since the drag began: refused, no undo step.
+    pm = {};
+    removed.clear();
+    pm.mask = 4;
+    CHECK(remove_dragged(pm, 0, none, {0}, std::vector<int>{10}, 4u, remove) == -1);
+    CHECK(pm.calls.empty() && removed.empty());
+    // Another lock bit does not refuse it.
+    pm.mask = 2;
+    CHECK(remove_dragged(pm, 0, none, {0}, std::vector<int>{10}, 4u, remove) == 1);
+    // The playlist gone, or nothing carried: nothing.
+    pm = {};
+    removed.clear();
+    CHECK(remove_dragged(pm, none, none, {0}, std::vector<int>{10}, 4u, remove) == 0);
+    CHECK(remove_dragged(pm, 0, none, {}, std::vector<int>{}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+}
+
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -1476,6 +1520,7 @@ int main() {
     check_paste_at();
     check_queue_marks();
     check_remove_selected();
+    check_remove_dragged();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

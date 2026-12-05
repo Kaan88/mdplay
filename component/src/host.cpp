@@ -972,6 +972,49 @@ MDP_CATCH(-2)
 }
 
 extern "C++" {
+// The drag out of mdplay under way (D-180): its data object, and the items it carries with their
+// places in the playlist (by GUID) they came from, for a move's removal. One at a time, main thread.
+struct drag_out {
+	pfc::com_ptr_t<IDataObject> obj;
+	GUID playlist = {};
+	std::vector<size_t> at;
+	std::vector<metadb_handle_ptr> items;
+};
+static drag_out g_drag;
+
+// Whether a plain drop of `obj` is asked for a copy (CFSTR_PREFERREDDROPEFFECT), already or once
+// told: Explorer reads it, and without it a drop on the drive the files are on would move them.
+static bool prefers_copy(IDataObject* obj) {
+	FORMATETC fmt = { (CLIPFORMAT)RegisterClipboardFormat(CFSTR_PREFERREDDROPEFFECT), nullptr,
+		DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+	if (fmt.cfFormat == 0) return false;
+	STGMEDIUM med = {};
+	if (SUCCEEDED(obj->GetData(&fmt, &med))) {
+		bool copy = false;
+		if (med.tymed == TYMED_HGLOBAL && med.hGlobal && GlobalSize(med.hGlobal) >= sizeof(DWORD)) {
+			if (const DWORD* v = static_cast<const DWORD*>(GlobalLock(med.hGlobal))) {
+				copy = *v == DROPEFFECT_COPY;
+				GlobalUnlock(med.hGlobal);
+			}
+		}
+		ReleaseStgMedium(&med);
+		if (copy) return true;
+	}
+	HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+	if (!mem) return false;
+	if (DWORD* v = static_cast<DWORD*>(GlobalLock(mem))) {
+		*v = DROPEFFECT_COPY;
+		GlobalUnlock(mem);
+	}
+	STGMEDIUM set = {};
+	set.tymed = TYMED_HGLOBAL;
+	set.hGlobal = mem;
+	// fRelease: the object owns the memory once it took it.
+	if (SUCCEEDED(obj->SetData(&fmt, &set, TRUE))) return true;
+	GlobalFree(mem);
+	return false;
+}
+
 // The clipboard's data object when foobar2000 can read items from it, else empty.
 static pfc::com_ptr_t<IDataObject> clip_items() {
 	pfc::com_ptr_t<IDataObject> obj;
@@ -983,6 +1026,56 @@ static pfc::com_ptr_t<IDataObject> clip_items() {
 }
 
 } // extern "C++"
+
+int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects) { MDP_TRY
+	if (!obj || !effects) return -2;
+	*obj = nullptr;
+	*effects = 0;
+	g_drag = drag_out{};
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size) return 0;
+	const t_size n = pm->playlist_get_item_count(pl);
+	pfc::bit_array_bittable sel(n);
+	pm->playlist_get_selection_mask(pl, sel);
+	drag_out d;
+	metadb_handle_list items;
+	for (t_size i = 0; i < n; ++i) {
+		if (!sel.get(i)) continue;
+		metadb_handle_ptr h = pm->playlist_get_item_handle(pl, i);
+		d.at.push_back(i);
+		d.items.push_back(h);
+		items.add_item(h);
+	}
+	if (items.get_count() == 0) return 0;
+	d.obj = ole_interaction::get()->create_dataobject(items);
+	if (d.obj.is_empty()) return -2;
+	uint32_t fx = DROPEFFECT_COPY;
+	if (!(pm->playlist_lock_get_filter_mask(pl) & playlist_lock::filter_remove) && prefers_copy(d.obj.get_ptr()))
+		fx |= DROPEFFECT_MOVE;
+	d.playlist = playlist_manager_v5::get()->playlist_get_guid(pl);
+	g_drag = std::move(d);
+	*obj = g_drag.obj.get_ptr();
+	*effects = fx;
+	return 1;
+MDP_CATCH(-2)
+}
+
+int32_t mdp_host_pl_drag_done(int32_t moved) { MDP_TRY
+	drag_out d = std::move(g_drag);
+	g_drag = drag_out{};
+	if (!moved) return 0;
+	auto pm = playlist_manager::get();
+	const t_size pl = playlist_manager_v5::get()->find_playlist_by_guid(d.playlist);
+	const int32_t r = remove_dragged(*pm, pl, pfc::infinite_size, d.at, d.items,
+		playlist_lock::filter_remove, [&](t_size p, const std::vector<uint8_t>& mask) {
+			pfc::bit_array_bittable bits(mask.size());
+			for (size_t i = 0; i < mask.size(); ++i) bits.set(i, mask[i] != 0);
+			pm->playlist_remove_items(p, bits);
+		});
+	return r > 0 ? 1 : r;
+MDP_CATCH(-2)
+}
 
 int32_t mdp_host_pl_can_paste(void) { MDP_TRY
 	return clip_items().is_valid() ? 1 : 0;

@@ -173,6 +173,20 @@ int32_t mdp_host_pl_remove(int32_t crop);
 // (checked first: nothing copied); -2 the clipboard could not be set, or an error inside
 // foobar2000.
 int32_t mdp_host_pl_copy(int32_t cut);
+// Rows dragged out of mdplay (D-180). Begins a drag of the active playlist's selection: `*obj` gets
+// foobar2000's own data object of the selected items (ole_interaction::create_dataobject, as the
+// clipboard's copy), held by the shim until mdp_host_pl_drag_done (the caller takes no reference);
+// `*effects` the DROPEFFECT bits the drag may offer: copy, and move unless the playlist is locked
+// against removing items or the object will not ask a plain drop for a copy (so Explorer's own
+// default on one drive, a move, never moves the files). The items and their places are kept for
+// the move. 1 begun; 0 nothing selected (or no active playlist); -2 an error inside foobar2000.
+int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects);
+// The drag begun by mdp_host_pl_drag_begin ended; `moved` != 0 when its target moved the items
+// (DROPEFFECT_MOVE): those still at their places in the playlist they came from (found again by
+// its GUID) are removed, one undo step. Forgets the drag and its object either way. 1 some removed;
+// 0 none (or not moved); -1 refused: the playlist is now locked against removing items (no undo
+// step); -2 an error inside foobar2000.
+int32_t mdp_host_pl_drag_done(int32_t moved);
 // 1 when the clipboard holds something foobar2000 can read as items (its own format, files,
 // locations), else 0. Opens the clipboard; called when the playlist's menu is built.
 int32_t mdp_host_pl_can_paste(void);

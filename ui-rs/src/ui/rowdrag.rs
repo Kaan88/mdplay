@@ -4,6 +4,8 @@
 //! scrolls, on the window's one-shot frame timer and only while a drag is held there. Files
 //! dragged from Explorer show the same marker while they are over the view (D-051) and go into
 //! the playlist where they are dropped: both ask `files_insert_at`, so they cannot disagree.
+//! A drag that leaves mdplay's own surface goes on as OLE's, out to Explorer and other programs
+//! (D-180): the window runs it, and tells the drag here how it ended.
 
 use super::*;
 use std::time::Instant;
@@ -31,6 +33,26 @@ pub(super) struct RowDrag {
     y: f32,
     /// When the view last scrolled at an edge; none while the pointer is away from them.
     pub(super) stepped: Option<Instant>,
+    /// The drag is OLE's for now, out of mdplay's window (D-180): no marker, no edge steps.
+    out: bool,
+    /// OLE's drag could not start: this drag stays inside the window, as before D-180.
+    no_out: bool,
+}
+
+/// How a row drag that went out of the window as OLE's came to an end (D-180), told by the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragOutEnd {
+    /// The pointer came back over mdplay's own surface at a physical client point: the drag goes
+    /// on inside the window, or, `released`, is dropped there (a move in the view, a copy onto a
+    /// tab), as D-036 and D-037 drop it.
+    Back { x: i32, y: i32, released: bool },
+    /// Dropped on another program or window; `moved` when its target moved the items, which then
+    /// leave this playlist (the window has asked the shim already).
+    Dropped { moved: bool },
+    /// Escape, the right button, or a release where nothing would take the items.
+    Cancelled,
+    /// OLE's drag could not run: the drag goes on inside the window only.
+    Failed,
 }
 
 impl App {
@@ -51,6 +73,8 @@ impl App {
             x,
             y,
             stepped: None,
+            out: false,
+            no_out: false,
         });
     }
 
@@ -95,7 +119,7 @@ impl App {
     /// Puts the drop marker where a moving drag now is, and starts or stops the edge steps: a
     /// step newly due asks for a paint, which arms the frame timer.
     pub(super) fn row_drag_mark(&mut self) {
-        if !self.row_dragging() {
+        if !self.row_dragging() || self.row_drag_out() {
             return;
         }
         let rect = self.playlist_rect();
@@ -140,6 +164,12 @@ impl App {
         let Some(d) = self.row_drag.take() else {
             return false;
         };
+        if d.out {
+            // OLE's drag ends by its own answer, never by a release seen here.
+            self.row_drop_pls = None;
+            self.dirty = true;
+            return true;
+        }
         if d.started {
             let rect = self.playlist_rect();
             let to = rect.and_then(|r| self.row_drop_at(r, d.x, d.y));
@@ -169,7 +199,7 @@ impl App {
 
     /// When the next edge step is due: while a drag is held at an edge.
     pub(super) fn row_drag_next(&self) -> Option<Instant> {
-        let d = self.row_drag.as_ref().filter(|d| d.started)?;
+        let d = self.row_drag.as_ref().filter(|d| d.started && !d.out)?;
         d.stepped
             .map(|t| t + std::time::Duration::from_millis(STEP_MS))
     }
@@ -178,7 +208,7 @@ impl App {
     pub(super) fn row_drag_frame(&mut self) {
         let rect = self.playlist_rect();
         let popup = self.popup_open();
-        let Some(d) = self.row_drag.as_mut().filter(|d| d.started) else {
+        let Some(d) = self.row_drag.as_mut().filter(|d| d.started && !d.out) else {
             return;
         };
         // No view (the layout changed under the drag) or a popup over it: no more steps, so the
@@ -201,6 +231,67 @@ impl App {
             self.dirty = true;
         }
         self.row_drag_mark();
+    }
+
+    /// Whether the row drag is OLE's now, out of the window (D-180).
+    pub fn row_drag_out(&self) -> bool {
+        self.row_drag.as_ref().is_some_and(|d| d.out)
+    }
+
+    /// The pointer of a moving row drag has left mdplay's own surface (the window, or onto a
+    /// hosted element's window inside it): true when the drag is to go on as OLE's, out to other
+    /// programs (D-180). Its marker, a lit tab and the edge steps go; it waits for
+    /// [`row_drag_out_end`](Self::row_drag_out_end). False with no moving drag, one already out,
+    /// one whose OLE drag failed, or while a popup, the Look dialog, the palette or Layout Editing
+    /// Mode has the pointer.
+    pub fn row_drag_leaving(&mut self) -> bool {
+        if self.files_blocked() || self.popup_open() {
+            return false;
+        }
+        let Some(d) = self
+            .row_drag
+            .as_mut()
+            .filter(|d| d.started && !d.out && !d.no_out)
+        else {
+            return false;
+        };
+        d.out = true;
+        d.stepped = None;
+        self.row_drop_pls = None;
+        self.playlist.set_insert(None);
+        self.dirty = true;
+        true
+    }
+
+    /// The OLE drag a row drag became has ended (D-180): see [`DragOutEnd`]. A drag that ended
+    /// meanwhile (a change under it, D-036) stays ended; the window's own removal after a move
+    /// does not depend on it.
+    pub fn row_drag_out_end(&mut self, end: DragOutEnd) {
+        let Some(d) = self.row_drag.as_mut().filter(|d| d.out) else {
+            return;
+        };
+        d.out = false;
+        self.dirty = true;
+        match end {
+            DragOutEnd::Back { x, y, released } => {
+                let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+                (d.x, d.y) = (x, y);
+                self.row_drag_mark();
+                if released {
+                    self.row_release();
+                }
+            }
+            DragOutEnd::Failed => d.no_out = true,
+            DragOutEnd::Dropped { .. } | DragOutEnd::Cancelled => {
+                self.row_drag_cancel();
+            }
+        }
+    }
+
+    /// A drag out was moved by its target, and the window asked the shim to take the items out
+    /// (D-180): a refusal (the playlist locked meanwhile) or a failure says so as a removal's does.
+    pub fn row_drag_moved_out(&mut self, answer: host::Edited) {
+        self.edit_done(pledit::EditKind::Remove, answer);
     }
 
     /// Where files dropped at a physical point would go in the view, and the row edge the marker
