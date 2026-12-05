@@ -70,8 +70,8 @@ const FFTS: [(usize, &str); 3] = [
     (16384, "16384 points (finer bass)"),
 ];
 const TILTS: [(f32, &str); 3] = [
-    (0.0, "None"),
-    (3.0, "+3 dB an octave (pink is flat)"),
+    (0.0, "None (pink noise is flat)"),
+    (3.0, "+3 dB an octave"),
     (4.5, "+4.5 dB an octave"),
 ];
 /// Rise (a share a 60th), fall (heights a second): D-040's, quicker, smoother.
@@ -425,6 +425,20 @@ impl App {
             if shown {
                 self.dirty = true;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_zero_tilt_is_labelled_flat_for_pink_noise() {
+        for (index, (tilt, label)) in TILTS.iter().enumerate() {
+            let settings = choose(&VisSettings::default(), id(Group::Tilt, index)).unwrap();
+            assert_eq!(settings.tilt, *tilt);
+            assert_eq!(label.contains("pink"), settings.tilt == 0.0);
         }
     }
 }

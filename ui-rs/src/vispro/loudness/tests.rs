@@ -10,6 +10,15 @@
 //! are not covered.
 
 use super::*;
+
+#[test]
+fn seven_one_back_channels_have_unit_weight() {
+    // Windows/foobar2000 order: FL, FR, FC, LFE, BL, BR, SL, SR.
+    assert_eq!(
+        weights(8, 0x63f),
+        [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.41, 1.41]
+    );
+}
 use crate::vispro::signal;
 
 fn meter(s: &[f32], rate: u32, channels: usize, chmask: u32) -> Readout {

@@ -229,6 +229,10 @@ fn pcm<'a>(p: &Piece, samples: &'a [f32]) -> Pcm<'a> {
 
 /// `src` into `dst`, its vectors' room kept (no allocation once they are the size).
 fn copy_into(dst: &mut Output, src: &Output) {
+    if dst.rows != src.rows {
+        // Pending bytes are laid out using the previous number of rows.
+        dst.columns.clear();
+    }
     dst.rate = src.rate;
     dst.bands.clear();
     dst.bands.extend_from_slice(&src.bands);
