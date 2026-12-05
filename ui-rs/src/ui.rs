@@ -785,6 +785,7 @@ pub struct App {
     frost_playlist: Vec<frost::Area>,
     /// With Cards and the whole window frosted: the side of a card's corner square, device px.
     frost_corner: usize,
+    frost_cards: Vec<frost::Area>,
     /// Type-to-find's letters so far (Phase 3's inline search).
     find: find::Find,
     /// A press on a playlist row, and the drag it may become (D-036).
@@ -950,6 +951,7 @@ impl App {
             frost_panes: Vec::new(),
             frost_playlist: Vec::new(),
             frost_corner: 0,
+            frost_cards: Vec::new(),
             find: Default::default(),
             row_drag: None,
             row_drop_pls: None,
@@ -2034,6 +2036,7 @@ impl App {
         self.frost_panes = marked.panes;
         self.frost_playlist = marked.playlist;
         self.frost_corner = marked.corner;
+        self.frost_cards = marked.cards;
         // A closed menu's pixels fade out over what is there now (a menu opening drops them).
         if let Some((ghost, n)) = &self.moving.ghost {
             let g = anim.value_from(("menu-out", *n), 1.0_f32, 0.0, mo.exit);
@@ -3583,9 +3586,12 @@ impl App {
         y: f32,
         keyboard: bool,
     ) -> bool {
-        let Some(root) = ctxmenu::tree(&rows) else {
+        let Some(mut root) = ctxmenu::tree(&rows) else {
             return false;
         };
+        for node in &mut root.nodes {
+            node.danger = matches!(node.kind, ctxmenu::Entry::Command(pledit::OWN_REMOVE));
+        }
         let Some(cascade) =
             ctxmenu::Cascade::new(root, x, y, keyboard).map(|c| c.with_look(self.skin.menu))
         else {

@@ -543,7 +543,7 @@ fn the_bars_tone_inside_a_card_away_from_its_corners_stays_opaque() {
     for px in bmp.pixels.chunks_mut(4) {
         px.copy_from_slice(&[bar[2], bar[1], bar[0], MARK]);
     }
-    super::unmark_card(&mut bmp, (0, 0, 20, 20), (0, 0, 20, 20), bar, 4);
+    super::unmark_card(&mut bmp, (0, 0, 20, 20), (0, 0, 20, 20), bar, 4, 4.0);
     let a = |x: usize, y: usize| bmp.pixels[(y * 20 + x) * 4 + 3];
     assert_eq!(a(0, 0), MARK, "a corner");
     assert_eq!(a(19, 19), MARK, "the opposite corner");
@@ -569,4 +569,186 @@ fn another_scheme_while_frosted_keys_another_colour_and_repaints() {
         vec![Backdrop::Acrylic],
         "nothing new asked of the system"
     );
+}
+
+#[test]
+fn shadowed_rounded_card_corners_remain_backdrop_at_both_scales_and_schemes() {
+    for scale in [1.0, 1.5] {
+        for scheme in [
+            mdshared_ui::appearance::Scheme::Light,
+            mdshared_ui::appearance::Scheme::Dark,
+        ] {
+            fake::reset();
+            playlist(30);
+            let mut a = App::new(scale, (1100.0 * scale) as u32, (700.0 * scale) as u32);
+            a.look.depth = crate::theme::Depth::Cards;
+            a.look.reach = Reach::Bars;
+            a.look.base.scheme = scheme;
+            a.apply_look();
+            a.refresh();
+            a.set_focused(true);
+            a.sync_frost(&mut Sys::new());
+            a.paint();
+            let mut cards = Vec::new();
+            super::leaves(&a.lay.solve(a.main_rect()), &mut cards);
+            let r = cards[0];
+            let x = (r.right() * scale).round() as usize - 2;
+            let y = (r.y * scale).round() as usize;
+            let bmp = a.bitmap();
+            let i = (y * bmp.width as usize + x) * 4;
+            assert_eq!(
+                bmp.pixels[i + 3],
+                MARK,
+                "shadowed outside corner at {scale} {scheme:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shadowed_card_corner_uses_bar_key_when_the_whole_window_is_frosted() {
+    let (a, _) = frosted(|l| {
+        l.depth = crate::theme::Depth::Cards;
+        l.reach = Reach::Window;
+        l.base.scheme = mdshared_ui::appearance::Scheme::Light;
+    });
+    let mut cards = Vec::new();
+    super::leaves(&a.lay.solve(a.main_rect()), &mut cards);
+    let pl = a.playlist_rect().unwrap();
+    let r = *cards.iter().find(|r| super::centre_in(r, &pl)).unwrap();
+    let x = r.right().round() as usize - 2;
+    let y = r.y.round() as usize;
+    let b = a.bitmap();
+    let i = (y * b.width as usize + x) * 4;
+    let original = u32::from_le_bytes(b.pixels[i..i + 4].try_into().unwrap());
+    let bar = a.frosted().unwrap().0;
+    let page = a.frosted_playlist().unwrap().0;
+    let rgb = (u32::from(a.skin.pal.bar[0]) << 16)
+        | (u32::from(a.skin.pal.bar[1]) << 8)
+        | u32::from(a.skin.pal.bar[2]);
+    assert_ne!(original & 0xffffff, rgb, "shadowed pixel");
+    assert_ne!(bar.apply(original), page.apply(original), "different keys");
+    let expected = bar.apply(original);
+    let mut sent = [original];
+    a.key_sent((x, y, x + 1, y + 1), &mut sent);
+    assert_eq!(sent[0], expected);
+}
+
+#[test]
+fn editing_banner_stays_opaque_at_each_corner_and_bottom_rule() {
+    let (mut a, mut sys) = frosted(|l| {
+        l.depth = crate::theme::Depth::Cards;
+        l.reach = Reach::Bars;
+    });
+    a.enter_edit();
+    a.sync_frost(&mut sys);
+    a.paint();
+    let r = a.banner_rect();
+    for x in [r.x, r.right() - 1.0] {
+        for y in [r.y, r.bottom() - 1.0] {
+            assert_eq!(alpha(&a, x, y), 255, "banner at {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn a_nearly_covered_corner_keeps_almost_all_its_card_colour() {
+    fake::reset();
+    playlist(30);
+    let mut a = App::new(1.5, 1650, 1050);
+    a.look.depth = crate::theme::Depth::Cards;
+    a.look.reach = Reach::Bars;
+    a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
+    a.apply_look();
+    a.refresh();
+    a.set_focused(true);
+    a.sync_frost(&mut Sys::new());
+    a.paint();
+    let pl = a.playlist_rect().unwrap();
+    let mut cards = Vec::new();
+    super::leaves(&a.lay.solve(a.main_rect()), &mut cards);
+    let r = *cards.iter().find(|r| super::centre_in(r, &pl)).unwrap();
+    let d = (
+        (r.x * 1.5).round() as i32,
+        (r.y * 1.5).round() as i32,
+        (r.right() * 1.5).round() as i32,
+        (r.bottom() * 1.5).round() as i32,
+    );
+    let radius = super::super::card_radius(&a.skin) * 1.5;
+    let (x, y, c) = (d.1..d.1 + 15)
+        .flat_map(|y| (d.0..d.0 + 15).map(move |x| (x, y)))
+        .map(|(x, y)| (x, y, super::card_coverage(d, radius, x, y)))
+        .find(|(_, _, c)| *c > 0.95 && *c < 0.999)
+        .expect("partly covered pixel");
+    let b = a.bitmap();
+    let i = (y as usize * b.width as usize + x as usize) * 4;
+    let original = u32::from_le_bytes(b.pixels[i..i + 4].try_into().unwrap());
+    assert_eq!(original >> 24, u32::from(MARK));
+    let keyed = a.frosted().unwrap().0.apply(original);
+    let opaque = original | 0xff000000;
+    assert_ne!(keyed, opaque);
+    let mut sent = [original];
+    a.key_sent(
+        (x as usize, y as usize, x as usize + 1, y as usize + 1),
+        &mut sent,
+    );
+    assert_eq!(sent[0], super::mix_premultiplied(opaque, keyed, 1.0 - c));
+    assert_ne!(sent[0], keyed);
+}
+
+#[test]
+fn side_frost_keeps_the_art_in_a_tab_stacks_lower_corners_keyed_as_bars() {
+    for scale in [1.0, 1.5] {
+        fake::reset();
+        playlist(30);
+        let mut a = App::new(scale, (1100.0 * scale) as u32, (700.0 * scale) as u32);
+        a.look.depth = crate::theme::Depth::Cards;
+        a.look.reach = Reach::Side;
+        a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
+        a.apply_look();
+        a.set_layout(crate::layout::Layout::parse("(mdplay-layout 1 (split h 0.3 0 0.7 0 (tabs 0 (slot album-art) (slot console)) (slot playlist)))").unwrap());
+        a.refresh();
+        a.set_focused(true);
+        a.sync_frost(&mut Sys::new());
+        a.paint();
+        let art = a.lay.element_rect(a.main_rect(), "album-art").unwrap();
+        let mut cards = Vec::new();
+        super::leaves(&a.lay.solve(a.main_rect()), &mut cards);
+        let card = cards[0];
+        let d = (
+            (card.x * scale).round() as i32,
+            (card.y * scale).round() as i32,
+            (card.right() * scale).round() as i32,
+            (card.bottom() * scale).round() as i32,
+        );
+        let radius = super::super::card_radius(&a.skin) * scale;
+        let art_top = (art.y * scale).round() as i32;
+        let bars = a.frosted().unwrap().0;
+        let bmp = a.bitmap();
+        let (x, y, v) = (d.3 - 16..d.3)
+            .filter(|&y| y >= art_top)
+            .flat_map(|y| (d.0..d.0 + 16).map(move |x| (x, y)))
+            .filter_map(|(x, y)| {
+                let cov = super::card_coverage(d, radius, x, y);
+                let i = (y as usize * bmp.width as usize + x as usize) * 4;
+                let v = u32::from_le_bytes(bmp.pixels[i..i + 4].try_into().unwrap());
+                (cov > 0.0
+                    && cov < 1.0
+                    && v >> 24 == u32::from(MARK)
+                    && bars.apply(v) != (v | 0xff00_0000))
+                    .then_some((x, y, v))
+            })
+            .next()
+            .expect("partially covered art pixel");
+        let mut pixel = [v];
+        a.key_sent(
+            (x as usize, y as usize, x as usize + 1, y as usize + 1),
+            &mut pixel,
+        );
+        assert_eq!(
+            pixel[0],
+            bars.apply(v),
+            "art must use the bar key at {scale}"
+        );
+    }
 }

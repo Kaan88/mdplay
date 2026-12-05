@@ -3702,7 +3702,56 @@ checked with `IsIconic`.
 Each build had one stopped sample at one processor-accounting tick and three minimized
 samples at zero. These runs show no repeatable idle increase from the branch.
 
-## D-157. Let Shadows reach the toolkit overlays
+
+## D-157. Name fields keep their own undo history
+
+**2026-12-05.** The saved-layout, layout-tab and playlist rename fields opt in to the toolkit's field undo after the initial text and selection. Ctrl+Z and Ctrl+Y edit the name without creating an initial undo step. Would change it: an owner preference for a different editing convention.
+
+## D-158. Mark the playlist Remove command as dangerous
+
+**2026-12-05.** mdplay's own Remove row uses the toolkit's danger ink. Host-provided rows remain unchanged, including rows with the same label. The flag survives menu placement. Would change it: a different owner preference for destructive actions.
+
+## D-159. Preserve the backdrop through rounded card edges
+
+**2026-12-05.** Refines the card-corner marking in D-034 and D-044: pixels partly or wholly outside the rounded card retain the bar backdrop key even when a shadow changed their RGB value. The same geometry is used when a whole-window pane key would otherwise cover the corner. This avoids opaque square points around the curve. Would change it: a shared toolkit primitive that carries coverage through backdrop composition.
+
+
+## D-160. Blend the rounded edge and preserve the editing banner
+
+**2026-12-05.** Refines D-159: the card coverage controls the blend between its own premultiplied pixel and the bars' keyed backdrop at partial edge pixels. A square layout-editing banner stays opaque and is not a rounded card. The playlist card, rather than the art card, verifies whole-window key selection. The fix applies at 100% and 150%. Would change it: a shared painter primitive that carries rounded coverage into backdrop composition.
+
+## D-161. Keep unchanged automatic tab titles automatic
+
+**2026-12-05.** Refines D-103: accepting an unmodified automatic title, including after field undo, leaves the title automatic and records no layout edit. An explicitly named tab keeps its existing behavior. Would change it: an owner preference to turn a displayed automatic title into an override explicitly.
+
+
+## D-162. Warm backdrop card paint after the small changes
+
+**2026-12-05.** Ten separate release shot-runner executions on the same Windows machine,
+main `f904c6a` versus the reviewed branch: `backdrop-cards-bars` median 1.855 versus 2.06 ms,
+maximum 2.69 versus 2.12 ms. The timing is a warm whole-window paint, before the keyed blit;
+it does not measure composition or live frame scheduling. Would change this measurement: a
+representative live testbed comparison of the paint and keyed presentation together.
+
+
+## D-163. Keep a frosted art child keyed through its tab card
+
+**2026-12-05.** Refines D-160: with Cards and Reach::Side, the art pane below a tab strip is a bars-keyed child of the larger rounded card. Its lower-corner pixels keep that key instead of being blended toward an opaque card. A tab-stack art shot covers the result. Would change it: a different backdrop policy for hosted card contents.
+
+## D-164. Clear the error when an automatic title is accepted unchanged
+
+**2026-12-05.** Refines D-161: check an unchanged automatic title before validating override length, because a hosted title can exceed the 64-character override limit. Accepting it clears any earlier name-validation note, including after undo. Would change it: a change in the accepted-name policy for automatic titles.
+
+
+## D-165. Repeat warm backdrop-card paint at the follow-up tip
+
+**2026-12-05.** Adds to D-162. Ten independent Windows release shot-runner executions at
+the follow-up tip gave a `backdrop-cards-bars` median of 2.06 ms and maximum of 3.54 ms.
+D-162 recorded ten main runs at 1.855 ms median and 2.69 ms maximum. This times warm
+whole-window paint and excludes the subsequent keyed blit. Would change it: a representative
+live measurement of painting and keyed presentation together.
+
+## D-166. Let Shadows reach the toolkit overlays
 
 **2026-12-05.** Extends D-026. The saved look and edits to the Shadows row set the scale
 for toolkit overlays. mdplay scopes the toolkit's process-wide setting to the part of the
@@ -3713,7 +3762,7 @@ The default 60% also applies to overlays that previously drew at full toolkit st
 
 Would change it if the toolkit exposes a setting on each painter.
 
-## D-158. Use Windows-style paging on the playlist scrollbar
+## D-167. Use Windows-style paging on the playlist scrollbar
 
 **2026-12-05.** Updates the playlist scrolling described in D-016. The owner chose
 the track paging in the toolkit's `scroll::BarPointer`. A track press pages toward the
@@ -3726,9 +3775,9 @@ and thumb drag keep the view under the user's control while their press is held.
 
 Would change it if the owner asks for a different track gesture.
 
-## D-159. Invalidate a stale scrollbar target without moving the playlist
+## D-168. Invalidate a stale scrollbar target without moving the playlist
 
-**2026-12-05.** Refines D-158. Switching playlists or changing the rows cancels the hold,
+**2026-12-05.** Refines D-167. Switching playlists or changing the rows cancels the hold,
 and mockup deactivation cancels its hold. Popup drawing drops hover on the underlying
 scrollbar. Opening the command palette drops it immediately.
 
@@ -3740,9 +3789,9 @@ therefore keeps its offset when a stale timer message arrives.
 
 Would change it if the owner wants a held track to resume paging after explicit navigation.
 
-## D-160. Keep idle hover and retain deferred metadata-only events
+## D-169. Keep idle hover and retain deferred metadata-only events
 
-**2026-12-05.** Refines D-159. A playlist update cancels a held scrollbar press when
+**2026-12-05.** Refines D-168. A playlist update cancels a held scrollbar press when
 it changes the playlist or row count. The updated bar is hit-tested against the last
 idle pointer position, so appending an item under a stationary pointer keeps the wide
 thumb where it still belongs. Leaving the viewport or transferring the pointer to a

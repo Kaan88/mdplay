@@ -96,6 +96,8 @@ fn cmd(label: &str, checked: bool, id: u32, radio: bool) -> MenuNode {
         enabled: true,
         checked,
         radio,
+        danger: false,
+
         sep_before: false,
         access: None,
         kind: Entry::Command(id),
@@ -109,6 +111,8 @@ fn sub(label: &str, nodes: Vec<MenuNode>, sep: bool) -> MenuNode {
         enabled: true,
         checked: false,
         radio: false,
+        danger: false,
+
         sep_before: sep,
         access: None,
         kind: Entry::Sub(Level { nodes }),

@@ -17,13 +17,22 @@ No version has been released yet: rename this section when the first one is, and
 ### Changed
 
 - Look > Shadows also controls the shadows on tooltips, text-field edit menus and the
-  command palette (D-157). A setting of 0% hides them.
+  command palette (D-166). A setting of 0% hides them.
 - Pressing the playlist scrollbar track scrolls one page. Holding the press repeats after
-  200 ms and then every 50 ms until release or until the thumb reaches the press (D-158).
+  200 ms and then every 50 ms until release or until the thumb reaches the press (D-167).
   Changing playlists or row counts cancels the hold. Wheel and keyboard scrolling stop
-  the current repeat, and opening the command palette clears scrollbar hover (D-159).
+  the current repeat, and opening the command palette clears scrollbar hover (D-168).
   Playlist updates recheck hover under a stationary pointer, and a deferred metadata-only
-  update keeps the current scrollbar press when the rows still fit the same geometry (D-160).
+  update keeps the current scrollbar press when the rows still fit the same geometry (D-169).
+
+- Keep album art frosted at the lower corners of a tab card with the Side backdrop.
+- Clear old validation errors when an unchanged automatic tab title is accepted, including long hosted titles.
+
+- Corrected antialiased card edges and kept the layout-edit banner opaque over a backdrop.
+- Accepting an unchanged automatic tab title no longer creates a name override or undo step.
+
+- Name fields support undo and redo; the playlist menu draws Remove in the danger color.
+- Rounded card corners stay smooth over a translucent backdrop, including their shadows.
 
 - The Spectrum pane is now a visualizer of mdplay's own (D-140 to D-149): it analyses the audio
   heard itself, every sample once, after the DSP chain (foobar2000's stream) or before it (add the

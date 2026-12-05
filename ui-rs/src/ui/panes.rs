@@ -959,6 +959,8 @@ impl App {
             checked,
             // One of several: the toolkit's radio dot (D-063).
             radio: true,
+            danger: false,
+
             sep_before: sep,
             access: None,
             kind: Entry::Command(id),
@@ -969,6 +971,8 @@ impl App {
             enabled: true,
             checked: false,
             radio: false,
+            danger: false,
+
             sep_before: sep,
             access: None,
             kind: Entry::Sub(Level { nodes }),
@@ -1188,6 +1192,8 @@ impl App {
             checked,
             // One of several: the toolkit's radio dot (D-063).
             radio: true,
+            danger: false,
+
             sep_before: sep,
             access: None,
             kind: Entry::Command(id),

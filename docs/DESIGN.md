@@ -160,7 +160,7 @@ foobar2000.exe's manifest. Only 100% has been seen on a real display.
 paused, and the window is visible and not minimized; it stops it otherwise. The tick re-reads the
 position; between reads the bar runs on by itself (D-043, "Motion" below). The window's other
 timers are one-shots for submenu dwell, the next frame, a tooltip's wait (D-064) and a held
-scrollbar track's next page (D-158). Each is armed while its deadline is pending.
+scrollbar track's next page (D-167). Each is armed while its deadline is pending.
 
 **Test mode:** `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with
 `SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow`, and neither reads nor writes the saved
@@ -274,7 +274,7 @@ prototype.
   number and title are in the accent, the title semibold (`playlist::cell_style`), with no ▶;
   numbers and durations are muted; the focus frame is at 55% and left off a selected row.
 - **Shadows** follow the Look setting when the saved look loads and when the open form
-  changes. Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
+  changes (D-166). Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
   strengths and the light-scheme factor where used. The painter applies the toolkit scale
   to the command palette, Look form, field edit menus and tooltips. The Look card passes
   a strength of 1 through 100%, and passes the full strength above 100% for imported settings
@@ -350,6 +350,10 @@ prototype.
 
 ## The backdrop
 
+Card edges use the rounded coverage to blend their own premultiplied pixel with the bars’ keyed
+backdrop. A bars-keyed art child below a tab strip retains its key through the card’s lower
+corners (D-163). The layout-edit banner stays square and opaque (D-160).
+
 D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keyed blit).
 
 - **The setting:** `Look.backdrop` (shared `Backdrop`: Off, Mica, Acrylic; saved as `backdrop`)
@@ -364,8 +368,8 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
 - **What is chrome** (`App::chrome`, before the painter exists): `0..bars_end` across the window,
   the status bar from its line down, the `album-art` element's rectangle with `Reach::Side`, and
   with Cards the area between the bars and the status bar, the cards (`leaves` of the solve of
-  `main_rect`, and Layout Editing Mode's banner) unmarked but for pixels of exactly the bars'
-  tone within the corner radius of a corner (`unmark_card`); the bars and the art pane are marked
+  `main_rect`, and Layout Editing Mode's banner) unmarked except rounded-edge pixels and the
+  bars' tone near a corner (`unmark_card`); the bars and the art pane are marked
   after the cards, so the art card is frosted under Cards too.
 - **The whole window** (D-044, `Reach::Window`, not in Layout Editing Mode): `Chrome::panes` is
   every leaf of the solve but the art pane's (its slot, or the tab stack it shows in, which takes
@@ -387,8 +391,9 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
   goes with it) is copied into a thread-local buffer (`keyed_area`), keyed by `App::key_sent`
   and sent once with `SetDIBitsToDevice` at its place. `key_sent` keys each marked pixel once:
   inside a pane or the playlist with its key, elsewhere with the bars' (`key_outside`: bands cut
-  at the panes' edges), and, with Cards, the bars' tone in each card's corner square
-  (`Marked::corner`) with the bars' again. `frost::preview` keys the shots the same way.
+  at the panes' edges). With Cards, each rounded edge blends its inner premultiplied pixel
+  with the bars' keyed pixel by its coverage; the editing banner remains opaque (D-160).
+  `frost::preview` keys the shots the same way.
   The buffer (`KEYED`) grows to the largest area, about 2.5 MB with Cards at 1100x700, and is
   freed when the chrome is not frosted. Blur-behind makes every pixel's alpha count (D-034).
 - **Shots:** `backdrop-*` lay the keyed frame over a made-up diagonal backdrop (`frost::preview`),
@@ -818,6 +823,8 @@ target itself. The empty element (D-104) is drawn as a plain pane with no title;
 
 ## The playlist view
 
+Only mdplay’s own Remove command uses the toolkit danger ink; host rows retain their appearance. This state survives menu placement (D-158).
+
 The element in the slot named `playlist` is the active playlist, drawn from foobar2000's own data
 (D-016), in columns (D-017) under a header row per group (D-018, D-059), below a column header
 that sorts (D-058). It is in `ui-rs/src/playlist.rs`, with the column model in
@@ -951,14 +958,14 @@ selection, selects that item, focuses it and makes foobar2000 show it; a double-
 the pointer is on the scrollbar, which scrolls and plays nothing. A press on a header row selects
 its album (`header_at`; Shift adds it, Ctrl toggles it) and a double click plays its first item
 (D-086, below); `row_at` still answers the *item* at a point, none on a header. The wheel
-moves three rows a notch. The scrollbar uses `scroll::BarPointer` (D-158). It preserves the
+moves three rows a notch. The scrollbar uses `scroll::BarPointer` (D-167). It preserves the
 thumb's grab point and moves the playlist in f64 logical pixels. A track press moves one page
 and repeats after 200 ms, then every 50 ms, while the pointer remains beyond the thumb in the
 direction pressed. The Win32 loop arms a one-shot timer for that deadline. Release, capture
 loss, deactivation or hiding ends the hold. A structural playlist event or a change in the
 track or row count invalidates a grab. Once the updated rows are loaded, the playlist
 rechecks the last idle pointer position against the current scrollbar. Deferred metadata-only
-changes retain their classification unless a structural playlist event is pending (D-160).
+changes retain their classification unless a structural playlist event is pending (D-169).
 A wheel scroll or playlist navigation key gives the
 new offset priority over the old track target. The press stays held until release, with
 repeat suspended for that press. Popup drawing clears underlying scrollbar hover. The
@@ -1118,6 +1125,11 @@ marker is drawn, it is said in foobar2000's console, and `WM_DROPFILES` still ad
 are kept.
 
 ## Playlist tabs and the manager
+
+The playlist rename and banner name fields enable field undo after setting and selecting the
+initial name. Ctrl+Z and Ctrl+Y edit the name without undoing initialization (D-157). Accepting
+an unchanged automatic tab title leaves it automatic without a layout undo step (D-161). This
+check precedes override-length validation and clears a previous validation note (D-164).
 
 D-037. `playlists.rs` keeps foobar2000's list as last read (`PlaylistInfo`: name, items, locks;
 the active and playing index), a `stale` flag set by `invalidate` (`MDP_EV_PLAYLISTS`,
