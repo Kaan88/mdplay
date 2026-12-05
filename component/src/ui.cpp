@@ -13,10 +13,8 @@ namespace {
 		GUID get_guid() override { return guid_mdplay_ui; }
 
 		fb2k::hwnd_t init(HookProc_t hook) override {
-			// The cost of creating mdplay's window: mdp_ui_init runs App::new, the first load and the
-			// group pass when it runs on the main thread. The first WM_PAINT comes later, from
-			// foobar2000's message loop, and is not in this figure. Reported only with
-			// MDPLAY_LOG_TIMING set; QueryPerformanceCounter and the arithmetic cannot throw.
+			// Keep the historical mdp_ui_init interval. The Rust first-frame trace includes the
+			// paint in mdp_ui_ready; the ui_init line is emitted after drop registration.
 			LARGE_INTEGER freq, from, to;
 			QueryPerformanceFrequency(&freq);
 			QueryPerformanceCounter(&from);
@@ -25,9 +23,11 @@ namespace {
 			const double ms = freq.QuadPart > 0
 				? (double)(to.QuadPart - from.QuadPart) * 1000.0 / (double)freq.QuadPart
 				: 0.0;
-			mdplay_timing("mdplay timing: ui_init %.2f ms", ms);
 			if (!wnd) throw std::runtime_error("mdplay: could not create the main window");
-			mdplay_dui_parent(static_cast<HWND>(wnd));
+			const HWND hwnd = static_cast<HWND>(wnd);
+			mdplay_dui_parent(hwnd);
+			mdp_ui_ready();
+			mdplay_timing("mdplay timing: ui_init %.2f ms", ms);
 			return static_cast<fb2k::hwnd_t>(wnd);
 		}
 		void shutdown() override { mdp_ui_shutdown(); mdp_host_shutdown(); }

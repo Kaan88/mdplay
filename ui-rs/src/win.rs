@@ -130,8 +130,8 @@ thread_local! {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    // With timing enabled, keep the entry instant until a nonempty client paint has blitted.
     static STARTUP: Cell<Option<Instant>> = const { Cell::new(None) };
-    static GFX_MS: Cell<f64> = const { Cell::new(0.0) };
     static HOOK: Cell<Option<HookProc>> = const { Cell::new(None) };
     static HWND_MAIN: Cell<isize> = const { Cell::new(0) };
     /// What minimize and close do and when the icon shows (D-110), as the look last said: read
@@ -1846,15 +1846,6 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     )
 }
 
-pub fn time_startup_gfx<T>(build: impl FnOnce() -> T) -> T {
-    let from = STARTUP.get().map(|_| Instant::now());
-    let result = build();
-    if let Some(from) = from {
-        GFX_MS.set(from.elapsed().as_secs_f64() * 1000.0);
-    }
-    result
-}
-
 pub fn create(hook: Option<HookProc>) -> isize {
     let entered = Instant::now();
     STARTUP.set(host::timing_on().then_some(entered));
@@ -1921,7 +1912,9 @@ pub fn create(hook: Option<HookProc>) -> isize {
 
         let (w, h) = client_size(hwnd);
         let window_shown = Instant::now();
-        APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
+        let gfx = mdshared_ui::gfx::Gfx::new();
+        let gfx_ready = Instant::now();
+        APP.with(|a| *a.borrow_mut() = Some(App::with_window(scale_of(hwnd), w, h, look, gfx)));
         let state_loaded = Instant::now();
         // Tooltips wait the system's hover time (D-064).
         with_app(|a| a.set_tip_delay(hover_ms()));
@@ -1931,22 +1924,16 @@ pub fn create(hook: Option<HookProc>) -> isize {
         FOCUS.set(Some(GetForegroundWindow() == hwnd));
         start_clock(hwnd);
         let clock_started = Instant::now();
-        // Files and folders dragged from Explorer come as WM_DROPFILES (D-036), and while they
-        // are over the window its drop target shows where they would land (D-051).
-        windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
-        register_drop_target(hwnd);
-        let drop_registered = Instant::now();
         sync_window();
         if host::timing_on() {
             let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1000.0;
             host::timing(&format!(
-                "mdplay: startup phases (ms) window {:.2}, app {:.2}, clock {:.2}, drop {:.2}, sync {:.2}, gfx {:.2} (inside app)",
+                "mdplay: startup phases (ms) window {:.2}, app {:.2}, clock {:.2}, sync {:.2}, gfx {:.2} (inside app)",
                 ms(entered, window_shown),
                 ms(window_shown, state_loaded),
                 ms(state_loaded, clock_started),
-                ms(clock_started, drop_registered),
-                ms(drop_registered, Instant::now()),
-                GFX_MS.get(),
+                ms(clock_started, Instant::now()),
+                ms(window_shown, gfx_ready),
             ));
         }
         // The notification area icon, when the look wants one at start, is made after `init`
@@ -1960,6 +1947,28 @@ pub fn create(hook: Option<HookProc>) -> isize {
             ChangeWindowMessageFilterEx(hwnd, taskbar, MSGFLT_ALLOW, std::ptr::null_mut());
         }
         hwnd as isize
+    }
+}
+
+/// Called once with the hosted elements' parent installed. Service the pending first paint
+/// through the normal window procedure, before yielding to the host's remaining startup work.
+pub fn ready() {
+    let hwnd = HWND_MAIN.get() as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+    if is_visible() {
+        unsafe { UpdateWindow(hwnd) };
+    }
+    // File drops are ready before returning the window to the host (D-036, D-051).
+    let from = host::timing_on().then(Instant::now);
+    unsafe { windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1) };
+    register_drop_target(hwnd);
+    if let Some(from) = from {
+        host::timing(&format!(
+            "mdplay: startup drop {:.2} ms",
+            from.elapsed().as_secs_f64() * 1000.0
+        ));
     }
 }
 

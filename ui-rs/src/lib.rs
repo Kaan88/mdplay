@@ -47,6 +47,11 @@ pub extern "C" fn mdp_ui_init(hook: Option<HookProc>, _flags: u32) -> *mut c_voi
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn mdp_ui_ready() {
+    guard("ready", win::ready)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn mdp_ui_shutdown() {
     guard("shutdown", win::destroy)
 }

@@ -6,6 +6,7 @@
 #   .\scripts\install.ps1 -Target testbed-p7
 #   .\scripts\test-wavs.ps1 -Count 24 -Albums 6 -Seconds 240 -Dir testbed-p7\tracks
 #   .\scripts\vs-dui.ps1 -Dir testbed-p7 -Items 20000 [-Seconds 20] [-Starts 3] [-Runs 2]
+# Add -CheckFirstFrame to verify paint and drop setup order on each mdplay start.
 #
 # Every foobar2000 process runs on a desktop of its own that is never shown, so no window reaches
 # the screen and nothing takes focus (rule 7); /add, /play, /pause, /stop and /exit are started on
@@ -15,7 +16,7 @@
 # so a busy machine weighs on both alike. The window is looked for about every 16 ms (the timer's
 # resolution), so a window time is good to about 16 ms. Windows PowerShell 5 (powershell.exe).
 param([Parameter(Mandatory)][string]$Dir, [int]$Items = 20000, [int]$Seconds = 20, [int]$Starts = 3,
-      [int]$Runs = 1)
+      [int]$Runs = 1, [switch]$CheckFirstFrame)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if (-not [System.IO.Path]::IsPathRooted($Dir)) { $Dir = Join-Path $root $Dir }
@@ -126,7 +127,9 @@ try {
         while (-not [Hd]::HasWindow($hd, $id) -and $sw.ElapsedMilliseconds -lt 20000) { Start-Sleep -Milliseconds 5 }
         $t = $sw.ElapsedMilliseconds
         Start-Sleep 3
-        $ui = if (Test-Path $log) { (Select-String -Path $log -Pattern 'ui_init|groups' | ForEach-Object { $_.Line }) -join '; ' } else { "" }
+        if ($CheckFirstFrame -and $cfg.d -eq $md) { & "$root\tests\first-frame.ps1" -Log $log }
+        $startupLines = 'ui_init|groups|startup phases|first frame|startup drop'
+        $ui = if (Test-Path $log) { (Select-String -Path $log -Pattern $startupLines | ForEach-Object { $_.Line }) -join '; ' } else { "" }
         "  start $s : window after $t ms  $ui"
         if ($s -lt $Starts) { Start-Sleep 5; Close $cfg.d; continue }
         $p = Get-Process -Id $id
@@ -139,7 +142,7 @@ try {
         Run $cfg.d "/stop" -Wait | Out-Null; Start-Sleep 2
         Close $cfg.d
         # What else mdplay logged over the start and the samples (the spectrum's stream, art jobs).
-        if (Test-Path $log) { Select-String -Path $log -Pattern 'ui_init|groups' -NotMatch | ForEach-Object { "  log: " + $_.Line } }
+        if (Test-Path $log) { Select-String -Path $log -Pattern $startupLines -NotMatch | ForEach-Object { "  log: " + $_.Line } }
       }
     }
   }
