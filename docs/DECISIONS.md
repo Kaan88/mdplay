@@ -3556,3 +3556,77 @@ it measures is the reads, the analysis on the worker and the frames), a 144 Hz d
 
 Would change it: the owner finding 2.3% of a core while playing too much (then 30 analyses a
 second, or 4096 points, each about half; or a faster FFT, D-141).
+
+## D-151. Move the toolkit pin and keep Swash glyph rasterization
+
+**2026-12-05.** Updates the pin in D-005 and D-090. Keeps the software painting choice in
+D-019. `ui-rs/` and `mockup/` move from `1fe58d6` to `487c9bf8`, 868 commits.
+The Windows build of the toolkit defaults to DirectWrite glyph coverage since `a6101d71`.
+The component and mockup each select Swash on their own painter with `Gfx::set_directwrite`.
+Fontique still uses DirectWrite for font discovery. The interface is composed into a bitmap
+and presented with GDI. The import check found GDI, DWM and DirectWrite among its graphics APIs.
+
+With the new pin held constant, switching on DirectWrite changed pixels in all 256 shots.
+With Swash selected, 254 shots match main pixel for pixel. `look-colour-keys` and
+`look-picker-edit-menu` show the toolkit's new hex-field focus outline and inner glow
+(`01046bb3`, `26494fae`). The two changes are confined to the hex field and were viewed.
+The downstream pin adopts that focus style. The existing Look field and general interface
+typography remain on Swash. Wine and owner visual approval are pending.
+
+No deprecation warning was emitted by either workspace under release Clippy with warnings
+denied. The pin upgrades transitive `notify` from 8.2.1 to 9.0.0 and adds the toolkit's
+`unicode-normalization`, `tinyvec` and `xxhash-rust` packages to each lockfile.
+Existing locked Windows crates supply the DirectWrite API used by the toolkit.
+The optional access, host, widget undo and shadow controls were reviewed and left at
+their existing settings.
+
+## D-152. Use the toolkit's native tray icon, timeout and recovery report
+
+**2026-12-05.** Replaces the RGBA bridge in D-110 and the unconditional drop and re-add
+on `TaskbarCreated` in D-114. The tray's revised popup loop also supersedes the backend
+described in D-112. `mdp_host_main_icon` now returns an owned `HICON`, copied by
+`Tray::from_hicon` and released by mdplay. The fallback accent icon uses
+`Tray::new_within`. Both wait one second on mdplay's existing maker worker, which is
+still needed to keep regular window events unblocked. Hiding can wait up to a second.
+A shell that never answers can keep its timed-out toolkit worker alive until process exit.
+
+The toolkit attempts to recover the icon on Explorer restart. On its wake, mdplay reads
+`is_shown`, drops a lost tray and restores a window that depended on it. Refused creation
+and a reported loss both start the 10 s retry delay. A later `TaskbarCreated` can retry
+immediately when the tray is missing. The double-click gate still acts once.
+
+An off-screen foobar2000 fixture on a private desktop accepted the icon and opened its
+native context menu. Posted Play and Stop changed the tooltip while the menu stayed open.
+The private taskbar recorded the update from `NIM_MODIFY`. Posted `TaskbarCreated` and
+a simulated shell refusal exercised re-add, the retry delay and restoration. Two icon
+clicks dispatched one hide. Escape dismissed the menu and the testbed shut down cleanly.
+A separate probe exited cleanly from the stopped testbed with its menu still open.
+An earlier run needed forced cleanup. Live Explorer restart and a hung Explorer remain
+unverified.
+
+## D-153. Let the Look form supply edit labels and explicit Apply
+
+**2026-12-05.** Replaces the local Apply-press tracker left by D-090 and the edit-menu label
+rewrite described in D-056. The Look form receives English labels through `set_edit_labels`
+and returns them for its rows and the picker's hex field. The form reports Apply, Enter
+and Space on Apply through `take_colour_applied`, including a choice of the existing hex.
+The ordinary outcome still saves a changed draft on an outside press (D-075). Cancel
+and Escape discard the draft.
+
+The Rust suite covers both edit menus, unchanged Apply by mouse and keyboard, changed
+draft dismissal, and Cancel and Escape. The two changed shots are the toolkit's focus
+treatment documented in D-151.
+
+## D-154. Move the component's direct Windows bindings to 0.61.2
+
+**2026-12-05.** Updates the version used by the Windows bindings in D-148 and the
+OLE file-drop bridge in D-051. [Dependabot PR #1](https://github.com/Kaan88/mdplay/pull/1) proposed the version bump.
+`Win32_System_Com_StructuredStorage` supplies the bindings for the existing
+`STGMEDIUM` and `ReleaseStgMedium` uses. One lockfile edge switches from 0.59.0
+to 0.61.2. Both packages were already present.
+
+With the toolkit and Look and tray changes held constant, the x64 release DLL was
+6,158,336 bytes before and after. The import table now names `combase.dll`
+for `CoCreateFreeThreadedMarshaler` and `CoTaskMemFree` instead of sourcing those
+symbols from `ole32.dll`. The latter is still imported for the other OLE calls.
+The component passes the static-CRT import check and starts in Windows foobar2000.
