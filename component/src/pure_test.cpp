@@ -1730,10 +1730,8 @@ static void check_tap_pcm_limit() {
     for (unsigned i = 0; i < 108; ++i)
         CHECK(capture.write(capture.ticket(), chunk.data(), frames, wide));
     CHECK(!capture.write(capture.ticket(), chunk.data(), frames, wide));
-    CHECK(capture.capacity_limited() && capture.sample_capacity() <= k_tap_pcm_limit);
+    CHECK(!capture.capacity_limited() && capture.sample_capacity() <= k_tap_pcm_limit);
     while (const auto* front = capture.front()) capture.take(*front, 0, front->frames);
-    CHECK(!capture.write(capture.ticket(), chunk.data(), frames, wide));
-    ++wide.epoch;
     CHECK(capture.write(capture.ticket(), chunk.data(), frames, wide) && !capture.capacity_limited());
 }
 
@@ -1755,6 +1753,22 @@ static void check_tap_learns_buffer_depth() {
         }
         CHECK(chunks == 25 && capture.sample_capacity() == 252000);
     }
+}
+
+static void check_tap_spill_recovers_without_new_epoch() {
+    tap_capture capture;
+    capture.start(5);
+    tap_head h;
+    h.rate = 192000;
+    h.channels = 8;
+    const uint32_t frames = h.rate / 10;
+    std::vector<float> samples(size_t(frames) * h.channels, 0.25f);
+    for (unsigned i = 0; i < 108; ++i)
+        CHECK(capture.write(capture.ticket(), samples.data(), frames, h));
+    CHECK(!capture.write(capture.ticket(), samples.data(), frames, h));
+    while (const auto* front = capture.front()) capture.take(*front, 0, front->frames);
+    CHECK(capture.write(capture.ticket(), samples.data(), frames, h));
+    CHECK(!capture.capacity_limited());
 }
 
 static void check_tap_stop_during_write() {
@@ -1963,6 +1977,7 @@ int main() {
     check_tap_racing_seeks_and_stale_front();
     check_tap_pcm_limit();
     check_tap_learns_buffer_depth();
+    check_tap_spill_recovers_without_new_epoch();
     check_tap_stop_during_write();
     check_mm_order();
     check_art();

@@ -1483,7 +1483,12 @@ public:
         // Fit a spill section beside unread audio already charged to the cap. A short
         // burst at a supported rate need not fit a second full device buffer.
         capacity = std::min(capacity, k_tap_pcm_limit - allocated.load(std::memory_order_relaxed));
-        if (capacity < size_t(frames) * h.channels) return reject_capacity();
+        if (capacity < size_t(frames) * h.channels) {
+            // The cap is occupied by unread sections, not by this format's required buffer.
+            // Drop this chunk and retry after the reader has made room.
+            dropped = true;
+            return false;
+        }
         if (sections.load(std::memory_order_acquire) >= max_sections) {
             dropped = true;
             return false;
