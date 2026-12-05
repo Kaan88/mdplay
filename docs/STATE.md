@@ -1,6 +1,6 @@
 # State
 
-`mdplay-columns` includes `main` at `84e67b1`. The x64 foobar2000 UI
+`mdplay-columns` includes `main` at `4175117`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -104,6 +104,8 @@ D-168 records the startup split and full-span overruns in earlier runs.
 D-174's 100,000-item off-screen test measured 28.02 ms shim init and zero CPU
 growth over 60 s stopped and minimized. Its posted minimize and hide messages
 cleared the held scrollbar repeat. D-151 to D-156 record toolkit and tray checks.
+
+Phase 7 direct Default UI layout import was dropped (D-230).
 
 ## Open items
 

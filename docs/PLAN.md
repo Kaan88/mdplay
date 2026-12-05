@@ -211,7 +211,7 @@ Kept as a record of what was dropped, not to be built:
 - [x] Startup cost, memory, large playlists (D-046: measured against Default UI up to 100 000
       items; the first paint's font lookup moved to a worker to keep a warm start under 50 ms;
       a first start after an install, with a cold page cache, passes 50 ms)
-- [ ] Optional: import the current DUI layout (`profile\theme.fth`) as a starting layout
+- [ ] ~~Optional: import the current DUI layout (`profile\theme.fth`) as a starting layout~~ (dropped, D-230)
 
 ### 8. Wine (the last goal, D-019)
 - [ ] One check of everything built, under Wine with a real window manager, before the first release:
