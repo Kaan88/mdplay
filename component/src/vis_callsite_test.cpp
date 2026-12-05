@@ -36,7 +36,25 @@ static void tap_discard(const tap_head& h) {
 static bool tap_clock_drifting(const tap_head&, uint64_t, double, double) { return false; }
 static bool tap_rebuild_anchor(const tap_head&, uint64_t, double, double, double&) { return false; }
 
+static int32_t g_requested = -1;
+static bool g_keep_stream = false, g_vis_reader_open = false, test_paused = true;
+static struct {
+    bool valid = false;
+    int releases = 0;
+    bool is_valid() const { return valid; }
+    void release() { valid = false; ++releases; }
+} g_vis;
+struct playback_control {
+    static playback_control* get() { static playback_control value; return &value; }
+    bool is_paused() const { return test_paused; }
+};
+static void stop_capture() {}
+#define MDP_TRY try {
+#define MDP_CATCH_VOID } catch (...) {}
+
 #include "vis_read_tap.inc"
+#include "vis_prepare.inc"
+#include "vis_close.inc"
 
 static int failed = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL %d: %s\n", __LINE__, #x); ++failed; } } while (0)
@@ -72,8 +90,30 @@ static void burst_cannot_adopt_a_flush_already_seen_at_the_latest_seek() {
     g_tap_ring.stop();
 }
 
+static void paused_before_dsp_to_after_releases_the_retained_stream() {
+    g_requested = MDP_VIS_BEFORE_DSP;
+    g_keep_stream = true;
+    g_vis_reader_open = true;
+    g_vis.valid = true;
+    g_vis.releases = 0;
+    test_paused = true;
+    mdp_host_vis_close();
+    CHECK(g_vis.valid && g_vis.releases == 0);
+    mdp_host_vis_prepare(MDP_VIS_AFTER_DSP);
+    CHECK(!g_vis.valid && g_vis.releases == 1 && !g_keep_stream);
+
+    g_requested = MDP_VIS_BEFORE_DSP;
+    g_keep_stream = true;
+    g_vis_reader_open = true;
+    g_vis.valid = true;
+    g_vis.releases = 0;
+    mdp_host_vis_prepare(MDP_VIS_AFTER_DSP);
+    CHECK(g_vis.valid && g_vis.releases == 0 && !g_keep_stream);
+}
+
 int main() {
     burst_cannot_adopt_a_flush_already_seen_at_the_latest_seek();
+    paused_before_dsp_to_after_releases_the_retained_stream();
     if (failed) return 1;
     std::puts("vis_callsite_test: all checks passed");
 }

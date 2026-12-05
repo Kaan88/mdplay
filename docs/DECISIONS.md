@@ -4085,3 +4085,12 @@ context pass audio through without capturing it. This avoids allowing a
 Converter to seize the single writer, but means an unflagged host cannot use
 the tap. Would change if the SDK exposed an equally reliable playback identity
 for legacy instantiation.
+
+## D-242. Release a retained stream when a paused reader switches source
+
+**2026-12-06.** Refines D-170. A visible Before-DSP pane can close its reader
+after settling while paused and retain the core backlog. Selecting After DSP
+then releases that retained stream; an actively reading pane keeps it. Track
+the reader's open state on the main thread, independently of pane visibility.
+Would change if retaining the stopped reader's backlog were needed for an
+After-DSP resume.

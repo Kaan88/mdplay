@@ -1683,7 +1683,9 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
   PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
   playback, so the pane can read after DSP until the tap has caught up. Both sources share the
-  transport's analysis epoch. A short output-clock wobble waits for the next unread sample.
+  transport's analysis epoch. A paused pane whose reader has closed releases that retained
+  stream when switched to After DSP; an open reader keeps it (D-242). A short output-clock
+  wobble waits for the next unread sample.
   The pane shows “After DSP: mdplay tap audio unavailable” after 450 ms of fallback, using its
   running frame times. The wrong-position note appears immediately and warns that the SDK's
   track mark can flush DSPs ahead of the tap and affect gapless playback.
