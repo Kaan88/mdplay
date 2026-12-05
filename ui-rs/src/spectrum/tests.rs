@@ -277,6 +277,51 @@ fn a_plot_narrower_than_its_bar_count_is_still_drawn() {
 }
 
 #[test]
+fn dense_bars_do_not_paint_past_the_plots_right_edge() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    use view::View;
+    let skin = crate::look::Look::default().skin(None, None);
+    let mut bmp = Bitmap::new(60, 100);
+    let mut gfx = Gfx::new();
+    let mut levels = Levels::with_bars(256);
+    levels.bars.fill(0.8);
+    let settings = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        caps: false,
+        labels: false,
+        ..Default::default()
+    };
+    let out = crate::vispro::engine::Output::default();
+    let readout = crate::vispro::loudness::Readout::default();
+    let scene = view::Scene {
+        levels: &levels,
+        out: &out,
+        readout: &readout,
+        settings: &settings,
+        spectrogram: None,
+        note: None,
+        hover: None,
+    };
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 33.1, 100.0),
+        256,
+        settings::Column::None,
+    )
+    .unwrap();
+    view::Bars.paint(
+        &mut Painter::new(&mut bmp, &mut gfx, 1.0),
+        &g,
+        &scene,
+        &skin,
+    );
+    let pixel = |x: usize| &bmp.pixels[(60 * 60 + x) * 4..(60 * 60 + x) * 4 + 3];
+    assert_ne!(pixel(16), &[0, 0, 0]);
+    assert_eq!(pixel(17), &[0, 0, 0]);
+}
+
+#[test]
 fn a_bar_rises_as_far_in_the_same_time_at_any_frame_rate() {
     let mut target = [0.0; BANDS];
     target[3] = 1.0;

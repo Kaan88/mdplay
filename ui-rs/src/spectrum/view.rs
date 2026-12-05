@@ -184,6 +184,7 @@ impl View for Bars {
         freq_labels(p, g, s.settings, skin);
         let bw = g.plot.w / lv.count as f32;
         let r = radius(skin);
+        let clip = p.clip(Rect::new(g.plot.x, g.canvas.y, g.plot.w, g.canvas.h));
         for b in 0..lv.count {
             let x = g.plot.x + b as f32 * bw;
             let pixel = 1.0 / p.scale.max(f32::MIN_POSITIVE);
@@ -207,6 +208,7 @@ impl View for Bars {
                 p.fill_a(Rect::new(bar_x, cap, bar_w, 2.0), skin.pal.muted, 0.75);
             }
         }
+        p.restore(clip);
     }
 
     /// The bars that moved, from the lowest of their tops (and caps) to the highest.
