@@ -270,6 +270,19 @@ fn frequency_change_discards_spectrogram_history_and_pending_columns() {
 }
 
 #[test]
+fn spectrogram_recolours_on_range_change_without_a_new_frame() {
+    let mut a = playing(spectrum_layout());
+    a.look.vis.mode = crate::spectrum::settings::Mode::Spectrogram;
+    a.apply_vis_look();
+    a.vis.picture.resize(8, 8);
+    a.vis.picture.add(&[160; 8], 8, &a.vis.settings, &a.skin);
+    let before = a.vis.picture.image.as_ref().unwrap().pixels.clone();
+    a.look.vis.spec_top_db = -60.0;
+    a.apply_vis_look();
+    assert_ne!(a.vis.picture.image.as_ref().unwrap().pixels, before);
+}
+
+#[test]
 fn a_frame_within_half_a_period_of_the_step_is_the_step() {
     // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
     // the frame would change nothing and the next step wait for a timer. Its steps come at the

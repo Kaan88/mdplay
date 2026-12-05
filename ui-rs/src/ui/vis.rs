@@ -559,6 +559,12 @@ impl App {
             }
             self.vis.settings = self.look.vis.clone();
             self.vis_settings_changed();
+            if self.vis.settings.mode == crate::spectrum::settings::Mode::Spectrogram {
+                let rows = self.vis.picture.size().0;
+                self.vis
+                    .picture
+                    .add(&[], rows, &self.vis.settings, &self.skin);
+            }
         }
     }
 
