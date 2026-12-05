@@ -4066,3 +4066,13 @@ on destruction. Would change if host calls could no longer re-enter the window.
 on failure, clear the record and kill any previously armed timer. A later sync
 can retry instead of treating the failed deadline as already installed. Would
 change if timer registration became infallible.
+
+## D-240. Distinguish a tap spill from an unsupported buffer
+
+**2026-12-06.** Refines D-167. A format whose requested buffer exceeds the
+64 MiB PCM cap remains limited until a suitable run or format can be tried.
+A spill that temporarily fills the cap drops a chunk and retries after the
+reader drains it, without waiting for a new run. The original cap test keeps
+its limit, refusal and recovery assertions on an intrinsically oversized
+format; a separate spill test checks same-run recovery. Would change if a
+bounded queue could reserve spill space without dropping audio.
