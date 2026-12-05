@@ -170,19 +170,17 @@ fn start_make(hwnd: HWND) {
             #[cfg(test)]
             let have_native = have_native || test_factory.is_some();
             let tray = make_with_fallback(
-                have_native.then(|| {
-                    || {
-                        #[cfg(test)]
-                        if let Some(factory) = &test_factory {
-                            _ = factory.send("native");
-                            return Err(io::Error::other("CopyIcon refused"));
+                have_native.then_some(|| {
+                    #[cfg(test)]
+                    if let Some(factory) = &test_factory {
+                        _ = factory.send("native");
+                        return Err(io::Error::other("CopyIcon refused"));
+                    }
+                    match icon.as_ref() {
+                        Some(icon) => {
+                            Tray::from_hicon(&identity, icon.handle(), wake, Some(HIDE_WAIT))
                         }
-                        match icon.as_ref() {
-                            Some(icon) => {
-                                Tray::from_hicon(&identity, icon.handle(), wake, Some(HIDE_WAIT))
-                            }
-                            None => Err(io::Error::other("no native icon")),
-                        }
+                        None => Err(io::Error::other("no native icon")),
                     }
                 }),
                 || {
