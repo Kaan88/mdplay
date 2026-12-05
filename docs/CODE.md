@@ -185,7 +185,7 @@ menu key, only two timers ever started, a key that closed a menu not repeating i
 the menu released when an event arrives outside a handler. One is in `host.rs`: a failed row read or
 an unknown kind refuses the menu. One more test is the shot runner below.
 
-The shim's own arithmetic is tested apart, with no foobar2000 and no Cargo:
+The shim tests run independently of the foobar2000 process and Cargo.
 
 ```powershell
 .\scripts\test-shim.ps1
@@ -193,9 +193,9 @@ The shim's own arithmetic is tested apart, with no foobar2000 and no Cargo:
 
 It finds Visual Studio as `build.ps1` does, builds `component\src\pure_test.cpp` with
 `cl /std:c++20 /EHsc /W4 /WX` into `component\build\pure_test\`, runs it, and fails on a compile
-error or a non-zero exit. Its checks bind `pure.h`: the UTF-8 cut, row packing, the group starts and
-the group state machine (an out-of-date completion, an info-only change during a build, a failed
-build). `pure_test.cpp` is not in the vcxproj, so it is not in the DLL.
+error or a non-zero exit. That executable checks the SDK-free helpers in `pure.h`.
+The script also builds `dui_appearance_test.cpp` with the SDK's GUIDs and Win32 GDI
+to exercise the production font routing, notifications, handle lifetime and lazy allocation.
 
 fmt and clippy must be clean before a push; CI fails on either.
 

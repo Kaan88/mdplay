@@ -4057,3 +4057,17 @@ is exempt from the Mica and Acrylic key pass so it matches the opaque SDK
 background. Tab strips, the gaps between cards and the antialiased outside
 corners retain their backdrop. Square surrounds snap both edges to device
 pixels, and card clearance follows the inside of the rounded outline.
+
+## D-213. Publish hosted themes on change and keep re-entrant window updates
+
+**2026-12-06.** Look and accent changes publish immediately, as do DPI changes.
+The System accent also follows the DWM colour broadcast. If a host call holds
+the app borrow, the window keeps the latest geometry and colour and coalesces
+system settings refreshes. The next free window sync applies them.
+
+## D-214. Allocate the compact hosted font on first query
+
+**2026-12-06.** Refines D-211. Startup creates the body and console handles.
+The tabs and status bar share one compact handle created on demand. A new DPI
+invalidates the cached font. Queried roles fall back to the available body or
+system font when needed.

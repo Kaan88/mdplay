@@ -98,7 +98,39 @@ static void check_font_dispatch_and_notifications() {
 	appearance.publish({}, listeners, ignore);
 }
 
+static std::vector<LONG> created;
+static HFONT WINAPI record_creation(const LOGFONTW* font) {
+	created.push_back(-font->lfHeight);
+	return CreateFontIndirectW(font);
+}
+
+static void check_compact_font_is_created_only_on_demand() {
+	dui_appearance<record_creation> appearance;
+	cfg_listeners<ui_config_callback> listeners;
+	auto ignore = [](const GUID&) {};
+	dui_theme theme;
+	theme.px = 13;
+	theme.compact_px = 12;
+	appearance.publish(theme, listeners, ignore);
+	CHECK(height(appearance.query_font(ui_font_default)) == 13);
+	CHECK(height(appearance.query_font(ui_font_console)) == 13);
+	CHECK((created == std::vector<LONG>{13, 13}));
+	const HFONT tabs = appearance.query_font(ui_font_tabs);
+	CHECK(appearance.query_font(ui_font_statusbar) == tabs);
+	CHECK((created == std::vector<LONG>{13, 13, 12}));
+
+	theme.px = 20;
+	theme.compact_px = 18;
+	appearance.publish(theme, listeners, ignore);
+	CHECK((created == std::vector<LONG>{13, 13, 12, 20, 20}));
+	CHECK(height(appearance.query_font(ui_font_statusbar)) == 18);
+	CHECK((created == std::vector<LONG>{13, 13, 12, 20, 20, 18}));
+
+	appearance.publish({}, listeners, ignore);
+}
+
 int main() {
 	check_font_dispatch_and_notifications();
+	check_compact_font_is_created_only_on_demand();
 	std::puts("dui_appearance_test: all checks passed");
 }

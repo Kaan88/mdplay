@@ -25,10 +25,15 @@ public:
 		return true;
 	}
 
-	HFONT query_font(const GUID& what) const {
+	HFONT query_font(const GUID& what) {
 		if (what == ui_font_console && fonts.mono) return fonts.mono;
-		if ((what == ui_font_tabs || what == ui_font_statusbar) && fonts.compact)
-			return fonts.compact;
+		if (what == ui_font_tabs || what == ui_font_statusbar) {
+			if (!fonts.compact_queried && ready) {
+				fonts.compact_queried = true;
+				fonts.compact = make_font(theme.compact_px, L"Segoe UI");
+			}
+			if (fonts.compact) return fonts.compact;
+		}
 		return fonts.normal ? fonts.normal : system_font();
 	}
 
@@ -44,8 +49,9 @@ public:
 		font_handles old;
 		if (font) {
 			old = fonts;
-			fonts = {make_font(theme.px, L"Segoe UI"), make_font(theme.compact_px, L"Segoe UI"),
-			         make_font(theme.px, L"Consolas")};
+			fonts = {};
+			fonts.normal = make_font(theme.px, L"Segoe UI");
+			fonts.mono = make_font(theme.px, L"Consolas");
 		}
 		for (cfg_step step : theme_cycle(colors, font)) {
 			switch (step) {
@@ -65,6 +71,7 @@ public:
 private:
 	struct font_handles {
 		HFONT normal = nullptr, compact = nullptr, mono = nullptr;
+		bool compact_queried = false;
 	};
 	dui_theme theme;
 	bool ready = false;

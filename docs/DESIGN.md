@@ -1554,7 +1554,10 @@ text, page, accent, selection and dark flag. The same values reach the active
 `ui_config_manager`. Both font routes use Segoe UI at 13 logical px for body and list text
 and 12 for tabs and status text, with Consolas at 13 for the console (D-211).
 Win32 GDI creates the handles at the current DPI. A font-change cycle keeps the old
-handles valid until listeners and elements have been notified.
+handles valid until listeners and elements have been notified. The compact handle
+is created on the first tabs or status query (D-214). The Look, desktop accent and
+DPI routes publish theme changes immediately. Window sync applies latched geometry
+and settings after a re-entrant call releases the app (D-213).
 The receiver answers `is_edit_mode_enabled` from `mdp_host_dui_edit_mode`
 and `is_elem_visible` from the last place. `request_activation`
 posts `MDP_EV_DUI_ACTIVATE` with the handle through `fb2k::inMainThread`. A theme or edit-mode
@@ -1568,9 +1571,10 @@ destroys what is no longer wanted, skips failed slots, creates what is new and c
 `dui_place` only when the pixel rectangle, the shown flag or the cuts that overlap it changed.
 `App::dui_sync` (from `win.rs`'s `WM_PAINT`, after `EndPaint`, the app borrowed: a paint pumped
 meanwhile is asked for again) returns at once, before any solve, when the tree has no hosted slot
-(`has_slot`) and nothing is live or failed. A square hosted pane leaves room for its hairline
-and one device pixel of the same page colour the element is offered (D-210). Cards keep their
-corner-safe inset and outer border. The Look toggle restores the previous square-pane surround
+(`has_slot`) and nothing is live or failed. A square hosted pane reserves two device pixels at
+each snapped edge for the hairline and the page colour the element is offered (D-210).
+The Cards clearance fits inside the antialiased border. Whole-window Mica and Acrylic
+keep the hosted surround opaque (D-212). The Look toggle restores the previous square-pane surround
 and still reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
 window, and each component paints its own client area and controls. Failed and hidden elements
 use the normal placeholder. `dui_sync` hides the children in Layout Editing Mode and under
