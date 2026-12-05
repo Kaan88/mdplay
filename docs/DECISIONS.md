@@ -4101,3 +4101,11 @@ header ranges. Restore folds only if the returned map has the same runs.
 double-click message belongs to that gesture. Middle and side buttons use
 the same form and edit-menu route. A consumed side press also takes its
 release, keeping Windows from issuing a navigation command for it.
+
+## D-197. Cache folded selection and follow visible playback headers
+
+**2026-12-06.** Refines D-199. Read one packed host selection snapshot when
+a folded header needs it. Reuse it until the selection or playlist structure
+changes, and cache ranges against the current row map. The snapshot also
+identifies a sole selection when every visible row is folded. A visible
+folded header counts as visible for playback follow, without opening the fold.

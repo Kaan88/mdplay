@@ -155,7 +155,7 @@ pub struct Playlist {
     singleton: bool,
     sel: Vec<(usize, Vec<bool>)>,
     /// Selected tracks as of the last selection callback or structural change.
-    fold_mask: Option<Vec<u64>>,
+    fold_mask: Option<FoldSelection>,
     /// Selection in collapsed headers already seen with the current map and mask.
     selected_folds: HashMap<Row, bool>,
     /// The rows: which is a header and which an item. Used only while built for `count` items.
@@ -287,6 +287,22 @@ struct TrackAnchor {
     item: usize,
     offset: f64,
     pending_scroll: f64,
+}
+
+struct FoldSelection {
+    words: Vec<u64>,
+    sole_item: Option<usize>,
+}
+
+impl FoldSelection {
+    fn new(words: Vec<u64>) -> Self {
+        let mut nonzero = words.iter().copied().enumerate().filter(|&(_, word)| word != 0);
+        let sole_item = nonzero
+            .next()
+            .filter(|&(_, word)| word.is_power_of_two() && nonzero.next().is_none())
+            .map(|(index, word)| index * 64 + word.trailing_zeros() as usize);
+        Self { words, sole_item }
+    }
 }
 
 fn selection_in(mask: &[u64], first: usize, count: usize) -> bool {
@@ -439,6 +455,9 @@ impl Playlist {
         if self.format(first, shown) {
             changed = true;
         }
+        self.singleton |= self.focus.is_some_and(|focus| {
+            self.fold_mask.as_ref().and_then(|mask| mask.sole_item) == Some(focus)
+        });
         if self.art_step(rect, first, shown, true) {
             changed = true;
         }
@@ -822,11 +841,11 @@ impl Playlist {
         };
         let mut fresh = false;
         if !new_folds.is_empty() {
-            let mask = self
-                .fold_mask
-                .get_or_insert_with(|| host::pl_selection_mask(self.count).unwrap_or_default());
+            let mask = self.fold_mask.get_or_insert_with(|| {
+                FoldSelection::new(host::pl_selection_mask(self.count).unwrap_or_default())
+            });
             for (header, first, count) in new_folds {
-                let selected = selection_in(mask, first, count);
+                let selected = selection_in(&mask.words, first, count);
                 self.selected_folds.insert(header, selected);
                 fresh |= selected;
             }

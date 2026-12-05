@@ -8153,6 +8153,27 @@ fn playback_ticks_reuse_the_selection_snapshot_for_a_50000_track_fold() {
 }
 
 #[test]
+fn repeated_end_leaves_the_sole_selected_folded_stop_alone() {
+    let mut a = app();
+    grouped_playlist(16, 4);
+    a.refresh();
+    for group in 0..4 {
+        fold_album_by_click(&mut a, group);
+    }
+    assert!(a.key_down(0x23, Mods::NONE));
+    apply(&mut a);
+    a.event(host::EV_SELECTION, 0.0);
+    assert_eq!(focused(), 12);
+    assert!(a.key_down(0x23, Mods::NONE));
+    assert!(queued(&a).is_empty());
+
+    fake::with(|h| h.pl_selected[15] = true);
+    a.event(host::EV_SELECTION, 0.0);
+    assert!(a.key_down(0x23, Mods::NONE));
+    assert_eq!(queued(&a), ["PlSelect(12)"]);
+}
+
+#[test]
 fn selection_events_tint_a_collapsed_header_and_delete_removes_its_hidden_track() {
     let mut a = app();
     grouped_playlist(12, 4);
