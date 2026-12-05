@@ -7,10 +7,12 @@ fn ranges_below_binary_exact_minimum_spans_are_rejected_on_load() {
         "mdplay-look 1\nvis-hz 999.99994..1000.00006\nvis-db -1e-40..0\nvis-spec-db -1e-40..0\n",
     );
     assert_eq!(l.vis, VisSettings::default());
-    let l = Look::parse("mdplay-look 1\nvis-hz 1000..1015.625\nvis-db -1..0\nvis-spec-db -1..0\n");
-    assert_eq!((l.vis.lo_hz, l.vis.hi_hz), (1000.0, 1015.625));
+    let l = Look::parse("mdplay-look 1\nvis-hz 1000..1010\nvis-db -1..0\nvis-spec-db -1..0\n");
+    assert_eq!((l.vis.lo_hz, l.vis.hi_hz), (1000.0, 1010.0));
     assert_eq!((l.vis.floor_db, l.vis.top_db), (-1.0, 0.0));
     assert_eq!((l.vis.spec_floor_db, l.vis.spec_top_db), (-1.0, 0.0));
+    let l = Look::parse("mdplay-look 1\nvis-hz 1000..1009.999\n");
+    assert_eq!(l.vis, VisSettings::default());
 }
 
 #[test]

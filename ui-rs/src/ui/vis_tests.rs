@@ -333,6 +333,39 @@ fn the_form_rejects_frequency_and_db_spans_too_small_to_render() {
 }
 
 #[test]
+fn the_form_accepts_the_one_percent_frequency_boundary() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (id, text) in [
+        (crate::look::ID_VIS_LOW, "1000"),
+        (crate::look::ID_VIS_HIGH, "1010"),
+    ] {
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.key_down(0x41, ctrl);
+        for ch in text.chars() {
+            a.char_in(ch);
+        }
+    }
+    let v = crate::look::Look::parse(&host::look_get()).vis;
+    assert_eq!((v.lo_hz, v.hi_hz), (1000.0, 1010.0));
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_HIGH);
+    a.key_down(0x41, ctrl);
+    for ch in "1009.999".chars() {
+        a.char_in(ch);
+    }
+    let v = crate::look::Look::parse(&host::look_get()).vis;
+    assert_eq!((v.lo_hz, v.hi_hz), (1000.0, 1010.0));
+}
+
+#[test]
 fn frequency_change_discards_spectrogram_history_and_pending_columns() {
     let mut a = playing(spectrum_layout());
     a.look.vis.mode = crate::spectrum::settings::Mode::Spectrogram;

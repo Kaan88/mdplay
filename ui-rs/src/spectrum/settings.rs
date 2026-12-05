@@ -6,8 +6,8 @@ use super::{BANDS, FLOOR_DB, HI_HZ, LO_HZ, Motion, TOP_DB};
 use crate::host::VisSource;
 use crate::vispro::engine::{Channel, Config, DEFAULT_ANALYSES, DEFAULT_FFT};
 
-/// A binary-exact ratio and dB span, safely resolved by f32 rendering.
-pub const MIN_HZ_RATIO: f64 = 65.0 / 64.0;
+/// The minimum frequency ratio and dB span, checked in f64.
+pub const MIN_HZ_RATIO: f64 = 101.0 / 100.0;
 pub const MIN_DB_SPAN: f64 = 1.0;
 
 pub fn valid_hz_span(low: f32, high: f32) -> bool {

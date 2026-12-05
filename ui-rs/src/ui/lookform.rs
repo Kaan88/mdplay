@@ -624,7 +624,7 @@ impl App {
                         }
                     } else if low_result.is_ok() && high_result.is_ok() && !span_ok {
                         let message = if low_id == crate::look::ID_VIS_LOW {
-                            "Frequency range must span at least 1.5625%."
+                            "Frequency range must span at least 1%."
                         } else {
                             "Level range must span at least 1 dB."
                         };

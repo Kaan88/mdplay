@@ -1653,8 +1653,8 @@ above the source's Nyquist frequency shows a note (D-221 to D-224).
 
 The minimum spans supersede D-223's acceptance of arbitrarily narrow ranges.
 The form and Look reader reject frequency ranges whose high/low ratio is less
-than 65/64 (1.5625%), and level ranges narrower than 1 dB. Both limits are
-binary-exact and leave enough span for the f32 renderer; rejected drafts show
+than 1%, and level ranges narrower than 1 dB. The comparison uses f64 and
+leaves enough span for the f32 renderer; rejected drafts show
 the required minimum. An older, narrower range is ignored; the last accepted
 pair (or its default) remains in force.
 
