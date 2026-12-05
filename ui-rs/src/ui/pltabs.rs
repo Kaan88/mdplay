@@ -469,7 +469,7 @@ impl App {
         self.tip_press(x, y);
         self.tab_focus_pointer();
         if self.modal_form_open() {
-            if self.group_form.is_none() {
+            if !self.group_middle_press((x, y)) {
                 self.look_close_text_menu();
                 self.look_cancel();
             }

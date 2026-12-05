@@ -401,6 +401,15 @@ impl App {
         }
     }
 
+    pub(super) fn group_middle_press(&mut self, at: (f32, f32)) -> bool {
+        let Some(form) = self.group_form.as_mut() else {
+            return false;
+        };
+        self.dirty |= form.held.take().is_some();
+        self.dirty |= form.fields[form.focus].input.other_press(at).redraw();
+        true
+    }
+
     pub(super) fn group_wheel(&mut self, at: (f32, f32), dy: f32) {
         if let Some(form) = self.group_form.as_mut() {
             self.dirty |= form.fields[form.focus].input.wheel(at, dy).redraw();

@@ -81,3 +81,19 @@ fn custom_fields_open_edit_menus_and_cancel_edge_drag_on_focus_loss() {
     assert!(app.look_keyboard_menu());
     assert!(app.group_form.as_ref().unwrap().menu_open());
 }
+
+#[test]
+fn a_middle_press_in_custom_grouping_closes_the_fields_edit_menu() {
+    let mut app = app();
+    app.set_grouping(Grouping::Custom);
+    app.paint();
+    let r = app.group_geometry().fields[0];
+    let (x, y) = (r.cx() as i32, r.cy() as i32);
+    app.right_down(x, y);
+    assert!(app.group_form.as_ref().unwrap().menu_open());
+    app.middle_down(x, y);
+    app.middle_up(x, y);
+    assert!(app.modal_form_open());
+    assert!(!app.group_form.as_ref().unwrap().menu_open());
+    assert!(app.pending.is_empty());
+}
