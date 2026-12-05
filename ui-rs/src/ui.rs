@@ -872,7 +872,7 @@ impl App {
         let look = crate::look::Look::load();
         let mut app = App {
             gfx: {
-                let mut gfx = Gfx::new();
+                let mut gfx = crate::win::time_startup_gfx(Gfx::new);
                 // Keep mdplay's Swash glyphs across the toolkit's Windows default change.
                 gfx.set_directwrite(false);
                 gfx

@@ -130,6 +130,8 @@ thread_local! {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static STARTUP: Cell<Option<Instant>> = const { Cell::new(None) };
+    static GFX_MS: Cell<f64> = const { Cell::new(0.0) };
     static HOOK: Cell<Option<HookProc>> = const { Cell::new(None) };
     static HWND_MAIN: Cell<isize> = const { Cell::new(0) };
     /// What minimize and close do and when the icon shows (D-110), as the look last said: read
@@ -1844,8 +1846,18 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     )
 }
 
+pub fn time_startup_gfx<T>(build: impl FnOnce() -> T) -> T {
+    let from = STARTUP.get().map(|_| Instant::now());
+    let result = build();
+    if let Some(from) = from {
+        GFX_MS.set(from.elapsed().as_secs_f64() * 1000.0);
+    }
+    result
+}
+
 pub fn create(hook: Option<HookProc>) -> isize {
     let entered = Instant::now();
+    STARTUP.set(host::timing_on().then_some(entered));
     // The first text's font lookup on a worker, done by the first paint (D-046); `destroy`
     // joins it.
     crate::warm::start();
@@ -1928,12 +1940,13 @@ pub fn create(hook: Option<HookProc>) -> isize {
         if host::timing_on() {
             let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1000.0;
             host::timing(&format!(
-                "mdplay: startup phases (ms) window {:.2}, app {:.2}, clock {:.2}, drop {:.2}, sync {:.2}",
+                "mdplay: startup phases (ms) window {:.2}, app {:.2}, clock {:.2}, drop {:.2}, sync {:.2}, gfx {:.2} (inside app)",
                 ms(entered, window_shown),
                 ms(window_shown, state_loaded),
                 ms(state_loaded, clock_started),
                 ms(clock_started, drop_registered),
                 ms(drop_registered, Instant::now()),
+                GFX_MS.get(),
             ));
         }
         // The notification area icon, when the look wants one at start, is made after `init`
@@ -1980,6 +1993,7 @@ fn set_caption(hwnd: HWND, dark: bool, bar: Rgb, text: Rgb) {
 }
 
 pub fn destroy() {
+    STARTUP.set(None);
     // The font warm-up has long ended (it takes about 25 ms); waited for, so no thread of
     // mdplay's outlives the window.
     let _ = crate::warm::join();
@@ -2501,6 +2515,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_PAINT => {
             unsafe {
+                let paint_start = STARTUP.get().map(|_| Instant::now());
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let painted = APP.with(|a| {
@@ -2508,6 +2523,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                         && let Some(app) = g.as_mut()
                     {
                         app.paint();
+                        let drawn = paint_start.map(|_| Instant::now());
                         // The frosted areas are left out of the opaque blit and sent once, keyed:
                         // sent twice, a frame DWM composed between the two showed them opaque, a
                         // flicker on every hover the pointer changed.
@@ -2519,6 +2535,17 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                         let paint = [r.left, r.top, r.right, r.bottom];
                         blit(hdc, app.bitmap(), cuts.as_deref().unwrap_or(&[]), paint);
                         blit_frosted(hdc, app, paint);
+                        if r.right > r.left && r.bottom > r.top && !hdc.is_null()
+                            && let (Some(start), Some(draw)) = (paint_start, drawn)
+                            && let Some(entry) = STARTUP.take()
+                        {
+                            let end = Instant::now();
+                            let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1000.0;
+                            host::timing(&format!(
+                                "mdplay: first frame (ms) to_paint {:.2}, draw {:.2}, present {:.2}, full {:.2}",
+                                ms(entry, start), ms(start, draw), ms(draw, end), ms(entry, end)
+                            ));
+                        }
                         sync_frame(hwnd, app.next_frame().filter(|_| is_visible()));
                         true
                     } else {
