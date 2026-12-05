@@ -1163,7 +1163,14 @@ impl Playlist {
         if self.on_scrollbar(rect, x, y) {
             return None;
         }
-        self.header_range(self.row_kind_at(rect, x, y)?)
+        let row = self.row_kind_at(rect, x, y)?;
+        if matches!(row, Row::Sub(_))
+            && self.map().sub_beside_cover()
+            && x < rect.x + self.art_col(rect)
+        {
+            return None;
+        }
+        self.header_range(row)
     }
 
     /// Takes the playback queue's entries in the active playlist, (item, place) in queue order, as

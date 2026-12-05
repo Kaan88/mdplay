@@ -2010,11 +2010,10 @@ impl App {
                 }
                 self.pending.push(Action::PlCtxSelect(i, 1));
             }
-            Some(h @ (playlist::rows::Row::Header(_) | playlist::rows::Row::Sub(_))) => {
+            Some(playlist::rows::Row::Header(_) | playlist::rows::Row::Sub(_)) => {
                 // A header means its album, as Default UI's list treats it.
-                if let Some((start, len)) = self.playlist.header_range(h) {
-                    self.pending.push(Action::PlCtxSelect(start, len));
-                }
+                let (start, len) = self.playlist.header_at(r, x, y).unwrap_or((0, 0));
+                self.pending.push(Action::PlCtxSelect(start, len));
             }
             // Below the rows, and on a blank pad row, nothing is selected and foobar2000's menu
             // for that is shown.

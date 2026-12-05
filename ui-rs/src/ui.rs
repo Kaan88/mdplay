@@ -3554,14 +3554,15 @@ impl App {
                 self.md_focus = Some(i);
                 self.pending.push(Action::PlCtxSelect(i, 1));
             }
-            Some(h @ (playlist::rows::Row::Header(_) | playlist::rows::Row::Sub(_))) => {
+            Some(playlist::rows::Row::Header(_) | playlist::rows::Row::Sub(_)) => {
                 // A header means its album, as Default UI's list treats it; Shift extends from its
                 // first item then (D-052). A subgroup's header means its subgroup (D-190).
-                if let Some((start, len)) = self.playlist.header_range(h) {
+                let (start, len) = self.playlist.header_at(r, x, y).unwrap_or((0, 0));
+                if len > 0 {
                     self.sel_anchor = Some(start);
                     self.md_focus = Some(start);
-                    self.pending.push(Action::PlCtxSelect(start, len));
                 }
+                self.pending.push(Action::PlCtxSelect(start, len));
             }
             // Below the rows, and on a blank pad row, nothing is selected and foobar2000's menu
             // for that is shown.
