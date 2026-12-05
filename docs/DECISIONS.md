@@ -4049,3 +4049,11 @@ text, page, accent, selection and dark-mode answers. GDI supplies Segoe UI at
 13 logical px by default, Segoe UI at 12 px for tabs and the status bar, and
 Consolas at 13 px for the console. A change to either device size uses D-057's
 font-change notification cycle. The previous handles stay valid until it completes.
+
+## D-212. Keep a hosted surround opaque under the whole-window backdrop
+
+**2026-12-06.** Refines D-210. The page around a visible, styled hosted element
+is exempt from the Mica and Acrylic key pass so it matches the opaque SDK
+background. Tab strips, the gaps between cards and the antialiased outside
+corners retain their backdrop. Square surrounds snap both edges to device
+pixels, and card clearance follows the inside of the rounded outline.

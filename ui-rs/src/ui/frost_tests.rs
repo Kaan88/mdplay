@@ -78,6 +78,47 @@ fn alpha(a: &App, x: f32, y: f32) -> u8 {
     b.pixels[(y * b.width as usize + x) * 4 + 3]
 }
 
+#[test]
+fn whole_window_backdrops_keep_a_hosted_surround_at_the_sdk_page_colour() {
+    let guid = "0f1a7b3d-4c25-4e6b-9a8f-2d7c6e5b4a39";
+    let slot = dui::slot_id(guid);
+    for backdrop in [Backdrop::Mica, Backdrop::Acrylic] {
+        for depth in [Depth::Tones, Depth::Cards] {
+            let (mut a, _) = frosted(|l| {
+                l.backdrop = backdrop;
+                l.reach = Reach::Window;
+                l.depth = depth;
+            });
+            fake::with(|h| {
+                h.dui
+                    .push((guid.into(), "Peak meter".into(), "Utility".into()))
+            });
+            let mut layout = Layout::default_layout();
+            assert!(layout.replace("album-art", &slot));
+            a.set_layout(layout);
+            a.dui_sync();
+            a.paint();
+            let pane = a.lay.element_rect(a.main_rect(), &slot).unwrap();
+            let [x, y, _, h] = dui::to_px(pane, a.scale);
+            let (x, y) = ((x + 1) as usize, (y + h / 2) as usize);
+            let b = a.bitmap();
+            let i = (y * b.width as usize + x) * 4;
+            let mut sent = [u32::from_le_bytes(b.pixels[i..i + 4].try_into().unwrap())];
+            a.key_sent((x, y, x + 1, y + 1), &mut sent);
+            assert_eq!(
+                sent[0],
+                0xff00_0000 | dui::hex(a.skin.pal.page),
+                "{backdrop:?} {depth:?}"
+            );
+            assert_eq!(
+                alpha(&a, 300.0, 4.0),
+                MARK,
+                "the title still shows the backdrop"
+            );
+        }
+    }
+}
+
 fn all_alphas(a: &App) -> Vec<u8> {
     let mut v: Vec<u8> = a
         .bitmap()
@@ -543,7 +584,7 @@ fn the_bars_tone_inside_a_card_away_from_its_corners_stays_opaque() {
     for px in bmp.pixels.chunks_mut(4) {
         px.copy_from_slice(&[bar[2], bar[1], bar[0], MARK]);
     }
-    super::unmark_card(&mut bmp, (0, 0, 20, 20), (0, 0, 20, 20), bar, 4, 4.0);
+    super::unmark_card(&mut bmp, (0, 0, 20, 20), (0, 0, 20, 20), Some(bar), 4, 4.0);
     let a = |x: usize, y: usize| bmp.pixels[(y * 20 + x) * 4 + 3];
     assert_eq!(a(0, 0), MARK, "a corner");
     assert_eq!(a(19, 19), MARK, "the opposite corner");

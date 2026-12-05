@@ -63,6 +63,7 @@ fn want(element: &str, x: f32, shown: bool) -> Want {
     Want {
         element: element.to_string(),
         rect: Rect::new(x, 10.0, 100.0, 50.0),
+        card: Rect::new(x, 10.0, 100.0, 50.0),
         shown,
     }
 }

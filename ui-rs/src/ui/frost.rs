@@ -52,6 +52,8 @@ pub(super) struct Chrome {
     /// With the whole window frosted: the pane showing the playlist, keyed with a veil of its own
     /// (`App::frosted_playlist`); one of the cards with Cards.
     pub playlist: Vec<Rect>,
+    /// Styled, visible hosted pane bodies and their card bounds, kept opaque to match the SDK.
+    pub opaque_hosts: Vec<(Rect, Rect)>,
     /// The bars' tone, what a card's rounded-off corner is filled with.
     pub bar: Rgb,
     /// A card's corner radius (logical px): only within that of each corner is the bars' tone
@@ -268,6 +270,7 @@ impl App {
         let mut cards = None;
         let mut panes = Vec::new();
         let mut playlist = Vec::new();
+        let mut opaque_hosts = Vec::new();
         if on {
             rects.push(Rect::new(0.0, 0.0, self.w, lay.bars_end));
             rects.push(Rect::new(0.0, lay.status.y, self.w, self.h - lay.status.y));
@@ -282,7 +285,21 @@ impl App {
             // stack it shows in, tabs and all) is the bars', so no pixel is in two layers.
             let whole = self.skin.reach == Reach::Window && !self.editing;
             if whole {
-                leaves(&self.lay.solve(main), &mut panes);
+                let solved = self.lay.solve(main);
+                leaves(&solved, &mut panes);
+                if self.look.hosted_panel_style
+                    && self.look_form.is_none()
+                    && dui::has_slot(self.lay.root())
+                {
+                    let mut hosted = Vec::new();
+                    dui::wants(self.lay.root(), &solved, &mut hosted);
+                    opaque_hosts.extend(
+                        hosted
+                            .into_iter()
+                            .filter(|w| w.shown && !self.dui.has_failed(&w.element))
+                            .map(|w| (w.rect, w.card)),
+                    );
+                }
                 if let Some(a) = art
                     && let Some(i) = panes.iter().position(|r| centre_in(r, &a))
                 {
@@ -315,6 +332,7 @@ impl App {
                 .then(|| self.banner_rect()),
             panes,
             playlist,
+            opaque_hosts,
             bar: self.skin.pal.bar,
             radius: card_radius(&self.skin),
         }
@@ -440,7 +458,7 @@ pub(super) fn mark_chrome_within(
                 continue;
             }
             let d = p.dev_rect(*card);
-            unmark_card(p.bmp, d, cut(d), c.bar, corner, c.radius * p.scale);
+            unmark_card(p.bmp, d, cut(d), Some(c.bar), corner, c.radius * p.scale);
         }
     }
     // Then the bars and, as the look says, the art pane, whether it is a card or not.
@@ -452,6 +470,13 @@ pub(super) fn mark_chrome_within(
     }
     for r in &c.playlist {
         mark(p, *r, &mut playlist_areas);
+    }
+    for (body, card) in &c.opaque_hosts {
+        // Keep the page around the opaque child out of the key pass. Rounded corners and
+        // the area outside the hosted body still take their usual backdrop.
+        let d = p.dev_rect(*card);
+        let body = cut(p.dev_rect(*body));
+        unmark_card(p.bmp, d, body, None, corner_px as i32, c.radius * p.scale);
     }
     if let Some(banner) = c.opaque_banner {
         frost::finish_premultiplied(p.bmp, cut(p.dev_rect(banner)));
@@ -503,7 +528,7 @@ fn unmark_card(
     bmp: &mut mdshared_text::Bitmap,
     d: (i32, i32, i32, i32),
     only: (i32, i32, i32, i32),
-    bar: Rgb,
+    bar: Option<Rgb>,
     corner: i32,
     radius: f32,
 ) {
@@ -518,7 +543,7 @@ fn unmark_card(
             let px = &mut bmp.pixels[i..i + 4];
             let in_corner = near(x as i32, d.0, d.2) && near(y as i32, d.1, d.3);
             if !in_corner
-                || ([px[2], px[1], px[0]] != bar
+                || (!bar.is_some_and(|bar| [px[2], px[1], px[0]] == bar)
                     && card_coverage(d, radius, x as i32, y as i32) >= 1.0)
             {
                 px[3] = 255;

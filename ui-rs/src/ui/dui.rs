@@ -40,6 +40,8 @@ pub fn hosted(element: &str) -> Option<(&str, u32)> {
 pub struct Want {
     pub element: String,
     pub rect: Rect,
+    /// The slot's card, or the enclosing tab's card when the slot is its direct child.
+    pub card: Rect,
     pub shown: bool,
 }
 
@@ -60,6 +62,7 @@ fn kept(node: &Node, rect: Rect, out: &mut Vec<Want>) {
                 out.push(Want {
                     element: slot.element.clone(),
                     rect,
+                    card: rect,
                     shown: false,
                 });
             }
@@ -71,12 +74,17 @@ fn kept(node: &Node, rect: Rect, out: &mut Vec<Want>) {
 
 /// Every hosted slot of the solved tree, depth first.
 pub fn wants(node: &Node, s: &Solved, out: &mut Vec<Want>) {
+    wants_in(node, s, None, out);
+}
+
+fn wants_in(node: &Node, s: &Solved, tab_card: Option<Rect>, out: &mut Vec<Want>) {
     match (node, &s.kind) {
         (Node::Slot(slot), SolvedKind::Slot) => {
             if guid_of(&slot.element).is_some() {
                 out.push(Want {
                     element: slot.element.clone(),
                     rect: s.rect,
+                    card: tab_card.unwrap_or(s.rect),
                     shown: true,
                 });
             }
@@ -93,7 +101,7 @@ pub fn wants(node: &Node, s: &Solved, out: &mut Vec<Want>) {
             for (i, c) in t.children.iter().enumerate() {
                 if i == *active {
                     // A sub-layout in the tab places each of its elements (D-100).
-                    wants(&c.node, inner, out);
+                    wants_in(&c.node, inner, c.as_slot().map(|_| s.rect), out);
                 } else {
                     kept(&c.node, *content, out);
                 }

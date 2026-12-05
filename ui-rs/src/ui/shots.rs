@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 279] = [
+const NAMES: [&str; 280] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -226,6 +226,7 @@ const NAMES: [&str; 279] = [
     "dui-panel-light",
     "dui-panel-cards-150",
     "dui-panel-style-off",
+    "backdrop-window-hosted",
     "dui-editing",
     "dui-missing",
     "dui-edit-menu",
@@ -3789,6 +3790,22 @@ fn render_every_shot() {
         a.dui_sync();
         shot(name, &mut a);
     }
+    host(None);
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    offer();
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.base.scheme = Scheme::Light;
+        l.depth = Depth::Cards;
+        l.backdrop = mdshared_app::backdrop::Backdrop::Mica;
+        l.reach = Reach::Window;
+    });
+    a.set_layout(hosted(false));
+    a.set_focused(true);
+    a.sync_frost(&mut Shows);
+    a.dui_sync();
+    shot("backdrop-window-hosted", &mut a);
+
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
     offer();
