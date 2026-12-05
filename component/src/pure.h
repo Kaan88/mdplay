@@ -108,6 +108,33 @@ inline void group_blanks(const uint64_t* keys, size_t n, const std::vector<int32
     }
 }
 
+// Two levels of groups in one pass (D-190): `keys` the group key of every item and `sub`, when not
+// NULL, its subgroup key. An item starts a run when either key differs from the item before it.
+// `starts` gets the first item of every run, ascending, and `flags` one byte per run: k_group_blank
+// where the group key is the blank key (D-060), k_group_sub_only where the run continues the group
+// of the run before it (only the subgroup key changed), k_group_sub_blank where the subgroup key is
+// the blank key. With `sub` NULL this is group_starts and group_blanks: no other bit is ever set.
+// Both are replaced.
+inline constexpr uint8_t k_group_blank = 1, k_group_sub_only = 2, k_group_sub_blank = 4;
+// What divides the group script from the subgroup script in the one text mdp_host_pl_groups takes.
+inline constexpr char k_group_sep = '';
+inline void group_levels(const uint64_t* keys, const uint64_t* sub, size_t n,
+                         std::vector<int32_t>& starts, std::vector<uint8_t>& flags) {
+    starts.clear();
+    flags.clear();
+    if (!keys) return;
+    for (size_t i = 0; i < n && i <= static_cast<size_t>(INT32_MAX); ++i) {
+        const bool top = i == 0 || keys[i] != keys[i - 1];
+        if (!top && !(sub && sub[i] != sub[i - 1])) continue;
+        uint8_t f = 0;
+        if (keys[i] == k_blank_key) f |= k_group_blank;
+        if (!top) f |= k_group_sub_only;
+        if (sub && sub[i] == k_blank_key) f |= k_group_sub_blank;
+        starts.push_back(static_cast<int32_t>(i));
+        flags.push_back(f);
+    }
+}
+
 // The album-group state (D-018): which generation the built starts belong to, what state the
 // groups are in, and whether an info-only change asked for one more build. Main thread only.
 struct group_fsm {

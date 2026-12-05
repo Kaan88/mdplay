@@ -971,7 +971,8 @@ impl App {
             pane_menu_gen: 0,
         };
         // Grouped as chosen before the first load, so the start builds the groups once (D-058).
-        app.playlist.set_grouping(app.view.grouping);
+        app.playlist
+            .set_group_spec(app.view.grouping, app.view.spec());
         // The tab strip over one playlist, as chosen (D-132).
         app.playlists.set_hide_single(app.view.hide_single_tab);
         app.skin = app.look.skin(app.system_accent, None);
@@ -3379,10 +3380,10 @@ impl App {
                 self.md_focus = Some(i);
                 self.pending.push(Action::PlCtxSelect(i, 1));
             }
-            Some(playlist::rows::Row::Header(g)) => {
+            Some(h @ (playlist::rows::Row::Header(_) | playlist::rows::Row::Sub(_))) => {
                 // A header means its album, as Default UI's list treats it; Shift extends from its
-                // first item then (D-052).
-                if let Some((start, len)) = self.playlist.group_range(g) {
+                // first item then (D-052). A subgroup's header means its subgroup (D-190).
+                if let Some((start, len)) = self.playlist.header_range(h) {
                     self.sel_anchor = Some(start);
                     self.md_focus = Some(start);
                     self.pending.push(Action::PlCtxSelect(start, len));
@@ -4483,6 +4484,7 @@ fn divider_highlight(dir: Dir, r: Rect) -> Rect {
     }
 }
 
+mod groupform;
 mod lookform;
 mod text_caret;
 

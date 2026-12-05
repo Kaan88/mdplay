@@ -301,9 +301,11 @@ pub struct CtxRow {
 /// The active playlist's album groups, as `pl_groups` found them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Groups {
-    /// The first item of each group, ascending (empty for an empty playlist), and for each whether
-    /// its key formatted empty, which the view draws no header for (D-060).
-    Ready(Vec<usize>, Vec<bool>),
+    /// The first item of each run, ascending (empty for an empty playlist), and for each the
+    /// shim's bits (`playlist::rows::RUN_*`): its group key formatted empty, which the view draws
+    /// no header for (D-060), and with a subgroup script whether it only continues the group
+    /// before it and whether its subgroup key is empty (D-190).
+    Ready(Vec<usize>, Vec<u8>),
     /// Being built off the main thread: `EV_GROUPS` says when to ask again.
     Pending,
     /// No groups: the script does not work, the build failed, or the answer made no sense.
@@ -722,7 +724,8 @@ pub fn split_cells(buf: &[u8], n: i32, count: usize) -> Option<Vec<String>> {
 }
 
 /// The active playlist's album groups by `script` (D-018): asks the count, then the starts and
-/// which of them have an empty key (D-060).
+/// which of them have an empty key (D-060). `script` may hold a subgroup script after one
+/// `MDP_GROUP_SEP` byte (D-190): the starts are then the subgroups'.
 pub fn pl_groups(script: &CStr) -> Groups {
     let g = unsafe {
         mdp_host_pl_groups(
@@ -759,7 +762,7 @@ pub fn pl_groups(script: &CStr) -> Groups {
         .map(|s| usize::try_from(s).ok())
         .collect::<Option<Vec<usize>>>()
     {
-        Some(starts) => Groups::Ready(starts, blank.into_iter().map(|b| b != 0).collect()),
+        Some(starts) => Groups::Ready(starts, blank),
         None => Groups::Off,
     }
 }
@@ -1986,22 +1989,45 @@ pub mod fake {
         let Some(script) = (unsafe { text_of(script) }).filter(|s| !s.is_empty()) else {
             return -1;
         };
-        let answer: Result<Vec<(i32, bool)>, i32> = with(|h| {
+        let answer: Result<Vec<(i32, u8)>, i32> = with(|h| {
             h.pl_group_script = script.clone();
             if h.pl_groups_pending {
                 return Err(-2);
             }
             if let Some(raw) = &h.pl_groups_raw {
-                return Ok(raw.iter().map(|s| (*s, false)).collect());
+                return Ok(raw.iter().map(|s| (*s, 0)).collect());
             }
-            let keys = match h.pl_group_keys.get(&script) {
+            // The shim's two levels (D-190): the group script, then the subgroup's after the
+            // separator; a subgroup script with no keys here formats empty for every item.
+            let (top, sub) = match script.split_once('\u{1f}') {
+                Some((t, s)) => (t.to_string(), Some(s.to_string())),
+                None => (script.clone(), None),
+            };
+            let keys = match h.pl_group_keys.get(&top) {
                 Some(k) => k,
                 None => h.pl_keys.as_ref().ok_or(-1)?,
             };
+            let none = Vec::new();
+            let subs = sub
+                .as_ref()
+                .map(|s| h.pl_group_keys.get(s).unwrap_or(&none));
             let key = |i: usize| keys.get(i).map_or("", String::as_str);
+            let subkey = |i: usize| subs.and_then(|v| v.get(i)).map_or("", String::as_str);
             Ok((0..h.pl.len())
-                .filter(|i| *i == 0 || key(*i) != key(i - 1))
-                .map(|i| (i as i32, key(i).is_empty()))
+                .filter_map(|i| {
+                    let top = i == 0 || key(i) != key(i - 1);
+                    if !top && !(subs.is_some() && subkey(i) != subkey(i - 1)) {
+                        return None;
+                    }
+                    let mut f = u8::from(key(i).is_empty());
+                    if !top {
+                        f |= 2;
+                    }
+                    if subs.is_some() && subkey(i).is_empty() {
+                        f |= 4;
+                    }
+                    Some((i as i32, f))
+                })
                 .collect())
         });
         let v = match answer {
@@ -2016,7 +2042,7 @@ pub mod fake {
                         starts.add(k).write(*s);
                     }
                     if !blank.is_null() {
-                        blank.add(k).write(u8::from(*b));
+                        blank.add(k).write(*b);
                     }
                 }
             }

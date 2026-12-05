@@ -341,6 +341,7 @@ fn the_drop_point_in_an_album_view_follows_headers_and_blank_rows() {
                     "pad {g}"
                 );
             }
+            Some(Row::Sub(g)) => unreachable!("one level of groups has no subgroup header {g}"),
             None => {
                 seen[2] = true;
                 assert_eq!(ins.to, n);

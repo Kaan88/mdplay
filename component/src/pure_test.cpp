@@ -138,6 +138,41 @@ static void check_group_blanks() {
     CHECK((blank == std::vector<uint8_t>{0, 0, 0}));
 }
 
+static void check_group_levels() {
+    std::vector<int32_t> starts;
+    std::vector<uint8_t> flags;
+    // One level: exactly group_starts and group_blanks, no other bit.
+    const uint64_t keys[6] = {0, 0, 9, 9, 9, 4};
+    group_levels(keys, nullptr, 6, starts, flags);
+    std::vector<int32_t> s1;
+    std::vector<uint8_t> b1;
+    group_starts(keys, 6, s1);
+    group_blanks(keys, 6, s1, b1);
+    CHECK(starts == s1);
+    CHECK(flags == b1);
+
+    // Two levels: an artist (7) with two albums (1, 2), the second in two runs of a blank and a
+    // named subkey; then another artist whose first album has the same subkey as the one before.
+    const uint64_t top[7] = {7, 7, 7, 7, 7, 8, 8};
+    const uint64_t sub[7] = {1, 1, 2, 0, 0, 0, 3};
+    group_levels(top, sub, 7, starts, flags);
+    CHECK((starts == std::vector<int32_t>{0, 2, 3, 5, 6}));
+    CHECK((flags == std::vector<uint8_t>{0, k_group_sub_only,
+        static_cast<uint8_t>(k_group_sub_only | k_group_sub_blank), k_group_sub_blank,
+        k_group_sub_only}));
+
+    // A blank group key with a named subkey keeps both facts.
+    const uint64_t t2[2] = {0, 0};
+    const uint64_t u2[2] = {5, 6};
+    group_levels(t2, u2, 2, starts, flags);
+    CHECK((starts == std::vector<int32_t>{0, 1}));
+    CHECK((flags == std::vector<uint8_t>{k_group_blank,
+        static_cast<uint8_t>(k_group_blank | k_group_sub_only)}));
+
+    group_levels(nullptr, sub, 7, starts, flags);
+    CHECK(starts.empty() && flags.empty());
+}
+
 static void check_group_fsm() {
     {   // a completion with an older generation is ignored
         group_fsm f;
@@ -1446,6 +1481,7 @@ int main() {
     check_pack_row();
     check_group_starts();
     check_group_blanks();
+    check_group_levels();
     check_is_identity();
     check_group_fsm();
     check_ctx_flags();

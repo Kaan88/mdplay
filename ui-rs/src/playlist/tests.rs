@@ -1974,11 +1974,23 @@ fn a_new_grouping_asks_for_its_own_key_and_drops_the_old_headers() {
 
 #[test]
 fn every_grouping_but_none_has_a_key_and_no_part_formats_a_question_mark() {
+    // Every preset's key, and the subgroup's where it has two levels (D-190). `Custom` has no
+    // script of its own: its scripts are the owner's (D-191).
+    let mut scripts = Vec::new();
     for g in view::Grouping::ALL {
         let Some(s) = g.script() else {
-            assert_eq!(g, view::Grouping::None);
+            assert!(
+                matches!(g, view::Grouping::None | view::Grouping::Custom),
+                "{g:?}"
+            );
+            assert!(g.sub_script().is_none(), "{g:?}");
             continue;
         };
+        scripts.push((g, s));
+        scripts.extend(g.sub_script().map(|s| (g, s)));
+    }
+    assert!(scripts.len() > view::Grouping::ALL.len() - 2, "two presets have a second level");
+    for (g, s) in scripts {
         let s = s.to_str().expect("ASCII");
         // foobar2000 reads `//` as the start of a comment: a `file://` or `://` in a script cut it
         // off and every key formatted empty (seen in the testbed, D-059).

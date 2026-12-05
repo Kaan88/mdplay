@@ -121,6 +121,16 @@ int32_t mdp_host_pl_format_row(int32_t index, const char* const* scripts, int32_
 // groups (a NULL or empty script, one that does not compile, a build that failed); asked again
 // after the next playlist change. 0: an empty playlist, or none active. Calling it again before a
 // change reads the groups built, it does not build again.
+// Two levels (D-190): `script` may hold a second script after one MDP_GROUP_SEP byte, the subgroup
+// key. An item then starts a run when either key differs from the item before it, the starts are the
+// runs', and each `blank` byte holds bits: MDP_GROUP_BLANK the group key formatted empty,
+// MDP_GROUP_SUB_ONLY the run continues the group before it (only the subgroup key changed),
+// MDP_GROUP_SUB_BLANK the subgroup key formatted empty. With no separator the byte is 0 or 1 as
+// before. A subgroup script that is empty or does not compile is no second level.
+#define MDP_GROUP_SEP       ''
+#define MDP_GROUP_BLANK     1
+#define MDP_GROUP_SUB_ONLY  2
+#define MDP_GROUP_SUB_BLANK 4
 int32_t mdp_host_pl_groups(const char* script, int32_t* starts, uint8_t* blank, int32_t cap);
 
 // The text a group header shows: `script` formatted for item `index` exactly as the group key is

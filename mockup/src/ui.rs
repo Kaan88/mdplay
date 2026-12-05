@@ -1949,9 +1949,9 @@ impl App {
                 }
                 self.pending.push(Action::PlCtxSelect(i, 1));
             }
-            Some(playlist::rows::Row::Header(g)) => {
+            Some(h @ (playlist::rows::Row::Header(_) | playlist::rows::Row::Sub(_))) => {
                 // A header means its album, as Default UI's list treats it.
-                if let Some((start, len)) = self.playlist.group_range(g) {
+                if let Some((start, len)) = self.playlist.header_range(h) {
                     self.pending.push(Action::PlCtxSelect(start, len));
                 }
             }

@@ -31,12 +31,14 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
-use view::Grouping;
+use view::{GroupSpec, Grouping};
 
 /// The element id the layout names this view by.
 pub const ELEMENT: &str = "playlist";
 /// One row's height in logical px; a header row is one row too, so all the arithmetic is uniform.
 pub const ROW_H: f32 = 22.0;
+/// How far a subgroup's header text starts in from a group's, in logical px (D-190).
+const SUB_INDENT: f32 = 12.0;
 /// The column header's height over the rows, in logical px (D-058).
 pub const HEAD_H: f32 = 24.0;
 /// The column header's text size: the layout chips' 12 px, a step under the rows' 13.
@@ -161,6 +163,11 @@ pub struct Playlist {
     groups_pending: bool,
     /// Header texts already formatted, by the group's first item.
     heads: HashMap<usize, String>,
+    /// Subgroup header texts already formatted, by the subgroup's first item (D-190).
+    subs: HashMap<usize, String>,
+    /// The keys covers are kept under where a header's text is not one (`GroupSpec::cover_keyed`),
+    /// by the cover unit's first item (D-190).
+    cover_keys: HashMap<usize, String>,
     /// Cells already formatted, one per text column, by item index.
     text: HashMap<usize, Vec<Cached>>,
     /// The Painter scale the cached widths were measured at.
@@ -184,6 +191,9 @@ pub struct Playlist {
     art_side: f32,
     /// How the rows are grouped (D-059): the key script the groups are asked for by.
     grouping: Grouping,
+    /// What that grouping asks and draws: its scripts and its levels (D-190, D-191). None is the
+    /// flat list.
+    spec: Option<GroupSpec>,
     /// The grouping changed and its groups have not arrived: the headers drawn are the old key's,
     /// so a build still running draws the rows flat rather than keep them (D-059).
     regrouping: bool,
@@ -207,6 +217,8 @@ impl Default for Playlist {
             groups_stale: true,
             groups_pending: false,
             heads: HashMap::new(),
+            subs: HashMap::new(),
+            cover_keys: HashMap::new(),
             text: HashMap::new(),
             wscale: Cell::new(f32::NAN),
             overlay: None,
@@ -217,6 +229,7 @@ impl Default for Playlist {
             scale: 1.0,
             art_side: ART_SIZE,
             grouping: Grouping::ArtistAlbum,
+            spec: Grouping::ArtistAlbum.spec(),
             regrouping: false,
             sorted: None,
         }
@@ -302,18 +315,19 @@ impl Playlist {
                 0
             };
             // No grouping asks the shim for nothing: the rows are the flat list (D-058).
-            let answer = match self.grouping.script() {
-                Some(script) => host::pl_groups(script),
+            let answer = match &self.spec {
+                Some(spec) => host::pl_groups(&spec.ask),
                 None => Groups::Off,
             };
+            let shape = self.spec.as_ref().map(|s| s.shape).unwrap_or_default();
             // A build still running means the rows drawn are not the ones that will be: a row
             // asked to be shown now would land elsewhere when they arrive (D-050).
             self.groups_pending = matches!(answer, Groups::Pending);
             let regrouping = self.regrouping;
             self.regrouping = self.groups_pending && regrouping;
             let new = match answer {
-                Groups::Ready(starts, blank) => {
-                    RowMap::with_blanks(self.count, starts, &blank, min_rows)
+                Groups::Ready(starts, flags) => {
+                    RowMap::leveled(self.count, starts, &flags, shape, min_rows)
                         .unwrap_or_else(|| RowMap::flat(self.count))
                 }
                 // The headers already drawn stay while the item count is the same (re-formatted
@@ -389,7 +403,7 @@ impl Playlist {
             Some(s) => s,
             None => return false,
         };
-        let vis = self.visible_groups(first, shown);
+        let vis = self.visible_units(first, shown);
         // Room for every album on screen at this size, the playing one and two more (D-079).
         let albums = vis.len() + 3;
         self.art
@@ -397,14 +411,18 @@ impl Playlist {
         let playing = self.playing_start();
         let installed = {
             let art = &mut self.art;
-            let heads = &self.heads;
+            let keys = if self.spec.as_ref().is_some_and(GroupSpec::cover_keyed) {
+                &self.cover_keys
+            } else {
+                &self.heads
+            };
             let map = &self.map;
-            let playing_key = playing.and_then(|s| heads.get(&s));
+            let playing_key = playing.and_then(|s| keys.get(&s));
             art.take_finished(&|key: &str| {
                 playing_key.is_some_and(|k| k == key)
-                    || vis.clone().any(|g| {
-                        map.group_start(g)
-                            .and_then(|s| heads.get(&s))
+                    || vis.iter().any(|u| {
+                        map.group_start(*u)
+                            .and_then(|s| keys.get(&s))
                             .is_some_and(|h| h == key)
                     })
             })
@@ -418,7 +436,7 @@ impl Playlist {
             let map = &self.map;
             playing
                 .into_iter()
-                .chain(vis.filter_map(|g| map.group_start(g)))
+                .chain(vis.iter().filter_map(|u| map.group_start(*u)))
                 .collect()
         };
         let mut seen = Vec::with_capacity(starts.len());
@@ -431,13 +449,13 @@ impl Playlist {
             }
             seen.push(start);
             let wants = {
-                let key = self.heads.get(&start).map_or("", String::as_str);
+                let key = self.cover_key(start);
                 !key.is_empty() && self.art.wants(key, size)
             };
             if !wants {
                 continue;
             }
-            let key = self.heads.get(&start).cloned().unwrap_or_default();
+            let key = self.cover_key(start).to_string();
             if let Some(id) = host::art_request(start, size) {
                 self.art.asked(id, key, size);
                 asked += 1;
@@ -521,6 +539,38 @@ impl Playlist {
         }
     }
 
+    /// The cover units with a row in the window, each by the run that starts it: every visible
+    /// run's unit once (a group of several subgroups is one unit when the cover is the group's).
+    fn visible_units(&self, first: usize, shown: usize) -> Vec<usize> {
+        let map = self.map();
+        let runs = self.visible_groups(first, shown);
+        let mut out = Vec::new();
+        if runs.is_empty() {
+            return out;
+        }
+        let mut u = map.unit_of(runs.start);
+        while u < runs.end {
+            out.push(u);
+            let next = map.unit_end(u);
+            if next <= u {
+                break;
+            }
+            u = next;
+        }
+        out
+    }
+
+    /// The key the cover of the unit starting at item `start` is kept under: its header's text,
+    /// or a key of its own where that text is not one (D-190). Empty until it has been formatted.
+    fn cover_key(&self, start: usize) -> &str {
+        let keys = if self.spec.as_ref().is_some_and(GroupSpec::cover_keyed) {
+            &self.cover_keys
+        } else {
+            &self.heads
+        };
+        keys.get(&start).map_or("", String::as_str)
+    }
+
     /// The side, in device px, a cover is asked for: the logical square times the Painter scale,
     /// clamped to what the shim accepts.
     fn art_size_checked(&self) -> Option<u32> {
@@ -578,7 +628,9 @@ impl Playlist {
             let top = (self.scroll.max(0.0) / ROW_H).floor() as usize;
             let anchor = match old.row(top) {
                 Some(Row::Item(i)) => i,
-                Some(Row::Header(g)) | Some(Row::Pad(g)) => old.group_start(g).unwrap_or(0),
+                Some(Row::Header(g)) | Some(Row::Sub(g)) | Some(Row::Pad(g)) => {
+                    old.group_start(g).unwrap_or(0)
+                }
                 None => old.count() - 1,
             };
             let i = anchor.min(new.count() - 1);
@@ -586,7 +638,12 @@ impl Playlist {
                 && old.row(top) == Some(Row::Item(i))
                 && new.is_start(i)
                 && !old.is_start(i);
-            let head = if shown_head { 1.0 } else { 0.0 };
+            // Both of a group's and its first subgroup's headers, where there are two (D-190).
+            let head = if shown_head {
+                new.heads_above(i) as f32
+            } else {
+                0.0
+            };
             self.scroll += (new.row_of(i) as f32 - old.row_of(i) as f32 - head) * ROW_H;
             self.scroll = self.scroll.max(0.0);
         }
@@ -599,6 +656,8 @@ impl Playlist {
     pub fn invalidate(&mut self) {
         self.text.clear();
         self.heads.clear();
+        self.subs.clear();
+        self.cover_keys.clear();
         self.groups_stale = true;
     }
 
@@ -646,7 +705,7 @@ impl Playlist {
                 Some(Row::Item(i)) => {
                     items = Some(items.map_or(i..i + 1, |a| a.start..i + 1));
                 }
-                Some(Row::Header(g)) => {
+                Some(Row::Header(g)) | Some(Row::Sub(g)) => {
                     groups = Some(groups.map_or(g..g + 1, |a| a.start..g + 1));
                 }
                 // A pad row shows nothing and holds no group text.
@@ -663,27 +722,55 @@ impl Playlist {
     /// that is about to be drawn, leaving every visible row blank.
     fn format(&mut self, first: usize, shown: usize) -> bool {
         let (items, groups) = self.contents(first, shown);
-        let starts: Vec<usize> = {
+        let keyed = self.spec.as_ref().is_some_and(GroupSpec::cover_keyed);
+        // The group headers' items, the subgroup headers', and the cover units' (D-190).
+        let (starts, subs, covers): (Vec<usize>, Vec<usize>, Vec<usize>) = {
             let map = self.map();
             // The playing album's text too, on screen or not: it is the key its cover, and so the
             // accent taken from it (D-024), is fetched by.
             // A blank group has no header and no key to show or fetch a cover by (D-058).
-            let mut v: Vec<usize> = groups
-                .filter(|g| map.is_headed(*g))
-                .filter_map(|g| map.group_start(g))
-                .collect();
-            if let Some(s) = self.playing_start()
-                && !v.contains(&s)
-            {
-                v.push(s);
+            let mut v: Vec<usize> = Vec::new();
+            let mut subs: Vec<usize> = Vec::new();
+            let mut covers: Vec<usize> = Vec::new();
+            for g in groups {
+                if map.is_headed(g)
+                    && let Some(s) = map.group_start(g)
+                {
+                    v.push(s);
+                }
+                if map.has_sub(g)
+                    && let Some(s) = map.group_start(g)
+                {
+                    subs.push(s);
+                }
+                // A cover's key is its unit's: the group's header text even where that header
+                // is far above the subgroup on screen, or a key of its own.
+                if let Some(s) = map.cover_start(map.unit_of(g)) {
+                    let to = if keyed { &mut covers } else { &mut v };
+                    if !to.contains(&s) {
+                        to.push(s);
+                    }
+                }
             }
-            v
+            if let Some(s) = self.playing_start() {
+                let to = if keyed { &mut covers } else { &mut v };
+                if !to.contains(&s) {
+                    to.push(s);
+                }
+            }
+            (v, subs, covers)
         };
         if self.text.len() + items.len() > MAX_TEXT {
             self.text.retain(|i, _| items.contains(i));
         }
         if self.heads.len() + starts.len() > MAX_TEXT {
             self.heads.retain(|s, _| starts.contains(s));
+        }
+        if self.subs.len() + subs.len() > MAX_TEXT {
+            self.subs.retain(|s, _| subs.contains(s));
+        }
+        if self.cover_keys.len() + covers.len() > MAX_TEXT {
+            self.cover_keys.retain(|s, _| covers.contains(s));
         }
         let mut fresh = false;
         for i in items {
@@ -696,13 +783,41 @@ impl Playlist {
                 fresh = true;
             }
         }
-        let Some(script) = self.grouping.script() else {
+        let Some(spec) = &self.spec else {
             return fresh;
         };
         for s in starts {
             if let std::collections::hash_map::Entry::Vacant(e) = self.heads.entry(s) {
-                e.insert(host::pl_group_text(s, script).unwrap_or_default());
+                e.insert(host::pl_group_text(s, &spec.head).unwrap_or_default());
                 fresh = true;
+            }
+        }
+        if let Some((sub_key, sub_head)) = &spec.sub {
+            for s in subs {
+                if let std::collections::hash_map::Entry::Vacant(e) = self.subs.entry(s) {
+                    e.insert(host::pl_group_text(s, sub_head).unwrap_or_default());
+                    fresh = true;
+                }
+            }
+            for s in &covers {
+                if let std::collections::hash_map::Entry::Vacant(e) = self.cover_keys.entry(*s) {
+                    // The group's key, and the subgroup's where the cover is the subgroup's: an
+                    // album's name alone would give two artists' "Greatest Hits" one cover.
+                    let mut key = host::pl_group_text(*s, &spec.key).unwrap_or_default();
+                    if spec.shape.art_sub {
+                        key.push(view::GROUP_SEP);
+                        key.push_str(&host::pl_group_text(*s, sub_key).unwrap_or_default());
+                    }
+                    e.insert(key);
+                    fresh = true;
+                }
+            }
+        } else {
+            for s in covers {
+                if let std::collections::hash_map::Entry::Vacant(e) = self.cover_keys.entry(s) {
+                    e.insert(host::pl_group_text(s, &spec.key).unwrap_or_default());
+                    fresh = true;
+                }
             }
         }
         fresh
@@ -713,14 +828,25 @@ impl Playlist {
         self.grouping
     }
 
-    /// Groups the rows by `g` from the next load on; the header texts formatted for the old key
-    /// are dropped (the covers, kept by key, stay). Returns whether it changed anything.
+    /// Groups the rows by the preset `g` from the next load on (`Custom`, whose scripts are the
+    /// view's, is the flat list here: [`set_group_spec`](Self::set_group_spec) takes them).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_grouping(&mut self, g: Grouping) -> bool {
-        if self.grouping == g {
+        self.set_group_spec(g, g.spec())
+    }
+
+    /// Groups the rows by `g`, asked and drawn as `spec` says (D-190, D-191), from the next load
+    /// on; the header texts formatted for the old scripts are dropped (the covers, kept by key,
+    /// stay). Returns whether it changed anything.
+    pub fn set_group_spec(&mut self, g: Grouping, spec: Option<GroupSpec>) -> bool {
+        if self.grouping == g && self.spec == spec {
             return false;
         }
         self.grouping = g;
+        self.spec = spec;
         self.heads.clear();
+        self.subs.clear();
+        self.cover_keys.clear();
         self.groups_stale = true;
         self.regrouping = true;
         true
@@ -869,8 +995,8 @@ impl Playlist {
         if !map.has_groups() {
             return None;
         }
-        let g = map.group_of_row(map.row_of(i))?;
-        map.group_start(g)
+        let g = map.group_of_item(i)?;
+        map.group_start(map.unit_of(g))
     }
 
     /// The playing album's key and cover (D-024's accent from the album art): the thumbnail once
@@ -879,8 +1005,7 @@ impl Playlist {
     /// Whether the column's cover of the playing album is on its way (the accent waits for it).
     pub fn playing_cover_asked(&self) -> bool {
         self.playing_start()
-            .and_then(|s| self.heads.get(&s))
-            .is_some_and(|k| self.art.is_pending(k))
+            .is_some_and(|s| self.art.is_pending(self.cover_key(s)))
     }
 
     /// The cover cache's byte bound now (a test reads it).
@@ -890,14 +1015,14 @@ impl Playlist {
     }
 
     pub fn playing_cover(&self) -> Option<(&str, Option<&crate::art::Art>)> {
-        let key = self.heads.get(&self.playing_start()?)?;
+        let key = self.cover_key(self.playing_start()?);
         if key.is_empty() {
             return None;
         }
         if self.art.missing(key) {
-            return Some((key.as_str(), None));
+            return Some((key, None));
         }
-        Some((key.as_str(), Some(self.art.get(key)?)))
+        Some((key, Some(self.art.get(key)?)))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -979,6 +1104,11 @@ impl Playlist {
         self.heads.get(&start).map_or("", String::as_str)
     }
 
+    /// The subgroup header text already formatted for the subgroup starting at item `start`.
+    pub fn sub_head(&self, start: usize) -> &str {
+        self.subs.get(&start).map_or("", String::as_str)
+    }
+
     /// Shows `item` as the selected and focused one at once; the caller asks the host to match.
     pub fn mark_selected(&mut self, item: usize) {
         if item < self.count {
@@ -1038,10 +1168,7 @@ impl Playlist {
         if self.on_scrollbar(rect, x, y) {
             return None;
         }
-        match self.row_kind_at(rect, x, y)? {
-            Row::Header(g) => self.group_range(g).filter(|(_, n)| *n > 0),
-            Row::Item(_) | Row::Pad(_) => None,
-        }
+        self.header_range(self.row_kind_at(rect, x, y)?)
     }
 
     /// Takes the playback queue's entries in the active playlist, (item, place) in queue order, as
@@ -1082,17 +1209,17 @@ impl Playlist {
         }
         let map = self.map();
         let (first, shown) = visible_rows(rect, self.scroll);
-        self.visible_groups(first, shown).find_map(|g| {
-            let start = map.group_start(g).filter(|_| map.is_headed(g))?;
-            let rows = map.group_rows(g);
+        self.visible_units(first, shown).into_iter().find_map(|g| {
+            let start = map.cover_start(g)?;
+            let rows = map.cover_rows(g);
             if rows.is_empty() {
                 return None;
             }
-            let art = self.art.get(self.head(start))?;
+            let art = self.art.get(self.cover_key(start))?;
             let side = self.art_side;
             let (fw, fh) = crate::art::contain(art.w, art.h, side);
             // The square as `paint_cover` places it, cut at the album's rows and the list.
-            let top = rect.y + (rows.start + 1) as f32 * ROW_H - self.scroll + ART_PAD;
+            let top = rect.y + rows.start as f32 * ROW_H - self.scroll + ART_PAD;
             let pic = Rect::new(
                 rect.x + ART_PAD + (side - fw) / 2.0,
                 top + (side - fh) / 2.0,
@@ -1108,7 +1235,7 @@ impl Playlist {
     pub fn row_at(&self, rect: Rect, x: f32, y: f32) -> Option<usize> {
         match self.row_kind_at(rect, x, y)? {
             Row::Item(i) => Some(i),
-            Row::Header(_) | Row::Pad(_) => None,
+            Row::Header(_) | Row::Sub(_) | Row::Pad(_) => None,
         }
     }
 
@@ -1136,7 +1263,7 @@ impl Playlist {
                 to: i + 1,
                 line: r + 1,
             },
-            Some(Row::Header(g)) => Insert {
+            Some(Row::Header(g)) | Some(Row::Sub(g)) => Insert {
                 to: map.group_start(g).unwrap_or(0),
                 line: r,
             },
@@ -1201,7 +1328,7 @@ impl Playlist {
         if let Some(i) = self.focus() {
             let map = self.map();
             let r = map.row_of(i);
-            let head = if map.is_start(i) { 1 } else { 0 };
+            let head = map.heads_above(i);
             let bottom = (r + 1) as f32 * ROW_H;
             let mut top = (r - head.min(r)) as f32 * ROW_H;
             if bottom - top > rect.h {
@@ -1312,14 +1439,11 @@ impl Playlist {
         })
     }
 
-    /// The items group `g` holds: its first item and how many. None when there is no such group
-    /// (a flat view has none). A right press on a header selects exactly this, as Default UI does
-    /// (D-020).
-    pub fn group_range(&self, g: usize) -> Option<(usize, usize)> {
-        let map = self.map();
-        let start = map.group_start(g)?;
-        let end = map.group_start(g + 1).unwrap_or(self.count);
-        Some((start, end.saturating_sub(start)))
+    /// The items a header row stands for (D-190): a group header's whole group, a subgroup
+    /// header's subgroup; their first item and how many. None for a row that is no header. A right
+    /// press on a header selects exactly this, as Default UI does (D-020).
+    pub fn header_range(&self, row: Row) -> Option<(usize, usize)> {
+        self.map().header_items(row).filter(|(_, n)| *n > 0)
     }
 
     /// The rectangle item `item` is drawn in, in logical px, when it is whole inside a view of
@@ -1424,6 +1548,13 @@ impl Playlist {
                     let start = map.group_start(g).unwrap_or(0);
                     self.paint_header(p, pal, row, gutter, self.head(start));
                 }
+                Some(Row::Sub(g)) => {
+                    let start = map.group_start(g).unwrap_or(0);
+                    // Beside the cover when the cover is the group's, across the view otherwise.
+                    let inset = if map.sub_beside_cover() { art_col } else { 0.0 };
+                    let row = Rect::new(row.x + inset, row.y, (row.w - inset).max(0.0), row.h);
+                    self.paint_subheader(p, pal, row, gutter, self.sub_head(start));
+                }
                 Some(Row::Item(i)) => self.paint_item(p, skin, row, i, &spans, gutter, art_col),
                 // A pad row is a blank row: nothing is drawn in it, and its place keeps the next
                 // album's header from cutting the cover beside this one.
@@ -1434,7 +1565,7 @@ impl Playlist {
         // The covers last, over the art column alone: each is cut at the list's edges and at its
         // own album's rows, so it scrolls with the album and never covers a header.
         if art_col > 0.0 {
-            for g in self.visible_groups(first, shown) {
+            for g in self.visible_units(first, shown) {
                 self.paint_cover(p, r, &map, g, skin);
             }
         }
@@ -1485,10 +1616,10 @@ impl Playlist {
     /// A skin with [`Skin::soft_covers`] draws it with rounded corners over a soft shadow
     /// instead, both cut to the art column and the album's rows below its header.
     fn paint_cover(&self, p: &mut Painter, list: Rect, map: &RowMap, g: usize, skin: &Skin) {
-        let Some(start) = map.group_start(g).filter(|_| map.is_headed(g)) else {
+        let Some(start) = map.cover_start(g) else {
             return;
         };
-        let art = match self.art.get(self.head(start)) {
+        let art = match self.art.get(self.cover_key(start)) {
             Some(a) => a,
             None => return,
         };
@@ -1497,12 +1628,13 @@ impl Playlist {
         if fw <= 0.0 || fh <= 0.0 {
             return;
         }
-        let rows = map.group_rows(g);
+        // The unit's rows under its own header.
+        let rows = map.cover_rows(g);
         if rows.is_empty() {
             return;
         }
         // The square: beside the first track row, never under the header.
-        let top = list.y + (rows.start + 1) as f32 * ROW_H - self.scroll + ART_PAD;
+        let top = list.y + rows.start as f32 * ROW_H - self.scroll + ART_PAD;
         let boxr = Rect::new(list.x + ART_PAD, top, side, side);
         // Fitted and centred inside the square.
         let dst = Rect::new(
@@ -1554,7 +1686,8 @@ impl Playlist {
             .image(band, tw as u32, (sy1 - sy0) as u32, dx, by, dw, bh);
     }
 
-    /// A soft cover ([`Skin::soft_covers`]) at `dst`, for the album on map rows `rows`: its
+    /// A soft cover ([`Skin::soft_covers`]) at `dst`, for the album whose rows under its header
+    /// are map rows `rows`: its
     /// shadow and then the picture with rounded corners, both clipped to the art column and to
     /// the album's rows below its header (the Painter's clip, which `Painter::image` honours),
     /// so neither reaches a header, a track's columns or past the list.
@@ -1567,7 +1700,7 @@ impl Playlist {
         art: &crate::art::Art,
         skin: &Skin,
     ) {
-        let top = list.y + (rows.start + 1) as f32 * ROW_H - self.scroll;
+        let top = list.y + rows.start as f32 * ROW_H - self.scroll;
         let bottom = list.y + rows.end as f32 * ROW_H - self.scroll;
         let area = Rect::new(list.x, top, self.art_col_width(), bottom - top);
         let clip = p.clip(area);
@@ -1594,6 +1727,27 @@ impl Playlist {
             text,
             pal.text,
             (row.w - gutter - 2.0 * PAD).max(0.0),
+        );
+        let x0 = if text.is_empty() { x } else { x + drawn + 8.0 };
+        let x1 = row.right() - gutter - PAD;
+        if x1 - x0 >= 16.0 {
+            let hair = p.px();
+            p.fill(Rect::new(x0, row.cy().round(), x1 - x0, hair), pal.line);
+        }
+    }
+
+    /// A subgroup's header row (D-190): quieter than a group's, its text muted and a step in from
+    /// the group's, then the same hairline.
+    fn paint_subheader(&self, p: &mut Painter, pal: &Palette, row: Rect, gutter: f32, text: &str) {
+        let x = row.x + PAD + SUB_INDENT;
+        let drawn = p.text(
+            Face::Semibold,
+            12.0,
+            x,
+            row.cy(),
+            text,
+            pal.muted,
+            (row.w - gutter - 2.0 * PAD - SUB_INDENT).max(0.0),
         );
         let x0 = if text.is_empty() { x } else { x + drawn + 8.0 };
         let x1 = row.right() - gutter - PAD;
@@ -1854,5 +2008,7 @@ pub fn page(rect: Rect) -> usize {
     (rect.h / ROW_H).floor().max(1.0) as usize
 }
 
+#[cfg(test)]
+mod levels_tests;
 #[cfg(test)]
 mod tests;

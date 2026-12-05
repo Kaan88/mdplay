@@ -333,6 +333,10 @@ impl App {
                 self.dirty = true;
             }
             Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
+            // The custom grouping's form is hosted here too; its rows are not the look's.
+            Outcome::Changed { id, value } if self.group_form_changed(id, &value) => {
+                self.dirty = true;
+            }
             Outcome::Changed { id, value } => {
                 let mut changed = self.look.set(id, &value);
                 // A colour given to the Custom accent row, picked or typed, is the accent the
