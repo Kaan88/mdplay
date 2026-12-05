@@ -1728,8 +1728,10 @@ The toolkit handles Explorer's `TaskbarCreated` while it owns a tray. It tries t
 again and then to update an existing shell entry. If both fail, it wakes mdplay. `WM_TRAY`
 reads `Tray::is_shown`, drops a lost tray and restores a window hidden to it. A refusal
 starts a 10 s delay before the next event can retry. mdplay's own `TaskbarCreated`
-handler clears that delay when there is no tray or maker to handle the broadcast. A shell
-that never answers can keep a timed-out toolkit thread alive until the process exits (D-152).
+handler retries immediately when the tray is missing. During creation it records the broadcast
+on the pending attempt. If that attempt fails, the next sync retries immediately once (D-155).
+A shell that never answers can keep a timed-out toolkit thread alive until the process exits
+(D-152).
 
 The tooltip and menu are sent when they change. The toolkit's native popup handles updates
 during its modal menu loop, including closing the popup before finishing a drop. Title and

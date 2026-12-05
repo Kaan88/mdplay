@@ -3630,3 +3630,74 @@ With the toolkit and Look and tray changes held constant, the x64 release DLL wa
 for `CoCreateFreeThreadedMarshaler` and `CoTaskMemFree` instead of sourcing those
 symbols from `ole32.dll`. The latter is still imported for the other OLE calls.
 The component passes the static-CRT import check and starts in Windows foobar2000.
+
+## D-155. Remember an Explorer restart during tray creation
+
+**2026-12-05.** Refines D-152's `TaskbarCreated` handling. The window records the
+broadcast on the pending attempt when the toolkit has yet to hand mdplay a tray.
+A successful attempt consumes that record. A refusal or timeout consumes it and clears
+the backoff, so the normal tray sync can retry once immediately if the icon is still
+wanted. A second failure follows the 10 s rule. Several broadcasts during the same
+attempt share a single retry.
+
+Both regression tests fail with the former Making policy restored. In the private
+off-screen taskbar fixture, a posted `TaskbarCreated` during a held first `NIM_ADD`
+led to a successful replacement within 41 ms of refusing the first add. The preceding
+DLL sent only the initial add. Live Explorer logon and restart are unverified.
+
+## D-156. Price the D-151 pin increase and repeat the idle measurements
+
+**2026-12-05.** Adds the package price for D-151 and repeats the idle comparison in
+the pin's state report. Main (`f784805`) and the original pin branch (`137151d`)
+were rebuilt in Release x64 with Rust 1.100.0, fat LTO and MSVC linker maps. The DLLs
+matched the original sizes of 5,624,832 and 6,158,336 bytes. The D-155 review build is
+also 6,158,336 bytes.
+
+| On-disk section | Increase in bytes |
+|---|---:|
+| `.text` | 371,712 |
+| `.rdata` | 155,648 |
+| `.pdata` | 6,144 |
+| Total | 533,504 |
+
+The next table estimates linked text by the interval between adjacent function
+addresses in the linker maps, with the owning package inferred from the symbol name.
+It includes alignment and code inlined into those functions. Read-only data and
+unwind metadata do not have a reliable package attribution from these maps.
+
+| Package or group | Estimated text increase in bytes |
+|---|---:|
+| `mdshared-ui` | 257,056 |
+| `parley` | 33,536 |
+| `mdshared-text` | 31,584 |
+| Rust `core` | 30,176 |
+| Rust `alloc` | 7,483 |
+| `hashbrown` | 6,816 |
+| `swash` | 1,552 |
+| `zeno` | 1,296 |
+| `windows-core` | 976 |
+| `windows` | 832 |
+| `unicode-normalization` | 640 |
+| `tinyvec` | 528 |
+| `mdshared-app` | 0 |
+| `notify`, `xxhash-rust` | No separately named retained text |
+| Remaining named and unassigned text, net | -763 |
+
+Within `mdshared-ui`, the largest estimated increases are `menu` (93,216 bytes),
+`settings` (47,408), `submenu` (43,856) and `textfield` (40,816). The tray added
+11,968 bytes of named text. DirectWrite-related code is present in the linked image.
+The map attributes an estimated 12,176 additional bytes to function names containing
+DirectWrite or `DWriteCreateFactory` across packages.
+
+Both DLLs were run in identically seeded testbeds without playback, off-screen.
+The process CPU times below are in ms over 45 s per state. The minimized state was
+checked with `IsIconic`.
+
+| Run | Main stopped | Main minimized | Reviewed branch stopped | Reviewed branch minimized |
+|---|---:|---:|---:|---:|
+| 1 | 0 | 0 | 0 | 0 |
+| 2 | 0 | 0 | 15.625 | 0 |
+| 3 | 15.625 | 0 | 0 | 0 |
+
+Each build had one stopped sample at one processor-accounting tick and three minimized
+samples at zero. These runs show no repeatable idle increase from the branch.

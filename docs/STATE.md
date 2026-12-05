@@ -15,7 +15,8 @@ and the versioned decisions are in [DECISIONS.md](DECISIONS.md).
   draft, and Cancel or Escape discards it (D-153).
 - The tray passes the native foobar2000 icon handle to the toolkit. The toolkit re-adds
   the icon on Explorer restart and tells mdplay if it loses it. mdplay restores a window
-  hidden to a lost icon and waits 10 s before retrying on ordinary events (D-152).
+  hidden to a lost icon and waits 10 s before retrying on ordinary events (D-152). If
+  `TaskbarCreated` arrived during a failed add, the next sync retries immediately (D-155).
 - `ui-rs/` uses direct `windows-sys` 0.61.2. The toolkit and mockup still use 0.59.
   The component's existing OLE helpers now import directly from `combase.dll` (D-154).
 
@@ -51,9 +52,10 @@ and the versioned decisions are in [DECISIONS.md](DECISIONS.md).
 
 ## Verified on Windows
 
-`ui-rs/` fmt and release Clippy passed with warnings denied. The release suite passed 1,303
-tests. `mockup/` fmt and release Clippy passed with warnings denied, and all 351 release
-tests passed. The shim's pure tests, MSBuild component and DLL import check passed.
+`ui-rs/` fmt and release Clippy passed with warnings denied. The release suite passed 1,304
+tests after the tray review. `mockup/` fmt and release Clippy passed with warnings denied,
+and all 351 release tests passed. The shim's pure tests, MSBuild component and DLL import
+check passed.
 
 Main and the branch each rendered 256 states. Pixel comparison found 254 identical and two
 changed. Viewed both changed shots, `look-colour-keys` (904 pixels) and
@@ -69,12 +71,24 @@ The final run exited cleanly. An earlier run needed the stop script's forced exi
 A separate stopped-playback probe exited with the menu open. Explorer's real tray and an
 actual Explorer process restart were outside this fixture. All testbed processes were closed.
 
-Eleven deliberate reversion probes failed at their expected assertions. Upstream CI at the
-new pin passed on Windows and Linux. Both macOS jobs failed their workspace test step.
+Eleven pin-migration reversion probes and both tray review regression tests failed at their
+expected assertions when reverted. The review build's 256 shots match the previous pin build.
+In the private taskbar fixture the first add was held while `TaskbarCreated` was posted,
+then refused. The previous build made one add and the review build made a successful replacement
+within 41 ms. Upstream CI at the new pin passed on Windows and Linux. Both macOS jobs failed
+their workspace test step.
 
 ## Budgets
 
-Same Windows testbed profile, silent playback, off-screen. The two builds were sampled on
+The tray review repeated stopped and stopped-minimized CPU samples at 45 s in identically
+seeded off-screen testbeds. Each build registered one 15.625 ms tick across three stopped
+windows, and all six minimized windows measured 0 ms (D-156). The review DLL remains
+6,158,336 bytes. The pin's increase of 533,504 bytes is mainly `.text` (371,712 bytes),
+led by `mdshared-ui`'s menu, form and field code, plus `.rdata` (155,648 bytes) and
+`.pdata` (6,144 bytes). The package breakdown is in D-156.
+
+During the pin migration, the same Windows testbed profile was used for silent off-screen
+playback. The two builds were sampled on
 the same machine. CPU columns are total process CPU over 20 s per state.
 
 | Measurement | Main | mdplay-pin2 |
@@ -96,6 +110,8 @@ playback run per DLL. The windows-sys-only change added zero DLL bytes.
 
 ## Open items
 
+- `ui-rs/src/win/notify_icon.rs:144`: use the accent fallback when foobar2000 returns a non-null `HICON` that `CopyIcon` rejects.
+- `ui-rs/src/warm.rs:61`: select the toolkit-wide Swash default before warm-up if it begins drawing glyphs, since its new `Gfx` inherits the DirectWrite default.
 - Owner review of the focused hex-field shots and the remaining visual approval items
   in the design decisions. Real 150% DPI, manual Windows gestures and the final Wine pass
   are pending. The first-paint startup span and private memory against Default UI were
