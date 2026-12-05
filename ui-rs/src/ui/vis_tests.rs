@@ -956,6 +956,17 @@ fn range_above_nyquist_shows_a_note_only_when_the_rate_is_known() {
     assert_eq!(a.vis.note(), None);
 }
 
+#[test]
+fn nyquist_endpoint_is_included_in_the_available_range() {
+    let mut a = playing(spectrum_layout());
+    a.vis.settings.lo_hz = 22_050.0;
+    a.vis.settings.hi_hz = 24_000.0;
+    a.vis.out.rate = 44_100;
+    assert_eq!(a.vis.note(), None);
+    a.vis.settings.lo_hz = 22_051.0;
+    assert!(a.vis.note().unwrap().contains("Nyquist"));
+}
+
 // ---- a tooltip beside the pane or over it (D-133) ----
 
 fn meets(a: Rect, b: Rect) -> bool {
