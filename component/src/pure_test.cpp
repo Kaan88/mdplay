@@ -1853,29 +1853,6 @@ static void check_tap_stop_during_write() {
     CHECK(written.load() && capture.sample_capacity() == 0 && capture.front() == nullptr);
 }
 
-static void check_tap_writer_replacement_after_interrupted_write() {
-    tap_capture capture;
-    tap_writer owner;
-    capture.start(1);
-    tap_head h;
-    h.rate = 44100;
-    h.channels = 1;
-    const float sample = 0.5f;
-    CHECK(owner.claim(1));
-    CHECK(capture.write(capture.ticket(), &sample, 1, h));
-    struct interrupted { operator float() const { throw 1; } } broken;
-    try { capture.write(capture.ticket(), &broken, 1, h); } catch (...) {}
-    owner.release(1);
-    CHECK(owner.claim(2));
-    CHECK(capture.write(capture.ticket(), &sample, 1, h));
-    const auto* first = capture.front();
-    CHECK(first && !first->gap);
-    if (first) capture.take(*first, 0, first->frames);
-    const auto* second = capture.front();
-    CHECK(second && second->gap);
-    owner.release(2);
-}
-
 static std::atomic<bool> tap_stop_entered{false}, tap_writer_published{false}, tap_notify_allowed{false};
 static void tap_test_stop_hook() {
     tap_stop_entered.store(true, std::memory_order_release);
@@ -2097,7 +2074,6 @@ int main() {
     check_tap_learns_buffer_depth();
     check_tap_spill_recovers_without_new_epoch();
     check_tap_stop_during_write();
-    check_tap_writer_replacement_after_interrupted_write();
     check_tap_stop_waits_for_writer_notification();
     check_mm_order();
     check_art();

@@ -1501,14 +1501,7 @@ public:
         h.gap = dropped;
         if (writer && (capacity <= writer->ring.sample_count ||
                        (writer->rate == h.rate && writer->channels == h.channels))) {
-            bool copied = false;
-            try {
-                copied = writer->ring.write(in, frames, h);
-            } catch (...) {
-                dropped = true;
-                return false;
-            }
-            if (copied) {
+            if (writer->ring.write(in, frames, h)) {
                 writer->rate = h.rate;
                 writer->channels = h.channels;
                 last_epoch = h.epoch;
