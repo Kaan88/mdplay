@@ -4036,3 +4036,19 @@ pixel for pixel.
 **2026-12-06.** The Look form exposes the frequency, bars and spectrogram range endpoints as text, beside the visualizer menu's presets. Finite values are clamped to the existing saved-setting limits and accepted only when the resulting pair is strictly ordered; the form reports errors and clamping while the last valid settings stay active. The shared form owns text input and undo.
 
 Why: exact ranges are useful without losing the quick presets, and the existing limits keep analysis and drawing within their supported bounds. Would overturn it: a dedicated visualizer settings surface that offers the same input and validation more clearly.
+
+## D-221. Validate range drafts as pairs
+
+**2026-12-06.** Revalidate both displayed endpoints after either changes and save them together; clear their statuses on loading a Look. Why: the displayed values must agree with saved settings. Would overturn it: a form with explicit transactional Apply.
+
+## D-222. Keep spectrogram history aligned with its frequency axis
+
+**2026-12-06.** Frequency changes discard the picture and queued columns, while retaining the loudness meter; level changes recolour the retained picture even at rest. Why: history must not be labelled or coloured using unrelated settings. Would overturn it: retaining enough source data to rebuild old columns accurately.
+
+## D-223. Honour narrow ranges and the spectrogram encoding
+
+**2026-12-06.** Render valid narrow ranges without widening them. Spectrogram settings use -127 to 0 dBFS, and byte zero remains silence; older lower floors are bounded on reading. Bars keep their full floating-point range. Why: scales and hover readouts should describe the signal actually rendered. Would overturn it: a higher-precision spectrogram encoding.
+
+## D-224. Explain unavailable frequencies and draw dense bars
+
+**2026-12-06.** Warn when the whole selected range is above the source's Nyquist frequency and retain at least one device pixel per visible bar. Why: an empty or invisible spectrum needs an explanation or a visible mark. Would overturn it: a display that adapts its range or bar count with explicit user consent.

@@ -72,7 +72,6 @@ mod typed_range_tests {
 
     #[test]
     fn endpoints_are_applied_and_round_trip_in_the_look() {
-        let mut look = Look::default();
         for (id, value) in [
             (ID_VIS_LOW, "42.5"),
             (ID_VIS_HIGH, "18000"),
@@ -81,14 +80,15 @@ mod typed_range_tests {
             (ID_VIS_SPEC_FLOOR, "-110"),
             (ID_VIS_SPEC_CEILING, "-8"),
         ] {
+            let mut look = Look::default();
             assert!(
                 typed_vis_range(&mut look.vis, id, value)
                     .unwrap()
                     .unwrap()
                     .0
             );
+            assert_eq!(Look::parse(&look.to_text()).vis, look.vis, "endpoint {id}");
         }
-        assert_eq!(Look::parse(&look.to_text()).vis, look.vis);
     }
 
     #[test]

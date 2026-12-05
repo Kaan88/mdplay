@@ -37,6 +37,8 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 - The Look form accepts exact frequency, bars and spectrogram range endpoints.
   It saves valid ordered pairs, clamps finite values to the existing limits and
   explains invalid entries. The pane menu's presets remain available (D-220).
+  Paired drafts revalidate together; frequency changes discard old history,
+  idle pictures recolour, and unavailable frequencies show a note (D-221–D-224).
 - Spectrum draws bars or a spectrogram with loudness or peaks. The optional
   first-in-chain tap distinguishes same-file gapless repeats, retires stale
   runs after seeks and track changes, and follows the clock through restart
@@ -52,16 +54,20 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-The typed-range branch passes formatting, release Clippy with warnings denied,
-and release tests (1,343 UI and 357 mockup); the shim and package build pass.
-Its 279 shots include the fields, error, clamp and custom spectrum. A paired
-60-second testbed run used 14.7/14.5 MiB stopped and 17.6/18.0 MiB paused
-before/after; stopped and paused CPU stayed at zero in both. Stopped minimized
-used 0/31 ms CPU. A separate 10-second Default UI comparison puts added private
-memory at 7.4 MiB stopped and 6.3 MiB paused for the edited build; no equivalent
-baseline comparison was taken. `ui_init` was 92.90/188.87 ms under concurrent
-build load, above the target; the span through first paint was not measured.
-The 100,000-row 150% paging median was 1.99/2.26 ms, with maxima of 2.19/3.08 ms.
+The review fixes pass formatting, release Clippy, 1,357 UI and 359 mockup tests,
+shim, package and import checks. The 281 shots include the range fields, messages,
+Nyquist note and dense bars. Removing all eight fixes made 12 regression tests fail.
+Paired 60-second testbed samples under concurrent build load used 14.6/14.3 MiB
+stopped and 17.4/19.3 MiB paused before/after. Stopped, paused and stopped
+minimized CPU stayed at zero; playing used 469/500 ms and playing minimized
+125/125 ms. `ui_init` was 88.90/76.51 ms, above target; the span through first
+paint was not measured. The ordinary stopped shot took 0.82/0.82 ms. The 150%
+colour picker took 11.04/7.54 ms and the Look dialog 8.26/8.00 ms under load;
+the frame budget is not established. The 100,000-row 150% paging median was
+1.99/2.06 ms (maxima 2.06/2.78 ms).
+An additional 10-second comparison under load measured 7.5 MiB added over
+Default UI stopped and 6.6 MiB paused. Its paused CPU was 16 ms for mdplay and
+438 ms for Default UI; no equivalent baseline comparison was repeated.
 
 At the earlier merge, all 275 shots matched `c5a989f` pixel for pixel, and all 273 shots
 shared with the pre-merge branch still match.
@@ -108,6 +114,9 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
 
 ## Open items
 
+- f32 rounding can hide the clamp warning for `24000.0001`.
+- Heavily escaped scripts can make a Look exceed the 4096-byte read limit and
+  lose its visualizer ranges on reload.
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including

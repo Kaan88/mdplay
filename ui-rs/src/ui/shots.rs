@@ -4112,25 +4112,35 @@ fn render_every_shot() {
             .focus_row(crate::look::ID_VIS_SPEC_CEILING)
     );
     shot("visualizer-range-fields", &mut a);
-    let bad = mdshared_ui::settings::Value::Text("18000".into());
     a.look_form
         .as_mut()
         .unwrap()
-        .set_value(crate::look::ID_VIS_LOW, bad.clone());
-    a.look_outcome(mdshared_ui::settings::Outcome::Changed {
-        id: crate::look::ID_VIS_LOW,
-        value: bad,
-    });
+        .focus_row(crate::look::ID_VIS_LOW);
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    a.key_down(0x41, ctrl);
+    for ch in "18000".chars() {
+        a.char_in(ch);
+    }
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_SPEC_CEILING);
     shot("visualizer-range-error", &mut a);
-    let clamped = mdshared_ui::settings::Value::Text("-25".into());
     a.look_form
         .as_mut()
         .unwrap()
-        .set_value(crate::look::ID_VIS_LOW, clamped.clone());
-    a.look_outcome(mdshared_ui::settings::Outcome::Changed {
-        id: crate::look::ID_VIS_LOW,
-        value: clamped,
-    });
+        .focus_row(crate::look::ID_VIS_LOW);
+    a.key_down(0x41, ctrl);
+    for ch in "-25".chars() {
+        a.char_in(ch);
+    }
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_SPEC_CEILING);
     shot("visualizer-range-clamped", &mut a);
     let mut a = spectrum(
         &|_| {},

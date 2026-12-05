@@ -183,10 +183,12 @@ fn typed_visualizer_range_is_saved_and_undo_restores_it() {
         a.char_in(ch);
     }
     assert_eq!(a.look.vis.lo_hz, 42.0);
-    assert_eq!(
-        crate::look::Look::parse(&a.look_file_text()).vis.lo_hz,
-        42.0
-    );
+    assert_eq!(crate::look::Look::parse(&host::look_get()).vis.lo_hz, 42.0);
+    fake::with(|h| h.vis = Some(fake::FakeVis::tone(1000.0, -20.0)));
+    for _ in 0..8 {
+        frame(&mut a, spectrum::FRAME_MS);
+    }
+    assert_eq!(a.vis.out.layout.first().unwrap().0, 42.0);
     a.key_down(0x5A, ctrl);
     assert_eq!(a.look.vis.lo_hz, 10.0);
     a.key_down(0x5A, ctrl);
@@ -198,6 +200,15 @@ fn changing_the_other_endpoint_revalidates_and_saves_both_drafts() {
     let mut a = playing(spectrum_layout());
     a.open_look();
     a.paint();
+    let spacing = |a: &App| {
+        let f = a.look_form.as_ref().unwrap();
+        let index = |id| f.rows().iter().position(|r| r.id() == Some(id)).unwrap();
+        let low = f.control_rect(index(crate::look::ID_VIS_LOW)).y;
+        let high = f.control_rect(index(crate::look::ID_VIS_HIGH)).y;
+        let floor = f.control_rect(index(crate::look::ID_VIS_FLOOR)).y;
+        (high - low, floor - high)
+    };
+    let normal = spacing(&a);
     let ctrl = Mods {
         ctrl: true,
         ..Mods::NONE
@@ -218,6 +229,8 @@ fn changing_the_other_endpoint_revalidates_and_saves_both_drafts() {
         (a.vis.settings.lo_hz, a.vis.settings.hi_hz),
         (18000.0, 20000.0)
     );
+    a.paint();
+    assert_eq!(spacing(&a), normal, "the stale low status was cleared");
 }
 
 #[test]
