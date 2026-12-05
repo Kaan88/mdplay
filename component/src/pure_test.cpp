@@ -1322,6 +1322,14 @@ static void check_vis_plan() {
 // its base by the position, a flush's from the seek the main thread was told of, a track's once a
 // new track was told.
 static void check_tap() {
+    CHECK(tap_playback_context(1, 1, 2));
+    CHECK(!tap_playback_context(2, 1, 2));
+    CHECK(!tap_playback_context(0, 1, 2));
+    CHECK(!tap_playback_context(3, 1, 2));
+    tap_writer writer;
+    if (tap_playback_context(2, 1, 2)) writer.claim(1);
+    CHECK(writer.claim(2));
+    writer.release(2);
     auto identity = std::make_shared<int>(7);
     std::weak_ptr<int> weak = identity;
     tap_head held;

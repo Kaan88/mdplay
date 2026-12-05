@@ -27,11 +27,15 @@ tap_writer g_writer;
 
 class mdplay_tap : public dsp_impl_base {
 public:
+    explicit mdplay_tap(unsigned flags = 0)
+        : m_capture(tap_playback_context(flags, dsp_entry::flag_playback, dsp_entry::flag_conversion)),
+          m_id(m_capture ? tap_next_epoch(g_epochs) : 0), m_run{m_id} {}
     ~mdplay_tap() { g_writer.release(m_id); }
     static GUID g_get_guid() { return g_tap_guid; }
     static void g_get_name(pfc::string_base& out) { out = "mdplay tap"; }
 
     bool on_chunk(audio_chunk* chunk, abort_callback&) override {
+        if (!m_capture) return true;
         try {
             const auto track = get_cur_file();
             auto identity = m_track_lifetime;
@@ -75,24 +79,27 @@ public:
     }
     void on_endofplayback(abort_callback&) override {}
     void on_endoftrack(abort_callback&) override {
+        if (!m_capture) return;
         m_run.end_track(tap_next_epoch(g_epochs));
         m_have_gain = false;
     }
     void flush() override {
+        if (!m_capture) return;
         // The core can flush a freshly created chain before it has any track.
         m_run.reset(tap_next_epoch(g_epochs), m_run.track != 0 ? k_tap_flush : k_tap_start);
         if (m_run.reason == k_tap_flush && g_writer.owns(m_id)) publish_flush();
     }
     double get_latency() override { return 0; }
-    bool need_track_change_mark() override { return true; }
+    bool need_track_change_mark() override { return m_capture; }
 
 private:
     void publish_flush() {
         m_sent_flush = m_run.epoch;
         g_tap_flush.store(m_sent_flush, std::memory_order_release);
     }
-    const uint32_t m_id = tap_next_epoch(g_epochs);
-    tap_run m_run{m_id};
+    const bool m_capture;
+    const uint32_t m_id;
+    tap_run m_run;
     uint32_t m_sent_flush = 0;
     metadb_handle_ptr m_track;
     std::shared_ptr<const void> m_track_lifetime;
@@ -100,5 +107,15 @@ private:
     bool m_have_gain = false;
 };
 
-dsp_factory_nopreset_t<mdplay_tap> g_tap_factory;
+class tap_entry : public dsp_entry_impl_nopreset_t<mdplay_tap, dsp_entry_v4> {
+public:
+    void show_config_popup_v2(const dsp_preset&, fb2k::hwnd_t, dsp_preset_edit_callback&) override {}
+    void get_display_name(const dsp_preset&, pfc::string_base& out) override { mdplay_tap::g_get_name(out); }
+    service_ptr show_config_popup_v3(fb2k::hwnd_t, dsp_preset_edit_callback_v2::ptr) override { return {}; }
+    dsp::ptr instantiate_v4(const dsp_preset& preset, unsigned flags) override {
+        if (preset.get_owner() != mdplay_tap::g_get_guid() || preset.get_data_size() != 0) return {};
+        return new service_impl_t<mdplay_tap>(flags);
+    }
+};
+service_factory_single_t<tap_entry> g_tap_factory;
 }  // namespace

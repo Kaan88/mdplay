@@ -1201,6 +1201,10 @@ inline uint32_t tap_next_epoch(std::atomic<uint32_t>& epochs) {
     return next;
 }
 
+inline bool tap_playback_context(unsigned flags, unsigned playback, unsigned conversion) {
+    return (flags & playback) != 0 && (flags & conversion) == 0;
+}
+
 // One chunk the tap copied: its place in the ring and in its run.
 struct tap_head {
     uint32_t epoch = 0;     // the run (changes with each start, track or flush)
