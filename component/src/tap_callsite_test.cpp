@@ -135,19 +135,21 @@ static void drain_releases_the_queued_track() {
 
 static void malformed_preset_is_a_valid_passive_dsp() {
     tap_entry entry;
-    dsp_preset preset;
-    preset.owner = g_tap_guid;
-    preset.size = 1;
-    auto* instance = entry.instantiate_v4(preset, dsp_entry::flag_playback);
-    CHECK(instance != nullptr);
-    if (instance) {
-        g_tap_ring.start(1);
-        abort_callback abort;
-        audio_chunk chunk;
-        CHECK(static_cast<mdplay_tap*>(instance)->on_chunk(&chunk, abort));
-        CHECK(g_tap_ring.front() == nullptr);
-        delete instance;
-        g_tap_ring.stop();
+    for (bool wrong_owner : {false, true}) {
+        dsp_preset preset;
+        preset.owner = wrong_owner ? GUID{} : g_tap_guid;
+        preset.size = wrong_owner ? 0 : 1;
+        auto* instance = entry.instantiate_v4(preset, dsp_entry::flag_playback);
+        CHECK(instance != nullptr);
+        if (instance) {
+            g_tap_ring.start(1);
+            abort_callback abort;
+            audio_chunk chunk;
+            CHECK(static_cast<mdplay_tap*>(instance)->on_chunk(&chunk, abort));
+            CHECK(g_tap_ring.front() == nullptr);
+            delete instance;
+            g_tap_ring.stop();
+        }
     }
 }
 
