@@ -31,6 +31,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::time::Instant;
 use view::{GroupSpec, Grouping};
 
 /// The element id the layout names this view by.
@@ -141,7 +142,7 @@ const MARK_INSET: f32 = 2.0;
 /// The playlist view's own state: where it is scrolled to, and what foobar2000 last said.
 pub struct Playlist {
     /// Pixels scrolled above the first row.
-    scroll: f32,
+    scroll: f64,
     /// Items in the active playlist.
     count: usize,
     /// The focused item, and the one that is playing; both from foobar2000.
@@ -179,8 +180,12 @@ pub struct Playlist {
     /// The playback queue's marks: each queued item of the active playlist and its first place in
     /// the queue (0 next), read on the queue's own event and on a change of the items (D-085).
     queue: HashMap<usize, usize>,
-    /// A scrollbar drag in progress: the pointer's distance from the thumb's top.
-    drag: Option<f32>,
+    /// The scrollbar's hover, thumb grab or held track press.
+    bar_pointer: scroll::BarPointer,
+    /// Last idle pointer position in the playlist's viewport, in logical pixels.
+    bar_hover_point: Option<(f32, f32)>,
+    /// Wheel or keys took over scrolling while the track was held.
+    track_repeat_interrupted: bool,
     /// The drop marker a row drag shows, while one is moving.
     insert: Option<Insert>,
     /// The album covers, by album key, and the jobs still waiting for one (D-021).
@@ -223,7 +228,9 @@ impl Default for Playlist {
             wscale: Cell::new(f32::NAN),
             overlay: None,
             queue: HashMap::new(),
-            drag: None,
+            bar_pointer: scroll::BarPointer::new(),
+            bar_hover_point: None,
+            track_repeat_interrupted: false,
             insert: None,
             art: ArtCache::default(),
             scale: 1.0,
@@ -285,13 +292,16 @@ impl Playlist {
         {
             self.prev_playing = Some(old);
         }
+        if count != self.count {
+            self.scrollbar_cancel_hold();
+        }
         self.count = count;
         self.focus = focus;
         self.playing = playing;
         let Some(rect) = rect else {
             self.sel_first = 0;
             self.sel.clear();
-            return changed;
+            return changed | self.scrollbar_leave();
         };
         // Whatever moved the count without an event, a map built for another count is not used,
         // and the next visible load (this one) asks for the groups again.
@@ -361,6 +371,7 @@ impl Playlist {
                 Some((total, sel, singleton)) => {
                     self.singleton = singleton;
                     if total != self.count {
+                        self.scrollbar_cancel_hold();
                         self.count = total;
                         self.groups_stale = true;
                         changed = true;
@@ -387,6 +398,9 @@ impl Playlist {
         }
         if self.art_step(rect, first, shown, true) {
             changed = true;
+        }
+        if let Some((x, y)) = self.bar_hover_point {
+            changed |= self.scrollbar_move(Some(rect), x, y).changed;
         }
         changed
     }
@@ -593,6 +607,10 @@ impl Playlist {
     /// change; thumbnails already held draw scaled meanwhile).
     pub fn set_scale(&mut self, scale: f32) {
         if scale.is_finite() && scale > 0.0 {
+            if let Some((x, y)) = self.bar_hover_point {
+                let ratio = self.scale / scale;
+                self.bar_hover_point = Some((x * ratio, y * ratio));
+            }
             self.scale = scale;
         }
     }
@@ -623,9 +641,12 @@ impl Playlist {
         if new == self.map {
             return false;
         }
+        if new.rows() != self.map.rows() {
+            self.scrollbar_cancel_hold();
+        }
         let old = &self.map;
         if old.count() > 0 && new.count() > 0 && self.scroll.is_finite() {
-            let top = (self.scroll.max(0.0) / ROW_H).floor() as usize;
+            let top = (self.scroll.max(0.0) / f64::from(ROW_H)).floor() as usize;
             let anchor = match old.row(top) {
                 Some(Row::Item(i)) => i,
                 Some(Row::Header(g)) | Some(Row::Sub(g)) | Some(Row::Pad(g)) => {
@@ -638,13 +659,8 @@ impl Playlist {
                 && old.row(top) == Some(Row::Item(i))
                 && new.is_start(i)
                 && !old.is_start(i);
-            // Both of a group's and its first subgroup's headers, where there are two (D-190).
-            let head = if shown_head {
-                new.heads_above(i) as f32
-            } else {
-                0.0
-            };
-            self.scroll += (new.row_of(i) as f32 - old.row_of(i) as f32 - head) * ROW_H;
+            let head = if shown_head { new.heads_above(i) as f64 } else { 0.0 };
+            self.scroll += (new.row_of(i) as f64 - old.row_of(i) as f64 - head) * f64::from(ROW_H);
             self.scroll = self.scroll.max(0.0);
         }
         self.map = new;
@@ -1026,7 +1042,7 @@ impl Playlist {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn scroll(&self) -> f32 {
+    pub fn scroll(&self) -> f64 {
         self.scroll
     }
 
@@ -1194,11 +1210,11 @@ impl Playlist {
         if !rect.contains(x, y) || y < rect.y || y >= rect.bottom() {
             return None;
         }
-        let offset = y - rect.y + self.scroll;
+        let offset = f64::from(y - rect.y) + self.scroll;
         if offset.is_nan() || offset < 0.0 {
             return None;
         }
-        self.map().row((offset / ROW_H).floor() as usize)
+        self.map().row((offset / f64::from(ROW_H)).floor() as usize)
     }
 
     /// The first item of the album whose cover is drawn at a point (D-120): inside the cover's
@@ -1219,14 +1235,14 @@ impl Playlist {
             let side = self.art_side;
             let (fw, fh) = crate::art::contain(art.w, art.h, side);
             // The square as `paint_cover` places it, cut at the album's rows and the list.
-            let top = rect.y + rows.start as f32 * ROW_H - self.scroll + ART_PAD;
+            let top = self.row_y(rect, rows.start) + ART_PAD;
             let pic = Rect::new(
                 rect.x + ART_PAD + (side - fw) / 2.0,
                 top + (side - fh) / 2.0,
                 fw,
                 fh,
             );
-            let bottom = rect.y + rows.end as f32 * ROW_H - self.scroll;
+            let bottom = self.row_y(rect, rows.end);
             (pic.contains(x, y) && y < bottom).then_some(start)
         })
     }
@@ -1251,14 +1267,14 @@ impl Playlist {
             return None;
         }
         let y = y.clamp(rect.y, rect.bottom() - 0.01);
-        let pos = (y - rect.y + self.scroll) / ROW_H;
+        let pos = (f64::from(y - rect.y) + self.scroll) / f64::from(ROW_H);
         if !pos.is_finite() || pos < 0.0 {
             return None;
         }
         let map = self.map();
         let r = pos.floor() as usize;
         Some(match map.row(r) {
-            Some(Row::Item(i)) if pos - (r as f32) < 0.5 => Insert { to: i, line: r },
+            Some(Row::Item(i)) if pos - (r as f64) < 0.5 => Insert { to: i, line: r },
             Some(Row::Item(i)) => Insert {
                 to: i + 1,
                 line: r + 1,
@@ -1311,8 +1327,9 @@ impl Playlist {
 
     /// Scrolls by `rows` (positive is down), keeping the view inside the playlist; returns whether
     /// it moved, so a wheel at an end asks for no repaint.
-    pub fn scroll_by(&mut self, rows: f32, rect: Rect) -> bool {
-        let want = (self.scroll + rows * ROW_H).clamp(0.0, max_scroll(self.rows(), rect));
+    pub fn scroll_by(&mut self, rows: impl Into<f64>, rect: Rect) -> bool {
+        let want = (self.scroll + rows.into() * f64::from(ROW_H))
+            .clamp(0.0, max_scroll(self.rows(), rect));
         if !want.is_finite() || (want - self.scroll).abs() < 0.01 {
             return false;
         }
@@ -1329,15 +1346,17 @@ impl Playlist {
             let map = self.map();
             let r = map.row_of(i);
             let head = map.heads_above(i);
-            let bottom = (r + 1) as f32 * ROW_H;
-            let mut top = (r - head.min(r)) as f32 * ROW_H;
-            if bottom - top > rect.h {
-                top = r as f32 * ROW_H;
+            let pitch = f64::from(ROW_H);
+            let view = f64::from(rect.h);
+            let bottom = (r + 1) as f64 * pitch;
+            let mut top = (r - head.min(r)) as f64 * pitch;
+            if bottom - top > view {
+                top = r as f64 * pitch;
             }
             let want = if top < self.scroll {
                 top
-            } else if bottom > self.scroll + rect.h {
-                bottom - rect.h
+            } else if bottom > self.scroll + view {
+                bottom - view
             } else {
                 self.scroll
             };
@@ -1403,15 +1422,17 @@ impl Playlist {
         let mut changed = false;
         let map = self.map();
         if item < self.count && rect.h > 0.0 {
-            let top = map.row_of(item) as f32 * ROW_H;
-            let bottom = top + ROW_H;
-            if force || top < self.scroll || bottom > self.scroll + rect.h {
+            let pitch = f64::from(ROW_H);
+            let view = f64::from(rect.h);
+            let top = map.row_of(item) as f64 * pitch;
+            let bottom = top + pitch;
+            if force || top < self.scroll || bottom > self.scroll + view {
                 let want = if centre {
-                    top - ((rect.h - ROW_H) / 2.0).max(0.0)
+                    top - ((view - pitch) / 2.0).max(0.0)
                 } else if top < self.scroll {
                     top
                 } else {
-                    bottom - rect.h
+                    bottom - view
                 };
                 let want = want.clamp(0.0, max_scroll(map.rows(), rect));
                 if (want - self.scroll).abs() > 0.01 {
@@ -1429,14 +1450,12 @@ impl Playlist {
 
     /// The scrollbar's track and thumb, when the rows are longer than the view.
     fn bar(&self, rect: Rect) -> Option<(Rect, Rect)> {
-        scroll::scrollbar(rect, self.rows() as f32 * ROW_H, rect.h, self.scroll)
+        scroll::scrollbar(rect, self.rows() as f32 * ROW_H, rect.h, self.scroll as f32)
     }
 
     /// Whether a point is on the scrollbar rather than on a row.
     pub fn on_scrollbar(&self, rect: Rect, x: f32, y: f32) -> bool {
-        self.bar(rect).is_some_and(|(track, _)| {
-            x >= track.x && x <= track.right() && y >= track.y && y <= track.bottom()
-        })
+        scroll::bar_at((self.bar(rect), None), x, y).is_some()
     }
 
     /// The items a header row stands for (D-190): a group header's whole group, a subgroup
@@ -1453,53 +1472,124 @@ impl Playlist {
         if item >= self.count {
             return None;
         }
-        let y = rect.y + self.map().row_of(item) as f32 * ROW_H - self.scroll;
+        let y = self.row_y(rect, self.map().row_of(item));
         let r = Rect::new(rect.x, y, rect.w, ROW_H);
         let whole = y >= rect.y - 0.01 && r.bottom() <= rect.bottom() + 0.01;
         whole.then_some(r)
     }
 
-    /// A press inside the view. On the scrollbar it starts a drag and returns None; on an item
-    /// row it returns the item the caller should select; on a header, None.
-    pub fn press(&mut self, rect: Rect, x: f32, y: f32) -> Option<usize> {
-        if self.on_scrollbar(rect, x, y) {
-            let (_, thumb) = self.bar(rect)?;
-            // On the thumb it follows the pointer from where it was grabbed; elsewhere the thumb
-            // jumps to the pointer so the drag starts from there.
-            let grab = if y >= thumb.y && y <= thumb.bottom() {
-                y - thumb.y
-            } else {
-                thumb.h / 2.0
-            };
-            self.drag = Some(grab);
-            self.drag_to(rect, y);
-            return None;
+    /// Logical position of a row edge after subtracting the scroll offset in f64.
+    fn row_y(&self, rect: Rect, row: usize) -> f32 {
+        rect.y + (row as f64 * f64::from(ROW_H) - self.scroll) as f32
+    }
+
+    fn scrollbar_view(
+        &self,
+        rect: Option<Rect>,
+    ) -> (mdshared_ui::viewport::Viewport, scroll::Bars) {
+        let mut view = mdshared_ui::viewport::Viewport::new(
+            (0.0, self.rows() as f64 * f64::from(ROW_H)),
+            (0.0, rect.map_or(0.0, |r| f64::from(r.h))),
+        );
+        view.offset.1 = self.scroll;
+        (view, (rect.and_then(|r| self.bar(r)), None))
+    }
+
+    pub fn scrollbar_press(
+        &mut self,
+        rect: Rect,
+        x: f32,
+        y: f32,
+        now: Instant,
+    ) -> scroll::BarOutcome {
+        let (mut view, bars) = self.scrollbar_view(Some(rect));
+        if scroll::bar_at(bars, x, y).is_none() {
+            // Other presses and moves are owned by the playlist's rows or the window.
+            return scroll::BarOutcome::default();
         }
-        self.row_at(rect, x, y)
+        self.bar_hover_point = None;
+        self.track_repeat_interrupted = false;
+        let out = self.bar_pointer.press(&mut view, bars, x, y, now);
+        if out.scrolled {
+            self.scroll = view.at().1;
+        }
+        out
     }
 
-    /// Moves a scrollbar drag to the pointer; returns whether the view scrolled.
-    pub fn drag_to(&mut self, rect: Rect, y: f32) -> bool {
-        let (Some(grab), Some((track, thumb))) = (self.drag, self.bar(rect)) else {
-            return false;
-        };
-        let rows = self.rows();
-        let want = scroll::offset_for_thumb(track, thumb.h, y - grab, rows as f32 * ROW_H, rect.h)
-            .clamp(0.0, max_scroll(rows, rect));
-        if (want - self.scroll).abs() < 0.01 {
+    pub fn scrollbar_move(&mut self, rect: Option<Rect>, x: f32, y: f32) -> scroll::BarOutcome {
+        if !self.scrollbar_held() {
+            self.bar_hover_point = rect.filter(|r| r.contains(x, y)).map(|_| (x, y));
+        }
+        let (mut view, bars) = self.scrollbar_view(rect);
+        let out = self.bar_pointer.pointer_move(&mut view, bars, x, y);
+        if out.scrolled {
+            self.scroll = view.at().1;
+        }
+        out
+    }
+
+    pub fn scrollbar_release(&mut self, rect: Option<Rect>, x: f32, y: f32) -> bool {
+        let bars = (rect.and_then(|r| self.bar(r)), None);
+        let taken = self.bar_pointer.release(bars, x, y).over;
+        if taken {
+            self.bar_hover_point = rect.filter(|r| r.contains(x, y)).map(|_| (x, y));
+        }
+        taken
+    }
+
+    /// Wheel and navigation keys take over the offset. Keep the track held until release
+    /// and discard its repeat so the old pointer target cannot undo the new scroll.
+    pub fn interrupt_track_repeat(&mut self) {
+        self.track_repeat_interrupted |= self.bar_pointer.deadline().is_some();
+    }
+
+    pub fn scrollbar_deadline(&self) -> Option<Instant> {
+        if self.track_repeat_interrupted {
+            None
+        } else {
+            self.bar_pointer.deadline()
+        }
+    }
+
+    pub fn scrollbar_tick(&mut self, rect: Option<Rect>, now: Instant) -> bool {
+        if self.scrollbar_deadline().is_none_or(|due| now < due) {
             return false;
         }
-        self.scroll = want;
-        true
+        let (mut view, bars) = self.scrollbar_view(rect);
+        let out = self.bar_pointer.tick(&mut view, bars, now);
+        if out.scrolled {
+            self.scroll = view.at().1;
+        }
+        out.scrolled
     }
 
-    /// Ends a scrollbar drag; returns whether one was running.
-    pub fn end_drag(&mut self) -> bool {
-        self.drag.take().is_some()
+    pub fn scrollbar_held(&self) -> bool {
+        self.bar_pointer.held().is_some()
     }
 
+    pub fn scrollbar_cancel(&mut self) -> bool {
+        self.bar_hover_point = None;
+        self.bar_pointer.cancel()
+    }
+
+    /// Model changes invalidate a grab. Idle hover is rechecked once the rows are loaded.
+    pub fn scrollbar_cancel_hold(&mut self) -> bool {
+        self.scrollbar_held() && self.scrollbar_cancel()
+    }
+
+    #[cfg(test)]
+    pub fn scrollbar_hovered(&self) -> bool {
+        self.bar_pointer.hovered().is_some()
+    }
+
+    pub fn scrollbar_leave(&mut self) -> bool {
+        self.bar_hover_point = None;
+        self.bar_pointer.leave()
+    }
+
+    #[cfg(test)]
     pub fn is_dragging(&self) -> bool {
-        self.drag.is_some()
+        self.bar_pointer.dragging().is_some()
     }
 
     /// Draws the rows this view has read: the headers, the cells in their columns, the playing
@@ -1541,7 +1631,7 @@ impl Playlist {
         let last = (first + shown).min(map.rows());
         let clip = p.clip(r);
         for ri in first..last {
-            let y = r.y + ri as f32 * ROW_H - self.scroll;
+            let y = self.row_y(r, ri);
             let row = Rect::new(r.x, y, r.w, ROW_H);
             match map.row(ri) {
                 Some(Row::Header(g)) => {
@@ -1574,7 +1664,7 @@ impl Playlist {
         p.restore(clip);
         if let Some((track, thumb)) = bar {
             // Full scrollbars show the track and the wide thumb at rest too.
-            let active = self.is_dragging() || skin.scroll == Scrollbars::Full;
+            let active = self.bar_pointer.active().0 || skin.scroll == Scrollbars::Full;
             // A thin thumb widens as it is taken and narrows after (L4).
             scroll::draw_scrollbar_animated(p, pal, anim, "playlist-scroll", track, thumb, active);
         }
@@ -1589,7 +1679,7 @@ impl Playlist {
             return;
         };
         let pal = &skin.pal;
-        let y = r.y + ins.line as f32 * ROW_H - self.scroll;
+        let y = self.row_y(r, ins.line);
         let y = y.clamp(r.y + 1.0, r.bottom() - 1.0) - 1.0;
         // Under the selection band exactly: the columns, or the rounded rows' box.
         let cells = Rect::new(r.x + art_col, y, (r.w - art_col).max(0.0), 2.0);
@@ -1634,7 +1724,7 @@ impl Playlist {
             return;
         }
         // The square: beside the first track row, never under the header.
-        let top = list.y + rows.start as f32 * ROW_H - self.scroll + ART_PAD;
+        let top = self.row_y(list, rows.start) + ART_PAD;
         let boxr = Rect::new(list.x + ART_PAD, top, side, side);
         // Fitted and centred inside the square.
         let dst = Rect::new(
@@ -1651,7 +1741,7 @@ impl Playlist {
         let y0 = dst.y.max(top).max(list.y);
         let y1 = dst
             .bottom()
-            .min(list.y + rows.end as f32 * ROW_H - self.scroll)
+            .min(self.row_y(list, rows.end))
             .min(list.bottom());
         if y1 <= y0 || dst.x < list.x || dst.right() > list.right() {
             return;
@@ -1700,8 +1790,8 @@ impl Playlist {
         art: &crate::art::Art,
         skin: &Skin,
     ) {
-        let top = list.y + rows.start as f32 * ROW_H - self.scroll;
-        let bottom = list.y + rows.end as f32 * ROW_H - self.scroll;
+        let top = self.row_y(list, rows.start);
+        let bottom = self.row_y(list, rows.end);
         let area = Rect::new(list.x, top, self.art_col_width(), bottom - top);
         let clip = p.clip(area);
         let radius = if skin.radius.is_finite() {
@@ -1983,7 +2073,8 @@ fn focus_frame(p: &mut Painter, pal: &Palette, row: Rect, gutter: f32, alpha: f3
 
 /// The rows a view of `rect` covers from `scroll`: the first row and how many (a partly visible
 /// row at either end counts).
-pub fn visible_rows(rect: Rect, scroll: f32) -> (usize, usize) {
+pub fn visible_rows(rect: Rect, scroll: impl Into<f64>) -> (usize, usize) {
+    let scroll = scroll.into();
     if rect.h <= 0.0 {
         return (0, 0);
     }
@@ -1992,15 +2083,15 @@ pub fn visible_rows(rect: Rect, scroll: f32) -> (usize, usize) {
     } else {
         0.0
     };
-    let first = (scroll / ROW_H).floor() as usize;
-    let end = ((scroll + rect.h) / ROW_H).ceil() as usize;
+    let first = (scroll / f64::from(ROW_H)).floor() as usize;
+    let end = ((scroll + f64::from(rect.h)) / f64::from(ROW_H)).ceil() as usize;
     (first, end.saturating_sub(first))
 }
 
 /// How far a view of `rows` rows (items and headers) can scroll before its last row reaches the
 /// bottom.
-pub fn max_scroll(rows: usize, rect: Rect) -> f32 {
-    (rows as f32 * ROW_H - rect.h).max(0.0)
+pub fn max_scroll(rows: usize, rect: Rect) -> f64 {
+    (rows as f64 * f64::from(ROW_H) - f64::from(rect.h)).max(0.0)
 }
 
 /// Rows one page key moves: a whole view, at least one row.

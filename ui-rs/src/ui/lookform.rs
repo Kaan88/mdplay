@@ -3,13 +3,126 @@
 
 use super::*;
 use mdshared_ui::appearance::AccentFrom;
-use mdshared_ui::colour_picker::PickerFocus;
 use mdshared_ui::keys::{KeyName, Mods as KeyMods};
 use mdshared_ui::settings::{Outcome, Value};
 use mdshared_ui::submenu::{Cascade, Outcome as MenuOutcome};
-use mdshared_ui::textfield::{ContextAction, EditLabels};
+use mdshared_ui::textfield::ContextAction;
 
 pub(super) type TextMenu = Cascade<ContextAction>;
+
+/// Dim only the part of the background still visible around the Look card. This keeps
+/// repaints of the field edit menu from blending the opaque card's backing every time.
+pub(super) fn paint_form_behind_menu(
+    form: &mut mdshared_ui::settings::Form,
+    p: &mut Painter,
+    pal: &Palette,
+    window: Rect,
+    caret_on: bool,
+    style: mdshared_ui::settings::Style,
+    (shadow, strength): (&theme::ShadowScale, f32),
+) {
+    let card = form.layout(p, window);
+    let radius = if (0.0..=32.0).contains(&style.radius) {
+        style.radius
+    } else {
+        mdshared_ui::settings::Style::CLASSIC.radius
+    };
+    dim_around_card(p, pal, window, card, radius, style.backdrop);
+    let mut undimmed = style;
+    undimmed.backdrop = 0.0;
+    form.set_style(undimmed);
+    paint_form(form, p, pal, window, caret_on, shadow, strength);
+    form.set_style(style);
+}
+
+fn dim_around_card(
+    p: &mut Painter,
+    pal: &Palette,
+    window: Rect,
+    card: Rect,
+    radius: f32,
+    dim: f32,
+) {
+    let inside = popup_shadow::opaque_band(p, card, radius);
+    let clip = p.clip(window);
+    for strip in popup_shadow::outside(clip, inside) {
+        p.restore(strip);
+        mdshared_ui::overlay::draw_backdrop_presence(p, pal, window.w, window.h, dim);
+    }
+    p.restore(clip);
+}
+
+#[cfg(test)]
+#[test]
+fn backdrop_dim_leaves_the_cards_opaque_band_alone() {
+    let mut bmp = Bitmap::new(180, 120);
+    bmp.clear([100; 3]);
+    let mut gfx = Gfx::new();
+    dim_around_card(
+        &mut Painter::new(&mut bmp, &mut gfx, 1.5),
+        &mdshared_ui::theme::DARK,
+        Rect::new(0.0, 0.0, 120.0, 80.0),
+        Rect::new(20.0, 20.0, 80.0, 40.0),
+        8.0,
+        0.35,
+    );
+    let pixel = |x: usize, y: usize| bmp.pixels[(y * 180 + x) * 4];
+    assert!(pixel(0, 0) < 100, "dim reaches the outside of the card");
+    assert_eq!(
+        pixel(90, 60),
+        100,
+        "the card covers this part of the backdrop"
+    );
+    assert_eq!(pixel(30, 30), pixel(0, 0), "dim reaches the rounded corner");
+}
+
+pub(super) fn paint_form(
+    form: &mut mdshared_ui::settings::Form,
+    p: &mut Painter,
+    pal: &Palette,
+    window: Rect,
+    caret_on: bool,
+    shadow: &crate::theme::ShadowScale,
+    strength: f32,
+) {
+    let picker = form.picker_rect();
+    // The toolkit's fractional flyout shadow evaluates ten round boxes per pixel, even
+    // where the opaque picker will overwrite it. Use the ordinary scaled draw around the
+    // picker and omit the shadow work under its solid fill. Keep the border and rounded
+    // ends on the ordinary path. Between the rounded ends the fill spans the entire width.
+    if !popup_shadow::fractional(strength) || picker.w <= 0.0 || picker.h <= 0.0 {
+        form.draw(p, pal, window, caret_on);
+        return;
+    }
+
+    let clip = p.clip(window);
+    let (x0, y0, x1, y1) = popup_shadow::opaque_band(p, picker, mdshared_ui::flyout::RADIUS);
+    let inside = (
+        x0.max(clip.0),
+        y0.max(clip.1),
+        x1.min(clip.2),
+        y1.min(clip.3),
+    );
+    let (l, t, r, b) = inside;
+    if l >= r || t >= b || inside == clip {
+        p.restore(clip);
+        form.draw(p, pal, window, caret_on);
+        return;
+    }
+    for piece in popup_shadow::outside(clip, inside) {
+        p.restore(piece);
+        form.draw(p, pal, window, caret_on);
+    }
+    // The first draw places the picker again. On resize or layout changes, the old
+    // interior may now contain visible shadow, so finish that frame at the original scale.
+    p.restore(inside);
+    if form.picker_rect() == picker {
+        shadow.set(0.0);
+    }
+    form.draw(p, pal, window, caret_on);
+    shadow.set(strength);
+    p.restore(clip);
+}
 
 impl App {
     /// Opens the dialog, built from the look as it is now.
@@ -17,10 +130,9 @@ impl App {
         self.menu = None;
         self.close_context();
         self.close_edit_menu();
-        self.look_form = Some(crate::look::form(&self.look));
+        self.look_form = Some(crate::look::form(&self.look).style(self.scaled_form_style()));
         self.look_held = false;
         self.look_text_menu = None;
-        self.reset_picker_input();
         self.edit_chip_refresh();
         self.dirty = true;
     }
@@ -68,18 +180,11 @@ impl App {
             return;
         };
         let open_row = f.colour_open();
-        // An outside press on a picker left as it opened changes nothing, even on text that is
-        // no colour (the toolkit's, from 1fe58d6; D-075 and D-090). A press held on Apply is
-        // remembered: its release applies the same hex too (D-056).
-        self.look_apply_held = f.picker_rect().contains(x, y)
-            && f.picker_confirmation_layout().is_some_and(|layout| {
-                layout.apply.w > 0.0 && layout.apply.h > 0.0 && layout.apply.contains(x, y)
-            });
         let out = f.pointer_press((x, y), key_mods(mods), clicks, now, &mut self.gfx, scale);
         let picker_closed = open_row.is_some() && f.colour_open().is_none();
         self.closing_click = matches!(out, Outcome::Closed) || picker_closed;
         self.look_held = !self.closing_click;
-        self.look_picker_outcome(open_row.is_some(), out, false);
+        self.look_picker_outcome(out);
     }
 
     /// When a text drag held past a field's end scrolls next (a frame, D-043); none while
@@ -119,7 +224,6 @@ impl App {
     /// another button. A dragged value stays where it was; a pressed control does not act.
     pub(super) fn look_cancel(&mut self) {
         self.look_held = false;
-        self.look_apply_held = false;
         if let Some(f) = &mut self.look_form {
             let out = f.cancel();
             self.look_outcome(out);
@@ -134,12 +238,8 @@ impl App {
         let Some(f) = &mut self.look_form else {
             return;
         };
-        let was_open = f.colour_open().is_some();
-        let apply = std::mem::take(&mut self.look_apply_held)
-            && f.picker_confirmation_layout()
-                .is_some_and(|l| l.apply.contains(x, y));
         let out = f.pointer_release((x, y), now, &mut self.gfx);
-        self.look_picker_outcome(was_open, out, apply);
+        self.look_picker_outcome(out);
     }
 
     pub(super) fn look_wheel(&mut self, x: f32, y: f32, notches: f32) {
@@ -191,16 +291,8 @@ impl App {
         let Some(f) = &mut self.look_form else {
             return false;
         };
-        let was_picker = f.colour_open().is_some();
-        // The form says which stop has the keyboard (D-090): Space applies only on Apply.
-        let apply = was_picker
-            && (name == KeyName::Enter
-                || (name == KeyName::Space
-                    && !mods.ctrl
-                    && !mods.alt
-                    && f.picker_focus() == Some(PickerFocus::Apply)));
         let out = f.key(&name, key_mods(mods), None);
-        self.look_picker_outcome(was_picker, out, apply);
+        self.look_picker_outcome(out);
         true
     }
 
@@ -262,15 +354,9 @@ impl App {
         let Some(f) = &mut self.look_form else {
             return false;
         };
-        let Some(mut items) = f.context_menu(field) else {
+        let Some(items) = f.context_menu(field) else {
             return false;
         };
-        // This pin's Form has no label setter, unlike FieldInput and Palette.
-        for item in &mut items {
-            EditLabels::ENGLISH
-                .label(item.id)
-                .clone_into(&mut item.label);
-        }
         self.look_text_menu = Some(Cascade::at(
             items.into_iter().map(Into::into).collect(),
             at.0,
@@ -295,30 +381,16 @@ impl App {
         }
     }
 
-    fn reset_picker_input(&mut self) {
-        self.look_apply_held = false;
-    }
-
-    /// Press, release and key can open or close the picker: no held Apply outlives it.
-    /// Explicit Apply also chooses the same hex (D-056).
-    fn look_picker_outcome(&mut self, was_open: bool, out: Outcome, explicit_apply: bool) {
-        let open = self.look_colour_open();
-        if was_open != open {
-            self.reset_picker_input();
-        }
-        if was_open
-            && !open
-            && explicit_apply
+    /// Explicit Apply also chooses the same hex (D-056). A changed colour already reports
+    /// `Changed`, including a draft confirmed by an outside press.
+    fn look_picker_outcome(&mut self, out: Outcome) {
+        let custom = crate::look::ID_CUSTOM;
+        if let Some(form) = &mut self.look_form
+            && form.take_colour_applied() == Some(custom)
             && matches!(out, Outcome::Redraw)
-            && let Some(value @ Value::Text(_)) = self
-                .look_form
-                .as_ref()
-                .and_then(|f| f.value(crate::look::ID_CUSTOM))
+            && let Some(value @ Value::Text(_)) = form.value(custom)
         {
-            self.look_outcome(Outcome::Changed {
-                id: crate::look::ID_CUSTOM,
-                value,
-            });
+            self.look_outcome(Outcome::Changed { id: custom, value });
         } else {
             self.look_outcome(out);
         }
@@ -371,7 +443,6 @@ impl App {
             Outcome::Closed => {
                 self.look_form = None;
                 self.look_held = false;
-                self.reset_picker_input();
                 self.look_close_text_menu();
                 self.edit_chip_refresh();
                 self.dirty = true;
@@ -409,7 +480,6 @@ impl App {
         self.status_settings_changed();
         self.look_close_text_menu();
         self.look_held = false;
-        self.reset_picker_input();
         if let Some(f) = &mut self.look_form {
             f.set_rows(crate::look::form(&self.look).rows().to_vec());
         }
@@ -425,6 +495,7 @@ impl App {
     /// Builds the skin from the look, the system's accent and the playing cover's, and tells the
     /// window to colour its title bar when that changed.
     pub(super) fn apply_look(&mut self) {
+        self.toolkit_shadow = self.look.base.shadow.min(1.0);
         let old = self.skin;
         self.skin = self.look.skin(self.system_accent, self.cover_accent());
         let (dark, bar, text) = (self.skin.pal.dark, self.skin.pal.bar, self.skin.pal.text);
@@ -450,16 +521,26 @@ impl App {
         // The cover column's size or its hiding, from a look file too (D-076).
         self.apply_art_column();
         self.apply_motion();
+        self.apply_vis_look();
         // The strip comes or goes with the seek bar's place, its text read or dropped at once.
         if self.skin.seek != old.seek {
             self.read_np(host::pb_state().playing);
         }
         // The open dialog takes the new corners and shadow strength in its next frame.
+        let style = self.scaled_form_style();
         if let Some(f) = &mut self.look_form
-            && f.set_style(self.look.form_style())
+            && f.set_style(style)
         {
             self.dirty = true;
         }
+    }
+
+    /// The card uses the same painter scale as the form's edit menus. Keep the portion
+    /// above 100% for saved looks that use it.
+    pub(super) fn scaled_form_style(&self) -> mdshared_ui::settings::Style {
+        let mut style = self.look.form_style();
+        style.soft_shadow = style.soft_shadow.map(|k| k.max(1.0));
+        style
     }
 
     /// The accent the playing album's cover gives, once its thumbnail is here; the last one stays

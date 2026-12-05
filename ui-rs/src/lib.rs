@@ -19,6 +19,7 @@ mod test_clipboard;
 mod theme;
 mod tray;
 mod ui;
+mod vispro;
 mod warm;
 mod win;
 

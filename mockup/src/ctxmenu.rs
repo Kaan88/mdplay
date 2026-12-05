@@ -31,6 +31,7 @@ pub struct Node {
     /// One of a group of choices: it shows a dot, not a check, when `checked` (ui-rs's D-063).
     pub radio: bool,
     /// A rule is drawn above this item.
+    pub danger: bool,
     pub sep_before: bool,
     /// A chosen access key (ui-rs's field, shared by the edit menu); the mockup's menus keep
     /// their automatic keys and do not read it.
@@ -101,6 +102,8 @@ pub fn tree(rows: &[CtxRow]) -> Option<Level> {
             enabled: row.enabled,
             checked: row.checked,
             radio: row.radio,
+            danger: false,
+
             sep_before: *pending.get(d)?,
             access: None,
             kind: if popup {
@@ -361,10 +364,17 @@ impl Cascade {
         let radios: Vec<bool> = (0..o.menu.items.len())
             .map(|i| o.menu.is_radio(i))
             .collect();
+        let dangers: Vec<bool> = (0..o.menu.items.len())
+            .map(|i| o.menu.is_danger(i))
+            .collect();
         let items = std::mem::take(&mut o.menu.items)
             .into_iter()
             .zip(radios)
-            .map(|(item, radio)| marked(item, radio));
+            .zip(dangers)
+            .map(|((item, radio), danger)| {
+                let item = marked(item, radio);
+                if danger { item.danger() } else { item }
+            });
         let hover = o.menu.hover;
         let mut menu = make(items, x, y, right, above, cues);
         menu.hover = hover;
@@ -776,7 +786,12 @@ fn items_of(level: &Level) -> Vec<MarkedItem<usize>> {
                 Entry::Command(_) => node.hint.clone(),
                 Entry::Sub(_) => ARROW_HINT.to_string(),
             };
-            marked(item, radio)
+            if node.danger && !radio {
+                item.danger()
+            } else {
+                let item = marked(item, radio);
+                if node.danger { item.danger() } else { item }
+            }
         })
         .collect()
 }

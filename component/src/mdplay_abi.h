@@ -434,19 +434,37 @@ void    mdp_host_dui_opaque(int32_t on);
 // window kept to give the keyboard back to must still be (D-057).
 int32_t mdp_host_dui_owns(void* wnd);
 
-// ---- the visualisation stream (Phase 4, D-040) ---------------------------------------------
-#define MDP_VIS_FFT     2048           // the FFT size asked for: MDP_VIS_BINS bins
-#define MDP_VIS_BINS    1024           // spectrum bins handed over at most
-#define MDP_VIS_PEAK_S  (1.0 / 30.0)   // seconds of samples the peaks are taken over
+// ---- the visualizer's audio (Phase 4, D-141, D-144) ----------------------------------------
+#define MDP_VIS_AFTER_DSP  0           // source: foobar2000's visualisation stream (after the DSP chain)
+#define MDP_VIS_BEFORE_DSP 1           // source: mdplay's tap, first in the DSP chain (D-146)
+#define MDP_VIS_GAP        1u          // flags: audio just before these frames was missed
+#define MDP_VIS_TAP        2u          // flags: these frames came from the tap (before the DSP chain)
+#define MDP_VIS_TAP_LIVE   4u          // flags: the tap is first in the chain and running
+#define MDP_VIS_TAP_LATE   8u          // flags: the tap is in the chain, not first
+#define MDP_VIS_TAP_FIRST  16u         // flags: the tap is first but this read fell back
 
-// Main thread. The spectrum of what plays now (foobar2000's visualisation stream, made at the first
-// call): each bin's magnitude, 0 to 1, the loudest channel's, from 0 Hz up to half of `*rate`, into
-// `bins` (cap of them at most); the largest sample of the last MDP_VIS_PEAK_S seconds of the first
-// two channels into peaks[0] and peaks[1] (a mono track's twice), 0 to 1; the sample rate into
-// `*rate`. The bins written, or 0 with nothing to show (stopped, just started, after a seek, a
-// NULL pointer, cap <= 0), peaks and rate then 0.
-int32_t mdp_host_vis_read(float* bins, int32_t cap, float* peaks, uint32_t* rate);
-// Main thread. The stream let go (the spectrum is not shown): foobar2000 stops keeping data for it.
+// What a read of the audio heard gives with its frames.
+typedef struct mdp_vis_pcm {
+    uint32_t rate;       // frames a second
+    uint32_t channels;   // interleaved
+    uint32_t mask;       // foobar2000's channel bits (audio_chunk::channel_*)
+    uint32_t frames;     // frames written
+    uint32_t track;      // changes with each new track
+    uint32_t epoch;      // changes with each jump in the same track (a seek, a playback start)
+    uint32_t flags;      // MDP_VIS_*
+    float    rg_scale;   // the ReplayGain scale divided out of the frames (1: none)
+    double   track_time; // the track's position at the first frame, seconds
+} mdp_vis_pcm;
+
+// Main thread. The audio heard since the last call, from `source` (MDP_VIS_*_DSP; the tap's falls
+// back to the stream when the tap is not live), interleaved floats into `out` (at most `cap`
+// samples), with ReplayGain divided out. A missed interval is marked as a gap. The
+// frames written (0 with nothing new: stopped, paused, just started), `info` filled whenever it is
+// not NULL; -1 for a NULL `out` or cap <= 0.
+int32_t mdp_host_vis_pcm(float* out, int32_t cap, int32_t source, mdp_vis_pcm* info);
+// Main thread. Remember the visible pane's source before playback starts; -1 means hidden.
+void    mdp_host_vis_prepare(int32_t source);
+// Main thread. Close the pane's reader. A before-DSP pane can retain queued audio for resume.
 void    mdp_host_vis_close(void);
 
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------
@@ -500,11 +518,9 @@ void    mdp_host_art_cancel_all(void);
 enum mdp_cmd { MDP_CMD_PREFERENCES = 0, MDP_CMD_EXIT = 1, MDP_CMD_SWITCH_DEFAULT_UI = 2 };
 void    mdp_host_cmd(int32_t cmd);
 int32_t mdp_host_key(uint32_t vk);                          // 1 if a foobar2000 keyboard shortcut handled it
-// foobar2000's main icon at size x size (ui_control::load_main_icon) as RGBA, top down, into rgba
-// (cap bytes, at least size*size*4), for the notification area icon (D-110). The bytes written,
-// 0 when there is none or it cannot be read, -1 on an argument fault (size outside 1..256, a null
-// buffer, cap too small).
-int32_t mdp_host_main_icon(int32_t size, uint8_t* rgba, int32_t cap);
+// foobar2000's main icon at size x size (ui_control::load_main_icon), or NULL. The caller
+// owns the HICON and releases it with DestroyIcon.
+void*   mdp_host_main_icon(int32_t size);
 
 int32_t mdp_host_cfg_get(char* buf, int32_t cap);           // persisted window placement string
 void    mdp_host_cfg_set(const char* value);
@@ -538,6 +554,8 @@ void    mdp_host_layout_presets_set(const char* value);      // called when a pr
 int32_t mdp_host_layout_file_dialog(int32_t save, char* buf, int32_t cap);
 
 void    mdp_host_log(const char* text);                     // foobar2000 console
+// A line in the timing log (MDPLAY_LOG_TIMING, with MDPLAY_LOG_FILE), nothing when it is off.
+void    mdp_host_timing(const char* text);
 void    mdp_host_shutdown(void);                            // releases cached service refs (call after mdp_ui_shutdown)
 
 #ifdef __cplusplus

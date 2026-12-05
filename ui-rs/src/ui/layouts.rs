@@ -84,6 +84,8 @@ fn cmd(label: &str, enabled: bool, checked: bool, id: u32, sep: bool) -> MenuNod
         checked,
         // A toggle's check (a pane shown, Lock dividers); a saved layout's row sets its own.
         radio: false,
+        danger: false,
+
         sep_before: sep,
         access: None,
         kind: Entry::Command(id),
@@ -97,6 +99,8 @@ fn sub(label: &str, level: Level, enabled: bool, sep: bool) -> MenuNode {
         enabled,
         checked: false,
         radio: false,
+        danger: false,
+
         sep_before: sep,
         access: None,
         kind: Entry::Sub(level),
@@ -428,6 +432,7 @@ impl App {
         };
         field.set_text(&start);
         field.select_all();
+        field.set_undo(true);
         self.ask(Ask::Name(old));
         self.lays.field = Some(NameField {
             field,
@@ -448,6 +453,7 @@ impl App {
         let mut field = TextField::new();
         field.set_text(&dui::tab_title(&self.dui, tab));
         field.select_all();
+        field.set_undo(true);
         self.ask(Ask::TabName(path, i));
         self.lays.field = Some(NameField {
             field,
@@ -486,6 +492,14 @@ impl App {
                     .as_ref()
                     .map(|f| f.field.text().to_string())
                     .unwrap_or_default();
+                // An unchanged automatic title can be longer than the override limit.
+                let unchanged_auto = matches!(crate::layout::node_at(self.lay.full(), &path),
+                    Some(Node::Tabs(t)) if t.children.get(i).is_some_and(|tab| tab.name.is_none() && typed == dui::tab_title(&self.dui, tab)));
+                if unchanged_auto {
+                    self.layouts_cancel();
+                    self.lays.note = None;
+                    return;
+                }
                 let blank = typed.trim().is_empty();
                 if !blank && crate::layout::clean_tab_name(&typed).is_none() {
                     self.lays.note = Some(format!(

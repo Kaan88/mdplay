@@ -733,7 +733,7 @@ fn an_end_the_view_cannot_move_past_asks_for_no_steps() {
     start_drag(&mut a, 2, x, (v.bottom() - 4.0) as i32);
     // Scrolled to a hair (under `scroll_by`'s 0.01 px) above the end: nothing is left to scroll.
     let end = playlist::max_scroll(a.playlist.rows(), v);
-    a.playlist.scroll_by((end - 0.005) / ROW_H, v);
+    a.playlist.scroll_by((end - 0.005) / f64::from(ROW_H), v);
     assert!(a.playlist.scroll() < end && end - a.playlist.scroll() < 0.01);
     a.mouse_move(x, (v.bottom() - 3.0) as i32, true);
     assert_eq!(a.row_drag_next(), None);

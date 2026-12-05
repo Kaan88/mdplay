@@ -11,7 +11,7 @@ use mdshared_ui::gfx::Rgb;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
@@ -52,6 +52,8 @@ const ANIM_ID: usize = 3;
 /// A tooltip's wait (D-064): one shot, armed only while a tip waits to show; nothing runs while
 /// one shows or none waits.
 const TIP_ID: usize = 4;
+/// One shot for a held scrollbar track. An idle scrollbar or a thumb drag needs no timer.
+const SCROLLBAR_ID: usize = 5;
 /// A frame from the frame clock (D-043): posted by its thread, one at a time.
 const WM_FRAME: u32 = WM_APP + 0x31;
 /// A file drag's point over the window (D-051): `wParam` and `lParam` are client px.
@@ -93,7 +95,7 @@ const MK_CONTROL_BIT: usize = 0x0008;
 /// Every timer id this window may ever start. A test asserts no other appears (D-011: nothing
 /// polls; there is exactly one shot for the submenu hover).
 #[cfg_attr(not(test), allow(dead_code))]
-const TIMER_IDS: [usize; 4] = [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID];
+const TIMER_IDS: [usize; 5] = [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID, SCROLLBAR_ID];
 
 /// `SetTimer`, and in tests a note of which ids were used, so a timer added elsewhere fails the
 /// watchdog in the tests below.
@@ -105,12 +107,25 @@ fn set_timer(hwnd: HWND, id: usize, ms: u32) {
             t.push(id);
         }
     });
+    #[cfg(test)]
+    if hwnd.is_null() {
+        TEST_WINDOW_TIMERS.with(|timers| {
+            let mut timers = timers.borrow_mut();
+            if !timers.contains(&id) {
+                timers.push(id);
+            }
+        });
+        return;
+    }
     unsafe { SetTimer(hwnd, id, ms, None) };
 }
 
 #[cfg(test)]
 thread_local! {
     static TIMERS_SEEN: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    // A null HWND in the tests represents the app's window. A timer remains
+    // registered here until the same call that kills it in Win32 reaches the shim.
+    static TEST_WINDOW_TIMERS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
 thread_local! {
@@ -157,6 +172,7 @@ thread_local! {
     static DWELL_ARMED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// When the tooltip timer is armed for (see `sync_tip`).
     static TIP_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static SCROLLBAR_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// mdplay draws the title bar (L6): the caption is taken out of the frame and hit-tested
     /// here. Read before the window exists, so its first frame is already the right one.
     static CUSTOM_FRAME: Cell<bool> = const { Cell::new(false) };
@@ -1237,8 +1253,9 @@ fn sync_timer() {
 type LatchBits = u16;
 const _: () = assert!(LATCHED.len() <= LatchBits::BITS as usize);
 
-const LATCHED: [(i32, f64); 9] = [
+const LATCHED: [(i32, f64); 10] = [
     (host::EV_PLAYLIST, 0.0),
+    (host::EV_PLAYLIST, host::EV_PLAYLIST_INFO),
     (host::EV_GROUPS, 0.0),
     (host::EV_SELECTION, 0.0),
     // Keep both callbacks if they arrived: the selection change can end a drag, then the focus
@@ -1253,14 +1270,13 @@ const LATCHED: [(i32, f64); 9] = [
     (host::EV_QUEUE, 0.0),
 ];
 
-/// Remembers an event the app could not take now. Selection focus has its own slot; other values
-/// are coalesced as before (in particular, a deferred playlist change counts as structural).
+/// Remembers an event the app could not take now. Metadata and focus each have their own slot.
 /// Kinds outside `LATCHED` only ask for a re-read, which the next refresh does anyway.
 fn latch(kind: i32, value: f64) {
-    let value = if kind == host::EV_SELECTION && value == host::EV_SELECTION_FOCUS {
-        value
-    } else {
-        0.0
+    let value = match kind {
+        host::EV_PLAYLIST if value == host::EV_PLAYLIST_INFO => value,
+        host::EV_SELECTION if value == host::EV_SELECTION_FOCUS => value,
+        _ => 0.0,
     };
     if let Some(k) = LATCHED.iter().position(|l| *l == (kind, value)) {
         PENDING_EVENTS.set(PENDING_EVENTS.get() | 1 << k);
@@ -1270,11 +1286,18 @@ fn latch(kind: i32, value: f64) {
 /// The latched events, each once, in `LATCHED` order; the latch is empty afterwards.
 fn take_latched() -> Vec<(i32, f64)> {
     let bits = PENDING_EVENTS.replace(0);
+    let mut playlist_delivered = false;
     LATCHED
         .iter()
         .enumerate()
-        .filter(|(k, _)| bits & 1 << k != 0)
-        .map(|(_, event)| *event)
+        .filter_map(|(k, &event)| {
+            if bits & 1 << k == 0 || (event.0 == host::EV_PLAYLIST && playlist_delivered) {
+                return None;
+            }
+            // The structural playlist event comes first and subsumes metadata.
+            playlist_delivered |= event.0 == host::EV_PLAYLIST;
+            Some(event)
+        })
         .collect()
 }
 
@@ -1432,27 +1455,131 @@ fn sync_frame(hwnd: HWND, next: Option<Instant>) {
     }
 }
 
-/// The display's refresh rate, as DWM composes it; None where it cannot say (Wine).
-fn display_hz() -> Option<f64> {
+/// DWM's composition rate and its last vertical blank as an `Instant` with the period (D-148);
+/// None where DWM cannot say (Wine).
+fn dwm_timing() -> Option<(f64, Option<(Instant, Duration)>)> {
     use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
     let mut info: DWM_TIMING_INFO = unsafe { std::mem::zeroed() };
     info.cbSize = size_of::<DWM_TIMING_INFO>() as u32;
     if unsafe { DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut info) } < 0 {
         return None;
     }
     let r = info.rateRefresh;
-    (r.uiDenominator != 0).then(|| f64::from(r.uiNumerator) / f64::from(r.uiDenominator))
+    if r.uiDenominator == 0 {
+        return None;
+    }
+    let hz = f64::from(r.uiNumerator) / f64::from(r.uiDenominator);
+    let (mut now, mut freq) = (0i64, 0i64);
+    let now_i = Instant::now();
+    let ok = unsafe {
+        QueryPerformanceCounter(&mut now) != 0 && QueryPerformanceFrequency(&mut freq) != 0
+    };
+    let grid = (ok && freq > 0 && info.qpcRefreshPeriod > 0 && info.qpcVBlank > 0).then(|| {
+        let ago = (now - info.qpcVBlank as i64).max(0) as f64 / freq as f64;
+        let period = info.qpcRefreshPeriod as f64 / freq as f64;
+        let at = now_i
+            .checked_sub(Duration::from_secs_f64(ago))
+            .unwrap_or(now_i);
+        (at, Duration::from_secs_f64(period))
+    });
+    Some((hz, grid))
 }
 
-/// The frame clock and the animator take the display's period (at least 60 a second).
-fn sync_period() {
-    let period = crate::frameclock::period(display_hz());
+/// The refresh rate of the monitor the window is on, from its display mode (whole Hz); None
+/// where it cannot be read.
+fn monitor_hz(mon: HMONITOR) -> (Option<f64>, bool) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsExW, GetMonitorInfoW, MONITORINFO,
+        MONITORINFOEXW,
+    };
+    unsafe {
+        if mon.is_null() {
+            return (None, false);
+        }
+        let mut mi: MONITORINFOEXW = std::mem::zeroed();
+        mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(mon, (&mut mi as *mut MONITORINFOEXW).cast::<MONITORINFO>()) == 0 {
+            return (None, false);
+        }
+        let primary = mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0;
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsExW(mi.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm, 0) == 0 {
+            return (None, primary);
+        }
+        let hz = dm.dmDisplayFrequency;
+        // 0 and 1 mean the hardware's default: not a rate.
+        ((hz > 1).then_some(f64::from(hz)), primary)
+    }
+}
+
+/// The monitor mode supplies the frequency. DWM supplies the primary monitor's timing
+/// when the rates agree. Other displays can have a different blank phase even at the same Hz.
+fn frame_timing(
+    monitor: Option<f64>,
+    primary: bool,
+    dwm: Option<(f64, Option<(Instant, Duration)>)>,
+) -> (Option<f64>, Option<(Instant, Duration)>) {
+    if !primary {
+        return (monitor, None);
+    }
+    match (monitor, dwm) {
+        (Some(m), Some((d, grid))) if (m - d).abs() < 1.5 => (Some(d), grid),
+        (Some(m), _) => (Some(m), None),
+        (None, Some((d, grid))) => (Some(d), grid),
+        (None, None) => (None, None),
+    }
+}
+
+/// The frame clock and the animator take the rate of the monitor the window is on (at least 60
+/// a second), the visualizer its blanks.
+fn sync_period(hwnd: HWND) {
+    let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let (monitor, primary) = monitor_hz(mon);
+    let running = with_app(|a| a.vis_clock_running()).unwrap_or(false);
+    let dwm = if primary && running {
+        dwm_timing()
+    } else {
+        None
+    };
+    let (hz, grid) = frame_timing(monitor, primary, dwm);
+    FRAME_MONITOR.set(mon);
+    let period = crate::frameclock::period(hz);
     CLOCK.with(|c| {
         if let Some(c) = c.borrow().as_ref() {
             c.set_period(period);
         }
     });
-    with_app(|a| a.set_frame_period(period));
+    with_app(|a| {
+        a.set_frame_period(period);
+        a.set_vis_grid(grid);
+    });
+    GRID_AT.set(running.then(Instant::now));
+}
+
+thread_local! {
+    /// When the blanks were last read: they are read again every few seconds while frames run,
+    /// as DWM's and the clock's periods drift apart.
+    static FRAME_MONITOR: Cell<HMONITOR> = const { Cell::new(std::ptr::null_mut()) };
+    static GRID_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Reads the blanks again when they were read more than 5 s ago.
+fn refresh_grid(hwnd: HWND) {
+    if grid_due(
+        GRID_AT.get(),
+        with_app(|a| a.vis_clock_running()).unwrap_or(false),
+        Instant::now(),
+    ) {
+        sync_period(hwnd);
+    }
+}
+
+fn grid_due(last: Option<Instant>, running: bool, now: Instant) -> bool {
+    running && last.is_none_or(|t| now.saturating_duration_since(t) > Duration::from_secs(5))
 }
 
 /// Starts the frame clock for a window: its frames are `WM_FRAME` posted to it.
@@ -1461,7 +1588,7 @@ fn start_clock(hwnd: HWND) {
     let post = Box::new(move || unsafe { PostMessageW(target as HWND, WM_FRAME, 0, 0) != 0 });
     let clock = crate::frameclock::FrameClock::new(crate::frameclock::period(None), post);
     CLOCK.with(|c| *c.borrow_mut() = Some(clock));
-    sync_period();
+    sync_period(hwnd);
 }
 
 /// The frame clock goes with the window: its thread is stopped and waited for.
@@ -1580,6 +1707,7 @@ fn sync_window() {
     }
     sync_dwell();
     sync_tip();
+    sync_scrollbar(hwnd as HWND);
 }
 
 /// The system's hover time (the Mouse control panel's, `SPI_GETMOUSEHOVERTIME`), which a
@@ -1592,9 +1720,8 @@ fn hover_ms() -> u32 {
     if ok != 0 && ms > 0 { ms } else { 400 }
 }
 
-/// How long until a tooltip due at `at` shows, as a timer's milliseconds: at least 1 (one already
-/// due comes at once).
-fn tip_ms(now: Instant, at: Instant) -> u32 {
+/// Milliseconds until a one-shot deadline, at least 1.
+fn deadline_ms(now: Instant, at: Instant) -> u32 {
     at.saturating_duration_since(now)
         .as_millis()
         .clamp(1, u32::MAX as u128) as u32
@@ -1611,35 +1738,78 @@ fn sync_tip() {
     let Some(want) = with_app(|a| a.tip_deadline()) else {
         return;
     };
-    match tip_change(TIP_ARMED.get(), want) {
-        TipOp::Keep => {}
-        TipOp::Arm(at) => {
-            TIP_ARMED.set(Some(at));
-            set_timer(hwnd as HWND, TIP_ID, tip_ms(Instant::now(), at));
+    sync_deadline(hwnd as HWND, TIP_ID, &TIP_ARMED, want);
+}
+
+fn kill_deadline_timer(hwnd: HWND, id: usize) {
+    #[cfg(test)]
+    use test_kill_timer as KillTimer;
+    unsafe { KillTimer(hwnd, id) };
+}
+
+#[cfg(test)]
+unsafe fn test_kill_timer(hwnd: HWND, id: usize) -> i32 {
+    if hwnd.is_null() {
+        return TEST_WINDOW_TIMERS.with(|timers| {
+            let mut timers = timers.borrow_mut();
+            let existed = timers.contains(&id);
+            timers.retain(|&timer| timer != id);
+            i32::from(existed)
+        });
+    }
+    unsafe { KillTimer(hwnd, id) }
+}
+
+fn sync_deadline(
+    hwnd: HWND,
+    id: usize,
+    armed: &'static std::thread::LocalKey<Cell<Option<Instant>>>,
+    want: Option<Instant>,
+) {
+    match deadline_change(armed.get(), want) {
+        DeadlineOp::Keep => {}
+        DeadlineOp::Arm(at) => {
+            armed.set(Some(at));
+            set_timer(hwnd, id, deadline_ms(Instant::now(), at));
         }
-        TipOp::Kill => {
-            TIP_ARMED.set(None);
-            unsafe { KillTimer(hwnd as HWND, TIP_ID) };
+        DeadlineOp::Kill => {
+            armed.set(None);
+            kill_deadline_timer(hwnd, id);
         }
     }
 }
 
-/// What the tooltip timer needs: nothing when it is armed for the time wanted (or none is armed
+fn sync_scrollbar(hwnd: HWND) {
+    let Some(want) = with_app(|a| a.scrollbar_deadline()) else {
+        return;
+    };
+    sync_deadline(hwnd, SCROLLBAR_ID, &SCROLLBAR_ARMED, want);
+}
+
+fn scrollbar_elapsed(hwnd: HWND, now: Instant) {
+    if SCROLLBAR_ARMED.get().is_some() && with_app(|a| a.scrollbar_tick(now)).is_some() {
+        SCROLLBAR_ARMED.set(None);
+        kill_deadline_timer(hwnd, SCROLLBAR_ID);
+        sync_window();
+    }
+}
+
+/// What a one-shot deadline timer needs: nothing when it is armed for the time wanted (or none is armed
 /// and none wanted), armed (again: `SetTimer` with the same id restarts it) for a new time, killed
 /// when nothing waits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum TipOp {
+enum DeadlineOp {
     Keep,
     Arm(Instant),
     Kill,
 }
 
-fn tip_change(armed: Option<Instant>, want: Option<Instant>) -> TipOp {
+fn deadline_change(armed: Option<Instant>, want: Option<Instant>) -> DeadlineOp {
     match (armed, want) {
-        (a, w) if a == w => TipOp::Keep,
-        (_, Some(at)) => TipOp::Arm(at),
-        (Some(_), None) => TipOp::Kill,
-        (None, None) => TipOp::Keep,
+        (a, w) if a == w => DeadlineOp::Keep,
+        (_, Some(at)) => DeadlineOp::Arm(at),
+        (Some(_), None) => DeadlineOp::Kill,
+        (None, None) => DeadlineOp::Keep,
     }
 }
 
@@ -1675,6 +1845,7 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
 }
 
 pub fn create(hook: Option<HookProc>) -> isize {
+    let entered = Instant::now();
     // The first text's font lookup on a worker, done by the first paint (D-046); `destroy`
     // joins it.
     crate::warm::start();
@@ -1737,7 +1908,9 @@ pub fn create(hook: Option<HookProc>) -> isize {
         }
 
         let (w, h) = client_size(hwnd);
+        let window_shown = Instant::now();
         APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
+        let state_loaded = Instant::now();
         // Tooltips wait the system's hover time (D-064).
         with_app(|a| a.set_tip_delay(hover_ms()));
         // Showing it activated it before the app existed: that WM_ACTIVATE found no app. The
@@ -1745,11 +1918,24 @@ pub fn create(hook: Option<HookProc>) -> isize {
         // the window inactive, and so must the backdrop.
         FOCUS.set(Some(GetForegroundWindow() == hwnd));
         start_clock(hwnd);
+        let clock_started = Instant::now();
         // Files and folders dragged from Explorer come as WM_DROPFILES (D-036), and while they
         // are over the window its drop target shows where they would land (D-051).
         windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         register_drop_target(hwnd);
+        let drop_registered = Instant::now();
         sync_window();
+        if host::timing_on() {
+            let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1000.0;
+            host::timing(&format!(
+                "mdplay: startup phases (ms) window {:.2}, app {:.2}, clock {:.2}, drop {:.2}, sync {:.2}",
+                ms(entered, window_shown),
+                ms(window_shown, state_loaded),
+                ms(state_loaded, clock_started),
+                ms(clock_started, drop_registered),
+                ms(drop_registered, Instant::now()),
+            ));
+        }
         // The notification area icon, when the look wants one at start, is made after `init`
         // returns (D-110).
         PostMessageW(hwnd, notify_icon::WM_TRAY, notify_icon::READY, 0);
@@ -2375,6 +2561,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 });
             }
             if wp as u32 == SIZE_MINIMIZED {
+                with_app(|a| a.cancel_scrollbar());
+                host::vis_prepare(None);
+                host::vis_close();
+                with_app(|a| a.vis_clear_fallback_note());
                 sync_frame(hwnd, None);
                 // Minimized by Win+M or Win+Down, which send no SC_MINIMIZE: hidden to the icon
                 // after the minimize is done, when minimize hides (D-114).
@@ -2465,6 +2655,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     c.taken();
                 }
             });
+            refresh_grid(hwnd);
             let now = Instant::now();
             let half = CLOCK.with(|c| c.borrow().as_ref().map(|c| c.period() / 2));
             let Some(next) = with_app(|a| a.next_frame()) else {
@@ -2484,8 +2675,21 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             Some(0)
         }
+        WM_MOVE => {
+            let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            if FRAME_MONITOR.get() != mon {
+                sync_period(hwnd);
+                sync_frame(
+                    hwnd,
+                    with_app(|a| a.next_frame())
+                        .flatten()
+                        .filter(|_| is_visible()),
+                );
+            }
+            None
+        }
         WM_DISPLAYCHANGE => {
-            sync_period();
+            sync_period(hwnd);
             None
         }
         // Something is moving: its next frame (one shot; the paint arms the next, if any).
@@ -2505,6 +2709,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             TIP_ARMED.set(None);
             with_app(|a| a.tip_due());
             sync_window();
+            Some(0)
+        }
+        WM_TIMER if wp == SCROLLBAR_ID => {
+            scrollbar_elapsed(hwnd, Instant::now());
             Some(0)
         }
         // The pointer rested on a row long enough: its submenu opens (one shot, nothing repeats).
@@ -2706,6 +2914,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_KILLFOCUS => {
             if let Some((disarm, dirty)) = with_app(|a| {
+                a.cancel_scrollbar();
                 a.text_focus_lost();
                 (a.set_caret_window(false).then(|| a.next_frame()), a.dirty)
             }) {
@@ -2716,11 +2925,19 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
                 }
             }
+            sync_scrollbar(hwnd);
             None
         }
         WM_SHOWWINDOW if wp == 0 => {
-            with_app(|a| a.set_caret_window(false));
+            host::vis_prepare(None);
+            host::vis_close();
+            with_app(|a| {
+                a.cancel_scrollbar();
+                a.vis_clear_fallback_note();
+                a.set_caret_window(false);
+            });
             sync_frame(hwnd, None);
+            sync_scrollbar(hwnd);
             None
         }
         WM_SETFOCUS | WM_SHOWWINDOW => {
@@ -2826,10 +3043,12 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 KillTimer(hwnd, DWELL_ID);
                 KillTimer(hwnd, TIP_ID);
             }
+            kill_deadline_timer(hwnd, SCROLLBAR_ID);
             stop_clock();
             TIMER_ON.set(false);
             DWELL_ARMED.set(None);
             TIP_ARMED.set(None);
+            SCROLLBAR_ARMED.set(None);
             HWND_MAIN.set(0);
             None
         }
@@ -2934,6 +3153,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_EXITSIZEMOVE => {
             unsafe { save_placement(hwnd) };
+            // Moved to another monitor, perhaps: its rate (D-148).
+            sync_period(hwnd);
             None
         }
         _ => None,
@@ -3614,11 +3835,14 @@ mod tests {
     }
 
     #[test]
-    fn only_the_four_timers_the_window_needs_are_ever_started() {
+    fn only_the_timers_the_window_needs_are_ever_started() {
         // TIMER_IDS is the whole list: the seekbar's, the submenu hover's, the next frame of
-        // something moving and a tooltip's wait (D-064). Reading it here keeps the constant honest
+        // something moving, a tooltip's wait and a held track. Reading it here keeps the constant honest
         // if one is added, and every start goes through `set_timer`.
-        assert_eq!(TIMER_IDS, [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID]);
+        assert_eq!(
+            TIMER_IDS,
+            [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID, SCROLLBAR_ID]
+        );
         let mut ids = TIMER_IDS.to_vec();
         ids.sort_unstable();
         ids.dedup();
@@ -3820,7 +4044,15 @@ mod tests {
         for &(kind, value) in LATCHED.iter() {
             latch(kind, value);
         }
-        assert_eq!(take_latched(), LATCHED, "each kind once");
+        let expected: Vec<_> = LATCHED
+            .into_iter()
+            .filter(|&event| event != (host::EV_PLAYLIST, host::EV_PLAYLIST_INFO))
+            .collect();
+        assert_eq!(
+            take_latched(),
+            expected,
+            "each kind once, with structural changes first"
+        );
         assert!(take_latched().is_empty());
     }
 
@@ -3874,6 +4106,102 @@ mod tests {
             assert!(PAINT_MISSED.get(), "{during}: kept for the next sync");
         }
         PAINT_MISSED.set(false);
+    }
+
+    #[test]
+    fn a_scrollbar_timer_only_exists_during_track_repeat() {
+        install_app();
+        crate::host::fake::with(|h| h.pl.resize(500, "Track".into()));
+        with_app(|a| a.refresh());
+        let hwnd = std::ptr::null_mut();
+        let (x, top, bottom) = with_app(|a| {
+            let r = a.playlist_rect().unwrap();
+            (
+                (r.right() - 4.0) as i32,
+                (r.y + 6.0) as i32,
+                (r.bottom() - 6.0) as i32,
+            )
+        })
+        .unwrap();
+        let press = |y| {
+            with_app(|a| a.mouse_down(x, y));
+            sync_scrollbar(hwnd);
+        };
+
+        let native_armed =
+            || TEST_WINDOW_TIMERS.with(|timers| timers.borrow().contains(&SCROLLBAR_ID));
+        sync_scrollbar(hwnd);
+        assert_eq!(SCROLLBAR_ARMED.get(), None);
+        assert!(!native_armed());
+        press(top);
+        assert_eq!(SCROLLBAR_ARMED.get(), None, "thumb waits for moves");
+        assert!(!native_armed());
+        with_app(|a| a.mouse_up(x, top));
+
+        press(bottom);
+        let due = SCROLLBAR_ARMED.get().expect("held track arms timer");
+        assert!(native_armed());
+        assert_eq!(with_app(|a| a.scrollbar_deadline()), Some(Some(due)));
+        // An early or stale timer message must not page before the due time.
+        let scroll = with_app(|a| a.playlist_scroll_for_test());
+        scrollbar_elapsed(hwnd, due - Duration::from_millis(1));
+        assert!(
+            !native_armed(),
+            "the fired timer is removed before rearming"
+        );
+        assert_eq!(with_app(|a| a.playlist_scroll_for_test()), scroll);
+
+        sync_scrollbar(hwnd);
+        assert_eq!(SCROLLBAR_ARMED.get(), Some(due));
+        scrollbar_elapsed(hwnd, due);
+        let paged = with_app(|a| a.playlist_scroll_for_test());
+        assert!(paged > scroll);
+        sync_scrollbar(hwnd);
+        assert_eq!(SCROLLBAR_ARMED.get(), Some(due + Duration::from_millis(50)));
+        assert!(native_armed());
+
+        handle(hwnd, WM_CAPTURECHANGED, 0, 1);
+        sync_scrollbar(hwnd);
+        assert_eq!(SCROLLBAR_ARMED.get(), None);
+        assert_eq!(with_app(|a| a.scrollbar_deadline()), Some(None));
+        assert!(!native_armed(), "capture loss kills the window's timer");
+        handle(hwnd, WM_TIMER, SCROLLBAR_ID, 0);
+        assert_eq!(with_app(|a| a.playlist_scroll_for_test()), paged);
+
+        for cancel in [
+            WM_LBUTTONUP,
+            WM_MOUSEWHEEL,
+            WM_KEYDOWN,
+            WM_APP,
+            WM_NCDESTROY,
+        ] {
+            press(bottom);
+            assert!(native_armed());
+            match cancel {
+                WM_LBUTTONUP => {
+                    with_app(|a| a.mouse_up(x, bottom));
+                }
+                WM_MOUSEWHEEL => {
+                    with_app(|a| a.wheel(x, bottom, 1.0));
+                }
+                WM_KEYDOWN => {
+                    with_app(|a| a.key_down(VK_HOME as u32, crate::ui::Mods::NONE));
+                }
+                WM_APP => {
+                    with_app(|a| a.event(host::EV_PLAYLIST, 0.0));
+                }
+                _ => {
+                    handle(hwnd, WM_NCDESTROY, 0, 0);
+                }
+            }
+            if cancel != WM_NCDESTROY {
+                sync_scrollbar(hwnd);
+            }
+            assert!(
+                !native_armed(),
+                "cancelling through message {cancel:#x} kills the timer"
+            );
+        }
     }
 
     #[test]
@@ -4446,38 +4774,42 @@ mod tests {
         let now = Instant::now();
         let later = now + std::time::Duration::from_millis(400);
         assert_eq!(
-            tip_change(None, None),
-            TipOp::Keep,
+            deadline_change(None, None),
+            DeadlineOp::Keep,
             "nothing waits: no timer"
         );
         assert_eq!(
-            tip_change(None, Some(now)),
-            TipOp::Arm(now),
+            deadline_change(None, Some(now)),
+            DeadlineOp::Arm(now),
             "a tip starts to wait"
         );
         assert_eq!(
-            tip_change(Some(now), Some(now)),
-            TipOp::Keep,
+            deadline_change(Some(now), Some(now)),
+            DeadlineOp::Keep,
             "the same wait"
         );
         assert_eq!(
-            tip_change(Some(now), Some(later)),
-            TipOp::Arm(later),
+            deadline_change(Some(now), Some(later)),
+            DeadlineOp::Arm(later),
             "the wait moved"
         );
-        assert_eq!(tip_change(Some(later), None), TipOp::Kill, "shown, or gone");
+        assert_eq!(
+            deadline_change(Some(later), None),
+            DeadlineOp::Kill,
+            "shown, or gone"
+        );
     }
 
     #[test]
     fn a_tooltip_waits_at_least_a_millisecond_and_the_time_left() {
         let now = Instant::now();
         assert_eq!(
-            tip_ms(now, now + std::time::Duration::from_millis(400)),
+            deadline_ms(now, now + std::time::Duration::from_millis(400)),
             400
         );
-        assert_eq!(tip_ms(now, now), 1, "already due: at once");
+        assert_eq!(deadline_ms(now, now), 1, "already due: at once");
         assert_eq!(
-            tip_ms(now + std::time::Duration::from_millis(5), now),
+            deadline_ms(now + std::time::Duration::from_millis(5), now),
             1,
             "late: at once"
         );
@@ -4611,6 +4943,54 @@ mod tests {
         assert!(groups_asked() > 0, "the latched EV_GROUPS was delivered");
         assert!(take_latched().is_empty(), "and the latch is empty");
         APP.with(|a| *a.borrow_mut() = None);
+    }
+
+    #[test]
+    fn deferred_playlist_metadata_preserves_repeat_and_structural_changes_cancel_it() {
+        use crate::host::EV_PLAYLIST_INFO;
+
+        for (values, want) in [
+            (&[EV_PLAYLIST_INFO, EV_PLAYLIST_INFO][..], EV_PLAYLIST_INFO),
+            (&[EV_PLAYLIST_INFO, 0.0], 0.0),
+            (&[0.0, EV_PLAYLIST_INFO], 0.0),
+        ] {
+            take_latched();
+            install_app();
+            crate::host::fake::with(|h| h.pl.resize(500, "Track".into()));
+            let deadline = with_app(|a| {
+                a.refresh();
+                let r = a.playlist_rect().unwrap();
+                a.mouse_down((r.right() - 4.0) as i32, (r.bottom() - 6.0) as i32);
+                a.scrollbar_deadline().expect("track repeat is armed")
+            })
+            .unwrap();
+
+            APP.with(|slot| {
+                let _held = slot.borrow_mut();
+                for &value in values {
+                    event(host::EV_PLAYLIST, value);
+                }
+                deliver_latched(); // Still borrowed: retain the same classification.
+            });
+
+            let mut delivered = Vec::new();
+            deliver_latched_with(|a, kind, value| {
+                delivered.push((kind, value));
+                a.event(kind, value);
+            });
+            assert_eq!(delivered, [(host::EV_PLAYLIST, want)]);
+            let before = with_app(|a| a.playlist_scroll_for_test()).unwrap();
+            if want == EV_PLAYLIST_INFO {
+                assert_eq!(with_app(|a| a.scrollbar_deadline()), Some(Some(deadline)));
+                with_app(|a| a.scrollbar_tick(deadline));
+                assert!(with_app(|a| a.playlist_scroll_for_test()).unwrap() > before);
+            } else {
+                assert_eq!(with_app(|a| a.scrollbar_deadline()), Some(None));
+                with_app(|a| a.scrollbar_tick(deadline));
+                assert_eq!(with_app(|a| a.playlist_scroll_for_test()), Some(before));
+            }
+            assert!(take_latched().is_empty());
+        }
     }
 
     #[test]
@@ -4767,5 +5147,34 @@ mod tests {
         );
         assert!(take_latched().is_empty(), "the latched event was delivered");
         APP.with(|a| *a.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+mod visualizer_monitor_tests {
+    use super::*;
+
+    #[test]
+    fn blank_phase_is_first_read_when_visualizer_frames_run() {
+        let now = Instant::now();
+        assert!(!grid_due(None, false, now));
+        assert!(grid_due(None, true, now));
+        assert!(!grid_due(Some(now), true, now));
+        assert!(grid_due(Some(now), true, now + Duration::from_secs(6)));
+    }
+
+    #[test]
+    fn equal_refresh_rates_do_not_share_the_primarys_blank_phase() {
+        let grid = Some((Instant::now(), Duration::from_micros(6945)));
+        let primary = Some((143.98, grid));
+        assert_eq!(
+            frame_timing(Some(144.0), true, primary),
+            (Some(143.98), grid)
+        );
+        assert_eq!(
+            frame_timing(Some(144.0), false, primary),
+            (Some(144.0), None)
+        );
+        assert_eq!(frame_timing(Some(60.0), false, primary), (Some(60.0), None));
     }
 }

@@ -17,6 +17,7 @@ use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, Shade, mix};
 use mdshared_ui::glyph;
 use mdshared_ui::menu::{self, Entrance as MenuEntrance, Item, MarkedItem, Menu};
 use mdshared_ui::theme::Palette;
+use std::time::Instant;
 
 mod bar;
 mod caption;
@@ -31,6 +32,7 @@ mod panes;
 mod pledit;
 mod plhead;
 mod pltabs;
+mod popup_shadow;
 mod rowdrag;
 mod seek;
 mod status;
@@ -38,6 +40,7 @@ mod tabkeys;
 mod tip;
 mod toolmenu;
 mod vis;
+pub(crate) mod vismenu;
 pub use caption::NcHit;
 use edit::{BannerBtn, EditDrag};
 use mdshared_ui::chrome::WinButton;
@@ -668,9 +671,10 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
+    /// Applied to toolkit overlays whose strength mdplay does not set explicitly.
+    toolkit_shadow: f32,
     /// A primary press routed to the form, not its host-owned edit menu.
     look_held: bool,
-    look_apply_held: bool,
     look_text_menu: Option<lookform::TextMenu>,
     caret: text_caret::Blink,
     /// The press that closed the Look dialog or the command palette, or the click that ran a
@@ -782,6 +786,7 @@ pub struct App {
     frost_playlist: Vec<frost::Area>,
     /// With Cards and the whole window frosted: the side of a card's corner square, device px.
     frost_corner: usize,
+    frost_cards: Vec<frost::Area>,
     /// Type-to-find's letters so far (Phase 3's inline search).
     find: find::Find,
     /// A press on a playlist row, and the drag it may become (D-036).
@@ -864,17 +869,23 @@ pub struct App {
 
 impl App {
     pub fn new(scale: f32, w_px: u32, h_px: u32) -> App {
+        let look = crate::look::Look::load();
         let mut app = App {
-            gfx: Gfx::new(),
+            gfx: {
+                let mut gfx = Gfx::new();
+                // Keep mdplay's Swash glyphs across the toolkit's Windows default change.
+                gfx.set_directwrite(false);
+                gfx
+            },
             bmp: Bitmap::new(1, 1),
             scale,
             w: 0.0,
             h: 0.0,
             skin: Skin::classic(),
-            look: crate::look::Look::load(),
+            toolkit_shadow: look.base.shadow.min(1.0),
+            look,
             look_form: None,
             look_held: false,
-            look_apply_held: false,
             look_text_menu: None,
             caret: Default::default(),
             closing_click: false,
@@ -941,6 +952,7 @@ impl App {
             frost_panes: Vec::new(),
             frost_playlist: Vec::new(),
             frost_corner: 0,
+            frost_cards: Vec::new(),
             find: Default::default(),
             row_drag: None,
             row_drop_pls: None,
@@ -981,6 +993,8 @@ impl App {
         app.lay.set_gap(app.skin.depth.split_gap());
         app.read_reduced_motion();
         app.apply_motion();
+        // The visualizer's settings are the look's (D-147).
+        app.apply_vis_look();
         // Measured at the first paint: a measure here would load the font inside `ui_init`.
         app.bar = Bar::new(&host::mm_titles());
         app.resize(w_px, h_px, scale);
@@ -1131,9 +1145,46 @@ impl App {
             .map(|(_, rows)| playlist::split_head(rows).1)
     }
 
+    #[cfg(test)]
+    pub(crate) fn playlist_scroll_for_test(&self) -> f64 {
+        self.playlist.scroll()
+    }
+
+    pub fn scrollbar_deadline(&self) -> Option<Instant> {
+        self.playlist.scrollbar_deadline()
+    }
+
+    pub fn scrollbar_tick(&mut self, now: Instant) {
+        if self.popup_open() {
+            self.cancel_scrollbar();
+            return;
+        }
+        let scrolled = self.playlist.scrollbar_tick(self.playlist_rect(), now);
+        self.scrollbar_changed(scrolled, scrolled);
+    }
+
+    pub fn cancel_scrollbar(&mut self) {
+        if self.playlist.scrollbar_held() {
+            self.pressed = Hit::None;
+        }
+        self.dirty |= self.playlist.scrollbar_cancel();
+    }
+
+    fn scrollbar_changed(&mut self, scrolled: bool, changed: bool) {
+        if scrolled {
+            self.cancel_show_playing();
+            self.reload_playlist();
+        }
+        self.dirty |= changed;
+    }
+
     /// Reads the playlist rows the view shows now; true when something drawn changed.
     fn reload_playlist(&mut self) -> bool {
+        let bar_held = self.playlist.scrollbar_held();
         let changed = self.playlist.load(self.playlist_rect());
+        if bar_held && !self.playlist.scrollbar_held() {
+            self.pressed = Hit::None;
+        }
         // The panes' covers at the panes' sizes now (D-076): a resize, a tab, a new tree.
         self.panes_ask();
         // A view that scrolled under a row drag (the wheel, its edge steps) moves its marker to
@@ -1416,6 +1467,10 @@ impl App {
         // playlist switch): the release would move other items, or to another place. It ends.
         match kind {
             host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => {
+                if self.playlist.scrollbar_cancel_hold() {
+                    self.pressed = Hit::None;
+                    self.dirty = true;
+                }
                 self.row_drag_cancel();
                 // The items moved or another playlist came: the order the arrow named is gone, and
                 // so is the reason a sort was refused (D-058). The sort's own reorder comes inside
@@ -1538,7 +1593,7 @@ impl App {
     pub fn view_held(&self) -> bool {
         self.row_dragging()
             || self.pls_dragging()
-            || self.playlist.is_dragging()
+            || self.playlist.scrollbar_held()
             || self.playlist.insert().is_some()
             || self.rename.is_some()
             || self.editing
@@ -1553,6 +1608,11 @@ impl App {
     // ---- painting ----
 
     pub fn paint(&mut self) {
+        let shadow = crate::theme::ShadowScale::borrow();
+        self.paint_with_shadows(&shadow);
+    }
+
+    fn paint_with_shadows(&mut self, shadow: &crate::theme::ShadowScale) {
         // The bar's step is drawn for the time it was due, which a frame may come a little before.
         let seek_at = self.seek_time(mdshared_ui::anim::Clock::now(&self.moving.clock));
         // A frame of the spectrum alone (D-040): its pane, and nothing else, drawn again.
@@ -1566,6 +1626,10 @@ impl App {
             self.seek_schedule(seek_at);
             self.update_frame_deadline(self.vis_next());
             return;
+        }
+        shadow.set(1.0);
+        if self.popup_open() {
+            self.playlist.scrollbar_leave();
         }
         self.seek_pending = false;
         self.vis.pending = false;
@@ -1637,6 +1701,10 @@ impl App {
         // A strip that went leaves the keyboard to the view; the ring, after a key only (D-065).
         self.declare_focus();
         let focus_ring = self.focus_ring_rect();
+        let menu_form_style = self
+            .look_text_menu
+            .as_ref()
+            .map(|_| self.scaled_form_style());
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         // The closed menu's last pixels, taken before anything is drawn over them.
         let top_only = self.moving.top_only.take();
@@ -1897,7 +1965,7 @@ impl App {
             edit_playlist_width: self.editing.then_some(self.edit_playlist_width),
             head_press: self.head_press,
             dui: &self.dui,
-            vis: &self.vis.levels,
+            vis: &self.vis,
             panes: &self.panes,
             playing: self.st.play.playing,
             dui_hidden: self.editing || self.look_form.is_some(),
@@ -1974,6 +2042,7 @@ impl App {
         self.frost_panes = marked.panes;
         self.frost_playlist = marked.playlist;
         self.frost_corner = marked.corner;
+        self.frost_cards = marked.cards;
         // A closed menu's pixels fade out over what is there now (a menu opening drops them).
         if let Some((ghost, n)) = &self.moving.ghost {
             let g = anim.value_from(("menu-out", *n), 1.0_f32, 0.0, mo.exit);
@@ -2087,30 +2156,76 @@ impl App {
             }
             menu.draw_levels(&mut p, &skin.menu_pal, area, 1..levels, &mut how);
         }
+        // The covers, pane cards, cast shadows and mdplay menus above carry their own
+        // strength. The toolkit overlays below read the scale, including the edit menus
+        // drawn internally by the palette and Look form.
+        shadow.set(self.toolkit_shadow);
+        let window = Rect::new(0.0, 0.0, w, h);
         if let Some(open) = self.palette.as_mut() {
-            open.palette.draw(
+            open.paint(
                 &mut p,
                 &skin.menu_pal,
-                Rect::new(0.0, 0.0, w, h),
+                window,
                 caption_h,
                 caret_on,
+                (shadow, self.toolkit_shadow),
             );
         }
-        let window = Rect::new(0.0, 0.0, w, h);
         if let Some(f) = &mut self.look_form {
-            f.draw(&mut p, &pal, window, caret_on);
+            if let Some(style) = menu_form_style {
+                lookform::paint_form_behind_menu(
+                    f,
+                    &mut p,
+                    &pal,
+                    window,
+                    caret_on,
+                    style,
+                    (shadow, self.toolkit_shadow),
+                );
+            } else {
+                lookform::paint_form(
+                    f,
+                    &mut p,
+                    &pal,
+                    window,
+                    caret_on,
+                    shadow,
+                    self.toolkit_shadow,
+                );
+            }
             if let Some(menu) = &mut self.look_text_menu {
-                menu.draw_in(&mut p, &skin.menu_pal, window);
+                popup_shadow::draw_menu(
+                    menu,
+                    &mut p,
+                    &skin.menu_pal,
+                    window,
+                    shadow,
+                    self.toolkit_shadow,
+                );
             }
         } else if self.palette.is_none()
             && let Some(r) = &mut self.rename
         {
-            r.input.draw_menu(&mut p, &skin.menu_pal, window);
+            popup_shadow::draw_field_menu(
+                &mut r.input,
+                &mut p,
+                &skin.menu_pal,
+                window,
+                shadow,
+                self.toolkit_shadow,
+            );
         } else if self.palette.is_none()
             && let Some(f) = &mut self.lays.field
         {
             // A saved layout's name field's edit menu (D-070).
-            f.input.draw_menu(&mut p, &skin.menu_pal, window);
+            popup_shadow::draw_field_menu(
+                &mut f.input,
+                &mut p,
+                &skin.menu_pal,
+                window,
+                shadow,
+                self.toolkit_shadow,
+            );
         }
         // A tooltip over everything (D-064); it never shows with a popup or dialog open, and one
         // still fading out goes at once when one opens (D-133).
@@ -2140,6 +2255,7 @@ impl App {
         self.moving.anim_next = self.moving.anim.end_frame();
         self.moving.anim_busy = self.moving.anim_next.is_some();
         // The spectrum's frames ride the same timer (D-040); its stream goes when it is not shown.
+        self.vis_prepare(&solved);
         let vis_next = self.vis_next();
         if vis_next.is_none() {
             self.vis_rest();
@@ -2220,7 +2336,10 @@ impl App {
             || self.split_drag.is_some()
             || self.vol_drag
             || self.seek_drag.is_some()
-            || self.playlist.is_dragging();
+            || self.playlist.scrollbar_held();
+        if self.playlist.scrollbar_held() || self.pressed == Hit::Playlist {
+            self.dirty |= self.playlist.scrollbar_cancel();
+        }
         // A right button released where no capture brings its up (outside the window) opens
         // nothing later.
         self.right_armed = false;
@@ -2253,10 +2372,6 @@ impl App {
             self.vol_drag = false;
             self.seek_drag = None;
             self.pressed = Hit::None;
-            self.dirty = true;
-        }
-        // A scrollbar drag ends where it is; the rows it scrolled to stay.
-        if self.playlist.end_drag() {
             self.dirty = true;
         }
         // A splitter drag that visibly moved the divider keeps the sizes it reached and is saved
@@ -2321,6 +2436,7 @@ impl App {
         // After the move took effect: a menu it opened or a drag it made has no tip (D-064).
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_pointer(x, y, left_down);
+        self.vis_hover(x, y, left_down);
     }
 
     fn pointer_moved(&mut self, px: i32, py: i32, left_down: bool, mods: Mods) {
@@ -2389,14 +2505,9 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.playlist.is_dragging() {
-            if let Some(r) = self.playlist_rect()
-                && self.playlist.drag_to(r, y)
-            {
-                self.cancel_show_playing();
-                self.reload_playlist();
-                self.dirty = true;
-            }
+        if self.playlist.scrollbar_held() {
+            let out = self.playlist.scrollbar_move(self.playlist_rect(), x, y);
+            self.scrollbar_changed(out.scrolled, out.changed);
             return;
         }
         if self.row_drag_move(x, y) {
@@ -2410,6 +2521,12 @@ impl App {
         }
         self.pls_hover_update(x, y);
         let h = self.hit(x, y);
+        if h == Hit::Playlist && !left_down {
+            let out = self.playlist.scrollbar_move(self.playlist_rect(), x, y);
+            self.dirty |= out.changed;
+        } else {
+            self.dirty |= self.playlist.scrollbar_leave();
+        }
         // An element is drawn under the divider's grab band too, so a divider can still be taken
         // hold of where the playlist reaches it.
         let split = if (h == Hit::None || h == Hit::Playlist) && self.main_rect().contains(x, y) {
@@ -2441,7 +2558,9 @@ impl App {
     }
 
     pub fn mouse_leave(&mut self) {
+        self.dirty |= self.playlist.scrollbar_leave();
         self.tip_leave();
+        self.vis_hover(f32::MIN, f32::MIN, false);
         self.right_armed = false;
         // A right or middle release outside the window is never seen: its press is forgotten.
         self.pls_right = None;
@@ -2497,6 +2616,7 @@ impl App {
     /// [`mouse_down`](Self::mouse_down), with the modifier keys held at the press, for the Look
     /// dialog's draggable number rows (Shift starts a drag at the fine pace).
     pub fn mouse_down_mods(&mut self, px: i32, py: i32, mods: Mods) {
+        self.dirty |= self.playlist.scrollbar_cancel();
         self.reset_caret();
         // The Album art pane's last click is a double click's first only up to its second press.
         if !self.art_second_press {
@@ -2626,10 +2746,16 @@ impl App {
             Hit::Playlist => {
                 self.playlist_keys = true;
                 if let Some(r) = self.playlist_rect() {
+                    let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+                    let bar = self.playlist.scrollbar_press(r, x, y, now);
+                    if bar.over {
+                        self.cancel_show_playing();
+                        self.scrollbar_changed(bar.scrolled, bar.changed);
+                        return;
+                    }
                     // A Ctrl click toggles its row, and with Shift adds the range from the anchor;
                     // neither starts a drag (D-085).
                     if mods.ctrl
-                        && !self.playlist.on_scrollbar(r, x, y)
                         && let Some(item) = self.playlist.row_at(r, x, y)
                     {
                         self.ctrl_press(item, mods.shift);
@@ -2645,7 +2771,6 @@ impl App {
                     // A Shift click extends from the anchor as the keys do, and starts no drag
                     // (D-052). On the scrollbar it is no row's press: as before.
                     if mods.shift
-                        && !self.playlist.on_scrollbar(r, x, y)
                         && let Some(item) = self.playlist.row_at(r, x, y)
                     {
                         // The user has taken hold of the view, as a press on a row does: a
@@ -2659,16 +2784,11 @@ impl App {
                         self.pressed = Hit::None;
                         return;
                     }
-                    match self.playlist.press(r, x, y) {
-                        Some(row) => self.row_press(row, x, y),
-                        // A press on the scrollbar moved the view even if no drag follows: the
-                        // rows that came in are read now, not on the next event, and a playing
-                        // row asked for earlier is no longer wanted (D-050). A header was taken
-                        // above (D-085).
-                        None => {
-                            self.cancel_show_playing();
-                            self.reload_playlist();
-                        }
+                    if let Some(row) = self.playlist.row_at(r, x, y) {
+                        self.row_press(row, x, y);
+                    } else {
+                        self.cancel_show_playing();
+                        self.reload_playlist();
                     }
                 }
             }
@@ -2806,6 +2926,13 @@ impl App {
 
     fn release(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if (self.playlist.scrollbar_held() || self.pressed == Hit::Playlist)
+            && self.playlist.scrollbar_release(self.playlist_rect(), x, y)
+        {
+            self.pressed = Hit::None;
+            self.dirty = true;
+            return;
+        }
         if self.closing_click {
             return;
         }
@@ -2858,11 +2985,6 @@ impl App {
             return;
         }
         if self.editing && self.edit_mouse_up(x, y) {
-            return;
-        }
-        if self.playlist.end_drag() {
-            self.pressed = Hit::None;
-            self.dirty = true;
             return;
         }
         if self.row_release() {
@@ -3003,6 +3125,7 @@ impl App {
         {
             // The wheel scrolls the rows; a notch moves three of them. A playing row asked for
             // while the groups were building is not wanted once the user scrolls (D-050).
+            self.playlist.interrupt_track_repeat();
             self.cancel_show_playing();
             if self.playlist.scroll_by(-notches * playlist::WHEEL_ROWS, r) {
                 self.playlist_keys = true;
@@ -3174,6 +3297,7 @@ impl App {
             }
             _ => return false,
         };
+        self.playlist.interrupt_track_repeat();
         let already_selected = !shift
             && self.sel_anchor == Some(target)
             && self.playlist.focus() == Some(target)
@@ -3348,7 +3472,7 @@ impl App {
             || self.vol_drag
             || self.seek_drag.is_some()
             || self.split_drag.is_some()
-            || self.playlist.is_dragging()
+            || self.playlist.scrollbar_held()
             || self.row_drag.is_some()
             || self.pls_press.is_some()
         {
@@ -3358,6 +3482,7 @@ impl App {
             || self.tool_right_down(x, y)
             || self.head_right_down(x, y)
             || self.pane_right_down(x, y)
+            || self.vis_right_down(x, y)
         {
             return;
         }
@@ -3428,6 +3553,7 @@ impl App {
             || self.tool_right_up(x, y)
             || self.head_right_up(x, y)
             || self.pane_right_up(x, y)
+            || self.vis_right_up(x, y)
         {
             return;
         }
@@ -3509,9 +3635,12 @@ impl App {
         y: f32,
         keyboard: bool,
     ) -> bool {
-        let Some(root) = ctxmenu::tree(&rows) else {
+        let Some(mut root) = ctxmenu::tree(&rows) else {
             return false;
         };
+        for node in &mut root.nodes {
+            node.danger = matches!(node.kind, ctxmenu::Entry::Command(pledit::OWN_REMOVE));
+        }
         let Some(cascade) =
             ctxmenu::Cascade::new(root, x, y, keyboard).map(|c| c.with_look(self.skin.menu))
         else {
@@ -3610,6 +3739,7 @@ impl App {
     /// The window lost the pointer's reason to show a popup (focus, a modal state, the frame): the
     /// playlist's menu closes, and so do the order dropdown, the main menu and a tooltip.
     pub fn close_popups_on_deactivate(&mut self) {
+        self.cancel_scrollbar();
         // A name being edited keeps what was typed, as an edit box losing the focus does.
         self.rename_commit();
         self.text_focus_lost();
@@ -4398,8 +4528,8 @@ struct Elems<'a> {
     /// dialog), when their panes show their names instead.
     dui: &'a dui::Hosted,
     dui_hidden: bool,
-    /// The spectrum's levels (D-040).
-    vis: &'a crate::spectrum::Levels,
+    /// The visualizer (D-040, D-141).
+    vis: &'a vis::Vis,
     /// The Album art and Now playing panes (D-076), and whether a track plays.
     panes: &'a panes::Panes,
     playing: bool,
@@ -4438,9 +4568,7 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Ski
         Some(s) if s.element == plists::ELEMENT => {
             pltabs::paint_list(p, r, el.pls, &el.pv, skin, m)
         }
-        Some(s) if s.element == crate::spectrum::ELEMENT => {
-            crate::spectrum::paint(p, r, el.vis, skin)
-        }
+        Some(s) if s.element == crate::spectrum::ELEMENT => el.vis.paint(p, r, skin),
         Some(s) if s.element == panes::ART_ELEMENT => panes::paint_art(p, r, el.panes, skin),
         Some(s) if s.element == panes::NOW_ELEMENT => {
             panes::paint_now(p, r, el.panes, el.playing, skin)

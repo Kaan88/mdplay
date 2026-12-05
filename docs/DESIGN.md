@@ -48,8 +48,9 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 window could not be made; `shutdown` calls `mdp_ui_shutdown` and then `mdp_host_shutdown` (releases
 the cached compiled title-format scripts). `activate`, `hide`, `is_visible`, the status bar override
 and `show_now_playing` forward to Rust. `hide` hides the window to the notification area icon
-(D-110, "The notification area icon" below). `mdp_host_main_icon` reads foobar2000's main icon to
-RGBA for it (`icon_rgba` in `pure.h`). `query_capability` answers no to everything.
+(D-110). `mdp_host_main_icon` returns an owned Win32 icon handle to the tray maker.
+See [The notification area icon](#the-notification-area-icon). `query_capability` answers
+no to each query.
 
 `host.cpp` holds the wrappers. Every `mdp_host_*` runs under `MDP_TRY`/`MDP_CATCH`: a C++ exception
 is reported with `console::complain` and the function returns a safe default (D-007). Compiled
@@ -158,8 +159,8 @@ foobar2000.exe's manifest. Only 100% has been seen on a real display.
 `sync_window`, which every path ends in) starts a 200 ms timer only when a track plays, is not
 paused, and the window is visible and not minimized; it stops it otherwise. The tick re-reads the
 position; between reads the bar runs on by itself (D-043, "Motion" below). The window's other
-timers are one-shots: the submenu dwell, the next frame and a tooltip's wait (D-064), each armed
-only while something waits.
+timers are one-shots for submenu dwell, the next frame, a tooltip's wait (D-064) and a held
+scrollbar track's next page (D-172). Each is armed while its deadline is pending.
 
 **Test mode:** `MDPLAY_TEST_OFFSCREEN=1` creates the window at -32000,-32000 with
 `SW_SHOWNOACTIVATE`, never calls `SetForegroundWindow`, and neither reads nor writes the saved
@@ -207,7 +208,9 @@ spectrum sends its band, not the whole frame clipped, D-043). `WM_ERASEBKGND` is
 `dirty` says whether a repaint is needed; `sync_window` invalidates the window when it is set.
 The painter's font family list is fixed in the shared crate ("Segoe UI Variable Text, Segoe UI,
 Inter, ..."), so Segoe UI wins over Inter;
-changing that is a change in the shared repo.
+changing that is a change in the shared repo. The component and mockup use Swash for glyph
+coverage by opting out of the toolkit's DirectWrite rasteriser on their painters (D-151).
+Font enumeration still uses fontique's Windows backend, and GDI presents the software bitmap.
 The first text in a process costs 18–21 ms, nearly all DirectWrite building its system font
 collection, which the process shares (fontique's own context stays per thread): `warm.rs` makes
 that first lookup on a short-lived worker started first in `win::create`, a throwaway `Gfx`
@@ -270,6 +273,26 @@ prototype.
 - **Rows** (D-027, `Skin::prototype`): the selection is 30% of the accent; the playing row's
   number and title are in the accent, the title semibold (`playlist::cell_style`), with no ▶;
   numbers and durations are muted; the focus frame is at 55% and left off a selected row.
+- **Shadows** follow the Look setting when the saved look loads and when the open form
+  changes (D-171). Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
+  strengths and the light-scheme factor where used. The painter applies the toolkit scale
+  to the command palette, Look form, field edit menus and tooltips. The Look card passes
+  a strength of 1 through 100%, and passes the full strength above 100% for imported settings
+  that use it. The painter restores the process-wide toolkit setting after the frame. The
+  shot tests sample the darkening at 60% against the 0% and 100% pixels for the tip, edit
+  menu, picker and command palette. The expected darkening is calculated from the two
+  reference pixels. With a picker open and fractional Shadows, mdplay clips the Look form
+  into disjoint areas and skips shadow blending inside the opaque part of the picker.
+  The border, rounded ends, and surrounding shadow use the normal toolkit path. If the
+  picker moves during layout, the exposed area gets the normal shadow for that frame
+  (D-175). Text-field edit menus and the command palette use the toolkit's fast
+  full-strength shadow on the visible strips. mdplay interpolates those pixels toward
+  the original background and lets the toolkit draw the card contents with shadows
+  disabled. When the palette's edit menu overlaps the card, its bounds are redrawn from
+  the original backing pixels with both shadows in toolkit order (D-176).
+  While a Look field edit menu is open, the form dims the background only outside
+  its opaque band. The rounded edges, card shadow, and menu still use their normal
+  draw order (D-178).
 - **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
   ☰ menu, the playlist's cascade and the layout menu alike, with the shared soft shadow on
   (`soft_shadow`, the prototype's popup shadow, D-026) and 11 px separators; their labels are 13 px
@@ -301,7 +324,8 @@ prototype.
   `Form::context_menu` for the row's or picker's hex edit actions (D-056). A shared
   `Cascade` draws them above the form, takes presses and keys first, and dispatches through
   `Form::apply_context_action`; Escape or an outside press closes only the edit menu.
-  The host supplies the English `EditLabels` on this pin, whose form has no label setter.
+  `look::form` configures the English words through `Form::set_edit_labels`, which gives them
+  to both the form's text rows and the picker hex menu (D-153).
   Its number rows (`look::DRAGGABLE`) are dragged by their value (D-047): a move goes to
   `pointer_motion` with the mouse message's Shift and Ctrl (`pointer_with` for a number), each
   step a `Changed`; `Form::pointer_cursor_at` at `last_pointer` gives resize over a draggable
@@ -319,9 +343,11 @@ prototype.
   the chosen accent. Leave is not forwarded to the
   open picker, so a held square or strip cannot jump to an edge. Which stop has the keyboard
   is the form's answer, `Form::picker_focus` (D-090): the hex caret blinks only on `Hex`, and
-  Space counts as an explicit Apply only on `Apply`. The press, release and key routes share
-  one transition handler; a press held on Apply (for the unchanged-colour Apply case) does
-  not outlive an open or a close.
+  Space activates Apply when that button has focus. After press, release and key, mdplay
+  reads `Form::take_colour_applied`. An explicit Apply with an unchanged hex reports a
+  redraw, so mdplay selects Custom from the row's existing colour. A changed colour follows
+  the ordinary form change path and saves once (D-153). The focused hex field uses the
+  toolkit's accent outline and inner glow (D-151).
 - **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
   (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
   foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
@@ -334,6 +360,10 @@ prototype.
   parsed (`look::tidy`). Another scheme chosen in the dialog clears them.
 
 ## The backdrop
+
+Card edges use the rounded coverage to blend their own premultiplied pixel with the bars’ keyed
+backdrop. A bars-keyed art child below a tab strip retains its key through the card’s lower
+corners (D-163). The layout-edit banner stays square and opaque (D-160).
 
 D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keyed blit).
 
@@ -349,8 +379,8 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
 - **What is chrome** (`App::chrome`, before the painter exists): `0..bars_end` across the window,
   the status bar from its line down, the `album-art` element's rectangle with `Reach::Side`, and
   with Cards the area between the bars and the status bar, the cards (`leaves` of the solve of
-  `main_rect`, and Layout Editing Mode's banner) unmarked but for pixels of exactly the bars'
-  tone within the corner radius of a corner (`unmark_card`); the bars and the art pane are marked
+  `main_rect`, and Layout Editing Mode's banner) unmarked except rounded-edge pixels and the
+  bars' tone near a corner (`unmark_card`); the bars and the art pane are marked
   after the cards, so the art card is frosted under Cards too.
 - **The whole window** (D-044, `Reach::Window`, not in Layout Editing Mode): `Chrome::panes` is
   every leaf of the solve but the art pane's (its slot, or the tab stack it shows in, which takes
@@ -372,8 +402,9 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
   goes with it) is copied into a thread-local buffer (`keyed_area`), keyed by `App::key_sent`
   and sent once with `SetDIBitsToDevice` at its place. `key_sent` keys each marked pixel once:
   inside a pane or the playlist with its key, elsewhere with the bars' (`key_outside`: bands cut
-  at the panes' edges), and, with Cards, the bars' tone in each card's corner square
-  (`Marked::corner`) with the bars' again. `frost::preview` keys the shots the same way.
+  at the panes' edges). With Cards, each rounded edge blends its inner premultiplied pixel
+  with the bars' keyed pixel by its coverage; the editing banner remains opaque (D-160).
+  `frost::preview` keys the shots the same way.
   The buffer (`KEYED`) grows to the largest area, about 2.5 MB with Cards at 1100x700, and is
   freed when the chrome is not frosted. Blur-behind makes every pixel's alpha count (D-034).
 - **Shots:** `backdrop-*` lay the keyed frame over a made-up diagonal backdrop (`frost::preview`),
@@ -803,6 +834,8 @@ target itself. The empty element (D-104) is drawn as a plain pane with no title;
 
 ## The playlist view
 
+Only mdplay’s own Remove command uses the toolkit danger ink; host rows retain their appearance. This state survives menu placement (D-158).
+
 The element in the slot named `playlist` is the active playlist, drawn from foobar2000's own data
 (D-016), in columns (D-017) under a header row per group (D-018, D-059), below a column header
 that sorts (D-058). It is in `ui-rs/src/playlist.rs`, with the column model in
@@ -926,8 +959,8 @@ nothing, and a cell that does not fit is elided. A header row: the header text i
 at 13 from `PAD`, elided at the row's end, then a `LINE` hairline at the row's centre to the right
 edge when at least 16 px are left; never filled, tinted or framed. Rows keep a 16 px gutter clear
 when the scrollbar shows. `mdshared-ui`'s overlay scrollbar (`scroll::scrollbar`) is drawn in the
-last 12 px while the rows are longer than the view, thin at rest and wider while dragged. An empty
-playlist says "The active playlist is empty." centred in `MUTED`.
+last 12 px while the rows are longer than the view, thin at rest and wider while hovered or
+held. An empty playlist says "The active playlist is empty." centred in `MUTED`.
 
 **Input.** A press on a row selects it and focuses it at once (`mark_selected` sets an overlay the
 next `load` clears) and asks foobar2000 to match through `pl_select`, which clears the old
@@ -936,11 +969,20 @@ selection, selects that item, focuses it and makes foobar2000 show it; a double-
 the pointer is on the scrollbar, which scrolls and plays nothing. A press on a header row selects
 its album (`header_at`; Shift adds it, Ctrl toggles it) and a double click plays its first item
 (D-086, below); `row_at` still answers the *item* at a point, none on a header. The wheel
-moves three rows a notch; a press on the scrollbar grabs the thumb where it was taken hold of (or
-jumps to the pointer off it) and the drag follows the pointer through
-`scroll::offset_for_thumb`; a press that jumps the view reads the rows it jumped to there and then,
-so a scrollbar click with no drag leaves no blank rows. Both scroll paths clamp at the ends and ask
-for no repaint at them.
+moves three rows a notch. The scrollbar uses `scroll::BarPointer` (D-172). It preserves the
+thumb's grab point and moves the playlist in f64 logical pixels. A track press moves one page
+and repeats after 200 ms, then every 50 ms, while the pointer remains beyond the thumb in the
+direction pressed. The Win32 loop arms a one-shot timer for that deadline. Release, capture
+loss, deactivation or hiding ends the hold. A structural playlist event or a change in the
+track or row count invalidates a grab. Once the updated rows are loaded, the playlist
+rechecks the last idle pointer position against the current scrollbar. Deferred metadata-only
+changes retain their classification unless a structural playlist event is pending (D-174).
+A wheel scroll or playlist navigation key gives the
+new offset priority over the old track target. The press stays held until release, with
+repeat suspended for that press. Popup drawing clears underlying scrollbar hover. The
+keyboard-opened palette clears it on open, including if it closes before a frame is drawn.
+Each moved page or drag step formats the incoming
+visible rows before repaint. The wheel and scrollbar both clamp at the ends.
 Arrow keys, Page Up/Down, Home and End move the focus by one item, a page of view rows or to the
 ends (headers are never focused, so Down steps over a header onto the next album), select it and
 scroll it whole into view, with the header above it when it is its album's first item (when the view
@@ -1094,6 +1136,11 @@ marker is drawn, it is said in foobar2000's console, and `WM_DROPFILES` still ad
 are kept.
 
 ## Playlist tabs and the manager
+
+The playlist rename and banner name fields enable field undo after setting and selecting the
+initial name. Ctrl+Z and Ctrl+Y edit the name without undoing initialization (D-157). Accepting
+an unchanged automatic tab title leaves it automatic without a layout undo step (D-161). This
+check precedes override-length validation and clears a previous validation note (D-164).
 
 D-037. `playlists.rs` keeps foobar2000's list as last read (`PlaylistInfo`: name, items, locks;
 the active and playing index), a `stale` flag set by `invalidate` (`MDP_EV_PLAYLISTS`,
@@ -1590,46 +1637,112 @@ theme and its fonts alive: foobar2000 may still hold them, and no cycle runs aft
 foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
 `c8a54f61-2b7d-4e93-910c-5a6e24f83bd7`); nothing in mdplay names it.
 
-## The spectrum and peak meter
+## The visualizer
 
-D-040. `spectrum.rs` (pure: the bands, the levels and their motion, the drawing) and `ui/vis.rs`
-(when it reads and paints); the shim's side is `component/src/vis.cpp`.
+D-141 to D-150, D-166 to D-167 and D-169 to D-170. D-040 supplies the default look and motion. The analysis is
+`ui-rs/src/vispro/` (pure); the pane is `spectrum.rs` (the levels and their motion),
+`spectrum/view.rs` (the views), `spectrum/spectrogram.rs`, `spectrum/settings.rs`; the window's
+side is `ui/vis.rs` (when it reads and paints) and `ui/vismenu.rs` (its menu and hover); the
+shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the tap).
 
-- **The read** (`host::vis_read`, `mdp_host_vis_read`): the stream is made at the first read
-  (`KStreamFlagNewFFT`); `get_absolute_time`, then `get_spectrum_absolute` with `MDP_VIS_FFT`
-  (2048) gives 1024 bins per channel, folded to the loudest (`pure.h` `vis_bins`, NaN and
-  infinities as nothing, clamped to 1), and `get_chunk_absolute` over the last `MDP_VIS_PEAK_S`
-  (1/30 s) gives each channel's peak (`vis_peaks`; mono gives both). The rate comes back with them.
-  `mdp_host_vis_close` releases the stream; so does the shim's shutdown.
-- **The bands** (`spectrum::bands`): bar `b` covers 30 Hz × (16000/30)^(b/48) to the next; its
-  level is the loudest bin from the one its start falls in to the one past its end, in dB between
-  -72 and -12 (`db_level`). Bars above half the rate stay empty. The meters are each peak in dB
-  between -48 and 0.
-- **The levels** (`spectrum::Levels::step`): each frame steps the bars, caps and meters toward the
-  target (or toward nothing) by the prototype's rates, `dt` held to 0..0.05 s; it answers whether
-  anything is still above 0.001.
-- **The frames** (`App::vis_next`, `vis_frame`): due every `FRAME_MS` (16, D-043) while the pane
-  shows (`vis::shown_rect`: a split's slot, or the active tab's page) and it plays or still moves;
-  not in Layout Editing Mode. The frames are shared (`moving.next` is the earliest of the animator,
-  the row drag, the spectrum and the seek bar), so a frame earlier than the slack (half the
-  display's period) is not a step. The rise is by time (`RISE_HZ`), the same at any rate. A step
-  that leaves the drawn levels (bars, caps, meters and theirs) as they were marks nothing to paint
-  and sets `moving.next` to the spectrum's next frame (or the seek bar's step, if sooner) itself.
-  At rest the frames stop and the stream is let go (`vis_rest`, `vis_close`).
-- **The pane alone** (`vis_alone`): when only the spectrum's frame waits (nothing animating, no
-  popup (the Look dialog is one), drag, rename, split hover or Layout Editing Mode), `paint` paints
-  just the pane (`paint_vis`, clipped): the spectrum, then with Cards `card_over` on what holds it
-  (`vis::shown_rect` gives the slot or the whole stack), then `cast_shadows`, then the backdrop's
-  marks inside the pane (`frost::mark_chrome_within`), the order of a whole paint, so the pixels
-  and their alpha are the same. `win.rs` invalidates just its device rectangle (`vis_dirty_px`),
-  and `blit_frosted` keys and sends only the frosted parts inside the paint's update rectangle
-  (`area_in_paint`). Any other change paints the window whole, the spectrum with it.
-- **The drawing** (`spectrum::paint`, as `drawSpec`): the page, in every depth; the canvas 16 px
-  in from the sides and 10 from the top and bottom; bars in the accent at 0.9, top corners of half
-  the look's radius up to 3 and square feet (`stand`), caps 2 px in the muted colour at 0.75; 30,
-  100, 1k and 10k under them at 10 px, where they fall on the scale; at the right a 40 px column with the L and R meters
-  (9 px wide, 14 apart) on a track of 6% white (dark) or black (light), filled in the accent, with
-  muted caps.
+- **The read** (`host::vis_pcm`, `mdp_host_vis_pcm`): while the pane plays, returns interleaved
+  floats with format, track, epoch, gap, first-frame track time and the ReplayGain scale divided
+  out. The pane tells the shim its source before playback starts. After DSP the playback-start
+  hook opens the core stream before output fills. At the start of each track or seek the reader
+  tries the segment boundary and catches up from there in ABI-sized pieces while the backlog is
+  available. Later reads continue by sample index. A missing interval falls back to the newest
+  0.2 s and marks a gap.
+- **The tap** (`tap.cpp`) passes audio through and is placed first by the owner. The main thread
+  arms capture with the device's configured buffer duration. The first active tap instance owns
+  the writer and allocates PCM storage on its first chunk using the rate and channel count plus
+  750 ms of headroom. A larger format or pressure from a deeper device queue opens a new section.
+  The reader drains each sealed section in order and releases it. Further sections use the
+  capacity learned for that capture. Across sections there is a 64 MiB limit on PCM storage.
+  The playback thread initializes only samples it copies. If a run hits the limit, the pane
+  uses the core stream. A new run or format can try again. At stop or tap removal the main
+  thread closes the capture generation and waits for an in-flight copy before freeing its
+  storage. A packet prepared for a previous generation is rejected.
+- Each published chunk carries its track identity, run, time in that run, format and ReplayGain
+  scale. The DSP requests track-end markers to distinguish consecutive plays of the same file.
+  The reader discards obsolete heads and holds each current chunk until playback reaches it.
+  It refreshes the flush epoch for each head. For closely spaced seeks it waits for the stream
+  clock to confirm the new position before anchoring the latest flush. An output clock reset
+  independently invalidates the tap clock. A fresh DSP can use the new stream origin. A retained
+  run or mid-track rebuild uses the output frontier, allowing for one in-flight chunk. Sustained
+  clock drift with DSPs after the tap sends that run to the core stream.
+- **Fallback**: every empty tap read tries the core stream. Both reads use the same playhead
+  snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
+  PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
+  playback, so the pane can read after DSP until the tap has caught up. Both sources share the
+  transport's analysis epoch. A short output-clock wobble waits for the next unread sample.
+  The pane shows “After DSP: mdplay tap audio unavailable” after 450 ms of fallback, using its
+  running frame times. The wrong-position note appears immediately and warns that the SDK's
+  track mark can flush DSPs ahead of the tap and affect gapless playback.
+- **ReplayGain**: the reader holds the gain in effect for the current decoder. It refreshes
+  on a new track or when the core stream clock resets on a playback restart. Ordinary seeks
+  preserve the decoder's gain. A mid-track DSP edit keeps it too. The core stream has no
+  per-chunk gain metadata.
+- **The worker** (`vispro/worker.rs`): the pane allocates its PCM scratch space at the first read.
+  One thread starts at the first audio, parked while
+  nothing comes, its loop under `catch_unwind`; `push` copies a read into its inbox (a second at
+  most waiting, else a gap), `take` copies out the latest output and appends the spectrogram's
+  columns. A change in column height discards pending columns at the old height.
+  `Worker::inline` runs the engine on the caller's thread (tests, shots).
+- **The engine** (`vispro/engine.rs`): per channel a history of the transform's length (8192 at
+  48 kHz by default, doubled at 88.2/96 and 176.4/192, `fft_size`); an analysis every
+  `rate / analyses` samples by a fractional counter (60 a second by default): periodic Hann,
+  `fft::RealFft` (own radix-2, f32), bin powers `(4|X|/n)²` averaged over the channels (Stereo)
+  or of Left, Right, (L+R)/2, (L−R)/2; each bar's band power (`bands::layout`, `band_power`:
+  log-spaced, at least four bins wide, the partial bins weighed, over the window's noise
+  bandwidth) in dBFS; the spectrogram's rows the same way, the loudest of the column's analyses,
+  a column every `rate / px_per_s` samples as half-dB bytes; the first two channels' peaks over
+  a 60th of a second; every sample into `loudness::Meter`. A new rate, channel count or mask
+  starts everything again; a new track starts the meter; a new epoch or a gap empties the history
+  and marks the meter partial.
+- **The meter** (`vispro/loudness.rs`): BS.1770-4 K weighting at any rate, channel weights from
+  the mask (1.41 for side surrounds and for the 5.1 surround pair, 1.0 for the 7.1 backs),
+  10 ms sub-blocks into a ring of 300; M over the last 40 and S over the last 300 at
+  each; a gating block every 10 into a 0.1 LU histogram (count and energy), an S value every 10
+  into a 0.05 LU one; integrated with the -70 and -10 LU gates, LRA as Tech 3342 from the second;
+  M max, S max, the true peak (`truepeak.rs`, a polyphase interpolator, 4x to 88.2 kHz, 2x to
+  176.4), PSR over the last 3 s and DR14 (`dr.rs`, 3 s blocks into a histogram).
+- **The levels** (`spectrum::Levels`, up to 256 bars): `bar_levels` maps the bands between the
+  range with the tilt; the column's two bars are M and S on -46 to -6 LUFS (`view::lufs_level`)
+  or the L and R peaks; `step_with` moves them with the settings' motion (D-040's by default).
+- **The frames** (`App::vis_next`, `vis_frame`): due at the display's period or the cap's
+  (`capped_period`), aimed 1.5 ms before DWM's next vertical blank when the window's monitor runs
+  at DWM's rate and is the primary display (`on_grid`). Other monitors use their mode's refresh
+  rate with no DWM phase. Window moves and display changes refresh the selected monitor. The
+  primary's grid is first read when the visualizer is running and refreshed every 5 s. A frame
+  earlier than half the display's period before is ignored. Each step
+  reads, takes the output, lays new columns into the spectrogram's picture (`vis_picture`: its
+  size follows the plot in device pixels and the analysis its rows), refreshes the figures shown
+  at most every 100 ms (`READOUT_EVERY`), and works out what changed (`view::changed`: the bars
+  that moved between their lowest and highest tops and caps, the column, the plot when the
+  picture changed, the pane when the note changed). With nothing changed it paints nothing and
+  asks for the next frame itself. At rest the frames stop. Playback stop releases both sources.
+- **The pane alone** (`vis_alone`, `paint_vis`): as D-040's, but clipped to what changed, out to
+  whole device pixels (`vis_paint_rect`), and only that is sent (`vis_dirty_px`).
+- **The drawing** (`view::paint_pane`): the page; the canvas 16 px in, 10 down (the prototype's);
+  the main view (`MAIN_VIEWS`: `Bars`, `Spectrogram`) over the plot and the column (`COLUMNS`:
+  `Loudness`, 118 px; `Peaks`, D-040's 40 px) at the right, 14 apart; the note over the plot; the
+  hover readout last. The bars: D-040's, the grid at the labels' frequencies and every 12 dB
+  when on. The loudness column: the M and S bars on a 6% track with the meters' caps, a target
+  line when set, and M, S, I, LRA and the badge (DR, or PSR and TP) right-aligned, a tilde and the
+  muted colour on what is partial, a dash below -99 or with nothing measured. The spectrogram:
+  the picture's filled columns at the plot's right, 100, 1k and 10k on backings at the left,
+  seconds back under it.
+- **Settings** (`spectrum/settings.rs` `VisSettings`): read and written as `vis-*` keys of the
+  look (`Look::vis`; only what differs from the default is written; `apply_vis_look` makes them
+  the pane's, `vis_settings_changed` tells the worker, lays out the bars, lets the picture go).
+  The menu (`ui/vismenu.rs`): a right press and release on the pane (not its tab) opens `nodes`
+  as the panes' cascade; a choice goes through `pane_command` to `vis_command`, which saves the
+  look and applies it. The hover (`vis_hover`): the pointer over the pane, with no press, popup or
+  editing, paints the window whole with `view::hover_text` (the band's or row's frequency, the
+  nearest note and cents, the level, and on the spectrogram how long ago).
+- **The timing log** (`MDPLAY_LOG_TIMING`): the stream's first read; the latency check's line
+  (`mdplay: visualizer click at T s shown at position P s: X ms`) for a file of silence with a
+  click a second; every 2 s of frames, their intervals' percentiles.
 
 ## The status bar
 
@@ -1665,37 +1778,34 @@ the title is empty; read on events only.
 
 ## The notification area icon
 
-`tray.rs` is pure: the look's choices (`WindowClose`, `TrayShow`), whether the icon is wanted
-(`icon_wanted`: always, or while the window is hidden to it), what a click, a middle click and each
-menu item do (`TrayAction`), the menu (`menu`), the tooltip (`tooltip`) and mdplay's own icon for a
-foobar2000 that gives none. It also decides, for `win.rs` to do (D-114): what the window does about
-the icon (`icon_step`: make, drop, give, nothing, or show a hidden window that can have no icon),
-whether a refused icon may be asked for again (`may_try`: after `RETRY_AFTER`, 10 s, or when
-Explorer starts), how hiding goes (`hide_plan`: hide, make and wait, or minimize), whether a window
-the system minimized hides (`minimized_hides`), what close does (`close_route`), what foobar2000's
-`activate` does (`activate_step`), and the click that a double click repeats (`ClickGate`, within
-the system's double click time).
+`tray.rs` holds the look's choices (`WindowClose`, `TrayShow`), the tray's status and the
+window action for that status, the menu, tooltip and fallback accent icon. `ClickGate`
+suppresses the repeated click within the shell's double-click interval.
 
-`win/notify_icon.rs` holds the toolkit's `mdshared_ui::tray::Tray` while it is wanted. It is made
-on a thread of its own (`mdplay-tray-make`; foobar2000's icon is read before, on the main thread),
-whose answer comes back as `WM_TRAY` `MADE`: the shell can hang on `NIM_ADD`, and the toolkit's
-`Tray::new` waits for it. A refusal is remembered and said on the console once. Dropped icons are
-dropped on a thread too (their drop waits for `NIM_DELETE`); every such thread is joined at
-shutdown. `sync` (from every `sync_window`) does `icon_step` and gives a changed tooltip
-(`App::tray_tip`, read with the title on events, D-111) or menu (on a change of playing, paused or
-visible); `hide_to_tray` hides when the icon is up, else starts one and waits for it up to a second,
-else minimizes; `restore` shows the window (`SW_SHOWNOACTIVATE` off screen in a test); `message`
-runs on `WM_TRAY`: events (`wParam` 0), ready (1, posted once by `init`, so a first icon is made
-after it), made (2), minimized (3). mdplay's window registers `TaskbarCreated`, lets it through
-`ChangeWindowMessageFilterEx` (an elevated foobar2000), and on it drops the icon and makes a new
-one, not trusting the toolkit's own re-add, whose failure nobody hears; refused while hidden, the
-window comes back. `WM_CLOSE` and `SC_MINIMIZE` decide from `WINDOW_LOOK`, the look's choices as the
-last `sync_window` read them, never from the app, which a re-entrant close finds borrowed.
-`WM_SIZE` `SIZE_MINIMIZED` (Win+M, Win+Down) posts `MINIMIZED`, which hides when minimize hides and
-an icon can be had. foobar2000's `hide` always hides, its `activate` shows a hidden window again.
-The icon's own window procedure and menu are the toolkit's (D-112). The window title's and the
-tooltip's scripts are compiled in slots of their own in the shim (`mdp_host_format_own`), so the
-Look dialog's drafts never evict a column's script from the shared cache.
+`win/notify_icon.rs` owns the toolkit's `Tray` on the main thread. The shim loads the
+foobar2000 icon there and transfers the owned `HICON` to mdplay's maker thread. The toolkit
+copies it in `Tray::from_hicon` and mdplay releases the original. If the host gives no icon,
+the maker calls `Tray::new_within` with the fallback image. Both initial shell waits are
+bounded at one second. The maker posts its result to the window so ordinary window events
+can return promptly. A request to hide can wait up to a second for that result, then
+minimizes if the icon is unavailable. Dropping an icon can wait on the toolkit's worker,
+so mdplay drops it off the main thread during normal use and joins its own workers at shutdown.
+
+The toolkit handles Explorer's `TaskbarCreated` while it owns a tray. It tries to add the icon
+again and then to update an existing shell entry. If both fail, it wakes mdplay. `WM_TRAY`
+reads `Tray::is_shown`, drops a lost tray and restores a window hidden to it. A refusal
+starts a 10 s delay before the next event can retry. mdplay's own `TaskbarCreated`
+handler retries immediately when the tray is missing. During creation it records the broadcast
+on the pending attempt. If that attempt fails, the next sync retries immediately once (D-155).
+A shell that never answers can keep a timed-out toolkit thread alive until the process exits
+(D-152).
+
+The tooltip and menu are sent when they change. The toolkit's native popup handles updates
+during its modal menu loop, including closing the popup before finishing a drop. Title and
+tooltip scripts have dedicated compilation slots in the shim (`mdp_host_format_own`, D-111).
+`WM_CLOSE` and `SC_MINIMIZE` read the settings cached in `WINDOW_LOOK`. A system minimize
+observed in `WM_SIZE` posts `MINIMIZED` so mdplay can hide after Windows finishes minimizing.
+foobar2000's `hide` and `activate` go through the same window routing.
 
 Windows 11 may keep an icon it accepted in the taskbar's overflow (`^`), out of sight. The window
 is still never lost: starting foobar2000 again calls `activate`, which brings it back.

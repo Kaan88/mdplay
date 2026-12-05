@@ -129,7 +129,7 @@ fn scrolling_stops_at_both_ends_and_reports_whether_it_moved() {
     let mut pl = Playlist::default();
     pl.load(Some(rect()));
     assert!(pl.scroll_by(3.0, rect()));
-    assert_eq!(pl.scroll(), 3.0 * ROW_H);
+    assert_eq!(pl.scroll(), f64::from(3.0 * ROW_H));
     assert!(pl.scroll_by(-100.0, rect()));
     assert_eq!(pl.scroll(), 0.0);
     assert!(!pl.scroll_by(-1.0, rect()), "at the top, nothing to paint");
@@ -218,7 +218,7 @@ fn a_long_scroll_past_the_cache_limit_leaves_the_visible_rows_formatted() {
         pl.scroll_by(15.0, rect());
     }
     assert!(
-        pl.scroll() > MAX_TEXT as f32 * ROW_H,
+        pl.scroll() > MAX_TEXT as f64 * f64::from(ROW_H),
         "the scroll went past the cache limit: {}",
         pl.scroll()
     );
@@ -379,15 +379,20 @@ fn the_scrollbar_takes_a_press_only_when_the_playlist_is_longer_than_the_view() 
     let mut pl = Playlist::default();
     pl.load(Some(rect()));
     // Few rows: the right-hand band is an ordinary row, so the press is a row click.
-    assert_eq!(pl.press(rect(), W - 4.0, 5.0), Some(0));
+    let now = Instant::now();
+    assert!(!pl.scrollbar_press(rect(), W - 4.0, 5.0, now).over);
+    assert_eq!(pl.row_at(rect(), W - 4.0, 5.0), Some(0));
     assert!(!pl.is_dragging());
 
     items(10_000);
     pl.load(Some(rect()));
-    assert_eq!(pl.press(rect(), W - 4.0, 5.0), None);
+    assert!(pl.scrollbar_press(rect(), W - 4.0, 5.0, now).over);
     assert!(pl.is_dragging(), "the bar is grabbed, not a row");
-    assert!(pl.end_drag());
-    assert!(!pl.end_drag(), "a drag ends once");
+    assert!(pl.scrollbar_release(Some(rect()), W - 4.0, 5.0));
+    assert!(
+        !pl.scrollbar_release(Some(rect()), W - 4.0, 5.0),
+        "a drag ends once"
+    );
 }
 
 #[test]
@@ -397,24 +402,103 @@ fn dragging_the_scrollbar_moves_the_rows_and_stops_at_both_ends() {
     pl.load(Some(rect()));
     let (track, thumb) = pl.bar(rect()).expect("a long playlist has a bar");
     // Grab the thumb and pull it to the bottom of the track.
-    pl.press(rect(), W - 4.0, thumb.y + thumb.h / 2.0);
-    assert!(pl.drag_to(rect(), track.bottom()));
+    let x = track.cx();
+    let y = thumb.cy();
+    assert!(pl.scrollbar_press(rect(), x, y, Instant::now()).over);
+    assert_eq!(pl.scrollbar_deadline(), None, "the thumb needs no timer");
+    assert!(!pl.scrollbar_move(Some(rect()), x, y).scrolled);
+    assert!(pl.scrollbar_move(Some(rect()), x, track.bottom()).scrolled);
     assert_eq!(pl.scroll(), max_scroll(10_000, rect()));
-    assert!(pl.drag_to(rect(), track.y));
+    assert!(pl.scrollbar_move(Some(rect()), x, track.y).scrolled);
     assert_eq!(pl.scroll(), 0.0);
-    assert!(pl.end_drag());
-    assert!(!pl.drag_to(rect(), track.y), "no drag, no movement");
+    assert!(pl.scrollbar_release(Some(rect()), x, track.y));
+    assert!(
+        !pl.scrollbar_move(Some(rect()), x, track.y).scrolled,
+        "no drag, no movement"
+    );
 }
 
 #[test]
-fn a_press_in_the_track_below_the_thumb_jumps_towards_it() {
-    items(10_000);
+fn the_track_pages_in_both_directions_and_stops_when_the_thumb_reaches_the_pointer() {
+    use std::time::Duration;
+
+    items(100_000);
+    let r = rect();
+    let view = f64::from(r.h);
     let mut pl = Playlist::default();
-    pl.load(Some(rect()));
-    let (track, _thumb) = pl.bar(rect()).expect("a long playlist has a bar");
-    pl.press(rect(), W - 4.0, track.bottom());
-    assert!(pl.scroll() > 0.0);
+    pl.load(Some(r));
+    let (track, thumb) = pl.bar(r).expect("a long playlist has a bar");
+    let (x, y) = (track.cx(), track.bottom() - 1.0);
+    let start = Instant::now();
+    let first = start + Duration::from_millis(200);
+    let second = first + Duration::from_millis(50);
+
+    assert!(pl.scrollbar_press(r, x, y, start).scrolled);
+    assert_eq!(pl.scroll(), view);
+    assert!(pl.scrollbar_held() && !pl.is_dragging());
+    assert_eq!(pl.scrollbar_deadline(), Some(first));
+    assert!(!pl.scrollbar_tick(Some(r), first - Duration::from_millis(1)));
+    assert!(pl.scrollbar_tick(Some(r), first));
+    assert_eq!(pl.scroll(), 2.0 * view);
+    assert_eq!(pl.scrollbar_deadline(), Some(second));
+
+    assert!(pl.scrollbar_move(Some(r), x, thumb.cy()).over);
+    assert!(!pl.scrollbar_tick(Some(r), second));
+    assert_eq!(pl.scrollbar_deadline(), None);
+    assert!(pl.scrollbar_release(Some(r), x, thumb.cy()));
+
+    assert!(pl.scrollbar_press(r, x, y, second).scrolled);
+    pl.scrollbar_release(Some(r), x, y);
+    assert!(pl.scrollbar_press(r, x, track.y, second).scrolled);
+    assert_eq!(pl.scroll(), 2.0 * view);
+    assert!(pl.scrollbar_cancel());
+    assert_eq!(pl.scrollbar_deadline(), None);
+    assert!(!pl.scrollbar_tick(Some(r), second + Duration::from_secs(1)));
+}
+
+#[test]
+fn a_count_change_while_the_playlist_is_hidden_discards_the_old_thumb_grab() {
+    items(10_000);
+    let r = rect();
+    let mut pl = Playlist::default();
+    pl.load(Some(r));
+    let (_, thumb) = pl.bar(r).unwrap();
+    assert!(
+        pl.scrollbar_press(r, thumb.cx(), thumb.cy(), Instant::now())
+            .over
+    );
     assert!(pl.is_dragging());
+    items(0);
+    pl.load(None);
+    assert!(
+        !pl.scrollbar_held(),
+        "the clear ends the grab even before a row map is built"
+    );
+    items(10_000);
+    pl.load(Some(r));
+    assert!(!pl.scrollbar_move(Some(r), thumb.cx(), r.bottom()).scrolled);
+    assert_eq!(pl.scroll(), 0.0);
+}
+
+#[test]
+fn regrouping_that_changes_the_row_count_cancels_the_track_before_it_can_repeat() {
+    items(500);
+    let r = rect();
+    let mut pl = Playlist::default();
+    pl.load(Some(r));
+    let (track, _) = pl.bar(r).unwrap();
+    assert!(
+        pl.scrollbar_press(r, track.cx(), track.bottom() - 1.0, Instant::now())
+            .over
+    );
+    let deadline = pl.scrollbar_deadline().unwrap();
+    let rows = pl.rows();
+    group_keys(10);
+    pl.groups_changed();
+    pl.load(Some(r));
+    assert_ne!(pl.rows(), rows, "the same items gained group rows");
+    assert!(pl.scrollbar_deadline().is_none());
+    assert!(!pl.scrollbar_tick(Some(r), deadline));
 }
 
 // ---- drawing ----
@@ -825,7 +909,7 @@ fn revealing_an_album_s_first_item_shows_its_header() {
     let r = pl.map().row_of(50);
     assert_eq!(
         pl.scroll(),
-        (r - 1) as f32 * ROW_H,
+        (r - 1) as f64 * f64::from(ROW_H),
         "the header above is shown"
     );
     // A focus in the middle of an album shows its own row only.
@@ -833,14 +917,18 @@ fn revealing_an_album_s_first_item_shows_its_header() {
     fake::with(|h| h.pl_focus = 55);
     pl.load(Some(rect()));
     pl.reveal(rect());
-    assert_eq!(pl.scroll(), pl.map().row_of(55) as f32 * ROW_H);
+    assert_eq!(pl.scroll(), pl.map().row_of(55) as f64 * f64::from(ROW_H));
     // A view one row high cannot show both: the item row wins.
     let one = Rect::new(0.0, 0.0, W, ROW_H);
     pl.scroll_by(10_000.0, one);
     fake::with(|h| h.pl_focus = 50);
     pl.load(Some(one));
     pl.reveal(one);
-    assert_eq!(pl.scroll(), r as f32 * ROW_H, "the item row is in view");
+    assert_eq!(
+        pl.scroll(),
+        r as f64 * f64::from(ROW_H),
+        "the item row is in view"
+    );
     assert_eq!(pl.row_at(one, 10.0, 1.0), Some(50));
 }
 
@@ -1105,10 +1193,10 @@ fn a_press_on_a_pad_row_selects_nothing() {
     // Group 0 is rows 0..(1 + ART_ROWS): its pads are rows 3..6.
     let pad_y = (3.5) * ROW_H;
     assert_eq!(pl.row_kind_at(rect(), 10.0, pad_y), Some(Row::Pad(0)));
-    assert_eq!(pl.press(rect(), 10.0, pad_y), None);
+    assert_eq!(pl.row_at(rect(), 10.0, pad_y), None);
     assert_eq!(pl.row_at(rect(), 10.0, pad_y), None);
     // A track row still answers its item.
-    assert_eq!(pl.press(rect(), 10.0, 1.5 * ROW_H), Some(0));
+    assert_eq!(pl.row_at(rect(), 10.0, 1.5 * ROW_H), Some(0));
 }
 
 #[test]
@@ -1327,6 +1415,7 @@ fn a_view_too_narrow_for_both_drops_the_art_column_and_asks_for_nothing() {
 // ---- the look's row and scrollbar styles (D-024) ----
 
 fn paint_skin(pl: &Playlist, skin: &crate::theme::Skin) -> Vec<u8> {
+    let _shadow = crate::theme::ShadowScale::borrow();
     let mut bmp = Bitmap::new(W as u32, H as u32);
     let mut gfx = Gfx::new();
     {
@@ -1405,6 +1494,7 @@ fn full_scrollbars_show_the_track_at_rest_and_thin_ones_do_not() {
 
 /// The view painted over a zeroed `w` x `h` bitmap in `skin`, at 100%, as RGB rows.
 fn paint_in(pl: &Playlist, list: Rect, w: u32, h: u32, skin: &crate::theme::Skin) -> Bitmap {
+    let _shadow = crate::theme::ShadowScale::borrow();
     let mut bmp = Bitmap::new(w, h);
     let mut gfx = Gfx::new();
     {
@@ -1498,7 +1588,7 @@ fn a_soft_covers_shadow_stays_in_the_art_column_and_its_albums_rows() {
     let mut differs = false;
     for y in 0..(H + 200.0) as usize {
         let in_list = (100..400).contains(&y);
-        let row = ((y as f32 - list.y + pl.scroll) / ROW_H).floor();
+        let row = ((y as f64 - f64::from(list.y) + pl.scroll) / f64::from(ROW_H)).floor();
         let on_header = in_list && row >= 0.0 && headers.contains(&(row as usize));
         for x in 0..W as usize {
             let (a, b) = (bmp_rgb(&flat, x, y), bmp_rgb(&round, x, y));
@@ -1782,7 +1872,7 @@ fn a_new_track_s_row_follows_only_when_the_one_before_was_on_screen() {
     assert!(pl.reveal_playing(rect()));
     assert_eq!(
         pl.scroll(),
-        61.0 * ROW_H - rect().h,
+        f64::from(61.0 * ROW_H - rect().h),
         "the least scroll that brings it in"
     );
     assert!(pl.item_rect(rect(), 60).is_some(), "the row plays in view");
@@ -1833,7 +1923,7 @@ fn showing_the_playing_row_centres_it_only_when_it_was_off_screen() {
     assert!(pl.show_playing(rect()));
     assert_eq!(
         pl.scroll(),
-        40.0 * ROW_H - (rect().h - ROW_H) / 2.0,
+        f64::from(40.0 * ROW_H - (rect().h - ROW_H) / 2.0),
         "centred"
     );
     assert!(pl.item_rect(rect(), 40).is_some());
