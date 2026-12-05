@@ -154,7 +154,7 @@ fn sync_makes_places_once_moves_hides_and_destroys() {
     fake::reset();
     offer();
     let mut h = Hosted::default();
-    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.5, 0);
     assert_eq!(
         dui_calls(),
         [
@@ -167,17 +167,17 @@ fn sync_makes_places_once_moves_hides_and_destroys() {
     assert_eq!(h.element_of(1), Some(slot(CONSOLE).as_str()));
 
     // The same frame again asks nothing of the host.
-    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.5, 0);
     assert!(dui_calls().is_empty());
 
     // Moved; then its tab is not the one showing; then everything is hidden.
-    h.sync(&[want(&slot(CONSOLE), 20.0, true)], false, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 20.0, true)], false, &[], 1.5, 0);
     assert_eq!(dui_calls(), ["dui_place 1 30,15,150,75 1 []"]);
-    h.sync(&[want(&slot(CONSOLE), 20.0, false)], false, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 20.0, false)], false, &[], 1.5, 0);
     assert_eq!(dui_calls(), ["dui_place 1 30,15,150,75 0 []"]);
-    h.sync(&[want(&slot(CONSOLE), 20.0, true)], false, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 20.0, true)], false, &[], 1.5, 0);
     assert_eq!(dui_calls(), ["dui_place 1 30,15,150,75 1 []"]);
-    h.sync(&[want(&slot(CONSOLE), 20.0, true)], true, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 20.0, true)], true, &[], 1.5, 0);
     assert_eq!(
         dui_calls(),
         ["dui_place 1 30,15,150,75 0 []"],
@@ -185,7 +185,7 @@ fn sync_makes_places_once_moves_hides_and_destroys() {
     );
 
     // A second element takes the next handle; the first leaves the layout and is destroyed.
-    h.sync(&[want(&slot(SPECTRUM), 0.0, true)], false, &[], 1.0);
+    h.sync(&[want(&slot(SPECTRUM), 0.0, true)], false, &[], 1.0, 0);
     assert_eq!(
         dui_calls(),
         [
@@ -211,7 +211,7 @@ fn a_popup_over_an_element_is_cut_out_of_it_and_one_elsewhere_is_not() {
         want(&slot(PEAK), 300.0, true),
     ];
     let menu = Rect::new(80.0, 0.0, 40.0, 30.0);
-    h.sync(&w, false, &[menu], 1.0);
+    h.sync(&w, false, &[menu], 1.0, 0);
     let calls = dui_calls();
     assert!(
         calls.contains(&"dui_place 1 0,10,100,50 1 [80, 0, 40, 30]".to_string()),
@@ -222,7 +222,7 @@ fn a_popup_over_an_element_is_cut_out_of_it_and_one_elsewhere_is_not() {
         "{calls:?}"
     );
     // The popup closes: the cut goes.
-    h.sync(&w, false, &[], 1.0);
+    h.sync(&w, false, &[], 1.0, 0);
     assert_eq!(dui_calls(), ["dui_place 1 0,10,100,50 1 []"]);
     // A hidden element is given no cut.
     h.sync(
@@ -230,6 +230,7 @@ fn a_popup_over_an_element_is_cut_out_of_it_and_one_elsewhere_is_not() {
         false,
         &[menu],
         1.0,
+        0,
     );
     assert_eq!(dui_calls(), ["dui_place 1 0,10,100,50 0 []"]);
 }
@@ -242,7 +243,7 @@ fn an_element_that_cannot_be_made_is_not_tried_again_until_its_slot_comes_back()
     let mut h = Hosted::default();
     let missing = "dui.00000000-0000-0000-0000-000000000001";
     let w = [want(&slot(SPECTRUM), 0.0, true), want(missing, 200.0, true)];
-    h.sync(&w, false, &[], 1.0);
+    h.sync(&w, false, &[], 1.0, 0);
     assert_eq!(
         dui_calls(),
         [
@@ -259,14 +260,14 @@ fn an_element_that_cannot_be_made_is_not_tried_again_until_its_slot_comes_back()
         pane_title(&h, missing, false),
         "This element is not installed"
     );
-    h.sync(&w, false, &[], 1.0);
+    h.sync(&w, false, &[], 1.0, 0);
     assert!(
         dui_calls().is_empty(),
         "every frame would run its failing code again"
     );
     // Out of the layout and back: tried again.
-    h.sync(&[], false, &[], 1.0);
-    h.sync(&w[..1], false, &[], 1.0);
+    h.sync(&[], false, &[], 1.0, 0);
+    h.sync(&w[..1], false, &[], 1.0, 0);
     assert_eq!(dui_calls(), [format!("dui_create 3 {SPECTRUM}")]);
 }
 
@@ -281,7 +282,7 @@ fn a_pane_names_its_element_only_while_the_element_is_hidden() {
         "Console",
         "not made yet"
     );
-    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.0);
+    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.0, 0);
     assert_eq!(
         pane_title(&h, &slot(CONSOLE), false),
         "",
@@ -591,22 +592,38 @@ fn the_hosted_panel_background_and_edge_use_the_look() {
 fn styling_reserves_the_surround_outside_the_child_window() {
     let mut a = hosting(peak_layout());
     a.look.depth = Depth::Tones;
+    a.look.hosted_panel_style = true;
     a.apply_look();
-    for scale in [1.0, 1.5] {
-        a.resize(1650, 1050, scale);
+    for scale in [1.0, 1.25, 1.5, 1.75] {
+        a.resize(1651, 1051, scale);
         let pane = a.lay.element_rect(a.main_rect(), &slot(PEAK)).unwrap();
-        for (enabled, inset) in [(true, 1.0 + 1.0 / scale), (false, 1.0)] {
-            a.look.hosted_panel_style = enabled;
-            dui_calls();
-            a.dui_sync();
-            let [x, y, w, h] = dui::to_px(pane.inset(inset), scale);
-            let calls = dui_calls();
-            assert!(
-                calls.contains(&format!("dui_place 1 {x},{y},{w},{h} 1 []")),
-                "{calls:?}"
-            );
-        }
+        let [x, y, w, h] = dui::to_px(pane, scale);
+        dui_calls();
+        a.dui_sync();
+        let [cx, cy, cw, ch] = placed_child();
+        let page_pixels = [
+            cx - x - 1,
+            cy - y - 1,
+            x + w - cx - cw - 1,
+            y + h - cy - ch - 1,
+        ];
+        assert_eq!(page_pixels, [1, 1, 1, 1], "scale {scale}");
     }
+}
+
+fn placed_child() -> [i32; 4] {
+    let calls = dui_calls();
+    let rect = calls
+        .iter()
+        .find_map(|c| c.strip_prefix("dui_place 1 "))
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    let (rect, placement) = rect.split_once(' ').unwrap();
+    assert!(placement.starts_with("1 "), "{calls:?}");
+    rect.split(',')
+        .map(|v| v.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
 }
 
 #[test]

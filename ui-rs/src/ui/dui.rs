@@ -217,7 +217,7 @@ impl Hosted {
     /// Makes, places and destroys so that what is hosted is `wants`. `hide` hides every element
     /// (Layout Editing Mode, the Look dialog); `cuts` are mdplay's popups (logical px), cut out of
     /// any element they overlap.
-    pub fn sync(&mut self, wants: &[Want], hide: bool, cuts: &[Rect], scale: f32) {
+    pub fn sync(&mut self, wants: &[Want], hide: bool, cuts: &[Rect], scale: f32, inset_px: i32) {
         // Gone from the layout: saved and destroyed, and a failed slot may be tried again later.
         let mut k = 0;
         while k < self.live.len() {
@@ -269,7 +269,13 @@ impl Hosted {
             let Some(c) = self.live.iter_mut().find(|c| c.element == w.element) else {
                 continue;
             };
-            let r = to_px(w.rect, scale);
+            let [x, y, width, height] = to_px(w.rect, scale);
+            let r = [
+                x + inset_px,
+                y + inset_px,
+                (width - 2 * inset_px).max(0),
+                (height - 2 * inset_px).max(0),
+            ];
             let shown = w.shown && !hide && r[2] > 0 && r[3] > 0;
             let mine: Vec<PxRect> = if shown {
                 cuts_px
@@ -449,7 +455,7 @@ impl super::App {
         let inset = if self.skin.depth == Depth::Cards {
             (super::card_radius(&self.skin) * 0.3).max(1.0)
         } else if self.look.hosted_panel_style {
-            1.0 + 1.0 / self.scale
+            0.0
         } else {
             1.0
         };
@@ -468,8 +474,15 @@ impl super::App {
         self.dui.set_opaque(self.alpha_window);
         let cuts = self.popup_cuts();
         let scale = self.scale;
+        // Snap the pane's edges first, just as Painter::frame does. Leave one pixel for the
+        // outline and one for the page on each edge, regardless of fractional pane coordinates.
+        let inset_px = if self.look.hosted_panel_style && self.skin.depth != Depth::Cards {
+            2
+        } else {
+            0
+        };
         let failed_before = self.dui.failed_count();
-        self.dui.sync(&want, hide, &cuts, scale);
+        self.dui.sync(&want, hide, &cuts, scale, inset_px);
         // A slot that just failed draws its notice.
         if self.dui.failed_count() != failed_before {
             self.dirty = true;
