@@ -50,19 +50,19 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 ## Verification and budgets
 
 Both Rust workspaces passed formatting, release Clippy with warnings denied,
-and release tests (1,334 UI and 357 mockup). Shim, package build and import
-checks passed. All 273 shared shots match the pre-merge branch pixel for pixel.
+and release tests (1,338 UI and 357 mockup). Shim, package build and import
+checks passed. All 275 shots match `c5a989f` pixel for pixel, and all 273 shots
+shared with the pre-merge branch still match.
 Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
 differences are overlay shadows. Five new shots cover Shadows at zero and
 scrollbar hover and repeat.
 
-At 150% DPI and default Shadows, 121 warm frames per case gave edit-menu
-5.68 ms median and 5.99 ms p95, and palette 4.04 ms median and 4.51 ms p95.
-The earlier branch measured 7.91/8.92 ms and 6.05/6.36 ms respectively.
-Both fixed cases stayed under 8 ms in all sampled frames (D-176). The picker
-measured 7.14 ms median against 6.67 ms on main, and the tooltip 2.33 versus
-2.13 ms. The 100,000-track shot fixture measured at most 2.45 ms for paging
-and 2.11 ms for dragging at 150% DPI.
+At 150% DPI and default Shadows, four separate 121-frame edit-menu runs gave
+5.63, 6.05, 5.79 and 5.69 ms p95. The slowest frame took 7.20 ms (D-178).
+The palette measured 4.04 ms median and 4.51 ms p95 at the merge (D-176).
+Separate real-draw tests cover the optimized edit-menu and palette paths
+(D-177). The 100,000-track shot fixture measured at most 2.45 ms for paging
+and 2.11 ms for dragging at 150% DPI on the merge.
 
 The earlier visualizer testbed runs covered same-file gapless repeat, seek,
 restart, Null Output reopen, tap removal and re-add, pause and tab return with
@@ -73,6 +73,11 @@ accepted exceptions to the 15 MiB added private-memory budget. A paired stereo
 5 s run used 30.0 MiB playing and paused versus 22.8 MiB on Default UI. Stopped
 was 12.6 versus 10.1 MiB. Hidden/minimized CPU ranges overlapped main in two
 18 s samples (D-170).
+
+The tap ring's earlier playing-process private memory was 58.32 MiB at
+`1b97231` (D-166). The adaptive queue brought it down to 26.60 MiB at
+`b871719`. Matched moving-bar playback used 11.87% and 12.34% of one core
+respectively. The `f784805` comparison measured 27.27 MiB and 14.21%.
 
 Main's previous off-screen stopped smoke test measured 10.26 ms median shim
 `ui_init`, 0 ms CPU over 10 s and 12.72 MiB private memory. D-168 records the
@@ -93,9 +98,12 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including
   the palette (D-175/D-176).
-- Latch scrollbar cancellation during re-entrant focus or capture loss. Record
-  a scrollbar timer as armed only after `SetTimer` succeeds. Set the neutral
-  shadow multiplier before the visualizer-only paint returns early.
+- Latch scrollbar cancellation when focus or capture is lost during a
+  re-entrant host call while track paging is held (`win.rs`).
+- Record the scrollbar repeat deadline as armed only after `SetTimer`
+  succeeds (`win.rs`).
+- Set the neutral shadow multiplier before the visualizer-only paint returns
+  early.
 - Profile startup through first paint. `Gfx::new` dominates under the managed
   sandbox and the full span exceeded 50 ms in two of three `f904c6a` runs.
 - A Converter chain can claim the tap writer. Handle run epoch wraparound,
