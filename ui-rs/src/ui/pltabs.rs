@@ -846,8 +846,14 @@ impl App {
             return;
         };
         self.dirty = true;
-        let name = r.field.text().trim();
-        if !name.is_empty() && self.playlists.get(r.index).is_some_and(|p| p.name != name) {
+        let text = r.field.text();
+        let name = text.trim();
+        if !name.is_empty()
+            && self
+                .playlists
+                .get(r.index)
+                .is_some_and(|p| p.name != text && p.name != name)
+        {
             self.pending
                 .push(Action::PlsRename(r.index, name.to_string()));
         }

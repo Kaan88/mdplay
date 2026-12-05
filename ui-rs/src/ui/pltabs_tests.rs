@@ -1457,3 +1457,25 @@ fn rename_undo_and_redo_keep_the_initial_name_out_of_history() {
     a.key_down(0x59, ctrl);
     assert_eq!(a.rename.as_ref().unwrap().field.text(), "X");
 }
+
+#[test]
+fn undo_to_host_name_with_whitespace_does_not_queue_a_rename() {
+    let mut a = tabs_app(3);
+    fake::with(|h| h.pls[1].name = " List 1 ".into());
+    a.event(host::EV_PLAYLISTS, 0.0);
+    a.start_rename(1, true);
+    a.char_in('X');
+    a.key_down(
+        0x5A,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    assert_eq!(a.rename.as_ref().unwrap().field.text(), " List 1 ");
+    a.rename_commit();
+    assert!(
+        a.pending.is_empty(),
+        "unchanged host name must not be trimmed"
+    );
+}

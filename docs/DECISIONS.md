@@ -4037,3 +4037,10 @@ pixel for pixel.
 choosing a full or partial paint. The borrowed multiplier is still restored on
 exit. A partial visualizer paint must not inherit another caller's multiplier.
 Would change if the toolkit makes the multiplier local to each painter.
+
+## D-236. Preserve an unchanged host playlist name
+
+**2026-12-06.** Extends D-157. Compare the field with the host's exact name
+before trimming a proposed rename. Undo can restore host-supplied surrounding
+whitespace, and accepting that value must not queue a different name. New names
+still use the trimmed value. Would change if host names were normalized on input.

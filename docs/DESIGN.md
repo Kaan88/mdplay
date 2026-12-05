@@ -1181,7 +1181,8 @@ bare F10 and Alt chords commit it and go on
 to their usual handlers (`rename_key` returns false, `alt_char` commits too). It commits on a
 press outside, Alt, a right press, the wheel and deactivation, is cancelled by Layout Editing
 Mode, and is drawn clipped to its strip or list (`rename_rect` gives both), its tab or row
-revealed at the start. A right or middle press (`pls_right`, `pls_middle`) keeps `mouse_move`
+revealed at the start. An exact unchanged host name stays unchanged even if it has surrounding
+whitespace; new names are trimmed (D-236). A right or middle press (`pls_right`, `pls_middle`) keeps `mouse_move`
 from calling `cancel_drag` until its release, and `mouse_leave` forgets it. A row drag (`ui/rowdrag.rs`)
 asks `pls_drop_at` for another playlist under the pointer that takes adds; with one, the row line
 is hidden and the release pushes `PlsSend`.
