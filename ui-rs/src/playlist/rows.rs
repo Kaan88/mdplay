@@ -336,6 +336,14 @@ impl RowMap {
         self.kind(g) & (SUB | HIDDEN) == SUB
     }
 
+    pub fn header_row(&self, header: Row) -> Option<usize> {
+        match header {
+            Row::Header(g) if self.is_headed(g) => Some(self.first[g]),
+            Row::Sub(g) if self.has_sub(g) => Some(self.first[g] + usize::from(self.is_headed(g))),
+            _ => None,
+        }
+    }
+
     /// The header rows above run `g`'s first item: 0, 1 or 2.
     fn heads(&self, g: usize) -> usize {
         usize::from(self.is_headed(g)) + usize::from(self.has_sub(g))

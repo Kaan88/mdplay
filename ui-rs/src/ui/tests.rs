@@ -7946,3 +7946,23 @@ fn a_structural_playlist_event_cannot_select_or_delete_through_stale_headers() {
         assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 5)));
     }
 }
+
+#[test]
+fn keyboard_folding_keeps_its_header_in_view_after_each_toggle() {
+    let mut a = app();
+    grouped_playlist(160, 40);
+    a.refresh();
+    let r = playlist_area(&a);
+    assert!(a.playlist.scroll_by(20.0, r));
+    let (x, y) = row_point(&a, 0);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(focused(), 19);
+
+    for vk in [0x25, 0x27] {
+        assert!(a.key_down(vk, Mods::NONE));
+        assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 40)));
+        assert!(a.playlist.scroll_by(20.0, r));
+    }
+    assert_eq!(focused(), 19);
+}

@@ -3307,7 +3307,7 @@ impl App {
             return false;
         };
         if !shift && matches!(vk, 0x25 | 0x27) {
-            if !self.playlist.fold_focused(vk == 0x27) {
+            if !self.playlist.fold_focused(r, vk == 0x27) {
                 return false;
             }
             self.cancel_show_playing();

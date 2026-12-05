@@ -657,7 +657,7 @@ fn selecting_a_track_for_reveal_expands_both_ancestors() {
     pl.load(Some(rect()));
     assert!(pl.toggle_header(Row::Sub(0)));
     assert!(pl.toggle_header(Row::Header(0)));
-    assert!(!pl.fold_focused(false));
+    assert!(!pl.fold_focused(rect(), false));
     pl.mark_selected(1);
     assert!(pl.reveal(rect()));
     assert!(pl.item_rect(rect(), 1).is_some());

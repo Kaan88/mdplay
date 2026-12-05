@@ -1469,11 +1469,21 @@ impl Playlist {
         changed
     }
 
-    pub fn fold_focused(&mut self, expand: bool) -> bool {
+    pub fn fold_focused(&mut self, rect: Rect, expand: bool) -> bool {
         let Some(row) = self.focus().and_then(|i| self.map().fold_target(i, expand)) else {
             return false;
         };
-        self.toggle_header(row)
+        if !self.toggle_header(row) {
+            return false;
+        }
+        if let Some(line) = self.map().header_row(row) {
+            let pitch = f64::from(ROW_H);
+            let top = line as f64 * pitch;
+            let first = (top + pitch - f64::from(rect.h)).min(top);
+            let want = self.scroll.clamp(first, top);
+            self.scroll_by((want - self.scroll) / pitch, rect);
+        }
+        true
     }
 
     fn expand_to(&mut self, item: usize) -> bool {
