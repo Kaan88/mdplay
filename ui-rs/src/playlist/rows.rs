@@ -243,6 +243,10 @@ impl RowMap {
         }
     }
 
+    pub fn has_folds(&self) -> bool {
+        self.kind.iter().any(|k| k & FOLD_BITS != 0)
+    }
+
     /// Transfer view state only when the new map describes the same runs.
     pub fn inherit_folds(&mut self, old: &Self) {
         if self.count == old.count
@@ -252,7 +256,7 @@ impl RowMap {
                 .iter()
                 .zip(&old.kind)
                 .all(|(&a, &b)| a == b & !FOLD_BITS)
-            && old.kind.iter().any(|k| k & (CLOSED_HEAD | CLOSED_SUB) != 0)
+            && old.has_folds()
         {
             for (new, old) in self.kind.iter_mut().zip(&old.kind) {
                 *new |= old & (CLOSED_HEAD | CLOSED_SUB);

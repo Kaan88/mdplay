@@ -158,6 +158,8 @@ pub struct Playlist {
     selected_folds: HashSet<Row>,
     /// The rows: which is a header and which an item. Used only while built for `count` items.
     map: RowMap,
+    /// Fold state to reuse if a pending metadata rebuild returns the same group boundaries.
+    pending_folds: Option<RowMap>,
     /// The groups must be asked for again on the next load that has a view.
     groups_stale: bool,
     /// The last group answer was "not ready yet": the rows drawn are the flat ones or a map built
@@ -220,6 +222,7 @@ impl Default for Playlist {
             sel: Vec::new(),
             selected_folds: HashSet::new(),
             map: RowMap::default(),
+            pending_folds: None,
             groups_stale: true,
             groups_pending: false,
             heads: HashMap::new(),
@@ -346,18 +349,21 @@ impl Playlist {
                         };
                     let mut map = RowMap::leveled(self.count, starts, &flags, shape, min_rows)
                         .unwrap_or_else(|| RowMap::flat(self.count));
+                    let pending_folds = self.pending_folds.take();
                     if !regrouping {
-                        map.inherit_folds(&self.map);
+                        map.inherit_folds(pending_folds.as_ref().unwrap_or(&self.map));
                     }
                     map
                 }
-                // Metadata changes retain the map while the rebuild runs. A structural event
-                // already discarded the map, even when the item count stayed the same.
-                // A new grouping key also starts flat (D-059).
-                Groups::Pending if self.map.count() == self.count && !regrouping => {
-                    self.map.clone()
+                // The metadata callback does not identify which fields changed. A changed key
+                // can invalidate a header's range even if the item count stayed the same.
+                Groups::Pending => {
+                    if !regrouping && self.map.has_folds() {
+                        self.pending_folds = Some(self.map.clone());
+                    }
+                    RowMap::flat(self.count)
                 }
-                Groups::Pending | Groups::Off => RowMap::flat(self.count),
+                Groups::Off => RowMap::flat(self.count),
             };
             if self.set_map(new) {
                 changed = true;
@@ -665,6 +671,7 @@ impl Playlist {
 
     /// A structural event invalidates every header's item range, including on a same-count change.
     pub fn discard_group_map(&mut self) -> bool {
+        self.pending_folds = None;
         self.set_map(RowMap::flat(self.count))
     }
 
@@ -857,6 +864,7 @@ impl Playlist {
         self.subs.clear();
         self.cover_keys.clear();
         if map_changed {
+            self.pending_folds = None;
             self.groups_stale = true;
             self.regrouping = true;
         }

@@ -4087,3 +4087,10 @@ rows. Only Show Now Playing auto-expands a fold. Left and Right keep the
 toggled header in view. Any selection in a folded range tints its header, and
 a hidden focused track places its focus ring there. Read the range selection
 when loading visible rows and draw the cached answer.
+
+## D-195. Show flat tracks while an asynchronous metadata regroup runs
+
+**2026-12-06.** Revises D-194. The playlist callback identifies changed
+items but gives no field-specific guarantee for arbitrary key scripts.
+Pending groups show flat tracks so newly formatted text cannot act on old
+header ranges. Restore folds only if the returned map has the same runs.

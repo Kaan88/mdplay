@@ -839,24 +839,21 @@ fn pending_groups_draw_flat_and_ask_nothing_until_the_event() {
 }
 
 #[test]
-fn pending_groups_keep_the_old_headers_while_the_count_is_unchanged() {
+fn pending_groups_hide_the_old_headers_even_when_the_count_is_unchanged() {
     items(30);
     group_keys(10);
     let mut pl = Playlist::default();
     pl.load(Some(rect()));
     assert_eq!(pl.rows(), 33);
-    let before: Vec<Option<Row>> = (0..33).map(|r| pl.map().row(r)).collect();
     pl.invalidate();
     fake::with(|h| {
         h.pl_groups_pending = true;
         h.calls.clear();
     });
     pl.load(Some(rect()));
-    assert_eq!(pl.rows(), 33, "the headers stay");
-    let after: Vec<Option<Row>> = (0..33).map(|r| pl.map().row(r)).collect();
-    assert_eq!(before, after);
-    assert_eq!(calls_of("pl_gtext"), ["pl_gtext 0", "pl_gtext 10"]);
-    assert_eq!(pl.head(0), "Album 0");
+    assert_eq!(pl.rows(), 30, "the old header ranges are unavailable");
+    assert_eq!(pl.map().row(0), Some(Row::Item(0)));
+    assert!(calls_of("pl_gtext").is_empty());
 }
 
 #[test]
@@ -2250,20 +2247,20 @@ fn a_changed_grouping_still_building_draws_flat_not_the_old_headers() {
     pl.load(Some(rect()));
     assert_eq!(pl.rows(), 6, "flat until they arrive");
     assert!(pl.groups_pending());
-    // An info-only change while the same grouping builds keeps the rows as they are (D-018).
+    // An info-only change can change the runs even when the grouping script stays the same.
     fake::with(|h| h.pl_groups_pending = false);
     pl.groups_changed();
     pl.load(Some(rect()));
     assert!(pl.rows() > 6, "the new groups");
     fake::with(|h| h.pl_groups_pending = true);
-    pl.groups_changed();
-    let before = pl.rows();
+    pl.invalidate();
     pl.load(Some(rect()));
-    assert_eq!(
-        pl.rows(),
-        before,
-        "the same key's map is kept while it rebuilds"
-    );
+    assert_eq!(pl.rows(), 6, "the metadata rebuild also shows flat tracks");
+    assert!(pl.groups_pending());
+    fake::with(|h| h.pl_groups_pending = false);
+    pl.groups_changed();
+    pl.load(Some(rect()));
+    assert!(pl.rows() > 6, "the rebuilt headers are back");
 }
 
 #[test]

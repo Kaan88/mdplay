@@ -7954,6 +7954,29 @@ fn a_structural_playlist_event_cannot_select_or_delete_through_stale_headers() {
 }
 
 #[test]
+fn an_album_retag_hides_stale_header_ranges_until_the_rebuild_finishes() {
+    let mut a = app();
+    grouped_playlist(3, 3);
+    a.refresh();
+    let r = playlist_area(&a);
+    let (x, y) = row_point(&a, 0);
+    assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 3)));
+
+    fake::with(|h| {
+        h.pl_keys = Some(["Solo", "Album", "Album"].map(str::to_owned).to_vec());
+        h.pl_groups_pending = true;
+    });
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    click(&mut a, x as f32, y as f32);
+    assert_eq!(queued(&a), ["PlSelect(0)"]);
+    apply(&mut a);
+
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 1)));
+}
+
+#[test]
 fn keyboard_folding_keeps_its_header_in_view_after_each_toggle() {
     let mut a = app();
     grouped_playlist(160, 40);
