@@ -311,8 +311,10 @@ For the overlay paint budget, set `MDPLAY_OVERLAY_TIMINGS=1` and run
 `cargo test --release overlay_paint_timings -- --nocapture` from `ui-rs` on an idle
 machine. It renders off-screen and reports warm whole-frame paint for the picker, a
 toolbar tooltip, a Look field edit menu and the command palette at 100% and 150% DPI.
-The picker sweep holds the rest of Look at its default and includes the original style
-and shadow settings used on main. The default 150% picker median must be under 8 ms.
+Each case measures 121 warm frames. The picker sweep holds the rest of Look at its
+default and includes the original style and shadow settings used on main. At default
+Shadows and 150% DPI, the picker median and both the field edit menu and command
+palette's 95th percentiles must stay under 8 ms.
 
 ## The testbed
 

@@ -1244,7 +1244,7 @@ fn overlay_paint_timings() {
         return;
     }
 
-    let mut picker_150 = 0.0;
+    let mut over_budget = Vec::new();
     for (w, h, dpi) in [(1100, 700, 1.0), (1650, 1050, 1.5)] {
         for overlay in ["picker", "tooltip", "edit-menu", "palette"] {
             host(Some((61.0, 245.0, false)));
@@ -1304,7 +1304,7 @@ fn overlay_paint_timings() {
                     a.dirty = true;
                     a.paint();
                 }
-                let mut frames = [0.0; 41];
+                let mut frames = [0.0; 121];
                 for ms in &mut frames {
                     a.dirty = true;
                     let start = Instant::now();
@@ -1312,19 +1312,28 @@ fn overlay_paint_timings() {
                     *ms = start.elapsed().as_secs_f64() * 1000.0;
                 }
                 frames.sort_by(f64::total_cmp);
-                if overlay == "picker" && dpi == 1.5 && strength == 0.6 {
-                    picker_150 = frames[20];
+                let [median, p95, max] = [frames[60], frames[114], frames[120]];
+                if dpi == 1.5 && strength == 0.6 {
+                    let (sample, ms) = match overlay {
+                        "picker" => ("median", median),
+                        "edit-menu" | "palette" => ("p95", p95),
+                        _ => ("", 0.0),
+                    };
+                    if ms >= 8.0 {
+                        over_budget.push(format!("{overlay} {sample} {ms:.2} ms"));
+                    }
                 }
                 println!(
                     "overlay {overlay} {dpi:.1}x {label}: median {:.2} ms, p95 {:.2} ms, max {:.2} ms",
-                    frames[20], frames[38], frames[40],
+                    median, p95, max,
                 );
             }
         }
     }
     assert!(
-        (0.0..8.0).contains(&picker_150),
-        "150% picker at the default shadow scale must paint within 8 ms, median {picker_150:.2} ms"
+        over_budget.is_empty(),
+        "150% default Shadows exceeded the 8 ms paint budget: {}",
+        over_budget.join(", ")
     );
 }
 

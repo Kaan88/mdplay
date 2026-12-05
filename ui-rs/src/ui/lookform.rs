@@ -24,19 +24,18 @@ pub(super) fn paint_form(
     // where the opaque picker will overwrite it. Use the ordinary scaled draw around the
     // picker and omit the shadow work under its solid fill. Keep the border and rounded
     // ends on the ordinary path. Between the rounded ends the fill spans the entire width.
-    if !(0.0 < strength && strength < 1.0 && picker.w > 0.0 && picker.h > 0.0) {
+    if !popup_shadow::fractional(strength) || picker.w <= 0.0 || picker.h <= 0.0 {
         form.draw(p, pal, window, caret_on);
         return;
     }
 
     let clip = p.clip(window);
-    let (x0, y0, x1, y1) = p.dev_rect(picker);
-    let end = (mdshared_ui::flyout::RADIUS / p.px()).ceil() as i32 + 1;
+    let (x0, y0, x1, y1) = popup_shadow::opaque_band(p, picker, mdshared_ui::flyout::RADIUS);
     let inside = (
-        (x0 + 1).max(clip.0),
-        (y0 + end).max(clip.1),
-        (x1 - 1).min(clip.2),
-        (y1 - end).min(clip.3),
+        x0.max(clip.0),
+        y0.max(clip.1),
+        x1.min(clip.2),
+        y1.min(clip.3),
     );
     let (l, t, r, b) = inside;
     if l >= r || t >= b || inside == clip {
@@ -44,16 +43,9 @@ pub(super) fn paint_form(
         form.draw(p, pal, window, caret_on);
         return;
     }
-    for piece in [
-        (clip.0, clip.1, clip.2, t),
-        (clip.0, b, clip.2, clip.3),
-        (clip.0, t, l, b),
-        (r, t, clip.2, b),
-    ] {
-        if piece.0 < piece.2 && piece.1 < piece.3 {
-            p.restore(piece);
-            form.draw(p, pal, window, caret_on);
-        }
+    for piece in popup_shadow::outside(clip, inside) {
+        p.restore(piece);
+        form.draw(p, pal, window, caret_on);
     }
     // The first draw places the picker again. On resize or layout changes, the old
     // interior may now contain visible shadow, so finish that frame at the original scale.

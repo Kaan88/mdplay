@@ -32,6 +32,7 @@ mod panes;
 mod pledit;
 mod plhead;
 mod pltabs;
+mod popup_shadow;
 mod rowdrag;
 mod seek;
 mod status;
@@ -2154,16 +2155,17 @@ impl App {
         // strength. The toolkit overlays below read the scale, including the edit menus
         // drawn internally by the palette and Look form.
         shadow.set(self.toolkit_shadow);
+        let window = Rect::new(0.0, 0.0, w, h);
         if let Some(open) = self.palette.as_mut() {
-            open.palette.draw(
+            open.paint(
                 &mut p,
                 &skin.menu_pal,
-                Rect::new(0.0, 0.0, w, h),
+                window,
                 caption_h,
                 caret_on,
+                (shadow, self.toolkit_shadow),
             );
         }
-        let window = Rect::new(0.0, 0.0, w, h);
         if let Some(f) = &mut self.look_form {
             lookform::paint_form(
                 f,
@@ -2175,17 +2177,38 @@ impl App {
                 self.toolkit_shadow,
             );
             if let Some(menu) = &mut self.look_text_menu {
-                menu.draw_in(&mut p, &skin.menu_pal, window);
+                popup_shadow::draw_menu(
+                    menu,
+                    &mut p,
+                    &skin.menu_pal,
+                    window,
+                    shadow,
+                    self.toolkit_shadow,
+                );
             }
         } else if self.palette.is_none()
             && let Some(r) = &mut self.rename
         {
-            r.input.draw_menu(&mut p, &skin.menu_pal, window);
+            popup_shadow::draw_field_menu(
+                &mut r.input,
+                &mut p,
+                &skin.menu_pal,
+                window,
+                shadow,
+                self.toolkit_shadow,
+            );
         } else if self.palette.is_none()
             && let Some(f) = &mut self.lays.field
         {
             // A saved layout's name field's edit menu (D-070).
-            f.input.draw_menu(&mut p, &skin.menu_pal, window);
+            popup_shadow::draw_field_menu(
+                &mut f.input,
+                &mut p,
+                &skin.menu_pal,
+                window,
+                shadow,
+                self.toolkit_shadow,
+            );
         }
         // A tooltip over everything (D-064); it never shows with a popup or dialog open, and one
         // still fading out goes at once when one opens (D-133).

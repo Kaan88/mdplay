@@ -285,7 +285,11 @@ prototype.
   into disjoint areas and skips shadow blending inside the opaque part of the picker.
   The border, rounded ends, and surrounding shadow use the normal toolkit path. If the
   picker moves during layout, the exposed area gets the normal shadow for that frame
-  (D-170).
+  (D-170). Text-field edit menus and the command palette use the toolkit's fast
+  full-strength shadow on the visible strips. mdplay interpolates those pixels toward
+  the original background and lets the toolkit draw the card contents with shadows
+  disabled. When the palette's edit menu overlaps the card, its bounds are redrawn from
+  the original backing pixels with both shadows in toolkit order (D-171).
 - **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
   ☰ menu, the playlist's cascade and the layout menu alike, with the shared soft shadow on
   (`soft_shadow`, the prototype's popup shadow, D-026) and 11 px separators; their labels are 13 px

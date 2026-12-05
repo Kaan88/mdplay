@@ -23,6 +23,54 @@ pub(super) struct PaletteOpen {
     held: bool,
 }
 
+impl PaletteOpen {
+    pub(super) fn paint(
+        &mut self,
+        p: &mut Painter,
+        pal: &Palette,
+        window: Rect,
+        title_h: f32,
+        caret_on: bool,
+        scale: (&theme::ShadowScale, f32),
+    ) {
+        let (shadow, strength) = scale;
+        let palette = &mut self.palette;
+        if !popup_shadow::fractional(strength) {
+            palette.draw(p, pal, window, title_h, caret_on);
+            return;
+        }
+        let card = palette.layout(window, title_h);
+        let edit = if palette.edit_menu_open() {
+            // The toolkit draws the query's edit menu internally. Place it without writing
+            // pixels so we can save its background even on its first frame or after resize.
+            let clip = p.clip(Rect::default());
+            palette.draw(p, pal, window, title_h, caret_on);
+            p.restore(clip);
+            let Some(bounds) = palette.edit_menu_bounds() else {
+                palette.draw(p, pal, window, title_h, caret_on);
+                return;
+            };
+            Some((bounds, p.snapshot(bounds)))
+        } else {
+            None
+        };
+
+        // Matches the toolkit palette's frame and stock shadow.
+        let mut look = menu::Look::ROUNDED;
+        look.radius = 10.0;
+        popup_shadow::draw_card(p, card, look, pal.dark, shadow, strength, |p| {
+            palette.draw(p, pal, window, title_h, caret_on);
+        });
+        if let Some((bounds, under)) = edit {
+            // Redraw the overlapping part with both shadows in their original order.
+            let clip = p.clip(bounds);
+            under.restore(p.bmp);
+            palette.draw(p, pal, window, title_h, caret_on);
+            p.restore(clip);
+        }
+    }
+}
+
 /// Between a command's menus and its name, in its label.
 pub(super) const PATH_SEP: &str = " › ";
 /// What a checked command shows in its hint.

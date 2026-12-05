@@ -3844,3 +3844,19 @@ Remove the workaround when the toolkit's `flyout::draw_card` calls its existing
 `Painter::shadow_under_frame(r, RADIUS, pal.dark, 1.0)` before `frame`. That
 operation preserves the visible pixels while avoiding the same work inside the
 toolkit, with a single form pass.
+
+## D-171. Blend the stock shadow once around edit menus and the command palette
+
+**2026-12-05.** Extends D-170. The palette already skips the covered interior,
+but the fractional shadow still evaluates the ten rounded boxes at every visible
+pixel. mdplay draws the toolkit's unscaled shadow in strips around the opaque
+interior, then interpolates the RGB result with the saved backing pixels using
+the same rounding as the fractional toolkit path. The toolkit draws the content
+above it with its shadow disabled. The palette's own edit menu is private to the
+widget, so its bounds use the normal toolkit draw on the original backing pixels.
+No buffers are retained across paints. The tooltip stays on the stock path.
+
+The off-screen test compares the two draws with mixed RGB and alpha, an offset,
+clipping and fractional DPI. The 121-frame overlay benchmark gates the 150% p95.
+Remove the app compositing when the toolkit's covered shadow draw has a fast
+fractional blend and the stock menu card uses it before the frame.

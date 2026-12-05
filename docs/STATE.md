@@ -28,7 +28,9 @@ and [DECISIONS.md](DECISIONS.md) records its decisions.
 - The Look form sets schemes, accent, corners, shadows, motion, caption,
   backdrop, toolbar and status text. Shadows reach the colour picker, field
   menus, palette and tips (D-166). The picker skips the shadow work underneath
-  its opaque fill at fractional strengths (D-170). The mockup uses separate
+  its opaque fill at fractional strengths (D-170). Field edit menus and the
+  command palette also skip covered work and use the toolkit's full-strength
+  shadow to compose the visible strips (D-171). The mockup uses separate
   style presets and the toolkit's default overlay shadow scale.
 - Cards retain backdrop coverage through shadowed and partially covered
   corner pixels. The layout-editing banner stays opaque, and a frosted
@@ -87,6 +89,9 @@ measurements remain in D-151 to D-156.
 
 ## Open items
 
+- Remove the picker workaround when toolkit `flyout::draw_card` calls
+  `shadow_under_frame` before `frame`. The menu card can use the same helper.
+  A faster fractional blend within that helper also benefits the palette.
 - Latch scrollbar cancellation when capture or focus is lost during a re-entrant host call.
 - Record the scrollbar deadline as armed after `SetTimer` succeeds.
 - Set the neutral shadow multiplier before the visualizer-only paint returns early.
