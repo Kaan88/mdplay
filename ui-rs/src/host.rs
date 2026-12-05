@@ -55,9 +55,11 @@ unsafe extern "C" {
     fn mdp_host_pl_select_mod(first: i32, count: i32, mode: i32, focus: i32);
     fn mdp_host_pl_remove(crop: i32) -> i32;
     fn mdp_host_pl_copy(cut: i32) -> i32;
-    // Rows dragged out of mdplay (D-180).
+    // Rows dragged out of mdplay (D-200).
     fn mdp_host_pl_drag_begin(obj: *mut *mut c_void, effects: *mut u32) -> i32;
     fn mdp_host_pl_drag_done(moved: i32) -> i32;
+    fn mdp_host_pl_drop_native_probe(obj: *mut c_void) -> i32;
+    fn mdp_host_pl_drop_native(obj: *mut c_void, to: i32) -> i32;
     fn mdp_host_pl_can_paste() -> i32;
     fn mdp_host_pl_paste() -> i32;
     fn mdp_host_pl_undo(redo: i32) -> i32;
@@ -963,7 +965,7 @@ pub fn pl_copy(cut: bool) -> Edited {
 }
 
 /// foobar2000's own data object of the active playlist's selection, for a drag out of mdplay
-/// (D-180), and the drop effects the drag may offer (OLE's `DROPEFFECT` bits). The shim keeps the
+/// (D-200), and the drop effects the drag may offer (OLE's `DROPEFFECT` bits). The shim keeps the
 /// object, and the items and their places, until [`pl_drag_done`]. None with nothing selected or
 /// on an error.
 pub fn pl_drag_begin() -> Option<(*mut c_void, u32)> {
@@ -973,11 +975,20 @@ pub fn pl_drag_begin() -> Option<(*mut c_void, u32)> {
     (r == 1 && !obj.is_null() && effects != 0).then_some((obj, effects))
 }
 
-/// The drag out ended (D-180). `moved`: its target moved the items, so those still where they were
-/// leave their playlist, one undo step. Done when some were removed, Nothing when none (or not
-/// `moved`), Locked when the playlist now refuses it. The shim forgets the drag either way.
+/// Completes the outgoing drag. The shim removes a successful move's captured selection from an
+/// unchanged source playlist as one undo step and releases its data object in every case.
 pub fn pl_drag_done(moved: bool) -> Edited {
     edited(unsafe { mdp_host_pl_drag_done(i32::from(moved)) })
+}
+
+/// `obj` is a live IDataObject borrowed from OLE for this call.
+pub unsafe fn pl_drop_native_probe(obj: *mut c_void) -> bool {
+    unsafe { mdp_host_pl_drop_native_probe(obj) == 1 }
+}
+
+/// `obj` is a live native foobar2000 IDataObject borrowed from OLE for this call.
+pub unsafe fn pl_drop_native(obj: *mut c_void, to: usize) -> bool {
+    unsafe { mdp_host_pl_drop_native(obj, i32::try_from(to).unwrap_or(-1)) == 1 }
 }
 
 /// Whether the clipboard holds something foobar2000 can paste as items.
@@ -1757,10 +1768,11 @@ pub mod fake {
         /// Run (outside the fake's own borrow) whenever the clipboard is asked about: a test's
         /// probe of where the read happens.
         pub on_can_paste: Option<fn()>,
-        /// The effects a drag out offers (D-180); 0 is read as copy and move.
+        /// The effects a drag out offers (D-200); 0 is read as copy and move.
         pub drag_effects: u32,
         /// A drag out has begun and not ended: the selected items' titles it carries.
         pub dragged: Option<Vec<String>>,
+        pub native_drop: bool,
     }
 
     impl Host {
@@ -3077,6 +3089,15 @@ pub mod fake {
                 return 0;
             }
             h.pl_remove(false)
+        })
+    }
+    pub unsafe fn mdp_host_pl_drop_native_probe(obj: *mut c_void) -> i32 {
+        i32::from(!obj.is_null() && with(|h| h.native_drop))
+    }
+    pub unsafe fn mdp_host_pl_drop_native(obj: *mut c_void, to: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_drop_native {to}"));
+            i32::from(!obj.is_null() && h.native_drop && !h.pl_locked)
         })
     }
     pub unsafe fn mdp_host_pl_copy(cut: i32) -> i32 {

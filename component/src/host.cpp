@@ -6,6 +6,7 @@
 #include "dui.h"
 #include "vis.h"
 #include "shim_guards.h"
+#include <shlobj.h>
 #include <shobjidl.h>
 #include "status_totals.h"
 #include "titleformat_cache.h"
@@ -972,15 +973,28 @@ MDP_CATCH(-2)
 }
 
 extern "C++" {
-// The drag out of mdplay under way (D-180): its data object, and the items it carries with their
+// The drag out of mdplay under way (D-200): its data object, and the items it carries with their
 // places in the playlist (by GUID) they came from, for a move's removal. One at a time, main thread.
 struct drag_out {
 	pfc::com_ptr_t<IDataObject> obj;
 	GUID playlist = {};
+	bool origin_unchanged = true;
 	std::vector<size_t> at;
 	std::vector<metadb_handle_ptr> items;
 };
 static drag_out g_drag;
+
+// A duplicate of a dragged handle could occupy the same index after an edit. Do not remove
+// by index after any structural change to the source playlist, even if the handles still match.
+static void drag_origin_changed(t_size pl) noexcept {
+	if (g_drag.obj.is_empty() || !g_drag.origin_unchanged) return;
+	try {
+		if (playlist_manager_v5::get()->find_playlist_by_guid(g_drag.playlist) == pl)
+			g_drag.origin_unchanged = false;
+	} catch (...) {
+		g_drag.origin_unchanged = false;
+	}
+}
 
 // Whether a plain drop of `obj` is asked for a copy (CFSTR_PREFERREDDROPEFFECT), already or once
 // told: Explorer reads it, and without it a drop on the drive the files are on would move them.
@@ -1005,6 +1019,9 @@ static bool prefers_copy(IDataObject* obj) {
 	if (DWORD* v = static_cast<DWORD*>(GlobalLock(mem))) {
 		*v = DROPEFFECT_COPY;
 		GlobalUnlock(mem);
+	} else {
+		GlobalFree(mem);
+		return false;
 	}
 	STGMEDIUM set = {};
 	set.tymed = TYMED_HGLOBAL;
@@ -1031,7 +1048,7 @@ int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects) { MDP_TRY
 	if (!obj || !effects) return -2;
 	*obj = nullptr;
 	*effects = 0;
-	g_drag = drag_out{};
+	if (g_drag.obj.is_valid()) return -2;
 	auto pm = playlist_manager::get();
 	const t_size pl = pm->get_active_playlist();
 	if (pl == pfc::infinite_size) return 0;
@@ -1048,12 +1065,12 @@ int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects) { MDP_TRY
 		items.add_item(h);
 	}
 	if (items.get_count() == 0) return 0;
+	d.playlist = playlist_manager_v5::get()->playlist_get_guid(pl);
 	d.obj = ole_interaction::get()->create_dataobject(items);
 	if (d.obj.is_empty()) return -2;
 	uint32_t fx = DROPEFFECT_COPY;
 	if (!(pm->playlist_lock_get_filter_mask(pl) & playlist_lock::filter_remove) && prefers_copy(d.obj.get_ptr()))
 		fx |= DROPEFFECT_MOVE;
-	d.playlist = playlist_manager_v5::get()->playlist_get_guid(pl);
 	g_drag = std::move(d);
 	*obj = g_drag.obj.get_ptr();
 	*effects = fx;
@@ -1064,17 +1081,40 @@ MDP_CATCH(-2)
 int32_t mdp_host_pl_drag_done(int32_t moved) { MDP_TRY
 	drag_out d = std::move(g_drag);
 	g_drag = drag_out{};
-	if (!moved) return 0;
+	if (!moved || d.obj.is_empty()) return 0;
 	auto pm = playlist_manager::get();
 	const t_size pl = playlist_manager_v5::get()->find_playlist_by_guid(d.playlist);
-	const int32_t r = remove_dragged(*pm, pl, pfc::infinite_size, d.at, d.items,
+	return remove_dragged(*pm, pl, pfc::infinite_size, d.origin_unchanged, d.at, d.items,
 		playlist_lock::filter_remove, [&](t_size p, const std::vector<uint8_t>& mask) {
 			pfc::bit_array_bittable bits(mask.size());
 			for (size_t i = 0; i < mask.size(); ++i) bits.set(i, mask[i] != 0);
-			pm->playlist_remove_items(p, bits);
+			pm->playlist_undo_backup(p);
+			return pm->playlist_remove_items(p, bits);
 		});
-	return r > 0 ? 1 : r;
 MDP_CATCH(-2)
+}
+
+int32_t mdp_host_pl_drop_native_probe(void* obj) { MDP_TRY
+	if (!obj) return 0;
+	pfc::com_ptr_t<IDataObject> data(static_cast<IDataObject*>(obj));
+	DWORD effect = 0;
+	bool native = false;
+	return SUCCEEDED(ole_interaction::get()->check_dataobject(data, effect, native)) && native ? 1 : 0;
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_pl_drop_native(void* obj, int32_t to) { MDP_TRY
+	if (!obj) return 0;
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size || (pm->playlist_lock_get_filter_mask(pl) & playlist_lock::filter_add)) return 0;
+	const GUID target = playlist_manager_v5::get()->playlist_get_guid(pl);
+	const t_size base = to < 0 ? pfc::infinite_size : static_cast<t_size>(to);
+	playlist_incoming_item_filter_v2::get()->process_dropped_files_async(
+		static_cast<IDataObject*>(obj), playlist_incoming_item_filter_v2::op_flag_delay_ui,
+		core_api::get_main_window(), insert_notify(target, base));
+	return 1;
+MDP_CATCH(0)
 }
 
 int32_t mdp_host_pl_can_paste(void) { MDP_TRY
@@ -2045,15 +2085,28 @@ namespace {
 		mdplay_playlists_callback() : playlist_callback_impl_base(
 			flag_on_playlist_activate | flag_on_playlist_created | flag_on_playlists_reorder |
 			flag_on_playlists_removed | flag_on_playlist_renamed | flag_on_playlist_locked |
-			flag_on_items_added | flag_on_items_removed) {}
+			flag_on_items_added | flag_on_items_removed | flag_on_items_reordered | flag_on_items_replaced) {}
 		void on_playlist_activate(t_size, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
 		void on_playlist_created(t_size, const char*, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
 		void on_playlists_reorder(const t_size*, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
-		void on_playlists_removed(const bit_array&, t_size, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
+		void on_playlists_removed(const bit_array&, t_size, t_size) override {
+			drag_origin_changed(pfc::infinite_size);
+			mdp_ui_event(MDP_EV_PLAYLISTS, 0);
+		}
 		void on_playlist_renamed(t_size, const char*, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
 		void on_playlist_locked(t_size, bool) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
-		void on_items_added(t_size, t_size, metadb_handle_list_cref, const bit_array&) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
-		void on_items_removed(t_size, const bit_array&, t_size, t_size) override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
+		void on_items_added(t_size pl, t_size, metadb_handle_list_cref, const bit_array&) override {
+			drag_origin_changed(pl);
+			mdp_ui_event(MDP_EV_PLAYLISTS, 0);
+		}
+		void on_items_removed(t_size pl, const bit_array&, t_size, t_size) override {
+			drag_origin_changed(pl);
+			mdp_ui_event(MDP_EV_PLAYLISTS, 0);
+		}
+		void on_items_reordered(t_size pl, const t_size*, t_size) override { drag_origin_changed(pl); }
+		void on_items_replaced(t_size pl, const bit_array&, const pfc::list_base_const_t<t_on_items_replaced_entry>&) override {
+			drag_origin_changed(pl);
+		}
 	};
 
 	class mdplay_initquit : public initquit {

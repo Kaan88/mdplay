@@ -1106,19 +1106,39 @@ with `op_flag_delay_ui`; its completion, inside its own try, finds the playlist 
 it is locked against adds, inserts there (clamped to its length) with an undo backup, the items
 selected and the first focused.
 
+**Rows dragged out** (D-200, D-201; `win/drag_out.rs`). A moving row drag that leaves the
+mdplay surface hands off to `DoDragDrop`. A hosted child window can also be a destination.
+The shim exports the selected tracks through `ole_interaction::create_dataobject`. It offers
+Copy and offers Move only when the source permits removal and the object accepts a Copy
+preference for ordinary Explorer drops. A target must return a successful, unambiguous Move
+before the shim can remove the captured rows. The shim rechecks the source playlist by GUID,
+the positions and handles of all the captured rows, and the lock. A structural edit to the
+source invalidates the snapshot, including edits that leave identical duplicate handles at
+the same positions.
+
+During OLE's main-thread message loop, mdplay leaves the Rust app unborrowed. The source's
+callbacks and the modal driver catch panics. The modal scope owns cleanup of the source,
+the borrowed host data object and the held press. Escape, a refused drop and errors end the
+press without a playlist edit. A handback over mdplay uses the pointer position from the
+source and restores capture only if the drag still exists and the button remains held.
+The off-screen testbed bypasses the native OLE source loop, which reads physical pointer and
+keyboard state. Headless tests deliver simulated OLE outcomes and re-entrant messages.
+
 **A file drag over the window** (D-051; the same `ui/rowdrag.rs`). Windows tells a window nothing
 of a drag over it until the drop (`WM_DROPFILES`) unless the window is OLE's drop target, so
 `create` makes it one: `OleInitialize` (foobar2000's own usually did it already, which answers
 S_FALSE and raises this thread's count as much as S_OK does, so `destroy` undoes one count for
 the call), and `RegisterDragDrop` with a hand-written `IDropTarget` in `win.rs`, whose own
 reference goes back once OLE holds one -- those two calls are all that app start gained. The
-target decides nothing but the effect. `DragEnter`/`DragOver` ask the data object for `CF_HDROP`
-and send the point to the window as `WM_DROP_OVER`; `DragLeave` sends
+target probes foobar2000's native formats through `ole_interaction::check_dataobject`, with
+`CF_HDROP` for filesystem drops, and sends the point to the window as `WM_DROP_OVER`; `DragLeave` sends
 `WM_DROP_LEAVE`; `Drop` reads the names as `WM_DROPFILES`'s are (strict UTF-16, the medium released
 at once) and sends `WM_DROP_FILES`. All of it is on the thread that owns the window, inside the
 message loop the drag is running: foobar2000's own for a drag from Explorer, a hosted element's
 when the drag started there, or a popup's. Each call runs under `catch_unwind` (D-007). OLE is
-told Copy only when the data object offers `CF_HDROP`, the source allows a copy, and the app would
+Native data goes through `playlist_incoming_item_filter_v2::process_dropped_files_async`,
+preserving foobar2000 track and subsong identity. OLE is
+told Copy only when the data object offers native items or `CF_HDROP`, the source allows a copy, and the app would
 take the drop (the Look dialog, the palette and Layout Editing Mode refuse it), so the pointer's
 cursor and the marker agree; an Enter or Over that answers `DROPEFFECT_NONE` sends the leave too, so
 a marker an earlier moment of the drag showed never outlives a refusal, and a `Drop` that read no
@@ -1162,7 +1182,8 @@ reason. A rename is committed when another playlist made active scrolls the stri
 outside its visible part (`shown`) is not the field's. `MDP_EV_PLAYLISTS` runs it
 alone; other events through `refresh`. Input: `pls_mouse_down` (activate, start a press), `pls_drag_move`
 (the gap inside the strip or the list, filtered by `move_to`; never started while the view's
-`reorder_locked` is on, D-080), `pls_release` (`PlsMove`),
+`reorder_locked` is on, D-080), `pls_release` (`PlsMove` at the button-up position if reordering
+is still unlocked, D-202),
 `middle_down`/`middle_up` (`PlsRemove` on the same playlist), `pls_double_click` (rename, or
 create on the empty part), `pls_wheel`, `pls_right_down`/`pls_right_up` and `open_pls_menu`
 (queues `PlsMenu`; the menu itself is below), `run_pls_menu`. The rename (`Rename`: the index, the field, its shared `FieldInput`

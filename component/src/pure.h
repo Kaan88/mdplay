@@ -326,31 +326,21 @@ int32_t remove_selected(Playlist& pm, size_t no_playlist, bool crop, uint32_t re
     return 1;
 }
 
-// After a drag out of mdplay that its target moved (DROPEFFECT_MOVE, D-180): the items the drag
-// carried leave the playlist they came from, as Default UI's list takes them out on a move. Only
-// those still at their places go (`at[k]` still holds `items[k]`): an item moved, removed or
-// replaced while the drag ran is left alone. `pl` is that playlist found again by its GUID (`none`
-// when it is gone). Answers 0 with nothing to remove; -1 when the playlist now refuses removals
-// (`remove_mask` in its lock), before anything changes (no undo step); else one undo step, then
-// `remove(pl, mask)` with one byte per item (1: remove), and the count removed.
+// A successful OLE move removes its rows only if the source still exists, its contents were not
+// edited during the drag, and all the captured handles still match. `remove` backs up the playlist
+// and applies the complete mask. Returns 1 on success, 0 for a stale source, or -1 on refusal.
 template<class Playlist, class Handle, class Remove>
-int32_t remove_dragged(Playlist& pm, size_t pl, size_t none, const std::vector<size_t>& at,
+int32_t remove_dragged(Playlist& pm, size_t pl, size_t none, bool unchanged, const std::vector<size_t>& at,
         const std::vector<Handle>& items, uint32_t remove_mask, Remove remove) {
-    if (pl == none || at.size() != items.size()) return 0;
+    if (!unchanged || pl == none || at.empty() || at.size() != items.size()) return 0;
+    if (pm.playlist_lock_get_filter_mask(pl) & remove_mask) return -1;
     const size_t n = pm.playlist_get_item_count(pl);
     std::vector<uint8_t> mask(n, 0);
-    int32_t k = 0;
     for (size_t i = 0; i < at.size(); ++i) {
-        if (at[i] < n && !mask[at[i]] && pm.playlist_get_item_handle(pl, at[i]) == items[i]) {
-            mask[at[i]] = 1;
-            ++k;
-        }
+        if (at[i] >= n || mask[at[i]] || pm.playlist_get_item_handle(pl, at[i]) != items[i]) return 0;
+        mask[at[i]] = 1;
     }
-    if (k == 0) return 0;
-    if (pm.playlist_lock_get_filter_mask(pl) & remove_mask) return -1;
-    pm.playlist_undo_backup(pl);
-    remove(pl, mask);
-    return k;
+    return remove(pl, mask) ? 1 : -1;
 }
 
 // Where a paste goes in a playlist of n items: after the focused item, at the end with no focus

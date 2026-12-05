@@ -1,6 +1,6 @@
 # State
 
-`mdplay-shadowscroll` includes `main` at `885bb13`. The x64 foobar2000 UI
+`mdplay-rowdrag` includes `main` at `84e67b1`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -15,6 +15,12 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
   names have undo and redo (D-157). Accepting an unchanged automatic tab title
   leaves it automatic, clears errors and accepts long host titles (D-161/D-164).
+- Row drags can leave mdplay through foobar2000's native OLE data object.
+  A successful Move removes the captured rows only from a still-valid source
+  playlist. Escape or a failed drop clears the press. The native drop target
+  also accepts foobar2000 track data as a copy (D-200/D-201). A tab reorder uses
+  the release point and honours the lock. Middle click closes a tab and double
+  click on the empty strip creates a playlist (D-202).
 - The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
   repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
   changes. Wheel or keyboard navigation disarms the repeat. A row update
@@ -50,19 +56,33 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 ## Verification and budgets
 
 Both Rust workspaces passed formatting, release Clippy with warnings denied,
-and release tests (1,339 UI and 357 mockup). Shim, package build and import
-checks passed. All 275 shots match `c5a989f` pixel for pixel, and all 273 shots
-shared with the pre-merge branch still match.
-Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
-differences are overlay shadows. Five new shots cover Shadows at zero and
-scrollbar hover and repeat.
+and release tests (1,362 UI and 357 mockup). The shim, package build and import
+checks passed. The 275 shared shots match `84e67b1` byte for byte. The new
+`playlist-drag-out` shot shows the selected tracks with the internal insertion
+marker cleared during the OLE handoff.
 
-At 150% DPI and default Shadows, four separate 121-frame edit-menu runs gave
-5.63, 6.05, 5.79 and 5.69 ms p95. The slowest frame took 7.20 ms (D-178).
-The palette measured 4.04 ms median and 4.51 ms p95 at the merge (D-176).
-Separate real-draw tests cover the optimized edit-menu and palette paths
-(D-177). The 100,000-track shot fixture measured at most 2.45 ms for paging
-and 2.11 ms for dragging at 150% DPI on the merge.
+On the off-screen foobar2000 2.26.3 testbed, posted gestures created a third
+playlist by double-click, moved the first tab to the end, and closed a tab by
+middle click. A posted Escape cancelled a local row drag after it crossed the
+client edge. The OLE source loop is bypassed off-screen. The headless tests
+cover re-entrant input, cancellation, panic, failed and ambiguous effects,
+successful Move and Copy, and handing a drag back to mdplay.
+The release-point, cancellation, native-drop and tab-gesture regressions failed
+with their safeguards reverted. The shim likewise caught a reverted stale-source
+guard, and a separate probe caught a button release during recapture.
+
+Against `84e67b1`, the 15-second matched testbed run measured shim `ui_init`
+at 40.75 ms before and 46.47 ms after, excluding first paint. Stopped private
+memory was 13.0/12.7 MiB. Stopped, paused and stopped-minimized CPU time stayed
+at 0 ms. Warm row-drag paint was 1.15/1.03 ms and tab-reorder paint was
+1.09/1.36 ms. The new outgoing state painted in 1.01 ms, before the GDI blit.
+Fresh empty testbeds measured 20.54/21.83 ms shim init, 12.52/12.47 MiB
+private memory and 0/0 ms CPU over 60 seconds stopped.
+
+At 150% DPI, edit menus measured 5.63–6.05 ms p95 across four 121-frame runs,
+with a 7.20 ms maximum (D-178). The palette measured 4.04 ms median and 4.51 ms
+p95 (D-176). Drawing tests cover both paths (D-177). The 100,000-track fixture
+reached 2.45 ms for paging and 2.11 ms for dragging at 150% DPI.
 
 The earlier visualizer testbed runs covered same-file gapless repeat, seek,
 restart, Null Output reopen, tap removal and re-add, pause and tab return with
@@ -91,8 +111,7 @@ Private memory was 15.64 and 15.61 MiB respectively. The posted paging and drag
 probe measured 206.29 ms to the first repeat and 61.32–64.37 ms thereafter.
 Paging and drag paints peaked at 1.88 ms and 1.53 ms. Posted minimize and hide
 messages cleared the held repeat. Both testbed runs closed cleanly.
-The overlay optimization runs on existing paints with a popup open and retains
-no extra buffers. D-151 to D-156 record toolkit and tray checks.
+D-151 to D-156 record toolkit and tray checks.
 
 ## Open items
 
@@ -123,6 +142,8 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.
-- Column editing, group collapse, external row dragging, nested splits in
-  tabs, repeat hosted elements and empty elements remain open. Locked playlists
-  and native playlist dialogs retain the gaps in D-080 to D-088.
+- Verify the physical OLE drag to Explorer, another program and a separate
+  playlist window, including cursor feedback and cancellation inside native OLE.
+- Column editing, group collapse, nested splits in tabs, repeat hosted elements
+  and empty elements remain open. Locked playlists and native playlist dialogs
+  retain the gaps in D-080 to D-088.

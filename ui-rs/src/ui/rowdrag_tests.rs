@@ -839,7 +839,7 @@ fn the_marker_stays_right_of_the_covers_and_inside_the_view() {
     )));
 }
 
-// ---- rows dragged out of the window (D-180) ----
+// ---- rows dragged out of the window (D-200) ----
 
 /// A drag of item 2 started (past the start distance), not yet out.
 fn started(a: &mut App) {
@@ -913,30 +913,21 @@ fn a_drag_back_and_let_go_on_another_tab_copies_the_rows_there() {
 }
 
 #[test]
-fn a_drag_dropped_or_cancelled_out_there_ends_and_a_failed_one_stays_inside() {
+fn an_external_drop_cancellation_or_failure_ends_the_row_press() {
     for end in [
         DragOutEnd::Dropped { moved: true },
         DragOutEnd::Dropped { moved: false },
         DragOutEnd::Cancelled,
+        DragOutEnd::Failed,
     ] {
         let mut a = drag_app(10);
         started(&mut a);
         assert!(a.row_drag_leaving());
         a.row_drag_out_end(end);
         assert!(a.row_drag.is_none(), "{end:?}");
+        assert_eq!(a.pressed, Hit::None, "{end:?}");
         assert_eq!(queued(&a), ["PlSelect(2)"], "{end:?}");
     }
-    let mut a = drag_app(10);
-    started(&mut a);
-    assert!(a.row_drag_leaving());
-    a.row_drag_out_end(DragOutEnd::Failed);
-    assert!(a.row_dragging() && !a.row_drag_out());
-    // It is not tried again, and the window's own drag still drops in the view.
-    assert!(!a.row_drag_leaving());
-    let t = at_row(&a, 6, 0.75);
-    a.mouse_move(t.0, t.1, true);
-    a.mouse_up(t.0, t.1);
-    assert_eq!(queued(&a), ["PlSelect(2)", "PlMove(7)"]);
 }
 
 #[test]

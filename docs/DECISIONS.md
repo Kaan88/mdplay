@@ -4030,3 +4030,41 @@ at 150% DPI and 60% Shadows. The p95 results were 5.63, 6.05, 5.79 and 5.69 ms.
 The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
+
+## D-200. Exchange dragged playlist rows through foobar2000's OLE data object
+
+**2026-12-06.** Extends D-036 and D-051. A started row drag that crosses mdplay's
+client surface becomes a `DoDragDrop` source. The shim builds its data object
+with `ole_interaction::create_dataobject`, the SDK path used for copied tracks.
+The source offers Copy and offers Move when the playlist permits removal and
+the object can advertise Copy as the preferred shell effect. mdplay's OLE
+target recognizes native foobar2000 data through `ole_interaction` and routes
+it through `process_dropped_files_async`; it accepts Copy. Ordinary file and
+folder drops keep the `CF_HDROP` route. Both use the playlist's insertion point.
+
+Removal requires `DRAGDROP_S_DROP` and an unambiguous offered Move. The shim
+looks up the source playlist's GUID, checks that its content has not changed,
+checks every dragged handle at its captured index, and rechecks the lock.
+It backs up and removes the whole set in one operation. Structural callbacks
+invalidate the snapshot even when an identical duplicate takes an old index.
+
+## D-201. Own the outgoing modal drag and release the held press
+
+**2026-12-06.** Applies D-007 to the OLE source and driver. The driver keeps the
+Rust app unborrowed while OLE pumps the main thread. The scope releases mdplay's
+capture before entering OLE and owns the data object and drop-source references
+through the result. Source-window pointer and keyboard messages cannot start a
+second press during the loop. Escape cancels, and a refused drop, error, or panic
+clears the held press and its marker without an edit. Returning over the source
+window hands back to its own drag at the current point when it is still valid.
+Only a held handback reacquires capture. The window checks the corresponding
+physical button both before and after it requests capture. Off-screen tests bypass the native
+source loop and simulate OLE results and re-entrant messages without a pointer.
+
+## D-202. Use the release point when a playlist tab is dropped
+
+**2026-12-06.** Refines D-037 and D-080. A started tab or manager-row drag
+recomputes its insertion gap at button-up, including when the pointer left the
+strip after its last move message. The release honours the reordering lock at
+that moment. Middle-button release on the pressed tab removes its playlist.
+A double click on the empty strip creates and activates a playlist at the end.

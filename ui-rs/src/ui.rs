@@ -2991,7 +2991,7 @@ impl App {
             self.pressed = Hit::None;
             return;
         }
-        if self.pls_release() {
+        if self.pls_release(x, y) {
             self.pressed = Hit::None;
             return;
         }

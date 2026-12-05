@@ -1,4 +1,4 @@
-//! Rows dragged out of mdplay (D-180): a row drag (D-036) whose pointer leaves mdplay's own surface
+//! Rows dragged out of mdplay (D-200): a row drag (D-036) whose pointer leaves mdplay's own surface
 //! goes on as OLE's `DoDragDrop`, with foobar2000's own data object of the selection (the shim's,
 //! as the clipboard's copy), so Explorer, other programs and other windows take it as they take
 //! one from Default UI's list. Inside the window the drag stays mdplay's captured one, with its
@@ -12,8 +12,9 @@
 //! `catch_unwind` (D-007).
 
 use super::{
-    E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_POINTER, IID_IUNKNOWN, S_OK, guarded, offscreen,
-    run_actions, same_guid, sync_cursor, sync_window, with_app,
+    E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_POINTER, IID_IUNKNOWN, NC_TRACKING, S_OK, TEST_DOWN,
+    TRACKING, WM_MOUSELEAVE, WM_NCMOUSELEAVE, guarded, offscreen, run_actions, same_guid,
+    sync_window, with_app,
 };
 use crate::host::{self, Edited};
 use crate::ui::DragOutEnd;
@@ -23,13 +24,20 @@ use windows_sys::Win32::Foundation::{
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINT, RECT,
 };
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetCapture, VK_LBUTTON};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, WindowFromPoint};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetCursorPos, GetSystemMetrics, IsWindow, SM_SWAPBUTTON, WM_CANCELMODE,
+    WM_CLOSE, WM_CONTEXTMENU, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_MOUSEFIRST, WM_MOUSELAST,
+    WM_NCDESTROY, WM_NCMOUSEMOVE, WM_NCXBUTTONDBLCLK, WindowFromPoint,
+};
 use windows_sys::core::{GUID, HRESULT};
 
 const DROPEFFECT_NONE: u32 = 0;
 const DROPEFFECT_COPY: u32 = 1;
 const DROPEFFECT_MOVE: u32 = 2;
+const DROPEFFECT_SCROLL: u32 = 0x8000_0000;
 /// `MK_LBUTTON` and `MK_RBUTTON` in OLE's key state.
 const MK_LBUTTON: u32 = 1;
 const MK_RBUTTON: u32 = 2;
@@ -45,12 +53,57 @@ const IID_IDROPSOURCE: GUID = GUID {
 thread_local! {
     /// A drag out is running (inside `DoDragDrop`): the capture OLE takes ends no drag, and the
     /// window's own drop target refuses the drag (its files are mdplay's own rows).
-    static OUT: Cell<bool> = const { Cell::new(false) };
+    static OUT: Cell<Option<HWND>> = const { Cell::new(None) };
+    static CANCEL: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether a drag out is running now.
 pub(super) fn running() -> bool {
-    OUT.get()
+    OUT.get().is_some()
+}
+
+/// Messages dispatched to the source window by the modal loop cannot start another press or
+/// invoke a shortcut. Paints and host events can still be dispatched while no App is borrowed.
+pub(super) fn intercept(hwnd: HWND, msg: u32, wp: usize) -> bool {
+    if OUT.get() != Some(hwnd) {
+        return false;
+    }
+    if (msg == WM_KEYDOWN && wp == usize::from(VK_ESCAPE))
+        || matches!(msg, WM_CANCELMODE | WM_CLOSE | WM_NCDESTROY)
+    {
+        CANCEL.set(true);
+    }
+    match msg {
+        WM_MOUSELEAVE => TRACKING.set(false),
+        WM_NCMOUSELEAVE => NC_TRACKING.set(false),
+        _ => {}
+    }
+    matches!(
+        msg,
+        WM_KEYFIRST..=WM_KEYLAST
+            | WM_MOUSEFIRST..=WM_MOUSELAST
+            | WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK
+            | WM_MOUSELEAVE
+            | WM_NCMOUSELEAVE
+            | WM_CONTEXTMENU
+    )
+}
+
+struct Modal;
+
+impl Modal {
+    fn enter(hwnd: HWND) -> Self {
+        CANCEL.set(false);
+        OUT.set(Some(hwnd));
+        Self
+    }
+}
+
+impl Drop for Modal {
+    fn drop(&mut self) {
+        OUT.set(None);
+        CANCEL.set(false);
+    }
 }
 
 /// What the drop source answers one turn of OLE's loop.
@@ -66,8 +119,8 @@ enum Step {
 
 /// One turn of OLE's loop: Escape or the right button cancel; the pointer back over mdplay's own
 /// surface (`over`, a client point) hands the drag back to the window, held or released there; a
-/// release elsewhere drops, unless the target under it takes nothing (libPPUI's rule).
-fn step(escape: bool, keys: u32, over: Option<(i32, i32)>, effect: u32) -> Step {
+/// release elsewhere asks OLE to drop, so the target at release decides the final effect.
+fn step(escape: bool, keys: u32, over: Option<(i32, i32)>) -> Step {
     if escape || keys & MK_RBUTTON != 0 {
         return Step::Cancel(None);
     }
@@ -75,38 +128,33 @@ fn step(escape: bool, keys: u32, over: Option<(i32, i32)>, effect: u32) -> Step 
     if let Some((x, y)) = over {
         return Step::Cancel(Some(DragOutEnd::Back { x, y, released }));
     }
-    match (released, effect) {
-        (false, _) => Step::Go,
-        (true, DROPEFFECT_NONE) => Step::Cancel(None),
-        (true, _) => Step::Drop,
-    }
+    if released { Step::Drop } else { Step::Go }
 }
 
 /// How the drag ended, from `DoDragDrop`'s answer, the effect its target gave and what the source
-/// saw come back. A move is a move only alone: anything else is taken as a copy, which removes
-/// nothing.
-fn finish(hr: HRESULT, effect: u32, back: Option<DragOutEnd>) -> DragOutEnd {
-    if let Some(b) = back {
-        return b;
-    }
+/// saw come back. Only a successful drop with a single offered effect is accepted.
+fn finish(hr: HRESULT, effect: u32, offered: u32, back: Option<DragOutEnd>) -> DragOutEnd {
+    let effect = effect & !DROPEFFECT_SCROLL;
     match hr {
-        DRAGDROP_S_DROP => DragOutEnd::Dropped {
-            moved: effect & DROPEFFECT_MOVE != 0 && effect & DROPEFFECT_COPY == 0,
-        },
-        DRAGDROP_S_CANCEL => DragOutEnd::Cancelled,
+        DRAGDROP_S_DROP
+            if matches!(effect, DROPEFFECT_MOVE | DROPEFFECT_COPY) && offered & effect != 0 =>
+        {
+            DragOutEnd::Dropped {
+                moved: effect == DROPEFFECT_MOVE,
+            }
+        }
+        DRAGDROP_S_CANCEL => back.unwrap_or(DragOutEnd::Cancelled),
         _ if hr < 0 => DragOutEnd::Failed,
         _ => DragOutEnd::Cancelled,
     }
 }
 
-/// The drop source: where the window is, the last effect the target under the pointer gave, and
-/// how the drag came back, if it did.
+/// The drop source: where the window is and how the drag came back, if it did.
 #[repr(C)]
 struct DropSource {
     vtbl: *const DropSourceVtbl,
     refs: Cell<u32>,
     hwnd: HWND,
-    effect: Cell<u32>,
     back: Cell<Option<DragOutEnd>>,
     /// The client point of the pointer when it is over mdplay's own surface (`over_own`, a fake in
     /// the tests).
@@ -183,10 +231,18 @@ unsafe extern "system" fn ds_release(me: *mut c_void) -> u32 {
     })
 }
 
-unsafe extern "system" fn ds_query_continue_drag(me: *mut c_void, escape: i32, keys: u32) -> HRESULT {
+unsafe extern "system" fn ds_query_continue_drag(
+    me: *mut c_void,
+    escape: i32,
+    keys: u32,
+) -> HRESULT {
     guarded(DRAGDROP_S_CANCEL, || unsafe {
         let s = &*(me as *const DropSource);
-        match step(escape != 0, keys, (s.over)(s.hwnd), s.effect.get()) {
+        // If the platform call panics, cancel without handing back or dropping anything.
+        s.back.set(None);
+        let cancel = escape != 0 || CANCEL.get();
+        let over = if cancel { None } else { (s.over)(s.hwnd) };
+        match step(cancel, keys, over) {
             Step::Go => S_OK,
             Step::Drop => DRAGDROP_S_DROP,
             Step::Cancel(back) => {
@@ -197,10 +253,8 @@ unsafe extern "system" fn ds_query_continue_drag(me: *mut c_void, escape: i32, k
     })
 }
 
-unsafe extern "system" fn ds_give_feedback(me: *mut c_void, effect: u32) -> HRESULT {
-    guarded(DRAGDROP_S_USEDEFAULTCURSORS, || unsafe {
-        let s = &*(me as *const DropSource);
-        s.effect.set(effect);
+unsafe extern "system" fn ds_give_feedback(_: *mut c_void, _: u32) -> HRESULT {
+    guarded(DRAGDROP_S_USEDEFAULTCURSORS, || {
         DRAGDROP_S_USEDEFAULTCURSORS
     })
 }
@@ -223,10 +277,35 @@ fn new_source(hwnd: HWND, over: fn(HWND) -> Option<(i32, i32)>) -> *mut c_void {
         vtbl: &DROP_SOURCE_VTBL,
         refs: Cell::new(1),
         hwnd,
-        effect: Cell::new(DROPEFFECT_NONE),
         back: Cell::new(None),
         over,
     })) as *mut c_void
+}
+
+struct Source(*mut c_void);
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        // SAFETY: this owns the initial reference from new_source.
+        unsafe { ds_release(self.0) };
+    }
+}
+
+struct HostDrag(bool);
+
+impl HostDrag {
+    fn finish(mut self, moved: bool) -> Edited {
+        self.0 = false;
+        host::pl_drag_done(moved)
+    }
+}
+
+impl Drop for HostDrag {
+    fn drop(&mut self) {
+        if self.0 {
+            host::pl_drag_done(false);
+        }
+    }
 }
 
 /// The client point of a screen point when it is over mdplay's own surface: its client area, not
@@ -241,9 +320,8 @@ fn own_point(hwnd: HWND, mut pt: POINT) -> Option<(i32, i32)> {
         right: 0,
         bottom: 0,
     };
-    unsafe {
-        ScreenToClient(hwnd, &mut pt);
-        GetClientRect(hwnd, &mut rc);
+    if unsafe { ScreenToClient(hwnd, &mut pt) == 0 || GetClientRect(hwnd, &mut rc) == 0 } {
+        return None;
     }
     (pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom)
         .then_some((pt.x, pt.y))
@@ -261,8 +339,7 @@ fn over_own(hwnd: HWND) -> Option<(i32, i32)> {
 /// Whether a client point of the window is over mdplay's own surface.
 fn client_is_own(hwnd: HWND, x: i32, y: i32) -> bool {
     let mut pt = POINT { x, y };
-    unsafe { ClientToScreen(hwnd, &mut pt) };
-    own_point(hwnd, pt).is_some()
+    (unsafe { ClientToScreen(hwnd, &mut pt) != 0 }) && own_point(hwnd, pt).is_some()
 }
 
 /// Runs one drag out: the shim's data object, OLE's drag (`ole`: `DoDragDrop`, a fake in the
@@ -273,23 +350,26 @@ fn drive(
     over: fn(HWND) -> Option<(i32, i32)>,
     ole: impl FnOnce(*mut c_void, *mut c_void, u32) -> (HRESULT, u32),
 ) -> (DragOutEnd, Option<Edited>) {
+    let session = HostDrag(true);
     let Some((obj, effects)) = host::pl_drag_begin() else {
-        host::pl_drag_done(false);
         return (DragOutEnd::Failed, None);
     };
-    let src = new_source(hwnd, over);
-    OUT.set(true);
-    let (hr, effect) = ole(obj, src, effects);
-    OUT.set(false);
-    // SAFETY: the reference made by `new_source` is still held.
-    let back = unsafe { (*(src as *const DropSource)).back.get() };
-    unsafe { ds_release(src) };
-    let end = finish(hr, effect & effects, back);
+    let src = Source(new_source(hwnd, over));
+    let (hr, effect) = ole(obj, src.0, effects);
+    let end = if CANCEL.get() {
+        DragOutEnd::Cancelled
+    } else {
+        // SAFETY: src still owns its initial reference.
+        let back = unsafe { (*(src.0 as *const DropSource)).back.get() };
+        finish(hr, effect, effects, back)
+    };
     if matches!(end, DragOutEnd::Failed) {
-        host::log(&format!("mdplay: rows could not be dragged out (0x{hr:08x})"));
+        host::log(&format!(
+            "mdplay: rows could not be dragged out (0x{hr:08x})"
+        ));
     }
     let moved = matches!(end, DragOutEnd::Dropped { moved: true });
-    let answer = host::pl_drag_done(moved);
+    let answer = session.finish(moved);
     (end, moved.then_some(answer))
 }
 
@@ -298,15 +378,27 @@ fn drive(
 /// app. Nothing while the window is off-screen for the tests (a posted move must never start a
 /// real drag, which would read the real mouse), nor while one runs already.
 pub(super) fn after_move(hwnd: HWND, x: i32, y: i32) {
-    if offscreen() {
+    if offscreen() || running() || !with_app(|a| a.row_dragging()).unwrap_or(false) {
         return;
     }
-    after_move_with(hwnd, client_is_own(hwnd, x, y), over_own, |obj, src, effects| {
-        let mut effect = DROPEFFECT_NONE;
-        // SAFETY: the shim's object and our source, both alive for the call.
-        let hr = unsafe { windows_sys::Win32::System::Ole::DoDragDrop(obj, src, effects, &mut effect) };
-        (hr, effect)
-    });
+    after_move_with(
+        hwnd,
+        client_is_own(hwnd, x, y),
+        over_own,
+        |obj, src, effects| {
+            use windows_sys::Win32::System::Ole::{DoDragDrop, OleInitialize, OleUninitialize};
+            let init = unsafe { OleInitialize(std::ptr::null()) };
+            if init < 0 {
+                return (init, DROPEFFECT_NONE);
+            }
+            let mut effect = DROPEFFECT_NONE;
+            // SAFETY: the shim's object and our source, both alive for the call.
+            let hr = unsafe { DoDragDrop(obj, src, effects, &mut effect) };
+            // This reference keeps OLE initialized even if the window is destroyed in the loop.
+            unsafe { OleUninitialize() };
+            (hr, effect)
+        },
+    );
 }
 
 fn after_move_with(
@@ -321,18 +413,37 @@ fn after_move_with(
     if !with_app(|a| a.row_drag_leaving()).unwrap_or(false) {
         return;
     }
-    // The marker and a lit tab go before OLE's loop starts.
-    sync_window();
-    let (end, answer) = drive(hwnd, over, ole);
-    let held = match end {
-        // Back with the button held: the captured drag goes on (OLE let go of the capture).
-        DragOutEnd::Back { released, .. } => !released,
-        // No OLE drag: the window's own goes on while the button is down.
-        DragOutEnd::Failed => (unsafe { GetKeyState(i32::from(VK_LBUTTON)) }) < 0,
-        _ => false,
-    };
-    if held && !hwnd.is_null() {
-        unsafe { SetCapture(hwnd) };
+    let (mut end, answer) = guarded((DragOutEnd::Failed, None), || {
+        let _modal = Modal::enter(hwnd);
+        TEST_DOWN.set(false);
+        release_mouse(hwnd);
+        // The marker and a lit tab go before OLE's loop starts.
+        sync_window();
+        if CANCEL.get() || !with_app(|a| a.row_drag_out()).unwrap_or(false) {
+            return (DragOutEnd::Cancelled, None);
+        }
+        drive(hwnd, over, ole)
+    });
+    if matches!(
+        end,
+        DragOutEnd::Back {
+            released: false,
+            ..
+        }
+    ) {
+        let resumable = with_app(|a| a.row_drag_out()).unwrap_or(false);
+        if !resumable || !recapture(hwnd) {
+            end = DragOutEnd::Cancelled;
+        }
+    }
+    if !matches!(
+        end,
+        DragOutEnd::Back {
+            released: false,
+            ..
+        }
+    ) {
+        release_mouse(hwnd);
     }
     with_app(|a| {
         a.row_drag_out_end(end);
@@ -341,8 +452,40 @@ fn after_move_with(
         }
     });
     run_actions();
-    sync_cursor(hwnd);
     sync_window();
+}
+
+fn release_mouse(hwnd: HWND) {
+    if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
+        unsafe { ReleaseCapture() };
+    }
+}
+
+fn recapture(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return cfg!(test);
+    }
+    if unsafe { IsWindow(hwnd) } == 0 {
+        return false;
+    }
+    // OLE's last key state can be stale by the time its loop returns. Check the physical button
+    // corresponding to WM_LBUTTON on either side of requesting capture.
+    let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    };
+    restore_capture(
+        || (unsafe { GetAsyncKeyState(i32::from(button)) }) < 0,
+        || unsafe {
+            SetCapture(hwnd);
+            GetCapture() == hwnd
+        },
+    )
+}
+
+fn restore_capture(held: impl Fn() -> bool, capture: impl FnOnce() -> bool) -> bool {
+    held() && capture() && held()
 }
 
 #[cfg(test)]

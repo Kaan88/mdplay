@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 275] = [
+const NAMES: [&str; 276] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -90,6 +90,7 @@ const NAMES: [&str; 275] = [
     "playlist-menu-150",
     "playlist-find",
     "playlist-drag",
+    "playlist-drag-out",
     "playlist-drop-marker",
     "playlist-drop-marker-end",
     "playlist-drop-marker-empty",
@@ -2298,6 +2299,9 @@ fn render_every_shot() {
     assert!(a.pending.is_empty(), "the selection is the drag's");
     assert_eq!(a.playlist.insert().map(|i| i.to), Some(6));
     shot("playlist-drag", &mut a);
+    assert!(a.row_drag_leaving());
+    assert_eq!(a.insert_marker(), None);
+    shot("playlist-drag-out", &mut a);
 
     // Files dragged from Explorer over the rows (D-051): the same marker a row drag shows, where
     // the drop would insert them. Here over the upper half of Nadia Reid's second track, so above

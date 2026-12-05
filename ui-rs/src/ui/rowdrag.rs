@@ -5,7 +5,7 @@
 //! dragged from Explorer show the same marker while they are over the view (D-051) and go into
 //! the playlist where they are dropped: both ask `files_insert_at`, so they cannot disagree.
 //! A drag that leaves mdplay's own surface goes on as OLE's, out to Explorer and other programs
-//! (D-180): the window runs it, and tells the drag here how it ended.
+//! (D-200): the window runs it, and tells the drag here how it ended.
 
 use super::*;
 use std::time::Instant;
@@ -33,13 +33,11 @@ pub(super) struct RowDrag {
     y: f32,
     /// When the view last scrolled at an edge; none while the pointer is away from them.
     pub(super) stepped: Option<Instant>,
-    /// The drag is OLE's for now, out of mdplay's window (D-180): no marker, no edge steps.
+    /// The drag is OLE's for now, out of mdplay's window (D-200): no marker, no edge steps.
     out: bool,
-    /// OLE's drag could not start: this drag stays inside the window, as before D-180.
-    no_out: bool,
 }
 
-/// How a row drag that went out of the window as OLE's came to an end (D-180), told by the window.
+/// How a row drag that went out of the window as OLE's came to an end (D-200), told by the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragOutEnd {
     /// The pointer came back over mdplay's own surface at a physical client point: the drag goes
@@ -51,7 +49,7 @@ pub enum DragOutEnd {
     Dropped { moved: bool },
     /// Escape, the right button, or a release where nothing would take the items.
     Cancelled,
-    /// OLE's drag could not run: the drag goes on inside the window only.
+    /// OLE's drag could not start or finish. The press is over.
     Failed,
 }
 
@@ -74,7 +72,6 @@ impl App {
             y,
             stepped: None,
             out: false,
-            no_out: false,
         });
     }
 
@@ -233,26 +230,21 @@ impl App {
         self.row_drag_mark();
     }
 
-    /// Whether the row drag is OLE's now, out of the window (D-180).
+    /// Whether the row drag is OLE's now, out of the window (D-200).
     pub fn row_drag_out(&self) -> bool {
         self.row_drag.as_ref().is_some_and(|d| d.out)
     }
 
     /// The pointer of a moving row drag has left mdplay's own surface (the window, or onto a
     /// hosted element's window inside it): true when the drag is to go on as OLE's, out to other
-    /// programs (D-180). Its marker, a lit tab and the edge steps go; it waits for
-    /// [`row_drag_out_end`](Self::row_drag_out_end). False with no moving drag, one already out,
-    /// one whose OLE drag failed, or while a popup, the Look dialog, the palette or Layout Editing
-    /// Mode has the pointer.
+    /// programs (D-200). Its marker, a lit tab and the edge steps go; it waits for
+    /// [`row_drag_out_end`](Self::row_drag_out_end). False without a moving local drag or while a
+    /// popup, the Look dialog, the palette or Layout Editing Mode has the pointer.
     pub fn row_drag_leaving(&mut self) -> bool {
         if self.files_blocked() || self.popup_open() {
             return false;
         }
-        let Some(d) = self
-            .row_drag
-            .as_mut()
-            .filter(|d| d.started && !d.out && !d.no_out)
-        else {
+        let Some(d) = self.row_drag.as_mut().filter(|d| d.started && !d.out) else {
             return false;
         };
         d.out = true;
@@ -263,33 +255,30 @@ impl App {
         true
     }
 
-    /// The OLE drag a row drag became has ended (D-180): see [`DragOutEnd`]. A drag that ended
+    /// The OLE drag a row drag became has ended (D-200): see [`DragOutEnd`]. A drag that ended
     /// meanwhile (a change under it, D-036) stays ended; the window's own removal after a move
     /// does not depend on it.
     pub fn row_drag_out_end(&mut self, end: DragOutEnd) {
+        let DragOutEnd::Back { x, y, released } = end else {
+            self.cancel_drag();
+            return;
+        };
         let Some(d) = self.row_drag.as_mut().filter(|d| d.out) else {
             return;
         };
         d.out = false;
         self.dirty = true;
-        match end {
-            DragOutEnd::Back { x, y, released } => {
-                let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
-                (d.x, d.y) = (x, y);
-                self.row_drag_mark();
-                if released {
-                    self.row_release();
-                }
-            }
-            DragOutEnd::Failed => d.no_out = true,
-            DragOutEnd::Dropped { .. } | DragOutEnd::Cancelled => {
-                self.row_drag_cancel();
-            }
+        let point = (x as f32 / self.scale, y as f32 / self.scale);
+        (d.x, d.y) = point;
+        self.last_pointer = point;
+        self.row_drag_mark();
+        if released {
+            self.mouse_up(x, y);
         }
     }
 
     /// A drag out was moved by its target, and the window asked the shim to take the items out
-    /// (D-180): a refusal (the playlist locked meanwhile) or a failure says so as a removal's does.
+    /// (D-200): a refusal (the playlist locked meanwhile) or a failure says so as a removal's does.
     pub fn row_drag_moved_out(&mut self, answer: host::Edited) {
         self.edit_done(pledit::EditKind::Remove, answer);
     }
@@ -339,6 +328,17 @@ impl App {
         }
     }
 
+    /// Clears the marker and finds the insertion point for a drop the shim handles directly.
+    pub(crate) fn native_drop_at(&mut self, px: i32, py: i32) -> Option<usize> {
+        self.files_drag_leave();
+        (!self.files_blocked()).then(|| self.files_destination(px, py))
+    }
+
+    fn files_destination(&self, px: i32, py: i32) -> usize {
+        self.files_insert_at(px, py)
+            .map_or(usize::MAX, |ins| ins.to)
+    }
+
     /// Files or folders dropped from Explorer at a physical point: added where they are dropped
     /// in the playlist view, or at its end anywhere else. False when there is nothing to add.
     pub fn files_dropped(&mut self, paths: Vec<String>, px: i32, py: i32) -> bool {
@@ -351,10 +351,7 @@ impl App {
             return false;
         }
         // The same insert the marker was shown for, so the two cannot disagree.
-        let to = self
-            .files_insert_at(px, py)
-            // Off the playlist: the end, whatever the view last read (the shim clamps).
-            .map_or(usize::MAX, |ins| ins.to);
+        let to = self.files_destination(px, py);
         self.pending.push(Action::PlAdd(paths, to));
         self.dirty = true;
         true

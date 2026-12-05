@@ -1,7 +1,9 @@
-//! Tests of rows dragged out of mdplay (D-180): the drop source's answers, how a drag ends, and
+//! Tests of rows dragged out of mdplay (D-200): the drop source's answers, how a drag ends, and
 //! the window's drive of one through a fake `DoDragDrop` (no window, no real drag).
 
-use super::super::{APP, WM_CAPTURECHANGED, drag_blocked, handle};
+use super::super::{
+    APP, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, drag_blocked, handle, wndproc,
+};
 use super::*;
 use crate::host::fake;
 use crate::playlist::ROW_H;
@@ -71,19 +73,16 @@ fn feedback(src: *mut c_void, effect: u32) {
 
 #[test]
 fn the_source_drops_on_a_release_cancels_on_escape_and_hands_back_over_its_own_window() {
-    assert_eq!(step(false, MK_LBUTTON, None, DROPEFFECT_COPY), Step::Go);
-    assert_eq!(step(false, 0, None, DROPEFFECT_COPY), Step::Drop);
-    assert_eq!(step(false, 0, None, DROPEFFECT_MOVE), Step::Drop);
-    // A release where nothing takes the items, Escape, the right button: cancelled, nothing back.
-    assert_eq!(step(false, 0, None, DROPEFFECT_NONE), Step::Cancel(None));
-    assert_eq!(step(true, MK_LBUTTON, None, DROPEFFECT_COPY), Step::Cancel(None));
+    assert_eq!(step(false, MK_LBUTTON, None), Step::Go);
+    assert_eq!(step(false, 0, None), Step::Drop);
+    assert_eq!(step(true, MK_LBUTTON, None), Step::Cancel(None));
     assert_eq!(
-        step(false, MK_LBUTTON | MK_RBUTTON, Some((5, 6)), DROPEFFECT_COPY),
+        step(false, MK_LBUTTON | MK_RBUTTON, Some((5, 6))),
         Step::Cancel(None)
     );
     // Over mdplay's own surface: back to the window, held or let go there.
     assert_eq!(
-        step(false, MK_LBUTTON, Some((5, 6)), DROPEFFECT_NONE),
+        step(false, MK_LBUTTON, Some((5, 6))),
         Step::Cancel(Some(DragOutEnd::Back {
             x: 5,
             y: 6,
@@ -91,7 +90,7 @@ fn the_source_drops_on_a_release_cancels_on_escape_and_hands_back_over_its_own_w
         }))
     );
     assert_eq!(
-        step(false, 0, Some((5, 6)), DROPEFFECT_COPY),
+        step(false, 0, Some((5, 6))),
         Step::Cancel(Some(DragOutEnd::Back {
             x: 5,
             y: 6,
@@ -103,24 +102,51 @@ fn the_source_drops_on_a_release_cancels_on_escape_and_hands_back_over_its_own_w
 #[test]
 fn a_drag_out_is_a_move_only_when_its_target_moved_alone() {
     let moved = |m| DragOutEnd::Dropped { moved: m };
-    assert_eq!(finish(DRAGDROP_S_DROP, DROPEFFECT_MOVE, None), moved(true));
-    assert_eq!(finish(DRAGDROP_S_DROP, DROPEFFECT_COPY, None), moved(false));
+    let offered = DROPEFFECT_COPY | DROPEFFECT_MOVE;
     assert_eq!(
-        finish(DRAGDROP_S_DROP, DROPEFFECT_COPY | DROPEFFECT_MOVE, None),
+        finish(DRAGDROP_S_DROP, DROPEFFECT_MOVE, offered, None),
+        moved(true)
+    );
+    assert_eq!(
+        finish(
+            DRAGDROP_S_DROP,
+            DROPEFFECT_MOVE | DROPEFFECT_SCROLL,
+            offered,
+            None
+        ),
+        moved(true)
+    );
+    assert_eq!(
+        finish(DRAGDROP_S_DROP, DROPEFFECT_COPY, offered, None),
         moved(false)
     );
-    assert_eq!(finish(DRAGDROP_S_DROP, DROPEFFECT_NONE, None), moved(false));
+    for invalid in [
+        DROPEFFECT_NONE,
+        DROPEFFECT_COPY | DROPEFFECT_MOVE,
+        DROPEFFECT_MOVE | 4,
+    ] {
+        assert_eq!(
+            finish(DRAGDROP_S_DROP, invalid, offered, None),
+            DragOutEnd::Cancelled
+        );
+    }
     assert_eq!(
-        finish(DRAGDROP_S_CANCEL, DROPEFFECT_NONE, None),
+        finish(DRAGDROP_S_CANCEL, DROPEFFECT_MOVE, offered, None),
         DragOutEnd::Cancelled
     );
-    assert_eq!(finish(E_FAIL, DROPEFFECT_NONE, None), DragOutEnd::Failed);
     let back = DragOutEnd::Back {
         x: 1,
         y: 2,
         released: true,
     };
-    assert_eq!(finish(DRAGDROP_S_CANCEL, DROPEFFECT_NONE, Some(back)), back);
+    assert_eq!(
+        finish(DRAGDROP_S_CANCEL, DROPEFFECT_NONE, offered, Some(back)),
+        back
+    );
+    assert_eq!(
+        finish(E_FAIL, DROPEFFECT_MOVE, offered, Some(back)),
+        DragOutEnd::Failed
+    );
 }
 
 #[test]
@@ -152,12 +178,12 @@ fn the_source_answers_ole_through_its_table_and_is_freed_once() {
         );
         assert!(out.is_null());
     }
-    // The target under the pointer said copy: a release drops; one that said nothing cancels.
+    // OLE chooses the effect at release, regardless of the previous feedback.
     assert_eq!(ask(src, false, MK_LBUTTON), S_OK);
     feedback(src, DROPEFFECT_COPY);
     assert_eq!(ask(src, false, 0), DRAGDROP_S_DROP);
     feedback(src, DROPEFFECT_NONE);
-    assert_eq!(ask(src, false, 0), DRAGDROP_S_CANCEL);
+    assert_eq!(ask(src, false, 0), DRAGDROP_S_DROP);
     // Back over the window: cancelled, and the point kept for the window.
     OVER.set(Some((30, 40)));
     assert_eq!(ask(src, false, MK_LBUTTON), DRAGDROP_S_CANCEL);
@@ -185,29 +211,38 @@ fn the_source_answers_ole_through_its_table_and_is_freed_once() {
 fn a_drag_off_the_window_runs_oles_drag_with_foobars_object_and_a_copy_removes_nothing() {
     dragging();
     let mut ran = false;
-    after_move_with(std::ptr::null_mut(), false, NONE_POINT, |obj, src, effects| {
-        ran = true;
-        assert!(!obj.is_null() && !src.is_null());
-        // Copy and move offered; the shim carries the selection.
-        assert_eq!(effects, DROPEFFECT_COPY | DROPEFFECT_MOVE);
-        assert_eq!(
-            fake::with(|h| h.dragged.clone()),
-            Some(vec!["Item 1".to_string(), "Item 2".to_string()])
-        );
-        // While it runs: the marker is gone, OLE's capture ends nothing, and mdplay's own drop
-        // target takes nothing (its rows are no files to add).
-        assert!(with_app(|a| a.row_drag_out()).unwrap());
-        assert_eq!(with_app(|a| a.insert_marker()).flatten(), None);
-        assert!(drag_blocked());
-        handle(std::ptr::null_mut(), WM_CAPTURECHANGED, 0, 1 as LPARAM);
-        assert!(with_app(|a| a.row_drag_out()).unwrap());
-        (DRAGDROP_S_DROP, DROPEFFECT_COPY)
-    });
+    after_move_with(
+        std::ptr::null_mut(),
+        false,
+        NONE_POINT,
+        |obj, src, effects| {
+            ran = true;
+            assert!(!obj.is_null() && !src.is_null());
+            // Copy and move offered; the shim carries the selection.
+            assert_eq!(effects, DROPEFFECT_COPY | DROPEFFECT_MOVE);
+            assert_eq!(
+                fake::with(|h| h.dragged.clone()),
+                Some(vec!["Item 1".to_string(), "Item 2".to_string()])
+            );
+            // While it runs: the marker is gone, OLE's capture ends nothing, and mdplay's own drop
+            // target takes nothing (its rows are no files to add).
+            assert!(with_app(|a| a.row_drag_out()).unwrap());
+            assert_eq!(with_app(|a| a.insert_marker()).flatten(), None);
+            assert!(drag_blocked());
+            handle(std::ptr::null_mut(), WM_CAPTURECHANGED, 0, 1 as LPARAM);
+            assert!(with_app(|a| a.row_drag_out()).unwrap());
+            (DRAGDROP_S_DROP, DROPEFFECT_COPY)
+        },
+    );
     assert!(ran);
     assert!(!running() && !drag_blocked());
     // Dropped as a copy: the drag is over, nothing removed, the shim told.
     assert!(!with_app(|a| a.row_dragging()).unwrap());
-    assert!(calls().contains(&"pl_drag_done 0".to_string()), "{:?}", calls());
+    assert!(
+        calls().contains(&"pl_drag_done 0".to_string()),
+        "{:?}",
+        calls()
+    );
     assert_eq!(titles().len(), 10);
     // The next move (with the button up after the drop) starts nothing.
     after_move_with(std::ptr::null_mut(), false, NONE_POINT, |_, _, _| {
@@ -222,7 +257,11 @@ fn a_target_that_moved_the_rows_takes_them_out_of_the_playlist() {
     after_move_with(std::ptr::null_mut(), false, NONE_POINT, |_, _, _| {
         (DRAGDROP_S_DROP, DROPEFFECT_MOVE)
     });
-    assert!(calls().contains(&"pl_drag_done 1".to_string()), "{:?}", calls());
+    assert!(
+        calls().contains(&"pl_drag_done 1".to_string()),
+        "{:?}",
+        calls()
+    );
     assert!(!titles().contains(&"Item 1".to_string()));
     assert!(!titles().contains(&"Item 2".to_string()));
     assert_eq!(titles().len(), 8);
@@ -239,7 +278,11 @@ fn a_move_the_playlist_now_refuses_leaves_the_rows() {
         (DRAGDROP_S_DROP, DROPEFFECT_MOVE)
     });
     assert_eq!(titles().len(), 10);
-    assert!(calls().contains(&"pl_drag_done 1".to_string()), "{:?}", calls());
+    assert!(
+        calls().contains(&"pl_drag_done 1".to_string()),
+        "{:?}",
+        calls()
+    );
     teardown();
 }
 
@@ -251,7 +294,11 @@ fn a_move_is_not_taken_when_only_a_copy_was_offered() {
         assert_eq!(effects, DROPEFFECT_COPY);
         (DRAGDROP_S_DROP, DROPEFFECT_MOVE)
     });
-    assert!(calls().contains(&"pl_drag_done 0".to_string()), "{:?}", calls());
+    assert!(
+        calls().contains(&"pl_drag_done 0".to_string()),
+        "{:?}",
+        calls()
+    );
     assert_eq!(titles().len(), 10);
     teardown();
 }
@@ -265,7 +312,11 @@ fn escape_ends_the_drag_and_moves_nothing() {
     assert!(!with_app(|a| a.row_dragging()).unwrap());
     assert!(calls().contains(&"pl_drag_done 0".to_string()));
     with_app(|a| a.apply_actions());
-    assert!(!calls().iter().any(|c| c.starts_with("pl_move")), "{:?}", calls());
+    assert!(
+        !calls().iter().any(|c| c.starts_with("pl_move")),
+        "{:?}",
+        calls()
+    );
     teardown();
 }
 
@@ -301,21 +352,86 @@ fn a_drag_back_over_the_window_goes_on_there_and_a_release_there_moves_the_rows(
 }
 
 #[test]
-fn the_pointer_still_over_the_window_or_a_failed_drag_keeps_the_drag_inside() {
+fn the_pointer_still_over_the_window_keeps_the_drag_inside_and_failure_clears_it() {
     dragging();
     // Over mdplay's own surface: no OLE drag.
     after_move_with(std::ptr::null_mut(), true, NONE_POINT, |_, _, _| {
         panic!("not out yet")
     });
     assert!(with_app(|a| a.row_dragging() && !a.row_drag_out()).unwrap());
-    // OLE could not start: the drag stays the window's and is not tried again.
+    // Even a stray MOVE effect and a release over a valid row cannot commit a failed drag.
     after_move_with(std::ptr::null_mut(), false, NONE_POINT, |_, _, _| {
-        (E_FAIL, DROPEFFECT_NONE)
+        (E_FAIL, DROPEFFECT_MOVE)
     });
-    assert!(with_app(|a| a.row_dragging() && !a.row_drag_out()).unwrap());
+    assert!(!with_app(|a| a.row_dragging()).unwrap());
+    assert!(calls().contains(&"pl_drag_done 0".to_string()));
+    with_app(|a| {
+        let r = a.playlist_rect().unwrap();
+        a.mouse_up((r.x + 65.0) as i32, (r.y + 6.75 * ROW_H) as i32);
+    });
+    run_actions();
+    assert!(!calls().iter().any(|c| c.starts_with("pl_move")));
+    assert_eq!(titles().len(), 10);
     after_move_with(std::ptr::null_mut(), false, NONE_POINT, |_, _, _| {
         panic!("tried once only")
     });
+    teardown();
+}
+
+#[test]
+fn a_panic_in_the_modal_driver_frees_the_objects_and_clears_the_press() {
+    dragging();
+    let (made, freed) = SOURCES.get();
+    after_move_with(std::ptr::null_mut(), false, NONE_POINT, |_, _, _| {
+        assert!(running());
+        panic!("failure while OLE pumps messages");
+    });
+    assert_eq!(SOURCES.get(), (made + 1, freed + 1));
+    assert!(!running());
+    assert!(fake::with(|h| h.dragged.is_none()));
+    assert_eq!(calls().iter().filter(|c| *c == "pl_drag_done 0").count(), 1);
+    assert!(!with_app(|a| a.row_dragging()).unwrap());
+    assert_eq!(titles().len(), 10);
+    teardown();
+}
+
+#[test]
+fn a_source_callback_panic_cancels_without_reusing_a_handback() {
+    let src = Source(new_source(std::ptr::null_mut(), |_| {
+        panic!("pointer lookup")
+    }));
+    // SAFETY: src still owns its initial reference.
+    let s = unsafe { &*(src.0 as *const DropSource) };
+    s.back.set(Some(DragOutEnd::Back {
+        x: 1,
+        y: 2,
+        released: true,
+    }));
+    assert_eq!(ask(src.0, false, 0), DRAGDROP_S_CANCEL);
+    assert_eq!(s.back.get(), None);
+}
+
+#[test]
+fn modal_messages_cannot_start_another_press_and_escape_reaches_the_source() {
+    dragging();
+    let hwnd = std::ptr::null_mut();
+    after_move_with(hwnd, false, NONE_POINT, |_, src, _| {
+        unsafe {
+            // Send the window-procedure inputs without a real window or input APIs.
+            assert_eq!(wndproc(hwnd, WM_LBUTTONDOWN, 1, 0), 0);
+            assert_eq!(wndproc(hwnd, WM_LBUTTONUP, 0, 0), 0);
+            TRACKING.set(true);
+            assert_eq!(wndproc(hwnd, WM_MOUSELEAVE, 0, 0), 0);
+            assert!(!TRACKING.get());
+            assert!(with_app(|a| a.row_drag_out()).unwrap());
+            assert_eq!(wndproc(hwnd, WM_KEYDOWN, usize::from(VK_ESCAPE), 0), 0);
+        }
+        assert_eq!(ask(src, false, MK_LBUTTON), DRAGDROP_S_CANCEL);
+        (DRAGDROP_S_CANCEL, DROPEFFECT_MOVE)
+    });
+    assert!(!with_app(|a| a.row_dragging()).unwrap());
+    assert!(!running());
+    assert_eq!(titles().len(), 10);
     teardown();
 }
 
@@ -327,4 +443,19 @@ fn a_press_that_has_not_become_a_drag_never_goes_out() {
         panic!("no drag")
     });
     teardown();
+}
+
+#[test]
+fn a_handback_cannot_restore_capture_after_the_button_comes_up() {
+    assert!(!restore_capture(|| false, || panic!("the button is up")));
+    let still_held = Cell::new(true);
+    assert!(!restore_capture(
+        || still_held.get(),
+        || {
+            still_held.set(false);
+            true
+        },
+    ));
+    assert!(restore_capture(|| true, || true));
+    assert!(!restore_capture(|| true, || false));
 }

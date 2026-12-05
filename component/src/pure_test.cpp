@@ -1928,35 +1928,44 @@ static void check_remove_dragged() {
         void playlist_undo_backup(size_t) { calls.push_back("backup"); }
     };
     std::vector<uint8_t> removed;
-    auto remove = [&](size_t, const std::vector<uint8_t>& m) { removed = m; };
-    // A move: the items carried go, one undo step first.
     fake_playlist pm;
-    CHECK(remove_dragged(pm, 0, none, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 2);
+    auto remove = [&](size_t, const std::vector<uint8_t>& m) {
+        pm.playlist_undo_backup(0);
+        removed = m;
+        return true;
+    };
+    // A move: the items carried go, one undo step first.
+    CHECK(remove_dragged(pm, 0, none, true, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 1);
     CHECK((pm.calls == std::vector<std::string>{"backup"}));
     CHECK((removed == std::vector<uint8_t>{0, 1, 0, 1, 0}));
-    // An item no longer at its place (moved, removed, replaced) stays; the rest go.
+    // A changed origin can leave identical duplicate handles at the same indices.
     pm = {};
     removed.clear();
+    CHECK(remove_dragged(pm, 0, none, false, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+    // A single mismatched or missing item prevents any partial removal.
     pm.items = {10, 13, 12, 11};
-    CHECK(remove_dragged(pm, 0, none, {1, 3, 7}, std::vector<int>{11, 13, 17}, 4u, remove) == 0);
+    CHECK(remove_dragged(pm, 0, none, true, {1, 3, 7}, std::vector<int>{11, 13, 17}, 4u, remove) == 0);
     CHECK(pm.calls.empty() && removed.empty());
     pm.items = {10, 11, 12};
-    CHECK(remove_dragged(pm, 0, none, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 1);
-    CHECK((removed == std::vector<uint8_t>{0, 1, 0}));
+    CHECK(remove_dragged(pm, 0, none, true, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
     // Locked against removals since the drag began: refused, no undo step.
     pm = {};
     removed.clear();
     pm.mask = 4;
-    CHECK(remove_dragged(pm, 0, none, {0}, std::vector<int>{10}, 4u, remove) == -1);
+    CHECK(remove_dragged(pm, 0, none, true, {0}, std::vector<int>{10}, 4u, remove) == -1);
     CHECK(pm.calls.empty() && removed.empty());
     // Another lock bit does not refuse it.
     pm.mask = 2;
-    CHECK(remove_dragged(pm, 0, none, {0}, std::vector<int>{10}, 4u, remove) == 1);
+    CHECK(remove_dragged(pm, 0, none, true, {0}, std::vector<int>{10}, 4u, remove) == 1);
+    CHECK(remove_dragged(pm, 0, none, true, {0}, std::vector<int>{10}, 4u,
+        [](size_t, const std::vector<uint8_t>&) { return false; }) == -1);
     // The playlist gone, or nothing carried: nothing.
     pm = {};
     removed.clear();
-    CHECK(remove_dragged(pm, none, none, {0}, std::vector<int>{10}, 4u, remove) == 0);
-    CHECK(remove_dragged(pm, 0, none, {}, std::vector<int>{}, 4u, remove) == 0);
+    CHECK(remove_dragged(pm, none, none, true, {0}, std::vector<int>{10}, 4u, remove) == 0);
+    CHECK(remove_dragged(pm, 0, none, true, {}, std::vector<int>{}, 4u, remove) == 0);
     CHECK(pm.calls.empty() && removed.empty());
 }
 
