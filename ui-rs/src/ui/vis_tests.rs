@@ -254,6 +254,22 @@ fn loading_a_look_clears_range_error_and_clamp_status() {
 }
 
 #[test]
+fn frequency_change_discards_spectrogram_history_and_pending_columns() {
+    let mut a = playing(spectrum_layout());
+    a.look.vis.mode = crate::spectrum::settings::Mode::Spectrogram;
+    a.apply_vis_look();
+    a.vis.picture.resize(8, 8);
+    a.vis.picture.add(&[100; 8], 8, &a.vis.settings, &a.skin);
+    a.vis.columns.extend_from_slice(&[120; 8]);
+    assert_eq!(a.vis.picture.filled(), 1);
+    a.look.vis.lo_hz = 100.0;
+    a.apply_vis_look();
+    assert_eq!(a.vis.picture.filled(), 0);
+    assert!(a.vis.columns.is_empty());
+    assert_eq!(a.vis.picture.size(), (0, 0));
+}
+
+#[test]
 fn a_frame_within_half_a_period_of_the_step_is_the_step() {
     // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
     // the frame would change nothing and the next step wait for a timer. Its steps come at the

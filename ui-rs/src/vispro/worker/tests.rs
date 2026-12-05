@@ -37,6 +37,20 @@ fn cfg() -> Config {
     }
 }
 
+#[test]
+fn changing_frequency_discards_untaken_columns_without_resetting_the_meter() {
+    let s = signal::sine(48_000, 1.0, 1000.0, -20.0, 2);
+    let mut w = Worker::inline(cfg());
+    w.push(piece(s.len()), &s);
+    let mut c = cfg();
+    c.lo_hz = 100.0;
+    w.set_config(c);
+    let (mut out, mut cols) = (Output::default(), Vec::new());
+    w.take(&mut out, &mut cols);
+    assert!(cols.is_empty());
+    assert!(out.meter.integrated.is_some());
+}
+
 /// Takes until the worker has caught up with `analyses`, for up to 5 s.
 fn settle(w: &mut Worker, out: &mut Output, cols: &mut Vec<u8>, analyses: u64) {
     let t = std::time::Instant::now();

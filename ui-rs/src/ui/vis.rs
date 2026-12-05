@@ -552,6 +552,11 @@ impl App {
     /// file opened, the menu's change saved).
     pub(super) fn apply_vis_look(&mut self) {
         if self.vis.settings != self.look.vis {
+            let old = &self.vis.settings;
+            if (old.lo_hz, old.hi_hz) != (self.look.vis.lo_hz, self.look.vis.hi_hz) {
+                self.vis.picture.resize(0, 0);
+                self.vis.columns.clear();
+            }
             self.vis.settings = self.look.vis.clone();
             self.vis_settings_changed();
         }

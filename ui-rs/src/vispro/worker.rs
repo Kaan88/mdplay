@@ -31,6 +31,7 @@ struct Inbox {
     samples: Vec<f32>,
     pieces: Vec<Piece>,
     cfg: Option<Config>,
+    generation: u64,
     silence: bool,
     quit: bool,
     out: Output,
@@ -119,9 +120,18 @@ impl Worker {
     pub fn set_config(&mut self, cfg: Config) {
         match &mut self.run {
             Run::Idle(c) => *c = cfg,
-            Run::Inline(e) => e.set_config(cfg),
+            Run::Inline(e) => {
+                let mut discarded = Vec::new();
+                e.take_columns(&mut discarded);
+                e.set_config(cfg);
+            }
             Run::Thread { shared, .. } => {
-                shared.lock().cfg = Some(cfg);
+                let mut ib = shared.lock();
+                ib.generation = ib.generation.wrapping_add(1);
+                ib.cfg = Some(cfg);
+                ib.out.columns.clear();
+                ib.fresh = false;
+                drop(ib);
                 shared.wake.notify_one();
             }
         }
@@ -250,7 +260,7 @@ fn run(s: &Shared) {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut columns: Vec<u8> = Vec::new();
     loop {
-        let (cfg, silence) = {
+        let (cfg, silence, generation) = {
             let mut ib = s.lock();
             while !ib.quit && ib.pieces.is_empty() && ib.cfg.is_none() && !ib.silence {
                 ib = s.wake.wait(ib).unwrap_or_else(|e| e.into_inner());
@@ -260,9 +270,14 @@ fn run(s: &Shared) {
             }
             std::mem::swap(&mut samples, &mut ib.samples);
             std::mem::swap(&mut pieces, &mut ib.pieces);
-            (ib.cfg.take(), std::mem::take(&mut ib.silence))
+            (
+                ib.cfg.take(),
+                std::mem::take(&mut ib.silence),
+                ib.generation,
+            )
         };
         if let Some(c) = cfg {
+            engine.take_columns(&mut columns);
             engine.set_config(c);
         }
         if silence {
@@ -278,6 +293,10 @@ fn run(s: &Shared) {
         pieces.clear();
         engine.take_columns(&mut columns);
         let mut ib = s.lock();
+        if generation != ib.generation {
+            columns.clear();
+            continue;
+        }
         copy_into(&mut ib.out, engine.output());
         let rows = ib.out.rows;
         let pending = &mut ib.out.columns;
