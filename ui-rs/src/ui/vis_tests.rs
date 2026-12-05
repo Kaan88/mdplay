@@ -300,7 +300,10 @@ fn clamp_warning_waits_for_the_other_endpoint_to_be_valid() {
     );
     a.dirty = true;
     a.paint();
-    assert_eq!(a.bitmap().pixels, drawn);
+    assert!(
+        a.bitmap().pixels == drawn,
+        "the displayed warning must describe the pending clamp"
+    );
 }
 
 #[test]
@@ -366,6 +369,8 @@ fn idle_spectrogram_recolours_after_a_theme_only_change() {
     a.vis.picture.resize(8, 8);
     a.vis.picture.add(&[160; 8], 8, &a.vis.settings, &a.skin);
     let before = a.vis.picture.image.as_ref().unwrap().pixels.clone();
+    fake::play(10.0, 180.0, true);
+    a.refresh();
     a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
     a.apply_look();
     assert_ne!(a.vis.picture.image.as_ref().unwrap().pixels, before);
