@@ -3703,7 +3703,55 @@ Each build had one stopped sample at one processor-accounting tick and three min
 samples at zero. These runs show no repeatable idle increase from the branch.
 
 
-## D-157. Retire obsolete tap runs, keep the first samples, and use the window's monitor
+## D-157. Name fields keep their own undo history
+
+**2026-12-05.** The saved-layout, layout-tab and playlist rename fields opt in to the toolkit's field undo after the initial text and selection. Ctrl+Z and Ctrl+Y edit the name without creating an initial undo step. Would change it: an owner preference for a different editing convention.
+
+## D-158. Mark the playlist Remove command as dangerous
+
+**2026-12-05.** mdplay's own Remove row uses the toolkit's danger ink. Host-provided rows remain unchanged, including rows with the same label. The flag survives menu placement. Would change it: a different owner preference for destructive actions.
+
+## D-159. Preserve the backdrop through rounded card edges
+
+**2026-12-05.** Refines the card-corner marking in D-034 and D-044: pixels partly or wholly outside the rounded card retain the bar backdrop key even when a shadow changed their RGB value. The same geometry is used when a whole-window pane key would otherwise cover the corner. This avoids opaque square points around the curve. Would change it: a shared toolkit primitive that carries coverage through backdrop composition.
+
+
+## D-160. Blend the rounded edge and preserve the editing banner
+
+**2026-12-05.** Refines D-159: the card coverage controls the blend between its own premultiplied pixel and the bars' keyed backdrop at partial edge pixels. A square layout-editing banner stays opaque and is not a rounded card. The playlist card, rather than the art card, verifies whole-window key selection. The fix applies at 100% and 150%. Would change it: a shared painter primitive that carries rounded coverage into backdrop composition.
+
+## D-161. Keep unchanged automatic tab titles automatic
+
+**2026-12-05.** Refines D-103: accepting an unmodified automatic title, including after field undo, leaves the title automatic and records no layout edit. An explicitly named tab keeps its existing behavior. Would change it: an owner preference to turn a displayed automatic title into an override explicitly.
+
+
+## D-162. Warm backdrop card paint after the small changes
+
+**2026-12-05.** Ten separate release shot-runner executions on the same Windows machine,
+main `f904c6a` versus the reviewed branch: `backdrop-cards-bars` median 1.855 versus 2.06 ms,
+maximum 2.69 versus 2.12 ms. The timing is a warm whole-window paint, before the keyed blit;
+it does not measure composition or live frame scheduling. Would change this measurement: a
+representative live testbed comparison of the paint and keyed presentation together.
+
+
+## D-163. Keep a frosted art child keyed through its tab card
+
+**2026-12-05.** Refines D-160: with Cards and Reach::Side, the art pane below a tab strip is a bars-keyed child of the larger rounded card. Its lower-corner pixels keep that key instead of being blended toward an opaque card. A tab-stack art shot covers the result. Would change it: a different backdrop policy for hosted card contents.
+
+## D-164. Clear the error when an automatic title is accepted unchanged
+
+**2026-12-05.** Refines D-161: check an unchanged automatic title before validating override length, because a hosted title can exceed the 64-character override limit. Accepting it clears any earlier name-validation note, including after undo. Would change it: a change in the accepted-name policy for automatic titles.
+
+
+## D-165. Repeat warm backdrop-card paint at the follow-up tip
+
+**2026-12-05.** Adds to D-162. Ten independent Windows release shot-runner executions at
+the follow-up tip gave a `backdrop-cards-bars` median of 2.06 ms and maximum of 3.54 ms.
+D-162 recorded ten main runs at 1.855 ms median and 2.69 ms maximum. This times warm
+whole-window paint and excludes the subsequent keyed blit. Would change it: a representative
+live measurement of painting and keyed presentation together.
+
+## D-166. Retire obsolete tap runs, keep the first samples, and use the window's monitor
 
 **2026-12-05.** Amends the read and capture policy in D-144 and D-149. The visible pane tells
 the shim its requested source before playback starts. The playback-start hook opens the
@@ -3741,9 +3789,9 @@ the fix, the first and gapless bursts were read at 0.125 s and the rebuilt clock
 and frame samples. Physical multi-monitor, high-rate multichannel output and Wine remain
 to be checked.
 
-## D-158. Size tap storage from the audio format and the device queue
+## D-167. Size tap storage from the audio format and the device queue
 
-**2026-12-05.** Replaces the fixed tap ring in D-157. Each capture starts with the output's
+**2026-12-05.** Replaces the fixed tap ring in D-166. Each capture starts with the output's
 configured buffer duration plus 750 ms of headroom, converted to frames at the rate of the
 first decoded chunk and multiplied by its channel count. The main thread arms capture without allocating
 PCM storage. A higher-throughput format publishes a new FIFO section. If more PCM is queued
@@ -3761,10 +3809,10 @@ The native visualizer allocates its UI scratch PCM at first read. The monitor's 
 queried once visualizer frames run and the pane reuses layout bounds during a frame. Startup
 timing can report separate window, app construction, clock, drop target and window sync costs.
 
-## D-159. Compare startup timings in the same Windows launch context
+## D-168. Compare startup timings in the same Windows launch context
 
 **2026-12-05.** The visualizer merge keeps the toolkit pin, Swash, Look and tray
-changes from D-151 to D-156 and the visualizer changes from D-157 and D-158. The
+changes from D-151 to D-156 and the visualizer changes from D-166 and D-167. The
 shim suite keeps the tap regressions. The removed icon pixel test covered the
 RGBA conversion retired by the tray change.
 
@@ -3784,9 +3832,9 @@ component's main-thread work from this wall span, which includes the interval
 between the shim returning and foobar2000 running the first paint. No startup
 code changed in the merge.
 
-## D-160. Use the core stream while the tap cannot deliver
+## D-169. Use the core stream while the tap cannot deliver
 
-**2026-12-05.** Amends D-149, D-157 and D-158. The tap requests the SDK's track
+**2026-12-05.** Amends D-149, D-166 and D-167. The tap requests the SDK's track
 end marker so a gapless repeat of the same handle begins a new run. It remains a
 pass-through DSP and belongs first in the chain. The SDK's track mark can flush
 DSPs placed ahead of it.
@@ -3813,9 +3861,9 @@ request exceeds that limit also uses the core stream. The 5 s buffer at eight
 channels and 192 kHz still fits. The pure tests cover the retained-run clock
 reset separately from the fresh DSP paths seen in the testbed.
 
-## D-161. Keep analysis continuous through short tap fallbacks
+## D-170. Keep analysis continuous through short tap fallbacks
 
-**2026-12-05.** Amends D-160. The off-screen probe showed the fallback note for
+**2026-12-05.** Amends D-169. The off-screen probe showed the fallback note for
 roughly 180 ms on a seek and 400 ms on an unpause. The source changes also
 changed the analysis epoch. The note now waits 450 ms on the running frame clock,
 and the delay clears on tap recovery or when the pane stops reading. The
@@ -3828,7 +3876,7 @@ A backwards output clock step within 100 ms of the read cursor waits for new sam
 track or format changes, larger clock resets and uncovered gaps still reset
 analysis as before.
 
-The hidden and minimized CPU samples for main and D-160 overlap. A release
+The hidden and minimized CPU samples for main and D-169 overlap. A release
 trial left the visualizer without PCM after returning to the pane until the tap
 caught up through the output queue. The core backlog therefore remains held
 while a before-DSP pane is hidden. STATE records the paired private-memory

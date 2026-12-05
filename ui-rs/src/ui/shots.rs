@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 258] = [
+const NAMES: [&str; 270] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -79,6 +79,7 @@ const NAMES: [&str; 258] = [
     "playlist-art-pending",
     "playlist-art-150",
     "playlist-menu",
+    "playlist-menu-remove-danger",
     "playlist-menu-submenu",
     "playlist-menu-keyboard",
     "playlist-menu-edge",
@@ -93,6 +94,7 @@ const NAMES: [&str; 258] = [
     "playlist-drop-marker-light",
     "playlist-tabs",
     "playlist-tabs-rename",
+    "playlist-tabs-rename-undo",
     "playlist-tabs-rename-edit-menu",
     "playlist-tabs-menu",
     "playlist-tabs-menu-contents",
@@ -103,6 +105,9 @@ const NAMES: [&str; 258] = [
     "playlist-tabs-drop",
     "playlist-tabs-many",
     "playlist-tabs-cards",
+    "playlist-tabs-cards-light",
+    "playlist-tabs-cards-150",
+    "playlist-tabs-cards-150-light",
     "playlists-manager",
     "playlists-manager-move",
     "playlists-manager-menu",
@@ -120,6 +125,7 @@ const NAMES: [&str; 258] = [
     "layout-edit-strip-end",
     "layouts-menu",
     "layouts-name",
+    "layouts-name-undo",
     "layouts-name-taken",
     "layouts-name-menu",
     "layouts-delete",
@@ -192,6 +198,11 @@ const NAMES: [&str; 258] = [
     "backdrop-menu",
     "backdrop-bars",
     "backdrop-cards-bars",
+    "backdrop-cards-side-art-tabs",
+    "backdrop-cards-edit-banner",
+    "backdrop-card-corner-light",
+    "backdrop-card-corner-dark-150",
+    "backdrop-card-corner-light-150",
     "backdrop-150",
     "backdrop-window",
     "backdrop-window-light",
@@ -213,6 +224,7 @@ const NAMES: [&str; 258] = [
     "tab-sub-layout",
     "tab-sub-layout-edit",
     "tab-rename",
+    "tab-rename-undo",
     "tab-split-menu",
     "dui-instances-edit",
     "spectrum",
@@ -1759,6 +1771,10 @@ fn render_every_shot() {
         .row_rect(OWN + 3);
     hover_at(&mut a, sort.cx(), sort.cy());
     shot("playlist-menu", &mut a);
+    let remove = cascade(&a).menu(0).unwrap().row_rect(1);
+    hover_at(&mut a, remove.cx(), remove.cy());
+    frames_for(&mut a, 300);
+    shot("playlist-menu-remove-danger", &mut a);
 
     // Utilities open beside its row and its own ReplayGain open beside that: both parents lit, and
     // a row lit in the deepest menu.
@@ -1983,6 +1999,21 @@ fn render_every_shot() {
     a.pending.clear();
     assert!(a.rename.is_some());
     shot("playlist-tabs-rename", &mut a);
+    a.key_down(
+        0x5A,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    shot("playlist-tabs-rename-undo", &mut a);
+    a.key_down(
+        0x59,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
     a.caret_period_for_test(None);
     a.key_down(
         0x41,
@@ -2135,6 +2166,22 @@ fn render_every_shot() {
     a.refresh();
     a.paint();
     shot("playlist-tabs-cards", &mut a);
+    for (name, scale, scheme) in [
+        ("playlist-tabs-cards-light", 1.0, Scheme::Light),
+        ("playlist-tabs-cards-150", 1.5, Scheme::Dark),
+        ("playlist-tabs-cards-150-light", 1.5, Scheme::Light),
+    ] {
+        host(Some((61.0, 245.0, false)));
+        grouped_playlist(&[13, 14], 14, 12);
+        playlists(&PLAYLISTS, 1, 2);
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        set_look(&mut a, |l| {
+            l.depth = Depth::Cards;
+            l.base.scheme = scheme;
+        });
+        a.refresh();
+        shot(name, &mut a);
+    }
 
     // The playlist manager in the album art's place: a row per playlist with its count, Library
     // Viewer Selection active, Late night playing, the pointer on Radio.
@@ -2377,6 +2424,17 @@ fn render_every_shot() {
     a.close_edit_menu();
     a.paint();
     shot("layouts-name", &mut a);
+    a.char_in('X');
+    a.key_down(0x24, Mods::NONE);
+    a.char_in('Y');
+    a.key_down(
+        0x5A,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    shot("layouts-name-undo", &mut a);
 
     // A rename to a name another has: refused in the banner, the field kept.
     a.layouts_cancel();
@@ -3134,6 +3192,40 @@ fn render_every_shot() {
         l.depth = crate::theme::Depth::Cards;
     });
     shot("backdrop-cards-bars", &mut a);
+    let mut a = backdrop(&|l| {
+        l.reach = crate::theme::Reach::Side;
+        l.depth = Depth::Cards;
+        l.base.scheme = Scheme::Light;
+    });
+    a.set_layout(Layout::parse("(mdplay-layout 1 (split h 0.3 0 0.7 0 (tabs 0 (slot album-art) (slot console)) (slot playlist)))").unwrap());
+    a.refresh();
+    shot("backdrop-cards-side-art-tabs", &mut a);
+    let mut a = backdrop(&|l| {
+        l.reach = crate::theme::Reach::Bars;
+        l.depth = Depth::Cards;
+    });
+    a.enter_edit();
+    a.paint();
+    shot("backdrop-cards-edit-banner", &mut a);
+    for (name, scale, scheme) in [
+        ("backdrop-card-corner-light", 1.0, Scheme::Light),
+        ("backdrop-card-corner-dark-150", 1.5, Scheme::Dark),
+        ("backdrop-card-corner-light-150", 1.5, Scheme::Light),
+    ] {
+        let mut a = title_bar(
+            (1100.0 * scale) as u32,
+            (700.0 * scale) as u32,
+            scale,
+            &|l| {
+                l.depth = Depth::Cards;
+                l.reach = crate::theme::Reach::Bars;
+                l.base.scheme = scheme;
+            },
+        );
+        a.set_focused(true);
+        a.sync_frost(&mut Shows);
+        shot(name, &mut a);
+    }
     let mut a = title_bar(1650, 1050, 1.5, &|_| {});
     a.set_focused(true);
     a.sync_frost(&mut Shows);
@@ -3335,6 +3427,17 @@ fn render_every_shot() {
     a.edit_command("spectrum", super::edit::CMD_RENAME_TAB);
     a.paint();
     shot("tab-rename", &mut a);
+    a.char_in('X');
+    a.key_down(0x24, Mods::NONE);
+    a.char_in('Y');
+    a.key_down(
+        0x5A,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    shot("tab-rename-undo", &mut a);
     // The layout menu on a tab that is one pane: Split inside the tab, its sides open.
     a.layouts_cancel();
     a.set_layout(gaps);

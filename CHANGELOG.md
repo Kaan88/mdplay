@@ -30,6 +30,15 @@ No version has been released yet: rename this section when the first one is, and
 
 ### Changed
 
+- Keep album art frosted at the lower corners of a tab card with the Side backdrop.
+- Clear old validation errors when an unchanged automatic tab title is accepted, including long hosted titles.
+
+- Corrected antialiased card edges and kept the layout-edit banner opaque over a backdrop.
+- Accepting an unchanged automatic tab title no longer creates a name override or undo step.
+
+- Name fields support undo and redo; the playlist menu draws Remove in the danger color.
+- Rounded card corners stay smooth over a translucent backdrop, including their shadows.
+
 - The Spectrum pane is now a visualizer of mdplay's own (D-140 to D-149): it analyses the audio
   heard itself, every sample once, after the DSP chain (foobar2000's stream) or before it (add the
   new "mdplay tap" DSP first in the chain). Its bars read each band's level in dBFS; a loudness

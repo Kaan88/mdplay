@@ -1,129 +1,112 @@
 # State
 
-`mdplay-vis` includes `main` at `f904c6a`, the visualizer review and budget work,
-and the tap resynchronization and handoff follow-ups (D-160, D-161). The plan is in [PLAN.md](PLAN.md),
-the measurement and build recipes are in [CODE.md](CODE.md), and the design and
-its history are in [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
+`mdplay-vis` integrates `main` at `019b5db` and the visualizer review branch at
+`1587aed`. The code map is [CODE.md](CODE.md), the plan is [PLAN.md](PLAN.md),
+and the design and decisions are in [DESIGN.md](DESIGN.md) and
+[DECISIONS.md](DECISIONS.md).
 
-## Toolkit and Windows
+## Component and interface
 
-- The UI and mockup pin `markdown-shared-rs` at `487c9bf8`. Both painters use
-  Swash, fontique's Windows font enumeration and GDI presentation (D-151).
-  The native UI uses `windows-sys` 0.61.2. The toolkit and mockup use 0.59.
-  The shim imports its OLE helpers from `combase.dll` (D-154).
-- The toolkit owns the tray icon. mdplay restores a window hidden to an icon
-  the toolkit loses. A failed add waits 10 s before ordinary retries, with an
-  immediate retry after `TaskbarCreated` (D-152, D-155).
-- The Look form uses explicit Apply for the hex field. Applying an unchanged hex
-  selects Custom, an outside press saves a changed draft, and Cancel or Escape
-  discards it. The app supplies English edit-menu labels (D-151, D-153).
+- The x64 foobar2000 UI component paints a software bitmap in Rust and presents
+  it through GDI. The C++ shim delegates playback, DSP, playlists, library,
+  title formatting, shortcuts and hosted Default UI elements to foobar2000.
+- The UI and mockup pin the toolkit at `487c9bf8` and use Swash for glyphs.
+  The native UI uses `windows-sys` 0.61.2 and the shim imports OLE helpers from
+  `combase.dll` (D-151 to D-154). The toolkit owns the tray and mdplay restores
+  a window hidden to an icon that was lost (D-152, D-155).
+- The playlist supports virtual rows, grouping, art, sorting, keyboard editing,
+  queue marks, tabs and a manager. Layout Editing Mode supports splits, named
+  tabs, saved layouts, hidden panes, hosted elements and locked dividers.
+- Playlist, saved-layout and layout-tab name fields have undo and redo
+  (D-157). mdplay's own playlist Remove uses danger ink (D-158). Rounded cards
+  preserve the backdrop through antialiased and shadowed edges, the editing
+  banner stays opaque, and frosted art keeps the bars key through its lower
+  corners (D-159, D-160, D-163). Accepting an unchanged automatic tab title
+  leaves it automatic, clears validation errors and accepts host titles beyond
+  the override length limit (D-161, D-164).
 
-## What is built
+## Visualizer
 
-- A Win32 window paints a software bitmap through Rust. The C++ shim delegates
-  playback, DSP, playlists, library, title formatting, shortcuts and hosted
-  Default UI elements to foobar2000. The playlist has virtual rows, grouping,
-  art, sorting, keyboard editing, queue marks, tabs and a manager. Layout
-  Editing Mode handles splits, tabs, saved layouts and hosted-element settings.
-- The visualizer draws Spectrum or Spectrogram with loudness or peaks. The
-  optional first-in-chain tap uses track-end markers for gapless repeats of the
-  same file. The reader retires obsolete runs on seeks and track changes,
-  tracks output clock resets independently of ReplayGain, and tries the core
-  stream whenever the tap has no playable audio (D-157, D-160).
-- Pausing retains queued tap audio. Hiding the pane releases the tap buffer and
-  keeps the core backlog available until playback stops. The tap's format-sized
-  queue grows within a 64 MiB PCM limit and frees storage at stop or removal.
-  Source changes use one playhead snapshot to avoid rereading the same audio
-  and one transport epoch to keep analysis continuous across a covered handoff.
-  The fallback note waits 450 ms on the existing frame clock (D-158, D-160, D-161).
-- The 7.1 rear pair has unit BS.1770 weight. Spectrogram resize discards old
-  pending columns. The frame clock follows the window's monitor. UI scratch
-  PCM and DWM phase lookup are deferred until needed (D-157, D-158).
+- The Spectrum element draws bars or a spectrogram with loudness or peaks.
+  Its optional first-in-chain tap distinguishes gapless repeats of the same
+  file, retires stale runs after seeks and track changes, and follows the
+  output clock through restart and device reopen. ReplayGain follows the
+  active decoder. Channel masks set BS.1770 weights, spectrogram resize
+  discards old-height columns and pacing follows the window's monitor
+  (D-141 to D-150, D-166, D-169).
+- The tap falls back to the core stream when it has no playable audio.
+  Both sources share an analysis epoch and a playhead snapshot. The note
+  waits 450 ms on the existing frame clock. The wrong-position note warns
+  that track changes can flush earlier DSPs and affect gapless playback
+  (D-169, D-170).
+- Capture sizes the queue from the device buffer and stream format, with a
+  64 MiB PCM cap. Pause retains the tap queue, hiding the pane frees it and
+  keeps the core backlog, and stop frees both (D-167, D-169, D-170).
 
-## Windows verification
+## Verification
 
-UI format, release Clippy with warnings denied, and 1,312 release tests passed.
-Mockup format, release Clippy with warnings denied, and 353 release tests passed.
-The shim tests and component package build passed. Of 258 PNGs, 256 match
-`2fd6b87` byte for byte. The updated `spectrum-tap-fallback` shows the sustained
-fallback, and `spectrum-tap-late` shows the gapless warning. Both notes and the
-Spectrogram were inspected.
+On Windows, both Rust workspaces passed fmt and release Clippy with warnings
+denied. The UI passed 1,323 release tests and the mockup passed 353. The shim
+tests and MSBuild component package build passed.
 
-The muted off-screen testbed repeated the same 8 s WAV gaplessly with one DSP
-instance and new tap runs. Playback restart and a real switch to Null Output
-reset the output clock and created fresh DSP instances. Unpause and tab return
-used available audio with both the 1 s and 5 s output buffers. The core stream
-covered tab return until the tap resumed. Two posted seeks anchored the final
-7 s target. The retained-instance restart and clock regression are covered by
-the pure tests. Both testbed runs closed cleanly.
+All 268 shared shots match `019b5db` byte for byte. The merge also renders
+`spectrum-tap-fallback` (the note after sustained fallback) and
+`spectrum-tap-late` (the gapless warning). Both match `1587aed` and were
+inspected, along with `backdrop-cards-bars`.
 
-The D-161 probe kept the same analysis epoch across fallback and tap recovery
-after seeks, unpause and tab return with 1 s and 5 s buffers. A tab that was away
-still reported the audio missed while it was hidden. The tap's return did not
-report a second gap. The note stayed hidden on the brief seek handoffs and
-appeared on the sustained fallbacks.
+The visualizer's earlier muted testbed runs covered same-file gapless repeat,
+seek, restart, Null Output reopen, tap removal and re-add, and pause and tab
+return with 1 s and 5 s buffers. Earlier runs also covered a gapless format
+change at 8-channel 192 kHz. The D-170 probe retained one analysis epoch through
+stream-to-tap handoff. The large buffer needs the core backlog on tab return.
 
-Previous muted runs covered gapless format changes at stereo and 8-channel
-192 kHz, seek, tap removal and re-add, and stop. The tray review used a private
-taskbar fixture to exercise native menus, tooltip updates, re-add, refusal,
-restoration and retry. D-151 to D-156 record the pin comparison.
+D-151 to D-156 record the toolkit and tray verification. The tray test used a
+private taskbar fixture for the native menu, tooltip, refusal, re-add and retry.
 
 ## Budgets
 
-The earlier matched stereo comparison used 20 s of moving bars at 144 Hz. The
-adaptive queue reduced playing private memory from 58.32 MiB at `1b97231` to
-26.60 MiB at `b871719` (27.27 MiB on `f784805`). Playing CPU on those three
-builds was 11.87%, 12.34% and 14.21% of a core respectively. The first pin-merge
-comparison measured 12.88% of a core and 24.45 MiB playing on `77b8370`, and
-0 ms of CPU over 15 s stopped.
+The 64 MiB PCM cap and retaining the tap queue during a visible pause are
+accepted exceptions to the 15 MiB added private-memory budget. In a same-profile
+stereo test with a 5 s buffer, mdplay used 30.0 MiB playing and paused versus
+22.8 MiB for Default UI. At stop the pair was 12.6 versus 10.1 MiB (D-170).
+The queue scales with the stream format and configured device buffer.
 
-The follow-up used one 10 s muted stereo tap playback sample per build with a
-5 s output setting. The measurements are the full process. Both drew near
-144 Hz. The paused queue stays allocated until playback resumes, the pane is
-hidden, or playback stops.
+In D-170, two matched 18 s samples of silent playback gave these ranges for
+main `f904c6a` and the visualizer branch `2fd6b87`. CPU is a share of one core.
 
-| Measure | `77b8370` | D-160 |
-|---|---:|---:|
-| Playing CPU, one core | 17.63% | 13.43% |
-| Playing private memory | 33.34 MiB | 33.22 MiB |
-| Paused private memory | 28.25 MiB | 35.84 MiB |
-| Stopped private memory | 20.14 MiB | 20.1 MiB |
-| Stopped CPU over 5 s | 0 ms | 0 ms |
+| State | Main CPU / private MiB | Visualizer branch CPU / private MiB |
+|---|---|---|
+| Hidden tab | 1.48–1.65% / 27.14–27.24 | 0.52–1.82% / 27.74–28.00 |
+| Minimized | 0.17–0.61% / 27.71–27.80 | 0.26–0.78% / 28.05–28.84 |
 
-The 64 MiB PCM cap and retaining the tap queue through a visible pause are
-accepted exceptions to the 15 MiB added private-memory budget. In the paired
-Default UI comparison (same silent stereo playlist and 5 s buffer), mdplay used
-30.0 MiB playing and paused versus 22.8 MiB for Default UI (+7.2 MiB in each
-state). At stop the pair was 12.6 versus 10.1 MiB (+2.5 MiB). Actual queue
-capacity follows the stream format and device buffer.
+The `1587aed` package gave 1.82% / 27.59 MiB hidden and 0.78% / 28.61 MiB
+minimized, and 0 ms CPU over each 5 s paused and stopped sample. Releasing the
+core stream caused a buffer-length gap on tab return, so retention remains.
 
-Two 18 s silent playback samples per revision measured the full process with
-the Spectrum tab hidden and the window minimized. The release trial caused
-an audio gap on tab return while refilling the output buffer. D-161 retains
-the core stream through both states.
+The earlier adaptive tap work reduced playing private memory from 58.32 MiB
+at `1b97231` to 26.60 MiB at `b871719`. Matched moving-bar playback used
+11.87% and 12.34% of one core, with `f784805` at 14.21% and 27.27 MiB.
+D-168 records the startup context comparison on `f904c6a`. Its median shim
+`ui_init` was 13.64 ms under the normal Windows account and 91.60 ms in the
+managed sandbox.
 
-| State | Main `f904c6a` CPU / private MiB | `2fd6b87` CPU / private MiB | D-161 CPU / private MiB |
-|---|---|---|---|
-| Hidden tab | 1.48–1.65% / 27.14–27.24 | 0.52–1.82% / 27.74–28.00 | 1.82% / 27.59 |
-| Minimized | 0.17–0.61% / 27.71–27.80 | 0.26–0.78% / 28.05–28.84 | 0.78% / 28.61 |
+In an off-screen stopped smoke test with the same empty profile, the shim's
+`ui_init` median and range over three launches were 11.28 (10.21–11.36) ms on
+`019b5db` and 10.26 (9.11–11.63) ms on the merge. The final 10 s stopped
+samples recorded 0 and 0 ms of CPU and private memory of
+12.89 and 12.72 MiB respectively. All six launches closed cleanly.
 
-CPU percentages are shares of one core. The ranges overlap. The final DLL was
-sampled once in each state and recorded 0 ms CPU over 5 s stopped and paused.
-
-D-159 records startup with three fresh launches per context and a persisted
-two-item playlist. Current main `f904c6a` had a median `ui_init` of 13.64 ms
-under the normal account and 91.60 ms in the managed sandbox. The instrumented
-main tracked both the first paint and the wall span to the first blit. The
-visualizer follow-up adds no startup setup. The SDK work starts with the pane or
-playback.
+The main card work recorded a median warm `backdrop-cards-bars` paint of
+2.06 ms, with a maximum of 3.54 ms over ten runner executions (D-165). The two merge shot runs
+measured 3.30 ms on main and 2.08 ms on the merge for that shot.
 
 ## To-do
 
-- Startup through first paint exceeded 50 ms in 2 of 3 runs on main (`Gfx::new` dominates in sandbox). It needs its own task.
+- Startup through first paint exceeded 50 ms in 2 of 3 runs on `f904c6a` (`Gfx::new` dominates in sandbox). It needs its own task.
 - `component/src/tap.cpp:47` — a Converter chain can claim the tap writer.
-- `component/src/pure.h:1611` — account for 32-bit run epoch wraparound.
-- `component/src/pure.h:1197` — a queued raw track address could be reused.
-- `component/src/pure.h:1393` — capture destruction can wait indefinitely if the playback thread was killed during a write.
+- `component/src/pure.h:1615` — account for 32-bit run epoch wraparound.
+- `component/src/pure.h:1201` — a queued raw track address could be reused.
+- `component/src/pure.h:1397` — capture destruction can wait indefinitely if the playback thread was killed during a write.
 - `component/src/tap.cpp:61` — move the ReplayGain settings read off the playback thread. SDK `replaygain.h:53` gives no worker-thread guarantee.
 - `component/src/pure.h:1617` — handle a seek during a chain-edit flush.
 - `component/src/pure.h:1637` — prevent burst confirmation from matching an earlier flush.
@@ -131,8 +114,11 @@ playback.
 - `component/src/vis.cpp:363` — release a leftover stream after switching to After DSP while closed.
 - Live checks with a tempo or skip-silence DSP, physical monitor moves, and Wine.
   Original visualizer review item 11 remains unconfirmed.
+- `ui-rs/src/ui/pltabs.rs:849` — undoing to a host playlist name with surrounding whitespace and pressing Enter can queue a trimmed rename.
+- The card backdrop matches the painter with local coverage geometry. A shared
+  primitive could keep both in sync.
 - The accent fallback if `CopyIcon` rejects foobar2000's icon and explicit Swash
-  selection if the warm-up worker begins drawing glyphs.
-- Owner review of the shots, physical 150% DPI, Windows gestures and an actual
-  Explorer restart. The column editor, group collapse, dragging rows to other
-  apps and the release workflow remain open.
+  selection if the warm-up worker starts drawing glyphs.
+- Owner review of the shots, real 150% DPI and manual Windows gestures, and an
+  actual Explorer restart. Column editing, group collapse, dragging rows to
+  other apps, repeated hosted elements, empty elements and release remain open.
