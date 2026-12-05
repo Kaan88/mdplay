@@ -21,7 +21,7 @@ pub mod view;
 use crate::art::{ArtCache, REQUESTS_PER_LOAD};
 use crate::host::{self, Groups};
 use crate::theme::{Rows, Scrollbars, Skin};
-use columns::{COLUMNS, PAD, SCRIPTS};
+use columns::{COLUMNS, Col, Columns, Kind, PAD, SCRIPTS};
 use mdshared_ui::anim::Animator;
 use mdshared_ui::gfx::{Face, LIGHT_SHADOW, Painter, Path, Rect, Rgb, Shade, mix};
 use mdshared_ui::scroll;
@@ -30,6 +30,7 @@ use rows::{Row, RowMap};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::ffi::{CStr, CString};
 use std::ops::Range;
 use std::time::Instant;
 use view::Grouping;
@@ -74,22 +75,28 @@ pub const ART_COL: f32 = ART_SIZE + 2.0 * ART_PAD;
 /// The width the five columns need before they are cut: their fixed widths, the two flexible ones
 /// at their minimum and the scrollbar's band. A view narrower than this plus [`ART_COL`] keeps the
 /// columns and shows no covers: the art column never takes room the columns need (D-021 §4.3).
+#[cfg_attr(not(test), allow(dead_code))]
 fn columns_min() -> f32 {
-    let fixed: f32 = columns::COLUMNS
+    cols_min(&COLUMNS)
+}
+
+/// The width columns `cols` need before they are cut (D-180): what [`columns_min`] is for any
+/// model, each flexible one at its minimum.
+fn cols_min<C: columns::HasWidth>(cols: &[C]) -> f32 {
+    let (fixed, flex) = cols
         .iter()
-        .map(|c| match c.width {
-            columns::Width::Fixed(f) => f.max(0.0),
-            columns::Width::Flex(_) => 0.0,
-        })
-        .sum();
-    fixed + 2.0 * columns::FLEX_MIN + GUTTER
+        .fold((0.0f32, 0.0f32), |(f, n), c| match c.width() {
+            columns::Width::Fixed(w) => (f + w.max(0.0), n),
+            columns::Width::Flex(_) => (f, n + 1.0),
+        });
+    fixed + flex * columns::FLEX_MIN + GUTTER
 }
 
 /// Whether a view `w` wide (less the scrollbar's band) has room for a cover column `col` wide
-/// beside the five columns. The one test both the map (pad rows) and the paint use; a hidden
+/// beside columns needing `min`. The one test both the map (pad rows) and the paint use; a hidden
 /// column (0) never has room.
-fn art_room(w: f32, gutter: f32, col: f32) -> bool {
-    col > 0.0 && w - gutter >= col + columns_min()
+fn art_room(w: f32, gutter: f32, col: f32, min: f32) -> bool {
+    col > 0.0 && w - gutter >= col + min
 }
 
 /// The rows a cover column `col` wide asks of an album at least under its header.
@@ -195,6 +202,10 @@ pub struct Playlist {
     /// The column the playlist was last sorted by here and whether descending, drawn as an arrow
     /// in its header until the playlist's items change (D-058).
     sorted: Option<(usize, bool)>,
+    /// The columns drawn, in order (D-180): the model's shown ones.
+    cols: Vec<Col>,
+    /// The scripts of the columns that have one, in order: what one row's format call takes.
+    scripts: Vec<CString>,
 }
 
 impl Default for Playlist {
@@ -226,11 +237,15 @@ impl Default for Playlist {
             grouping: Grouping::ArtistAlbum,
             regrouping: false,
             sorted: None,
+            cols: Vec::new(),
+            scripts: Vec::new(),
         }
+        .with_columns(Columns::default().shown())
     }
 }
 
 /// Type-to-find's columns: their places in [`SCRIPTS`] (artist/album and title) and their scripts.
+/// Matched from a row's cells while the columns drawn hold these scripts, else formatted apart.
 const FIND_CELLS: [usize; 2] = [0, 2];
 const FIND_SCRIPTS: [&std::ffi::CStr; 2] = [SCRIPTS[FIND_CELLS[0]], SCRIPTS[FIND_CELLS[1]]];
 
@@ -306,7 +321,7 @@ impl Playlist {
                 0.0
             };
             let col = self.art_col_width();
-            let min_rows = if art_room(rect.w, gutter, col) {
+            let min_rows = if art_room(rect.w, gutter, col, cols_min(&self.cols)) {
                 art_rows(col)
             } else {
                 0
@@ -472,7 +487,7 @@ impl Playlist {
             0.0
         };
         let col = self.art_col_width();
-        if art_room(rect.w, gutter, col) {
+        if art_room(rect.w, gutter, col, cols_min(&self.cols)) {
             col
         } else {
             0.0
@@ -711,8 +726,9 @@ impl Playlist {
             if let std::collections::hash_map::Entry::Vacant(e) = self.text.entry(i) {
                 // A row the host could not answer is stored blank, so it is not asked for again
                 // until the playlist changes.
-                let cells = host::pl_format_row(i, &SCRIPTS)
-                    .unwrap_or_else(|| vec![String::new(); SCRIPTS.len()]);
+                let scripts: Vec<&CStr> = self.scripts.iter().map(CString::as_c_str).collect();
+                let cells = host::pl_format_row(i, &scripts)
+                    .unwrap_or_else(|| vec![String::new(); scripts.len()]);
                 e.insert(cells.into_iter().map(Cached::new).collect());
                 fresh = true;
             }
@@ -757,6 +773,77 @@ impl Playlist {
         std::mem::replace(&mut self.sorted, sorted) != sorted
     }
 
+    /// The columns drawn, in order (D-180).
+    pub fn columns(&self) -> &[Col] {
+        &self.cols
+    }
+
+    fn with_columns(mut self, cols: Vec<Col>) -> Playlist {
+        self.set_columns(cols);
+        self
+    }
+
+    /// Draws `cols` from now on (the model's shown columns, D-180). The cells are formatted
+    /// again only when the scripts changed (a width, an order of the same scripts or a name
+    /// costs no host call: the cells are moved to their new places); the sort arrow follows its
+    /// column by id. Returns whether anything drawn changed.
+    pub fn set_columns(&mut self, cols: Vec<Col>) -> bool {
+        if cols == self.cols {
+            return false;
+        }
+        let scripts: Vec<CString> = cols
+            .iter()
+            .filter(|c| c.has_script())
+            .map(|c| c.script.clone())
+            .collect();
+        if scripts != self.scripts {
+            // Each new cell from where the same script was, when it was there: a reorder moves
+            // the cells, a new script empties the cache.
+            let from: Option<Vec<usize>> = scripts
+                .iter()
+                .map(|s| self.scripts.iter().position(|o| o == s))
+                .collect();
+            match from {
+                Some(from) => {
+                    for cells in self.text.values_mut() {
+                        let mut old: Vec<Option<Cached>> =
+                            std::mem::take(cells).into_iter().map(Some).collect();
+                        *cells = from
+                            .iter()
+                            .map(|&k| {
+                                old.get_mut(k)
+                                    .and_then(Option::take)
+                                    .unwrap_or_else(|| Cached::new(String::new()))
+                            })
+                            .collect();
+                    }
+                }
+                None => self.text.clear(),
+            }
+            self.scripts = scripts;
+        }
+        let sorted_id = self
+            .sorted
+            .and_then(|(k, d)| self.cols.get(k).map(|c| (c.id.clone(), d)));
+        self.sorted =
+            sorted_id.and_then(|(id, d)| cols.iter().position(|c| c.id == id).map(|k| (k, d)));
+        self.cols = cols;
+        // The cover column's room depends on the columns' least width.
+        self.groups_stale = true;
+        true
+    }
+
+    /// The Playing column's span among `spans`, when it is shown and not cut to nothing.
+    fn mark_span<'a>(&self, spans: &'a [(f32, f32)]) -> Option<&'a (f32, f32)> {
+        let k = self.cols.iter().position(|c| c.kind == Kind::Playing)?;
+        spans.get(k).filter(|s| s.1 > 0.0)
+    }
+
+    /// The column spans over a view of `list` (the geometry the header and the rows share).
+    pub fn spans(&self, list: Rect) -> Vec<(f32, f32)> {
+        self.column_layout(list).2
+    }
+
     /// The cover column's width, the scrollbar's band and the columns' spans in a view of `list`:
     /// the one geometry the rows and the column header share, so a header sits over its cells.
     fn column_layout(&self, list: Rect) -> (f32, f32, Vec<(f32, f32)>) {
@@ -767,7 +854,7 @@ impl Playlist {
         };
         let art_col = self.art_col(list);
         let spans = columns::spans(
-            &COLUMNS,
+            &self.cols,
             list.x + art_col,
             (list.w - art_col - gutter).max(0.0),
         );
@@ -802,27 +889,27 @@ impl Playlist {
         let hair = p.px();
         let (_, _, spans) = self.column_layout(list);
         let clip = p.clip(head);
-        for (k, (col, &(sx, sw))) in COLUMNS.iter().zip(&spans).enumerate() {
+        for (k, (col, &(sx, sw))) in self.cols.iter().zip(&spans).enumerate() {
             if sw <= 0.0 {
                 continue;
             }
             let cell = Rect::new(sx, head.y, sw, head.h - hair);
-            if pressed == Some(k) && col.sort.is_some() {
+            if pressed == Some(k) && col.sort_script().is_some() {
                 p.fill(cell, mix(pal.page, pal.text, 0.08));
             }
-            if k + 1 < COLUMNS.len() {
+            if k + 1 < self.cols.len() {
                 p.fill(
                     Rect::new(sx + sw - hair, head.y + 5.0, hair, (head.h - 10.0).max(0.0)),
                     pal.line,
                 );
             }
             // The playing mark's column has no name to show: Default UI's is blank too.
-            if matches!(col.cell, columns::Cell::Playing) {
+            if col.kind == Kind::Playing {
                 continue;
             }
             let arrow = self.sorted.filter(|s| s.0 == k).map(|s| s.1);
             let colour = if arrow.is_some() { pal.text } else { pal.muted };
-            let w = p.measure(Face::Ui, HEAD_TEXT, col.name);
+            let w = p.measure(Face::Ui, HEAD_TEXT, &col.name);
             let (x, max) = columns::text_x(col.align, sx, sw, w);
             let old = p.clip(Rect::new(sx, head.y, sw, head.h));
             p.text(
@@ -830,7 +917,7 @@ impl Playlist {
                 HEAD_TEXT,
                 x,
                 head.cy() + 1.0,
-                col.name,
+                &col.name,
                 colour,
                 max,
             );
@@ -980,13 +1067,17 @@ impl Playlist {
             return None;
         }
         let from = from % self.count;
+        // Where the two scripts are among the cells kept, when the columns drawn hold both.
+        let kept = FIND_SCRIPTS.map(|f| self.scripts.iter().position(|s| s.as_c_str() == f));
+        let kept = match kept {
+            [Some(a), Some(b)] => Some([a, b]),
+            _ => None,
+        };
         (from..self.count).chain(0..from).find(|&i| {
             let fresh;
-            let cells: [&str; 2] = match self.text.get(&i) {
-                Some(v) => {
-                    [FIND_CELLS[0], FIND_CELLS[1]].map(|k| v.get(k).map_or("", |c| c.s.as_str()))
-                }
-                None => {
+            let cells: [&str; 2] = match (self.text.get(&i), kept) {
+                (Some(v), Some(at)) => at.map(|k| v.get(k).map_or("", |c| c.s.as_str())),
+                _ => {
                     fresh = host::pl_format_row(i, &FIND_SCRIPTS).unwrap_or_default();
                     [0, 1].map(|k| fresh.get(k).map_or("", String::as_str))
                 }
@@ -1729,9 +1820,11 @@ impl Playlist {
                 let bar = Rect::new(cells.x, row.y + 3.0, 3.0, (row.h - 6.0).max(0.0));
                 p.rbox(bar, 1.5, pal.accent);
             }
-            if !skin.prototype {
-                // Inside the columns, never over the cover column.
-                let (cx, cy) = (cells.x + 11.0, row.cy());
+            // In the Playing column, where it is shown (D-180); never over the cover column.
+            if !skin.prototype
+                && let Some(&(sx, _)) = self.mark_span(spans)
+            {
+                let (cx, cy) = (sx + 11.0, row.cy());
                 p.polygon(
                     &[(cx - 3.5, cy - 4.5), (cx - 3.5, cy + 4.5), (cx + 4.5, cy)],
                     pal.accent,
@@ -1742,8 +1835,7 @@ impl Playlist {
         // playing mark would be: the Playing column, inside the columns (D-085).
         if self.playing != Some(i)
             && let Some(place) = self.queue_place(i)
-            && let Some(&(sx, sw)) = spans.first()
-            && sw > 0.0
+            && let Some(&(sx, sw)) = self.mark_span(spans)
         {
             paint_queue_mark(p, pal, Rect::new(sx, row.y, sw, row.h), place + 1);
         }
@@ -1754,16 +1846,13 @@ impl Playlist {
         }
         let playing = self.playing == Some(i);
         if let Some(cells) = self.text.get(&i) {
-            let texts = COLUMNS
-                .iter()
-                .zip(spans)
-                .filter(|(c, _)| matches!(c.cell, columns::Cell::Text(_)));
-            for (n, ((col, &(sx, sw)), cell)) in texts.zip(cells).enumerate() {
+            let texts = self.cols.iter().zip(spans).filter(|(c, _)| c.has_script());
+            for ((col, &(sx, sw)), cell) in texts.zip(cells) {
                 if sw <= 0.0 || cell.s.is_empty() {
                     continue;
                 }
                 let (face, color) = if skin.prototype {
-                    cell_style(n, playing, pal)
+                    cell_style(&col.id, playing, pal)
                 } else {
                     (Face::Ui, pal.text)
                 };
@@ -1849,11 +1938,12 @@ const FOCUS: f32 = 0.55;
 /// How the prototype draws the `n`th text column (artist/album, number, title, duration): the
 /// number and the duration muted, the playing row's number in the accent and its title in the
 /// accent and semibold.
-fn cell_style(n: usize, playing: bool, pal: &Palette) -> (Face, Rgb) {
-    match (n, playing) {
-        (1, true) => (Face::Ui, pal.accent),
-        (2, true) => (Face::Semibold, pal.accent),
-        (1, false) | (3, _) => (Face::Ui, pal.muted),
+fn cell_style(id: &str, playing: bool, pal: &Palette) -> (Face, Rgb) {
+    // By the stock column's id, wherever it now stands (D-180).
+    match (id, playing) {
+        ("track", true) => (Face::Ui, pal.accent),
+        ("title", true) => (Face::Semibold, pal.accent),
+        ("track", false) | ("duration", _) => (Face::Ui, pal.muted),
         _ => (Face::Ui, pal.text),
     }
 }

@@ -37,6 +37,7 @@ mod rowdrag;
 mod seek;
 mod status;
 mod tabkeys;
+mod tag_edit;
 mod tip;
 mod toolmenu;
 mod vis;
@@ -96,6 +97,8 @@ pub enum Action {
     PlUndo(bool),
     /// Sort the active playlist by a column, descending when true: a click on its header (D-058).
     PlSort(usize, bool),
+    /// Write the edited field to the tracks captured by the shim on F2.
+    PlFieldCommit(String),
     /// Add dropped files or folders before an item (D-036).
     PlAdd(Vec<String>, usize),
     /// Make a playlist the active one (D-037).
@@ -816,6 +819,10 @@ pub struct App {
     tool_right: Option<Option<ToolItem>>,
     /// A press on the playlist's column header (D-058): the column it is held on, when it sorts.
     head_press: Option<usize>,
+    head_drag: Option<plhead::HeadDrag>,
+    columns: playlist::columns::Columns,
+    tag_column: Option<String>,
+    tag_edit: Option<Box<tag_edit::TagEdit>>,
     /// A right press on the column header, for its release: the column (none: no column there).
     head_right: Option<Option<usize>>,
     /// The column header's menu when `ctx` shows it: the column it was opened for.
@@ -824,7 +831,7 @@ pub struct App {
     head_menu_gen: u32,
     /// What the status bar says instead of the playback status after a refused sort, until the
     /// next press or change of the playlist (D-058).
-    sort_note: Option<&'static str>,
+    playlist_note: Option<&'static str>,
     /// The playlist view's own choices, as saved (D-058).
     view: crate::playlist::view::View,
     /// A middle press on a playlist, for its release.
@@ -967,10 +974,14 @@ impl App {
             tool_menu_gen: 0,
             tool_right: None,
             head_press: None,
+            head_drag: None,
+            columns: playlist::columns::Columns::parse(&host::columns_get()),
+            tag_column: None,
+            tag_edit: None,
             head_right: None,
             head_menu: None,
             head_menu_gen: 0,
-            sort_note: None,
+            playlist_note: None,
             view: crate::playlist::view::View::parse(&host::view_get()),
             pls_middle: None,
             palette: None,
@@ -984,6 +995,7 @@ impl App {
         };
         // Grouped as chosen before the first load, so the start builds the groups once (D-058).
         app.playlist.set_grouping(app.view.grouping);
+        app.playlist.set_columns(app.columns.shown());
         // The tab strip over one playlist, as chosen (D-132).
         app.playlists.set_hide_single(app.view.hide_single_tab);
         app.skin = app.look.skin(app.system_accent, None);
@@ -1009,6 +1021,8 @@ impl App {
     }
 
     pub fn resize(&mut self, w_px: u32, h_px: u32, scale: f32) {
+        self.head_cancel();
+        self.tag_cancel();
         let (w_px, h_px) = (w_px.max(1), h_px.max(1));
         // What a tip names moved (D-064).
         self.tip_hide();
@@ -1273,8 +1287,15 @@ impl App {
                 Cursor::Arrow
             };
         }
-        if let Some(cursor) = self.rename_cursor(at).or_else(|| self.name_cursor(at)) {
+        if let Some(cursor) = self
+            .tag_cursor(at)
+            .or_else(|| self.rename_cursor(at))
+            .or_else(|| self.name_cursor(at))
+        {
             return cursor;
+        }
+        if self.head_resize_cursor(at.0, at.1) {
+            return Cursor::SizeWe;
         }
         let dir = self
             .split_drag
@@ -1292,7 +1313,7 @@ impl App {
     fn status_text(&self) -> &str {
         self.status_override
             .as_deref()
-            .or(self.sort_note)
+            .or(self.playlist_note)
             .unwrap_or(&self.status.track)
     }
 
@@ -1469,6 +1490,7 @@ impl App {
         // playlist switch): the release would move other items, or to another place. It ends.
         match kind {
             host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => {
+                self.tag_cancel();
                 if self.playlist.scrollbar_cancel_hold() {
                     self.pressed = Hit::None;
                     self.dirty = true;
@@ -1480,7 +1502,7 @@ impl App {
                 if self.playlist.set_sorted(None) {
                     self.dirty = true;
                 }
-                if self.sort_note.take().is_some() {
+                if self.playlist_note.take().is_some() {
                     self.dirty = true;
                 }
             }
@@ -1489,6 +1511,9 @@ impl App {
                 self.row_drag_cancel();
             }
             _ => {}
+        }
+        if kind == host::EV_SELECTION {
+            self.tag_cancel();
         }
         match kind {
             // The playing playlist's mark moves with a track starting or stopping.
@@ -1598,6 +1623,8 @@ impl App {
             || self.playlist.scrollbar_held()
             || self.playlist.insert().is_some()
             || self.rename.is_some()
+            || self.tag_edit.is_some()
+            || self.head_drag.is_some()
             || self.editing
     }
 
@@ -1684,6 +1711,8 @@ impl App {
         let edit_view = self.edit_view();
         let pls_view = self.pls_view();
         let rename_at = self.rename_rect();
+        let tag_area = self.tag_area();
+        let head_marker = self.head_drag_marker();
         let name_at = self.name_field_rect();
         let main = self.main_rect();
         let titles = self.title_rects();
@@ -1966,6 +1995,7 @@ impl App {
             pv: pls_view,
             edit_playlist_width: self.editing.then_some(self.edit_playlist_width),
             head_press: self.head_press,
+            head_marker,
             dui: &self.dui,
             dui_panel_style: self.look.hosted_panel_style,
             vis: &self.vis,
@@ -1984,6 +2014,9 @@ impl App {
             &mut moved,
         );
         let anim = moved.anim;
+        if let (Some(area), Some(edit)) = (tag_area, self.tag_edit.as_mut()) {
+            tag_edit::paint(&mut p, edit, area, &skin, caret_on);
+        }
         // A playlist's name edited in place, over its tab or its manager row.
         if let (Some(at), Some(r)) = (rename_at, self.rename.as_mut()) {
             pltabs::paint_rename(
@@ -2206,6 +2239,15 @@ impl App {
                     self.toolkit_shadow,
                 );
             }
+        } else if let Some(edit) = &mut self.tag_edit {
+            popup_shadow::draw_field_menu(
+                &mut edit.input,
+                &mut p,
+                &skin.menu_pal,
+                window,
+                shadow,
+                self.toolkit_shadow,
+            );
         } else if self.palette.is_none()
             && let Some(r) = &mut self.rename
         {
@@ -2352,6 +2394,7 @@ impl App {
         self.palette_let_go();
         self.rename_let_go();
         self.name_let_go();
+        self.tag_let_go();
         if self.edit_drag.take().is_some() || self.edit_press.take().is_some() {
             self.dirty = true;
         }
@@ -2364,9 +2407,7 @@ impl App {
         self.tool_right = None;
         self.pane_right = false;
         self.head_right = None;
-        if self.head_press.take().is_some() {
-            self.dirty = true;
-        }
+        self.head_cancel();
         // A seek drag lost takes its time with it until the pointer moves over the bar (D-133).
         if self.seek_drag.is_some() {
             self.seek_tip_quiet = true;
@@ -2456,6 +2497,9 @@ impl App {
         if !left_down && !self.right_armed && self.pls_right.is_none() && self.pls_middle.is_none()
         {
             self.cancel_drag();
+        }
+        if self.tag_pointer((x, y), false, left_down) || self.head_move(x, y) {
+            return;
         }
         if self.look_form.is_some() {
             self.look_pointer(x, y, mods);
@@ -2633,8 +2677,11 @@ impl App {
         self.right_armed = false;
         self.closing_click = false;
         // A refused sort's note has been read: the next press takes it away (D-058).
-        if self.sort_note.take().is_some() {
+        if self.playlist_note.take().is_some() {
             self.dirty = true;
+        }
+        if self.tag_press((x, y), mods, false) {
+            return;
         }
         if self.look_form.is_some() {
             self.look_press(x, y, mods, 1);
@@ -2756,6 +2803,14 @@ impl App {
                         self.scrollbar_changed(bar.scrolled, bar.changed);
                         return;
                     }
+                    if self.playlist.row_at(r, x, y).is_some() {
+                        self.tag_column = self
+                            .playlist
+                            .head_column_at(r, x)
+                            .and_then(|i| self.playlist.columns().get(i))
+                            .filter(|c| c.edit_field().is_some())
+                            .map(|c| c.id.clone());
+                    }
                     // A Ctrl click toggles its row, and with Shift adds the range from the anchor;
                     // neither starts a drag (D-085).
                     if mods.ctrl
@@ -2838,7 +2893,7 @@ impl App {
         }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         // The field counts its own clicks: this second press selects a word there.
-        if self.rename_press(x, y, mods) {
+        if self.tag_press((x, y), mods, false) || self.rename_press(x, y, mods) {
             return;
         }
         // The second press does not cycle the Album art pane's picture again (D-120); set only
@@ -2929,6 +2984,9 @@ impl App {
 
     fn release(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.tag_pointer((x, y), true, false) {
+            return;
+        }
         if (self.playlist.scrollbar_held() || self.pressed == Hit::Playlist)
             && self.playlist.scrollbar_release(self.playlist_rect(), x, y)
         {
@@ -3077,6 +3135,9 @@ impl App {
     pub fn wheel(&mut self, px: i32, py: i32, notches: f32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_hide();
+        if self.tag_wheel((x, y), notches) {
+            return;
+        }
         if self.rename_menu_wheel(x, y, notches) || self.name_menu_wheel(x, y, notches) {
             return;
         }
@@ -3150,6 +3211,15 @@ impl App {
         // A key hides a tooltip, as Windows' do (D-064).
         self.tip_hide();
         self.popup_at_key = self.popup_open();
+        if self.head_drag.is_some() {
+            if vk == VK_ESCAPE {
+                self.head_cancel();
+            }
+            return true;
+        }
+        if self.tag_edit.is_some() {
+            return self.tag_key(vk, mods);
+        }
         // A row drag owns the keyboard, as Default UI's drag loop does: Escape drops it, any other
         // key does nothing (no list key moving the selection it carries, no menu opening).
         if self.row_dragging() {
@@ -3246,6 +3316,9 @@ impl App {
         // A tab strip with the keyboard takes its arrows (D-065).
         if let Some(used) = self.tab_focus_key(vk, mods) {
             return used;
+        }
+        if vk == 0x71 && mods == Mods::NONE {
+            return self.start_tag_edit();
         }
         // Shift is the list's own: with the arrows, the pages, Home and End it extends the
         // selection from its anchor, as Default UI's playlist does (D-052). Ctrl and Alt stay
@@ -3352,6 +3425,7 @@ impl App {
             || self.palette.is_some()
             || self.rename_menu_open()
             || self.name_menu_open()
+            || self.tag_menu_open()
     }
 
     /// An inner popup can close while the Look dialog still owns the keyboard. Its closing
@@ -3359,15 +3433,24 @@ impl App {
     pub fn text_popup_depth(&self) -> u8 {
         u8::from(self.look_colour_open())
             + u8::from(
-                self.look_text_menu.is_some() || self.rename_menu_open() || self.name_menu_open(),
+                self.look_text_menu.is_some()
+                    || self.rename_menu_open()
+                    || self.name_menu_open()
+                    || self.tag_menu_open(),
             )
     }
 
     pub fn text_fields_open(&self) -> bool {
-        self.look_open() || self.palette_open() || self.rename_open() || self.name_field_open()
+        self.look_open()
+            || self.palette_open()
+            || self.rename_open()
+            || self.name_field_open()
+            || self.tag_edit.is_some()
     }
 
     pub fn text_focus_lost(&mut self) {
+        self.tag_cancel();
+        self.head_cancel();
         self.look_close_text_menu();
         self.look_cancel();
         self.palette_cancel();
@@ -3432,6 +3515,9 @@ impl App {
         self.tool_right = None;
         self.pane_right = false;
         self.head_right = None;
+        if self.tag_press((x, y), Mods::NONE, true) {
+            return;
+        }
         if self.rename_right_press(x, y) || self.name_right_press(x, y) {
             return;
         }
@@ -3527,6 +3613,9 @@ impl App {
 
     /// A right release: the menu choice, or the request for a menu at the playlist.
     pub fn right_up(&mut self, px: i32, py: i32, shift: bool) {
+        if self.tag_edit.is_some() {
+            return;
+        }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.last_pointer = (x, y);
         if self.look_form.is_some() || self.palette.is_some() {
@@ -3579,6 +3668,10 @@ impl App {
 
     /// `WM_CONTEXTMENU` from the keyboard: the menu at the focused row, scrolled into view.
     pub fn context_key(&mut self, full: bool) {
+        if self.tag_edit.is_some() {
+            self.tag_key(0x5d, Mods::NONE);
+            return;
+        }
         if self.look_form.is_some() {
             if self.look_text_menu.is_none() {
                 self.look_keyboard_menu();
@@ -3800,13 +3893,17 @@ impl App {
                             self.edit_done(kind, answer);
                         }
                     }
+                    Action::PlFieldCommit(value) => {
+                        self.tag_write_done(host::pl_field_commit(value))
+                    }
                     Action::PlSort(col, desc) => {
                         // foobar2000 reports the reorder from inside the sort, where the app is
                         // not borrowed in win.rs but is here: the event is latched as win.rs
                         // would latch one, and `run_sort` delivers it as there.
                         let latched = std::cell::Cell::new(false);
+                        let script = self.sort_script(*col);
                         let answer = plhead::run_sort(
-                            *col,
+                            script.as_deref(),
                             *desc,
                             || {
                                 if latched.take() {
@@ -3928,6 +4025,9 @@ impl App {
     pub fn char_in(&mut self, ch: char) -> bool {
         if !ch.is_control() {
             self.reset_caret();
+        }
+        if self.tag_char(ch) {
+            return true;
         }
         // A row drag holds the keyboard: a character (a title's letter while the bar has the
         // keys) does nothing, as its key did nothing.
@@ -4527,6 +4627,7 @@ struct Elems<'a> {
     edit_playlist_width: Option<f32>,
     /// The column header's column held by a press (D-058).
     head_press: Option<usize>,
+    head_marker: Option<f32>,
     /// The hosted elements (D-039), and whether they are hidden (Layout Editing Mode, the Look
     /// dialog), when their panes show their names instead.
     dui: &'a dui::Hosted,
@@ -4555,6 +4656,12 @@ fn paint_playlist(
     let (head, rows) = playlist::split_head(rows);
     if let Some(head) = head {
         el.pl.paint_head(p, head, rows, skin, el.head_press);
+        if let Some(x) = el.head_marker {
+            let clip = p.clip(head);
+            let w = 2.0 / p.scale;
+            p.fill(Rect::new(x - w / 2.0, head.y, w, head.h), skin.pal.accent);
+            p.restore(clip);
+        }
     }
     if chip_width.is_some() {
         // Even an empty playlist's centred message must stay in a short body.

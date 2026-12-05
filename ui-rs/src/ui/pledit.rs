@@ -252,8 +252,8 @@ impl App {
             (EditKind::Remove | EditKind::Paste, Edited::Failed) => Some(EDIT_FAILED),
             _ => None,
         };
-        if note.is_some() || self.sort_note.is_some() {
-            self.sort_note = note;
+        if note.is_some() || self.playlist_note.is_some() {
+            self.playlist_note = note;
             self.dirty = true;
         }
     }
