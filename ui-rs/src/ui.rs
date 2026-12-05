@@ -3671,8 +3671,9 @@ impl App {
                         // not borrowed in win.rs but is here: the event is latched as win.rs
                         // would latch one, and `run_sort` delivers it as there.
                         let latched = std::cell::Cell::new(false);
+                        let script = self.sort_script(*col);
                         let answer = plhead::run_sort(
-                            *col,
+                            script.as_deref(),
                             *desc,
                             || {
                                 if latched.take() {

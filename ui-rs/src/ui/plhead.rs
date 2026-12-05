@@ -7,7 +7,6 @@ use super::edit::grouping_menu;
 use super::*;
 use crate::ctxmenu::{Entry, Level, Node as MenuNode};
 use crate::host::Sorted;
-use crate::playlist::columns::COLUMNS;
 use crate::playlist::view::Grouping;
 
 /// What the status bar says while a sort is refused, until the next press or playlist change.
@@ -24,17 +23,16 @@ pub(super) const CMD_GROUP: u32 = 100;
 /// which reports the reorder from inside the call), then what was latched during it delivered. The
 /// caller hands the answer to [`App::sort_done`] only after this returns, so the arrow is set after
 /// the sort's own playlist event and that event does not take it away (D-058).
+/// `script` is the column's sort script as the app answered it ([`App::sort_script`]), None for a
+/// column that does not sort (D-170: the columns are the owner's, so the app is asked).
 pub fn run_sort(
-    col: usize,
+    script: Option<&std::ffi::CStr>,
     desc: bool,
     mut deliver: impl FnMut(),
     sort: impl FnOnce(&std::ffi::CStr, bool) -> Sorted,
 ) -> Sorted {
     deliver();
-    let answer = COLUMNS
-        .get(col)
-        .and_then(|c| c.sort)
-        .map_or(Sorted::Failed, |s| sort(s, desc));
+    let answer = script.map_or(Sorted::Failed, |s| sort(s, desc));
     deliver();
     answer
 }
@@ -68,7 +66,7 @@ impl App {
         };
         // The list keys stay with the playlist, as a press on its rows gives them.
         self.playlist_keys = true;
-        self.head_press = col.filter(|c| COLUMNS[*c].sort.is_some());
+        self.head_press = col.filter(|c| self.sort_script(*c).is_some());
         self.sort_note = None;
         self.dirty = true;
         true
@@ -91,12 +89,22 @@ impl App {
     /// otherwise ascending unless it is already sorted ascending by it here, as a second click on a
     /// header sorts the other way.
     pub(super) fn sort_by(&mut self, col: usize, desc: Option<bool>) {
-        if COLUMNS.get(col).and_then(|c| c.sort).is_none() {
+        if self.sort_script(col).is_none() {
             return;
         }
         let desc = desc.unwrap_or(self.playlist.sorted() == Some((col, false)));
         self.pending.push(Action::PlSort(col, desc));
         self.dirty = true;
+    }
+
+    /// The sort script of shown column `col`, None when it does not sort (the playing mark, a
+    /// column with no script) or there is no such column.
+    pub fn sort_script(&self, col: usize) -> Option<std::ffi::CString> {
+        self.playlist
+            .columns()
+            .get(col)
+            .and_then(|c| c.sort_script())
+            .map(Into::into)
     }
 
     /// What foobar2000 made of a sort (win.rs calls this once the sort's own playlist event has
@@ -140,7 +148,7 @@ impl App {
     /// Opens the header's menu at a logical point, for column `col` (none: no column there): sort
     /// by it either way, then the grouping.
     pub(super) fn open_head_menu(&mut self, col: Option<usize>, x: f32, y: f32) {
-        let sortable = col.filter(|c| COLUMNS.get(*c).is_some_and(|c| c.sort.is_some()));
+        let sortable = col.filter(|c| self.sort_script(*c).is_some());
         let level = self.head_menu_level(col);
         let Some(cascade) =
             ctxmenu::Cascade::new(level, x, y, false).map(|c| c.with_look(self.skin.menu))
@@ -160,8 +168,9 @@ impl App {
 
     /// The header's menu for column `col`: sort by it either way, then Group by.
     pub(super) fn head_menu_level(&self, col: Option<usize>) -> Level {
-        let sortable = col.filter(|c| COLUMNS.get(*c).is_some_and(|c| c.sort.is_some()));
-        let name = sortable.map_or("", |c| COLUMNS[c].name);
+        let sortable = col.filter(|c| self.sort_script(*c).is_some());
+        let cols = self.playlist.columns();
+        let name = sortable.and_then(|c| cols.get(c)).map_or("", |c| c.name.as_str());
         let node = |label: String, enabled: bool, sep: bool, kind: Entry| MenuNode {
             label,
             hint: String::new(),

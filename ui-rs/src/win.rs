@@ -1021,7 +1021,9 @@ fn run_actions() {
                 }
                 Action::PlSort(col, desc) => {
                     // The order is `run_sort`'s, the one the tests run too (D-058).
-                    let answer = crate::ui::run_sort(col, desc, deliver_latched, host::pl_sort);
+                    let script = with_app(|a| a.sort_script(col)).flatten();
+                    let answer =
+                        crate::ui::run_sort(script.as_deref(), desc, deliver_latched, host::pl_sort);
                     with_app(|a| a.sort_done(col, desc, answer));
                 }
                 Action::PlsActivate(i) => host::pls_activate(i),

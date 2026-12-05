@@ -1167,3 +1167,70 @@ inline bool icon_rgba(const uint8_t* bgra, const uint8_t* mask, size_t px, uint8
     }
     return true;
 }
+
+// ---- F2's tag edit and the rating column (D-173, D-174) ---------------------------------------
+
+// A typed value as a field's values, split as foobar2000's Properties dialog splits a multi-value
+// field: at each "; ". Each value is kept as typed; empty ones are dropped, so an empty text is no
+// values at all (the field removed).
+inline std::vector<std::string> split_values(std::string_view text) {
+    std::vector<std::string> out;
+    size_t at = 0;
+    while (at <= text.size()) {
+        const size_t end = text.find("; ", at);
+        const size_t stop = end == std::string_view::npos ? text.size() : end;
+        if (stop > at) out.emplace_back(text.substr(at, stop - at));
+        if (end == std::string_view::npos) break;
+        at = end + 2;
+    }
+    return out;
+}
+
+// ASCII lower case of one byte; other bytes as they are.
+inline char ascii_lower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+// Whether `name` is `want` (lower case ASCII), ignoring ASCII case and an `&` access mark.
+inline bool menu_name_is(const char* name, std::string_view want) {
+    if (!name) return false;
+    size_t k = 0;
+    for (const char* p = name; *p; ++p) {
+        if (*p == '&') continue;
+        if (k >= want.size() || ascii_lower(*p) != want[k]) return false;
+        ++k;
+    }
+    return k == want.size();
+}
+
+// Whether `name` holds "not set" (any ASCII case): the play-count component's "<not set>".
+inline bool menu_name_not_set(const char* name) {
+    if (!name) return false;
+    const std::string_view want = "not set";
+    std::string low;
+    for (const char* p = name; *p && low.size() < 256; ++p) low.push_back(ascii_lower(*p));
+    return low.find(want) != std::string::npos;
+}
+
+// The command that rates `stars` in a context menu tree: under a popup named "Rating" (any case;
+// foo_playcount's is under "Playback Statistics"), the command named the digit for 1 to 5, or for 0
+// the one whose name holds "not set". nullptr when the tree has none (the component is not
+// installed, or another popup of that name has no such child). Depth-first, at most 8 levels.
+template <class N> N* rating_command(N* parent, int stars, int depth = 0) {
+    if (!parent || stars < 0 || stars > 5 || depth >= 8) return nullptr;
+    if (static_cast<int>(parent->get_type()) != k_sdk_group) return nullptr;
+    const size_t count = static_cast<size_t>(parent->get_num_children());
+    for (size_t i = 0; i < count && i < 4096; ++i) {
+        N* child = parent->get_child(i);
+        if (!child || static_cast<int>(child->get_type()) != k_sdk_group) continue;
+        if (menu_name_is(child->get_name(), "rating")) {
+            const size_t n = static_cast<size_t>(child->get_num_children());
+            for (size_t k = 0; k < n && k < 64; ++k) {
+                N* c = child->get_child(k);
+                if (!c || static_cast<int>(c->get_type()) != k_sdk_command) continue;
+                const char digit[2] = {static_cast<char>('0' + stars), 0};
+                if (stars > 0 ? menu_name_is(c->get_name(), digit) : menu_name_not_set(c->get_name())) return c;
+            }
+        }
+        if (N* found = rating_command(child, stars, depth + 1)) return found;
+    }
+    return nullptr;
+}

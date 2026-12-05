@@ -280,7 +280,7 @@ fn a_lost_capture_lets_go_of_a_header_press() {
 fn a_sort_delivers_what_was_latched_before_it_and_what_came_inside_it_before_the_answer() {
     let log = std::cell::RefCell::new(Vec::new());
     let answer = plhead::run_sort(
-        3,
+        COLUMNS[3].sort,
         true,
         || log.borrow_mut().push("deliver".to_string()),
         |s, d| {
@@ -302,7 +302,7 @@ fn a_sort_delivers_what_was_latched_before_it_and_what_came_inside_it_before_the
     // A column with no sort script asks foobar2000 nothing.
     let asked = std::cell::Cell::new(false);
     let answer = plhead::run_sort(
-        0,
+        COLUMNS[0].sort,
         false,
         || {},
         |_, _| {
@@ -322,7 +322,7 @@ fn the_sorts_own_event_latched_inside_it_does_not_take_the_arrow_away() {
     let mut a = titled_app(10);
     let held = std::cell::Cell::new(false);
     let answer = plhead::run_sort(
-        3,
+        a.sort_script(3).as_deref(),
         false,
         || {
             if held.take() {
