@@ -4064,3 +4064,10 @@ The painter uses visible row lookups to skip folded runs. The playlist reads
 selection and formats only visible item ranges and visible headers, with the
 existing cached cover lookup for the playing track. Header-only script edits
 reuse the current grouping map.
+
+## D-194. Discard group ranges on structural playlist events
+
+**2026-12-06.** A playlist switch, reorder, insertion, removal or replacement
+can change what an item index identifies. Discard the old map and its folds
+when the event arrives. A pending rebuild shows flat rows. Metadata-only
+events can keep their ranges while the worker runs.

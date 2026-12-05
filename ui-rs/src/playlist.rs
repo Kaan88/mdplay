@@ -347,9 +347,9 @@ impl Playlist {
                     }
                     map
                 }
-                // The headers already drawn stay while the item count is the same (re-formatted
-                // for the new items): an info burst on a large playlist moves no row.
-                // Not after a change of grouping: those headers are another key's (D-059).
+                // Metadata changes retain the map while the rebuild runs. A structural event
+                // already discarded the map, even when the item count stayed the same.
+                // A new grouping key also starts flat (D-059).
                 Groups::Pending if self.map.count() == self.count && !regrouping => {
                     self.map.clone()
                 }
@@ -658,8 +658,9 @@ impl Playlist {
         self.groups_stale = true;
     }
 
-    pub fn reset_folds(&mut self) {
-        self.map.clear_folds();
+    /// A structural event invalidates every header's item range, including on a same-count change.
+    pub fn discard_group_map(&mut self) -> bool {
+        self.set_map(RowMap::flat(self.count))
     }
 
     /// The groups a pending build was making are ready (EV_GROUPS): only they are read again. No

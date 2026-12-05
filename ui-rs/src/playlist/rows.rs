@@ -261,15 +261,6 @@ impl RowMap {
         }
     }
 
-    pub fn clear_folds(&mut self) {
-        if self.kind.iter().any(|k| k & FOLD_BITS != 0) {
-            for kind in &mut self.kind {
-                *kind &= !FOLD_BITS;
-            }
-            self.reflow();
-        }
-    }
-
     pub fn toggle(&mut self, row: Row) -> bool {
         let (run, flag) = match row {
             Row::Header(g) if self.is_headed(g) => (g, CLOSED_HEAD),

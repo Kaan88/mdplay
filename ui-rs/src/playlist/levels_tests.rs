@@ -686,7 +686,7 @@ fn folds_survive_geometry_and_label_changes_and_clear_on_item_changes() {
         .calls
         .iter()
         .any(|c| c.starts_with("pl_groups"))));
-    pl.reset_folds();
+    pl.discard_group_map();
     pl.invalidate();
     pl.load(Some(rect()));
     assert!(!pl.map.collapsed(Row::Header(0)));

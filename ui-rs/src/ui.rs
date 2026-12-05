@@ -1506,7 +1506,7 @@ impl App {
                 // the "same item as the last new track" idea ends here (D-050). An info-only change
                 // (value 1) moves no item and keeps it.
                 if value != host::EV_PLAYLIST_INFO {
-                    self.playlist.reset_folds();
+                    self.dirty |= self.playlist.discard_group_map();
                     self.last_followed = None;
                     // The items moved: the anchor names another item now (D-052).
                     self.sel_anchor = None;

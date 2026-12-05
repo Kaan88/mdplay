@@ -814,7 +814,7 @@ impl App {
         match kind {
             host::EV_PLAYLIST => {
                 if value != host::EV_PLAYLIST_INFO {
-                    self.playlist.reset_folds();
+                    self.dirty |= self.playlist.discard_group_map();
                 }
                 if value != host::EV_PLAYLIST_INFO && self.playlist.scrollbar_cancel_hold() {
                     self.pressed = Hit::None;

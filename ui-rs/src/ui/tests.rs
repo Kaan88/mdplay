@@ -7899,3 +7899,50 @@ fn look_uses_the_form_edit_labels_for_the_row_and_picker_hex() {
     a.right_down(hex.cx() as i32, hex.cy() as i32);
     check(&a);
 }
+
+#[test]
+fn a_structural_playlist_event_cannot_select_or_delete_through_stale_headers() {
+    for switch in [false, true] {
+        let mut a = app();
+        grouped_playlist(6, 3);
+        a.refresh();
+        let r = playlist_area(&a);
+        let (x, y) = row_point(&a, 0);
+        assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 3)));
+
+        fake::with(|h| {
+            h.pl.reverse();
+            h.pl_keys = Some(
+                ["New", "Other", "Other", "Other", "Other", "Other"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            );
+            h.pl_groups_pending = true;
+            if switch {
+                h.pls_active = 1;
+            }
+        });
+        a.event(host::EV_PLAYLIST, 0.0);
+        assert!(a.playlist.groups_pending());
+        click(&mut a, x as f32, y as f32);
+        assert_eq!(
+            queued(&a),
+            ["PlSelect(0)"],
+            "the pending view acts on a flat row"
+        );
+        apply(&mut a);
+        assert!(
+            a.key_down(0x2e, Mods::NONE) || host::key(0x2e) || a.key_unclaimed(0x2e, Mods::NONE)
+        );
+        apply(&mut a);
+        assert_eq!(
+            fake::with(|h| h.pl.len()),
+            5,
+            "Delete removed only the single clicked track"
+        );
+
+        fake::with(|h| h.pl_groups_pending = false);
+        a.event(host::EV_GROUPS, 0.0);
+        assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 5)));
+    }
+}
