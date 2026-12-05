@@ -38,6 +38,30 @@ fn cfg() -> Config {
 }
 
 #[test]
+fn unchanged_configuration_preserves_pending_spectrogram_columns() {
+    let s = signal::sine(48_000, 0.5, 1000.0, -20.0, 2);
+    for threaded in [false, true] {
+        let mut w = if threaded {
+            Worker::new(cfg())
+        } else {
+            Worker::inline(cfg())
+        };
+        w.push(piece(s.len()), &s);
+        if let Run::Thread { shared, .. } = &w.run {
+            let start = std::time::Instant::now();
+            while !shared.lock().fresh && start.elapsed().as_secs() < 5 {
+                std::thread::yield_now();
+            }
+            assert!(shared.lock().fresh);
+        }
+        w.set_config(cfg());
+        let (mut out, mut columns) = (Output::default(), Vec::new());
+        assert!(w.take(&mut out, &mut columns));
+        assert!(!columns.is_empty(), "threaded={threaded}");
+    }
+}
+
+#[test]
 fn changing_frequency_discards_untaken_columns_without_resetting_the_meter() {
     let s = signal::sine(48_000, 1.0, 1000.0, -20.0, 2);
     let mut w = Worker::inline(cfg());

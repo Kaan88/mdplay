@@ -65,20 +65,23 @@ enum Run {
 
 pub struct Worker {
     run: Run,
+    cfg: Config,
 }
 
 impl Worker {
     /// A worker whose thread starts at the first piece.
     pub fn new(cfg: Config) -> Worker {
         Worker {
-            run: Run::Idle(cfg),
+            run: Run::Idle(cfg.clone()),
+            cfg,
         }
     }
 
     /// The engine run inline, on the caller's thread.
     pub fn inline(cfg: Config) -> Worker {
         Worker {
-            run: Run::Inline(Box::new(Engine::new(cfg))),
+            run: Run::Inline(Box::new(Engine::new(cfg.clone()))),
+            cfg,
         }
     }
 
@@ -118,6 +121,10 @@ impl Worker {
 
     /// A new configuration, applied before the next piece.
     pub fn set_config(&mut self, cfg: Config) {
+        if self.cfg == cfg {
+            return;
+        }
+        self.cfg = cfg.clone();
         match &mut self.run {
             Run::Idle(c) => *c = cfg,
             Run::Inline(e) => {
