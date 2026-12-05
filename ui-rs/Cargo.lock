@@ -1201,7 +1201,7 @@ dependencies = [
  "mdshared-app",
  "mdshared-text",
  "mdshared-ui",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "zune-jpeg",
 ]
 
