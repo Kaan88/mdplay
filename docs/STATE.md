@@ -100,8 +100,6 @@ no extra buffers. D-151 to D-156 record toolkit and tray checks.
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including
   the palette (D-175/D-176).
-- Record the scrollbar repeat deadline as armed only after `SetTimer`
-  succeeds (`win.rs`).
 - Profile startup through first paint. `Gfx::new` dominates under the managed
   sandbox and the full span exceeded 50 ms in two of three `f904c6a` runs.
 - A Converter chain can claim the tap writer. Handle run epoch wraparound,

@@ -4059,3 +4059,10 @@ holds the app borrow, latch the cancellation until the next successful app
 borrow, before applying that operation. This prevents a queued repeat from
 paging after the press was lost. The latch is window-thread local and cleared
 on destruction. Would change if host calls could no longer re-enter the window.
+
+## D-239. Record only successfully armed deadline timers
+
+**2026-12-06.** Extends D-172. A deadline is recorded after `SetTimer` succeeds;
+on failure, clear the record and kill any previously armed timer. A later sync
+can retry instead of treating the failed deadline as already installed. Would
+change if timer registration became infallible.

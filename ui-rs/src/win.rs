@@ -99,7 +99,7 @@ const TIMER_IDS: [usize; 5] = [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID, SCROLLBAR_ID
 
 /// `SetTimer`, and in tests a note of which ids were used, so a timer added elsewhere fails the
 /// watchdog in the tests below.
-fn set_timer(hwnd: HWND, id: usize, ms: u32) {
+fn set_timer(hwnd: HWND, id: usize, ms: u32) -> bool {
     #[cfg(test)]
     TIMERS_SEEN.with(|t| {
         let mut t = t.borrow_mut();
@@ -109,15 +109,18 @@ fn set_timer(hwnd: HWND, id: usize, ms: u32) {
     });
     #[cfg(test)]
     if hwnd.is_null() {
+        if TEST_TIMER_FAIL.get() {
+            return false;
+        }
         TEST_WINDOW_TIMERS.with(|timers| {
             let mut timers = timers.borrow_mut();
             if !timers.contains(&id) {
                 timers.push(id);
             }
         });
-        return;
+        return true;
     }
-    unsafe { SetTimer(hwnd, id, ms, None) };
+    unsafe { SetTimer(hwnd, id, ms, None) != 0 }
 }
 
 #[cfg(test)]
@@ -126,6 +129,7 @@ thread_local! {
     // A null HWND in the tests represents the app's window. A timer remains
     // registered here until the same call that kills it in Win32 reaches the shim.
     static TEST_WINDOW_TIMERS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static TEST_TIMER_FAIL: Cell<bool> = const { Cell::new(false) };
 }
 
 thread_local! {
@@ -1459,7 +1463,9 @@ fn sync_frame(hwnd: HWND, next: Option<Instant>) {
     };
     clock_due(next.filter(|_| source == FrameSource::Clock));
     match source {
-        FrameSource::Timer(ms) => set_timer(hwnd, ANIM_ID, ms),
+        FrameSource::Timer(ms) => {
+            set_timer(hwnd, ANIM_ID, ms);
+        }
         FrameSource::Clock | FrameSource::Nothing => unsafe {
             KillTimer(hwnd, ANIM_ID);
         },
@@ -1780,8 +1786,12 @@ fn sync_deadline(
     match deadline_change(armed.get(), want) {
         DeadlineOp::Keep => {}
         DeadlineOp::Arm(at) => {
-            armed.set(Some(at));
-            set_timer(hwnd, id, deadline_ms(Instant::now(), at));
+            if set_timer(hwnd, id, deadline_ms(Instant::now(), at)) {
+                armed.set(Some(at));
+            } else {
+                armed.set(None);
+                kill_deadline_timer(hwnd, id);
+            }
         }
         DeadlineOp::Kill => {
             armed.set(None);
@@ -4244,6 +4254,30 @@ mod tests {
                 "message {message}"
             );
         }
+    }
+
+    #[test]
+    fn failed_scrollbar_timer_is_not_recorded_as_armed() {
+        let hwnd = std::ptr::null_mut();
+        let due = Instant::now() + Duration::from_millis(200);
+        SCROLLBAR_ARMED.set(None);
+        TEST_TIMER_FAIL.set(true);
+        sync_deadline(hwnd, SCROLLBAR_ID, &SCROLLBAR_ARMED, Some(due));
+        TEST_TIMER_FAIL.set(false);
+        assert_eq!(SCROLLBAR_ARMED.get(), None);
+        sync_deadline(hwnd, SCROLLBAR_ID, &SCROLLBAR_ARMED, Some(due));
+        assert_eq!(SCROLLBAR_ARMED.get(), Some(due));
+        TEST_TIMER_FAIL.set(true);
+        sync_deadline(
+            hwnd,
+            SCROLLBAR_ID,
+            &SCROLLBAR_ARMED,
+            Some(due + Duration::from_millis(50)),
+        );
+        TEST_TIMER_FAIL.set(false);
+        assert_eq!(SCROLLBAR_ARMED.get(), None);
+        assert!(!TEST_WINDOW_TIMERS.with(|timers| timers.borrow().contains(&SCROLLBAR_ID)));
+        sync_deadline(hwnd, SCROLLBAR_ID, &SCROLLBAR_ARMED, None);
     }
 
     #[test]
