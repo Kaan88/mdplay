@@ -334,7 +334,8 @@ frequency and level ranges (`spectrum-custom-range`).
 `visualizer-range-pending-clamp` shows a clamp awaiting a valid pair and
 `visualizer-range-too-narrow` shows the minimum-span error.
 `spectrum-above-nyquist` shows the unavailable-frequency note;
-`spectrum-dense-bars` shows 256 bars.
+`spectrum-dense-bars` shows 256 bars; `spectrum-last-dense-bar` isolates the
+last bar in a narrow plot.
 
 ## The testbed
 

@@ -48,6 +48,8 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   explains invalid entries. The pane menu's presets remain available (D-220).
   Paired drafts revalidate together; frequency changes discard old history,
   idle pictures recolour, and unavailable frequencies show a note (D-221–D-224).
+  One-percent frequency spans are accepted, dense-bar damage follows painted
+  pixels, and FFT changes preserve columns on an unchanged frequency grid.
 - Spectrum draws bars or a spectrogram with loudness or peaks. The optional
   first-in-chain tap distinguishes same-file gapless repeats, retires stale
   runs after seeks and track changes, and follows the clock through restart
