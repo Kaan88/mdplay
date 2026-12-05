@@ -8,7 +8,6 @@ mod art;
 mod ctxmenu;
 mod frameclock;
 mod host;
-mod hostbutton;
 pub mod layout;
 mod look;
 mod menubar;
@@ -217,37 +216,4 @@ mod art_decode_tests {
         };
         assert_eq!(r, 0);
     }
-}
-
-/// Paints a hosted element's push button as mdplay's (D-160): `w` by `h` pixels, BGRA top row
-/// first, in `out` (at least `w * h * 4` bytes, holding what is behind the button), `label`
-/// (UTF-16, `len` units) in `state` (`MDP_BTN_*` bits). 1 painted, 0 not (the shim lets Windows
-/// draw it).
-///
-/// # Safety
-/// `out` is NULL or valid for `cap` bytes; `label` is NULL or valid for `len` UTF-16 units.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mdp_ui_skin_button(
-    out: *mut u8,
-    cap: usize,
-    w: i32,
-    h: i32,
-    label: *const u16,
-    len: i32,
-    state: u32,
-) -> i32 {
-    if out.is_null() || cap == 0 {
-        return 0;
-    }
-    // SAFETY: the caller's contract above.
-    let out = unsafe { std::slice::from_raw_parts_mut(out, cap) };
-    let text = if label.is_null() || len <= 0 {
-        String::new()
-    } else {
-        // SAFETY: the caller's contract above.
-        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(label, len as usize) })
-    };
-    guard("skin_button", || {
-        i32::from(hostbutton::paint(out, w, h, &text, state))
-    })
 }

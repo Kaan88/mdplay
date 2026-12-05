@@ -1549,9 +1549,13 @@ and its children (`RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN`) wh
 sends `ui_element_notify_visibility_changed`. `mdp_host_dui_destroy` and `_destroy_all` save the
 configuration first (`cfg_save`: `get_configuration`, `dui_cfgs_set`, `g_cfg_dui.set`; the blob
 is `dui_cfgs_write`'s "MDE1" format, parsed back by `dui_cfgs_parse`, both tested in
-`pure_test`). The receiver answers `query_color` from `mdp_host_dui_theme` (text, background,
-highlight, selection; darkmode 0 or 0xFFFFFF), `query_font_ex` with Segoe UI (Consolas for
-`ui_font_console`) at the given size, `is_edit_mode_enabled` from `mdp_host_dui_edit_mode`
+`pure_test`). The receiver answers `query_color` from `mdp_host_dui_theme` using the Look's
+text, page, accent, selection and dark flag. The same values reach the active
+`ui_config_manager`. Both font routes use Segoe UI at 13 logical px for body and list text
+and 12 for tabs and status text, with Consolas at 13 for the console (D-211).
+Win32 GDI creates the handles at the current DPI. A font-change cycle keeps the old
+handles valid until listeners and elements have been notified.
+The receiver answers `is_edit_mode_enabled` from `mdp_host_dui_edit_mode`
 and `is_elem_visible` from the last place. `request_activation`
 posts `MDP_EV_DUI_ACTIVATE` with the handle through `fb2k::inMainThread`. A theme or edit-mode
 change notifies every live instance. `mdp_host_shutdown` calls `mdplay_dui_shutdown`.
@@ -1564,10 +1568,13 @@ destroys what is no longer wanted, skips failed slots, creates what is new and c
 `dui_place` only when the pixel rectangle, the shown flag or the cuts that overlap it changed.
 `App::dui_sync` (from `win.rs`'s `WM_PAINT`, after `EndPaint`, the app borrowed: a paint pumped
 meanwhile is asked for again) returns at once, before any solve, when the tree has no hosted slot
-(`has_slot`) and nothing is live or failed; otherwise it insets each rectangle by the pane's hairline (by
-`card_radius * 0.3` with Cards), hides everything in Layout Editing Mode or under the Look dialog,
-and passes the theme (`dui_theme`: page, text, accent, selection, dark, 13 px times the scale), the
-edit mode and the cuts. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
+(`has_slot`) and nothing is live or failed. A square hosted pane leaves room for its hairline
+and one device pixel of the same page colour the element is offered (D-210). Cards keep their
+corner-safe inset and outer border. The Look toggle restores the previous square-pane surround
+and still reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
+window, and each component paints its own client area and controls. Failed and hidden elements
+use the normal placeholder. `dui_sync` hides the children in Layout Editing Mode and under
+the Look dialog. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
 layout menu's levels, the open menu's outline around its control (`moving.drawn`), a menu still
 fading out (`ghost_at`) and the palette with its shadow. `child_pressed` (`WM_PARENTNOTIFY` for a button press) closes the
 popups as a press outside them does. `dui_activate` brings the element's tab to the front

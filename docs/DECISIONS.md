@@ -4030,3 +4030,22 @@ at 150% DPI and 60% Shadows. The p95 results were 5.63, 6.05, 5.79 and 5.69 ms.
 The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
+
+## D-210. Style the surround of hosted Default UI elements
+
+**2026-12-06.** The pane's exposed inset uses the same Look page colour that mdplay offers as
+`ui_color_background`. A square pane reserves its existing hairline and an additional
+device pixel of page around the child. Cards use their rounded outer edge and existing
+corner clearance. The Look setting defaults on and reads the WIP's saved
+`hosted-controls off` as an opt-out of the surround. mdplay paints the surround in
+its own window with Win32 child clipping. Elements own their window procedures,
+background, native controls, focus cues and drawing. A component that uses its
+own palette can keep it.
+
+## D-211. Match hosted fonts to the text roles in mdplay
+
+**2026-12-06.** The element callback and foobar2000's UI configuration manager share the Look's
+text, page, accent, selection and dark-mode answers. GDI supplies Segoe UI at
+13 logical px by default, Segoe UI at 12 px for tabs and the status bar, and
+Consolas at 13 px for the console. A change to either device size uses D-057's
+font-change notification cycle. The previous handles stay valid until it completes.

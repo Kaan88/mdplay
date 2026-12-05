@@ -1916,65 +1916,6 @@ static void check_remove_selected() {
     CHECK(pm.calls.empty() && copies == 0);
 }
 
-// D-160: hosted controls are treated by class and style alone; buttons the element draws itself,
-// pictures and frames are left to it.
-static void check_skin() {
-    CHECK(skin_classify(L"Button", 0) == skin_kind::push);          // BS_PUSHBUTTON
-    CHECK(skin_classify(L"BUTTON", 1) == skin_kind::push);          // BS_DEFPUSHBUTTON
-    CHECK(skin_classify(L"Button", 0x40) == skin_kind::none);       // BS_ICON
-    CHECK(skin_classify(L"Button", 0x80) == skin_kind::none);       // BS_BITMAP
-    CHECK(skin_classify(L"Button", 0xB) == skin_kind::none);        // BS_OWNERDRAW
-    CHECK(skin_classify(L"Button", 0xC) == skin_kind::none);        // BS_SPLITBUTTON
-    CHECK(skin_classify(L"Button", 0xE) == skin_kind::none);        // BS_COMMANDLINK
-    CHECK(skin_classify(L"Button", 3) == skin_kind::button);        // BS_AUTOCHECKBOX
-    CHECK(skin_classify(L"Button", 7) == skin_kind::button);        // BS_GROUPBOX
-    CHECK(skin_classify(L"Button", 9) == skin_kind::button);        // BS_AUTORADIOBUTTON
-    CHECK(skin_classify(L"Button", 8) == skin_kind::none);          // BS_USERBUTTON
-    CHECK(skin_classify(L"Edit", 0) == skin_kind::edit);
-    CHECK(skin_classify(L"SysTreeView32", 0) == skin_kind::tree);
-    CHECK(skin_classify(L"SysListView32", 0) == skin_kind::list);
-    CHECK(skin_classify(L"Static", 0) == skin_kind::text);          // SS_LEFT
-    CHECK(skin_classify(L"Static", 0x4000 | 2) == skin_kind::text); // SS_RIGHT, end ellipsis
-    CHECK(skin_classify(L"Static", 3) == skin_kind::none);          // SS_ICON
-    CHECK(skin_classify(L"Static", 0xD) == skin_kind::none);        // SS_OWNERDRAW
-    CHECK(skin_classify(L"Static", 0x10) == skin_kind::none);       // SS_ETCHEDHORZ
-    CHECK(skin_classify(L"ScrollBar", 0) == skin_kind::scrollbar);
-    CHECK(skin_classify(L"ComboBox", 0) == skin_kind::combo);
-    CHECK(skin_classify(L"SysHeader32", 0) == skin_kind::header);
-    CHECK(skin_classify(L"RichEdit20W", 0) == skin_kind::none);
-    CHECK(skin_classify(L"EditX", 0) == skin_kind::none);
-    CHECK(skin_classify(L"Edi", 0) == skin_kind::none);
-    CHECK(skin_classify(L"", 0) == skin_kind::none);
-    CHECK(skin_classify(nullptr, 0) == skin_kind::none);
-
-    CHECK(skin_button_state(0, false, true, false, true) == 0);
-    CHECK(skin_button_state(0, true, true, false, true) == k_btn_hot);
-    CHECK(skin_button_state(4, false, true, true, true) == (k_btn_pressed | k_btn_hot));
-    CHECK(skin_button_state(0, false, true, true, true) == 0);  // no ring before a key
-    CHECK(skin_button_state(0, false, true, true, false) == k_btn_focused);
-    CHECK(skin_button_state(4, true, false, true, false) == k_btn_disabled);
-
-    CHECK(skin_key_shows_focus(0x09) && skin_key_shows_focus(0x25) && skin_key_shows_focus(0x28));
-    CHECK(!skin_key_shows_focus(0x41) && !skin_key_shows_focus(0x0D) && !skin_key_shows_focus(0x20));
-
-    wchar_t out[16];
-    CHECK(skin_label(L"&Refresh", 8, out, 16) == 7 && std::wstring(out) == L"Refresh");
-    CHECK(skin_label(L"A&&B", 4, out, 16) == 3 && std::wstring(out) == L"A&B");
-    CHECK(skin_label(L"End&", 4, out, 16) == 3 && std::wstring(out) == L"End");
-    CHECK(skin_label(L"abcdef", 6, out, 4) == 3 && std::wstring(out) == L"abc");
-    CHECK(skin_label(nullptr, 3, out, 16) == 0 && out[0] == 0);
-    CHECK(skin_label(L"x", 1, nullptr, 0) == 0);
-
-    CHECK(skin_edge(0x800000, 0x200) == 2);
-    CHECK(skin_edge(0x800000, 0) == 1);
-    CHECK(skin_edge(0, 0) == 0);
-
-    bool own = false;
-    CHECK(skin_prepaint(0, own) == 0x20 && !own);
-    CHECK(skin_prepaint(0x20, own) == 0x20 && own);
-    CHECK(skin_prepaint(0x4, own) == 0x4 && own);
-}
-
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -2025,7 +1966,6 @@ int main() {
     check_paste_at();
     check_queue_marks();
     check_remove_selected();
-    check_skin();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

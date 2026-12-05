@@ -1,6 +1,6 @@
 # State
 
-`mdplay-shadowscroll` includes `main` at `885bb13`. The x64 foobar2000 UI
+`mdplay-skin` includes `main` at `84e67b1`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -15,6 +15,10 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
   names have undo and redo (D-157). Accepting an unchanged automatic tab title
   leaves it automatic, clears errors and accepts long host titles (D-161/D-164).
+- Hosted Default UI panes use mdplay's page colour in the surround and its hairline
+  or card edge. The SDK routes report the Look's colours and DPI-scaled fonts for
+  body text, tabs, status and the console. Components paint their own windows
+  (D-210, D-211).
 - The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
   repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
   changes. Wheel or keyboard navigation disarms the repeat. A row update
@@ -49,10 +53,33 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Both Rust workspaces passed formatting, release Clippy with warnings denied,
-and release tests (1,339 UI and 357 mockup). Shim, package build and import
-checks passed. All 275 shots match `c5a989f` pixel for pixel, and all 273 shots
-shared with the pre-merge branch still match.
+D-210/D-211 passed formatting, release Clippy with warnings denied, 1,343 UI tests,
+358 mockup tests, the shim tests, the release package build and import checks.
+The five targeted regression checks failed with their production changes reverted.
+The 279 shots include Dark and Light square hosted panes, Light Cards at 150%,
+and the surround opt-out. The Look file and Window section shots show the updated
+toggle. The other 273 pre-existing shots match the merged WIP byte for byte.
+Off-screen Windows captures show the Console and the Spotify panel's
+bridge-unavailable state in both schemes.
+Warm hosted-pane software paints before and after the change took 1.44 / 1.13 ms
+in Dark and 1.12 / 1.50 ms in Light at 100%. Light Cards at 150% took 5.11 /
+3.40 ms. The square-pane opt-out painted in 1.09 ms at 100%.
+In the Windows testbed, the merged WIP and finished build used 15.29 / 15.36 MiB
+private stopped, 22.19 / 22.14 paused, and 17.56 / 17.56 minimized. Their
+whole-process CPU deltas over 60 s were 0 / 15.62 ms stopped, 46.88 / 62.50 paused,
+and 15.62 / 0 minimized. The silent track was added during the WIP's idle run.
+Three matched one-track starts gave shim `ui_init` medians of 76.36 / 73.57 ms
+with ranges of 72.39–113.64 / 72.34–78.56 ms. Both exceeded the 50 ms startup
+target before the first blit.
+On the hidden-desktop comparison, finished mdplay and Default UI took 29–33 /
+51–62 ms from launch to a visible window. Finished mdplay used 7.7 MiB more
+private memory stopped and 6.2 MiB more playing or paused. Wine, live 150% DPI,
+and Spotify with a working bridge remain unverified.
+
+On the earlier scrollbar and overlay branch, both Rust workspaces passed
+formatting, release Clippy with warnings denied, and release tests (1,339 UI
+and 357 mockup). Shim, package build and import checks passed. All 275 shots
+matched `c5a989f` pixel for pixel, including the 273 shots from before its merge.
 Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
 differences are overlay shadows. Five new shots cover Shadows at zero and
 scrollbar hover and repeat.

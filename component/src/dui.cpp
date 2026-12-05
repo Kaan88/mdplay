@@ -8,7 +8,6 @@
 #include "pure.h"
 #include "dui.h"
 #include "shim_guards.h"
-#include "skin.h"
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -95,20 +94,15 @@ struct dui_theme {
 	t_ui_color text = RGB(0, 0, 0), back = RGB(255, 255, 255), highlight = RGB(0, 120, 215),
 		selection = RGB(204, 228, 247);
 	bool dark = false;
-	int32_t px = 0;
+	int32_t px = 0, compact_px = 0;
 };
 static dui_theme g_theme;
 static bool g_theme_set = false;
-static HFONT g_font = nullptr, g_font_mono = nullptr;
-static bool g_edit_mode = false;
-
-// How the elements' controls are drawn (D-160), as mdplay last said; off until it says.
-struct dui_controls {
-	bool on = false;
-	COLORREF field = 0, line = 0, hover = 0, muted = 0;
-	int row_px = 0;
+struct dui_fonts {
+	HFONT normal = nullptr, compact = nullptr, mono = nullptr;
 };
-static dui_controls g_controls;
+static dui_fonts g_fonts;
+static bool g_edit_mode = false;
 
 static t_ui_color colorref(uint32_t rgb) {
 	return RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
@@ -138,8 +132,10 @@ static bool theme_color(const GUID& what, t_ui_color& out) {
 }
 
 static HFONT theme_font(const GUID& what) {
-	if (what == ui_font_console && g_font_mono) return g_font_mono;
-	return g_font;
+	if (what == ui_font_console && g_fonts.mono) return g_fonts.mono;
+	if ((what == ui_font_tabs || what == ui_font_statusbar) && g_fonts.compact)
+		return g_fonts.compact;
+	return g_fonts.normal;
 }
 
 // Before mdplay has told its font: Windows' own message font, made once and kept for the process
@@ -368,7 +364,6 @@ static void child_destroy(std::unique_ptr<dui_child>& c) {
 	try {
 		if (c->inst.is_valid()) {
 			HWND w = c->inst->get_wnd();
-			if (w) skin_detach(w);
 			if (w && IsWindow(w)) DestroyWindow(w);
 		}
 	} catch (...) {
@@ -386,32 +381,6 @@ static void notify_all(const GUID& what) {
 			if (c->inst.is_valid()) c->inst->notify(what, 0, nullptr, 0);
 		} catch (...) {
 		}
-	}
-}
-
-// The controls' look from the theme and mdplay's choice; off before both are known.
-static skin_look skin_now() {
-	skin_look l;
-	l.on = g_controls.on && g_theme_set;
-	l.dark = g_theme.dark;
-	l.text = g_theme.text;
-	l.back = g_theme.back;
-	l.accent = g_theme.highlight;
-	l.selection = g_theme.selection;
-	l.field = g_controls.field;
-	l.line = g_controls.line;
-	l.hover = g_controls.hover;
-	l.muted = g_controls.muted;
-	l.row_px = g_controls.row_px;
-	return l;
-}
-
-// The controls let go: each element and its dark mode hooks are told the colours again, so they
-// put back their own looks (D-160's off is today's drawing).
-static void skin_apply() {
-	if (skin_set(skin_now())) {
-		cfg_callbacks_notify(true, false);
-		notify_all(ui_element_notify_colors_changed);
 	}
 }
 
@@ -496,7 +465,6 @@ static int32_t dui_create(uint32_t handle, const char* text, uint32_t instance,
 	child->inst = inst;
 	ShowWindow(inst->get_wnd(), SW_HIDE);
 	opaque_apply(*child, false);
-	if (g_controls.on && g_theme_set) skin_attach(inst->get_wnd());
 	g_children.emplace(handle, std::move(child));
 	return 1;
 }
@@ -593,8 +561,6 @@ void mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_
 	// button) are drawn again too, or what a popup uncovered stays blank.
 	// Opaque (a layered child), drawn at once: its surface is new after a resize, and until the
 	// element paints it DWM would show it black or stale (D-057).
-	// Controls the element made since are drawn as mdplay's before it is drawn (D-160).
-	if (show && g_controls.on) skin_rewalk(wnd);
 	if (show) {
 		if (g_opaque) redraw_now(wnd);
 		else RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
@@ -626,7 +592,7 @@ MDP_CATCH_VOID
 }
 
 void mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
-                        int32_t dark, int32_t font_px) { MDP_TRY
+                        int32_t dark, int32_t font_px, int32_t compact_font_px) { MDP_TRY
 	dui_theme t;
 	t.text = colorref(text);
 	t.back = colorref(back);
@@ -634,18 +600,18 @@ void mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32
 	t.selection = colorref(selection);
 	t.dark = dark != 0;
 	t.px = font_px > 0 && font_px < 200 ? font_px : 0;
+	t.compact_px = compact_font_px > 0 && compact_font_px < 200 ? compact_font_px : 0;
 	const bool colors = !g_theme_set || t.text != g_theme.text || t.back != g_theme.back ||
 		t.highlight != g_theme.highlight || t.selection != g_theme.selection || t.dark != g_theme.dark;
-	const bool font = !g_theme_set || t.px != g_theme.px;
+	const bool font = !g_theme_set || t.px != g_theme.px || t.compact_px != g_theme.compact_px;
 	g_theme = t;
 	g_theme_set = true;
 	// The old fonts stay valid until everyone has heard of the new ones (pure.h's theme_cycle).
-	HFONT old = nullptr, old_mono = nullptr;
+	dui_fonts old;
 	if (font) {
-		old = g_font;
-		old_mono = g_font_mono;
-		g_font = make_font(t.px, L"Segoe UI");
-		g_font_mono = make_font(t.px, L"Consolas");
+		old = g_fonts;
+		g_fonts = {make_font(t.px, L"Segoe UI"), make_font(t.compact_px, L"Segoe UI"),
+		           make_font(t.px, L"Consolas")};
 	}
 	for (cfg_step step : theme_cycle(colors, font)) {
 		switch (step) {
@@ -654,39 +620,12 @@ void mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32
 		case cfg_step::listeners_colors: cfg_callbacks_notify(true, false); break;
 		case cfg_step::elements_colors: notify_all(ui_element_notify_colors_changed); break;
 		case cfg_step::drop_old_fonts:
-			if (old) DeleteObject(old);
-			if (old_mono) DeleteObject(old_mono);
+			if (old.normal) DeleteObject(old.normal);
+			if (old.compact) DeleteObject(old.compact);
+			if (old.mono) DeleteObject(old.mono);
 			break;
 		}
 	}
-	// After every listener and element: mdplay's themes over the ones their hooks just set.
-	if (colors || font) skin_apply();
-MDP_CATCH_VOID
-}
-
-void mdp_host_dui_controls(int32_t on, uint32_t field, uint32_t line, uint32_t hover,
-                           uint32_t muted, int32_t row_px) { MDP_TRY
-	dui_controls c;
-	c.on = on != 0;
-	c.field = colorref(field);
-	c.line = colorref(line);
-	c.hover = colorref(hover);
-	c.muted = colorref(muted);
-	c.row_px = row_px > 0 && row_px < 400 ? row_px : 0;
-	const bool was = g_controls.on && g_theme_set;
-	g_controls = c;
-	// Off to on: every live element is taken in; otherwise the new colours are applied.
-	if (c.on && g_theme_set && !was) {
-		skin_set(skin_now());
-		for (auto& [h, ch] : g_children) {
-			try {
-				if (ch->inst.is_valid() && ch->inst->get_wnd()) skin_attach(ch->inst->get_wnd());
-			} catch (...) {
-			}
-		}
-		return;
-	}
-	skin_apply();
 MDP_CATCH_VOID
 }
 
@@ -723,7 +662,6 @@ MDP_CATCH_VOID
 void mdplay_dui_shutdown() {
 	try {
 		mdp_host_dui_destroy_all();
-		skin_shutdown();
 		// The theme and its fonts stay as they are: foobar2000 (core dialogs, its listeners) may
 		// still hold the fonts it was given, and no change cycle runs after this. They go with the
 		// process. Only mdplay's reference to its config manager is let go.

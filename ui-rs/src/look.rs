@@ -230,10 +230,9 @@ pub struct Look {
     /// front cover; the choice stays.
     pub art_kind: host::ArtKind,
     pub status: StatusLook,
-    /// Whether the controls inside hosted Default UI elements (their buttons, edit boxes, trees,
-    /// static texts and scroll bars) are drawn as mdplay's own (D-160). Off leaves them as each
-    /// element draws them.
-    pub hosted_controls: bool,
+    /// Whether the surface around a hosted Default UI element matches the background it is
+    /// offered through the SDK (D-210).
+    pub hosted_panel_style: bool,
     /// What minimize and close do, the icon, the title's script (D-110, D-113).
     pub window: WindowLook,
     /// The colour the Custom accent uses, kept while another accent is chosen.
@@ -279,7 +278,7 @@ impl Default for Look {
             art_follows: ArtFollows::Playing,
             art_kind: host::ArtKind::Front,
             status: StatusLook::default(),
-            hosted_controls: true,
+            hosted_panel_style: true,
             window: WindowLook::default(),
             custom: theme::ACCENT,
             colours: Vec::new(),
@@ -355,8 +354,8 @@ impl Look {
         if self.status.script != DEFAULT_STATUS_SCRIPT {
             pairs.push(("status-format".into(), self.status.script.clone()));
         }
-        // Written only when off, so a look saved before D-160 reads the same.
-        if !self.hosted_controls {
+        // Keep the WIP's key so a saved opt-out still applies.
+        if !self.hosted_panel_style {
             pairs.push(("hosted-controls".into(), "off".into()));
         }
         if self.window.close != WindowClose::default() {
@@ -450,8 +449,8 @@ impl Look {
             }
             "status-format" => self.status.set_script(value),
             "hosted-controls" => match value {
-                "on" => self.hosted_controls = true,
-                "off" => self.hosted_controls = false,
+                "on" => self.hosted_panel_style = true,
+                "off" => self.hosted_panel_style = false,
                 _ => return true,
             },
             "window-close" => {
@@ -716,7 +715,7 @@ impl Look {
             (ID_STATUS_SUMMARY, Value::Bool(b)) => self.status.show(STATUS_SUMMARY, *b),
             (ID_STATUS_MARKS, Value::Bool(b)) => self.status.show(STATUS_MARKS, *b),
             (ID_STATUS_FORMAT, Value::Text(t)) => self.status.set_script(t),
-            (ID_HOSTED_CONTROLS, Value::Bool(b)) => self.hosted_controls = *b,
+            (ID_HOSTED_PANEL_STYLE, Value::Bool(b)) => self.hosted_panel_style = *b,
             (ID_WINDOW_CLOSE, Value::Choice(i)) => {
                 if let Some(c) = WindowClose::ALL.get(*i) {
                     self.window.close = *c;
@@ -1023,8 +1022,7 @@ pub(crate) const ID_STATUS_TRACK: u32 = 24;
 pub(crate) const ID_STATUS_SUMMARY: u32 = 25;
 pub(crate) const ID_STATUS_MARKS: u32 = 26;
 pub(crate) const ID_STATUS_FORMAT: u32 = 27;
-/// Apart from the run above, so a row another branch adds there takes no number of this one's.
-pub(crate) const ID_HOSTED_CONTROLS: u32 = 160;
+pub(crate) const ID_HOSTED_PANEL_STYLE: u32 = 160;
 // The Window section's (D-110, D-113): numbered apart, so other rows added meanwhile keep theirs.
 pub(crate) const ID_WINDOW_CLOSE: u32 = 110;
 pub(crate) const ID_TRAY_ICON: u32 = 111;
@@ -1224,11 +1222,11 @@ pub fn form(look: &Look) -> Form {
         .help("foobar2000 title formatting. Clear to use the default."),
         Row::header("Hosted elements"),
         Row::toggle(
-            ID_HOSTED_CONTROLS,
-            "Their controls drawn as mdplay's",
-            look.hosted_controls,
+            ID_HOSTED_PANEL_STYLE,
+            "Match the panel surround",
+            look.hosted_panel_style,
         )
-        .help("Buttons, edit boxes, trees and scroll bars in foobar2000's elements."),
+        .help("Use mdplay's page colour around hosted elements."),
         Row::header("Window"),
         Row::choice(
             ID_WINDOW_CLOSE,

@@ -774,28 +774,30 @@ fn a_key_this_version_does_not_know_keeps_the_spaces_at_the_end_of_its_value() {
     );
 }
 
-/// D-160: hosted elements' controls are drawn as mdplay's by default; off is saved (and only off,
-/// so a look from before reads the same), read back, set in the dialog and shown there.
+/// The surround is styled by default and the WIP's opt-out survives in an existing look.
 #[test]
-fn hosted_controls_are_mdplays_by_default_saved_only_when_off_and_chosen_in_the_dialog() {
+fn hosted_panel_style_defaults_on_and_keeps_the_saved_opt_out() {
     let l = Look::default();
-    assert!(l.hosted_controls);
+    assert!(l.hosted_panel_style);
     assert!(!l.to_text().contains("hosted-controls"));
     let mut l = Look::default();
-    assert!(l.set(ID_HOSTED_CONTROLS, &Value::Bool(false)));
-    assert!(!l.hosted_controls);
+    assert!(l.set(ID_HOSTED_PANEL_STYLE, &Value::Bool(false)));
+    assert!(!l.hosted_panel_style);
     assert!(l.to_text().contains("hosted-controls off"));
-    assert!(!Look::parse(&l.to_text()).hosted_controls);
-    assert!(!l.set(ID_HOSTED_CONTROLS, &Value::Bool(false)), "no change");
+    assert!(!Look::parse(&l.to_text()).hosted_panel_style);
+    assert!(
+        !l.set(ID_HOSTED_PANEL_STYLE, &Value::Bool(false)),
+        "no change"
+    );
     let on = Look::parse("mdplay-look 1\nhosted-controls on\n");
-    assert!(on.hosted_controls);
+    assert!(on.hosted_panel_style);
     let bad = Look::parse("mdplay-look 1\nhosted-controls maybe\n");
     assert!(
-        bad.hosted_controls,
+        bad.hosted_panel_style,
         "a value it does not know keeps the default"
     );
     let f = form(&l);
-    assert_eq!(f.value(ID_HOSTED_CONTROLS), Some(Value::Bool(false)));
+    assert_eq!(f.value(ID_HOSTED_PANEL_STYLE), Some(Value::Bool(false)));
 }
 
 #[test]

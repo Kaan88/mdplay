@@ -534,10 +534,79 @@ fn the_theme_goes_to_the_shim_once_and_again_only_when_it_changes() {
         .collect();
     assert_eq!(t.len(), 1, "{calls:?}");
     assert!(
-        t[0].ends_with(" 26"),
-        "the font follows the scale: {}",
+        t[0].ends_with(" 26 24"),
+        "body and compact fonts follow the scale: {}",
         t[0]
     );
+}
+
+#[test]
+fn hosted_elements_receive_the_current_look_in_light_and_dark() {
+    let mut a = hosting(peak_layout());
+    dui_calls();
+    for (scheme, dark) in [("light", 0), ("dark", 1)] {
+        assert!(a.open_look_file(&format!(
+            "mdplay-look 1\nscheme {scheme}\ncolour.text #123456\ncolour.page #234567\n\
+             accent #345678\ncolour.selection #456789\n"
+        )));
+        let accent = dui::hex(a.skin.pal.accent);
+        a.dui_sync();
+        let calls = dui_calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(
+            calls[0].starts_with(&format!(
+                "dui_theme 123456 234567 {accent:06x} 456789 {dark} "
+            )),
+            "{calls:?}"
+        );
+    }
+}
+
+#[test]
+fn the_hosted_panel_background_and_edge_use_the_look() {
+    let mut a = hosting(peak_layout());
+    for scheme in ["light", "dark"] {
+        assert!(a.open_look_file(&format!(
+            "mdplay-look 1\nscheme {scheme}\ndepth tones\nbackdrop off\n"
+        )));
+        a.look.hosted_panel_style = true;
+        a.paint();
+        let pane = a.lay.element_rect(a.main_rect(), &slot(PEAK)).unwrap();
+        let [x, y, _, height] = dui::to_px(pane, 1.0);
+        let pixel = |a: &App, x: i32| {
+            let b = a.bitmap();
+            let i = ((y + height / 2) as usize * b.width as usize + x as usize) * 4;
+            [b.pixels[i + 2], b.pixels[i + 1], b.pixels[i]]
+        };
+        assert_eq!(pixel(&a, x), a.skin.pal.line, "{scheme} edge");
+        assert_eq!(pixel(&a, x + 1), a.skin.pal.page, "{scheme} surround");
+        assert_ne!(a.skin.pal.page, a.skin.pal.bar);
+        a.look.hosted_panel_style = false;
+        a.paint();
+        assert_eq!(pixel(&a, x + 1), a.skin.pal.bar, "{scheme} opt-out");
+    }
+}
+
+#[test]
+fn styling_reserves_the_surround_outside_the_child_window() {
+    let mut a = hosting(peak_layout());
+    a.look.depth = Depth::Tones;
+    a.apply_look();
+    for scale in [1.0, 1.5] {
+        a.resize(1650, 1050, scale);
+        let pane = a.lay.element_rect(a.main_rect(), &slot(PEAK)).unwrap();
+        for (enabled, inset) in [(true, 1.0 + 1.0 / scale), (false, 1.0)] {
+            a.look.hosted_panel_style = enabled;
+            dui_calls();
+            a.dui_sync();
+            let [x, y, w, h] = dui::to_px(pane.inset(inset), scale);
+            let calls = dui_calls();
+            assert!(
+                calls.contains(&format!("dui_place 1 {x},{y},{w},{h} 1 []")),
+                "{calls:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -885,39 +954,4 @@ fn the_seek_time_recuts_a_hosted_element_only_when_its_place_changes() {
     let calls = dui_calls();
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(calls[0].starts_with("dui_place"), "{calls:?}");
-}
-
-/// D-160: with something hosted, the shim hears how the elements' controls are drawn after the
-/// theme and before an element is made; the Look dialog's switch turns it off once, and a frame
-/// that changes nothing says nothing.
-#[test]
-fn the_controls_are_told_with_something_hosted_and_follow_the_look() {
-    let mut a = hosting(console_layout());
-    let calls = dui_calls();
-    let at = |p: &str| calls.iter().position(|c| c.starts_with(p));
-    let controls = at("dui_controls 1 ").unwrap_or_else(|| panic!("{calls:?}"));
-    assert!(at("dui_theme ").unwrap() < controls, "{calls:?}");
-    assert!(controls < at("dui_create ").unwrap(), "{calls:?}");
-    let row = (crate::playlist::ROW_H).round() as i32;
-    assert!(calls[controls].ends_with(&format!(" {row}")), "{calls:?}");
-    a.paint();
-    a.dui_sync();
-    assert!(
-        !dui_calls().iter().any(|c| c.starts_with("dui_controls")),
-        "unchanged: not said again"
-    );
-    a.open_look();
-    a.look_outcome(mdshared_ui::settings::Outcome::Changed {
-        id: crate::look::ID_HOSTED_CONTROLS,
-        value: mdshared_ui::settings::Value::Bool(false),
-    });
-    a.paint();
-    a.dui_sync();
-    let said: Vec<String> = dui_calls()
-        .into_iter()
-        .filter(|c| c.starts_with("dui_controls"))
-        .collect();
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("dui_controls 0 "), "{said:?}");
-    assert!(!a.look.hosted_controls);
 }

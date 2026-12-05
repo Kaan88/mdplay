@@ -183,9 +183,9 @@ unsafe extern "C" {
         selection: u32,
         dark: i32,
         font_px: i32,
+        compact_font_px: i32,
     );
     fn mdp_host_dui_edit_mode(on: i32);
-    fn mdp_host_dui_controls(on: i32, field: u32, line: u32, hover: u32, muted: u32, row_px: i32);
     fn mdp_host_dui_opaque(on: i32);
     fn mdp_host_dui_owns(wnd: usize) -> i32;
     fn mdp_host_vis_pcm(out: *mut f32, cap: i32, source: i32, info: *mut RawVisPcm) -> i32;
@@ -523,13 +523,30 @@ pub fn dui_destroy_all() {
 }
 
 /// Colours as 0xRRGGBB.
-pub fn dui_theme(text: u32, back: u32, highlight: u32, selection: u32, dark: bool, font_px: i32) {
-    unsafe { mdp_host_dui_theme(text, back, highlight, selection, dark as i32, font_px) }
+/// The palette and type sizes foobar2000 can report to Default UI elements.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DuiTheme {
+    pub text: u32,
+    pub back: u32,
+    pub highlight: u32,
+    pub selection: u32,
+    pub dark: bool,
+    pub font_px: i32,
+    pub compact_font_px: i32,
 }
 
-/// How the elements' own controls are drawn (D-160).
-pub fn dui_controls(c: crate::ui::dui::Controls) {
-    unsafe { mdp_host_dui_controls(c.on as i32, c.field, c.line, c.hover, c.muted, c.row_px) }
+pub fn dui_theme(t: DuiTheme) {
+    unsafe {
+        mdp_host_dui_theme(
+            t.text,
+            t.back,
+            t.highlight,
+            t.selection,
+            t.dark as i32,
+            t.font_px,
+            t.compact_font_px,
+        )
+    }
 }
 
 pub fn dui_edit_mode(on: bool) {
@@ -3440,24 +3457,11 @@ pub mod fake {
         selection: u32,
         dark: i32,
         font_px: i32,
+        compact_font_px: i32,
     ) {
         with(|h| {
             h.calls.push(format!(
-                "dui_theme {text:06x} {back:06x} {highlight:06x} {selection:06x} {dark} {font_px}"
-            ))
-        });
-    }
-    pub unsafe fn mdp_host_dui_controls(
-        on: i32,
-        field: u32,
-        line: u32,
-        hover: u32,
-        muted: u32,
-        row_px: i32,
-    ) {
-        with(|h| {
-            h.calls.push(format!(
-                "dui_controls {on} {field:06x} {line:06x} {hover:06x} {muted:06x} {row_px}"
+                "dui_theme {text:06x} {back:06x} {highlight:06x} {selection:06x} {dark} {font_px} {compact_font_px}"
             ))
         });
     }

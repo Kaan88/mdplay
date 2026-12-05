@@ -76,7 +76,6 @@
     <ClCompile Include="src\ui.cpp" />
     <ClCompile Include="src\host.cpp" />
     <ClCompile Include="src\dui.cpp" />
-    <ClCompile Include="src\skin.cpp" />
     <ClCompile Include="src\vis.cpp" />
     <ClCompile Include="src\tap.cpp" />
   </ItemGroup>
@@ -87,7 +86,6 @@
     <ClInclude Include="src\status_totals.h" />
     <ClInclude Include="src\titleformat_cache.h" />
     <ClInclude Include="src\dui.h" />
-    <ClInclude Include="src\skin.h" />
     <ClInclude Include="src\vis.h" />
     <ClInclude Include="src\tap.h" />
   </ItemGroup>
