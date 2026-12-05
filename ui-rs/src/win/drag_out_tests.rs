@@ -354,6 +354,52 @@ fn a_move_removes_the_captured_rows_and_keeps_a_new_selection() {
 }
 
 #[test]
+fn a_structural_origin_event_latches_cancellation_even_while_the_app_is_borrowed() {
+    dragging();
+    let mut continuation = S_OK;
+    after_move_with(std::ptr::null_mut(), false, NONE_POINT, |_, src, _| {
+        with_app(|_| super::super::event(host::EV_DRAG_ORIGIN, 0.0));
+        super::super::event(host::EV_PLAYLIST, 0.0);
+        continuation = ask(src, false, MK_LBUTTON);
+        (continuation, DROPEFFECT_NONE)
+    });
+    assert_eq!(continuation, DRAGDROP_S_CANCEL);
+    assert!(calls().iter().any(|c| c == "pl_drag_done 0"));
+    assert!(!with_app(|a| a.row_dragging()).unwrap());
+    teardown();
+}
+
+#[test]
+fn a_selection_change_deactivation_and_switching_the_visible_playlist_keep_the_ole_payload() {
+    dragging();
+    let hwnd = std::ptr::null_mut();
+    let mut continuations = Vec::new();
+    let mut carried = None;
+    after_move_with(hwnd, false, NONE_POINT, |_, src, _| {
+        fake::with(|h| {
+            h.pl_selected.fill(false);
+            h.pl_selected[4] = true;
+        });
+        super::super::event(host::EV_SELECTION, 0.0);
+        continuations.push(ask(src, false, MK_LBUTTON));
+        handle(hwnd, super::super::WM_ACTIVATE, 0, 0);
+        continuations.push(ask(src, false, MK_LBUTTON));
+        super::super::event(host::EV_PLAYLIST, 0.0);
+        continuations.push(ask(src, false, MK_LBUTTON));
+        carried = fake::with(|h| h.dragged.clone());
+        (DRAGDROP_S_DROP, DROPEFFECT_COPY)
+    });
+    assert_eq!(continuations, [S_OK; 3]);
+    assert_eq!(
+        carried,
+        Some(vec![(1, "Item 1".into()), (2, "Item 2".into())])
+    );
+    assert_eq!(titles().len(), 10);
+    assert!(calls().iter().any(|c| c == "pl_drag_done 0"));
+    teardown();
+}
+
+#[test]
 fn a_move_the_playlist_now_refuses_leaves_the_rows() {
     dragging();
     after_move_with(std::ptr::null_mut(), false, NONE_POINT, |_, _, _| {

@@ -252,6 +252,7 @@ pub const EV_STATUS_TOTAL: i32 = 15;
 pub const EV_STATUS_FLAGS: i32 = 16;
 /// foobar2000's playback queue changed: the queue marks are read again (D-085).
 pub const EV_QUEUE: i32 = 17;
+pub const EV_DRAG_ORIGIN: i32 = 18;
 /// Elements the shim lists at most, `MDP_DUI_MAX`.
 pub const DUI_MAX: usize = 256;
 /// Bytes an element's name or group may take, its NUL included, `MDP_DUI_NAME_MAX`.

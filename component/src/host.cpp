@@ -987,9 +987,9 @@ static drag_out g_drag;
 // A duplicate of a dragged handle could occupy the same index after an edit. Do not remove
 // by index after any structural change to the source playlist, even if the handles still match.
 static void drag_origin_changed(t_size pl) noexcept {
-	invalidate_drag_origin(g_drag.obj.is_valid(), g_drag.origin_unchanged, pl, [] {
+	if (invalidate_drag_origin(g_drag.obj.is_valid(), g_drag.origin_unchanged, pl, [] {
 		return playlist_manager_v5::get()->find_playlist_by_guid(g_drag.playlist);
-	});
+	})) mdp_ui_event(MDP_EV_DRAG_ORIGIN, 0);
 }
 
 // Whether a plain drop of `obj` is asked for a copy (CFSTR_PREFERREDDROPEFFECT), already or once

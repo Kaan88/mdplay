@@ -2127,6 +2127,12 @@ pub fn set_status_override(text: Option<String>) {
 }
 
 pub fn event(kind: i32, value: f64) {
+    // The shim resolves the original playlist even when another playlist is active. Deliver
+    // cancellation before any App borrow, including a re-entrant callback during a paint.
+    if kind == host::EV_DRAG_ORIGIN {
+        drag_out::cancel();
+        return;
+    }
     // Every event means "re-read the state"; the app diffs it and repaints if needed. A playlist
     // content change is the one that also throws away the formatted rows; the value tells an
     // item-info change from a structural one, which decides whether the menu stays open (D-020).

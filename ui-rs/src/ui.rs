@@ -1463,8 +1463,8 @@ impl App {
                 _ => {}
             }
         }
-        // The items or the selection changed under a row drag (an add from Explorer finishing, a
-        // playlist switch): the release would move other items, or to another place. It ends.
+        // A structural or selection change invalidates a local reorder or handback. An outgoing
+        // OLE drag keeps its captured tracks: only the shim can tell whether its origin changed.
         match kind {
             host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => {
                 if self.playlist.scrollbar_cancel_hold() {

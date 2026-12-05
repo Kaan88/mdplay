@@ -4077,3 +4077,12 @@ then chooses exit or hide-to-tray. `WM_CANCELMODE` and `WM_NCDESTROY` still go
 through their regular handlers and request cancellation. Destruction discards
 a deferred close. The drag's OLE apartment reference survives window teardown
 until the source and data object have been released.
+
+## D-204. Cancel a modal drag on a structural change to its source playlist
+
+**2026-12-06.** Refines D-201. The shim signals OLE cancellation when the
+captured origin's structure changes or its GUID disappears. It resolves the
+origin independently of which playlist is active. The Windows handler latches
+the cancellation even if the Rust app is borrowed. Selection changes keep the
+outgoing payload and invalidate a local handback that would use the wrong
+selection. Deactivation leaves OLE running so the taskbar can bring up Explorer.

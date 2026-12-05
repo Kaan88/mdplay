@@ -71,6 +71,12 @@ pub(super) fn running() -> bool {
     OUT.get().is_some()
 }
 
+pub(super) fn cancel() {
+    if running() {
+        CANCEL.set(true);
+    }
+}
+
 /// Messages dispatched to the source window by the modal loop cannot start another press or
 /// invoke a shortcut. Paints and host events can still be dispatched while no App is borrowed.
 pub(super) fn intercept(hwnd: HWND, msg: u32, wp: usize) -> bool {

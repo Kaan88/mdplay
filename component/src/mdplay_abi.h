@@ -55,6 +55,7 @@ enum mdp_event {
     MDP_EV_STATUS_FLAGS = 16, // Stop after current configuration changed
     MDP_EV_QUEUE = 17,      // foobar2000's playback queue changed (playback_queue_callback): read
                             // the queue marks again (D-085). value unused (0)
+    MDP_EV_DRAG_ORIGIN = 18, // the outgoing drag's original playlist was edited or removed
 };
 // MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
 #define MDP_EV_SELECTION_FOCUS 1
