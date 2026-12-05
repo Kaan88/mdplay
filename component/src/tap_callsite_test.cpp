@@ -53,8 +53,9 @@ struct dsp_preset_edit_callback_v2 { using ptr = void*; };
 using service_ptr = void*;
 struct dsp_preset {
     GUID owner{};
+    size_t size = 0;
     GUID get_owner() const { return owner; }
-    size_t get_data_size() const { return 0; }
+    size_t get_data_size() const { return size; }
 };
 struct dsp_entry {
     static constexpr unsigned flag_playback = 1, flag_conversion = 2;
@@ -132,11 +133,30 @@ static void drain_releases_the_queued_track() {
     CHECK(weak.expired());
 }
 
+static void malformed_preset_is_a_valid_passive_dsp() {
+    tap_entry entry;
+    dsp_preset preset;
+    preset.owner = g_tap_guid;
+    preset.size = 1;
+    auto* instance = entry.instantiate_v4(preset, dsp_entry::flag_playback);
+    CHECK(instance != nullptr);
+    if (instance) {
+        g_tap_ring.start(1);
+        abort_callback abort;
+        audio_chunk chunk;
+        CHECK(static_cast<mdplay_tap*>(instance)->on_chunk(&chunk, abort));
+        CHECK(g_tap_ring.front() == nullptr);
+        delete instance;
+        g_tap_ring.stop();
+    }
+}
+
 int main() {
     passive_callbacks_cannot_capture_or_advance_runs(dsp_entry::flag_conversion);
     passive_callbacks_cannot_capture_or_advance_runs(0);
     queued_head_keeps_the_real_callback_track_alive_until_taken();
     drain_releases_the_queued_track();
+    malformed_preset_is_a_valid_passive_dsp();
     if (failed) return 1;
     std::puts("tap_callsite_test: all checks passed");
 }
