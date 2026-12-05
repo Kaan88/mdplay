@@ -2165,7 +2165,15 @@ impl App {
         }
         let window = Rect::new(0.0, 0.0, w, h);
         if let Some(f) = &mut self.look_form {
-            f.draw(&mut p, &pal, window, caret_on);
+            lookform::paint_form(
+                f,
+                &mut p,
+                &pal,
+                window,
+                caret_on,
+                shadow,
+                self.toolkit_shadow,
+            );
             if let Some(menu) = &mut self.look_text_menu {
                 menu.draw_in(&mut p, &skin.menu_pal, window);
             }

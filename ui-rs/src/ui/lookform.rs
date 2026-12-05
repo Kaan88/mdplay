@@ -10,6 +10,62 @@ use mdshared_ui::textfield::ContextAction;
 
 pub(super) type TextMenu = Cascade<ContextAction>;
 
+pub(super) fn paint_form(
+    form: &mut mdshared_ui::settings::Form,
+    p: &mut Painter,
+    pal: &Palette,
+    window: Rect,
+    caret_on: bool,
+    shadow: &crate::theme::ShadowScale,
+    strength: f32,
+) {
+    let picker = form.picker_rect();
+    // The toolkit's fractional flyout shadow evaluates ten round boxes per pixel, even
+    // where the opaque picker will overwrite it. Use the ordinary scaled draw around the
+    // picker and omit the shadow work under its solid fill. Keep the border and rounded
+    // ends on the ordinary path. Between the rounded ends the fill spans the entire width.
+    if !(0.0 < strength && strength < 1.0 && picker.w > 0.0 && picker.h > 0.0) {
+        form.draw(p, pal, window, caret_on);
+        return;
+    }
+
+    let clip = p.clip(window);
+    let (x0, y0, x1, y1) = p.dev_rect(picker);
+    let end = (mdshared_ui::flyout::RADIUS / p.px()).ceil() as i32 + 1;
+    let inside = (
+        (x0 + 1).max(clip.0),
+        (y0 + end).max(clip.1),
+        (x1 - 1).min(clip.2),
+        (y1 - end).min(clip.3),
+    );
+    let (l, t, r, b) = inside;
+    if l >= r || t >= b || inside == clip {
+        p.restore(clip);
+        form.draw(p, pal, window, caret_on);
+        return;
+    }
+    for piece in [
+        (clip.0, clip.1, clip.2, t),
+        (clip.0, b, clip.2, clip.3),
+        (clip.0, t, l, b),
+        (r, t, clip.2, b),
+    ] {
+        if piece.0 < piece.2 && piece.1 < piece.3 {
+            p.restore(piece);
+            form.draw(p, pal, window, caret_on);
+        }
+    }
+    // The first draw places the picker again. On resize or layout changes, the old
+    // interior may now contain visible shadow, so finish that frame at the original scale.
+    p.restore(inside);
+    if form.picker_rect() == picker {
+        shadow.set(0.0);
+    }
+    form.draw(p, pal, window, caret_on);
+    shadow.set(strength);
+    p.restore(clip);
+}
+
 impl App {
     /// Opens the dialog, built from the look as it is now.
     pub(super) fn open_look(&mut self) {

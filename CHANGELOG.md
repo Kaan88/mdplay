@@ -18,6 +18,8 @@ No version has been released yet: rename this section when the first one is, and
 
 - Look > Shadows also controls the shadows on tooltips, text-field edit menus and the
   command palette (D-166). A setting of 0% hides them.
+- Opening the Look colour picker at fractional Shadows skips shadow work covered by
+  the picker card, keeping the default 150% paint within budget (D-170).
 - Pressing the playlist scrollbar track scrolls one page. Holding the press repeats after
   200 ms and then every 50 ms until release or until the thumb reaches the press (D-167).
   Changing playlists or row counts cancels the hold. Wheel and keyboard scrolling stop

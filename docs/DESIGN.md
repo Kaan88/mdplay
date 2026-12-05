@@ -281,7 +281,11 @@ prototype.
   that use it. The painter restores the process-wide toolkit setting after the frame. The
   shot tests sample the darkening at 60% against the 0% and 100% pixels for the tip, edit
   menu, picker and command palette. The expected darkening is calculated from the two
-  reference pixels.
+  reference pixels. With a picker open and fractional Shadows, mdplay clips the Look form
+  into disjoint areas and skips shadow blending inside the opaque part of the picker.
+  The border, rounded ends, and surrounding shadow use the normal toolkit path. If the
+  picker moves during layout, the exposed area gets the normal shadow for that frame
+  (D-170).
 - **Menus** take the look's `menu_look()` (corners, rows, shadow strength), the order field's, the
   ☰ menu, the playlist's cascade and the layout menu alike, with the shared soft shadow on
   (`soft_shadow`, the prototype's popup shadow, D-026) and 11 px separators; their labels are 13 px

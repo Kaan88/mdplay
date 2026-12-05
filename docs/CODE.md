@@ -307,6 +307,13 @@ The visualizer (D-141 to D-149), twenty states fed generated audio through the f
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the
 same size are identical, and writes nothing.
 
+For the overlay paint budget, set `MDPLAY_OVERLAY_TIMINGS=1` and run
+`cargo test --release overlay_paint_timings -- --nocapture` from `ui-rs` on an idle
+machine. It renders off-screen and reports warm whole-frame paint for the picker, a
+toolbar tooltip, a Look field edit menu and the command palette at 100% and 150% DPI.
+The picker sweep holds the rest of Look at its default and includes the original style
+and shadow settings used on main. The default 150% picker median must be under 8 ms.
+
 ## The testbed
 
 mdplay is never tried on a foobar2000 that is in use (D-009). Every run in foobar2000 happens in

@@ -1,6 +1,6 @@
 # State
 
-`mdplay-shadowscroll` merges `main` at `019b5db`. Both Rust workspaces pin the
+`mdplay-shadowscroll` includes `main` at `019b5db`. Both Rust workspaces pin the
 toolkit at `487c9bf8` and use Swash glyph coverage. The component uses direct
 `windows-sys` 0.61.2 and presents a software bitmap with GDI.
 [CODE.md](CODE.md) maps the code, [DESIGN.md](DESIGN.md) describes the interface,
@@ -26,9 +26,10 @@ and [DECISIONS.md](DECISIONS.md) records its decisions.
   (D-161, D-164). Layout editing, saved layouts, hosted elements, keyboard tab
   navigation and the command palette remain available.
 - The Look form sets schemes, accent, corners, shadows, motion, caption,
-  backdrop, toolbar and status text. Shadows now reach the colour picker,
-  field menus, palette and tips (D-166). The mockup uses separate style presets
-  and the toolkit's default overlay shadow scale.
+  backdrop, toolbar and status text. Shadows reach the colour picker, field
+  menus, palette and tips (D-166). The picker skips the shadow work underneath
+  its opaque fill at fractional strengths (D-170). The mockup uses separate
+  style presets and the toolkit's default overlay shadow scale.
 - Cards retain backdrop coverage through shadowed and partially covered
   corner pixels. The layout-editing banner stays opaque, and a frosted
   art pane inside a tab card keeps the bars key at its lower corners
@@ -43,13 +44,12 @@ and [DECISIONS.md](DECISIONS.md) records its decisions.
 
 ## Verification
 
-The merged release build passed formatting and Clippy with warnings denied in
-both workspaces, all 1,323 ui-rs tests, all 355 mockup tests, the shim checks,
-and the DLL import check. The package built successfully. A fresh comparison
-against main's 268 shots found 244 pixel-identical shots and 24 with the
-intended shadow changes. Five new shots cover zero-strength shadows, scrollbar
-hover before and after appending a track, and held track repeat. All changed
-and new shots were reviewed.
+The release build passed formatting and Clippy with warnings denied in both
+workspaces, all 1,325 ui-rs tests, all 355 mockup tests, the shim checks, and the
+DLL import check. The picker clip test compares the whole form against a single
+toolkit draw at 100%, 125% and 150% DPI, including the first frame after resize.
+All 273 shots match the pre-fix branch pixel for pixel. Against main's 268 shots,
+244 match, 24 have the intended shadow changes, and five are new.
 
 The Shadows branch previously verified all 256 original states at 0% against
 a shadow-free reference and at 100% against the original rendering. Pixel
@@ -67,10 +67,13 @@ The stopped frame measured 0.83 ms on both main and the merge. The standard
 150% frame measured 1.84 ms on main and 1.83 ms on the merge. On the merge
 rerun, warm 100,000-track paging took 0.93 ms median and 1.36 ms maximum at
 100%, and 2.03/3.11 ms at 150%. Dragging took 0.92/1.06 ms at 100% and
-2.06/2.93 ms at 150%. Each used 20 frames. The 150% colour-picker shot took
-11.64 and 11.87 ms, above the 8 ms paint target. It measured 6.84 ms on main
-and 11.92 ms in the previous Shadows branch run. The release DLL grew from
-6,168,064 bytes on main to 6,180,864 bytes on the merge.
+2.06/2.93 ms at 150%. Each used 20 frames. The default 150% picker now paints
+in 7.13 ms median and 7.73 ms maximum, down from 11.76 ms median and close to
+main's 6.61 ms median (D-170). The same 8 ms median gate fails on the build
+with the optimization reverted. The DLL grew by 1 KiB to 6,181,888 bytes.
+Startup, native private memory and idle CPU were not remeasured for D-170.
+The new code only runs during an open Look form's existing paints and adds no
+retained buffers or timer work.
 
 The pre-merge off-screen 100,000-item comparison for D-169 used 0 ms CPU in each
 60-second stopped or minimized sample. Shim initialization was 28.26 ms before

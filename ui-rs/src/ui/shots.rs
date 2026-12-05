@@ -1202,6 +1202,133 @@ fn render(a: &mut App) -> f64 {
 }
 
 #[test]
+fn clipping_the_picker_shadow_matches_an_unclipped_form() {
+    host(None);
+    let mut a = new_app(1650, 1050, 1.5);
+    a.choose(Choice::Look);
+    open_accent_picker(&mut a);
+    let mut form = a.look_form.take().unwrap();
+    let shadow = crate::theme::ShadowScale::borrow();
+    for (w, h, dpi) in [(1650, 1050, 1.5), (801, 551, 1.25), (1100, 700, 1.0)] {
+        let window = Rect::new(0.0, 0.0, w as f32 / dpi, h as f32 / dpi);
+        for _ in 0..2 {
+            let mut actual = Bitmap::new(w, h);
+            actual.clear([59, 86, 143]);
+            let mut expected = actual.clone();
+            shadow.set(0.6);
+            lookform::paint_form(
+                &mut form,
+                &mut Painter::new(&mut actual, &mut a.gfx, dpi),
+                &a.skin.pal,
+                window,
+                true,
+                &shadow,
+                0.6,
+            );
+            assert_eq!(mdshared_ui::gfx::shadow_scale(), 0.6);
+            form.draw(
+                &mut Painter::new(&mut expected, &mut a.gfx, dpi),
+                &a.skin.pal,
+                window,
+                true,
+            );
+            assert!(actual.pixels == expected.pixels, "form at {w}×{h}, {dpi}");
+        }
+    }
+}
+
+/// Use an optimized build and an idle machine for this optional, off-screen benchmark.
+#[test]
+fn overlay_paint_timings() {
+    if std::env::var_os("MDPLAY_OVERLAY_TIMINGS").is_none() {
+        return;
+    }
+
+    let mut picker_150 = 0.0;
+    for (w, h, dpi) in [(1100, 700, 1.0), (1650, 1050, 1.5)] {
+        for overlay in ["picker", "tooltip", "edit-menu", "palette"] {
+            host(Some((61.0, 245.0, false)));
+            grouped_playlist(&[14, 15, 16], 15, 12);
+            fake::fake_main_menus();
+            let mut a = new_app(w, h, dpi);
+            set_look(&mut a, |l| {
+                l.base.accent = mdshared_ui::appearance::AccentFrom::Custom(l.custom);
+            });
+            match overlay {
+                "picker" => {
+                    a.choose(Choice::Look);
+                    open_accent_picker(&mut a);
+                }
+                "tooltip" => {
+                    a.paint();
+                    let b = a.geom().buttons[crate::theme::ToolItem::Next as usize];
+                    hover_at(&mut a, b.cx(), b.cy());
+                    a.moving
+                        .clock
+                        .advance_ms(mdshared_ui::anim::document::TIP_DELAY.as_millis() as u64);
+                    a.tip_due();
+                    assert!(a.tip.shown().is_some());
+                }
+                "edit-menu" => {
+                    a.choose(Choice::Look);
+                    a.paint();
+                    let r = a
+                        .look_form
+                        .as_ref()
+                        .unwrap()
+                        .control_rect(custom_accent_row(&a));
+                    right_click_at(&mut a, r.right() - 20.0, r.cy(), false);
+                    assert!(a.look_text_menu.is_some());
+                }
+                "palette" => {
+                    assert!(a.key_unclaimed(0x50, ctrl_shift()));
+                    a.apply_actions();
+                    assert!(a.palette_open());
+                }
+                _ => unreachable!(),
+            }
+
+            // Isolate the toolkit multiplier while leaving the rest of Look at its default.
+            // The reverted case also restores the Look card's explicit style from main.
+            let strengths: &[(&str, f32)] = if overlay == "picker" {
+                &[("0.0", 0.0), ("0.6", 0.6), ("1.0", 1.0), ("reverted", 1.0)]
+            } else {
+                &[("0.6", 0.6)]
+            };
+            for &(label, strength) in strengths {
+                a.toolkit_shadow = strength;
+                if label == "reverted" {
+                    a.look_form.as_mut().unwrap().set_style(a.look.form_style());
+                }
+                for _ in 0..5 {
+                    a.dirty = true;
+                    a.paint();
+                }
+                let mut frames = [0.0; 41];
+                for ms in &mut frames {
+                    a.dirty = true;
+                    let start = Instant::now();
+                    a.paint();
+                    *ms = start.elapsed().as_secs_f64() * 1000.0;
+                }
+                frames.sort_by(f64::total_cmp);
+                if overlay == "picker" && dpi == 1.5 && strength == 0.6 {
+                    picker_150 = frames[20];
+                }
+                println!(
+                    "overlay {overlay} {dpi:.1}x {label}: median {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+                    frames[20], frames[38], frames[40],
+                );
+            }
+        }
+    }
+    assert!(
+        (0.0..8.0).contains(&picker_150),
+        "150% picker at the default shadow scale must paint within 8 ms, median {picker_150:.2} ms"
+    );
+}
+
+#[test]
 fn the_shots_render_and_each_state_looks_different() {
     // One long function of a couple of hundred states, each its own `App` on the stack: it runs on
     // a thread with room for them, rather than the test harness's 2 MiB default (the fake host

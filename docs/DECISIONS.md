@@ -3803,3 +3803,44 @@ event delivered alone keeps the current grab, as it does on immediate delivery, 
 as reloading the playlist leaves the row count unchanged.
 
 Would change it if the host reports a geometry change through a new event kind.
+
+## D-170. Skip shadow blending under the opaque colour picker
+
+**2026-12-05.** Refines D-166. The toolkit's stock flyout paints its shadow with
+`Painter::shadow_with`. At a scale of 1 it uses ten fast translucent fills. At a
+fractional scale `shadow_toward` evaluates and replays the ten blends for each
+pixel so the resulting darkening scales correctly. The flyout covers most of
+those pixels with its opaque frame. The picker uses the same blur and one
+shadow call at every strength.
+
+Until the toolkit can skip that covered area itself, mdplay splits the form's
+paint around the picker's opaque interior. The border, rounded ends and halo
+keep the ordinary toolkit drawing. The interior uses no shadows while its pixel
+coverage is known. The one-pass reference and clipped draws match after resize
+and at 100%, 125% and 150% DPI. The benchmark times full warm paints, excluding
+window presentation.
+
+Three runs of 41 warm frames per case gave these medians in milliseconds. The
+picker sweep isolates the toolkit multiplier. The reverted run restores the
+original Look card style and toolkit scale, which matches main at 150%.
+
+| Picker shadow scale | Before at 100% DPI | Fixed at 100% DPI | Before at 150% DPI | Fixed at 150% DPI |
+| --- | ---: | ---: | ---: | ---: |
+| 0% | 2.03 | 1.99 | 4.40 | 4.41 |
+| 60% | 5.29 | 3.34 | 11.76 | 7.13 |
+| 100% | 3.00 | 2.98 | 6.65 | 6.48 |
+| Original rendering | | 2.96 | | 6.61 |
+
+At default Shadows, the fixed picker stayed below 8 ms in all 123 measured
+150% frames. The other overlays still use the toolkit's fractional path.
+
+| Overlay | Main at 100% DPI | Branch at 100% DPI | Main at 150% DPI | Branch at 150% DPI |
+| --- | ---: | ---: | ---: | ---: |
+| Tooltip | 0.99 | 1.06 | 2.14 | 2.35 |
+| Field edit menu | 2.64 | 3.57 | 5.78 | 7.92 |
+| Command palette | 1.59 | 2.75 | 3.44 | 6.13 |
+
+Remove the workaround when the toolkit's `flyout::draw_card` calls its existing
+`Painter::shadow_under_frame(r, RADIUS, pal.dark, 1.0)` before `frame`. That
+operation preserves the visible pixels while avoiding the same work inside the
+toolkit, with a single form pass.
