@@ -4044,3 +4044,10 @@ Would change if the toolkit makes the multiplier local to each painter.
 before trimming a proposed rename. Undo can restore host-supplied surrounding
 whitespace, and accepting that value must not queue a different name. New names
 still use the trimmed value. Would change if host names were normalized on input.
+
+## D-237. Use the same text backend for the warm-up worker
+
+**2026-12-06.** Extends D-046. The short-lived worker selects Swash explicitly,
+as the main painter does, so its graphics object remains consistent if it ever
+draws glyphs. The worker owns its own graphics object and is joined at window
+destruction. Would change if mdplay deliberately changes its text backend.

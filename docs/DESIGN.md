@@ -214,7 +214,8 @@ Font enumeration still uses fontique's Windows backend, and GDI presents the sof
 The first text in a process costs 18–21 ms, nearly all DirectWrite building its system font
 collection, which the process shares (fontique's own context stays per thread): `warm.rs` makes
 that first lookup on a short-lived worker started first in `win::create`, a throwaway `Gfx`
-measuring a few samples, so the first paint finds it done; `win::destroy` joins it (D-046).
+measuring a few samples with Swash explicitly selected, so the first paint finds it done;
+`win::destroy` joins it (D-046, D-237).
 Whether Wine shares the collection the same way is for Phase 8 (D-019).
 
 Colours and shapes are read from a `Skin` (`theme.rs`), copied once per paint: the palette with
