@@ -24,7 +24,7 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   at either level. Rebuilds preserve the viewport and update drop markers.
   Folded headers use cached selection and count as visible for playback follow
   (D-190 to D-199, D-247, D-248).
-- Cover jobs have a three-second deadline and one delayed retry for errors or early misses (D-021.1).
+- Slow cover jobs yield the queue after three seconds and stay eligible until they answer. Local covers have a reserved slot when Spotify lookups pile up. Errors and lost replies remain retryable (D-021.2).
   Playlists support virtual rows, groups, art, sorting, editing, selection, queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
@@ -90,11 +90,11 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
-The merged Windows build passed 1,546 UI tests, 393 mockup tests, four shim suites,
-formatting and release Clippy. All 329 shots rendered. Against main, 289 matched byte for
-byte, 27 Look shots changed, three palette checkmarks differed, and 10 Look shots were added.
-Both Soft acrylic frames matched main. Off-screen foobar2000 previously opened and saved
-a profile preset through the redesigned dialog.
+Windows passed 1,553 UI tests, 395 mockup tests, four shim suites, fmt and release Clippy.
+All 329 shots matched main under the same Windows account. The portable host installed
+5- and 61-second covers, served local art during blocked Spotify reads, and settled after
+persistent errors. Main and this build each used 0 ms stopped CPU over 15 s. Private memory
+was 12.29 and 12.54 MiB. First-frame samples and revert checks are in [CODE.md](CODE.md).
 
 The earlier Look run measured 4.8 and 4.6 MiB above Default UI and 0 ms of stopped CPU over
 15 s on both builds. Look opening medians were 2.98 and 2.69 ms at 100%, and 6.80 and 6.02 ms

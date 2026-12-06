@@ -254,6 +254,7 @@ pub const CELL_MAX: usize = 1024;
 
 /// The album art event: a job finished (or was dropped); take what is ready.
 pub const EV_ART: i32 = 11;
+pub const EV_ART_RETRYABLE: f64 = 1.0;
 /// The playlists changed (made, removed, renamed, moved, locked, made active, items added or
 /// removed): read them again (D-037).
 pub const EV_PLAYLISTS: i32 = 12;

@@ -779,6 +779,7 @@ static void check_art() {
     uint8_t buf[16];
     CHECK(r.take(1, buf, sizeof buf, &w, &h) == -1);
     r.running(1);
+    CHECK(r.next_id(INT32_MAX) == 2);  // a detached job can survive ID wrap
     CHECK(r.has(1));
     CHECK(r.take(1, buf, sizeof buf, &w, &h) == -2);  // not finished yet, and kept
     CHECK(r.has(1));

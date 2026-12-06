@@ -204,13 +204,14 @@ to exercise the production font routing, notifications, handle lifetime and lazy
 
 fmt and clippy must be clean before a push; CI fails on either.
 
-The art deadline regression runs in two off-screen launches of a fresh portable
-testbed. Build the DLL first, then run `tests/art-testbed.ps1 -Source <portable-program-copy>`.
-It builds a separate test DLL under `component/build/art-testbed`. A synthetic
-extractor delays a reply past its deadline, drops a completion, throws an abort
-and returns startup misses. The second launch restores four tagged albums and
-checks covers taken by the Rust column after asynchronous grouping. The
-`-HostSource` parameter accepts a copy of main's host.cpp for the red comparison.
+The off-screen art regression runs from `tests/art-testbed.ps1 -Source <portable-program-copy>`
+after the production build. The runner builds a separate fixture DLL and starts two portable
+sessions. Synthetic extractors exercise five-second covers, saturated leases, lost replies,
+a cover arriving after the 60-second lost-delivery check, cancellation and timer cleanup. A fresh startup checks slow covers
+taken by the Rust playlist after asynchronous grouping and measures whether a persistent error
+stops generating work. To compare a reverted scheduler,
+pass `-HostSource` pointing to its host.cpp in a checkout with matching headers.
+The Windows component CI job provisions the program files from the pinned x64 installer.
 
 ## Shots
 
@@ -490,7 +491,7 @@ foobar2000 inherits them.
 | Variable | Effect |
 |---|---|
 | `MDPLAY_GROUP_SYNC_MAX=<n>` | the largest playlist whose groups are built on the main thread (default 2000); `0` sends every build to the worker, so the 60-item testbed can drive that path |
-| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first presentation and file-drop setup have separate timing lines), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, one per menu built, `mdplay timing: ctx_build N rows X ms`, one per column sort, `mdplay timing: sort N items X ms (order Y ms)` or `(in order already)` (D-058), and art request, worker start, worker finish and abort lines with job ids and monotonic millisecond ticks (the request and dispatch lines include queue depth). A completed art request also logs `mdplay timing: art B bytes WxH X ms (fetch Y ms)` or `mdplay timing: art none X ms` (written on the main thread when the result is installed; the times are the worker's), and for each visualisation stream the visualizer opens its first read, `mdplay: visualizer stream: N frames of C channels at R Hz from T s, ReplayGain S`, and `mdplay: visualizer stream let go` when it is released, every 2 s of visualizer frames `mdplay: visualizer frames: ...` (their intervals, D-148), and for a file of silence with a click a second `mdplay: visualizer click at T s shown at position P s: X ms` (the latency check, D-144), and `mdplay: foobar2000 asked to hide the window` or `... to activate the window` each time foobar2000 does |
+| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first presentation and file-drop setup have separate timing lines), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, one per menu built, `mdplay timing: ctx_build N rows X ms`, one per column sort, `mdplay timing: sort N items X ms (order Y ms)` or `(in order already)` (D-058), and art request, start, finish, detach and expiry lines with job ids. Dispatch and finish carry the attempt token. Queue events report depth and the worker reports elapsed time. An installed thumbnail logs `mdplay timing: art B bytes WxH X ms (fetch Y ms)` on the main thread, and for each visualisation stream the visualizer opens its first read, `mdplay: visualizer stream: N frames of C channels at R Hz from T s, ReplayGain S`, and `mdplay: visualizer stream let go` when it is released, every 2 s of visualizer frames `mdplay: visualizer frames: ...` (their intervals, D-148), and for a file of silence with a click a second `mdplay: visualizer click at T s shown at position P s: X ms` (the latency check, D-144), and `mdplay: foobar2000 asked to hide the window` or `... to activate the window` each time foobar2000 does |
 | `MDPLAY_LOG_FILE=<path>` | with `MDPLAY_LOG_TIMING`, the same lines appended to that file, one open-append-close each, so an off-screen run whose console cannot be read gets them too |
 
 ## Measure
@@ -576,7 +577,25 @@ every 2 s, which is not what playing costs. The first `pl_count` of a start load
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
 
-### Off-screen art queue comparison
+### Off-screen art handoff (D-021.2)
+
+The portable x64 2.26.3 fixture took the fast thumbnail while the five-second request was
+still running, then took the slow thumbnail once. A 61-second request also delivered.
+Two blocked Spotify extractors left a worker for a local path. The grouped playlist took
+two slow covers and stopped asking a persistently failing source. At rest the art scheduler
+held zero timers. Reverting the error notification alone caused 162 opens by the grouped
+check at 22 seconds. The old three-second abort delivered zero grouped column covers.
+Disabling handoff alone failed the fast-before-slow check. Reverting the timer guard,
+stream reservation, live-delivery check, attempt-token check and timer cleanup failed
+their respective fixture checks. The Rust tests also failed with the previous pane code.
+
+With the same 24-item testbed profile on a private desktop, three first-frame totals
+were 52.67, 47.74 and 54.71 ms on main (f8d7328), and 38.76, 38.66 and 41.15 ms with
+the handoff. Each stopped process accumulated 0 ms CPU over 15 seconds. Private memory
+at the end of those samples was 12.29 and 12.54 MiB respectively. These short samples
+used synthetic local media. The testbed does not contact a live Spotify service.
+
+### Off-screen art queue comparison at 030ee02
 
 On main at `28eacc9` the fake extractor threw an abort at fresh startup. The async
 group worker published four albums, the extractor opened once, and the Rust

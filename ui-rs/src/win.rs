@@ -1344,7 +1344,7 @@ fn sync_timer() {
 type LatchBits = u16;
 const _: () = assert!(LATCHED.len() <= LatchBits::BITS as usize);
 
-const LATCHED: [(i32, f64); 10] = [
+const LATCHED: [(i32, f64); 11] = [
     (host::EV_PLAYLIST, 0.0),
     (host::EV_PLAYLIST, host::EV_PLAYLIST_INFO),
     (host::EV_GROUPS, 0.0),
@@ -1353,6 +1353,7 @@ const LATCHED: [(i32, f64); 10] = [
     // change has the final say on the anchor, regardless of the order they were latched in.
     (host::EV_SELECTION, host::EV_SELECTION_FOCUS),
     (host::EV_ART, 0.0),
+    (host::EV_ART, host::EV_ART_RETRYABLE),
     // The playlists are read again only after their event (D-037).
     (host::EV_PLAYLISTS, 0.0),
     (host::EV_STATUS_TOTAL, 0.0),
@@ -1367,6 +1368,7 @@ fn latch(kind: i32, value: f64) {
     let value = match kind {
         host::EV_PLAYLIST if value == host::EV_PLAYLIST_INFO => value,
         host::EV_SELECTION if value == host::EV_SELECTION_FOCUS => value,
+        host::EV_ART if value == host::EV_ART_RETRYABLE => value,
         _ => 0.0,
     };
     if let Some(k) = LATCHED.iter().position(|l| *l == (kind, value)) {

@@ -43,8 +43,8 @@ enum mdp_event {
     MDP_EV_SELECTION = 9,   // the active playlist's selection (value 0) or only its focus (1) changed
     MDP_EV_GROUPS    = 10,  // the groups mdp_host_pl_groups answered -2 for are ready: ask again
     MDP_EV_ART       = 11,  // one or more art jobs finished (or were dropped): ask
-                            // mdp_host_art_take for each pending id. value unused (0), so a
-                            // latched event loses nothing
+                            // mdp_host_art_take for each pending id. MDP_EV_ART_RETRYABLE
+                            // drains results without immediately requesting the failed cover.
     MDP_EV_PLAYLISTS = 12,  // the playlists changed: one made, removed, renamed, moved, locked or
                             // unlocked, another made active, or items added to or removed from
                             // any of them. value unused (0)
@@ -61,6 +61,7 @@ enum mdp_event {
 };
 // MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
 #define MDP_EV_SELECTION_FOCUS 1
+#define MDP_EV_ART_RETRYABLE 1
 void    mdp_ui_event(int32_t kind, double value);
 
 // ---- implemented by the shim (component/src/host.cpp), called by Rust ----------------------
@@ -492,12 +493,12 @@ void    mdp_host_vis_close(void);
 
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------
 #define MDP_ART_SIZE_MAX   512          // a thumbnail's side in pixels at most
-#define MDP_ART_BYTES_MAX  (16u << 20)  // a picture's bytes at most; a bigger one is "no art"
+#define MDP_ART_BYTES_MAX  (16u << 20)  // largest picture sent to the decoder
 #define MDP_ART_QUEUE_MAX  16           // jobs waiting at most; the oldest waiting one is dropped
 
 // Main thread. Queue a fetch of the front cover of item `item` of the active playlist, to be
 // fitted inside a `size` x `size` square (1..MDP_ART_SIZE_MAX). Returns the job's id (> 0), or 0
-// when the item does not exist or size is out of range. The newest job runs first.
+// for an invalid item, size or unsupported remote path. The newest eligible job runs first.
 int32_t mdp_host_art_request(int32_t item, int32_t size);
 
 // Main thread. The same job for a track rather than a playlist item (the Album art and Now playing
@@ -529,13 +530,13 @@ int32_t mdp_host_art_view_item(int32_t item, int32_t kind);
 
 // Main thread. A finished job's result, then forgotten. 1: the thumbnail, `*w` x `*h` (each 1..size,
 // at least one of them == size unless the picture is smaller), RGBA straight alpha, rows packed
-// (stride w*4), copied into `rgba` (cap bytes, at least size*size*4). 0: no art (none found,
-// unreadable, unsupported, over a limit). -1: unknown id (dropped from the queue, cancelled, or
-// already taken): ask again if still wanted. -2: not finished yet. -3: cap too small (result kept).
+// (stride w*4), copied into `rgba` (cap bytes, at least size*size*4). 0: source confirmed no art.
+// -1: unknown id (failed, abandoned, dropped, cancelled or already taken). A later load can ask
+// again. -2: not finished yet. -3: cap too small (result kept).
 int32_t mdp_host_art_take(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h);
 
-// Main thread. Drop every waiting job and every untaken result (a running job finishes and is
-// discarded). Called by the UI on shutdown of the window; the shim also does it in shutdown/on_quit.
+// Main thread. Signal every live worker to abort and discard all requests, timers and results.
+// Called by the UI on shutdown of the window and by the shim in shutdown/on_quit.
 void    mdp_host_art_cancel_all(void);
 
 enum mdp_cmd { MDP_CMD_PREFERENCES = 0, MDP_CMD_EXIT = 1, MDP_CMD_SWITCH_DEFAULT_UI = 2 };

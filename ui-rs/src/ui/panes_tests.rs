@@ -390,6 +390,42 @@ fn the_art_pane_coming_back_into_view_reads_its_track_again() {
 }
 
 #[test]
+fn an_unknown_reread_of_a_held_cover_can_be_asked_again() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| h.np_art = Some(fixtures::RGB.to_vec()));
+    let mut t = TrackArt::default();
+    t.set_key(Some("album".into()));
+    assert!(t.ask(ArtTrack::Playing, 64));
+    assert!(t.take());
+    t.reread();
+    assert!(t.ask(ArtTrack::Playing, 64));
+    fake::with(|h| h.art_drop = true);
+    assert!(!t.take());
+    fake::with(|h| h.art_drop = false);
+    assert!(t.ask(ArtTrack::Playing, 64));
+}
+
+#[test]
+fn a_late_reread_cannot_overwrite_a_newer_answer() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    let mut t = TrackArt::default();
+    t.set_key(Some("album".into()));
+    t.reread();
+    fake::with(|h| h.art_pending = true);
+    assert!(t.ask(ArtTrack::Playing, 64));
+    fake::with(|h| h.np_art = Some(fixtures::RGB.to_vec()));
+    assert!(t.ask(ArtTrack::Playing, 256));
+    let newer = t.pending.last().unwrap().id;
+    fake::with(|h| h.track_pending.retain(|id| *id != newer));
+    assert!(t.take());
+    fake::with(|h| h.art_pending = false);
+    assert!(!t.take());
+    assert_eq!(t.held_size(), 256);
+}
+
+#[test]
 fn a_smaller_answer_that_comes_last_does_not_replace_a_larger_cover() {
     fake::reset();
     fake::play(1.0, 100.0, false);

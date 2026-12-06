@@ -5061,3 +5061,24 @@ The desktop account reproduces the original main and pre-merge shots, and the sa
 account reproduces the original merge shots. The toolkit shapes the hint with the Windows
 account's font fallback. Compare `palette.png`, `palette-light.png` and `palette-150.png`
 from both builds under the same account.
+
+## D-021.2. Keep slow cover requests alive after releasing the queue
+
+**2026-12-06.** Replaces D-021.1's three-second abort and automatic error retry.
+An uncached bridge and track-info request can take about 45 seconds. The three-second
+timer now releases the foreground slot. The original attempt can still publish art.
+A 60-second watchdog checks whether the worker or its queued delivery still owns
+the reply. Only an abandoned reply expires. Successful delivery and explicit cancellation
+release the timers. Every SDK art timer uses the same C++ exception boundary (D-007).
+
+Three worker leases bound concurrency, with up to two for one path and up to two for
+Spotify tracks together. A refused ID stays queued. Dispatch skips it to find eligible
+work, so a local track can use the third lease. Cancellation signals detached workers too.
+Errors, unusable data and abandoned replies leave the cover eligible on a later view load.
+A retryable art event drains results without the full refresh that would immediately ask
+the failing source again. Only an explicit not-found for all requested kinds can become
+Missing. During startup the first such answer still gets one delayed reread. D-079 continues to restrict remote paths.
+An opaque Spotify track can use its registered extractor directly.
+
+Each dispatch has an attempt token. The art pane also retires its older outstanding reads
+of a track when accepting a newer answer, including a newer confirmed miss.

@@ -7,7 +7,8 @@ $comp = Join-Path $root "component"
 $out = Join-Path $comp "build\art-testbed"
 New-Item -Type Directory -Force $out | Out-Null
 if (!$HostSource) { $HostSource = Join-Path $comp "src\host.cpp" }
-[IO.File]::WriteAllBytes((Join-Path $out "art_testbed_host.inc"), [IO.File]::ReadAllBytes((Resolve-Path $HostSource)))
+$hostPath = (Resolve-Path -LiteralPath $HostSource).Path.Replace('\', '/')
+[IO.File]::WriteAllText((Join-Path $out "art_testbed_host.inc"), '#include "' + $hostPath + '"')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "art_testbed.cpp") -Destination $out -Force
 # Keep SDK reference paths relative to the original project. Both object and DLL outputs are private.
 $project = Join-Path $comp "build-art-testbed.vcxproj"
@@ -36,7 +37,7 @@ function Wait-ForTrace([string]$pattern) {
         $lines = @(Get-Content -LiteralPath $env:MDPLAY_LOG_FILE -ErrorAction SilentlyContinue)
         if ($lines -match $pattern) { return $lines }
         Start-Sleep -Milliseconds 250
-    } while ($limit.Elapsed.TotalSeconds -lt 30)
+    } while ($limit.Elapsed.TotalSeconds -lt 120)
     throw "Timed out waiting for $pattern in $env:MDPLAY_LOG_FILE"
 }
 $albums = Join-Path $dir "mdplay-art-albums"
@@ -49,6 +50,7 @@ try {
     # Persist four tagged albums for a fresh grouped startup through the real Rust playlist.
     $exe = Join-Path $dir "foobar2000.exe"
     if ((Get-Process -Id $processId).Path -ine $exe) { throw "Testbed exited before /add" }
+    $env:MDPLAY_TEST_OFFSCREEN = "1"
     Start-Process -FilePath $exe -ArgumentList ('/add "' + $albums + '\*.wav"') -WindowStyle Hidden -Wait
     Wait-ForTrace 'groups: 4 items, 4 groups' | Out-Null
     & "$root\scripts\stop-testbed.ps1" -Dir $dir
@@ -59,8 +61,9 @@ try {
     $trace = @(Wait-ForTrace '^art fixture finished$')
     $grouped = @($trace -like 'art fixture grouped-startup*')
     $grouped
-    if ($checks.Count -ne 11 -or @($checks -notlike "* PASS").Count -or
-        !($grouped -match ' PASS ') -or !($trace -match '4 items, 4 groups.*worker') -or
+    if ($checks.Count -ne 24 -or @($checks -notlike "* PASS").Count -or
+        !($grouped -match ' PASS ') -or !($trace -contains 'art fixture persistent-error-at-rest PASS') -or
+        !($trace -match '4 items, 4 groups.*worker') -or
         !($trace -match '^mdplay timing: art finished id .* aborted ')) { throw "Art fixture failed" }
 } finally {
     & "$root\scripts\stop-testbed.ps1" -Dir $dir

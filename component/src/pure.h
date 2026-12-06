@@ -693,18 +693,22 @@ struct art_queue {
     }
 };
 
-// A timed-out extractor may still own its SDK worker. Limit live workers across cancellations
-// and retries, leaving one slot for a different path even if two attempts ignore their abort.
+// A detached extractor still owns its worker. Bound live workers across handoff and
+// cancellation, keeping one slot available to another path.
+template<typename Worker = void>
 struct art_worker_leases {
-    struct lease { std::string path; std::weak_ptr<void> worker; };
+    struct lease { std::string path; std::weak_ptr<Worker> worker; bool streaming; };
     std::vector<lease> live;
 
-    bool acquire(std::string_view path, const std::shared_ptr<void>& worker) {
+    bool acquire(std::string_view path, const std::shared_ptr<Worker>& worker) {
         std::erase_if(live, [](const lease& slot) { return slot.worker.expired(); });
         const auto same = std::count_if(live.begin(), live.end(),
             [path](const lease& slot) { return slot.path == path; });
+        const bool streaming = path.starts_with("spotify:track:");
         if (live.size() >= 3 || same >= 2) return false;
-        live.push_back({std::string(path), worker});
+        if (streaming && std::count_if(live.begin(), live.end(),
+                [](const lease& slot) { return slot.streaming; }) >= 2) return false;
+        live.push_back({std::string(path), worker, streaming});
         return true;
     }
 };
@@ -740,6 +744,10 @@ struct art_results {
     void forget(int32_t id) { m.erase(id); }
     void clear() { m.clear(); }
     bool has(int32_t id) const { return m.find(id) != m.end(); }
+    int32_t next_id(int32_t last) const {
+        do { last = art_id_next(last); } while (has(last));
+        return last;
+    }
     size_t size() const { return m.size(); }
     // What mdp_host_art_take answers: 1 art copied, 0 no art, -1 unknown id or a null buffer, -2
     // not finished, -3 cap too small (the result is kept for a bigger one). A taken id is

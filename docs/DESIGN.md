@@ -1066,8 +1066,8 @@ next to the playlist can be taken hold of.
 
 **Events while the app is borrowed.** `win::event` reaches the app through `with_app`, which does
 nothing while the app is already borrowed (a call back from the host inside one of the app's own
-calls). `MDP_EV_PLAYLIST`, `MDP_EV_GROUPS`, `MDP_EV_SELECTION` and `MDP_EV_ART` that arrive then are latched, one
-bit per kind, and `sync_window`, which every event and every run of actions ends in, delivers them
+calls). `MDP_EV_PLAYLIST`, `MDP_EV_GROUPS`, `MDP_EV_SELECTION` and `MDP_EV_ART` that arrive then are latched.
+Playlist metadata, focus and retryable art failures have separate bits. `sync_window`, which every event and every run of actions ends in, delivers them
 through `deliver_latched`, playlist first, each once; still borrowed, they stay latched for the next
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
@@ -1380,21 +1380,31 @@ header text) the cache does not hold at the current device size, calls `mdp_host
 item, ART_SIZE x scale)`: at most 8 per load, each key asked once. A new scale (`set_scale`, on a
 DPI change) makes the next load ask again at the new size; what is held draws scaled meanwhile.
 
-**The shim's job.** A path `filesystem::g_is_remote_or_unrecognized` calls remote or unknown (a stream) is answered "no
-art" at once, so no lookup can reach the network (D-079). `mdp_host_art_request` pushes onto a LIFO queue of at most 16 (the oldest is
-dropped and its id answers unknown) and starts the worker if none runs: one `fb2k::splitTask` at
-below-normal priority, one current request at a time. After three seconds the shim signals abort
-and moves to the next job, even when a worker is still inside an extractor. A late completion is
-identified by its generation. A transient error or deadline gets one delayed retry under the same
-request id. A missing cover gets that allowance during the first 30 seconds (D-021.1). If the
-retry backlog is full or the timer cannot be armed, the id answers unknown for a later view load.
-The worker opens `album_art_manager_v2` for the item,
+**The shim's job.** Local paths use `album_art_manager_v2`. For a `spotify:track:` URI
+that the filesystem reports as remote or unknown, the shim asks the registered extractor
+directly. Other remote or unrecognized paths are declined before dispatch (D-079, D-021.2).
+
+The queue holds 16 waiting IDs and favours the newest eligible request. Each worker owns
+an abort callback. After three seconds the foreground slot becomes available and its
+original request remains pending. Up to three workers can be live, with at most two for
+one path and at most two for Spotify tracks combined. A request that cannot acquire a
+lease stays queued. Even a cancelled worker wakes the queue when it finishes.
+
+The main thread installs results by request ID and attempt token. A 60-second SDK timer
+holds a weak reference to the reply. As long as the worker or a queued delivery owns it,
+the request stays valid. An abandoned reply, extractor error or unusable image forgets
+the ID. All art timers share the D-007 exception guard. A pane accepting a newer answer
+discards older outstanding answers for that track. Only a real not-found for every
+requested kind can install Missing. A real startup miss can
+receive one delayed reread. The worker opens the extractor for the item,
 queries `cover_front` under an abort, and hands the bytes to the Rust export `mdp_ui_art_decode`,
 which runs on that thread, touches nothing of the app, and is under `catch_unwind`. The result is
-moved to the main thread with `fb2k::inMainThread`, stored by id, and `MDP_EV_ART` (value 0) is
-raised. `mdp_host_art_take(id, buf, cap, &w, &h)` answers 1 (a thumbnail, removed), 0 (no art,
+moved to the main thread with `fb2k::inMainThread` and stored by ID. `MDP_EV_ART` normally
+refreshes the view. For a retryable failure its distinct latched value drains pending results
+without starting a new load. An independent view change can ask again.
+`mdp_host_art_take(id, buf, cap, &w, &h)` answers 1 (a thumbnail, removed), 0 (no art,
 removed), -1 (unknown), -2 (running) or -3 (buffer too small, kept). `mdp_host_art_cancel_all`
-aborts the running job and drops everything; `win::destroy`, `mdp_host_shutdown` and `on_quit`
+signals all live workers, including detached ones, and drops all timers and IDs; `win::destroy`, `mdp_host_shutdown` and `on_quit`
 call it. The queue and the results table are in `pure.h`, tested by `pure_test.cpp`.
 
 **Decoding.** `art::decode(bytes, size)`: JPEG by `zune-jpeg` (one or three channels widened to
@@ -1469,8 +1479,9 @@ cycle per whole notch of 120, so a touchpad's small turns do not cycle at each) 
 next `ask` sends step 1 or -1 from the kind after the one shown (`shown_kind`: the kind of the
 picture held for this track, else the front), the worker tries all four from there and answers the
 first found; the answer's kind is the choice, written to the look (`panes_art_finished`). A cycle
-the shim refused or lost (its queue full) stays asked for the next `ask` (every foobar2000 event's
-refresh asks, `MDP_EV_ART`'s included). A job carries its kind and step; an answer for a kind no longer wanted is dropped, and a
+the shim refused or lost stays pending for the next view load. A retryable art failure drains
+results and leaves that load to a later event. A job carries its kind and step. The pane drops
+an answer for a kind it no longer wants, and a
 kind chosen from the menu marks a cycle on its way unwanted (`cancel_cycle`). Only a front cover
 gives the accent: while the pane holds another kind of the playing track (not merely chose one: a
 front shown in its place gives the accent itself) and nothing else gives one, `now_art` asks a 64

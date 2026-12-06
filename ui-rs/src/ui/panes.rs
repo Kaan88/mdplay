@@ -392,7 +392,7 @@ impl TrackArt {
     /// (or the accent it gives) changed.
     pub fn take(&mut self) -> bool {
         let mut changed = false;
-        let mut still = Vec::new();
+        let mut still: Vec<Job> = Vec::new();
         for job in std::mem::take(&mut self.pending) {
             let Job {
                 id,
@@ -418,6 +418,15 @@ impl TrackArt {
                 && self.held_asked == self.kind
                 && matches!(&self.held, Some((k, Some(_))) if *k == key)
                 && size < self.held_size;
+            // Jobs are visited in request order. Once we accept this answer, an older
+            // in-flight read of this track can only be drained, even if it was a reread.
+            if current && wanted && (!larger_held || reread) && matches!(taken, Taken::Done(_)) {
+                for older in &mut still {
+                    if older.key == key {
+                        older.kind = None;
+                    }
+                }
+            }
             match taken {
                 Taken::Running => still.push(Job {
                     id,
@@ -487,6 +496,7 @@ impl TrackArt {
                 // One the shim lost: asked again if still wanted. A cycle's is asked again by
                 // the next `ask` (D-120), unless another click asked one meanwhile.
                 _ => {
+                    self.reread |= reread && current && wanted;
                     if step != 0 && wanted && self.cycle.is_none() {
                         self.cycle = Some(step);
                     }

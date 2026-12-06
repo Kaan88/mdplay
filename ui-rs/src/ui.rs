@@ -1581,6 +1581,15 @@ impl App {
             host::EV_ART => {
                 art_dirty = self.playlist.art_finished(self.playlist_rect());
                 art_dirty |= self.panes_art_finished();
+                if value == host::EV_ART_RETRYABLE {
+                    // A refresh asks for missing work. Let the next independent load do that
+                    // so a persistently failing source cannot keep an idle window busy.
+                    self.dirty |= art_dirty;
+                    if self.update_cover() && self.look.uses_cover() {
+                        self.apply_look();
+                    }
+                    return;
+                }
             }
             // A new track's cover is read again, the same file's too (D-077).
             host::EV_NEW_TRACK => self.panes_new_track(),

@@ -98,6 +98,18 @@ jobs:
       - name: Shim tests
         shell: pwsh
         run: ./scripts/test-shim.ps1
+      - name: Off-screen album art testbed
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'foobar2000-x64-2.26.3.exe'
+          $source = Join-Path $env:RUNNER_TEMP 'mdplay-foobar-program'
+          curl.exe -fLsS --retry 3 https://www.foobar2000.org/files/foobar2000-x64_v2.26.3.exe -o $archive
+          if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ne 'B8A92891013D3AF81EE7B51393E85E963DC099E7E4958F8CF392BFA252425183') {
+            throw 'Portable host download or SHA-256 check failed'
+          }
+          7z x $archive "-o$source" -y '-x!$PLUGINSDIR' | Out-Null
+          if ($LASTEXITCODE) { throw 'Portable host extraction failed' }
+          ./tests/art-testbed.ps1 -Source $source
       - uses: actions/upload-artifact@v7
         with:
           name: foo_ui_mdplay

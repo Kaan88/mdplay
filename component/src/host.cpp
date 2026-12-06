@@ -1524,11 +1524,11 @@ MDP_CATCH_VOID
 // ---- album art (Phase 3 slice 2c, D-021) ------------------------------------------------------
 // The main thread dispatches one current request and installs finished thumbnails. Each worker
 // owns its SDK handle and abort while fetching and decoding. A deadline releases the queue if
-// the worker or its delivery stalls. Nothing polls once outstanding work settles (D-021.1).
+// the worker or its delivery stalls. Nothing polls once outstanding work settles (D-021.2).
 
 struct art_reply {
 	bool ok = false;
-	bool failed = false;
+	bool missing = false;
 	std::vector<uint8_t> rgba;  // w * h * 4 bytes, rows packed
 	int32_t w = 0, h = 0;
 	int32_t kind = 0;           // the kind of picture found (D-120)
@@ -1542,8 +1542,10 @@ struct art_request {
 	metadb_handle_ptr item;
 	int32_t size;
 	std::vector<int32_t> kinds;
+	bool direct = false;
 	bool retried = false;
-	fb2k::objRef retry_timer;
+	uint64_t token = 0;
+	fb2k::objRef timer; // delivery watchdog while dispatched, or the delayed startup reread
 };
 
 struct art_t {
@@ -1552,16 +1554,16 @@ struct art_t {
 	std::map<int32_t, art_request> requests;
 	int32_t last_id = 0;
 	int32_t active = 0;
-	uint64_t generation = 0;
-	std::shared_ptr<abort_callback_impl> abort;
-	fb2k::objRef deadline;
-	art_worker_leases workers;
+	uint64_t next_token = 0;
+	fb2k::objRef handoff;
+	art_worker_leases<abort_callback_impl> workers;
 	std::chrono::steady_clock::time_point startup = std::chrono::steady_clock::now();
 };
 static art_t g_art;
 static void art_start();
 static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
-	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint64_t job);
+	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint64_t job, bool direct,
+	std::shared_ptr<art_reply> reply);
 
 // The SDK's identifier of each mdp_art_kind (D-120).
 static const GUID& art_kind_guid(int32_t kind) {
@@ -1584,89 +1586,110 @@ static void art_queue_id(int32_t id) {
 	}
 }
 
-// Only this generation owns the slot. A deadline can retire it even when open/query ignores
-// abort or the worker finished but its main-thread delivery was lost.
-static void art_complete(uint64_t job, art_reply* reply) {
-	if (!g_art.active || job != g_art.generation) return;
-	const int32_t id = g_art.active;
-	const bool failed = !reply || reply->failed;
-	auto& request = g_art.requests.at(id);
-	if (!reply) {
-		g_art.abort->abort();
-		mdplay_timing("mdplay timing: art aborted id %d deadline queue %zu tick %llu", id, g_art.queue.size(), GetTickCount64());
+template<typename F>
+static fb2k::objRef art_timer(double interval, F callback) {
+	return fb2k::registerTimer(interval, [callback = std::move(callback)] {
+		try { callback(); } catch (...) {} // SDK callback boundary (D-007).
+	});
+}
+
+// The slot controls pacing. The token belongs to the individual attempt and survives handoff.
+static void art_complete(int32_t id, uint64_t token, art_reply* reply) {
+	auto it = g_art.requests.find(id);
+	if (it == g_art.requests.end() || it->second.token != token) {
+		art_start(); // A cancelled worker may just have freed a physical lease.
+		return;
 	}
-	g_art.active = 0;
-	auto deadline = std::move(g_art.deadline);
-	g_art.abort.reset();
+	auto& request = it->second;
+	auto timer = std::move(request.timer);
+	if (g_art.active == id) {
+		g_art.active = 0;
+		g_art.handoff.release();
+	}
 	const bool startup = std::chrono::steady_clock::now() - g_art.startup < std::chrono::seconds(30);
-	const bool retry = (!reply || !reply->ok) && (failed || startup) && !request.retried;
-	if (retry && g_art.requests.size() <= 2 * k_art_queue_max) {
+	if (reply && reply->missing && startup && !request.retried && g_art.requests.size() <= 2 * k_art_queue_max) {
 		request.retried = true;
+		const uint64_t retry = request.token = ++g_art.next_token;
 		try {
-			request.retry_timer = fb2k::registerTimer(1.0, [id] {
+			request.timer = art_timer(1.0, [id, retry] {
 				auto it = g_art.requests.find(id);
-				if (it == g_art.requests.end() || !it->second.retry_timer.is_valid()) return;
-				auto timer = std::move(it->second.retry_timer);
+				if (it == g_art.requests.end() || it->second.token != retry) return;
+				it->second.token = 0;
+				auto timer = std::move(it->second.timer);
 				art_queue_id(id);
 				art_start();
 			});
-		} catch (...) {} // Even if the host cannot schedule a retry, release the UI's id.
-		if (request.retry_timer.is_valid()) {
+		} catch (...) {}
+		if (request.timer.is_valid()) {
 			art_start();
 			return;
 		}
 	}
-	g_art.requests.erase(id);
-	if (retry) {
-		// Retry backlog full, or the host could not arm its timer. Let the next view load ask
-		// again, just as it does for an evicted queue id. No extractor established a final miss.
-		g_art.results.forget(id);
-	} else if (reply && reply->ok) {
+	g_art.requests.erase(it);
+	if (reply && reply->ok) {
 		mdplay_timing("mdplay timing: art %zu bytes %dx%d %.2f ms (fetch %.2f ms)", reply->bytes,
 			reply->w, reply->h, reply->total_ms, reply->fetch_ms);
 		g_art.results.art(id, std::move(reply->rgba), reply->w, reply->h, reply->kind);
-	} else {
-		if (reply) mdplay_timing("mdplay timing: art none %.2f ms", reply->total_ms);
+	} else if (reply && reply->missing) {
 		g_art.results.none(id);
+	} else {
+		g_art.results.forget(id);
 	}
-	mdp_ui_event(MDP_EV_ART, 0);
+	mdp_ui_event(MDP_EV_ART, reply && (reply->ok || reply->missing) ? 0 : MDP_EV_ART_RETRYABLE);
 	art_start();
 }
 
 static void art_start() {
-	if (g_art.active) return;
-	const int32_t id = g_art.queue.pop();
-	if (!id) return;
+	if (g_art.active || g_art.queue.empty()) return;
+	auto abort = std::make_shared<abort_callback_impl>();
+	auto& waiting = g_art.queue.ids;
+	// Leave refused requests in place. Another path can still use the reserved capacity.
+	auto next = std::find_if(waiting.rbegin(), waiting.rend(), [&](int32_t id) {
+		return g_art.workers.acquire(g_art.requests.at(id).item->get_path(), abort);
+	});
+	if (next == waiting.rend()) return;
+	const int32_t id = *next;
+	waiting.erase(std::next(next).base());
 	auto& request = g_art.requests.at(id);
-	const uint64_t job = ++g_art.generation;
+	const uint64_t token = request.token = ++g_art.next_token;
 	g_art.active = id;
 	try {
-		auto abort = std::make_shared<abort_callback_impl>();
-		g_art.abort = abort;
-		g_art.deadline = fb2k::registerTimer(3.0, [job] { art_complete(job, nullptr); });
-		if (g_art.deadline.is_valid() && g_art.workers.acquire(request.item->get_path(), abort)) {
+		auto reply = std::make_shared<art_reply>();
+		request.timer = art_timer(60.0, [id, token, delivery = std::weak_ptr(reply)] {
+			if (!delivery.expired()) return;
+			mdplay_timing("mdplay timing: art expired id %d queue %zu", id, g_art.queue.size());
+			art_complete(id, token, nullptr);
+		});
+		g_art.handoff = art_timer(3.0, [id, token] {
+			auto it = g_art.requests.find(id);
+			if (g_art.active != id || it == g_art.requests.end() || it->second.token != token) return;
+			auto timer = std::move(g_art.handoff);
+			g_art.active = 0;
+			mdplay_timing("mdplay timing: art detached id %d queue %zu", id, g_art.queue.size());
+			art_start();
+		});
+		if (request.timer.is_valid() && g_art.handoff.is_valid()) {
 			fb2k::splitTask(pfc::thread::argWinPriority(THREAD_PRIORITY_BELOW_NORMAL),
-				[item = request.item, size = request.size, kinds = request.kinds, id, abort, job,
-				 attempt = request.retried ? 2 : 1, queued = g_art.queue.size()]() mutable {
-					mdplay_timing("mdplay timing: art started id %d attempt %d queue-at-dispatch %zu tick %llu",
-						id, attempt, queued, GetTickCount64());
+				[item = request.item, size = request.size, kinds = request.kinds, direct = request.direct,
+				 id, abort, token, reply, queued = waiting.size()]() mutable {
+					mdplay_timing("mdplay timing: art started id %d token %llu queue-at-dispatch %zu tick %llu",
+						id, token, queued, GetTickCount64());
 					try {
-						art_worker(item, size, id, std::move(kinds), std::move(abort), job);
-					} catch (...) {} // A failure preparing the reply is covered by the deadline.
+						art_worker(item, size, id, std::move(kinds), std::move(abort), token, direct, std::move(reply));
+					} catch (...) {} // Expiry releases the id if allocating or posting a reply failed.
 				});
 			return;
 		}
 	} catch (...) {}
-	art_reply failure;
-	failure.failed = true;
-	art_complete(job, &failure);
+	abort.reset();
+	art_complete(id, token, nullptr);
 }
 
 // The worker. fb2k::splitTask runs this body bare on a pfc::splitThread, so nothing may escape it.
 // It owns its inputs. Only the main thread touches the scheduler and installs the result.
 static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
-	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint64_t job) {
-	auto reply = std::make_shared<art_reply>();
+	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint64_t job, bool direct,
+	std::shared_ptr<art_reply> reply) {
 	bool aborted = false;
 	const auto t0 = std::chrono::steady_clock::now();
 	try {
@@ -1685,8 +1708,16 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 			items.add_item(item);
 			pfc::list_t<GUID> ids;
 			for (int32_t k : kinds) ids.add_item(art_kind_guid(k));
-			auto inst = album_art_manager_v2::get()->open(items, ids, *abort);
+			album_art_extractor_instance_ptr inst;
+			if (direct) {
+				album_art_extractor::ptr owner;
+				const char* path = item->get_path();
+				if (album_art_extractor::g_get_interface(owner, path)) inst = owner->open({}, path, *abort);
+			} else {
+				inst = album_art_manager_v2::get()->open(items, ids, *abort);
+			}
 			if (inst.is_valid()) {
+				size_t missing = 0;
 				auto fetch = [&](int32_t k) -> bool {
 					bytes.clear();
 					try {
@@ -1700,6 +1731,7 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 							}
 						}
 					} catch (exception_album_art_not_found const&) {
+						++missing;
 					}
 					return !bytes.empty();
 				};
@@ -1716,13 +1748,14 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 					return ok;
 				};
 				found = art_first_shown(kinds.data(), static_cast<int32_t>(kinds.size()), fetch, decode);
+				reply->missing = missing == kinds.size();
 			}
 		} catch (exception_album_art_not_found const&) {
-			found = -1;
+			reply->missing = true;
 		} catch (exception_aborted const&) {
 			aborted = true;
 		} catch (...) {
-			reply->failed = true;
+			reply->missing = false;
 		}
 		reply->fetch_ms = ms_since(t1) - decode_ms;
 		reply->bytes = found >= 0 ? bytes.size() : 0;
@@ -1735,17 +1768,17 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 			reply->ok = true;
 		}
 	} catch (...) {
-		reply->failed = true;
+		reply->missing = false;
 	}
 	aborted |= abort->is_aborting();
-	reply->failed |= aborted;
+	if (aborted) reply->missing = reply->ok = false;
 	abort.reset(); // Release the worker's lease before the main thread starts the next job.
 	reply->total_ms = ms_since(t0);
-	mdplay_timing("mdplay timing: art finished id %d generation %llu %s %.2f ms tick %llu", id, job,
-		aborted ? "aborted" : reply->failed ? "error" : reply->ok ? "art" : "none", reply->total_ms, GetTickCount64());
+	mdplay_timing("mdplay timing: art finished id %d token %llu %s %.2f ms tick %llu", id, job,
+		aborted ? "aborted" : reply->ok ? "art" : reply->missing ? "none" : "error", reply->total_ms, GetTickCount64());
 	try {
-		fb2k::inMainThread([job, reply] {
-			try { art_complete(job, reply.get()); } catch (...) {}
+		fb2k::inMainThread([id, job, reply] {
+			try { art_complete(id, job, reply.get()); } catch (...) {}
 		});
 	} catch (...) {} // The deadline also covers failure to post this reply.
 }
@@ -1754,17 +1787,15 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 // and starts the worker if none runs; the job's id.
 static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size,
 	std::vector<int32_t> kinds = {}) {
-	const int32_t id = art_id_next(g_art.last_id);
+	// A component-owned Spotify URI can have an extractor before the SDK recognizes a
+	// filesystem for it. In that case ask only the registered owner, never folder fallbacks.
+	const bool direct = filesystem::g_is_remote_or_unrecognized(h->get_path());
+	if (direct && !std::string_view(h->get_path()).starts_with("spotify:track:")) return 0;
+	const int32_t id = g_art.results.next_id(g_art.last_id);
 	g_art.last_id = id;
 	g_art.results.running(id);
-	if (filesystem::g_is_remote_or_unrecognized(h->get_path())) {
-		mdplay_timing("mdplay timing: art skipped remote id %d queue %zu", id, g_art.queue.size());
-		g_art.results.none(id);
-		mdp_ui_event(MDP_EV_ART, 0);
-		return id;
-	}
 	if (kinds.empty()) kinds.push_back(MDP_ART_FRONT);
-	g_art.requests.emplace(id, art_request{h, size, std::move(kinds)});
+	g_art.requests.emplace(id, art_request{h, size, std::move(kinds), direct});
 	art_queue_id(id);
 	mdplay_timing("mdplay timing: art request sent id %d queue %zu tick %llu", id, g_art.queue.size(), GetTickCount64());
 	art_start();
@@ -1854,16 +1885,12 @@ int32_t mdp_host_art_take_kind(int32_t id, uint8_t* rgba, int32_t cap, int32_t* 
 MDP_CATCH(-1)
 }
 void mdp_host_art_cancel_all(void) { MDP_TRY
-	// The running job is told to stop and its completion is made stale; everything waiting and every
-	// untaken result goes now.
-	if (g_art.abort) {
-		g_art.abort->abort();
-		mdplay_timing("mdplay timing: art aborted id %d cancel queue %zu tick %llu", g_art.active, g_art.queue.size(), GetTickCount64());
+	// Include detached requests whose extractors are still running.
+	for (const auto& lease : g_art.workers.live) {
+		if (auto abort = lease.worker.lock()) abort->abort();
 	}
-	g_art.abort.reset();
-	g_art.deadline.release();
+	g_art.handoff.release();
 	g_art.active = 0;
-	++g_art.generation;
 	g_art.queue.clear();
 	g_art.results.clear();
 	g_art.requests.clear();
