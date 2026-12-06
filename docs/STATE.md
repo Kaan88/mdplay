@@ -65,27 +65,26 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-The re-check fixes pass formatting, release Clippy, 1,365 UI and 361 mockup tests,
-shim, package and import checks. The 283 shots include pending-clamp and minimum-
-span messages. Each of 14 fixes failed its selected test when reverted at its
-own revision; latest-code checks also used conflict-resolved inverses.
+The merged branch passes formatting, release Clippy, 1,402 UI and 370 mockup
+tests, shim, package and import checks. The 296 shots include the last dense
+bar. Each of the four latest fixes failed its test on a separate scratch revert
+and passed after restoration; earlier 14-fix proof remains in branch history.
 Paired 60-second samples under concurrent build load used 14.7/14.7 MiB stopped
-and 18.4/18.2 MiB paused before/after. Stopped CPU grew 16/0 ms; paused and
-stopped/minimized stayed at zero. Playing used 641/859 ms and playing minimized
-297/141 ms. `ui_init` was 118.34/116.32 ms, above target; the span through first
+and 19.3/19.2 MiB paused before/after. Stopped CPU grew 16/0 ms; paused and
+stopped/minimized stayed at zero. Playing used 484/438 ms and playing minimized
+234/172 ms. `ui_init` was 87.67/84.59 ms, above target; the span through first
 paint was not measured. The preceding round's baseline and this round's loaded
-shot runs measured 0.82/0.82 ms stopped, 1.85/1.84 ms at 150%, and 7.54/9.11 ms
-for the 150% colour picker. The latter exceeds the 8 ms target. An after-
-only 10-second comparison under load measured 7.5 MiB added over Default UI
-stopped and 5.8 MiB paused; no new baseline comparison was taken.
+shot runs measured 0.82/0.84 ms stopped, 1.84/2.03 ms at 150%, and 9.11/7.61 ms
+for the 150% colour picker. These samples do not establish the frame budget.
+An after-only 10-second comparison under load found 7.6 MiB added over Default UI
+stopped and 6.6 MiB paused; no new baseline comparison was taken.
 
 At the earlier merge, all 275 shots matched `c5a989f` pixel for pixel, and all 273 shots
 shared with the pre-merge branch still match.
 Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
 differences are overlay shadows. Five new shots cover Shadows at zero and
 scrollbar hover and repeat.
-The merged main revision previously passed 1,372 UI and 365 mockup tests,
-shim and package checks; its 287 shots cover the Properties note and tag editor.
+The merged main revision's 287 shots cover the Properties note and tag editor.
 
 The tag editor was checked against native Preferences, multi-value FLAC and
 read-only WAV files. For 20,000 entries F2 took 0.79–1.02 ms and Enter
