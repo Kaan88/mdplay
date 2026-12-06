@@ -60,17 +60,24 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Formatting, release Clippy, 1,373 UI and 357 mockup tests, the shim, package
-build and import checks passed. All 275 shots shared with `4175117` match byte
-for byte. `playlist-drag-out` shows the selected tracks without the inside marker.
-Forcing a false origin-invalidation return and removing the ABI event call each
-failed the C++ tests in separate reverts.
+Formatting, release Clippy, 1,406 UI and 365 mockup tests, the shim, package
+build and import checks passed. All 287 shots shared with `a70be45` match byte
+for byte. The branch's sole additional shot, `playlist-drag-out`, shows selected
+tracks after the insertion marker clears. The ABI test passed at event value
+18 and failed at 19. Separate C++ reverts caught a false invalidation return
+and a missing ABI event call.
 Posted testbed gestures verified empty-strip creation, tab reorder, middle
 click closure, and local Escape. The headless driver covers the modal outcomes.
 
 A posted diagnostic in foobar2000 2.26.3 verified a native data object and
 `CF_HDROP` for a local WAV. `SetData` and `GetData` both succeeded for the Copy
 preference. Undoing a row insertion notified and invalidated the captured origin.
+
+One off-screen start per build, from main `a70be45` to merged `53960f5`, measured
+13.20/13.12 ms of shim startup before first paint. Stopped private memory was
+12.80/12.37 MiB with 16/0 ms CPU over 60 seconds. Warm row-drag paint was
+1.02/1.03 ms, tab reorder 0.98/0.98 ms, and the outgoing state 0.99 ms before
+the GDI blit.
 
 The earlier F2 run on 20,000 entries referencing four WAVs measured 0.79–1.02 ms
 at F2 and 1.44–1.76 ms at Enter. The corresponding startup control measured
