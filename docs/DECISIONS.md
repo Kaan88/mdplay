@@ -4969,3 +4969,61 @@ text undo and labelled edit menu. The form opts into laying out, drawing and rou
 to the selected category. The footer reports a secondary action. The action row's reported
 menu can be labelled like a dropdown, populated at opening and placed beside a secondary
 button. Existing callers retain their current layout and input.
+
+## D-031.1. Composite menu opacity with the underlying frost and finish dismissal before Preferences
+
+Revises D-031's menu curves. The menu painter takes the toolkit frost key. For a
+whole-window backdrop, mdplay resolves the menu footprint with its own pane veils
+and card-corner coverage before blending. The toolkit already handles keyed
+premultiplied blending. Leaving the key unset on main mixed two alpha tags, 254
+and 255, which turned a continuous opacity change into an abrupt compositor switch.
+
+Menu entry uses 167 ms linear progress for both the fade and the drop. Exit uses
+the 100 ms Fluent web token with linear opacity. The existing speed ratios and
+display-frame schedule apply to both. Toolbar Preferences and Switch to Default UI
+dispatch after the closing menu has been painted out, so synchronous native setup
+can occupy the UI thread without holding a half-drawn menu on screen.
+
+At 1100 by 700 with the real frame-clock thread at 60 Hz and simulated acrylic,
+Fluent and Soft frame intervals were 16.7 to 17.3 ms on both versions.
+The Soft opening pixel on main went from alpha 150 to 152 to 255 in 34 ms.
+With the key supplied, its first five frames were 150, 157, 164, 171 and 179.
+Soft dismissal finished on the 153 ms frame instead of the 254 ms frame.
+The largest paint in the Snappy, Fluent and Soft traces across Side and Window
+reach was 3.90 ms on main and 3.28 ms here. The slowest warm shot took 7.83 and
+7.33 ms respectively. Three 10-second samples of stopped testbed CPU each
+measured zero on both builds.
+
+## D-031.2. Preserve Fluent and Snappy menu motion and reserve the linear fade for Soft
+
+The owner revised D-031.1 after reviewing the motion shots. Fluent retains D-031's
+167 ms decelerating entry and 167 ms accelerating exit. Snappy uses the same curves
+over 110.22 ms. Each menu's displacement and opacity use the same entry progress.
+Soft opens linearly over 250.5 ms and closes linearly over 150 ms. Off remains immediate.
+Every speed uses D-031.1's frost compositing and native Preferences handoff.
+
+Five Fluent shots return to the corresponding frames on main at `cdfde59`:
+
+- `motion-unfold` shows the order dropdown unfolding below its field at 60 ms.
+- `motion-drop` shows the full-height order dropdown fading and dropping into place at 60 ms.
+- `motion-closing` shows the dismissed order dropdown fading over the seek bar at 130 ms.
+- `motion-bar-unfold` shows Edit unfolding beneath its menu-bar title at 60 ms.
+- `motion-submenu` shows the playlist's Sort submenu sliding in beside its parent at 60 ms.
+
+Two shots show the Soft states on acrylic with Cards and 35% pane frost:
+
+- `backdrop-soft-drop` shows the order dropdown halfway through entry at 125 ms.
+- `backdrop-soft-closing` shows the same dropdown halfway through dismissal at 75 ms.
+
+The Windows dispatch tests count Preferences calls at the fake host. The completed
+paint releases the command through `sync_window`. Hiding during the fade releases it
+through `WM_SHOWWINDOW`. Repeating either notification dispatches the command only once.
+
+The reviewed build reproduced all 317 existing PNGs byte-for-byte against cdfde59.
+The 1100 by 700, 60 Hz Side-reach acrylic trace measured Fluent entry/exit at
+169.3/169.6 ms on main and 168.9/169.2 ms here. Soft measured 253.7/253.5 ms
+on main and 254.5/152.7 ms here. The first four Soft entering pixel alphas
+were 150, 152, 255, 255 on main and 150, 157, 164, 171 here. The largest
+paint across both reaches and all three speeds was 3.87 ms on main and
+4.34 ms here, under the 8 ms budget. Three 10-second stopped CPU samples
+on the merged DLL were all zero.

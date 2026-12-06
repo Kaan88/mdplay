@@ -580,3 +580,105 @@ fn a_seek_glide_lasts_its_own_time_even_while_playback_moves_on_at_soft() {
     assert!(!a.moving.anim_busy, "the glide ended");
     assert!(only_seek_steps(&a), "the glide ended");
 }
+
+impl App {
+    pub(crate) fn test_preferences_selected() -> Self {
+        let mut a = moving_app();
+        let lay = a.geom();
+        a.open_main_menu(&lay);
+        a.paint();
+        settle(&mut a);
+        a.close_menu();
+        a.choose(Choice::Preferences);
+        a
+    }
+
+    pub(crate) fn test_settle_menu(&mut self) {
+        self.paint();
+        settle(self);
+    }
+}
+
+#[test]
+fn native_preferences_runs_once_after_the_menu_leaves_or_is_hidden() {
+    for visible in [true, false] {
+        let mut a = App::test_preferences_selected();
+        let queued = |a: &App| {
+            a.pending
+                .iter()
+                .filter(|act| matches!(act, Action::Cmd(host::CMD_PREFERENCES)))
+                .count()
+        };
+        assert_eq!(queued(&a), 0);
+        assert!(!a.release_menu_dialog(true));
+        a.paint();
+        if visible {
+            assert!(!a.release_menu_dialog(true));
+            settle(&mut a);
+        }
+        assert!(a.release_menu_dialog(visible));
+        assert!(!a.release_menu_dialog(visible));
+        assert_eq!(queued(&a), 1);
+    }
+}
+
+#[test]
+fn soft_menu_opacity_moves_evenly_and_dismissal_is_brief() {
+    check_menu_progress(Speed::Soft, true);
+}
+
+#[test]
+fn fluent_and_snappy_keep_mains_decelerating_open_and_accelerating_close() {
+    for speed in [Speed::Fluent, Speed::Snappy] {
+        check_menu_progress(speed, false);
+    }
+}
+
+fn check_menu_progress(speed: Speed, linear: bool) {
+    use mdshared_ui::anim::{Easing, Motion, fluent};
+    use std::time::Duration;
+    let mut a = app_with(true, |l| {
+        l.entrance = Entrance::Drop;
+        l.base.motion = speed;
+    });
+    open_order(&mut a);
+    for (name, duration, opening) in [
+        ("menu-in", Duration::from_millis(167), true),
+        (
+            "menu-out",
+            Duration::from_millis(if linear { 100 } else { 167 }),
+            false,
+        ),
+    ] {
+        let curve = match (linear, opening) {
+            (true, _) => Easing::Linear,
+            (false, true) => fluent::DECELERATE,
+            (false, false) => fluent::ACCELERATE,
+        };
+        let configured = if opening {
+            a.motions().menu_enter
+        } else {
+            a.motions().exit
+        };
+        assert_eq!(configured, Motion::tween(speed.scale(duration), curve));
+        if !opening {
+            a.close_menu();
+            a.paint();
+        }
+        let quarter = speed.scale(duration) / 4;
+        for frame in 1..=4 {
+            a.moving.clock.advance(quarter / 2);
+            a.paint();
+            a.moving.clock.advance(quarter - quarter / 2);
+            a.paint();
+            let t = a.moving.anim.get::<f32>((name, a.moving.menu_gen)).unwrap();
+            let progress = curve.at(frame as f32 / 4.0);
+            let expected = if opening { progress } else { 1.0 - progress };
+            assert!(
+                (t - expected).abs() < 0.002,
+                "{speed:?} {name} {t} vs {expected}"
+            );
+        }
+        settle(&mut a);
+    }
+}

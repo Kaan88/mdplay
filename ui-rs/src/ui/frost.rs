@@ -251,6 +251,90 @@ impl App {
         }
     }
 
+    /// The toolkit painter accepts one key. Resolve the moving menu footprint where
+    /// mdplay uses separate pane veils and card corner coverage.
+    pub(super) fn prepare_menu_layers(&mut self, menu_t: f32) {
+        if self.frost_panes.is_empty() && self.frost_playlist.is_empty() {
+            return;
+        }
+        let area = Rect::new(0.0, 0.0, self.w, self.h);
+        let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+        let mut bounds = self.moving.ghost.as_ref().and(self.moving.ghost_at);
+        if menu_t < 1.0
+            && let Some(menu) = &mut self.menu
+        {
+            menu.place_in(&mut p, area);
+            bounds = Some(menu.drawn_bounds());
+        }
+        for cascade in self
+            .ctx
+            .iter_mut()
+            .chain(self.edit_menu.iter_mut().map(|(c, _)| c))
+        {
+            if self.moving.anim.animates() && (menu_t < 1.0 || cascade.levels() > 1) {
+                cascade.layout(&mut p, area);
+                for level in 0..cascade.levels() {
+                    if let Some(menu) = cascade.menu(level) {
+                        let r = menu.drawn_bounds();
+                        bounds = Some(bounds.map_or(r, |prev| hull(prev, r)));
+                    }
+                }
+            }
+        }
+        if let Some(r) = bounds {
+            self.resolve_menu_layers(r.inset(-mdshared_ui::menu::MENU_DROP - 1.0 / self.scale));
+        }
+    }
+
+    /// Decode a popup footprint before blending when bars and panes use different keys.
+    /// Keep alpha 254 reserved for chrome that still needs keying at presentation.
+    pub(super) fn resolve_menu_layers(&mut self, bounds: Rect) {
+        if self.frost_panes.is_empty() && self.frost_playlist.is_empty() {
+            return;
+        }
+        let p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+        let (x0, y0, x1, y1) = p.dev_rect(bounds);
+        let Some(area) = frost::overlap(
+            (
+                x0.max(0) as usize,
+                y0.max(0) as usize,
+                x1.max(0) as usize,
+                y1.max(0) as usize,
+            ),
+            (0, 0, self.bmp.width as usize, self.bmp.height as usize),
+        ) else {
+            return;
+        };
+        let (x, y, right, bottom) = area;
+        let stride = self.bmp.width as usize * 4;
+        let range = |row| row * stride + x * 4..row * stride + right * 4;
+        let mut pixels: Vec<_> = (y..bottom)
+            .flat_map(|row| {
+                self.bmp.pixels[range(row)]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_le_bytes)
+            })
+            .collect();
+        self.key_sent(area, &mut pixels);
+        for (row, decoded) in (y..bottom).zip(pixels.chunks_exact(right - x)) {
+            for (dst, pixel) in self.bmp.pixels[range(row)]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(decoded)
+            {
+                *dst = pixel.to_le_bytes();
+            }
+        }
+        frost::finish_premultiplied(
+            &mut self.bmp,
+            (x as i32, y as i32, right as i32, bottom as i32),
+        );
+    }
+
     /// Areas keyed against the page colour, letting through `percent` of what the bars do.
     fn pane_layer<'a>(&self, areas: &'a [Area], percent: u8) -> Option<(Key, &'a [Area])> {
         if areas.is_empty() {

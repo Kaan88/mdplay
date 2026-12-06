@@ -1,10 +1,9 @@
 # State
 
-The `mdplay-look` worktree is based on `main` at `cdfde59`. The x64 foobar2000 UI
-paints a software bitmap in Rust and presents it through GDI. The C++ shim delegates playback,
-DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to
-foobar2000. The published toolkit pin is `487c9bf8`. Look builds use the local toolkit
-category-page, footer and dropdown changes at `7d4b9d4d` until that revision is published.
+`mdplay-look` includes main at `28eacc9`, including the tap fix at `cdfde59` and Soft motion.
+The x64 UI paints in Rust with Swash and presents through GDI. The C++ shim delegates playback,
+DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to foobar2000.
+The published toolkit pin is `487c9bf8`. Look builds use the local toolkit revision `7d4b9d4d`.
 See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
@@ -49,6 +48,8 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   changes. Wheel or keyboard navigation disarms the repeat. A row update
   rechecks idle hover, and deferred metadata-only events preserve a valid hold
   (D-172 to D-174).
+- Soft menus open linearly in 250.5 ms and close linearly in 150 ms. Fluent and Snappy retain their original curves.
+  Every speed uses the frost key and releases toolbar Preferences after dismissal or on hide (D-031.2).
 - The Look form's Shadows setting reaches the colour picker, field edit menus,
   command palette and tips. The picker skips shadow work under its fill.
   Field menus and the palette draw the legacy shadow only on the visible strips
@@ -91,16 +92,16 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
-Look verification on Windows passed 1,540 UI tests, 393 mockup tests, four shim suites
-and the Release x64 build. All 327 shots rendered and 290 baseline shots matched byte for
-byte. Off-screen foobar2000 applied a profile preset and opened both native file choosers.
+The merged Windows build passed 1,546 UI tests, 393 mockup tests, four shim suites,
+formatting and release Clippy. All 329 shots rendered. Against main, 289 matched byte for
+byte, 27 Look shots changed, three palette checkmarks differed, and 10 Look shots were added.
+Both Soft acrylic frames matched main. Off-screen foobar2000 previously opened and saved
+a profile preset through the redesigned dialog.
 
-Three starts put first-frame medians at 19.04 ms (main) and 24.43 ms (Look), with maxima
-of 20.34 and 45.16 ms. Stopped private memory over Default UI was 4.8 and 4.6 MiB.
-Both stopped samples used 0 ms CPU over 15 s. At 100% the median time to paint after
-opening Look was 2.98 and 2.69 ms, and navigation was 2.77 and 2.74 ms. At 150% those
-times were 6.80 and 6.02 ms to open, and 6.09 and 5.99 ms to navigate. The baseline
-reveals the Advanced controls in the old scroll. The redesign selects the Advanced page.
+The earlier Look run measured 4.8 and 4.6 MiB of stopped private memory above Default UI
+and 0 ms of stopped CPU on both builds over 15 s. Look opening medians were 2.98 and 2.69 ms
+at 100%, and 6.80 and 6.02 ms at 150%. Navigation measured 2.77 and 2.74 ms at 100%, and
+6.09 and 5.99 ms at 150%. The quiet startup comparison with `28eacc9` is pending.
 
 Earlier fade, Preferences, tap and startup comparisons are in [CODE.md](CODE.md).
 D-166 and D-170 document the visualizer memory exceptions. The seek ordering observation

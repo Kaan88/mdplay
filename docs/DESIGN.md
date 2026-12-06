@@ -434,7 +434,7 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
 
 D-031. `ui/motion.rs` holds the animator (shared `anim::Animator`), its clock (the system's;
 a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the chosen speed:
-`fade` 83 ms linear, `fade_fast` 167 linear, `enter` 167 decelerating, `exit` 167 accelerating,
+`fade` 83 ms linear, `fade_fast` 167 linear, `enter` 167 decelerating,
 `travel` 167 point to point, `page` 250 decelerating) and what menus need between frames.
 
 - **The frame loop.** `paint` begins an animator frame, asks for each moving value by name, and
@@ -492,7 +492,14 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
   paint fades those pixels from the previous frame over the new one (`Moving::ghost`). A cascade is drawn in two steps (`Cascade::draw_levels`): while a submenu is open the
   top level alone is kept between them (`Moving::top_only`), and that is what a closing cascade
   fades. A menu opening drops a ghost still fading; a resize keeps which menu is open (so it does
-  not enter again) and drops the pixels.
+  not enter again) and drops the pixels. Opacity and displacement share the entrance
+  curve. Fluent decelerates on entry and accelerates on dismissal, each over 167 ms.
+  Snappy scales both to 110.22 ms. Soft uses linear entry over 250.5 ms and linear
+  dismissal over 150 ms.
+  The painter receives the chrome frost key. Where pane veils differ, the menu footprint
+  uses the same keys and card-corner coverage as the window blit before blending.
+  The toolbar's Preferences commands run after the last dismissal paint. Hiding or
+  minimizing the window releases a waiting command immediately (D-031.2).
 - **Off.** The look's Off, Windows' Animation effects off (`set_system_reduced`), and every test
   that does not set `Moving::in_tests` give the animator the policy Never: each value is at its
   target in the frame it changes.
