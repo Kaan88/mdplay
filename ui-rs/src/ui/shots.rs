@@ -4514,6 +4514,31 @@ fn render_every_shot() {
             .focus_row(crate::look::ID_HOSTED_PANEL_STYLE)
     );
     shot("look-hosted-and-visualizer-150", &mut combined);
+    let show_both = |a: &mut App| {
+        a.paint();
+        let form = a.look_form.as_mut().unwrap();
+        assert!(form.focus_row(crate::look::ID_HOSTED_PANEL_STYLE));
+        a.dirty = true;
+        a.paint();
+        let form = a.look_form.as_ref().unwrap();
+        let body = form.body_rect();
+        for id in [
+            crate::look::ID_VIS_LOW,
+            crate::look::ID_VIS_SPEC_CEILING,
+            crate::look::ID_HOSTED_PANEL_STYLE,
+        ] {
+            let index = form
+                .rows()
+                .iter()
+                .position(|row| row.id() == Some(id))
+                .unwrap();
+            let row = form.rect_of_row(index);
+            assert!(
+                row.y >= body.y && row.bottom() <= body.bottom(),
+                "row {id} must be fully visible"
+            );
+        }
+    };
     a.look_form
         .as_mut()
         .unwrap()
@@ -4526,10 +4551,7 @@ fn render_every_shot() {
     for ch in "18000".chars() {
         a.char_in(ch);
     }
-    a.look_form
-        .as_mut()
-        .unwrap()
-        .focus_row(crate::look::ID_VIS_SPEC_CEILING);
+    show_both(&mut a);
     shot("visualizer-range-error", &mut a);
     a.look_form
         .as_mut()
@@ -4539,10 +4561,7 @@ fn render_every_shot() {
     for ch in "-25".chars() {
         a.char_in(ch);
     }
-    a.look_form
-        .as_mut()
-        .unwrap()
-        .focus_row(crate::look::ID_VIS_SPEC_CEILING);
+    show_both(&mut a);
     shot("visualizer-range-clamped", &mut a);
     a.look_form
         .as_mut()
@@ -4550,10 +4569,7 @@ fn render_every_shot() {
         .focus_row(crate::look::ID_VIS_HIGH);
     a.key_down(0x41, ctrl);
     a.key_down(0x08, Mods::NONE);
-    a.look_form
-        .as_mut()
-        .unwrap()
-        .focus_row(crate::look::ID_VIS_SPEC_CEILING);
+    show_both(&mut a);
     shot("visualizer-range-pending-clamp", &mut a);
     for (id, value) in [
         (crate::look::ID_VIS_LOW, "1000"),
@@ -4565,10 +4581,7 @@ fn render_every_shot() {
             a.char_in(ch);
         }
     }
-    a.look_form
-        .as_mut()
-        .unwrap()
-        .focus_row(crate::look::ID_VIS_SPEC_CEILING);
+    show_both(&mut a);
     shot("visualizer-range-too-narrow", &mut a);
     let mut a = spectrum(
         &|_| {},
