@@ -92,6 +92,9 @@ x64 build and the import check. All 317 shots matched main byte for byte.
 Five quiet warm starts per layout gave main / merged first-blit medians of
 34.56 / 16.09 ms plain and 35.08 / 14.89 ms with Console and Spotify.
 The parent timer ends before hosted creation. Every measured merged start met 50 ms.
+Three quiet stopped samples totalled 140.625 ms of host CPU on each build. A separate
+trace found zero mdplay window messages and most cycles on an msctfmonitor.dll thread.
+The 150% Look form reached 8.41 ms on a repeated warm shot (D-229.6).
 
 Main's earlier seek probe recorded 30 notifications and flushes in that order;
 this observation does not establish an SDK ordering guarantee (D-245). D-166

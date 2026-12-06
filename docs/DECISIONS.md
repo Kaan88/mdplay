@@ -4870,3 +4870,36 @@ fixture had to expose the native child windows after startup.
 
 The span ends at the first parent blit. Native hosted creation follows that endpoint on
 the merged build.
+
+Three alternating 60-second stopped pairs used the unmodified release DLLs, the same
+visible plain profile and a seven-second settling period. A one-second process check
+discarded intervals with competing builds or hosts. No competing cargo, rustc or
+foobar2000 process appeared in the accepted intervals.
+
+| Pair | CPU ms, main / merge | Million cycles, main / merge | Thread context switches, main / merge | Machine busy %, main / merge |
+|---|---:|---:|---:|---:|
+| 1 | 31.250 / 62.500 | 57.5 / 132.8 | 352 / 481 | 6.83 / 3.07 |
+| 2 | 78.125 / 31.250 | 169.5 / 100.7 | 975 / 416 | 2.95 / 3.92 |
+| 3 | 31.250 / 46.875 | 58.4 / 77.5 | 384 / 401 | 5.65 / 6.44 |
+
+Both processes accumulated 140.625 ms across their three samples. Context switches
+are deltas for threads present at both endpoints, and cycles cover the whole process.
+CPU is accounted in 15.625 ms increments. The previous branch-only excess did not
+reproduce consistently. Both builds still have measurable stopped host CPU.
+
+On matched Default UI copies, added private memory was 5.0 MiB stopped, 3.7 MiB
+playing and 3.7 MiB paused on both builds.
+The slowest warm shot in the image comparison took 7.35 ms on main and 8.00 ms on
+the merge. Three repeats on the merge peaked at 7.87, 7.63 and 8.41 ms. The last
+peak was the 150% hosted-panel and visualizer Look form. The strict 8 ms shot budget
+was missed on that run. The shot timings were collected separately from quiet startup.
+
+For attribution, temporary builds counted messages at entry to the mdplay window procedure
+during seconds 7 through 67. Both message maps were empty, including WM_PAINT, WM_TIMER,
+the frame clock and hosted readiness. Thread start addresses and context-switch deltas
+identified the busiest thread on both builds in msctfmonitor.dll at the same relative
+address (335 / 342 switches, main / merge). A foo_librespot.dll thread accounted for
+66 / 83 switches. The window-owning thread had 4 / 7. A competing process appeared after
+launch in each diagnostic run, so these runs are used only for attribution. The quiet
+production pairs above supply the CPU comparison. The observations support ordinary
+host-process variation as the explanation for the earlier gap.
