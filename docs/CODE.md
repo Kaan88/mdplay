@@ -335,7 +335,7 @@ frequency and level ranges (`spectrum-custom-range`).
 `visualizer-range-too-narrow` shows the minimum-span error.
 `spectrum-above-nyquist` shows the unavailable-frequency note;
 `spectrum-dense-bars` shows 256 bars; `spectrum-last-dense-bar` isolates the
-last bar in a narrow plot.
+last bar in a narrow plot and `spectrum-dense-hover` shows its readout.
 
 ## The testbed
 

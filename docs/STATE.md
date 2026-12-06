@@ -67,9 +67,20 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Each of the three latest fixes failed its regression test on a separate scratch
-revert and passed after restoration. The prior 14-fix proof is in branch history.
-The merged checks and budget measurements are recorded below after verification.
+Formatting, release Clippy, 1,441 UI and 372 mockup tests, shim, package and
+import checks pass. Of 298 shots, 276 match main, 12 Look shots differ and ten
+visualizer shots are new. Each of the three fixes and the overlapping-bar
+follow-up failed its test on a scratch revert and passed after restoration.
+
+Paired 60-second samples under concurrent load used 14.3/14.7 MiB stopped and
+18.9/18.6 MiB paused before/after. CPU growth was zero in both stopped, paused
+and stopped/minimized samples; playing used 625/750 ms, playing minimized
+156/141 ms. `ui_init` was 80.62/75.82 ms, above target; the span through first
+paint was not measured. Loaded main/branch warm shot samples were 0.83/0.83 ms
+stopped, 1.86/1.84 ms at 150%, and 7.35/7.24 ms for the 150% colour picker.
+These single-frame samples do not establish the frame budget.
+An after-only 10-second comparison under load found 7.2 MiB added over Default
+UI stopped and 5.2 MiB paused; no new baseline comparison was taken.
 
 Main previously passed 1,406 UI and 365 mockup tests and 288 shots. Posted
 gestures verified playlist creation, tab reorder, middle-click closure and local
