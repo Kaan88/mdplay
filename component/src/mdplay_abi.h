@@ -580,7 +580,7 @@ int32_t mdp_host_layout_file_dialog(int32_t save, char* buf, int32_t cap);
 void    mdp_host_log(const char* text);                     // foobar2000 console
 // A line in the timing log (MDPLAY_LOG_TIMING, with MDPLAY_LOG_FILE), nothing when it is off.
 void    mdp_host_timing(const char* text);
-void    mdp_host_shutdown(void);                            // releases cached service refs (call after mdp_ui_shutdown)
+void    mdp_host_shutdown(void);                            // called by Rust after window teardown
 
 #ifdef __cplusplus
 }

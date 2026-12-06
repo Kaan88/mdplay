@@ -131,6 +131,8 @@ thread_local! {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static SHUTDOWN_PENDING: Cell<bool> = const { Cell::new(false) };
+    static SHUTTING_DOWN: Cell<bool> = const { Cell::new(false) };
     static HOOK: Cell<Option<HookProc>> = const { Cell::new(None) };
     static HWND_MAIN: Cell<isize> = const { Cell::new(0) };
     /// What minimize and close do and when the icon shows (D-110), as the look last said: read
@@ -494,13 +496,15 @@ struct DropTargetVtbl {
 /// Runs one of OLE's calls so that no panic reaches ole32 (D-007): a call that would unwind
 /// fails instead.
 fn guarded<R>(fallback: R, f: impl FnOnce() -> R) -> R {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(_) => {
             host::log("mdplay: panic in OLE drag and drop");
             fallback
         }
-    }
+    };
+    finish_deferred_shutdown();
+    result
 }
 
 /// Whether two identifiers are the same one; `GUID` has none of its own here.
@@ -2022,9 +2026,15 @@ pub fn create(hook: Option<HookProc>) -> isize {
             restore_placement(hwnd);
         }
 
+        if HWND_MAIN.get() == 0 {
+            return 0;
+        }
         let (w, h) = client_size(hwnd);
         let window_shown = Instant::now();
         install_startup_app(w, h, scale_of(hwnd));
+        if SHUTDOWN_PENDING.get() {
+            return 0;
+        }
         let state_loaded = Instant::now();
         // Tooltips wait the system's hover time (D-064).
         with_app(|a| a.set_tip_delay(hover_ms()));
@@ -2061,7 +2071,11 @@ pub fn create(hook: Option<HookProc>) -> isize {
         if taskbar != 0 {
             ChangeWindowMessageFilterEx(hwnd, taskbar, MSGFLT_ALLOW, std::ptr::null_mut());
         }
-        hwnd as isize
+        if SHUTDOWN_PENDING.get() {
+            0
+        } else {
+            HWND_MAIN.get()
+        }
     }
 }
 
@@ -2095,14 +2109,36 @@ fn set_caption(hwnd: HWND, dark: bool, bar: Rgb, text: Rgb) {
 }
 
 pub fn destroy() {
+    if SHUTTING_DOWN.get() {
+        return;
+    }
+    let Some(mut app) = APP.with(|slot| slot.try_borrow_mut().ok().map(|mut app| app.take()))
+    else {
+        SHUTDOWN_PENDING.set(true);
+        return;
+    };
+    SHUTDOWN_PENDING.set(false);
+    SHUTTING_DOWN.set(true);
+    struct ResetShutdown;
+    impl Drop for ResetShutdown {
+        fn drop(&mut self) {
+            SHUTTING_DOWN.set(false);
+        }
+    }
+    let _reset = ResetShutdown;
+
     // The font warm-up has long ended (it takes about 25 ms); waited for, so no thread of
     // mdplay's outlives the window.
     let _ = crate::warm::join();
     // The art jobs and their results belong to the window: they go before it does (D-021).
-    with_app(|a| a.art_cancel());
+    if let Some(app) = app.as_mut() {
+        app.art_cancel();
+    }
     host::art_cancel_all();
     // The hosted elements save their settings and go before the window that holds them.
-    with_app(|a| a.dui_destroy_all());
+    if let Some(app) = app.as_mut() {
+        app.dui_destroy_all();
+    }
     host::dui_destroy_all();
     let hwnd = HWND_MAIN.get();
     if hwnd != 0 {
@@ -2129,9 +2165,17 @@ pub fn destroy() {
             DestroyWindow(hwnd as HWND);
         }
     }
-    APP.with(|a| *a.borrow_mut() = None);
+    drop(app);
     PENDING_WINDOW.set(WindowChanges::EMPTY);
     HOOK.set(None);
+    host::shutdown();
+}
+
+// Entry points retry after their work unwinds and any app borrow has been released.
+pub(crate) fn finish_deferred_shutdown() {
+    if SHUTDOWN_PENDING.get() && std::panic::catch_unwind(destroy).is_err() {
+        host::log("mdplay: panic in deferred shutdown");
+    }
 }
 
 pub fn activate() {
@@ -2529,10 +2573,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return ret;
         }
     }
-    match catch_wndproc(hwnd, msg, wp, lp) {
+    let result = match catch_wndproc(hwnd, msg, wp, lp) {
         Some(r) => r,
         None => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
-    }
+    };
+    finish_deferred_shutdown();
+    result
 }
 
 fn catch_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
@@ -4299,6 +4345,53 @@ mod tests {
         sync_window();
         assert_eq!(theme_calls().len(), 1);
         assert!(PENDING_WINDOW.get() == WindowChanges::EMPTY);
+    }
+
+    #[test]
+    fn shutdown_from_a_dpi_theme_callback_tears_down_the_app_and_window() {
+        install_app();
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                64,
+                64,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        HWND_MAIN.set(hwnd as isize);
+        host::fake::with(|h| {
+            h.on_dui_theme = Some(|| {
+                assert!(APP.with(|a| a.try_borrow_mut().is_err()));
+                crate::mdp_ui_shutdown();
+                assert_ne!(HWND_MAIN.get(), 0, "teardown waits for the borrow");
+            });
+        });
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 96,
+            bottom: 96,
+        };
+        unsafe { wndproc(hwnd, WM_DPICHANGED, 144, (&bounds as *const RECT) as LPARAM) };
+
+        assert!(APP.with(|a| a.borrow().is_none()));
+        assert_eq!(HWND_MAIN.get(), 0);
+        assert_eq!(unsafe { IsWindow(hwnd) }, 0);
+        host::fake::with(|h| {
+            assert!(h.on_dui_theme.is_none());
+            assert!(!h.calls.iter().any(|c| c.starts_with("log mdplay: panic")));
+            assert_eq!(h.calls.iter().filter(|c| *c == "shutdown").count(), 1);
+            assert!(h.calls.iter().any(|c| c == "dui_destroy_all"));
+        });
     }
 
     #[test]

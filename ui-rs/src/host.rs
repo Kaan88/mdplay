@@ -193,6 +193,7 @@ unsafe extern "C" {
     );
     fn mdp_host_dui_destroy(handle: u32);
     fn mdp_host_dui_destroy_all();
+    fn mdp_host_shutdown();
     fn mdp_host_dui_theme(
         text: u32,
         back: u32,
@@ -538,6 +539,10 @@ pub fn dui_destroy(handle: u32) {
 
 pub fn dui_destroy_all() {
     unsafe { mdp_host_dui_destroy_all() }
+}
+
+pub fn shutdown() {
+    unsafe { mdp_host_shutdown() }
 }
 
 /// Colours as 0xRRGGBB.
@@ -1852,6 +1857,7 @@ pub mod fake {
         pub dui_fails: Vec<String>,
         /// The hosted instances the fake holds: handle and GUID.
         pub dui_live: Vec<(u32, String)>,
+        pub on_dui_theme: Option<fn()>,
         /// The elements' saved settings: GUID, instance, bytes (D-102).
         pub dui_configs: Vec<(String, u32, Vec<u8>)>,
         /// What each live instance holds now, as the shim's elements do (D-106): handle,
@@ -3632,6 +3638,9 @@ pub mod fake {
             }
         });
     }
+    pub unsafe fn mdp_host_shutdown() {
+        with(|h| h.calls.push("shutdown".to_string()));
+    }
     pub unsafe fn mdp_host_dui_theme(
         text: u32,
         back: u32,
@@ -3641,11 +3650,15 @@ pub mod fake {
         font_px: i32,
         compact_font_px: i32,
     ) {
-        with(|h| {
+        let callback = with(|h| {
             h.calls.push(format!(
                 "dui_theme {text:06x} {back:06x} {highlight:06x} {selection:06x} {dark} {font_px} {compact_font_px}"
-            ))
+            ));
+            h.on_dui_theme.take()
         });
+        if let Some(callback) = callback {
+            callback();
+        }
     }
     pub unsafe fn mdp_host_dui_edit_mode(on: i32) {
         with(|h| h.calls.push(format!("dui_edit {on}")));
