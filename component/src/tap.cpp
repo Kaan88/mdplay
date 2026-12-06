@@ -113,7 +113,7 @@ public:
     void get_display_name(const dsp_preset&, pfc::string_base& out) override { mdplay_tap::g_get_name(out); }
     service_ptr show_config_popup_v3(fb2k::hwnd_t, dsp_preset_edit_callback_v2::ptr) override { return {}; }
     dsp::ptr instantiate_v4(const dsp_preset& preset, unsigned flags) override {
-        if (preset.get_owner() != mdplay_tap::g_get_guid() || preset.get_data_size() != 0) return new service_impl_t<mdplay_tap>(0);
+        if (preset.get_data_size() != 0) return new service_impl_t<mdplay_tap>(0);
         return new service_impl_t<mdplay_tap>(flags);
     }
 };
