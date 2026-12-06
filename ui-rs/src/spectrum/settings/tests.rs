@@ -2,6 +2,34 @@ use super::*;
 use crate::look::Look;
 
 #[test]
+fn stored_near_minimum_ranges_round_trip() {
+    for i in 0..2000 {
+        let hz = 20.0 + i as f32 * 9.713;
+        let db = -126.0 + i as f32 * 0.05;
+        for offset in [-0.0001_f32, 0.0, 0.0001] {
+            let high = hz * 1.01 + offset;
+            let top = db + 1.0 + offset;
+            let mut look = Look::default();
+            if valid_hz_span(hz as _, high as _) {
+                (look.vis.lo_hz, look.vis.hi_hz) = (hz, high);
+            }
+            if valid_db_span(db as _, top as _) {
+                (look.vis.floor_db, look.vis.top_db) = (db, top);
+                (look.vis.spec_floor_db, look.vis.spec_top_db) = (db, top);
+            }
+            assert_eq!(
+                Look::parse(&look.to_text()).vis,
+                look.vis,
+                "{hz} {high} {db} {top}"
+            );
+        }
+    }
+    let rejected =
+        Look::parse("mdplay-look 1\nvis-hz 1000.002..1010.00202\nvis-db -64.000003..-63.000003\n");
+    assert_eq!(rejected.vis, VisSettings::default());
+}
+
+#[test]
 fn exact_decimal_minimum_spans_survive_look_loading() {
     let look =
         Look::parse("mdplay-look 1\nvis-hz 30..30.3\nvis-db -1.3..-0.3\nvis-spec-db -1.3..-0.3\n");

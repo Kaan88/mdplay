@@ -366,6 +366,33 @@ fn the_form_accepts_the_one_percent_frequency_boundary() {
 }
 
 #[test]
+fn form_rejects_ranges_that_fail_after_storage_rounding() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (id, text) in [
+        (crate::look::ID_VIS_LOW, "1000.002"),
+        (crate::look::ID_VIS_HIGH, "1010.00202"),
+        (crate::look::ID_VIS_CEILING, "-63.000003"),
+        (crate::look::ID_VIS_FLOOR, "-64.000003"),
+    ] {
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.key_down(0x41, ctrl);
+        for ch in text.chars() {
+            a.char_in(ch);
+        }
+    }
+    let saved = crate::look::Look::parse(&host::look_get()).vis;
+    assert_eq!(saved, a.look.vis);
+    assert_ne!(saved.hi_hz, 1010.00202_f32);
+    assert_ne!(saved.floor_db, -64.000003_f32);
+}
+
+#[test]
 fn decimal_minimum_spans_are_accepted_by_the_form() {
     let mut a = playing(spectrum_layout());
     a.open_look();

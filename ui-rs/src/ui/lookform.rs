@@ -601,26 +601,17 @@ impl App {
                     }
                     let low_result = typed_vis_range(&mut next, low_id, &low).unwrap();
                     let high_result = typed_vis_range(&mut next, high_id, &high).unwrap();
-                    let span_ok = match (low.trim().parse::<f64>(), high.trim().parse::<f64>()) {
-                        (Ok(a), Ok(b)) if a.is_finite() && b.is_finite() => {
-                            if low_id == crate::look::ID_VIS_LOW {
-                                crate::spectrum::settings::valid_hz_span(
-                                    a.clamp(10.0, 24000.0),
-                                    b.clamp(10.0, 24000.0),
-                                )
-                            } else {
-                                let floor = if low_id == crate::look::ID_VIS_FLOOR {
-                                    -140.0
-                                } else {
-                                    -127.0
-                                };
-                                crate::spectrum::settings::valid_db_span(
-                                    a.clamp(floor, 0.0),
-                                    b.clamp(floor, 0.0),
-                                )
-                            }
+                    let span_ok = match low_id {
+                        crate::look::ID_VIS_LOW => {
+                            crate::spectrum::settings::valid_hz_span(next.lo_hz, next.hi_hz)
                         }
-                        _ => false,
+                        crate::look::ID_VIS_FLOOR => {
+                            crate::spectrum::settings::valid_db_span(next.floor_db, next.top_db)
+                        }
+                        _ => crate::spectrum::settings::valid_db_span(
+                            next.spec_floor_db,
+                            next.spec_top_db,
+                        ),
                     };
                     let applied = low_result.is_ok() && high_result.is_ok() && span_ok;
                     let (mut low_status, mut high_status) = (

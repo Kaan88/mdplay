@@ -6,16 +6,23 @@ use super::{BANDS, FLOOR_DB, HI_HZ, LO_HZ, Motion, TOP_DB};
 use crate::host::VisSource;
 use crate::vispro::engine::{Channel, Config, DEFAULT_ANALYSES, DEFAULT_FFT};
 
-/// The minimum frequency ratio and dB span, checked in f64.
+/// The minimum spans, checked on the stored f32 endpoints.
 pub const MIN_HZ_RATIO: f64 = 101.0 / 100.0;
 pub const MIN_DB_SPAN: f64 = 1.0;
 
-pub fn valid_hz_span(low: f64, high: f64) -> bool {
+fn decimal(value: f32) -> f64 {
+    // Display is the shortest decimal that round-trips to the stored f32. Check
+    // that same representation so decimal boundaries survive saving and loading.
+    value.to_string().parse().unwrap_or(f64::NAN)
+}
+
+pub fn valid_hz_span(low: f32, high: f32) -> bool {
+    let (low, high) = (decimal(low), decimal(high));
     high + high.abs().max(1.0) * 1e-12 >= low * MIN_HZ_RATIO
 }
 
-pub fn valid_db_span(low: f64, high: f64) -> bool {
-    high - low + 1e-10 >= MIN_DB_SPAN
+pub fn valid_db_span(low: f32, high: f32) -> bool {
+    decimal(high) - decimal(low) + 1e-10 >= MIN_DB_SPAN
 }
 
 /// The main view: what fills the pane left of its column.
@@ -165,10 +172,10 @@ impl VisSettings {
             "bars" => num(v, 8usize, super::MAX_BARS).map(|n| self.bars = n),
             "hz" => pair(v, 10.0, 24_000.0)
                 .filter(|&(a, b)| valid_hz_span(a, b))
-                .map(|(a, b)| (self.lo_hz, self.hi_hz) = (a as f32, b as f32)),
+                .map(|(a, b)| (self.lo_hz, self.hi_hz) = (a, b)),
             "db" => pair(v, -140.0, 0.0)
                 .filter(|&(a, b)| valid_db_span(a, b))
-                .map(|(a, b)| (self.floor_db, self.top_db) = (a as f32, b as f32)),
+                .map(|(a, b)| (self.floor_db, self.top_db) = (a, b)),
             "fft" => num(v, 1024usize, 32768)
                 .filter(|n| n.is_power_of_two())
                 .map(|n| self.fft = n),
@@ -185,8 +192,7 @@ impl VisSettings {
             "palette" => Palette::from_name(v).map(|p| self.palette = p),
             "spec-db" => pair(v, -140.0, 0.0).and_then(|(a, b)| {
                 let a = a.max(-127.0);
-                valid_db_span(a, b)
-                    .then(|| (self.spec_floor_db, self.spec_top_db) = (a as f32, b as f32))
+                valid_db_span(a, b).then(|| (self.spec_floor_db, self.spec_top_db) = (a, b))
             }),
             "gamma" => num(v, 0.2f32, 5.0).map(|g| self.gamma = g),
             "speed" => num(v, 5u32, 240).map(|n| self.px_per_s = n),
@@ -350,9 +356,9 @@ fn on_off(v: bool) -> &'static str {
 }
 
 /// `a..b` as two numbers, the first under the second, each within `lo..=hi`.
-fn pair(v: &str, lo: f64, hi: f64) -> Option<(f64, f64)> {
+fn pair(v: &str, lo: f32, hi: f32) -> Option<(f32, f32)> {
     let (a, b) = v.split_once("..")?;
-    let (a, b) = (a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?);
+    let (a, b) = (a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?);
     (a.is_finite() && b.is_finite() && lo <= a && a < b && b <= hi).then_some((a, b))
 }
 
