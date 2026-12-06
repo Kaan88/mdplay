@@ -368,6 +368,97 @@ fn the_last_dense_bar_remains_visible_inside_the_plot() {
 }
 
 #[test]
+fn tooltip_uses_the_painters_exact_fractional_dpi_scale() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    let scale = 110.0 / 96.0;
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 96.0, 100.0),
+        256,
+        settings::Column::None,
+    )
+    .unwrap();
+    let mut levels = Levels::with_bars(256);
+    let mut bands = vec![crate::vispro::bands::SILENT_DB; 256];
+    let readout = crate::vispro::loudness::Readout::default();
+    let settings = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        caps: false,
+        ..Default::default()
+    };
+    let mut gfx = Gfx::new();
+    let skin = crate::look::Look::default().skin(None, None);
+    let mut found = false;
+    for bar in 0..256 {
+        levels.bars[bar] = 0.8;
+        bands[bar] = -24.0;
+        let out = crate::vispro::engine::Output {
+            bands: bands.clone(),
+            layout: vec![(1000.0, 1100.0); 256],
+            ..Default::default()
+        };
+        let scene = view::Scene {
+            levels: &levels,
+            out: &out,
+            readout: &readout,
+            settings: &settings,
+            spectrogram: None,
+            note: None,
+            hover: None,
+        };
+        for pixel in 20..90 {
+            let x = pixel as f32 / scale;
+            let y = g.plot.cy();
+            let exact = view::hover_text(&g, &scene, x, y, scale);
+            let rounded = view::hover_text(&g, &scene, x, y, 1.15);
+            if exact != rounded && exact.as_deref().is_some_and(|t| t.contains("-24.0 dBFS")) {
+                let reference = crate::vispro::engine::Output {
+                    bands: vec![-24.0; 256],
+                    layout: vec![(1000.0, 1100.0); 256],
+                    ..Default::default()
+                };
+                let actual_scene = view::Scene {
+                    hover: Some((x, y)),
+                    ..scene
+                };
+                let expected_scene = view::Scene {
+                    out: &reference,
+                    ..actual_scene
+                };
+                let mut actual = Bitmap::new(200, 200);
+                let mut expected = Bitmap::new(200, 200);
+                let rect = Rect::new(0.0, 0.0, 96.0, 100.0);
+                view::paint_pane(
+                    &mut Painter::new(&mut actual, &mut gfx, scale),
+                    rect,
+                    &actual_scene,
+                    &skin,
+                );
+                view::paint_pane(
+                    &mut Painter::new(&mut expected, &mut gfx, scale),
+                    rect,
+                    &expected_scene,
+                    &skin,
+                );
+                assert_eq!(
+                    actual.pixels, expected.pixels,
+                    "tooltip must describe the painted bar"
+                );
+                found = true;
+                break;
+            }
+        }
+        levels.bars[bar] = 0.0;
+        bands[bar] = crate::vispro::bands::SILENT_DB;
+        if found {
+            break;
+        }
+    }
+    assert!(found, "fixture must distinguish 110 DPI from 115%");
+}
+
+#[test]
 fn hover_matches_every_lit_bar_pixel_across_dpis() {
     use mdshared_text::Bitmap;
     use mdshared_ui::gfx::Gfx;

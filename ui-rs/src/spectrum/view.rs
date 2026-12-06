@@ -596,9 +596,7 @@ fn paint_hover(p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
     if !s.settings.hover {
         return;
     }
-    let r = p.dev_rect(Rect::new(0.0, 0.0, 100.0, 100.0));
-    let scale = (r.2 - r.0) as f32 / 100.0;
-    let Some(text) = hover_text(g, s, x, y, scale) else {
+    let Some(text) = hover_text(g, s, x, y, p.scale) else {
         return;
     };
     let pal = &skin.pal;
