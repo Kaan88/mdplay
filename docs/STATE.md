@@ -53,7 +53,7 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   One-percent frequency spans are accepted, dense-bar damage follows painted
   pixels, and FFT changes preserve columns on an unchanged frequency grid.
   Spectrogram hover uses the painted device-pixel column and row, including
-  the newest column at fractional DPI.
+  the newest column at fractional DPI; unpainted rows have no readout.
 - Spectrum draws bars or a spectrogram with loudness or peaks. The optional
   first-in-chain tap distinguishes same-file gapless repeats, retires stale
   runs after seeks and track changes, and follows the clock through restart
@@ -75,21 +75,20 @@ releases paused streams on source change and hardens tray and timer handling
 
 Formatting and release Clippy pass in both workspaces. The branch passes 1,455
 UI tests, 373 mockup tests, all three shim executables, the component build and
-import check. Of 299 shots, 297 match the parent, one spectrogram-hover shot
-changes and the 128-DPI newest-column shot is new. The cross-DPI spectrogram
-hover test failed when the rendering and hover fix was reverted alone and passed
-after restoration.
+import check. All 299 shots match the parent byte for byte. The cross-DPI test
+checks painted and unpainted plot pixels; it failed on the reported 128-DPI
+bottom row when the lookup fix alone was reverted, then passed when restored.
 
-Under concurrent load, 60-second samples before/after used 14.9/14.7 MiB
-stopped and 19.5/19.1 MiB paused. CPU growth was zero in stopped, paused and
-stopped/minimized samples; playing used 422/875 ms and playing minimized
-203/141 ms. The loaded `ui_init` samples were 280.61/86.62 ms, above target
-without first paint; short comparison runs gave 77.88/78.62 ms, also above.
-Loaded 10-second comparisons with Default UI found 7.9/7.6 MiB added stopped
-and 6.6/5.5 MiB paused. Loaded single warm-shot samples for the 150% spectrum
-were 2.16 ms before and 2.26/2.20 ms after; the 150% colour picker was 7.88 ms
-before and 12.43/9.08 ms after, above the 8 ms target. These samples do not
-establish uncontended frame or startup performance.
+Under concurrent load, 60-second samples before/after used 14.7/14.7 MiB
+stopped and 19.4/18.5 MiB paused. CPU growth was zero in stopped and paused
+samples; stopped/minimized used 0/16 ms, playing 797/703 ms, and playing
+minimized 203/188 ms. The loaded `ui_init` samples were 97.52/77.16 ms, above
+target without first paint; short comparison runs gave 76.09/76.17 ms, also
+above. Loaded 10-second Default UI comparisons found 7.6/7.1 MiB added stopped
+and 6.2/5.6 MiB paused. Loaded warm-shot samples for the 150% spectrum were
+2.26/2.20 ms before and 2.16 ms after; the 150% colour picker was 12.43/9.08 ms
+before and 7.73 ms after. These are single samples under load, not an
+uncontended frame or startup comparison; minimized idle had nonzero growth.
 
 Main's earlier seek probe recorded 30 notifications and flushes in that order;
 this observation does not establish an SDK ordering guarantee (D-245). D-166
