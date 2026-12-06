@@ -4112,3 +4112,14 @@ its current creation attempt, including an immediate retry after Explorer
 restarts; polling a completed attempt first uses no wait budget. The combined
 native failure and fallback can still exceed one second on the maker thread.
 Would change if the toolkit exposed one deadline across both attempts.
+
+## D-245. Reject an already-published flush during a seek burst
+
+**2026-12-06.** Extends D-169. At each seek notification the main thread
+snapshots the tap's published flush generation. Burst confirmation requires a
+later flush as well as a matching output clock, so an earlier flush cannot be
+mistaken for the latest seek. If the matching flush was published before the
+notification, the ambiguous run stays on the core stream until a later boundary.
+Thirty testbed seeks, including twenty intervals under 250 ms, all notified
+before their flush, but do not establish an SDK ordering guarantee. Would change
+if the SDK exposed a seek-to-flush correlation or a guaranteed ordering.

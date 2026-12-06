@@ -75,7 +75,9 @@ otherwise.
    `component/src/pure_test.cpp` with `cl /std:c++20 /EHsc /W4 /WX` into
    `component/build/pure_test/` and runs it: the UTF-8 cut, row packing, the group starts and the
    group-build state machine of `component/src/pure.h`. A warning, a compile error or a failed check
-   fails the job.
+   fails the job. It also builds `tap_callsite_test.cpp` against the production
+   `tap.cpp` and `vis_callsite_test.cpp` against functions extracted from
+   `vis.cpp`, using SDK-free stand-ins to test the real call sites.
 7. `actions/upload-artifact@v7`, artifact `foo_ui_mdplay`, path
    `dist/foo_ui_mdplay.fb2k-component`, `if-no-files-found: error`, `retention-days: 14`.
 
