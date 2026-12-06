@@ -13,12 +13,15 @@ use crate::tray::{TrayShow, WindowClose};
 use mdshared_app::backdrop::Backdrop;
 use mdshared_ui::appearance::{self, AccentFrom, Appearance, Scheme, Speed};
 use mdshared_ui::gfx::{Rgb, mix};
-use mdshared_ui::settings::{Form, Row, Style, Value};
+use mdshared_ui::settings::{Form, Row, RowControls, Style, Value};
 use mdshared_ui::textfield::EditLabels;
 use mdshared_ui::theme::Palette;
 
-/// The stored text's size at most; a longer one is read as far as this.
+/// A portable look file may contain up to 4 KiB.
 pub const MAX_TEXT: usize = 4096;
+/// Stored settings also keep the preset reference, which can include a long Windows path.
+pub const MAX_STORED_TEXT: usize = 16 * 1024;
+pub(crate) mod presets;
 const NAME: &str = "mdplay-look";
 const VERSION: u32 = 1;
 pub const DEFAULT_STATUS_SCRIPT: &str =
@@ -78,7 +81,7 @@ impl StatusLook {
 }
 /// The window's own choices (D-110, D-113): what minimize and close do, when the notification area
 /// icon shows, and the scripts of the title and the icon's tooltip. Kept in the look because the
-/// Look dialog is mdplay's one settings page; a look file opened leaves them as they are.
+/// Look dialog edits them. A preset changes only the behaviour keys its file names.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct WindowLook {
     pub close: WindowClose,
@@ -244,6 +247,7 @@ pub struct Look {
     /// Keys this version does not know, written back as they came.
     /// The visualizer's settings (D-147), `vis-*` keys.
     pub vis: crate::spectrum::settings::VisSettings,
+    pub(crate) preset: presets::Reference,
     extra: Vec<(String, String)>,
 }
 
@@ -283,6 +287,7 @@ impl Default for Look {
             custom: theme::ACCENT,
             colours: Vec::new(),
             vis: Default::default(),
+            preset: presets::Reference::default(),
             extra: Vec::new(),
         }
     }
@@ -307,27 +312,37 @@ impl Look {
     /// The look a text describes: the default for an empty, foreign or broken text, and for each
     /// key that is missing or whose value is out of reason.
     pub fn parse(text: &str) -> Look {
-        let mut look = Look::default();
-        let text = tidy(cut(text, MAX_TEXT));
+        Self::default().read_text(&tidy(cut(text, MAX_STORED_TEXT)))
+    }
+
+    fn read_text(mut self, text: &str) -> Look {
         // Any version is read: the keys say what they are, and a later version's own are kept.
-        if let Some((_version, pairs)) = appearance::parse(&text, NAME) {
+        if let Some((_version, pairs)) = appearance::parse(text, NAME) {
             // Others' keys are kept as far as a quarter of the *serialized* text.
             let mut kept = 0;
-            for (k, v) in look.base.read_all(pairs) {
-                if !look.read_own(&k, &v) {
+            for (k, v) in self.base.read_all(pairs) {
+                if !self.read_own(&k, &v) {
                     let size = k.len() + mdshared_app::settings::escape(&v).len() + 2;
                     if kept + size <= EXTRA_BYTES {
                         kept += size;
-                        look.extra.push((k, v));
+                        self.extra.push((k, v));
                     }
                 }
             }
         }
-        look.base = look.base.sane();
-        look
+        self.base = self.base.sane();
+        self
     }
 
     pub fn to_text(&self) -> String {
+        self.write_text(false)
+    }
+
+    pub(crate) fn preset_text(&self) -> String {
+        self.write_text(true)
+    }
+
+    fn write_text(&self, file: bool) -> String {
         let mut pairs = self.base.write();
         pairs.push(("rows".into(), rows_name(self.rows).into()));
         pairs.push(("scrollbars".into(), scroll_name(self.scroll).into()));
@@ -351,23 +366,26 @@ impl Look {
         if self.status.shown != STATUS_ALL {
             pairs.push(("status-segments".into(), self.status.shown.to_string()));
         }
-        if self.status.script != DEFAULT_STATUS_SCRIPT {
+        if file || self.status.script != DEFAULT_STATUS_SCRIPT {
             pairs.push(("status-format".into(), self.status.script.clone()));
         }
         // Keep the WIP's key so a saved opt-out still applies.
-        if !self.hosted_panel_style {
-            pairs.push(("hosted-controls".into(), "off".into()));
+        if file || !self.hosted_panel_style {
+            pairs.push((
+                "hosted-controls".into(),
+                if self.hosted_panel_style { "on" } else { "off" }.into(),
+            ));
         }
-        if self.window.close != WindowClose::default() {
+        if file || self.window.close != WindowClose::default() {
             pairs.push(("window-close".into(), self.window.close.name().into()));
         }
-        if self.window.tray != TrayShow::default() {
+        if file || self.window.tray != TrayShow::default() {
             pairs.push(("tray-icon".into(), self.window.tray.name().into()));
         }
-        if !self.window.title.is_empty() {
+        if file || !self.window.title.is_empty() {
             pairs.push(("title-format".into(), self.window.title.clone()));
         }
-        if !self.window.tray_tip.is_empty() {
+        if file || !self.window.tray_tip.is_empty() {
             pairs.push(("tray-format".into(), self.window.tray_tip.clone()));
         }
         pairs.push(("custom".into(), hex(self.custom)));
@@ -375,11 +393,17 @@ impl Look {
             pairs.push((format!("{COLOUR_KEY}{name}"), hex(*c)));
         }
         self.vis.write(&mut pairs);
+        if !file {
+            self.preset.write(&mut pairs);
+        }
         pairs.extend(self.extra.iter().cloned());
         appearance::to_text(NAME, VERSION, &pairs)
     }
 
     fn read_own(&mut self, key: &str, value: &str) -> bool {
+        if self.preset.read(key, value) {
+            return true;
+        }
         let value = value.trim();
         match key {
             "rows" => match ROWS.iter().find(|r| rows_name(**r) == value) {
@@ -498,12 +522,31 @@ impl Look {
 
     /// The look a look file holds (D-042): None when the text is not one (no `mdplay-look`
     /// header, or longer than [`MAX_TEXT`]), so a wrong file changes nothing.
+    #[cfg(test)]
     pub fn from_file(text: &str) -> Option<Look> {
-        if text.len() > MAX_TEXT {
+        Self::preset_from_text(text, &Self::default())
+    }
+
+    /// Applies the named keys over default appearance and the current behaviour settings.
+    pub(crate) fn preset_from_text(text: &str, current: &Self) -> Option<Self> {
+        if text.len() > MAX_TEXT || text.contains('\0') {
             return None;
         }
-        appearance::parse(&tidy(text), NAME)?;
-        Some(Look::parse(text))
+        let tidy = tidy(text);
+        appearance::parse(&tidy, NAME)?;
+        let mut look = Self::reset_for(current).read_text(&tidy);
+        look.preset = presets::Reference::default();
+        Some(look)
+    }
+
+    pub(crate) fn reset_for(current: &Self) -> Self {
+        let mut look = Self {
+            window: current.window.clone(),
+            hosted_panel_style: current.hosted_panel_style,
+            ..Self::default()
+        };
+        look.status.script.clone_from(&current.status.script);
+        look
     }
 
     /// The text of a look file read from disk (D-042): None when it cannot be read or is longer
@@ -1014,8 +1057,12 @@ pub(crate) const ID_SUBMENU_DELAY: u32 = 16;
 pub(crate) const ID_TITLEBAR: u32 = 17;
 pub(crate) const ID_BACKDROP: u32 = 18;
 pub(crate) const ID_REACH: u32 = 19;
-pub(crate) const ID_OPEN_FILE: u32 = 20;
-pub(crate) const ID_SAVE_FILE: u32 = 21;
+pub(crate) const ID_PRESET: u32 = 20;
+pub(crate) const ID_LOOK_RESET: u32 = 21;
+const ID_STATUS_HEADING: u32 = 34;
+const ID_TOOLBAR_NOTE: u32 = 35;
+const ID_PLAYLIST_NOTE: u32 = 36;
+const ID_VIS_NOTE: u32 = 37;
 pub(crate) const ID_PANE_FROST: u32 = 22;
 pub(crate) const ID_PLAYLIST_FROST: u32 = 23;
 pub(crate) const ID_STATUS_TRACK: u32 = 24;
@@ -1056,15 +1103,16 @@ pub(crate) fn accent_index(a: AccentFrom) -> usize {
     }
 }
 
-/// The Look dialog for a look: what is drawn today, each change applied as it is made.
-pub fn form(look: &Look) -> Form {
+/// The Look controls in page order. The accent colour row exists only for Custom.
+pub(crate) fn form_rows(look: &Look) -> Vec<Row> {
     let b = &look.base;
     let scheme = Scheme::ALL.iter().position(|s| *s == b.scheme).unwrap_or(0);
-    let rows = vec![
-        Row::header("Colour"),
+    let mut rows = vec![
+        Row::header("Theme"),
+        Row::action(ID_PRESET, "Preset", ""),
         Row::choice(
             ID_SCHEME,
-            "Theme",
+            "Colours",
             &["Dark", "Light", "Warm", "Cool"],
             scheme,
         ),
@@ -1075,42 +1123,15 @@ pub fn form(look: &Look) -> Form {
             accent_index(b.accent),
         )
         .help("Album art takes the playing album's colour."),
-        Row::text(ID_CUSTOM, "Custom accent", hex(look.custom)).placeholder("#rrggbb"),
-        Row::header("Material"),
-        Row::choice(
-            ID_BACKDROP,
-            "Backdrop behind the bars",
-            &Backdrop::LABELS,
-            look.backdrop.index(),
+        Row::text(
+            ID_CUSTOM,
+            "Accent colour",
+            hex(match b.accent {
+                AccentFrom::Custom(colour) => colour,
+                _ => look.custom,
+            }),
         )
-        .help("Windows 11 22H2 and later; elsewhere the bars stay solid."),
-        Row::choice(
-            ID_REACH,
-            "Backdrop reaches",
-            &["Bars", "Bars and art pane", "Whole window"],
-            REACHES.iter().position(|r| *r == look.reach).unwrap_or(1),
-        ),
-        Row::number(
-            ID_PANE_FROST,
-            "Through the panes",
-            i32::from(look.pane_frost.min(100)),
-            0,
-            100,
-        )
-        .step(5)
-        .unit("%")
-        .help("With the whole window: how much of the bars' backdrop shows through the panes."),
-        Row::number(
-            ID_PLAYLIST_FROST,
-            "Through the playlist",
-            i32::from(look.playlist_frost.min(100)),
-            0,
-            100,
-        )
-        .step(5)
-        .unit("%")
-        .help("The playlist's pane on its own; at 0% it is solid."),
-        Row::header("Shape"),
+        .placeholder("#rrggbb"),
         Row::number(ID_RADIUS, "Corners", b.radius.round() as i32, 0, 10).unit("px"),
         Row::number(
             ID_SHADOW,
@@ -1123,40 +1144,18 @@ pub fn form(look: &Look) -> Form {
         .unit("%"),
         Row::choice(
             ID_DEPTH,
-            "Depth",
-            &["Tones", "Tones and shadows", "Cards"],
+            "Panels",
+            &["Flat", "Shadowed", "Cards"],
             DEPTHS.iter().position(|d| *d == look.depth).unwrap_or(0),
         ),
-        Row::toggle(ID_JOINED, "Menus joined to their button", b.joined),
-        Row::number(ID_MENU_ROW, "Menu rows", b.menu_row.round() as i32, 24, 34).unit("px"),
-        Row::header("Motion"),
         Row::choice(
             ID_MOTION,
-            "Speed",
+            "Animation",
             &["Off", "Snappy", "Fluent", "Soft"],
             Speed::ALL.iter().position(|s| *s == b.motion).unwrap_or(2),
         )
         .help("Fluent: 83 ms fades, 167 ms changes, 250 ms pages."),
-        Row::choice(
-            ID_ENTRANCE,
-            "Menus enter",
-            &["Unfold", "Fade + drop"],
-            ENTRANCES
-                .iter()
-                .position(|e| *e == look.entrance)
-                .unwrap_or(0),
-        ),
-        Row::number(
-            ID_SUBMENU_DELAY,
-            "Submenu delay",
-            b.submenu_delay_ms.min(MAX_SUBMENU_DELAY) as i32,
-            0,
-            MAX_SUBMENU_DELAY as i32,
-        )
-        .step(50)
-        .unit("ms")
-        .help("Windows uses 400 ms."),
-        Row::header("Layout"),
+        Row::header("Window"),
         Row::choice(
             ID_TITLEBAR,
             "Title bar",
@@ -1166,6 +1165,53 @@ pub fn form(look: &Look) -> Form {
                 .position(|t| *t == look.titlebar)
                 .unwrap_or(1),
         ),
+        Row::choice(
+            ID_BACKDROP,
+            "Glass",
+            &Backdrop::LABELS,
+            look.backdrop.index(),
+        )
+        .help("Windows 11 22H2 and later; elsewhere the bars stay solid."),
+        Row::choice(
+            ID_REACH,
+            "Glass covers",
+            &["Bars", "Bars and art pane", "Whole window"],
+            REACHES.iter().position(|r| *r == look.reach).unwrap_or(1),
+        ),
+        Row::number(
+            ID_PANE_FROST,
+            "Panes see-through",
+            i32::from(look.pane_frost.min(100)),
+            0,
+            100,
+        )
+        .step(5)
+        .unit("%")
+        .help("How much glass shows through the panes."),
+        Row::number(
+            ID_PLAYLIST_FROST,
+            "Playlist see-through",
+            i32::from(look.playlist_frost.min(100)),
+            0,
+            100,
+        )
+        .step(5)
+        .unit("%")
+        .help("At 0% the playlist is solid."),
+        Row::choice(
+            ID_WINDOW_CLOSE,
+            "Minimize and close",
+            &WindowClose::LABELS,
+            look.window.close.index(),
+        )
+        .help("Hidden, mdplay waits in the notification area."),
+        Row::choice(
+            ID_TRAY_ICON,
+            "Tray icon",
+            &TrayShow::LABELS,
+            look.window.tray.index(),
+        ),
+        Row::header("Bars"),
         Row::choice(
             ID_MENUBAR,
             "Menu bar",
@@ -1183,12 +1229,34 @@ pub fn form(look: &Look) -> Form {
         ),
         Row::choice(
             ID_TRANSPORT,
-            "Transport",
+            "Play and pause",
             &["Play + Pause", "One Play/Pause"],
             TRANSPORTS
                 .iter()
                 .position(|t| *t == look.transport)
                 .unwrap_or(0),
+        ),
+        Row::action(ID_STATUS_HEADING, "Status bar shows", ""),
+        Row::toggle(
+            ID_STATUS_TRACK,
+            "Playing track",
+            look.status.shows(STATUS_TRACK),
+        ),
+        Row::toggle(
+            ID_STATUS_SUMMARY,
+            "Playlist or selection",
+            look.status.shows(STATUS_SUMMARY),
+        ),
+        Row::toggle(
+            ID_STATUS_MARKS,
+            "Indicators",
+            look.status.shows(STATUS_MARKS),
+        )
+        .help("Playlist lock, Stop after current and playback order when off the toolbar."),
+        Row::action(
+            ID_TOOLBAR_NOTE,
+            "Toolbar buttons: right-click the toolbar.",
+            "",
         ),
         Row::header("Playlist"),
         Row::choice(
@@ -1203,77 +1271,82 @@ pub fn form(look: &Look) -> Form {
             &["Thin", "Full"],
             SCROLLS.iter().position(|s| *s == look.scroll).unwrap_or(0),
         ),
-        Row::header("Visualizer ranges"),
-        Row::text(ID_VIS_LOW, "Frequency low (Hz)", look.vis.lo_hz.to_string()),
+        Row::action(
+            ID_PLAYLIST_NOTE,
+            "Album art column and grouping: right-click the playlist.",
+            "",
+        ),
+        Row::header("Visualizer"),
+        Row::text(
+            ID_VIS_LOW,
+            "Lowest frequency (Hz)",
+            look.vis.lo_hz.to_string(),
+        ),
         Row::text(
             ID_VIS_HIGH,
-            "Frequency high (Hz)",
+            "Highest frequency (Hz)",
             look.vis.hi_hz.to_string(),
         ),
         Row::text(
             ID_VIS_FLOOR,
-            "Bars floor (dBFS)",
+            "Bars quietest level (dBFS)",
             look.vis.floor_db.to_string(),
         ),
         Row::text(
             ID_VIS_CEILING,
-            "Bars ceiling (dBFS)",
+            "Bars loudest level (dBFS)",
             look.vis.top_db.to_string(),
         ),
         Row::text(
             ID_VIS_SPEC_FLOOR,
-            "Spectrogram floor (dBFS)",
+            "Spectrogram quietest level (dBFS)",
             look.vis.spec_floor_db.to_string(),
         ),
         Row::text(
             ID_VIS_SPEC_CEILING,
-            "Spectrogram ceiling (dBFS)",
+            "Spectrogram loudest level (dBFS)",
             look.vis.spec_top_db.to_string(),
         ),
-        Row::header("Status bar"),
-        Row::toggle(
-            ID_STATUS_TRACK,
-            "Playing track",
-            look.status.shows(STATUS_TRACK),
+        Row::action(
+            ID_VIS_NOTE,
+            "Mode, source and colours: right-click the visualizer.",
+            "",
         ),
-        Row::toggle(
-            ID_STATUS_SUMMARY,
-            "Playlist or selection",
-            look.status.shows(STATUS_SUMMARY),
-        ),
-        Row::toggle(
-            ID_STATUS_MARKS,
-            "Status indicators",
-            look.status.shows(STATUS_MARKS),
+        Row::header("Advanced"),
+        Row::number(
+            ID_MENU_ROW,
+            "Menu row height",
+            b.menu_row.round() as i32,
+            24,
+            34,
         )
-        .help("Playlist lock, Stop after current and playback order when off the toolbar."),
+        .unit("px"),
+        Row::toggle(ID_JOINED, "Menus joined to their button", b.joined),
+        Row::choice(
+            ID_ENTRANCE,
+            "Menus open with",
+            &["Unfold", "Fade + drop"],
+            ENTRANCES
+                .iter()
+                .position(|e| *e == look.entrance)
+                .unwrap_or(0),
+        ),
+        Row::number(
+            ID_SUBMENU_DELAY,
+            "Submenu delay",
+            b.submenu_delay_ms.min(MAX_SUBMENU_DELAY) as i32,
+            0,
+            MAX_SUBMENU_DELAY as i32,
+        )
+        .step(50)
+        .unit("ms")
+        .help("Windows uses 400 ms."),
         Row::text(
             ID_STATUS_FORMAT,
-            "Playing track format",
+            "Status text format",
             look.status.script.clone(),
         )
         .help("foobar2000 title formatting. Clear to use the default."),
-        Row::header("Hosted elements"),
-        Row::toggle(
-            ID_HOSTED_PANEL_STYLE,
-            "Match the panel surround",
-            look.hosted_panel_style,
-        )
-        .help("Use mdplay's page colour around hosted elements."),
-        Row::header("Window"),
-        Row::choice(
-            ID_WINDOW_CLOSE,
-            "Minimize and close",
-            &WindowClose::LABELS,
-            look.window.close.index(),
-        )
-        .help("Hidden, mdplay waits in the notification area."),
-        Row::choice(
-            ID_TRAY_ICON,
-            "Notification area icon",
-            &TrayShow::LABELS,
-            look.window.tray.index(),
-        ),
         Row::text(
             ID_TITLE_FORMAT,
             "Window title format",
@@ -1283,26 +1356,68 @@ pub fn form(look: &Look) -> Form {
         .help("foobar2000 title formatting. Empty: the default."),
         Row::text(
             ID_TRAY_FORMAT,
-            "Icon tooltip format",
+            "Tray tooltip format",
             look.window.tray_tip.clone(),
         )
         .placeholder("The window title")
         .help("Empty: the window title."),
-        Row::header("Look file"),
-        Row::action(ID_OPEN_FILE, "Open a look file", "Open..."),
-        Row::action(ID_SAVE_FILE, "Save this look to a file", "Save..."),
+        Row::toggle(
+            ID_HOSTED_PANEL_STYLE,
+            "Match hosted panels",
+            look.hosted_panel_style,
+        )
+        .help("Use mdplay's page colour around hosted elements."),
     ];
-    let mut f = Form::new("Look", rows)
-        .single_page()
+    if !matches!(b.accent, AccentFrom::Custom(_)) {
+        rows.retain(|r| r.id() != Some(ID_CUSTOM));
+    }
+    rows
+}
+
+pub fn form(look: &Look) -> Form {
+    let mut f = Form::new("Look", form_rows(look))
+        .category_pages()
         .style(look.form_style());
     f.set_edit_labels(EditLabels::ENGLISH);
     f.set_undo(true);
-    for &id in &DRAGGABLE {
+    for id in DRAGGABLE {
         f.make_draggable(id);
     }
-    // The Custom accent is a colour row with the shared toolkit's picker (D-048).
     f.show_as_colour_with_confirmation(ID_CUSTOM);
+    for id in [
+        ID_STATUS_HEADING,
+        ID_TOOLBAR_NOTE,
+        ID_PLAYLIST_NOTE,
+        ID_VIS_NOTE,
+    ] {
+        f.show_as_note(id);
+    }
+    update_glass_rows(&mut f, look);
+    set_preset_label(&mut f, "Custom");
+    f.set_footer_action(Some((ID_LOOK_RESET, "Reset to defaults".into())));
     f
+}
+
+pub(crate) fn set_preset_label(form: &mut Form, label: &str) {
+    form.show_with_controls(
+        ID_PRESET,
+        RowControls::new()
+            .dropdown_label(label)
+            .more_reported()
+            .button("Save as…"),
+    );
+}
+
+pub(crate) fn update_glass_rows(form: &mut Form, look: &Look) {
+    let off = look.backdrop == Backdrop::Off;
+    form.set_disabled(ID_REACH, off.then(|| "Glass is off".to_owned()));
+    for id in [ID_PANE_FROST, ID_PLAYLIST_FROST] {
+        form.set_disabled(
+            id,
+            (off || look.reach != Reach::Window)
+                .then(|| "Glass must cover the whole window.".to_owned()),
+        );
+    }
 }
 
 #[cfg(test)]

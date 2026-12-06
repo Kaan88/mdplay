@@ -162,6 +162,7 @@ pub enum Action {
     Frame(bool),
     /// Ask for a look file and open it, or (`true`) save the look to one (D-042).
     LookFile(bool),
+    LookPresetsFolder,
     /// Ask for a layout file and import it, or (`true`) export the layout to one (D-070).
     LayoutFile(bool),
     /// Show what plays (D-050): the playlist it plays from becomes the active one and its playing
@@ -675,6 +676,7 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
+    look_presets: Option<Box<look_presets::PresetDialog>>,
     group_form: Option<groupform::GroupForm>,
     /// Applied to toolkit overlays whose strength mdplay does not set explicitly.
     toolkit_shadow: f32,
@@ -903,6 +905,7 @@ impl App {
             toolkit_shadow: look.base.shadow.min(1.0),
             look,
             look_form: None,
+            look_presets: None,
             group_form: None,
             look_held: false,
             look_text_menu: None,
@@ -4816,6 +4819,7 @@ fn divider_highlight(dir: Dir, r: Rect) -> Rect {
 }
 
 mod groupform;
+mod look_presets;
 mod lookform;
 mod text_caret;
 

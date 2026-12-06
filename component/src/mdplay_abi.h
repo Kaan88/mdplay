@@ -582,7 +582,8 @@ int32_t mdp_host_pl_field_commit(const char* value);
 void    mdp_host_pl_field_end(void);
 // The open (save 0) or save (save 1) dialog for a look file (D-042), modal over foobar2000's
 // window: the chosen path in UTF-8 and its length, 0 when cancelled, -1 on failure.
-int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap);
+int32_t mdp_host_profile_path(char* buf, int32_t cap);
+int32_t mdp_host_look_file_dialog(int32_t save, const char* folder, char* buf, int32_t cap);
 
 // ---- saved layouts (D-070): named copies of the layout text, their own cfg_var ---------------
 int32_t mdp_host_layout_presets_get(char* buf, int32_t cap); // the stored list, "" when none

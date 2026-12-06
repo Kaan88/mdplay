@@ -4017,6 +4017,7 @@ fn look_and_its_picker_block_hover_on_resize_and_closing_look_reconciles_it() {
     let art = chip_of(&a, "album-art");
     move_to(&mut a, art.cx(), art.cy(), false);
     assert_eq!(full_chips(&a), ["Album art"]);
+    a.look.base.accent = mdshared_ui::appearance::AccentFrom::Custom(a.look.custom);
     a.open_look();
     assert!(a.edit_chip_hover.is_none(), "opening Look clears the chip");
     move_to(&mut a, art.cx(), art.cy(), false);
@@ -4520,6 +4521,7 @@ fn the_look_dialog_lets_the_systems_own_keys_through() {
     assert!(a.key_down(0x73, Mods::NONE), "F4 alone is the dialog's");
     // Alt+Space on the focused toggle opens the system menu and changes nothing.
     let joined = a.look.base.joined;
+    a.select_look_page(5);
     let f = a.look_form.as_mut().expect("open");
     assert!(f.focus_row(crate::look::ID_JOINED));
     assert!(!a.key_down(0x20, alt), "Alt+Space goes on to Windows");
@@ -4536,7 +4538,7 @@ fn the_look_dialog_lets_the_systems_own_keys_through() {
 
 #[test]
 fn ctrl_a_in_the_custom_colour_selects_its_text_so_typing_replaces_it() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     let f = a.look_form.as_mut().expect("open");
     assert!(f.focus_row(crate::look::ID_CUSTOM));
@@ -4922,7 +4924,7 @@ fn a_leave_without_a_drag_clears_the_hover_as_before() {
 fn every_draggable_row_takes_a_drag_cursor_over_its_value() {
     use mdshared_ui::settings::Row;
     fake::reset();
-    // Tall enough for the card's own cap (760 px), so no row is out of the card for height.
+    fake::with(|h| h.look = "mdplay-look 1\nreach window\n".into());
     let mut a = App::new(1.0, 1100, 2000);
     a.choose(Choice::Look);
     a.paint();
@@ -4940,11 +4942,8 @@ fn every_draggable_row_takes_a_drag_cursor_over_its_value() {
                 .count();
             (i, heads.saturating_sub(1))
         };
-        // The body scrolls under the card's cap: its own group at the top brings the row in.
-        a.look_form
-            .as_mut()
-            .expect("open")
-            .jump_to_category(category);
+        a.select_look_page(category);
+        a.paint();
         let f = a.look_form.as_ref().expect("open");
         let value = f.stepper_parts(i).1;
         let (x, y) = (value.cx(), value.cy());
@@ -4998,6 +4997,10 @@ fn at_150_percent_a_drag_steps_every_4_logical_px() {
     a.mouse_up(px + 6, py);
     assert_eq!(a.look.base.radius, 7.0, "the release keeps it");
     assert_eq!(saved_radius(), 7.0, "and saved");
+}
+
+fn custom_accent_app() -> App {
+    look_app("mdplay-look 1\naccent #4fa3a5\n")
 }
 
 /// The index of the Custom accent row in the open dialog.
@@ -5070,7 +5073,7 @@ fn picked_preview(a: &mut App) -> Rgb {
 
 #[test]
 fn reopening_after_an_outside_press_does_not_blink_in_the_picker_hex_field() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.caret_period_for_test(Some(std::time::Duration::from_millis(500)));
     a.paint();
@@ -5091,7 +5094,7 @@ fn reopening_after_an_outside_press_does_not_blink_in_the_picker_hex_field() {
 fn reopening_after_an_outside_press_does_not_turn_cancel_into_apply() {
     const TAB: u32 = 0x09;
     const SPACE: u32 = 0x20;
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     open_custom_picker(&mut a);
@@ -5107,12 +5110,15 @@ fn reopening_after_an_outside_press_does_not_turn_cancel_into_apply() {
     }
     assert!(a.key_down(SPACE, Mods::NONE));
     assert!(!a.look_colour_open(), "Space activated Cancel");
-    assert_eq!(saved_accent(), mdshared_ui::appearance::AccentFrom::Cover);
+    assert_eq!(
+        saved_accent(),
+        mdshared_ui::appearance::AccentFrom::Custom(a.look.custom)
+    );
     assert_eq!(look_writes(), 0, "Cancel must not save Custom");
 }
 
 fn open_picker_on_incomplete_hex() -> App {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (x, _, y) = custom_field_points(&a);
@@ -5150,7 +5156,7 @@ fn outside_dismissal_preserves_unparsable_custom_text_when_the_fallback_is_uncha
         click(&mut a, 4.0, 4.0);
         assert!(!a.look_colour_open());
         assert_eq!(a.look.custom, before);
-        assert_eq!(saved_accent(), AccentFrom::Cover);
+        assert_eq!(saved_accent(), AccentFrom::Custom(before));
         assert_eq!(look_writes(), 0);
         assert_eq!(
             a.look_form.as_ref().unwrap().value(crate::look::ID_CUSTOM),
@@ -5215,7 +5221,7 @@ fn shift_click_in_the_custom_accent_field_extends_the_selection() {
     // Observed through Delete: with a selection it removes exactly what the selection covers.
     // A press at the text's start, then Shift+press at its end, selects the whole text, so
     // Delete leaves the field empty.
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (left, right, y) = custom_field_points(&a);
@@ -5236,7 +5242,7 @@ fn shift_click_in_the_custom_accent_field_extends_the_selection() {
 
     // Without Shift the second press only moves the caret to the text's end, so Delete takes
     // nothing: the test fails if Shift is not passed into the press.
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (left, right, y) = custom_field_points(&a);
@@ -5256,7 +5262,7 @@ fn shift_click_in_the_custom_accent_field_extends_the_selection() {
 fn a_triple_click_in_the_custom_accent_field_selects_all_of_it() {
     use mdshared_ui::settings::Value;
     const VK_DELETE: u32 = 0x2E;
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (left, _, y) = custom_field_points(&a);
@@ -5297,7 +5303,7 @@ fn look_picker_hex_double_and_triple_click_survive_capture_release() {
     };
     for (clicks, want) in [(2, "blue"), (3, "blue green")] {
         crate::test_clipboard::clear();
-        let mut a = app();
+        let mut a = custom_accent_app();
         a.choose(Choice::Look);
         a.paint();
         open_custom_picker(&mut a);
@@ -5329,7 +5335,7 @@ fn look_picker_hex_double_and_triple_click_survive_capture_release() {
 
 #[test]
 fn a_lost_look_field_press_ends_its_drag_and_scroll() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (left, right, y) = custom_field_points(&a);
@@ -5354,7 +5360,7 @@ fn a_lost_look_field_press_ends_its_drag_and_scroll() {
 
 #[test]
 fn a_text_drag_held_past_the_custom_accent_fields_end_scrolls_on_frames() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (left, right, y) = custom_field_points(&a);
@@ -5397,14 +5403,14 @@ fn accent_row(a: &App) -> Option<mdshared_ui::settings::Value> {
 }
 
 #[test]
-fn a_pick_with_another_accent_makes_the_accent_custom() {
+fn applying_a_pick_changes_the_custom_accent_on_release() {
     use mdshared_ui::appearance::AccentFrom;
     use mdshared_ui::settings::Value;
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
-    // The default accent is the album art's: the owner's case.
-    assert_eq!(a.look.base.accent, AccentFrom::Cover);
+    let before = a.look.base.accent;
+    assert_eq!(before, AccentFrom::Custom(a.look.custom));
     let skin_before = a.skin;
     let square = open_custom_picker(&mut a);
     let (x, y) = (square.x + square.w * 0.2, square.y + square.h * 0.8);
@@ -5412,7 +5418,7 @@ fn a_pick_with_another_accent_makes_the_accent_custom() {
     a.mouse_down(px, py);
     a.mouse_up(px, py);
     let preview = picked_preview(&mut a);
-    assert_eq!(a.look.base.accent, AccentFrom::Cover);
+    assert_eq!(a.look.base.accent, before);
     assert_eq!(a.skin, skin_before, "only the picker previews the draft");
     let apply = confirmation(&a).apply;
     a.mouse_down(apply.cx() as i32, apply.cy() as i32);
@@ -5440,7 +5446,7 @@ fn a_pick_with_another_accent_makes_the_accent_custom() {
 fn escape_after_a_pick_puts_the_accent_back_too() {
     use mdshared_ui::appearance::AccentFrom;
     use mdshared_ui::settings::Value;
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let before = a.look.custom;
@@ -5454,23 +5460,23 @@ fn escape_after_a_pick_puts_the_accent_back_too() {
     assert_eq!(a.look.custom, before, "the colour back");
     assert_eq!(
         a.look.base.accent,
-        AccentFrom::Cover,
+        AccentFrom::Custom(before),
         "and the accent it had"
     );
-    assert_eq!(saved_accent(), AccentFrom::Cover, "saved so");
+    assert_eq!(saved_accent(), AccentFrom::Custom(before), "saved so");
     assert_eq!(look_writes(), 0, "Escape doesn't write a look");
     assert_eq!(
         accent_row(&a),
-        Some(Value::Choice(2)),
-        "the Accent row says Album art"
+        Some(Value::Choice(3)),
+        "the Accent row stays on Custom"
     );
 }
 
 #[test]
-fn a_colour_typed_in_the_custom_accent_row_makes_the_accent_custom() {
+fn a_complete_hex_updates_the_custom_accent() {
     use mdshared_ui::appearance::AccentFrom;
     const VK_BACK: u32 = 0x08;
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (_, right, y) = custom_field_points(&a);
@@ -5482,7 +5488,11 @@ fn a_colour_typed_in_the_custom_accent_row_makes_the_accent_custom() {
     for ch in "#1020".chars() {
         assert!(a.char_in(ch));
     }
-    assert_eq!(a.look.base.accent, AccentFrom::Cover, "not a colour yet");
+    assert_eq!(
+        a.look.base.accent,
+        AccentFrom::Custom([0x4f, 0xa3, 0xa5]),
+        "not a colour yet"
+    );
     for ch in "30".chars() {
         assert!(a.char_in(ch));
     }
@@ -5493,7 +5503,7 @@ fn a_colour_typed_in_the_custom_accent_row_makes_the_accent_custom() {
 
 #[test]
 fn the_custom_accent_row_is_a_colour() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let f = a.look_form.as_ref().expect("the dialog is open");
@@ -5504,7 +5514,7 @@ fn the_custom_accent_row_is_a_colour() {
 
 #[test]
 fn a_pick_in_the_pickers_square_previews_and_enter_saves_it() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let before = a.look.custom;
@@ -5532,7 +5542,7 @@ fn a_pick_in_the_pickers_square_previews_and_enter_saves_it() {
 
 #[test]
 fn clicking_cancel_discards_the_draft_and_keeps_the_dialog_open() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let before = a.look.custom;
@@ -5560,7 +5570,7 @@ fn clicking_cancel_discards_the_draft_and_keeps_the_dialog_open() {
 
 #[test]
 fn a_press_outside_the_picker_applies_the_draft_and_is_consumed() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let square = open_custom_picker(&mut a);
@@ -5584,31 +5594,29 @@ fn a_press_outside_the_picker_applies_the_draft_and_is_consumed() {
 }
 
 #[test]
-fn applying_the_same_hex_still_chooses_custom_but_an_unchanged_outside_press_does_not() {
+fn applying_the_same_custom_hex_keeps_the_look_without_a_save() {
     use mdshared_ui::appearance::AccentFrom;
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     open_custom_picker(&mut a);
     click(&mut a, 4.0, 4.0);
     assert_eq!(look_writes(), 0);
-    assert_eq!(a.look.base.accent, AccentFrom::Cover);
+    assert_eq!(a.look.base.accent, AccentFrom::Custom(a.look.custom));
     open_custom_picker(&mut a);
     let apply = confirmation(&a).apply;
     click(&mut a, apply.cx(), apply.cy());
     assert_eq!(saved_accent(), AccentFrom::Custom(a.look.custom));
-    assert_eq!(look_writes(), 1);
+    assert_eq!(look_writes(), 0);
 }
 
 #[test]
-fn space_on_apply_with_the_same_hex_chooses_custom_and_writes_once() {
-    // As a click on Apply (the test above): Space on Apply applies, even with the hex unchanged,
-    // and the look is written once (D-090: the form says Apply has the keyboard).
+fn space_on_apply_with_the_same_hex_closes_the_picker_without_a_save() {
     use mdshared_ui::appearance::AccentFrom;
     use mdshared_ui::colour_picker::PickerFocus;
     const VK_TAB: u32 = 0x09;
     const VK_SPACE: u32 = 0x20;
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     open_custom_picker(&mut a);
@@ -5624,14 +5632,14 @@ fn space_on_apply_with_the_same_hex_chooses_custom_and_writes_once() {
     assert!(a.key_down(VK_SPACE, Mods::NONE));
     assert!(!a.look_colour_open(), "Space on Apply closes the picker");
     assert_eq!(saved_accent(), AccentFrom::Custom(a.look.custom));
-    assert_eq!(look_writes(), 1);
+    assert_eq!(look_writes(), 0);
 }
 
 #[test]
 fn returning_to_the_opening_colour_commits_on_enter_but_not_on_cancel() {
     use mdshared_ui::appearance::AccentFrom;
     for key in [VK_ESCAPE, VK_RETURN] {
-        let mut a = app();
+        let mut a = custom_accent_app();
         a.choose(Choice::Look);
         a.paint();
         let before = a.look.custom;
@@ -5649,23 +5657,15 @@ fn returning_to_the_opening_colour_commits_on_enter_but_not_on_cancel() {
         assert!(a.key_down(key, Mods::NONE));
         assert!(!a.look_colour_open());
         assert_eq!(a.look.custom, before);
-        let applied = key == VK_RETURN;
-        assert_eq!(
-            saved_accent(),
-            if applied {
-                AccentFrom::Custom(before)
-            } else {
-                AccentFrom::Cover
-            }
-        );
-        assert_eq!(look_writes(), usize::from(applied));
+        assert_eq!(saved_accent(), AccentFrom::Custom(before));
+        assert_eq!(look_writes(), 0);
     }
 }
 
 #[test]
 fn the_look_rows_edit_menu_takes_input_and_select_all_targets_the_row() {
     use mdshared_ui::settings::Value;
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (x, _, y) = custom_field_points(&a);
@@ -5692,7 +5692,7 @@ fn the_look_rows_edit_menu_takes_input_and_select_all_targets_the_row() {
 
 #[test]
 fn the_picker_hex_menu_targets_its_draft_not_the_row() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     open_custom_picker(&mut a);
@@ -5726,7 +5726,7 @@ fn the_picker_hex_menu_targets_its_draft_not_the_row() {
 
 #[test]
 fn look_uses_an_ibeam_over_the_row_and_picker_hex_but_not_the_swatch_or_square() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (x, _, y) = custom_field_points(&a);
@@ -5747,7 +5747,7 @@ fn look_uses_an_ibeam_over_the_row_and_picker_hex_but_not_the_swatch_or_square()
 
 #[test]
 fn look_blinks_only_for_its_focused_text_row_or_picker_hex_not_other_parts() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.caret_period_for_test(Some(std::time::Duration::from_millis(500)));
     a.choose(Choice::Look);
     a.paint();
@@ -5836,7 +5836,7 @@ fn a_pick_does_not_alter_the_current_custom_accent_until_applied() {
 
 #[test]
 fn leaving_the_window_during_a_picker_drag_keeps_the_colour() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let square = open_custom_picker(&mut a);
@@ -5874,7 +5874,7 @@ fn leaving_the_window_during_a_picker_drag_keeps_the_colour() {
 
 #[test]
 fn the_cursor_over_the_open_picker_is_the_arrow_not_a_values_resize() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let square = open_custom_picker(&mut a);
@@ -5918,7 +5918,7 @@ fn the_cursor_over_the_open_picker_is_the_arrow_not_a_values_resize() {
 #[test]
 fn escape_from_a_picker_opened_on_text_that_is_no_colour_keeps_the_colour() {
     use mdshared_ui::settings::Value;
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let before = a.look.custom;
@@ -6020,7 +6020,7 @@ fn a_picker_closed_without_a_pick_on_text_that_is_no_colour_saves_nothing() {
 
 #[test]
 fn enter_on_the_focused_custom_accent_opens_the_picker() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (x, _, y) = custom_field_points(&a);
@@ -6041,7 +6041,7 @@ fn enter_on_the_focused_custom_accent_opens_the_picker() {
 
 #[test]
 fn a_lost_button_during_a_picker_drag_keeps_the_colour_and_ends_the_drag() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let square = open_custom_picker(&mut a);
@@ -6069,7 +6069,7 @@ fn a_lost_button_during_a_picker_drag_keeps_the_colour_and_ends_the_drag() {
 
 #[test]
 fn f4_on_the_custom_accent_opens_the_picker() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     let (x, _, y) = custom_field_points(&a);
@@ -6240,13 +6240,29 @@ fn the_look_dialog_dims_the_window_only_lightly() {
 // ---- the look file (D-042) ----
 
 #[test]
-fn the_dialogs_open_and_save_buttons_ask_for_a_look_file_and_leave_the_dialog_open() {
-    use mdshared_ui::settings::Outcome;
+fn the_preset_menu_and_save_button_ask_for_a_file_and_leave_the_dialog_open() {
+    use mdshared_ui::settings::Slot;
     let mut a = app();
     a.choose(Choice::Look);
-    a.look_outcome(Outcome::Action(crate::look::ID_OPEN_FILE));
+    a.paint();
+    let f = a.look_form.as_ref().unwrap();
+    let i = f
+        .rows()
+        .iter()
+        .position(|row| row.id() == Some(crate::look::ID_PRESET))
+        .unwrap();
+    let menu = f.slot_rect(i, Slot::More);
+    let save = f.slot_rect(i, Slot::Button);
+    assert!(menu.right() < save.x);
+    click(&mut a, menu.cx(), menu.cy());
+    a.paint();
+    for _ in 0..5 {
+        a.key_down(VK_DOWN, Mods::NONE);
+    }
+    a.key_down(VK_RETURN, Mods::NONE);
     assert_eq!(actions(&mut a), vec!["LookFile(false)"]);
-    a.look_outcome(Outcome::Action(crate::look::ID_SAVE_FILE));
+    a.paint();
+    click(&mut a, save.cx(), save.cy());
     assert_eq!(actions(&mut a), vec!["LookFile(true)"]);
     assert!(a.modal_form_open());
 }
@@ -6280,7 +6296,11 @@ fn a_look_file_opened_is_saved_applied_and_shown_in_the_open_dialog() {
         form.value(crate::look::ID_SCHEME),
         Some(Value::Choice(light))
     );
-    assert_eq!(a.look_file_text(), saved, "a save writes the same text");
+    assert_eq!(
+        crate::look::Look::from_file(&a.look.preset_text()).unwrap(),
+        a.look,
+        "a save writes the same effective values"
+    );
 }
 
 #[test]
@@ -6298,10 +6318,10 @@ fn a_file_that_is_not_a_look_changes_nothing() {
 #[test]
 fn the_look_file_dialog_gives_the_path_or_none_when_cancelled_or_too_long() {
     fake::reset();
-    assert_eq!(host::look_file_dialog(false), None, "cancelled");
+    assert_eq!(host::look_file_dialog(false, None), None, "cancelled");
     fake::with(|h| h.look_file = "C:/looks/warm.mdlook".into());
     assert_eq!(
-        host::look_file_dialog(true).as_deref(),
+        host::look_file_dialog(true, Some(std::path::Path::new("C:/looks"))).as_deref(),
         Some("C:/looks/warm.mdlook")
     );
     assert_eq!(
@@ -6309,7 +6329,11 @@ fn the_look_file_dialog_gives_the_path_or_none_when_cancelled_or_too_long() {
         vec!["look file dialog 0", "look file dialog 1"]
     );
     fake::with(|h| h.look_file = "x".repeat(32767 * 3 + 1));
-    assert_eq!(host::look_file_dialog(false), None, "longer than a path");
+    assert_eq!(
+        host::look_file_dialog(false, None),
+        None,
+        "longer than a path"
+    );
 }
 
 // ---- the seek bar's smooth progress (D-043) ----
@@ -7881,7 +7905,7 @@ fn mdplay_uses_swash_for_software_painted_text() {
 #[test]
 fn look_uses_the_form_edit_labels_for_the_row_and_picker_hex() {
     use mdshared_ui::textfield::{ContextAction, EditLabels};
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.choose(Choice::Look);
     a.paint();
     a.look_form
@@ -7910,7 +7934,7 @@ fn look_uses_the_form_edit_labels_for_the_row_and_picker_hex() {
 
 #[test]
 fn an_other_button_closes_the_look_edit_menu_and_keeps_the_form_open() {
-    let mut a = app();
+    let mut a = custom_accent_app();
     a.open_look();
     a.paint();
     let (x, _, y) = custom_field_points(&a);

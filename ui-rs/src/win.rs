@@ -979,40 +979,61 @@ fn cursor_change(
     (current != wanted && hit() == Some(HTCLIENT)).then_some(wanted)
 }
 
-/// A look file opened or saved (D-042): the dialog is modal and runs a message loop, so it is
-/// shown with no borrow of the app and with the mouse released. What fails is said in
-/// foobar2000's console; the look is left as it was.
+/// The host's modal file chooser runs without a borrow of the app.
 fn look_file(save: bool) {
     let hwnd = HWND_MAIN.get() as HWND;
     if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
         unsafe { ReleaseCapture() };
     }
-    let Some(path) = host::look_file_dialog(save) else {
+    let folder = with_app(|a| a.look_presets_folder()).flatten();
+    if save
+        && folder
+            .as_ref()
+            .is_some_and(|folder| std::fs::create_dir_all(folder).is_err())
+    {
+        with_app(|a| a.preset_error("Could not create the presets folder".into()));
+        return;
+    }
+    let initial = folder.as_deref().filter(|folder| folder.is_dir());
+    let Some(path) = host::look_file_dialog(save, initial) else {
         return;
     };
-    let path = std::path::PathBuf::from(path);
-    if save {
-        // The window went while the dialog was up: nothing is written over the file.
-        let Some(text) = with_app(|a| a.look_file_text()) else {
-            return;
-        };
-        if std::fs::write(&path, text).is_err() {
-            host::log(&format!(
-                "mdplay: could not save the look to {}",
-                path.display()
-            ));
+    let path = std::path::Path::new(&path);
+    with_app(|a| {
+        if a.look_dialog_open() && a.look_presets_folder() == folder {
+            if save {
+                a.save_look_path(path);
+            } else {
+                a.open_look_path(path);
+            }
         }
-    } else {
-        let Some(text) = crate::look::Look::read_file(&path) else {
-            host::log(&format!(
-                "mdplay: could not read a look from {} (unreadable, over 4 KiB or not UTF-8)",
-                path.display()
-            ));
-            return;
-        };
-        if with_app(|a| a.open_look_file(&text)) == Some(false) {
-            host::log(&format!("mdplay: {} is not a look file", path.display()));
-        }
+    });
+}
+
+fn open_look_presets_folder() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let Some(folder) = with_app(|a| a.look_presets_folder())
+        .flatten()
+        .filter(|p| p.is_dir())
+    else {
+        host::log("Save a preset to create the presets folder.");
+        return;
+    };
+    let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the path is NUL terminated and kept alive during the call.
+    let result = unsafe {
+        ShellExecuteW(
+            HWND_MAIN.get() as HWND,
+            std::ptr::null(),
+            path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        host::log("Could not open the presets folder.");
     }
 }
 
@@ -1268,6 +1289,7 @@ fn run_actions() {
                     }
                 }
                 Action::LookFile(save) => look_file(save),
+                Action::LookPresetsFolder => open_look_presets_folder(),
                 Action::LayoutFile(save) => layout_file(save),
                 Action::ArtView(v) => {
                     // foobar2000's viewer window opens: mdplay lets go of the mouse first (D-120).
