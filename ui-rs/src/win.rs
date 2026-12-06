@@ -133,10 +133,17 @@ thread_local! {
     static TEST_TIMER_FAIL: Cell<bool> = const { Cell::new(false) };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShutdownState {
+    Live,
+    Pending,
+    Running,
+    Done,
+}
+
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
-    static SHUTDOWN_PENDING: Cell<bool> = const { Cell::new(false) };
-    static SHUTTING_DOWN: Cell<bool> = const { Cell::new(false) };
+    static SHUTDOWN: Cell<ShutdownState> = const { Cell::new(ShutdownState::Live) };
     static HOOK: Cell<Option<HookProc>> = const { Cell::new(None) };
     static HWND_MAIN: Cell<isize> = const { Cell::new(0) };
     /// What minimize and close do and when the icon shows (D-110), as the look last said: read
@@ -1985,6 +1992,10 @@ fn install_startup_app(w: u32, h: u32, scale: f32) {
 }
 
 pub fn create(hook: Option<HookProc>) -> isize {
+    if SHUTDOWN.get() == ShutdownState::Running {
+        return 0;
+    }
+    SHUTDOWN.set(ShutdownState::Live);
     let entered = Instant::now();
     // The first text's font lookup on a worker, done by the first paint (D-046); `destroy`
     // joins it.
@@ -2053,7 +2064,7 @@ pub fn create(hook: Option<HookProc>) -> isize {
         let (w, h) = client_size(hwnd);
         let window_shown = Instant::now();
         install_startup_app(w, h, scale_of(hwnd));
-        if SHUTDOWN_PENDING.get() {
+        if SHUTDOWN.get() == ShutdownState::Pending {
             return 0;
         }
         let state_loaded = Instant::now();
@@ -2092,7 +2103,7 @@ pub fn create(hook: Option<HookProc>) -> isize {
         if taskbar != 0 {
             ChangeWindowMessageFilterEx(hwnd, taskbar, MSGFLT_ALLOW, std::ptr::null_mut());
         }
-        if SHUTDOWN_PENDING.get() {
+        if SHUTDOWN.get() == ShutdownState::Pending {
             0
         } else {
             HWND_MAIN.get()
@@ -2130,20 +2141,21 @@ fn set_caption(hwnd: HWND, dark: bool, bar: Rgb, text: Rgb) {
 }
 
 pub fn destroy() {
-    if SHUTTING_DOWN.get() {
+    if matches!(SHUTDOWN.get(), ShutdownState::Running | ShutdownState::Done) {
         return;
     }
     let Some(mut app) = APP.with(|slot| slot.try_borrow_mut().ok().map(|mut app| app.take()))
     else {
-        SHUTDOWN_PENDING.set(true);
+        SHUTDOWN.set(ShutdownState::Pending);
         return;
     };
-    SHUTDOWN_PENDING.set(false);
-    SHUTTING_DOWN.set(true);
+    SHUTDOWN.set(ShutdownState::Running);
     struct ResetShutdown;
     impl Drop for ResetShutdown {
         fn drop(&mut self) {
-            SHUTTING_DOWN.set(false);
+            if SHUTDOWN.get() == ShutdownState::Running {
+                SHUTDOWN.set(ShutdownState::Live);
+            }
         }
     }
     let _reset = ResetShutdown;
@@ -2190,11 +2202,12 @@ pub fn destroy() {
     PENDING_WINDOW.set(WindowChanges::EMPTY);
     HOOK.set(None);
     host::shutdown();
+    SHUTDOWN.set(ShutdownState::Done);
 }
 
 // Entry points retry after their work unwinds and any app borrow has been released.
 pub(crate) fn finish_deferred_shutdown() {
-    if SHUTDOWN_PENDING.get() && std::panic::catch_unwind(destroy).is_err() {
+    if SHUTDOWN.get() == ShutdownState::Pending && std::panic::catch_unwind(destroy).is_err() {
         host::log("mdplay: panic in deferred shutdown");
     }
 }
@@ -4371,6 +4384,19 @@ mod tests {
         sync_window();
         assert_eq!(theme_calls().len(), 1);
         assert!(PENDING_WINDOW.get() == WindowChanges::EMPTY);
+    }
+
+    #[test]
+    fn completed_shutdown_ignores_another_request() {
+        install_app();
+        crate::mdp_ui_shutdown();
+        assert!(APP.with(|a| a.borrow().is_none()));
+        let host_shutdowns =
+            || host::fake::with(|h| h.calls.iter().filter(|c| *c == "shutdown").count());
+        assert_eq!(host_shutdowns(), 1);
+
+        crate::mdp_ui_shutdown();
+        assert_eq!(host_shutdowns(), 1, "the shim shuts down once per init");
     }
 
     #[test]
