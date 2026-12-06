@@ -168,6 +168,7 @@ pub struct Hosted {
     failed: Vec<String>,
     next: u32,
     theme: Option<DuiTheme>,
+    theme_pending: bool,
     edit: Option<bool>,
     opaque: Option<bool>,
     /// Settings an imported layout file carries, by slot (D-102, D-106): handed to the shim when
@@ -376,11 +377,11 @@ impl Hosted {
         self.failed.clear();
     }
 
-    /// Tells the shim the theme, when it changed.
+    /// Tells the shim the theme and retains the last publication it acknowledged.
     pub fn set_theme(&mut self, t: DuiTheme) {
-        if self.theme != Some(t) {
+        self.theme_pending = self.theme != Some(t) && !host::dui_theme(t);
+        if !self.theme_pending {
             self.theme = Some(t);
-            host::dui_theme(t);
         }
     }
 
@@ -456,6 +457,9 @@ pub fn tab_title(h: &Hosted, tab: &Tab) -> String {
 impl super::App {
     /// Brings what is hosted in line with the layout as it is drawn now (after each frame).
     pub fn dui_sync(&mut self) {
+        if self.dui.theme_pending {
+            self.send_theme();
+        }
         // No hosted slot and nothing held: nothing more to do, not even a solve.
         if !self.dui.any() && !has_slot(self.lay.root()) {
             return;

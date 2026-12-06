@@ -202,7 +202,7 @@ unsafe extern "C" {
         dark: i32,
         font_px: i32,
         compact_font_px: i32,
-    );
+    ) -> i32;
     fn mdp_host_dui_edit_mode(on: i32);
     fn mdp_host_dui_opaque(on: i32);
     fn mdp_host_dui_owns(wnd: usize) -> i32;
@@ -558,7 +558,7 @@ pub struct DuiTheme {
     pub compact_font_px: i32,
 }
 
-pub fn dui_theme(t: DuiTheme) {
+pub fn dui_theme(t: DuiTheme) -> bool {
     unsafe {
         mdp_host_dui_theme(
             t.text,
@@ -568,7 +568,7 @@ pub fn dui_theme(t: DuiTheme) {
             t.dark as i32,
             t.font_px,
             t.compact_font_px,
-        )
+        ) != 0
     }
 }
 
@@ -1858,6 +1858,7 @@ pub mod fake {
         /// The hosted instances the fake holds: handle and GUID.
         pub dui_live: Vec<(u32, String)>,
         pub on_dui_theme: Option<fn()>,
+        pub fail_dui_theme_once: bool,
         /// The elements' saved settings: GUID, instance, bytes (D-102).
         pub dui_configs: Vec<(String, u32, Vec<u8>)>,
         /// What each live instance holds now, as the shim's elements do (D-106): handle,
@@ -3649,16 +3650,20 @@ pub mod fake {
         dark: i32,
         font_px: i32,
         compact_font_px: i32,
-    ) {
-        let callback = with(|h| {
+    ) -> i32 {
+        let (callback, failed) = with(|h| {
             h.calls.push(format!(
                 "dui_theme {text:06x} {back:06x} {highlight:06x} {selection:06x} {dark} {font_px} {compact_font_px}"
             ));
-            h.on_dui_theme.take()
+            (
+                h.on_dui_theme.take(),
+                std::mem::take(&mut h.fail_dui_theme_once),
+            )
         });
         if let Some(callback) = callback {
             callback();
         }
+        i32::from(!failed)
     }
     pub unsafe fn mdp_host_dui_edit_mode(on: i32) {
         with(|h| h.calls.push(format!("dui_edit {on}")));

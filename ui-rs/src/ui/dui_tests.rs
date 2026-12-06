@@ -541,6 +541,27 @@ fn the_theme_goes_to_the_shim_once_and_again_only_when_it_changes() {
 }
 
 #[test]
+fn a_failed_theme_is_retried_on_the_next_host_sync() {
+    let mut a = hosting(console_layout());
+    dui_calls();
+    fake::with(|h| h.fail_dui_theme_once = true);
+    let themes = || {
+        dui_calls()
+            .into_iter()
+            .filter(|c| c.starts_with("dui_theme "))
+            .collect::<Vec<_>>()
+    };
+    a.resize(1100, 700, 2.0);
+    let failed = themes();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].ends_with(" 26 24"));
+    a.dui_sync();
+    assert_eq!(themes(), failed, "retry the unpublished theme");
+    a.dui_sync();
+    assert!(themes().is_empty(), "cache the acknowledged theme");
+}
+
+#[test]
 fn hosted_elements_receive_the_current_look_in_light_and_dark() {
     let mut a = hosting(peak_layout());
     dui_calls();

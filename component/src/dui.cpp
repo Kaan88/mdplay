@@ -529,7 +529,7 @@ void mdp_host_dui_destroy_all(void) { MDP_TRY
 MDP_CATCH_VOID
 }
 
-void mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
+int32_t mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
                         int32_t dark, int32_t font_px, int32_t compact_font_px) { MDP_TRY
 	dui_theme t;
 	t.text = colorref(text);
@@ -540,7 +540,8 @@ void mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32
 	t.px = font_px > 0 && font_px < 200 ? font_px : 0;
 	t.compact_px = compact_font_px > 0 && compact_font_px < 200 ? compact_font_px : 0;
 	g_appearance.publish(t, listeners(), prepare_element_notifications());
-MDP_CATCH_VOID
+	return 1;
+MDP_CATCH(0)
 }
 
 void mdp_host_dui_edit_mode(int32_t on) { MDP_TRY

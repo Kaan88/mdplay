@@ -427,8 +427,8 @@ void    mdp_host_dui_destroy(uint32_t handle);
 // Every hosted element saved and destroyed (before mdplay's window goes).
 void    mdp_host_dui_destroy_all(void);
 // The colours (0xRRGGBB), dark flag and font sizes (device pixels) reported to foobar2000.
-// Tabs and the status bar use the compact size. A change is passed on to each instance.
-void    mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
+// Tabs and the status bar use the compact size. Returns 1 when the theme is published, 0 to retry.
+int32_t mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
                            int32_t dark, int32_t font_px, int32_t compact_font_px);
 // Layout Editing Mode on (1) or off (0): what an element's is_edit_mode_enabled answers.
 void    mdp_host_dui_edit_mode(int32_t on);
