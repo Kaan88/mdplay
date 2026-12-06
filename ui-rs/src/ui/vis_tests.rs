@@ -366,6 +366,32 @@ fn the_form_accepts_the_one_percent_frequency_boundary() {
 }
 
 #[test]
+fn decimal_minimum_spans_are_accepted_by_the_form() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (id, text) in [
+        (crate::look::ID_VIS_LOW, "30"),
+        (crate::look::ID_VIS_HIGH, "30.3"),
+        (crate::look::ID_VIS_CEILING, "-0.3"),
+        (crate::look::ID_VIS_FLOOR, "-1.3"),
+    ] {
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.key_down(0x41, ctrl);
+        for ch in text.chars() {
+            a.char_in(ch);
+        }
+    }
+    let saved = crate::look::Look::parse(&host::look_get()).vis;
+    assert_eq!((saved.lo_hz, saved.hi_hz), (30.0, 30.3));
+    assert_eq!((saved.floor_db, saved.top_db), (-1.3, -0.3));
+}
+
+#[test]
 fn frequency_change_discards_spectrogram_history_and_pending_columns() {
     let mut a = playing(spectrum_layout());
     a.look.vis.mode = crate::spectrum::settings::Mode::Spectrogram;

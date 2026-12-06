@@ -2,6 +2,17 @@ use super::*;
 use crate::look::Look;
 
 #[test]
+fn exact_decimal_minimum_spans_survive_look_loading() {
+    let look =
+        Look::parse("mdplay-look 1\nvis-hz 30..30.3\nvis-db -1.3..-0.3\nvis-spec-db -1.3..-0.3\n");
+    assert_eq!((look.vis.lo_hz, look.vis.hi_hz), (30.0, 30.3));
+    assert_eq!((look.vis.floor_db, look.vis.top_db), (-1.3, -0.3));
+    assert_eq!((look.vis.spec_floor_db, look.vis.spec_top_db), (-1.3, -0.3));
+    let bad = Look::parse("mdplay-look 1\nvis-hz 30..30.2999\nvis-db -1.3..-0.3001\n");
+    assert_eq!(bad.vis, VisSettings::default());
+}
+
+#[test]
 fn ranges_below_binary_exact_minimum_spans_are_rejected_on_load() {
     let l = Look::parse(
         "mdplay-look 1\nvis-hz 999.99994..1000.00006\nvis-db -1e-40..0\nvis-spec-db -1e-40..0\n",

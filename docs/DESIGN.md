@@ -1680,8 +1680,9 @@ the old columns before drawing them under the new axis.
 
 The minimum spans supersede D-223's acceptance of arbitrarily narrow ranges.
 The form and Look reader reject frequency ranges whose high/low ratio is less
-than 1%, and level ranges narrower than 1 dB. The comparison uses f64 and
-leaves enough span for the f32 renderer; rejected drafts show
+than 1%, and level ranges narrower than 1 dB. The comparison uses the typed
+f64 values with a small tolerance before storing f32, and leaves enough span
+for the renderer; rejected drafts show
 the required minimum. An older, narrower range is ignored; the last accepted
 pair (or its default) remains in force.
 
