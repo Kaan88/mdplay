@@ -3,7 +3,7 @@
 `mdplay-look` includes main at `28eacc9`, including the tap fix at `cdfde59` and Soft motion.
 The x64 UI paints in Rust with Swash and presents through GDI. The C++ shim delegates playback,
 DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to foobar2000.
-The published toolkit pin is `487c9bf8`. Look builds use the local toolkit revision `7d4b9d4d`.
+Both Rust workspaces pin the published toolkit revision `7d4b9d4d`.
 See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
