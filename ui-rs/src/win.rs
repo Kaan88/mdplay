@@ -1964,22 +1964,28 @@ pub fn ready() {
         || unsafe {
             UpdateWindow(hwnd);
         },
-        || {
-            let from = host::timing_on().then(Instant::now);
-            unsafe { windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1) };
-            let result = register_drop_target(hwnd);
-            if let Some(from) = from {
-                let outcome = match result {
-                    Ok(()) => "registered".to_owned(),
-                    Err((api, hr)) => format!("failed {api} 0x{hr:08x}"),
-                };
-                host::timing(&format!(
-                    "mdplay: startup drop {:.2} ms {outcome}",
-                    from.elapsed().as_secs_f64() * 1000.0
-                ));
-            }
-        },
+        || setup_drops(hwnd, host::timing_on(), register_drop_target),
     );
+}
+
+fn setup_drops(
+    hwnd: HWND,
+    timed: bool,
+    register: impl FnOnce(HWND) -> Result<(), (&'static str, HRESULT)>,
+) {
+    let from = timed.then(Instant::now);
+    unsafe { windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1) };
+    let result = register(hwnd);
+    if let Some(from) = from {
+        let outcome = match result {
+            Ok(()) => "registered".to_owned(),
+            Err((api, hr)) => format!("failed {api} 0x{hr:08x}"),
+        };
+        host::timing(&format!(
+            "mdplay: startup drop {:.2} ms {outcome}",
+            from.elapsed().as_secs_f64() * 1000.0
+        ));
+    }
 }
 
 fn present_then_register(visible: bool, present: impl FnOnce(), register: impl FnOnce()) {
@@ -1995,15 +2001,26 @@ pub fn host_initialized() {
     let hwnd = HWND_MAIN.get() as HWND;
     if hwnd.is_null() {
         HOSTED_READY.set(true);
-    } else {
-        unsafe { PostMessageW(hwnd, WM_HOST_INITIALIZED, 0, 0) };
+    } else if unsafe { PostMessageW(hwnd, WM_HOST_INITIALIZED, 0, 0) } == 0 {
+        HOSTED_READY.set(true);
+        request_hosted_paint(hwnd);
     }
 }
 
-fn sync_hosted(sync: impl FnOnce()) {
-    if HOSTED_READY.get() {
-        sync();
+// Invalidation queues the work without borrowing App or entering an element's code.
+// The ordinary paint path already retains a missed paint across a nested message pump.
+fn request_hosted_paint(hwnd: HWND) {
+    #[cfg(test)]
+    if hwnd == HWND_MESSAGE {
+        HOSTED_PAINT_REQUESTED.set(true);
+        return;
     }
+    unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static HOSTED_PAINT_REQUESTED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The title bar tinted to the toolbar, dark or light (Windows 11 honours the caption colours;
@@ -2606,18 +2623,24 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // The hosted elements follow the frame just drawn (D-039), after the paint. The app is
             // borrowed meanwhile: a message an element sends to this window from inside a call is
             // passed over as any re-entrant one is, and its activation is posted, not sent.
-            sync_hosted(|| {
+            if HOSTED_READY.get() {
                 with_app(|a| a.dui_sync());
-            });
+            }
             sync_window();
             Some(0)
         }
         WM_HOST_INITIALIZED => {
             HOSTED_READY.set(true);
-            if is_visible() {
-                with_app(|a| a.dui_sync());
-                sync_window();
+            if with_app(|app| {
+                if is_visible() {
+                    app.dui_sync();
+                }
+            })
+            .is_none()
+            {
+                request_hosted_paint(hwnd);
             }
+            sync_window();
             Some(0)
         }
         // A press in a hosted element's window: mdplay's popups close as for a press outside them.
@@ -3437,16 +3460,94 @@ mod tests {
         }
     }
 
-    #[test]
-    fn early_paints_wait_for_the_host_before_syncing_elements() {
-        let calls = Cell::new(0);
-        let sync = || calls.set(calls.get() + 1);
+    // HWND_MESSAGE is a pseudo-handle, never a desktop window. Only the native
+    // invalidation is recorded. Dispatch, the gate, App and its fake host are real.
+    fn hosted_fixture() {
+        host::fake::reset();
+        let guid = "5b652d25-ce44-4737-99bb-a3cf2aeb35cc";
+        host::fake::with(|h| {
+            h.dui
+                .push((guid.into(), "Console".into(), "Utility".into()));
+            h.layout = format!("(mdplay-layout 1 (slot dui.{guid}))");
+        });
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 320, 200)));
         HOSTED_READY.set(false);
-        sync_hosted(sync);
-        assert_eq!(calls.get(), 0);
+        HOSTED_PAINT_REQUESTED.set(false);
+    }
+
+    fn hosted_count() -> usize {
+        host::fake::with(|h| h.dui_live.len())
+    }
+
+    fn dispatch_requested_paint() {
+        assert!(HOSTED_PAINT_REQUESTED.take(), "a paint was requested");
+        handle(HWND_MESSAGE, WM_PAINT, 0, 0);
+    }
+
+    #[test]
+    fn startup_paint_waits_then_creates_the_hosted_child() {
+        hosted_fixture();
+        handle(HWND_MESSAGE, WM_PAINT, 0, 0);
+        assert_eq!(
+            hosted_count(),
+            0,
+            "early paint must leave the child uncreated"
+        );
+        handle(HWND_MESSAGE, WM_HOST_INITIALIZED, 0, 0);
+        // The window was hidden at readiness. Showing it dispatches an ordinary paint.
+        handle(HWND_MESSAGE, WM_PAINT, 0, 0);
+        assert_eq!(
+            hosted_count(),
+            1,
+            "the posted readiness opens the paint gate"
+        );
+    }
+
+    #[test]
+    fn startup_readiness_while_borrowed_requests_a_later_paint() {
+        hosted_fixture();
+        APP.with(|app| {
+            let _held = app.borrow_mut();
+            handle(HWND_MESSAGE, WM_HOST_INITIALIZED, 0, 0);
+        });
+        dispatch_requested_paint();
+        assert_eq!(hosted_count(), 1);
+    }
+
+    #[test]
+    fn startup_refused_post_wakes_hosted_paint() {
+        hosted_fixture();
+        // A pseudo-handle cannot receive a posted message. Exercise the real Win32 refusal.
+        HWND_MAIN.set(HWND_MESSAGE as isize);
         host_initialized();
-        sync_hosted(sync);
-        assert_eq!(calls.get(), 1);
+        HWND_MAIN.set(0);
+        dispatch_requested_paint();
+        assert_eq!(hosted_count(), 1);
+    }
+
+    #[test]
+    fn startup_drop_trace_reports_the_actual_api_result() {
+        for (result, expected) in [
+            (Ok(()), "registered"),
+            (
+                Err(("OleInitialize", 0x80010106u32 as i32)),
+                "failed OleInitialize 0x80010106",
+            ),
+            (
+                Err(("RegisterDragDrop", E_FAIL)),
+                "failed RegisterDragDrop 0x80004005",
+            ),
+        ] {
+            host::fake::reset();
+            setup_drops(HWND_MESSAGE, true, |_| result);
+            host::fake::with(|h| {
+                assert_eq!(h.calls.len(), 1);
+                let trace = h.calls[0].strip_prefix("mdplay: startup drop ").unwrap();
+                let (ms, outcome) = trace.split_once(" ms ").unwrap();
+                assert!(ms.parse::<f64>().unwrap() >= 0.0);
+                assert_eq!(outcome, expected);
+            });
+        }
     }
 
     #[test]

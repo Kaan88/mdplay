@@ -3815,7 +3815,12 @@ pub mod fake {
             .into_owned();
         with(|h| h.calls.push(format!("log {t}")));
     }
-    pub unsafe fn mdp_host_timing(_text: *const c_char) {}
+    pub unsafe fn mdp_host_timing(text: *const c_char) {
+        let trace = unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned();
+        with(|h| h.calls.push(trace));
+    }
 }
 
 #[cfg(test)]
