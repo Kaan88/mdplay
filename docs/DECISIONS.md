@@ -4471,3 +4471,9 @@ host sync. Revisit if the shim no longer needs to allocate notification state.
 The completed state lasts until the next initialization. When the host's
 creation hook shuts down before Win32 returns a window handle, initialization
 destroys the returned window and reports cancellation before installing the app.
+
+### D-212 follow-up on modal forms
+
+The whole-window backdrop keys a hidden hosted pane as an ordinary pane. Use
+the same modal-form check for the backdrop and hosted child visibility so that
+opening Custom grouping or Look restores the material through the card.

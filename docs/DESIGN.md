@@ -1642,12 +1642,13 @@ destroys what is no longer wanted, skips failed slots, creates what is new and c
 meanwhile is asked for again) returns at once, before any solve, when the tree has no hosted slot
 (`has_slot`) and nothing is live or failed. A square hosted pane reserves two device pixels at
 each snapped edge for the hairline and the page colour the element is offered (D-210).
-The Cards clearance fits inside the antialiased border. Whole-window Mica and Acrylic
-keep the hosted surround opaque (D-212). The Look toggle restores the previous square-pane surround
-and still reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
+The Cards clearance fits inside the antialiased border. Whole-window Mica and Acrylic keep the
+surround of a visible hosted child opaque (D-212). The Look toggle restores the previous
+square-pane surround and reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
 window, and each component paints its own client area and controls. Failed and hidden elements
-use the normal placeholder. `dui_sync` hides the children in Layout Editing Mode and under
-the Look dialog. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
+use the normal placeholder. `dui_sync` hides the children in Layout Editing Mode and under modal
+forms such as Look and Custom grouping. The backdrop uses the same modal-form check and keys
+the hidden child's pane normally. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
 layout menu's levels, the open menu's outline around its control (`moving.drawn`), a menu still
 fading out (`ghost_at`) and the palette with its shadow. `child_pressed` (`WM_PARENTNOTIFY` for a button press) closes the
 popups as a press outside them does. `dui_activate` brings the element's tab to the front

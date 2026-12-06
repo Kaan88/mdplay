@@ -37,6 +37,7 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   windows (D-210 to D-214). Startup preserves the early maximize state. If a
   hosted callback requests shutdown during an app borrow, teardown waits for
   its release. Failed theme and edit-mode publications can retry (D-215 to D-219).
+  Modal forms hide the children and restore backdrop through their panes (D-212).
 - The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
   repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
   changes. Wheel or keyboard navigation disarms the repeat. A row update
@@ -71,11 +72,13 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-With main `5324bb9`, formatting, release Clippy, 1,480 UI and 385 mockup
+With main `5324bb9`, formatting, release Clippy, 1,481 UI and 385 mockup
 tests, the native shim tests, release package and DLL import check passed.
-The repeated-shutdown and creation-hook cancellation tests failed with their
-fixes reverted. Of 303 shots, 286 match main byte for byte, 12 reflect the
-longer Look form, and five show hosted surrounds. Paused CPU was unmeasured.
+The modal Mica test fails at alpha `FF` instead of `CF` with its fix reverted.
+Reverting `fd8c242` leaves a real HWND alive after the creation-hook test.
+Of 304 shots, 286 match main byte for byte, 12 reflect the longer Look form,
+and six show hosted surrounds, including Custom grouping over Mica.
+Paused CPU was unmeasured.
 
 The grouping branch's native starts through first paint took
 129.70–175.95 ms before and 117.14–164.36 ms after grouping. Stopped private
