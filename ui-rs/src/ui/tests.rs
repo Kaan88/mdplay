@@ -8195,6 +8195,30 @@ fn playback_ticks_reuse_the_selection_snapshot_for_a_50000_track_fold() {
 }
 
 #[test]
+fn the_next_reload_retries_a_failed_selection_snapshot_for_a_folded_header() {
+    let mut a = app();
+    grouped_playlist(4, 4);
+    a.refresh();
+    fold_album_by_click(&mut a, 0);
+    fake::with(|h| {
+        h.pl_selected[2] = true;
+        h.pl_focus = 2;
+        h.pl_sel_fails = true;
+        h.calls.clear();
+    });
+    a.event(host::EV_SELECTION, 0.0);
+    assert_eq!(calls_of("pl_sel_mask"), ["pl_sel_mask"]);
+    assert!(!a.playlist.is_sole_selection(2));
+
+    fake::with(|h| h.pl_sel_fails = false);
+    a.event(host::EV_TIME, 1.0);
+    assert_eq!(calls_of("pl_sel_mask"), ["pl_sel_mask", "pl_sel_mask"]);
+    assert!(a.playlist.is_sole_selection(2));
+    a.event(host::EV_TIME, 2.0);
+    assert_eq!(calls_of("pl_sel_mask"), ["pl_sel_mask", "pl_sel_mask"]);
+}
+
+#[test]
 fn repeated_end_leaves_the_sole_selected_folded_stop_alone() {
     let mut a = app();
     grouped_playlist(16, 4);

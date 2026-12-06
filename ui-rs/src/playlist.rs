@@ -886,13 +886,15 @@ impl Playlist {
         };
         let mut fresh = false;
         if !new_folds.is_empty() {
-            let mask = self.fold_mask.get_or_insert_with(|| {
-                FoldSelection::new(host::pl_selection_mask(self.count).unwrap_or_default())
-            });
-            for (header, first, count) in new_folds {
-                let selected = selection_in(&mask.words, first, count);
-                self.selected_folds.insert(header, selected);
-                fresh |= selected;
+            if self.fold_mask.is_none() {
+                self.fold_mask = host::pl_selection_mask(self.count).map(FoldSelection::new);
+            }
+            if let Some(mask) = &self.fold_mask {
+                for (header, first, count) in new_folds {
+                    let selected = selection_in(&mask.words, first, count);
+                    self.selected_folds.insert(header, selected);
+                    fresh |= selected;
+                }
             }
         }
         let keyed = self.spec.as_ref().is_some_and(GroupSpec::cover_keyed);
