@@ -1546,6 +1546,8 @@ struct art_request {
 	bool retried = false;
 	uint64_t token = 0;
 	fb2k::objRef timer; // delivery watchdog while dispatched, or the delayed startup reread
+	std::weak_ptr<art_reply> delivery;
+	bool abandoned() const { return token && !timer.is_valid() && delivery.expired(); }
 };
 
 struct art_t {
@@ -1633,7 +1635,7 @@ static void art_complete(int32_t id, uint64_t token, art_reply* reply) {
 	} else if (reply && reply->missing) {
 		g_art.results.none(id);
 	} else {
-		g_art.results.forget(id);
+		g_art.results.failed(id);
 	}
 	mdp_ui_event(MDP_EV_ART, reply && (reply->ok || reply->missing) ? 0 : MDP_EV_ART_RETRYABLE);
 	art_start();
@@ -1655,8 +1657,12 @@ static void art_start() {
 	g_art.active = id;
 	try {
 		auto reply = std::make_shared<art_reply>();
-		request.timer = art_timer(60.0, [id, token, delivery = std::weak_ptr(reply)] {
-			if (!delivery.expired()) return;
+		request.delivery = reply;
+		request.timer = art_timer(60.0, [id, token] {
+			auto it = g_art.requests.find(id);
+			if (it == g_art.requests.end() || it->second.token != token) return;
+			auto timer = std::move(it->second.timer);
+			if (!it->second.delivery.expired()) return;
 			mdplay_timing("mdplay timing: art expired id %d queue %zu", id, g_art.queue.size());
 			art_complete(id, token, nullptr);
 		});
@@ -1693,6 +1699,9 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 	bool aborted = false;
 	const auto t0 = std::chrono::steady_clock::now();
 	try {
+		// The core signals this before waiting for splitTask's lifetime reference.
+		fb2k::abort_notify shutdown(fb2k::mainAborter(), [&abort] { abort->abort(); });
+		abort->check();
 		std::vector<uint8_t> bytes;
 		std::vector<uint8_t> out;
 		int32_t w = 0, h = 0, found = -1;
@@ -1790,9 +1799,13 @@ static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size,
 	// A component-owned Spotify URI can have an extractor before the SDK recognizes a
 	// filesystem for it. In that case ask only the registered owner, never folder fallbacks.
 	const bool direct = filesystem::g_is_remote_or_unrecognized(h->get_path());
-	if (direct && !std::string_view(h->get_path()).starts_with("spotify:track:")) return 0;
 	const int32_t id = g_art.results.next_id(g_art.last_id);
 	g_art.last_id = id;
+	if (direct && !std::string_view(h->get_path()).starts_with("spotify:track:")) {
+		g_art.results.none(id);
+		mdp_ui_event(MDP_EV_ART, 0);
+		return id;
+	}
 	g_art.results.running(id);
 	if (kinds.empty()) kinds.push_back(MDP_ART_FRONT);
 	g_art.requests.emplace(id, art_request{h, size, std::move(kinds), direct});
@@ -1800,6 +1813,12 @@ static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size,
 	mdplay_timing("mdplay timing: art request sent id %d queue %zu tick %llu", id, g_art.queue.size(), GetTickCount64());
 	art_start();
 	return id;
+}
+
+// A reply dropped after the one-shot watchdog is discovered on demand.
+static void art_check_delivery(int32_t id) {
+	auto it = g_art.requests.find(id);
+	if (it != g_art.requests.end() && it->second.abandoned()) art_complete(id, it->second.token, nullptr);
 }
 
 } // extern "C++"
@@ -1875,14 +1894,21 @@ MDP_CATCH(0)
 }
 int32_t mdp_host_art_take(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h) { MDP_TRY
 	if (!rgba || !w || !h || cap <= 0) return -1;
+	art_check_delivery(id);
 	return g_art.results.take(id, rgba, static_cast<size_t>(cap), w, h);
 MDP_CATCH(-1)
 }
 int32_t mdp_host_art_take_kind(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h,
 	int32_t* kind) { MDP_TRY
 	if (!rgba || !w || !h || !kind || cap <= 0) return -1;
+	art_check_delivery(id);
 	return g_art.results.take(id, rgba, static_cast<size_t>(cap), w, h, kind);
 MDP_CATCH(-1)
+}
+int32_t mdp_host_art_has_abandoned(void) { MDP_TRY
+	return std::any_of(g_art.requests.begin(), g_art.requests.end(),
+		[](auto const& entry) { return entry.second.abandoned(); });
+MDP_CATCH(0)
 }
 void mdp_host_art_cancel_all(void) { MDP_TRY
 	// Include detached requests whose extractors are still running.
@@ -1900,7 +1926,10 @@ MDP_CATCH_VOID
 void mdp_host_cmd(int32_t cmd) { MDP_TRY
 	switch (cmd) {
 	case MDP_CMD_PREFERENCES: standard_commands::main_preferences(); break;
-	case MDP_CMD_EXIT: standard_commands::main_exit(); break;
+	case MDP_CMD_EXIT:
+		mdp_host_art_cancel_all();
+		standard_commands::main_exit();
+		break;
 	case MDP_CMD_SWITCH_DEFAULT_UI:
 		// The core exposes no API to change the user interface module; the choice lives in
 		// Preferences > Display > User interface module, so open that page.
@@ -2166,12 +2195,11 @@ void mdp_host_log(const char* text) { MDP_TRY console::info(text); MDP_CATCH_VOI
 void mdp_host_timing(const char* text) { MDP_TRY if (text) mdplay_timing("%s", text); MDP_CATCH_VOID
 }
 void mdp_host_shutdown(void) { MDP_TRY
+	mdp_host_art_cancel_all();
 	// A posted completion then finds a newer generation and does nothing, and a running build is
 	// aborted so foobar2000's shutdown does not wait on it.
 	groups_invalidate(false);
 	g_status_totals.shutdown();
-	// Release all art timers and ids. A worker still inside third-party code owns its abort.
-	mdp_host_art_cancel_all();
 	// The menu's manager is released here too (a release is main-thread only), so no path leaves a
 	// service reference to static destruction.
 	ctx_release();
@@ -2321,8 +2349,8 @@ namespace {
 		void on_quit() override {
 			// The menu's manager is released on this thread too, when the UI shut down first or not
 			// at all; the earlier release leaves nothing here. Nothing may unwind out of a callback.
-			try { ctx_release(); } catch (...) {}
 			try { mdp_host_art_cancel_all(); } catch (...) {}
+			try { ctx_release(); } catch (...) {}
 			g_watches.reset();
 		}
 	};

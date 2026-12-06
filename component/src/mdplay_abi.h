@@ -498,7 +498,8 @@ void    mdp_host_vis_close(void);
 
 // Main thread. Queue a fetch of the front cover of item `item` of the active playlist, to be
 // fitted inside a `size` x `size` square (1..MDP_ART_SIZE_MAX). Returns the job's id (> 0), or 0
-// for an invalid item, size or unsupported remote path. The newest eligible job runs first.
+// for an invalid item or size. Unsupported remote paths return an ID with an immediate no-art
+// answer. The newest eligible job runs first.
 int32_t mdp_host_art_request(int32_t item, int32_t size);
 
 // Main thread. The same job for a track rather than a playlist item (the Album art and Now playing
@@ -531,10 +532,12 @@ int32_t mdp_host_art_view_item(int32_t item, int32_t kind);
 // Main thread. A finished job's result, then forgotten. 1: the thumbnail, `*w` x `*h` (each 1..size,
 // at least one of them == size unless the picture is smaller), RGBA straight alpha, rows packed
 // (stride w*4), copied into `rgba` (cap bytes, at least size*size*4). 0: source confirmed no art.
-// -1: unknown id (failed, abandoned, dropped, cancelled or already taken). A later load can ask
-// again. -2: not finished yet. -3: cap too small (result kept).
+// -1: unknown id (dropped, cancelled or already taken). -2: not finished yet.
+// -3: cap too small (result kept). -4: failed or abandoned (retry on a real view change).
 int32_t mdp_host_art_take(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h);
 
+// Main thread. Whether a reply was lost after its watchdog fired. Checked on a view change.
+int32_t mdp_host_art_has_abandoned(void);
 // Main thread. Signal every live worker to abort and discard all requests, timers and results.
 // Called by the UI on shutdown of the window and by the shim in shutdown/on_quit.
 void    mdp_host_art_cancel_all(void);

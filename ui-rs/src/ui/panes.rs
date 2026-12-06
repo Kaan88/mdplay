@@ -190,6 +190,7 @@ impl Job {
 /// last answered and for which track, and the jobs on their way.
 #[derive(Default)]
 pub struct TrackArt {
+    failed_size: Option<u32>,
     /// The track it is about now; None when there is none (stopped, nothing focused).
     key: Option<String>,
     /// The last answer: the track it was for, and its cover or None for "no art".
@@ -228,6 +229,9 @@ impl TrackArt {
     /// The track it is about from now on. The cover held stays until the new one's answer comes
     /// (drawn meanwhile only for a track of the same album); with no track it is let go.
     pub fn set_key(&mut self, key: Option<String>) {
+        if self.key != key {
+            self.failed_size = None;
+        }
         if key.is_none() {
             self.held = None;
             self.held_size = 0;
@@ -238,6 +242,7 @@ impl TrackArt {
     /// The next `ask` asks again for the track held: a cover changed on disk shows (D-077).
     /// A job for the track already on its way is that fresh answer, so nothing more is asked.
     pub fn reread(&mut self) {
+        self.failed_size = None;
         let key = self.key.as_deref();
         if !self.pending.iter().any(|j| Some(j.key.as_str()) == key) {
             self.reread = true;
@@ -247,6 +252,9 @@ impl TrackArt {
     /// The kind of picture wanted from now on (D-120). The picture held stays until the new
     /// kind's answer comes, so a change does not flash an empty square.
     pub fn set_kind(&mut self, kind: ArtKind) {
+        if self.kind != kind {
+            self.failed_size = None;
+        }
         self.kind = kind;
     }
 
@@ -273,6 +281,7 @@ impl TrackArt {
             return false;
         }
         self.cycle = Some(step.signum());
+        self.failed_size = None;
         true
     }
 
@@ -311,6 +320,9 @@ impl TrackArt {
             return false;
         };
         let size = size.clamp(1, host::ART_SIZE_MAX);
+        if self.failed_size == Some(size) {
+            return false;
+        }
         // A cycle on its way answers whatever is asked now (D-120).
         if self
             .pending
@@ -496,6 +508,9 @@ impl TrackArt {
                 // One the shim lost: asked again if still wanted. A cycle's is asked again by
                 // the next `ask` (D-120), unless another click asked one meanwhile.
                 _ => {
+                    if taken == Taken::Failed {
+                        self.failed_size = Some(size);
+                    }
                     self.reread |= reread && current && wanted;
                     if step != 0 && wanted && self.cycle.is_none() {
                         self.cycle = Some(step);
@@ -909,6 +924,18 @@ impl App {
         self.panes.now_art.reread();
     }
 
+    pub(super) fn retry_failed_art(&mut self) {
+        // Also drain deliveries abandoned after their one-shot watchdog.
+        if host::art_has_abandoned() {
+            self.dirty |= self.panes_art_finished();
+            self.dirty |= self.playlist.art_finished(self.playlist_rect());
+        }
+        self.playlist.retry_failed_art();
+        self.panes.playing.failed_size = None;
+        self.panes.focus.failed_size = None;
+        self.panes.now_art.failed_size = None;
+    }
+
     /// The window gained or lost the keyboard (`WM_ACTIVATE`): the backdrop's focus, and every
     /// cover on screen read again, the panes' and the art column's, so one changed on disk while
     /// mdplay was in the background shows now (D-077). Not the window's first report (its
@@ -927,15 +954,18 @@ impl App {
             return;
         }
         let away = self.panes.away_since.take();
+        if gained && away.is_some() {
+            self.retry_failed_art();
+        }
         let long = away.is_some_and(|t| now.saturating_duration_since(t) >= AWAY_REREAD);
         if gained && long {
             self.panes.playing.reread();
             self.panes.now_art.reread();
             self.panes.focus.reread();
             self.playlist.art_reread();
-            if self.reload_playlist() {
-                self.dirty = true;
-            }
+        }
+        if gained && away.is_some() && self.reload_playlist() {
+            self.dirty = true;
         }
     }
 

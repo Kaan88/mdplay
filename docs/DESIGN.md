@@ -1382,7 +1382,8 @@ DPI change) makes the next load ask again at the new size; what is held draws sc
 
 **The shim's job.** Local paths use `album_art_manager_v2`. For a `spotify:track:` URI
 that the filesystem reports as remote or unknown, the shim asks the registered extractor
-directly. Other remote or unrecognized paths are declined before dispatch (D-079, D-021.2).
+directly. Other remote or unrecognized paths receive an immediate no-art ID without opening
+an extractor. The column caches that answer and both art panes show their usual note (D-021.3).
 
 The queue holds 16 waiting IDs and favours the newest eligible request. Each worker owns
 an abort callback. After three seconds the foreground slot becomes available and its
@@ -1390,10 +1391,11 @@ original request remains pending. Up to three workers can be live, with at most 
 one path and at most two for Spotify tracks combined. A request that cannot acquire a
 lease stays queued. Even a cancelled worker wakes the queue when it finishes.
 
-The main thread installs results by request ID and attempt token. A 60-second SDK timer
-holds a weak reference to the reply. As long as the worker or a queued delivery owns it,
-the request stays valid. An abandoned reply, extractor error or unusable image forgets
-the ID. All art timers share the D-007 exception guard. A pane accepting a newer answer
+The main thread installs results by request ID and attempt token. A one-shot 60-second SDK
+timer checks a weak reference to the reply. As long as the worker or a queued delivery owns
+it, the request stays valid. Subsequent result reads can detect a later abandoned reply.
+Abandonment, extractor errors and unusable images return a retryable failure. All art timers
+share the D-007 exception guard. A pane accepting a newer answer
 discards older outstanding answers for that track. Only a real not-found for every
 requested kind can install Missing. A real startup miss can
 receive one delayed reread. The worker opens the extractor for the item,
@@ -1401,11 +1403,13 @@ queries `cover_front` under an abort, and hands the bytes to the Rust export `md
 which runs on that thread, touches nothing of the app, and is under `catch_unwind`. The result is
 moved to the main thread with `fb2k::inMainThread` and stored by ID. `MDP_EV_ART` normally
 refreshes the view. For a retryable failure its distinct latched value drains pending results
-without starting a new load. An independent view change can ask again.
+without starting a new load. The column and panes remember failed lookups across playback
+ticks. A change of scroll position, size, track or playlist, or regaining focus, allows a retry.
 `mdp_host_art_take(id, buf, cap, &w, &h)` answers 1 (a thumbnail, removed), 0 (no art,
-removed), -1 (unknown), -2 (running) or -3 (buffer too small, kept). `mdp_host_art_cancel_all`
-signals all live workers, including detached ones, and drops all timers and IDs; `win::destroy`, `mdp_host_shutdown` and `on_quit`
-call it. The queue and the results table are in `pure.h`, tested by `pure_test.cpp`.
+removed), -1 (unknown), -2 (running), -3 (buffer too small, kept) or -4 (failed, removed).
+`mdp_host_art_cancel_all` signals live workers and drops timers and IDs before mdplay
+delegates Exit and during teardown. Workers also subscribe to the core shutdown signal while
+inside the extractor. The queue and the results table are in `pure.h`, tested by `pure_test.cpp`.
 
 **Decoding.** `art::decode(bytes, size)`: JPEG by `zune-jpeg` (one or three channels widened to
 RGBA), PNG by the shared `decode_png_rgba`, anything else no art. Over 16 MiB of bytes or 4096x4096

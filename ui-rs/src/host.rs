@@ -112,6 +112,7 @@ unsafe extern "C" {
     fn mdp_host_art_request_track(which: i32, size: i32) -> i32;
     fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
     fn mdp_host_art_cancel_all();
+    fn mdp_host_art_has_abandoned() -> i32;
     // The kinds of picture and foobar2000's own viewer (D-120).
     fn mdp_host_art_request_track_kind(which: i32, size: i32, kind: i32, step: i32) -> i32;
     fn mdp_host_art_take_kind(
@@ -1408,6 +1409,8 @@ pub enum Taken {
     Done(i32),
     /// The shim does not know the id (-1): dropped, cancelled or already taken.
     Unknown,
+    /// The source or delivery failed. Retry on a change of view.
+    Failed,
     /// Not finished (-2).
     Running,
     /// The buffer was too small (-3); the result is kept.
@@ -1428,9 +1431,15 @@ pub fn art_take(id: u32, buf: &mut [u8]) -> (Taken, u32, u32) {
         1 | 0 => Taken::Done(code),
         -2 => Taken::Running,
         -3 => Taken::Small,
+        -4 => Taken::Failed,
         _ => Taken::Unknown,
     };
     (taken, w.max(0) as u32, h.max(0) as u32)
+}
+
+/// A worker lost its reply after the one-shot watchdog checked it.
+pub fn art_has_abandoned() -> bool {
+    unsafe { mdp_host_art_has_abandoned() != 0 }
 }
 
 /// Drops every waiting job and every untaken result. Called when the window goes.
@@ -1512,6 +1521,7 @@ pub fn art_take_kind(id: u32, buf: &mut [u8]) -> (Taken, u32, u32, Option<ArtKin
         1 | 0 => Taken::Done(code),
         -2 => Taken::Running,
         -3 => Taken::Small,
+        -4 => Taken::Failed,
         _ => Taken::Unknown,
     };
     let kind = (code == 1).then(|| ArtKind::from_i32(kind)).flatten();
@@ -1835,6 +1845,7 @@ pub mod fake {
         pub art_pending: bool,
         /// Makes `art_request` answer a job that `art_take` reports unknown (-1).
         pub art_drop: bool,
+        pub art_fail: bool,
         /// Every `art_request` made: (item, size, id).
         pub art_calls: Vec<(i32, i32, i32)>,
         /// The playing track's picture bytes for `art_request_track` (the item playing in the
@@ -3144,6 +3155,10 @@ pub mod fake {
                 return -1;
             };
             // A dropped job is unknown, and a pending one has no answer yet.
+            if h.art_fail && h.art_results.remove(&id).is_some() {
+                h.track_pending.retain(|p| *p != id);
+                return -4;
+            }
             if h.art_drop {
                 h.art_results.remove(&id);
                 return -1;
@@ -3202,6 +3217,9 @@ pub mod fake {
             h.art_results.remove(&id);
             1
         })
+    }
+    pub unsafe fn mdp_host_art_has_abandoned() -> i32 {
+        0
     }
     pub unsafe fn mdp_host_art_cancel_all() {
         with(|h| {

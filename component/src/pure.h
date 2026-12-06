@@ -713,7 +713,7 @@ struct art_worker_leases {
     }
 };
 
-enum art_state { art_running = 0, art_done_art = 1, art_done_none = 2 };
+enum art_state { art_running = 0, art_done_art = 1, art_done_none = 2, art_failed };
 
 // Every id the UI may ask about: queued or running ones (art_running), finished ones with their
 // pixels or without, until mdp_host_art_take takes them. Main thread only.
@@ -742,6 +742,7 @@ struct art_results {
         m[id] = std::move(e);
     }
     void forget(int32_t id) { m.erase(id); }
+    void failed(int32_t id) { m.at(id).st = art_failed; }
     void clear() { m.clear(); }
     bool has(int32_t id) const { return m.find(id) != m.end(); }
     int32_t next_id(int32_t last) const {
@@ -750,7 +751,7 @@ struct art_results {
     }
     size_t size() const { return m.size(); }
     // What mdp_host_art_take answers: 1 art copied, 0 no art, -1 unknown id or a null buffer, -2
-    // not finished, -3 cap too small (the result is kept for a bigger one). A taken id is
+    // not finished, -3 cap too small (kept for a bigger one), -4 failed. A taken id is
     // forgotten; a running or refused one is not. `kind`, when given, gets the picture's kind
     // with art (1) and is left alone otherwise.
     int32_t take(int32_t id, uint8_t* out, size_t cap, int32_t* w, int32_t* h,
@@ -761,6 +762,9 @@ struct art_results {
         switch (it->second.st) {
         case art_running:
             return -2;
+        case art_failed:
+            m.erase(it);
+            return -4;
         case art_done_none:
             m.erase(it);
             return 0;

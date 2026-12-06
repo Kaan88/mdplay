@@ -5082,3 +5082,22 @@ An opaque Spotify track can use its registered extractor directly.
 
 Each dispatch has an attempt token. The art pane also retires its older outstanding reads
 of a track when accepting a newer answer, including a newer confirmed miss.
+
+## D-021.3. Retry failed covers when the view changes
+
+This revises D-021.2. Playback ticks reload the visible playlist and ask both art panes
+for pictures. A failed or abandoned lookup now returns a distinct result. The column
+and panes remember it for the current key and size until a scroll, resize, track or
+playlist change, or return to the window gives them a reason to ask again. A held
+thumbnail remains visible. Unsupported remote paths immediately answer no art under
+D-079 and use the ordinary missing-cover cache and music-note placeholders.
+
+Each attempt gets one watchdog firing. A live worker or posted reply can still deliver
+afterwards. A later result read detects a reply abandoned after the watchdog fired.
+Neither waiting nor remembering failures needs another timer.
+
+Exit from mdplay signals active and detached workers before passing Exit to the host.
+During extraction each worker also forwards the SDK's shutdown signal to its own abort
+callback. This covers shutdown initiated elsewhere, before the core waits for its
+`splitTask` references. The core must keep component code and SDK objects alive until
+workers return. An extractor that ignores abort can still delay exit indefinitely.

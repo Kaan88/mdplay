@@ -37,11 +37,11 @@ function Wait-ForTrace([string]$pattern) {
         $lines = @(Get-Content -LiteralPath $env:MDPLAY_LOG_FILE -ErrorAction SilentlyContinue)
         if ($lines -match $pattern) { return $lines }
         Start-Sleep -Milliseconds 250
-    } while ($limit.Elapsed.TotalSeconds -lt 120)
+    } while ($limit.Elapsed.TotalSeconds -lt 300)
     throw "Timed out waiting for $pattern in $env:MDPLAY_LOG_FILE"
 }
 $albums = Join-Path $dir "mdplay-art-albums"
-& "$root\scripts\test-wavs.ps1" -Dir $albums -Count 4 -Albums 4
+& "$root\scripts\test-wavs.ps1" -Dir $albums -Count 4 -Albums 4 -Seconds 90
 try {
     $env:MDPLAY_LOG_FILE = Join-Path $dir "art-fixture.log"
     $processId = [int](& "$root\scripts\start-testbed.ps1" -Dir $dir)
@@ -60,9 +60,13 @@ try {
     & "$root\scripts\start-testbed.ps1" -Dir $dir | Out-Null
     $trace = @(Wait-ForTrace '^art fixture finished$')
     $grouped = @($trace -like 'art fixture grouped-startup*')
-    $grouped
-    if ($checks.Count -ne 24 -or @($checks -notlike "* PASS").Count -or
-        !($grouped -match ' PASS ') -or !($trace -contains 'art fixture persistent-error-at-rest PASS') -or
+    $trace -like 'art fixture *'
+    & "$root\scripts\stop-testbed.ps1" -Dir $dir
+    $exitCheck = Select-String -LiteralPath $env:MDPLAY_LOG_FILE -SimpleMatch "art fixture abort-before-host-exit PASS" -Quiet
+    if (!(Select-String -LiteralPath $env:MDPLAY_LOG_FILE -SimpleMatch "art fixture shutdown-worker-released PASS" -Quiet) -or
+        $checks.Count -ne 28 -or @($checks -notlike "* PASS").Count -or
+        !($grouped -match ' PASS ') -or !($trace -contains 'art fixture persistent-error-at-rest PASS') -or !$exitCheck -or
+        !($trace -contains 'art fixture persistent-error-while-playing PASS') -or
         !($trace -match '4 items, 4 groups.*worker') -or
         !($trace -match '^mdplay timing: art finished id .* aborted ')) { throw "Art fixture failed" }
 } finally {

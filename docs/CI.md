@@ -87,7 +87,8 @@ otherwise.
    the fixture DLL and starts two fresh portable sessions with `MDPLAY_TEST_OFFSCREEN=1`.
    Synthetic sources exercise slow covers, a saturated queue, cancellation and lost delivery.
    The second launch checks slow covers taken by the grouped playlist and verifies that a
-   persistently failing source settles at idle. The runner closes both sessions.
+   persistently failing source settles at idle and throughout advancing playback. The exit
+   probe checks abort delivery to a live worker. Each session has a five-minute trace deadline.
 9. `actions/upload-artifact@v7`, artifact `foo_ui_mdplay`, path
    `dist/foo_ui_mdplay.fb2k-component`, `if-no-files-found: error`, `retention-days: 14`.
 

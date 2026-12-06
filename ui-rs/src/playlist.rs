@@ -626,6 +626,10 @@ impl Playlist {
         self.art.mark_stale();
     }
 
+    pub fn retry_failed_art(&mut self) {
+        self.art.retry_failures();
+    }
+
     /// Walk on-screen runs by their row offsets. Folded runs are skipped by the map's search.
     fn visible_units(map: &RowMap, first: usize, shown: usize) -> impl Iterator<Item = usize> + '_ {
         let mut row = first;
@@ -685,6 +689,9 @@ impl Playlist {
     /// Installs finished thumbnails (EV_ART), asking for nothing: a repaint follows only if one
     /// belongs to an album with a row on screen.
     pub fn art_finished(&mut self, rect: Option<Rect>) -> bool {
+        if self.art.pending().is_empty() {
+            return false;
+        }
         let Some(rect) = rect else {
             return false;
         };

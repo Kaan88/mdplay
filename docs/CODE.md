@@ -577,6 +577,32 @@ every 2 s, which is not what playing costs. The first `pl_count` of a start load
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
 
+### Off-screen art retries and shutdown (D-021.3)
+
+The fixture uses an isolated portable host and four tagged 90-second WAVs. The second
+album always fails extraction. The grouped test samples its open count at rest and again
+while the playback position advances, using foobar2000's null output. The direct phase
+also tests an unsupported radio URL, a worker held beyond its watchdog, and a delivery
+lost after the watchdog fired. It probes the SDK shutdown signal and closes mdplay with a
+worker inside extraction. Each phase has a 300-second deadline. The fast-cover ordering
+check takes the fast answer from its delivery callback while the slow source is still open.
+
+Reverting both Rust failure holds produced 22 column and 42 pane requests after 20
+playback ticks, up from two each. The previous host failed the immediate stream-none,
+single-watchdog and shutdown checks. The old 120-second trace deadline expired during
+the passing direct fixture. The reference shots also caught a premature pane result
+read during a view change. Extra draining is now limited to a known abandoned reply.
+Independently reverting the immediate no-art answer, one-shot timer, late-loss check
+and shutdown forwarding failed their respective off-screen probes.
+In a separate portable session, an external foobar2000 `/exit` reached the running
+extractor's abort callback and the host exited in 0.05 seconds. In the full fixture,
+playback advanced from 23.99 to 32.00 seconds while the failing source stayed at five opens.
+
+Three private-desktop first-frame samples with the same 24-item profile were 38.83,
+36.22 and 36.35 ms at `2a6fabf`, and 40.18, 45.06 and 33.39 ms with this change.
+Each process used 0 ms CPU over 15 seconds stopped. Private memory was 12.88 and
+12.51 MiB respectively.
+
 ### Off-screen art handoff (D-021.2)
 
 The portable x64 2.26.3 fixture took the fast thumbnail while the five-second request was

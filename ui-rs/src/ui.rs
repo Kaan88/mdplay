@@ -721,6 +721,7 @@ pub struct App {
     hover_tab: Option<TabHit>,
     /// The playlist element in the layout slot named `playlist` (D-016).
     playlist: Playlist,
+    art_view: Option<(f64, Option<Rect>, f32)>,
     /// Whether the list keys go to the playlist: set by clicking or scrolling it, so a key press
     /// elsewhere keeps going to foobar2000's own shortcuts.
     playlist_keys: bool,
@@ -935,6 +936,7 @@ impl App {
             tip_fade: mdshared_ui::anim::Transient::new(),
             seek_tip_quiet: false,
             playlist: Playlist::default(),
+            art_view: None,
             playlist_keys: false,
             show_playing_pending: false,
             sel_anchor: None,
@@ -1213,6 +1215,10 @@ impl App {
 
     /// Reads the playlist rows the view shows now; true when something drawn changed.
     fn reload_playlist(&mut self) -> bool {
+        let view = (self.playlist.scroll(), self.playlist_rect(), self.scale);
+        if self.art_view.replace(view) != Some(view) {
+            self.retry_failed_art();
+        }
         let bar_held = self.playlist.scrollbar_held();
         let changed = self.playlist.load(self.playlist_rect());
         if self.tag_edit.is_some() && self.tag_area().is_none() {
@@ -1465,6 +1471,12 @@ impl App {
     /// for a playlist change, 1 says only the items' info changed (a tag or statistics write), and
     /// the open right-click menu stays then, as a native one would (D-020).
     pub fn event(&mut self, kind: i32, value: f64) {
+        if matches!(
+            kind,
+            host::EV_NEW_TRACK | host::EV_PLAYLIST | host::EV_GROUPS
+        ) {
+            self.retry_failed_art();
+        }
         match kind {
             host::EV_STATUS_TOTAL => {
                 self.read_status_summary();
