@@ -20,6 +20,11 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 /// The running warm-up, joined by [`join`].
 static THREAD: Mutex<Option<JoinHandle<bool>>> = Mutex::new(None);
 
+#[cfg(test)]
+thread_local! {
+    static TEST_RUN_DIRECTWRITE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// What the worker measures: the faces mdplay draws with, and a character of the symbol
 /// fallback (the ☰ button).
 const SAMPLES: [(Face, &str); 3] = [
@@ -59,6 +64,8 @@ pub fn join() -> Option<bool> {
 /// tests.
 fn run() -> Vec<f32> {
     let mut gfx = warm_gfx();
+    #[cfg(test)]
+    TEST_RUN_DIRECTWRITE.set(Some(gfx.directwrite()));
     let mut bmp = Bitmap::new(8, 8);
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     SAMPLES
@@ -79,7 +86,9 @@ mod tests {
 
     #[test]
     fn worker_selects_swash() {
-        assert!(!warm_gfx().directwrite());
+        TEST_RUN_DIRECTWRITE.set(None);
+        run();
+        assert_eq!(TEST_RUN_DIRECTWRITE.get(), Some(false));
     }
 
     /// One warm-up a process, which a join waits for, and it finishes without a panic; a second
