@@ -85,7 +85,18 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
-Verification of the merge is in progress.
+After merging main at `8b85b18`, formatting and release Clippy pass in both
+workspaces, along with 1,522 UI tests, 393 mockup tests, all four shim tests,
+the component build and import check. Of 317 shots, 291 match main, 13 shared
+shots differ and 13 are branch-only; no main shots are missing. The combined
+Look interaction test failed when either the hosted row or frequency row was
+removed. The range-shot visibility assertion failed when its scroll adjustment
+was reverted. Both sections are shown together at 100% and 150% in the shots.
+
+Budget measurements were skipped for this merge at the owner's request. Prior
+grouping verification reported startup above its 50 ms target; a loaded
+visualizer run observed 16 ms of stopped/minimized CPU growth over 60 seconds.
+Neither result measures this merge.
 
 Main's earlier seek probe recorded 30 notifications and flushes in that order;
 this observation does not establish an SDK ordering guarantee (D-245). D-166
@@ -96,8 +107,8 @@ Phase 7 direct Default UI layout import was dropped (D-230).
 ## Open items
 
 - f32 rounding can hide the clamp warning for `24000.0001`.
-- Heavily escaped scripts can make a Look exceed the 4096-byte read limit and
-  lose its visualizer ranges on reload.
+- Look files over the 4096-byte read limit can lose content on reload, including
+  visualizer ranges when scripts are heavily escaped.
 - Grouping still has edge cases around a same-count replacement before callback
   registration, worker failure notification and the 8 KiB view read limit.
 
