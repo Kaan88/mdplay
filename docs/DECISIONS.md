@@ -5181,3 +5181,48 @@ WebView2, font fallback, actual tray availability, DPI support and runtime
 budgets were not verified. This attempt changed documentation only and cannot
 affect startup, memory, frame time or idle CPU. Phase 8 stays open until the
 supplied build can be run with a window manager on the Wine testbed.
+
+## D-258. Phase 8 runs under Openbox and exposes a Wine high-DPI resize limit
+
+**2026-12-07.** This supersedes D-257's access blocker and resolves D-019's resize and placement
+question at 96 DPI. The x64 Release DLL was built with `scripts/build.ps1` from
+the `b7f96a1` merge of main at `c569db8`. Its SHA-256 matched the DLL installed
+in the portable Wine testbed:
+`989ad747d5836a4f6d6fe7a997a760d119c6f7c7eb4ca167bd77a86a4ec12ff9`.
+The host was foobar2000 2.26.3 x64 on Debian Wine 10.0. Openbox was already
+installed and managed the private 1600×1000 Xvfb display. ALSA's dummy card was
+available to the run through the audio group.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| UI module, first paint and visible text | Pass. Preferences showed mdplay as the selected module. The first blit logged 46.82 ms. Four 96 DPI launches logged 37.78–48.70 ms and registered file drops. | `01-first-paint.png`, `02-preferences.png`, `timing-96.log` and restart traces |
+| Playlist, columns, groups and input | Pass. Four tagged tracks made two groups. Header sort, column resize, group folding, keyboard selection, cancelled F2 and playlist tab switching worked. | `09-playlist-grouped.png` to `11-column-sort.png`, `29-f2.png`, `30-column-resize.png`, `40-playlist-tab-return.png` |
+| Local album art and hosted Console | Pass. Distinct covers appeared in the album art pane, Now playing and group thumbnails. The hosted Default UI Console showed live log output. | `06-local-art.png`, `39-default-ui-console-hosted.png` |
+| Look pages and presets | Pass. All six pages opened. The Light preset applied, Save as wrote a profile preset and selecting it again restored its appearance. | `12-look.png`, `13-look-*.png`, `15-light-preset.png`, `17-preset-saved.png`, `21-preset-reloaded.png` |
+| Menus, dropdowns and animation | Pass. Main, playback-order and context menus opened. Soft motion showed intermediate frames on open and close with Fade + drop selected. | `04-menu.png`, `05-dropdown.png`, `23-context-menu.png`, `62-look-fade-drop-setting.png` to `64-dropdown-fade-frames.png`, `fade-drop-frames.tsv` |
+| Preferences | Pass for opening by Ctrl+P and the toolbar menu. The Dark Look produces mixed light and dark native controls in Wine. Light renders normally. The stock UI reports native Dark Mode as unsupported on this system. | `02-preferences.png`, `55-default-ui-colours.png`, `59-preferences-via-menu.png` |
+| Move, resize, maximize, restore and saved placement | Pass at 96 DPI. From 1092×666, the client moved and resized to 1240×745, maximized to 1600×981, restored and returned to the saved geometry after restart. | `25-moved-resized.png` to `28-placement-restart.png`, `geometry.tsv` |
+| 144 DPI (150%) | First paint and Look interaction pass. Resize/maximize fails with a clipped client area. The same foobar2000 executable without mdplay shows clipping on resize and maximize at the same DPI. | `45-dpi-150-actual.png`, `48-look-144.png`, `49-maximized-144.png`, `56-default-ui-resized-144.png`, `57-default-ui-maximized-144.png`, `dpi-api-144.txt` |
+| Playback, seek and visualizer | Pass. Silent playback sought from the start to 0:31 of 0:45. Wine supplied 44.1 kHz stereo PCM. A generated signal showed separate 440 Hz and 3 kHz peaks at the corresponding positions. Audio went to the dummy device. | `06-local-art.png` to `08-visualizer.png`, `35-spectrum-440hz.png`, `33-spectrum-3000hz.png` |
+| Clean exit and crash log | Pass. `/exit` to process disappearance took 0.16–2.65 s across the mdplay runs. The Default UI control took 2.13 s at 96 DPI and 0.80 s at 144 DPI. No crash signatures or crash files were found. | `exit-times.txt`, `wine-*.log` |
+
+At 144 DPI Wine's Win32 API reported 144 for both mdplay and a system-aware
+control window, but reported 96 for a per-monitor-aware control. The matching
+Default UI clipping makes the high-DPI failure a Wine testbed compatibility
+limit. The identical `RtlReleaseSRWLockExclusive` diagnostic occurred in both
+interfaces at a lock address in the foobar2000 executable's data section. Wine
+also logged unavailable NTLM and Windows media activation. None caused an
+observed crash. The prefix's effective DPI was restored to 96, foobar2000 was
+closed with `/exit` and `snd-dummy` was unloaded. The prior DLL and all test
+artifacts were retained.
+
+Screenshots and logs are in `testbed-phase8/` in the Windows worktree and
+`~/mdplay-wine/phase8-9181e06/` on the VM. Windows verification on the merge
+passed the release build, DLL import check, both formatting and release Clippy
+checks, 1,555 UI tests, 395 mockup tests, four shim suites, first-frame trace
+assertions and the 329-shot run. No mdplay source change was needed.
+
+Phase 8 remains open for a working high-DPI resize/maximize run. Live
+per-monitor DPI changes, font fallback across additional scripts, tray,
+WebView2, cross-application OLE drag and Wine memory and idle CPU budgets
+remain unverified.

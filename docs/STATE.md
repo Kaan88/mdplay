@@ -1,10 +1,9 @@
 # State
 
-`mdplay-art` is based on main at `3582246`.
-The x64 UI paints in Rust with Swash and presents through GDI. The C++ shim delegates playback,
-DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to foobar2000.
-Both Rust workspaces pin the published toolkit revision `7d4b9d4d`.
-See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
+`mdplay-wine` merges main at `c569db8`.
+The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playlists, library,
+title formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces
+pin `7d4b9d4d`. See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 
@@ -13,13 +12,11 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   the pane layout. A later edit or successful Save as… disarms Undo. An omitted behaviour
   key retains its value. Save as… writes a complete look. The preset row reports a missing
   source as Custom and marks changes to known appearance keys (D-251 to D-255).
-- Header dividers resize columns and title drags reorder them. Widths and order
-  persist by stable ID (D-180/D-181). F2 reveals the focused track's display row
-  before editing its raw tag.
-  Folded tracks have no display row. Escape, outside presses, blur and a row
-  leaving the view discard the draft (D-246, D-249). Unlisted multi-value fields
-  require Properties. The asynchronous updater checks permissions and reports
-  failures (D-182 to D-189).
+- Header dividers resize columns and title drags reorder them by stable ID
+  (D-180/D-181). F2 reveals the focused display row before editing its raw tag.
+  Folded tracks have no display row. Escape, outside presses, blur and a row leaving
+  the view discard the draft (D-246, D-249). Unlisted multi-value fields require
+  Properties. The asynchronous updater checks permissions and reports failures (D-182 to D-189).
 - Grouping supports two levels, custom title-format keys and labels, and folds
   at either level. Rebuilds preserve the viewport and update drop markers.
   Folded headers use cached selection and count as visible for playback follow
@@ -80,41 +77,36 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 - Unavailable tap PCM falls back to the core stream. Both sources share one analysis
   epoch and playhead snapshot. Contiguous queued tap PCM stays live while it
   waits for the playhead. Batched DSP output no longer retires the tap (D-250).
-  Capture sizes the queue to the device buffer and format with a 64 MiB PCM
-  cap. Pause retains tap PCM, hiding frees it and keeps the core backlog,
-  and stop frees both (D-167, D-169, D-170).
-
-Main's cleanup retains queued tap identities, rejects earlier seek flushes,
-releases paused streams on source change and hardens tray and timer handling
-(D-235 to D-245).
+  Capture sizes the queue to the device buffer and format with a 64 MiB PCM cap.
+  Pause retains tap PCM, hiding frees it and keeps the core backlog, and stop frees both
+  (D-167, D-169, D-170). D-235 to D-245 cover seek flushes, queued tap identities, source changes and tray timers.
 
 ## Verification and budgets
 
 Windows passed 1,555 UI tests, 395 mockup tests, four shim suites, fmt and release Clippy.
 The portable fixture covers remote private sources, overlapping filesystem claims,
 pre-init requests, slow covers, blocked workers, live playback, lost replies and shutdown.
-`3582246` and this build each used 0 ms stopped CPU over 15 s. Private memory was 12.49
-and 12.22 MiB. All 329 shots matched `3582246`. First-frame samples are in [CODE.md](CODE.md).
+On main, `3582246` and `c569db8` each used 0 ms stopped CPU over 15 s, with 12.49
+and 12.22 MiB private memory and 329 matching shots. See [CODE.md](CODE.md) for first-frame samples.
 
-The earlier Look run measured 4.8 and 4.6 MiB above Default UI and 0 ms of stopped CPU over
-15 s on both builds. Look opening medians were 2.98 and 2.69 ms at 100%, and 6.80 and 6.02 ms
-at 150%. Navigation medians were 2.77 and 2.74 ms at 100%, and 6.09 and 5.99 ms at 150%.
+The earlier Look run measured 4.8 and 4.6 MiB above Default UI and 0 ms stopped CPU over 15 s on both
+builds. Opening medians were 2.98/2.69 ms at 100% and 6.80/6.02 ms at 150%. Navigation medians were
+2.77/2.74 ms at 100% and 6.09/5.99 ms at 150%.
 
 The quiet startup comparison with `28eacc9` reached its 30-minute limit with zero samples
 because Cargo, Rustc or another foobar2000 process kept running. Startup still reads the
 stored Look settings. Preset directory enumeration starts when Look or its dropdown opens.
 
 Earlier fade, Preferences, tap and startup comparisons are in [CODE.md](CODE.md).
-D-166 and D-170 document the visualizer memory exceptions. The seek ordering observation
-in D-245 is specific to its probe. Phase 7 direct Default UI layout import was dropped
-(D-230).
+D-166 and D-170 document the visualizer memory exceptions. The seek ordering observation in D-245
+is specific to its probe. Phase 7 direct Default UI layout import was dropped (D-230).
 
 ## Wine release check
 
-Phase 8 (D-019) remains open. The supplied `2ccecee` package matched its
-x64 Release DLL. SSH to the Wine testbed timed out before authentication
-and Windows reported the local neighbor unreachable. The runtime checks
-and screenshots are pending. See [D-257](DECISIONS.md#d-257-phase-8-is-pending-access-to-the-wine-testbed).
+Wine 10 with Openbox passed the Phase 8 runtime checks at 96 DPI. At 144 DPI,
+first paint and Look worked, but resize/maximize clipped the client in mdplay
+and the stock Default UI. Phase 8 remains open for that high-DPI check.
+Screenshots, logs and host diagnostics are indexed in [D-258](DECISIONS.md#d-258-phase-8-runs-under-openbox-and-exposes-a-wine-high-dpi-resize-limit).
 
 ## Open items
 
@@ -142,9 +134,9 @@ and screenshots are pending. See [D-257](DECISIONS.md#d-257-phase-8-is-pending-a
 - Bound the combined native-icon failure and fallback wait to one second.
 - Latch other held presses when capture is lost during a re-entrant host call.
 - Share card corner coverage with the toolkit.
-- Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
-  DPI, manual Windows gestures, live Explorer restart and Wine. Original
-  visualizer review item 11 and owner visual approval remain open.
+- Verify with a tempo or skip-silence DSP, physical monitor moves, real 150% DPI,
+  manual Windows gestures and live Explorer restart. Visualizer review item 11
+  and owner visual approval remain open.
 - Check the returned effect for mdplay's object in Default UI and for Explorer
   on Shift-move. Also check actual OLE cursor feedback, handback and Escape.
 - Review edge cases: duplicates or stale indices when a foreign view targets
