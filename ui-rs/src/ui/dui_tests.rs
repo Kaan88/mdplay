@@ -562,6 +562,31 @@ fn a_failed_theme_is_retried_on_the_next_host_sync() {
 }
 
 #[test]
+fn a_failed_edit_mode_change_is_retried_on_the_next_host_sync() {
+    let mut a = hosting(console_layout());
+    a.dui_sync();
+    dui_calls();
+    let edit_calls = || {
+        dui_calls()
+            .into_iter()
+            .filter(|c| c.starts_with("dui_edit "))
+            .collect::<Vec<_>>()
+    };
+    fake::with(|h| h.fail_dui_edit_once = true);
+    a.editing = true;
+    a.dui_sync();
+    assert_eq!(edit_calls(), ["dui_edit 1"]);
+    a.dui_sync();
+    assert_eq!(
+        edit_calls(),
+        ["dui_edit 1"],
+        "retry the unpublished edit mode"
+    );
+    a.dui_sync();
+    assert!(edit_calls().is_empty());
+}
+
+#[test]
 fn hosted_elements_receive_the_current_look_in_light_and_dark() {
     let mut a = hosting(peak_layout());
     dui_calls();

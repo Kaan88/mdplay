@@ -396,9 +396,8 @@ impl Hosted {
 
     /// Tells the shim whether the layout is being edited, when that changed.
     pub fn set_edit_mode(&mut self, on: bool) {
-        if self.edit != Some(on) {
+        if self.edit != Some(on) && host::dui_edit_mode(on) {
             self.edit = Some(on);
-            host::dui_edit_mode(on);
         }
     }
 }

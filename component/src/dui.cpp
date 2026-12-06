@@ -544,12 +544,10 @@ int32_t mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uin
 MDP_CATCH(0)
 }
 
-void mdp_host_dui_edit_mode(int32_t on) { MDP_TRY
-	const bool v = on != 0;
-	if (v == g_edit_mode) return;
-	g_edit_mode = v;
-	prepare_element_notifications()(ui_element_notify_edit_mode_changed);
-MDP_CATCH_VOID
+int32_t mdp_host_dui_edit_mode(int32_t on) { MDP_TRY
+	publish_dui_edit_mode(g_edit_mode, on != 0, prepare_element_notifications);
+	return 1;
+MDP_CATCH(0)
 }
 
 int32_t mdp_host_dui_owns(void* p) { MDP_TRY

@@ -215,10 +215,38 @@ static void check_allocation_failure_keeps_the_published_theme() {
 	appearance.publish({}, listeners, element_changed);
 }
 
+static void check_edit_mode_snapshot_failure_can_be_retried() {
+	std::map<int, int> children{{1, 1}};
+	bool editing = false;
+	int notified = 0;
+	auto prepare = [&] {
+		auto visit = snapshot_dui_children(children, [](int child) { return child; });
+		return [&, visit](const GUID& what) {
+			CHECK(what == ui_element_notify_edit_mode_changed);
+			CHECK(editing);
+			visit([&](int child) { CHECK(child == 1); ++notified; });
+		};
+	};
+	bool failed = false;
+	allocations_before_failure = 0;
+	try {
+		publish_dui_edit_mode(editing, true, prepare);
+	} catch (const std::bad_alloc&) {
+		failed = true;
+	}
+	allocations_before_failure = -1;
+	CHECK(failed && !editing && notified == 0);
+	publish_dui_edit_mode(editing, true, prepare);
+	CHECK(editing && notified == 1);
+	publish_dui_edit_mode(editing, true, prepare);
+	CHECK(notified == 1);
+}
+
 int main() {
 	check_shutdown_during_element_notification();
 	check_font_dispatch_and_notifications();
 	check_compact_font_is_created_only_on_demand();
 	check_allocation_failure_keeps_the_published_theme();
+	check_edit_mode_snapshot_failure_can_be_retried();
 	std::puts("dui_appearance_test: all checks passed");
 }

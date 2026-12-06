@@ -203,7 +203,7 @@ unsafe extern "C" {
         font_px: i32,
         compact_font_px: i32,
     ) -> i32;
-    fn mdp_host_dui_edit_mode(on: i32);
+    fn mdp_host_dui_edit_mode(on: i32) -> i32;
     fn mdp_host_dui_opaque(on: i32);
     fn mdp_host_dui_owns(wnd: usize) -> i32;
     fn mdp_host_vis_pcm(out: *mut f32, cap: i32, source: i32, info: *mut RawVisPcm) -> i32;
@@ -572,8 +572,8 @@ pub fn dui_theme(t: DuiTheme) -> bool {
     }
 }
 
-pub fn dui_edit_mode(on: bool) {
-    unsafe { mdp_host_dui_edit_mode(on as i32) }
+pub fn dui_edit_mode(on: bool) -> bool {
+    unsafe { mdp_host_dui_edit_mode(on as i32) != 0 }
 }
 
 /// Whether every hosted element's window is made opaque to the compositor (D-057).
@@ -1859,6 +1859,7 @@ pub mod fake {
         pub dui_live: Vec<(u32, String)>,
         pub on_dui_theme: Option<fn()>,
         pub fail_dui_theme_once: bool,
+        pub fail_dui_edit_once: bool,
         /// The elements' saved settings: GUID, instance, bytes (D-102).
         pub dui_configs: Vec<(String, u32, Vec<u8>)>,
         /// What each live instance holds now, as the shim's elements do (D-106): handle,
@@ -3665,8 +3666,11 @@ pub mod fake {
         }
         i32::from(!failed)
     }
-    pub unsafe fn mdp_host_dui_edit_mode(on: i32) {
-        with(|h| h.calls.push(format!("dui_edit {on}")));
+    pub unsafe fn mdp_host_dui_edit_mode(on: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("dui_edit {on}"));
+            i32::from(!std::mem::take(&mut h.fail_dui_edit_once))
+        })
     }
     pub unsafe fn mdp_host_dui_opaque(on: i32) {
         with(|h| h.calls.push(format!("dui_opaque {on}")));

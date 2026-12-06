@@ -430,8 +430,8 @@ void    mdp_host_dui_destroy_all(void);
 // Tabs and the status bar use the compact size. Returns 1 when the theme is published, 0 to retry.
 int32_t mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
                            int32_t dark, int32_t font_px, int32_t compact_font_px);
-// Layout Editing Mode on (1) or off (0): what an element's is_edit_mode_enabled answers.
-void    mdp_host_dui_edit_mode(int32_t on);
+// Layout Editing Mode as queried by elements. Returns 1 when committed, 0 to retry.
+int32_t mdp_host_dui_edit_mode(int32_t on);
 // Whether the elements' windows must be opaque to the compositor (D-057): on (1) while mdplay's
 // window has a backdrop, which makes DWM honour every pixel's alpha, and GDI leaves alpha 0. On,
 // each element's own window is made a layered child at full opacity (live ones now, new ones as

@@ -22,6 +22,14 @@ auto snapshot_dui_children(const Children& children, Select select) {
 	};
 }
 
+template <typename Prepare>
+void publish_dui_edit_mode(bool& current, bool next, Prepare prepare) {
+	if (current == next) return;
+	auto notify = prepare();
+	current = next;
+	notify(ui_element_notify_edit_mode_changed);
+}
+
 struct dui_theme {
 	t_ui_color text = RGB(0, 0, 0), back = RGB(255, 255, 255), highlight = RGB(0, 120, 215),
 		selection = RGB(204, 228, 247);
