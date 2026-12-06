@@ -79,7 +79,17 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
-Verification of the merge is in progress.
+After merging main at `5324bb9`, formatting and release Clippy pass in both
+workspaces, together with 1,507 UI tests, 392 mockup tests, all three shim
+executables, the component build and import check. Of 309 branch shots, 285
+match main, 13 shared shots differ and 11 visualizer shots exist only on this
+branch; no main shots are missing. The dense-hover shot's readout assertion
+failed with its pointer fix reverted and passed after restoration.
+
+Budget measurements were skipped for this merge at the owner's request. Earlier
+grouping verification reported startup above its 50 ms target; a prior loaded
+visualizer run observed 16 ms of stopped/minimized CPU growth over 60 seconds.
+Neither result measures the merged branch.
 
 Main's earlier seek probe recorded 30 notifications and flushes in that order;
 this observation does not establish an SDK ordering guarantee (D-245). D-166
