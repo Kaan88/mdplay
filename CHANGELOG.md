@@ -11,11 +11,18 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ## Unreleased
 
-No version has been released yet: rename this section when the first one is, and start a new empty
-`## Unreleased` above it.
+## 1.0.0 - 2026-12-07
+
+The first release. Checked under Wine 10 at 96 DPI; at 150% scaling Wine clips the window on
+resize and maximize, as it does foobar2000's own Default UI (D-258).
 
 ### Fixed
 
+- Album covers no longer stay blank for a whole session. A cover lookup that stalls or is
+  cancelled no longer holds up every later one, slow covers still arrive, and only a source's own
+  "no art" answer is remembered. Covers from components with their own path scheme (such as a
+  streaming source) go to the art source that claims them; web streams get no cover and mdplay
+  never opens them.
 - Brief tap fallbacks no longer flash a source note or reset analysis on each source change.
   The note for a tap later in the chain explains the risk to gapless playback.
 - The visualizer keeps reading after DSP while the tap resynchronizes on a repeat, restart,
