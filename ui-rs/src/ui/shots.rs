@@ -4557,10 +4557,23 @@ fn render_every_shot() {
     a.vis.out.bands[255] = -24.0;
     a.vis.out.layout = vec![(1000.0, 1100.0); 256];
     let pane = a.vis_rect().unwrap();
-    let plot = crate::spectrum::view::geom(pane, 256, Column::None)
-        .unwrap()
-        .plot;
-    a.vis.hover = Some((plot.right().round() - 0.5, plot.cy()));
+    let geom = crate::spectrum::view::geom(pane, 256, Column::None).unwrap();
+    let hover = (
+        ((geom.plot.right() * a.scale).round() - 1.0) / a.scale,
+        geom.plot.cy(),
+    );
+    let scene = crate::spectrum::view::Scene {
+        levels: &a.vis.levels,
+        out: &a.vis.out,
+        readout: &a.vis.readout,
+        settings: &a.vis.settings,
+        spectrogram: None,
+        note: None,
+        hover: Some(hover),
+    };
+    let text = crate::spectrum::view::hover_text(&geom, &scene, hover.0, hover.1, a.scale);
+    assert!(text.as_deref().is_some_and(|t| t.contains("-24.0 dBFS")));
+    a.vis.hover = Some(hover);
     shot("spectrum-dense-hover", &mut a);
 
     // The toolbar's own menu (D-045): a right click on Play, of a toolbar without Previous and
