@@ -547,6 +547,23 @@ void    mdp_host_look_set(const char* value);               // called when a cho
 // ---- the playlist view's own choices (D-059): its grouping, as text, its own cfg_var ------------
 int32_t mdp_host_view_get(char* buf, int32_t cap);          // the stored text, "" when none
 void    mdp_host_view_set(const char* value);               // called when a choice changes
+// ---- the column model (D-180): the playlist's columns as text, its own cfg_var ------------------
+int32_t mdp_host_columns_get(char* buf, int32_t cap);       // the stored text, "" when none
+void    mdp_host_columns_set(const char* value);            // called when a column changes
+// ---- F2's tag edit (D-182, D-188) ------------------------------------------------------------
+#define MDP_FIELD_NEEDS_PROPERTIES (-2) // The field has several values and the setting treats it as single.
+// Takes the distinct track handles an edit of `field` writes (the selection when its focused item
+// is selected, else the focused item) and answers how many, 0 for an empty or unwritable selection,
+// -1 on a failure, or MDP_FIELD_NEEDS_PROPERTIES for a refused multi-value field.
+// `buf` gets their common value ("; " between values), "" with *multiple 1 when
+// the items' values differ. The handles stay taken until commit, cancel or the next begin.
+int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32_t* multiple);
+// Writes `value` (split at ';' for fields configured as multi-value) to the items taken through
+// metadb_io_v2::update_info_async after rechecking the local targets. Returns the number queued,
+// 0 for an unwritable selection, -1 on failure or MDP_FIELD_NEEDS_PROPERTIES for multiple values.
+// Consumes the captured handles even when refused.
+int32_t mdp_host_pl_field_commit(const char* value);
+void    mdp_host_pl_field_end(void);
 // The open (save 0) or save (save 1) dialog for a look file (D-042), modal over foobar2000's
 // window: the chosen path in UTF-8 and its length, 0 when cancelled, -1 on failure.
 int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap);

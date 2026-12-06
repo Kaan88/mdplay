@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 276] = [
+const NAMES: [&str; 288] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -66,6 +66,18 @@ const NAMES: [&str; 276] = [
     "playlist-remove-locked",
     "playlist-head-light",
     "playlist-head-150",
+    "playlist-column-width-guide",
+    "playlist-column-order-guide",
+    "playlist-columns-arranged",
+    "playlist-tag-selected",
+    "playlist-tag-menu",
+    "playlist-tag-mixed",
+    "playlist-tag-unwritable",
+    "playlist-tag-needs-properties",
+    "playlist-tag-open-light-150",
+    "playlist-tag-mixed-light-150",
+    "playlist-tag-unwritable-light-150",
+    "playlist-tag-batch-500",
     "playlist-sorted-asc",
     "playlist-sorted-desc",
     "playlist-sort-locked",
@@ -2023,6 +2035,101 @@ fn render_every_shot() {
     let mut a = new_app(1650, 1050, 1.5);
     a.playlist.set_sorted(Some((2, true)));
     shot("playlist-head-150", &mut a);
+
+    let t = head_cell(&a, 2);
+    let (edge, y) = ((t.right() * a.scale) as i32, (t.cy() * a.scale) as i32);
+    a.mouse_down(edge, y);
+    a.mouse_move(edge + 66, y, true);
+    assert!(a.head_drag_marker().is_some());
+    shot("playlist-column-width-guide", &mut a);
+    a.mouse_up(edge + 66, y);
+    let title = head_cell(&a, 3);
+    let artist = head_cell(&a, 1);
+    let dest = ((artist.cx() - 12.0) * a.scale) as i32;
+    a.mouse_down((title.cx() * a.scale) as i32, y);
+    a.mouse_move(dest, y, true);
+    assert!(a.head_drag_marker().is_some());
+    shot("playlist-column-order-guide", &mut a);
+    a.mouse_up(dest, y);
+    assert_eq!(a.playlist.columns()[1].id, "title");
+    shot("playlist-columns-arranged", &mut a);
+
+    host(None);
+    active_playlist(40, &[3], 3, -1);
+    fake::with(|h| {
+        h.fields.insert(
+            "title".into(),
+            (1..=40).map(|i| format!("Track title {i}")).collect(),
+        );
+    });
+    let mut a = new_app(1100, 700, 1.0);
+    a.playlist_keys = true;
+    assert!(a.key_down(0x71, Mods::NONE));
+    shot("playlist-tag-selected", &mut a);
+    let field = a.tag_area().unwrap().frame();
+    right_click_at(&mut a, field.cx(), field.cy(), false);
+    assert!(a.tag_menu_open());
+    shot("playlist-tag-menu", &mut a);
+    a.key_down(0x1b, Mods::NONE);
+    fake::with(|h| h.pl_selected[4] = true);
+    a.event(crate::host::EV_SELECTION, 0.0);
+    assert!(a.key_down(0x71, Mods::NONE));
+    shot("playlist-tag-mixed", &mut a);
+    a.key_down(0x1b, Mods::NONE);
+    fake::with(|h| h.fields_stream.push(4));
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert_eq!(a.status_text(), tag_edit::UNWRITABLE);
+    shot("playlist-tag-unwritable", &mut a);
+    fake::with(|h| {
+        h.fields_stream.clear();
+        h.field_needs_properties = true;
+    });
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert_eq!(a.status_text(), tag_edit::NEEDS_PROPERTIES);
+    shot("playlist-tag-needs-properties", &mut a);
+
+    host(None);
+    active_playlist(40, &[7], 7, -1);
+    fake::with(|h| {
+        h.fields.insert(
+            "title".into(),
+            (1..=40).map(|i| format!("Track title {i}")).collect(),
+        );
+    });
+    let mut a = new_app(1650, 1050, 1.5);
+    set_look(&mut a, |l| l.base.scheme = Scheme::Light);
+    a.playlist_keys = true;
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert!(a.tag_area().is_some());
+    shot("playlist-tag-open-light-150", &mut a);
+    a.key_down(0x1b, Mods::NONE);
+    fake::with(|h| h.pl_selected[8] = true);
+    a.event(crate::host::EV_SELECTION, 0.0);
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert!(a.tag_area().is_some());
+    shot("playlist-tag-mixed-light-150", &mut a);
+    a.key_down(0x1b, Mods::NONE);
+    fake::with(|h| h.fields_stream.push(8));
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert!(a.tag_area().is_none());
+    assert_eq!(a.status_text(), tag_edit::UNWRITABLE);
+    shot("playlist-tag-unwritable-light-150", &mut a);
+
+    host(None);
+    active_playlist(500, &[], 7, -1);
+    fake::with(|h| {
+        h.pl_selected.fill(true);
+        h.fields.insert(
+            "tracknumber".into(),
+            (1..=500).map(|i| i.to_string()).collect(),
+        );
+    });
+    let mut a = new_app(1100, 700, 1.0);
+    a.tag_column = Some("track".into());
+    a.playlist_keys = true;
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert!(a.tag_area().is_some());
+    shot("playlist-tag-batch-500", &mut a);
 
     // A click on Title / track artist sorts the playlist by it (D-058): foobar2000's order,
     // ascending, the arrow up on that column, its name in the text colour.

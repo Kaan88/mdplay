@@ -1,6 +1,6 @@
 # State
 
-`mdplay-rowdrag` includes `main` at `4175117`. The x64 foobar2000 UI
+`mdplay-rowdrag` includes `main` at `a70be45`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -9,6 +9,11 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 
+- Header dividers resize playlist columns and title drags reorder them. Widths
+  and order persist by stable ID (D-180/D-181). F2 edits the focused cell's raw
+  tag for distinct local targets. Escape, outside presses and blur discard the
+  draft. Unlisted multi-value fields go to Properties. The asynchronous updater
+  checks file permissions and reports failures (D-182 to D-189).
 - Playlists support virtual rows, groups, art, sorting, editing, selection and
   queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
@@ -67,50 +72,23 @@ A posted diagnostic in foobar2000 2.26.3 verified a native data object and
 `CF_HDROP` for a local WAV. `SetData` and `GetData` both succeeded for the Copy
 preference. Undoing a row insertion notified and invalidated the captured origin.
 
-Against `84e67b1`, five paired warm starts measured median shim `ui_init`
-at 9.38/10.12 ms before first paint (ranges 8.41–10.49 / 9.47–19.83 ms).
-No compiler was detected at launch or sample end. Stopped private memory was
-12.57/12.41 MiB with 0/0 ms CPU over 60 s. Warm row drags painted in 1.03/1.02 ms,
-tab reorder in 1.07/0.97 ms, and the outgoing state in 0.99 ms before the blit.
-
-At 150% DPI, edit menus measured 5.63–6.05 ms p95 across four 121-frame runs,
-with a 7.20 ms maximum (D-178). The palette measured 4.04 ms median and 4.51 ms
-p95 (D-176). Drawing tests cover both paths (D-177). The 100,000-track fixture
-reached 2.45 ms for paging and 2.11 ms for dragging at 150% DPI.
-
-The earlier visualizer testbed runs covered same-file gapless repeat, seek,
-restart, Null Output reopen, tap removal and re-add, pause and tab return with
-1 s and 5 s buffers, and an 8-channel 192 kHz format change. D-170 verified one
-epoch through source handoffs. Retaining the core backlog avoids a buffer-
-length gap on tab return. The 64 MiB cap and visible pause retention are
-accepted exceptions to the 15 MiB added private-memory budget. A paired stereo
-5 s run used 30.0 MiB playing and paused versus 22.8 MiB on Default UI. Stopped
-was 12.6 versus 10.1 MiB. Hidden/minimized CPU ranges overlapped main in two
-18 s samples (D-170).
-
-The tap ring's earlier playing-process private memory was 58.32 MiB at
-`1b97231` (D-166). The adaptive queue brought it down to 26.60 MiB at
-`b871719`. Matched moving-bar playback used 11.87% and 12.34% of one core
-respectively. The `f784805` comparison measured 27.27 MiB and 14.21%.
-The D-166 testbed sampled 284–289 frames per two seconds of steady playback
-at a requested period of about 6.95 ms. The median interval was about 7 ms.
-
-Main's previous off-screen stopped smoke test measured 10.26 ms median shim
-`ui_init`, 0 ms CPU over 10 s and 12.72 MiB private memory. D-168 records the
-launch-context startup split and full-span overruns. The earlier 100,000-item
-scrollbar run measured 0 ms CPU over 60 s stopped or minimized and 27.16 ms shim
-init after D-174. On the merge, the off-screen 100,000-item testbed measured
-28.02 ms shim `ui_init` and zero CPU growth over 60 s stopped and 60 s minimized.
-Private memory was 15.64 and 15.61 MiB respectively. The posted paging and drag
-probe measured 206.29 ms to the first repeat and 61.32–64.37 ms thereafter.
-Paging and drag paints peaked at 1.88 ms and 1.53 ms. Posted minimize and hide
-messages cleared the held repeat. Both testbed runs closed cleanly.
+The earlier F2 run on 20,000 entries referencing four WAVs measured 0.79–1.02 ms
+at F2 and 1.44–1.76 ms at Enter. The corresponding startup control measured
+76.25–77.65 ms before first paint. D-186 to D-189 record the native tag tests.
+D-168 records the startup phase split, D-174 the 100,000-track scrollbar test,
+and D-176 to D-178 the overlay frame benchmarks. The earlier visualizer testbed
+runs cover gapless repeats, seeks, restarts, buffer changes and multichannel
+weights. D-166 and D-170 record their memory and idle comparisons.
 D-151 to D-156 record toolkit and tray checks.
 
 Phase 7 direct Default UI layout import was dropped (D-230).
 
 ## Open items
 
+- For F2, reject remapped field names, release captures on quit, allow clearing
+  a mixed selection to empty, and end the draft when the row leaves the view.
+  Preserve stored columns at the 64 KiB boundary and keep header drop indices
+  consistent with more than 16 text columns configured.
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including
@@ -144,6 +122,6 @@ Phase 7 direct Default UI layout import was dropped (D-230).
   the origin, Escape or close during a target's `Drop` reporting Cancelled,
   a marker left when `dt_drop` finds the app borrowed, and rebuilding the
   data object when the pointer repeatedly crosses the window edge.
-- Column editing, group collapse, nested splits in tabs, repeat hosted elements
+- A column editor, group collapse, nested splits in tabs, repeat hosted elements
   and empty elements remain open. Locked playlists and native playlist dialogs
   retain the gaps in D-080 to D-088.
