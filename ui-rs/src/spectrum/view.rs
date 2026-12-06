@@ -566,8 +566,10 @@ pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<Str
             if rows == 0 {
                 return None;
             }
-            let r = ((y - g.plot.y) * scale).floor().max(0.0) as usize;
-            let back = ((g.plot.right() - x) * scale).floor().max(0.0) as usize;
+            let r = (row - (g.plot.y * scale).round()).max(0.0) as usize;
+            // Painting aligns the newest column with the last pixel before the
+            // rounded, exclusive right edge of the plot.
+            let back = ((g.plot.right() * scale).round() - 1.0 - pixel).max(0.0) as usize;
             let t = (r as f32 + 0.5) / rows as f32;
             let hz = set.hi_hz * (set.lo_hz / set.hi_hz).powf(t);
             let byte = pic.byte_at(r.min(rows - 1), back)?;

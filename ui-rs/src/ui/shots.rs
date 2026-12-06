@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 298] = [
+const NAMES: [&str; 299] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -265,6 +265,7 @@ const NAMES: [&str; 298] = [
     "spectrum-menu",
     "spectrum-hover",
     "spectrogram-hover",
+    "spectrogram-newest-hover-128dpi",
     "visualizer-range-fields",
     "visualizer-range-error",
     "visualizer-range-clamped",
@@ -4216,6 +4217,22 @@ fn render_every_shot() {
     let r = a.vis_rect().expect("shown");
     hover_at(&mut a, r.x + 420.0, r.y + 60.0);
     shot("spectrogram-hover", &mut a);
+    // A single newest column at 128 DPI must still have a hover readout.
+    let scale = 128.0 / 96.0;
+    let mut a = spectrum(&|_| {}, &spec, &swept, 1467, 933, scale, true);
+    let (rows, cols) = a.vis.picture.size();
+    assert!(rows > 0 && cols > 0);
+    a.vis.picture.resize(0, 0);
+    a.vis.picture.resize(rows, cols);
+    let column = vec![crate::vispro::engine::db_byte(-24.0); rows];
+    a.vis.picture.add(&column, rows, &a.vis.settings, &a.skin);
+    let pane = a.vis_rect().unwrap();
+    let plot = crate::spectrum::view::geom(pane, a.vis.levels.count, a.vis.settings.column)
+        .unwrap()
+        .plot;
+    a.vis.hover = Some((((plot.right() * scale).round() - 1.0) / scale, plot.cy()));
+    a.dirty = true;
+    shot("spectrogram-newest-hover-128dpi", &mut a);
 
     let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, true);
     a.open_look();

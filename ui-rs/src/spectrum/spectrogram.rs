@@ -220,9 +220,9 @@ pub fn paint(p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
         if filled > 0 {
             // Only the filled columns: the rest is the page, already drawn.
             let clip2 = p.clip(Rect::new(
-                ((x1 - filled) as f32) / p_scale(p),
+                ((x1 - filled) as f32) / p.scale,
                 g.plot.y,
-                filled as f32 / p_scale(p),
+                filled as f32 / p.scale,
                 g.plot.h,
             ));
             p.blit(img, 0, img.height as i32, dx, dy);
@@ -261,7 +261,7 @@ pub fn paint(p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
             );
         }
         // The time axis: seconds back from now.
-        let px_s = set.px_per_s.max(1) as f32 / p_scale(p);
+        let px_s = set.px_per_s.max(1) as f32 / p.scale;
         let mut sec = 5.0;
         while g.plot.w > 0.0 && sec * px_s < g.plot.w {
             let x = g.plot.right() - sec * px_s;
@@ -277,11 +277,6 @@ pub fn paint(p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
             sec += 5.0;
         }
     }
-}
-
-fn p_scale(p: &Painter) -> f32 {
-    let r = p.dev_rect(Rect::new(0.0, 0.0, 100.0, 100.0));
-    (r.2 - r.0) as f32 / 100.0
 }
 
 #[cfg(test)]
