@@ -4339,6 +4339,13 @@ fn render_every_shot() {
     a.apply_vis_look();
     a.vis.levels.bars[255] = 0.8;
     shot("spectrum-last-dense-bar", &mut a);
+    a.set_layout(
+        Layout::parse(
+            "(mdplay-layout 1 (split h 0.22 200 0.78 100 (slot spectrum) (slot playlist)))",
+        )
+        .unwrap(),
+    );
+    a.vis.levels.bars[255] = 0.8;
     a.vis.out.bands = vec![crate::vispro::bands::SILENT_DB; 256];
     a.vis.out.bands[255] = -24.0;
     a.vis.out.layout = vec![(1000.0, 1100.0); 256];
