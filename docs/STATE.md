@@ -62,14 +62,12 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-The earlier hosted-panel review passed both Rust workspaces and the native shim.
-It added an opaque Mica surround shot and checked all seven fixes by reversion.
-
-Both Rust workspaces passed fmt, release Clippy with warnings denied and
-release tests (1,372 UI and 365 mockup). Shim tests, package build and DLL
-import checks passed. Four C++ and three Rust mutations failed as expected.
-The 287 shots add the Properties note. The other PNGs match, including the
-renamed unwritable shots, three states in Light at 150% and the 500-track count.
+With main a70be45, fmt, release Clippy with warnings denied and release tests
+passed (1,380 UI and 366 mockup). The shim tests, package build and DLL import
+check passed. The early maximize state, re-entrant hosted shutdown and notification
+allocation tests each failed with their fix reverted (D-215–D-217).
+Of 292 shots, 275 match main byte for byte, 12 Look dialog shots reflect the
+added hosted control setting, and five show the hosted surround in different Looks.
 
 Native Preferences and the SDK reported the same multi-value field list.
 A two-Title FLAC kept its hash. Three entries referencing two WAVs opened
@@ -106,9 +104,7 @@ Phase 7 direct Default UI layout import was dropped (D-230).
 
 ## Open items
 
-- Handle shutdown that invalidates the hosted notification iterator, old font
-  handles stranded by an allocation failure during notification, and Look files
-  over 4096 bytes.
+- Read Look files over 4096 bytes.
 
 - Reject remapped field names such as %track number% in single_field.
 - Release captured field handles on quit.

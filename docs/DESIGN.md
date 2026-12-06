@@ -194,7 +194,8 @@ D-033, roadmap L6; `ui/caption.rs` (the row, its hit test and its buttons), `win
   window's client or row, it is a move there (`leave_stays`). `WM_NCLBUTTONDOWN`/`UP` on
   `HTMAXBUTTON` capture and press mdplay's button. Each button posts its `WM_SYSCOMMAND`
   (`button_command`). `WM_GETMINMAXINFO` counts no caption (`min_track`). `WM_SIZE` tells the
-  app whether it is maximized. `Action::Frame` (the look changed hands) sets `CUSTOM_FRAME` and
+  app whether it is maximized. Startup applies an early `WM_SIZE` to the caption before publishing
+  the app (D-215). `Action::Frame` (the look changed hands) sets `CUSTOM_FRAME` and
   sends `SWP_FRAMECHANGED`. While the Look dialog is open the row is the client's (modal).
 - **Not verified:** the snap layouts flyout needs a real pointer over the button; dragging,
   double clicks and Aero snap by hand; a real 150% monitor; Wine.
@@ -1577,15 +1578,17 @@ is `dui_cfgs_write`'s "MDE1" format, parsed back by `dui_cfgs_parse`, both teste
 text, page, accent, selection and dark flag. The same values reach the active
 `ui_config_manager`. Both font routes use Segoe UI at 13 logical px for body and list text
 and 12 for tabs and status text, with Consolas at 13 for the console (D-211).
-Win32 GDI creates the handles at the current DPI. A font-change cycle keeps the old
-handles valid until listeners and elements have been notified. The compact handle
+Win32 GDI creates the handles at the current DPI. A font-change cycle prepares
+the delivery sequence and snapshots before publishing (D-217), then keeps the
+old handles valid until listeners and elements have been notified. The compact handle
 is created on the first tabs or status query (D-214). The Look, desktop accent and
 DPI routes publish theme changes immediately. Window sync applies latched geometry
 and settings after a re-entrant call releases the app (D-213).
 The receiver answers `is_edit_mode_enabled` from `mdp_host_dui_edit_mode`
 and `is_elem_visible` from the last place. `request_activation`
 posts `MDP_EV_DUI_ACTIVATE` with the handle through `fb2k::inMainThread`. A theme or edit-mode
-change notifies every live instance. `mdp_host_shutdown` calls `mdplay_dui_shutdown`.
+change holds strong references to the current instances and skips any removed during delivery
+(D-216). `mdp_host_shutdown` calls `mdplay_dui_shutdown`.
 
 **The app** (`ui/dui.rs`). A slot is `dui.<guid>` (`slot_id`, `guid_of`). `wants` walks the solved
 layout: a split's slot is shown, a stack's tab gets the stack's content rectangle and is shown only

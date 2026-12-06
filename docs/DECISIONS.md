@@ -4163,3 +4163,27 @@ system settings refreshes. The next free window sync applies them.
 The tabs and status bar share one compact handle created on demand. A new DPI
 invalidates the cached font. Queried roles fall back to the available body or
 system font when needed.
+
+## D-215. Carry the startup maximize state into the first caption
+
+**2026-12-06.** Refines D-213. Creating the app takes the current client size
+and DPI from Win32, and takes the maximize state from the most recent `WM_SIZE`
+that arrived before the app existed. The first caption then offers the same
+action as the native window. Revisit if window placement is applied after app
+creation.
+
+## D-216. Hold a snapshot across hosted element notifications
+
+**2026-12-06.** Refines D-211. Take strong references to the target instances
+before calling into components. A notification can pump a shutdown, so check
+that each handle still belongs to the snapshotted instance before notifying it.
+New instances receive the current theme through their creation and query routes.
+Revisit if the SDK makes those notifications non-reentrant.
+
+## D-217. Prepare theme notifications before replacing fonts
+
+**2026-12-06.** Refines D-211. Allocate the notification sequence and the
+snapshots of SDK listeners and hosted elements before installing the new theme.
+An allocation failure leaves the published colours and handles available. Skip
+listeners that unregister during delivery. After delivery, release the previous
+handles. Revisit if the SDK changes how long clients can retain borrowed handles.
