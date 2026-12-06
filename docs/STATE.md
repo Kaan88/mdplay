@@ -71,6 +71,12 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
+With main `5324bb9`, formatting, release Clippy, 1,480 UI and 385 mockup
+tests, the native shim tests, release package and DLL import check passed.
+The repeated-shutdown and creation-hook cancellation tests failed with their
+fixes reverted. Of 303 shots, 286 match main byte for byte, 12 reflect the
+longer Look form, and five show hosted surrounds. Paused CPU was unmeasured.
+
 The grouping branch's native starts through first paint took
 129.70–175.95 ms before and 117.14–164.36 ms after grouping. Stopped private
 memory went from 17.6 to 17.4 MiB. Stopped and minimized CPU were 0 ms in each
