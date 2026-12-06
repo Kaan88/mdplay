@@ -52,6 +52,8 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   idle pictures recolour, and unavailable frequencies show a note (D-221–D-224).
   One-percent frequency spans are accepted, dense-bar damage follows painted
   pixels, and FFT changes preserve columns on an unchanged frequency grid.
+  Spectrogram hover uses the painted device-pixel column and row, including
+  the newest column at fractional DPI.
 - Spectrum draws bars or a spectrogram with loudness or peaks. The optional
   first-in-chain tap distinguishes same-file gapless repeats, retires stale
   runs after seeks and track changes, and follows the clock through restart
@@ -71,26 +73,30 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
-Formatting and release Clippy pass in both workspaces. The merged branch passes
-1,454 UI tests, 373 mockup tests, all three shim executables, component package
-and import checks. Of 298 shots, 276 match main, 12 Look shots differ and ten
-visualizer shots are new. Each of the three precision fixes failed its own test
-when reverted alone and passed after restoration.
+Formatting and release Clippy pass in both workspaces. The branch passes 1,455
+UI tests, 373 mockup tests, all three shim executables, the component build and
+import check. Of 299 shots, 297 match the parent, one spectrogram-hover shot
+changes and the 128-DPI newest-column shot is new. The cross-DPI spectrogram
+hover test failed when the rendering and hover fix was reverted alone and passed
+after restoration.
 
-Under concurrent load, paired 60-second samples before/after used 14.2/14.8 MiB
-stopped and 18.0/18.0 MiB paused. CPU growth was zero in both stopped, paused
-and stopped/minimized samples; playing used 812/656 ms, playing minimized
-234/219 ms. `ui_init` was 113.75/77.87 ms, above target even without first paint.
-Short 10-second Default UI comparisons under load found 7.4/7.6 MiB added
-stopped and 5.0/5.8 MiB paused. Main/branch single warm-shot samples under load
-were 0.83/0.88 ms stopped, 1.86/1.84 ms at 150%, and 7.43/7.88 ms for the
-150% colour picker; these do not establish the full frame budget.
+Under concurrent load, 60-second samples before/after used 14.9/14.7 MiB
+stopped and 19.5/19.1 MiB paused. CPU growth was zero in stopped, paused and
+stopped/minimized samples; playing used 422/875 ms and playing minimized
+203/141 ms. The loaded `ui_init` samples were 280.61/86.62 ms, above target
+without first paint; short comparison runs gave 77.88/78.62 ms, also above.
+Loaded 10-second comparisons with Default UI found 7.9/7.6 MiB added stopped
+and 6.6/5.5 MiB paused. Loaded single warm-shot samples for the 150% spectrum
+were 2.16 ms before and 2.26/2.20 ms after; the 150% colour picker was 7.88 ms
+before and 12.43/9.08 ms after, above the 8 ms target. These samples do not
+establish uncontended frame or startup performance.
 
 Main's earlier seek probe recorded 30 notifications and flushes in that order;
 this observation does not establish an SDK ordering guarantee (D-245). D-166
 and D-170 document visualizer memory and idle comparisons; the 64 MiB cap and
 visible pause retention are exceptions to the 15 MiB added-memory budget.
 Phase 7 direct Default UI layout import was dropped (D-230).
+
 ## Open items
 
 - f32 rounding can hide the clamp warning for `24000.0001`.
