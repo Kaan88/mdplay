@@ -131,6 +131,7 @@ thread_local! {
     // registered here until the same call that kills it in Win32 reaches the shim.
     static TEST_WINDOW_TIMERS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     static TEST_TIMER_FAIL: Cell<bool> = const { Cell::new(false) };
+    static TEST_OFFSCREEN: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -893,6 +894,10 @@ fn alt<R>(f: impl FnOnce(&mut AltKeys) -> R) -> R {
 /// activation, never takes the foreground and neither reads nor writes the saved placement, so
 /// automated runs cannot disturb the person using the machine.
 fn offscreen() -> bool {
+    #[cfg(test)]
+    if TEST_OFFSCREEN.get() {
+        return true;
+    }
     static OFFSCREEN: OnceLock<bool> = OnceLock::new();
     cached_offscreen(&OFFSCREEN, || {
         std::env::var_os("MDPLAY_TEST_OFFSCREEN").is_some_and(|v| v != "0" && !v.is_empty())
@@ -2039,6 +2044,14 @@ pub fn create(hook: Option<HookProc>) -> isize {
             hinst,
             std::ptr::null(),
         );
+        // The host hook can shut down before CreateWindowExW returns a handle to us.
+        if SHUTDOWN.get() == ShutdownState::Done {
+            if !hwnd.is_null() {
+                DestroyWindow(hwnd);
+            }
+            PENDING_WINDOW.set(WindowChanges::EMPTY);
+            return 0;
+        }
         if hwnd.is_null() {
             host::log("mdplay: CreateWindowExW failed");
             return 0;
@@ -4397,6 +4410,55 @@ mod tests {
 
         crate::mdp_ui_shutdown();
         assert_eq!(host_shutdowns(), 1, "the shim shuts down once per init");
+    }
+
+    #[test]
+    fn shutdown_from_the_creation_hook_discards_the_window_before_installing_the_app() {
+        thread_local! {
+            static CREATING_HWND: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
+        }
+        unsafe extern "system" fn stop_at_create(
+            hwnd: HWND,
+            msg: u32,
+            _wp: WPARAM,
+            _lp: LPARAM,
+            _result: *mut LRESULT,
+        ) -> i32 {
+            if msg == WM_NCCREATE {
+                CREATING_HWND.set(hwnd);
+                crate::mdp_ui_shutdown();
+            }
+            0
+        }
+
+        host::fake::reset();
+        for expected_shutdowns in 1..=2 {
+            TEST_OFFSCREEN.set(true);
+            CREATING_HWND.set(std::ptr::null_mut());
+            let returned = crate::mdp_ui_init(Some(stop_at_create), 0);
+            let created = CREATING_HWND.get();
+            let window_survived = unsafe { IsWindow(created) } != 0;
+            let main = HWND_MAIN.get();
+            let app_installed = APP.with(|a| a.borrow().is_some());
+            let shutdowns =
+                host::fake::with(|h| h.calls.iter().filter(|c| *c == "shutdown").count());
+            if window_survived {
+                // Clean up the window if the regression test finds that startup leaked it.
+                SHUTDOWN.set(ShutdownState::Live);
+                crate::mdp_ui_shutdown();
+            }
+            TEST_OFFSCREEN.set(false);
+
+            assert!(
+                !created.is_null(),
+                "the real creation hook received a window"
+            );
+            assert!(returned.is_null(), "init must report cancellation");
+            assert!(!window_survived);
+            assert_eq!(main, 0);
+            assert!(!app_installed);
+            assert_eq!(shutdowns, expected_shutdowns, "each init resets shutdown");
+        }
     }
 
     #[test]
