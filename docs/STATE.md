@@ -65,14 +65,19 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Formatting, release Clippy, 1,406 UI and 365 mockup tests, the shim, package
-build and import checks passed. All 287 shots shared with `a70be45` match byte
-for byte. The branch's sole additional shot, `playlist-drag-out`, shows selected
-tracks after the insertion marker clears. The ABI test passed at event value
-18 and failed at 19. Separate C++ reverts caught a false invalidation return
-and a missing ABI event call.
+With main `8a22521`, formatting, release Clippy, 1,414 UI and 366 mockup
+tests, the shim, package build and import checks passed. Of 293 shots, 276
+match main byte for byte, 12 reflect the longer Look form, and five show
+hosted surrounds. The shared `playlist-drag-out` shot shows selected tracks
+after the insertion marker clears. Earlier reverts caught startup maximize,
+hosted notification shutdown and font allocation regressions (D-215 to D-217).
+The row-drag ABI test failed at event value 19 versus 18. Its C++ reverts
+caught a false invalidation return and a missing ABI event call.
 Posted testbed gestures verified empty-strip creation, tab reorder, middle
 click closure, and local Escape. The headless driver covers the modal outcomes.
+
+The 20-minute paused CPU comparison against `8a22521` yielded zero valid
+60-second samples. Concurrent builds interrupted both attempted trials.
 
 A posted diagnostic in foobar2000 2.26.3 verified a native data object and
 `CF_HDROP` for a local WAV. `SetData` and `GetData` both succeeded for the Copy
