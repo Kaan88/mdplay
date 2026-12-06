@@ -43,6 +43,7 @@ function Extract-VisFunction([string]$signature, [string]$destination) {
     if ($open -lt 0 -or $end -lt 0) { throw "could not extract $signature" }
     [IO.File]::WriteAllText((Join-Path $out $destination), $visText.Substring($start, $end - $start), [Text.UTF8Encoding]::new($false))
 }
+Extract-VisFunction 'bool tap_clock_drifting(' 'vis_tap_clock_drifting.inc'
 Extract-VisFunction 'int32_t read_tap(' 'vis_read_tap.inc'
 Extract-VisFunction 'void mdplay_vis_seek(' 'vis_seek.inc'
 Extract-VisFunction 'void mdp_host_vis_prepare(' 'vis_prepare.inc'

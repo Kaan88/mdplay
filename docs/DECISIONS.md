@@ -4903,3 +4903,27 @@ address (335 / 342 switches, main / merge). A foo_librespot.dll thread accounted
 launch in each diagnostic run, so these runs are used only for attribution. The quiet
 production pairs above supply the CPU comparison. The observations support ordinary
 host-process variation as the explanation for the earlier gap.
+
+## D-250. Keep the tap on the playing clock through batched DSP output
+
+**2026-12-06.** Amends D-169 and D-240. With ARDFTSRC after the tap on
+foobar2000 2.26.3, the 44.1 kHz tap queued 14 seconds while the 96 kHz output
+probe saturated at three seconds. A wider probe measured the output arriving
+in blocks and several seconds behind the tap's buffered end. The guard from
+2fd6b87 treated the queue difference as sustained drift and retired the run.
+
+For anchored runs, compare changes in the offset between the playing position
+and the audible stream clock. Continue reading queued PCM during long intervals
+between writer calls. Allow up to eight queue sections for same-run,
+same-format PCM pressure under the existing 64 MiB sample cap. A contiguous
+tap head waiting for the playhead returns no frames and stays live, so the
+analysers do not jump to the downstream rate on an empty poll. The explicit
+gap, seek, and unanchored-run fallback paths still apply.
+
+The off-screen testbed delivered 44.1 kHz tap PCM throughout the observed
+silent playback and to the end of a 25-second, 440 Hz tone with 96 kHz
+ARDFTSRC output. Neither run logged a fallback or a gap. The largest sampled
+PCM allocation was 9.81 MiB. Warm paint and blit p95 stayed below 1 ms in
+the matched playback spans. The shim checks cover deep batching, real clock
+drift, draining between writer calls, and keeping the tap live on an empty
+poll. The new assertions failed against their respective reverted code.

@@ -1779,7 +1779,8 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   the writer and allocates PCM storage on its first chunk using the rate and channel count plus
   750 ms of headroom. A larger format or pressure from a deeper device queue opens a new section.
   The reader drains each sealed section in order and releases it. Further sections use the
-  capacity learned for that capture. Across sections there is a 64 MiB limit on PCM storage.
+  capacity learned for that capture. Same-run PCM bursts at the same format can open eight
+  sections instead of four. Across sections there is a 64 MiB limit on PCM storage.
   The playback thread initializes only samples it copies. A format that needs more than the
   cap falls back to the core stream; a transient spill at the cap drops a chunk and retries as
   the reader makes room. At stop or tap removal the main thread closes the capture generation
@@ -1793,17 +1794,22 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   clock to confirm the new position and requires a flush newer than the latest seek notification
   before anchoring it. An ambiguous earlier flush stays on the core stream. An output clock reset
   independently invalidates the tap clock. A fresh DSP can use the new stream origin. A retained
-  run or mid-track rebuild uses the output frontier, allowing for one in-flight chunk. Sustained
-  clock drift with DSPs after the tap sends that run to the core stream.
+  run or mid-track rebuild uses the output frontier, allowing for one in-flight chunk.
+  For an anchored run with DSPs after the tap, the reader measures changes in the offset
+  between the playback position and the audible stream clock. A sustained change sends the
+  run to the core stream. Different input and output queue depths are normal for a DSP
+  that releases PCM in batches. The reader keeps draining queued PCM between writer calls.
 - **Fallback**: every empty tap read tries the core stream. Both reads use the same playhead
   snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
   PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
   playback, so the pane can read after DSP until the tap has caught up. Both sources share the
   transport's analysis epoch. A paused pane whose reader has closed releases that retained
-  stream when switched to After DSP; an open reader keeps it (D-242). A short output-clock
-  wobble waits for the next unread sample.
-  The pane shows “After DSP: mdplay tap audio unavailable” after 450 ms of fallback, using its
-  running frame times. The wrong-position note appears immediately and warns that the SDK's
+  stream when switched to After DSP; an open reader keeps it (D-242). If a contiguous tap
+  sample is queued and the playhead has yet to reach it, the reader waits. Substituting
+  core PCM for that empty poll could reset the analysis at the resampler's output rate.
+  After 450 ms of fallback the pane shows “Using after-DSP audio. mdplay tap is first in
+  the DSP chain, but its audio is currently unavailable.” The wrong-position note appears
+  immediately and warns that the SDK's
   track mark can flush DSPs ahead of the tap and affect gapless playback.
 - **ReplayGain**: the reader holds the gain in effect for the current decoder. It refreshes
   on a new track or when the core stream clock resets on a playback restart. Ordinary seeks

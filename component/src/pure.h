@@ -1504,6 +1504,7 @@ class tap_capture {
     uint32_t blocked_epoch = 0;
     uint32_t blocked_rate = 0, blocked_channels = 0;
     static constexpr unsigned max_sections = 4;
+    static constexpr unsigned max_batch_sections = 8;
 
     void finish_write(uint64_t ticket) {
         auto was = (ticket & ~state_mask) | writing;
@@ -1588,6 +1589,7 @@ public:
             return false;
         };
         if (capacity > k_tap_pcm_limit) return reject_capacity();
+        unsigned section_limit = max_sections;
         h.gap = dropped;
         if (writer && (capacity <= writer->ring.sample_count ||
                        (writer->rate == h.rate && writer->channels == h.channels))) {
@@ -1607,6 +1609,10 @@ public:
             if (last_epoch == h.epoch && !writer->ring.sample_space(size_t(frames) * h.channels)) {
                 const size_t limit = tap_sample_capacity(std::min(seconds + 6.0, 61.0), h.rate, h.channels, frames);
                 capacity = std::max(capacity, std::min(limit, capacity + capacity / 2));
+                // A downstream DSP can consume several device buffers before releasing a
+                // block. Allow extra same-format spills without raising the PCM byte cap.
+                if (writer->rate == h.rate && writer->channels == h.channels)
+                    section_limit = max_batch_sections;
             }
         }
         // Fit a spill section beside unread audio already charged to the cap. A short
@@ -1618,7 +1624,7 @@ public:
             dropped = true;
             return false;
         }
-        if (sections.load(std::memory_order_acquire) >= max_sections) {
+        if (sections.load(std::memory_order_acquire) >= section_limit) {
             dropped = true;
             return false;
         }
@@ -1830,6 +1836,14 @@ struct tap_anchor {
 
 struct tap_drift {
     uint64_t since = 0;
+    std::optional<double> origin;
+
+    bool observe_clocks(uint64_t now, double position, double clock, double chunk_seconds) {
+        const double offset = position - clock;
+        if (!origin) origin = offset;
+        return observe(now, offset - *origin, chunk_seconds);
+    }
+
     bool observe(uint64_t now, double error, double chunk_seconds) {
         if (error >= -0.25 - chunk_seconds && error <= 0.25 + chunk_seconds) {
             since = 0;

@@ -73,9 +73,9 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   or device reopen. ReplayGain follows the decoder, channel masks set BS.1770
   weights, resize discards old-height columns, and pacing follows the window's
   monitor (D-141 to D-150, D-166, D-169).
-- Empty tap reads fall back to the core stream. Both sources share one analysis
-  epoch and playhead snapshot. The fallback note waits 450 ms, and the wrong-
-  position note warns about flushing earlier DSPs and gapless playback.
+- Unavailable tap PCM falls back to the core stream. Both sources share one analysis
+  epoch and playhead snapshot. Contiguous queued tap PCM stays live while it
+  waits for the playhead. Batched DSP output no longer retires the tap (D-250).
   Capture sizes the queue to the device buffer and format with a 64 MiB PCM
   cap. Pause retains tap PCM, hiding frees it and keeps the core backlog,
   and stop frees both (D-167, D-169, D-170).

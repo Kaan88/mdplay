@@ -5,7 +5,6 @@
 #include "tap.h"
 
 tap_capture g_tap_ring;
-std::atomic<uint64_t> g_tap_seen{0};
 std::atomic<uint32_t> g_tap_flush{0};
 std::atomic<bool> g_tap_rg_by_track{false};
 
@@ -53,7 +52,6 @@ public:
             m_run.seconds += static_cast<double>(frames) / rate;
             const auto ticket = g_tap_ring.ticket();
             if (!ticket || !g_writer.claim(m_id)) return true;
-            g_tap_seen.store(GetTickCount64(), std::memory_order_relaxed);
             if (m_run.reason == k_tap_flush && m_sent_flush != m_run.epoch) publish_flush();
 
             tap_head head;
