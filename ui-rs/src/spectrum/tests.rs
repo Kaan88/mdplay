@@ -368,6 +368,88 @@ fn the_last_dense_bar_remains_visible_inside_the_plot() {
 }
 
 #[test]
+fn hover_matches_every_lit_bar_pixel_across_dpis() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    use view::View;
+    let skin = crate::look::Look::default().skin(None, None);
+    let mut gfx = Gfx::new();
+    for dpi in [100, 110, 125, 150, 175] {
+        // Percentages here include a 110-DPI monitor, which is not 115%.
+        let scale = if dpi == 110 {
+            110.0 / 96.0
+        } else {
+            dpi as f32 / 100.0
+        };
+        for count in [8, 48, 256] {
+            let g = view::geom(
+                Rect::new(0.0, 0.0, 96.0, 100.0),
+                count,
+                settings::Column::None,
+            )
+            .unwrap();
+            for bar in 0..count {
+                let mut levels = Levels::with_bars(count);
+                levels.bars[bar] = 0.8;
+                let mut bands = vec![crate::vispro::bands::SILENT_DB; count];
+                bands[bar] = -24.0;
+                let out = crate::vispro::engine::Output {
+                    bands,
+                    layout: vec![(1000.0, 1100.0); count],
+                    ..Default::default()
+                };
+                let readout = crate::vispro::loudness::Readout::default();
+                let settings = settings::VisSettings {
+                    bars: count,
+                    column: settings::Column::None,
+                    caps: false,
+                    labels: false,
+                    grid: false,
+                    ..Default::default()
+                };
+                let scene = view::Scene {
+                    levels: &levels,
+                    out: &out,
+                    readout: &readout,
+                    settings: &settings,
+                    spectrogram: None,
+                    note: None,
+                    hover: None,
+                };
+                let mut bmp = Bitmap::new(200, 200);
+                view::Bars.paint(
+                    &mut Painter::new(&mut bmp, &mut gfx, scale),
+                    &g,
+                    &scene,
+                    &skin,
+                );
+                let mut lit = 0;
+                for y in 0..200usize {
+                    for x in 0..200usize {
+                        let pixel = &bmp.pixels[(y * 200 + x) * 4..][..3];
+                        if pixel != [0, 0, 0] {
+                            lit += 1;
+                            let text = view::hover_text(
+                                &g,
+                                &scene,
+                                x as f32 / scale,
+                                y as f32 / scale,
+                                scale,
+                            );
+                            assert!(
+                                text.as_deref().is_some_and(|t| t.contains("-24.0 dBFS")),
+                                "dpi={dpi} count={count} bar={bar} pixel={x},{y} {text:?}"
+                            );
+                        }
+                    }
+                }
+                assert!(lit > 0, "dpi={dpi} count={count} bar={bar}");
+            }
+        }
+    }
+}
+
+#[test]
 fn dense_hover_selects_the_bar_painted_on_the_pixel() {
     let g = view::geom(
         Rect::new(0.0, 0.0, 96.0, 100.0),

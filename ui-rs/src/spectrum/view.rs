@@ -510,7 +510,13 @@ pub fn same_figures(a: &Readout, b: &Readout) -> bool {
 /// on the spectrogram, how long ago); None outside the plot or with nothing measured.
 pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<String> {
     use crate::ui::vismenu::{hz_text, note};
-    if !g.plot.contains(x, y) {
+    let pixel = (x * scale).round();
+    let row = (y * scale).round();
+    if pixel < (g.plot.x * scale).round()
+        || pixel >= (g.plot.right() * scale).round()
+        || row < (g.plot.y * scale).round()
+        || row >= (g.plot.bottom() * scale).round()
+    {
         return None;
     }
     let set = s.settings;
@@ -520,8 +526,6 @@ pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<Str
             if n == 0 {
                 return None;
             }
-            let pixel = (x * scale).floor();
-            let row = (y * scale).floor();
             let covers_x = |i| {
                 let (left, width) = bar_horizontal(g, i, s.levels.count, scale);
                 let first = (left * scale).round();
