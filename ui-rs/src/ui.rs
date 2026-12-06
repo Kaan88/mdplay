@@ -48,6 +48,7 @@ use mdshared_ui::chrome::WinButton;
 use motion::{MenuKey, Moving};
 pub use pledit::{run_edit, with_own_rows};
 pub use plhead::run_sort;
+pub use rowdrag::DragOutEnd;
 
 pub const STATUS_PLAYING: &str = crate::look::DEFAULT_STATUS_SCRIPT;
 pub const STATUS_STOPPED: &str = "Playback stopped.";
@@ -1489,8 +1490,8 @@ impl App {
                 _ => {}
             }
         }
-        // The items or the selection changed under a row drag (an add from Explorer finishing, a
-        // playlist switch): the release would move other items, or to another place. It ends.
+        // A structural or selection change invalidates a local reorder or handback. An outgoing
+        // OLE drag keeps its captured tracks: only the shim can tell whether its origin changed.
         match kind {
             host::EV_PLAYLIST if value != host::EV_PLAYLIST_INFO => {
                 self.tag_cancel();
@@ -3088,7 +3089,7 @@ impl App {
             self.pressed = Hit::None;
             return;
         }
-        if self.pls_release() {
+        if self.pls_release(x, y) {
             self.pressed = Hit::None;
             return;
         }

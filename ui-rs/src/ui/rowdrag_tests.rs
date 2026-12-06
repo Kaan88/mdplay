@@ -309,6 +309,7 @@ fn the_drop_point_in_an_album_view_follows_headers_and_blank_rows() {
                 seen[0] = true;
                 assert_eq!(ins, Insert { to: g * 2, line: r }, "header {g}");
             }
+            Some(Row::Sub(_)) => panic!("the album fixture has only top-level headers"),
             Some(Row::Item(i)) => {
                 assert_eq!(ins, Insert { to: i, line: r });
                 let low = a.playlist.insert_at(v, y + 0.5 * ROW_H).unwrap();
@@ -341,7 +342,6 @@ fn the_drop_point_in_an_album_view_follows_headers_and_blank_rows() {
                     "pad {g}"
                 );
             }
-            Some(Row::Sub(g)) => unreachable!("one level of groups has no subgroup header {g}"),
             None => {
                 seen[2] = true;
                 assert_eq!(ins.to, n);
@@ -840,6 +840,106 @@ fn the_marker_stays_right_of_the_covers_and_inside_the_view() {
     )));
 }
 
+// ---- rows dragged out of the window (D-200) ----
+
+/// A drag of item 2 started (past the start distance), not yet out.
+fn started(a: &mut App) {
+    let f = at_row(a, 2, 0.5);
+    a.mouse_move(f.0, f.1, false);
+    a.mouse_down(f.0, f.1);
+    a.mouse_move(f.0, f.1 + 30, true);
+    assert!(a.row_dragging());
+}
+
+#[test]
+fn a_moving_drag_leaving_the_window_goes_out_without_its_marker_or_edge_steps() {
+    let mut a = drag_app(40);
+    // A press that is no drag yet never goes out.
+    let f = at_row(&a, 2, 0.5);
+    a.mouse_move(f.0, f.1, false);
+    a.mouse_down(f.0, f.1);
+    assert!(!a.row_drag_leaving());
+    a.mouse_up(f.0, f.1);
+    // Held at the view's bottom edge: a marker and edge steps, both gone once out.
+    started(&mut a);
+    let v = rect(&a);
+    a.mouse_move(f.0, (v.bottom() - 2.0) as i32, true);
+    assert!(a.insert_marker().is_some());
+    assert!(a.row_drag_next().is_some());
+    assert!(a.row_drag_leaving());
+    assert!(a.row_drag_out());
+    assert_eq!(a.insert_marker(), None);
+    assert_eq!(a.row_drag_next(), None);
+    // Once out, not again; moves and frames put back nothing until OLE's drag ends.
+    assert!(!a.row_drag_leaving());
+    a.mouse_move(f.0, f.1, true);
+    a.row_drag_frame();
+    assert_eq!(a.insert_marker(), None);
+    // A release seen meanwhile drops nothing.
+    a.mouse_up(f.0, f.1);
+    assert_eq!(queued(&a), ["PlSelect(2)"]);
+}
+
+#[test]
+fn a_drag_does_not_go_out_while_the_layout_is_edited() {
+    let mut a = drag_app(10);
+    started(&mut a);
+    a.editing = true;
+    assert!(!a.row_drag_leaving());
+    a.editing = false;
+    assert!(a.row_drag_leaving());
+}
+
+#[test]
+fn a_drag_back_and_let_go_on_another_tab_copies_the_rows_there() {
+    fake::reset();
+    fake::fake_playlists(3);
+    fake::with(|h| {
+        h.pl = (0..10).map(|i| format!("Item {i}")).collect();
+        h.pl_selected = vec![false; 10];
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    a.refresh();
+    started(&mut a);
+    assert!(a.row_drag_leaving());
+    let s = a.pls_strip_rect().expect("a strip");
+    let t = a.playlists.tab_rect(s, 2);
+    a.row_drag_out_end(DragOutEnd::Back {
+        x: t.cx() as i32,
+        y: t.cy() as i32,
+        released: true,
+    });
+    assert!(!a.row_dragging());
+    assert_eq!(queued(&a), ["PlSelect(2)", "PlsSend(2)"]);
+}
+
+#[test]
+fn an_external_drop_cancellation_or_failure_ends_the_row_press() {
+    for end in [
+        DragOutEnd::Dropped { moved: true },
+        DragOutEnd::Dropped { moved: false },
+        DragOutEnd::Cancelled,
+        DragOutEnd::Failed,
+    ] {
+        let mut a = drag_app(10);
+        started(&mut a);
+        assert!(a.row_drag_leaving());
+        a.row_drag_out_end(end);
+        assert!(a.row_drag.is_none(), "{end:?}");
+        assert_eq!(a.pressed, Hit::None, "{end:?}");
+        assert_eq!(queued(&a), ["PlSelect(2)"], "{end:?}");
+    }
+}
+
+#[test]
+fn a_move_out_the_playlist_refused_is_said_in_the_status_bar() {
+    let mut a = drag_app(10);
+    a.row_drag_moved_out(host::Edited::Locked);
+    assert_eq!(a.status_text(), pledit::REMOVE_LOCKED);
+    a.row_drag_moved_out(host::Edited::Done);
+    assert_ne!(a.status_text(), pledit::REMOVE_LOCKED);
+}
+
 #[test]
 fn explorer_can_drop_after_the_last_collapsed_group() {
     let mut a = drag_app(8);
@@ -862,6 +962,8 @@ fn explorer_can_drop_after_the_last_collapsed_group() {
         let (x, y) = at_row(&a, last, fraction);
         assert!(a.files_drag_over(x, y));
         assert_eq!(a.insert_marker(), Some(Insert { to, line }));
+        assert_eq!(a.native_drop_at(x, y), Some(to));
+        assert!(a.insert_marker().is_none());
         assert!(a.files_dropped(vec![r"C:\end.flac".into()], x, y));
         assert_eq!(queued(&a), [format!(r#"PlAdd(["C:\\end.flac"], {to})"#)]);
         a.pending.clear();
@@ -875,6 +977,7 @@ fn custom_grouping_blocks_explorer_drops_and_their_markers() {
     let (x, y) = (r.cx() as i32, (r.y + 135.0) as i32);
     a.set_grouping(crate::playlist::view::Grouping::Custom);
     assert!(!a.files_drag_over(x, y));
+    assert_eq!(a.native_drop_at(x, y), None);
     assert!(a.insert_marker().is_none());
     assert!(!a.files_dropped(vec![r"C:\example.flac".into()], x, y));
     assert!(a.pending.is_empty());

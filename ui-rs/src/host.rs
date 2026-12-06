@@ -1,6 +1,6 @@
 //! The shim's C ABI (component/src/mdplay_abi.h) as safe wrappers. Main thread only.
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::num::NonZeroIsize;
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
@@ -56,6 +56,11 @@ unsafe extern "C" {
     fn mdp_host_pl_select_mod(first: i32, count: i32, mode: i32, focus: i32);
     fn mdp_host_pl_remove(crop: i32) -> i32;
     fn mdp_host_pl_copy(cut: i32) -> i32;
+    // Rows dragged out of mdplay (D-200).
+    fn mdp_host_pl_drag_begin(obj: *mut *mut c_void, effects: *mut u32) -> i32;
+    fn mdp_host_pl_drag_done(moved: i32) -> i32;
+    fn mdp_host_pl_drop_native_probe(obj: *mut c_void) -> i32;
+    fn mdp_host_pl_drop_native(obj: *mut c_void, to: i32) -> i32;
     fn mdp_host_pl_can_paste() -> i32;
     fn mdp_host_pl_paste() -> i32;
     fn mdp_host_pl_undo(redo: i32) -> i32;
@@ -260,6 +265,7 @@ pub const EV_STATUS_TOTAL: i32 = 15;
 pub const EV_STATUS_FLAGS: i32 = 16;
 /// foobar2000's playback queue changed: the queue marks are read again (D-085).
 pub const EV_QUEUE: i32 = 17;
+pub const EV_DRAG_ORIGIN: i32 = 18;
 /// Elements the shim lists at most, `MDP_DUI_MAX`.
 pub const DUI_MAX: usize = 256;
 /// Bytes an element's name or group may take, its NUL included, `MDP_DUI_NAME_MAX`.
@@ -982,6 +988,33 @@ pub fn pl_remove(crop: bool) -> Edited {
 /// undo step (D-085).
 pub fn pl_copy(cut: bool) -> Edited {
     edited(unsafe { mdp_host_pl_copy(i32::from(cut)) })
+}
+
+/// foobar2000's own data object of the active playlist's selection, for a drag out of mdplay
+/// (D-200), and the drop effects the drag may offer (OLE's `DROPEFFECT` bits). The shim keeps the
+/// object, and the items and their places, until [`pl_drag_done`]. None with nothing selected or
+/// on an error.
+pub fn pl_drag_begin() -> Option<(*mut c_void, u32)> {
+    let mut obj = std::ptr::null_mut();
+    let mut effects = 0u32;
+    let r = unsafe { mdp_host_pl_drag_begin(&mut obj, &mut effects) };
+    (r == 1 && !obj.is_null() && effects != 0).then_some((obj, effects))
+}
+
+/// Completes the outgoing drag. The shim removes a successful move's captured selection from an
+/// unchanged source playlist as one undo step and releases its data object in every case.
+pub fn pl_drag_done(moved: bool) -> Edited {
+    edited(unsafe { mdp_host_pl_drag_done(i32::from(moved)) })
+}
+
+/// `obj` is a live IDataObject borrowed from OLE for this call.
+pub unsafe fn pl_drop_native_probe(obj: *mut c_void) -> bool {
+    unsafe { mdp_host_pl_drop_native_probe(obj) == 1 }
+}
+
+/// `obj` is a live native foobar2000 IDataObject borrowed from OLE for this call.
+pub unsafe fn pl_drop_native(obj: *mut c_void, to: usize) -> bool {
+    unsafe { mdp_host_pl_drop_native(obj, i32::try_from(to).unwrap_or(-1)) == 1 }
 }
 
 /// Whether the clipboard holds something foobar2000 can paste as items.
@@ -1831,6 +1864,11 @@ pub mod fake {
         /// Run (outside the fake's own borrow) whenever the clipboard is asked about: a test's
         /// probe of where the read happens.
         pub on_can_paste: Option<fn()>,
+        /// The effects a drag out offers (D-200); 0 is read as copy and move.
+        pub drag_effects: u32,
+        /// A drag out has begun and not ended: captured row indices and titles.
+        pub dragged: Option<Vec<(usize, String)>>,
+        pub native_drop: bool,
     }
 
     impl Host {
@@ -1847,6 +1885,11 @@ pub mod fake {
                 return -1;
             }
             let keep: Vec<bool> = self.pl_selected.iter().map(|s| *s == crop).collect();
+            self.pl_keep(&keep);
+            1
+        }
+
+        fn pl_keep(&mut self, keep: &[bool]) {
             fn filter<T: Clone>(v: &mut Vec<T>, keep: &[bool]) {
                 if v.len() == keep.len() {
                     *v = v
@@ -1857,19 +1900,18 @@ pub mod fake {
                         .collect();
                 }
             }
-            filter(&mut self.pl, &keep);
-            filter(&mut self.pl_selected, &keep);
+            filter(&mut self.pl, keep);
+            filter(&mut self.pl_selected, keep);
             for col in self.pl_cols.values_mut() {
-                filter(col, &keep);
+                filter(col, keep);
             }
             if let Some(keys) = self.pl_keys.as_mut() {
-                filter(keys, &keep);
+                filter(keys, keep);
             }
             let left = self.pl.len() as i32;
             if self.pl_focus >= left {
                 self.pl_focus = left - 1;
             }
-            1
         }
     }
 
@@ -3151,6 +3193,64 @@ pub mod fake {
         with(|h| {
             h.calls.push(format!("pl_remove {crop}"));
             h.pl_remove(crop != 0)
+        })
+    }
+    /// A drag out of the fake playlist: its selection, under a stand-in object never read.
+    pub unsafe fn mdp_host_pl_drag_begin(obj: *mut *mut c_void, effects: *mut u32) -> i32 {
+        with(|h| {
+            h.calls.push("pl_drag_begin".into());
+            h.pl_selected.resize(h.pl.len(), false);
+            let picked: Vec<_> =
+                h.pl.iter()
+                    .zip(&h.pl_selected)
+                    .enumerate()
+                    .filter(|(_, (_, selected))| **selected)
+                    .map(|(i, (title, _))| (i, title.clone()))
+                    .collect();
+            if picked.is_empty() {
+                return 0;
+            }
+            h.dragged = Some(picked);
+            unsafe {
+                *obj = std::ptr::NonNull::<u8>::dangling().as_ptr().cast();
+                *effects = if h.drag_effects == 0 {
+                    3
+                } else {
+                    h.drag_effects
+                };
+            }
+            1
+        })
+    }
+    /// A move removes the captured rows and preserves the selection of the surviving rows.
+    pub unsafe fn mdp_host_pl_drag_done(moved: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_drag_done {moved}"));
+            let Some(rows) = h.dragged.take().filter(|_| moved != 0) else {
+                return 0;
+            };
+            if h.pl_locked {
+                return -1;
+            }
+            let mut keep = vec![true; h.pl.len()];
+            for (index, title) in rows {
+                if h.pl.get(index) != Some(&title) || !keep[index] {
+                    return 0;
+                }
+                keep[index] = false;
+            }
+            h.pl_selected.resize(h.pl.len(), false);
+            h.pl_keep(&keep);
+            1
+        })
+    }
+    pub unsafe fn mdp_host_pl_drop_native_probe(obj: *mut c_void) -> i32 {
+        i32::from(!obj.is_null() && with(|h| h.native_drop))
+    }
+    pub unsafe fn mdp_host_pl_drop_native(obj: *mut c_void, to: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("pl_drop_native {to}"));
+            i32::from(!obj.is_null() && h.native_drop && !h.pl_locked)
         })
     }
     pub unsafe fn mdp_host_pl_copy(cut: i32) -> i32 {

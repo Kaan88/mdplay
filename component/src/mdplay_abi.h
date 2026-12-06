@@ -55,6 +55,7 @@ enum mdp_event {
     MDP_EV_STATUS_FLAGS = 16, // Stop after current configuration changed
     MDP_EV_QUEUE = 17,      // foobar2000's playback queue changed (playback_queue_callback): read
                             // the queue marks again (D-085). value unused (0)
+    MDP_EV_DRAG_ORIGIN = 18, // the outgoing drag's original playlist was edited or removed
 };
 // MDP_EV_SELECTION's value when only the focus moved (the cursor following playback).
 #define MDP_EV_SELECTION_FOCUS 1
@@ -186,6 +187,22 @@ int32_t mdp_host_pl_remove(int32_t crop);
 // (checked first: nothing copied); -2 the clipboard could not be set, or an error inside
 // foobar2000.
 int32_t mdp_host_pl_copy(int32_t cut);
+// Rows dragged out of mdplay (D-200). Begins a drag of the active playlist's selection: `*obj` gets
+// foobar2000's own data object of the selected items (ole_interaction::create_dataobject, as the
+// clipboard's copy), held by the shim until mdp_host_pl_drag_done (the caller takes no reference);
+// `*effects` reports the source playlist's capabilities: Copy, and Move when unlocked. The
+// window offers Move only for an explicit Shift-drag (D-205). The items and their places are kept
+// for the move. 1 begun; 0 nothing selected (or no active playlist); -2 a foobar2000 error.
+int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects);
+// The drag begun by mdp_host_pl_drag_begin ended; `moved` != 0 when its target moved the items
+// (DROPEFFECT_MOVE). If the source playlist still has the same rows at their original positions,
+// removes the entire captured selection with one undo step. Forgets the drag either way.
+// 1 removed; 0 cancelled, copied, or source became stale; -1 refused; -2 an error in foobar2000.
+int32_t mdp_host_pl_drag_done(int32_t moved);
+// Accept foobar2000's native track data on an incoming OLE copy, preserving subsongs and streams.
+// The caller owns the IDataObject reference for the duration of each call.
+int32_t mdp_host_pl_drop_native_probe(void* obj);
+int32_t mdp_host_pl_drop_native(void* obj, int32_t to);
 // 1 when the clipboard holds something foobar2000 can read as items (its own format, files,
 // locations), else 0. Opens the clipboard; called when the playlist's menu is built.
 int32_t mdp_host_pl_can_paste(void);

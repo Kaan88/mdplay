@@ -1,6 +1,6 @@
 # State
 
-`mdplay-groups` includes `main` at `a70be45`. The x64 foobar2000 UI
+`mdplay-groups` includes `main` at `8a22521`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -9,23 +9,27 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 
-- Playlist header dividers resize columns and title drags reorder them.
-  Widths and order persist by column ID. Sorting remains a click gesture
-  (D-180, D-181).
-- F2 edits the focused cell's raw tag on the selected tracks, or the focused
-  track alone when it is outside the selection. The editor counts distinct
-  handles. Escape, outside presses and blur discard the draft. Unlisted
-  fields with multiple values go to Properties. The asynchronous updater
-  checks local file permissions and reports errors (D-182 to D-189).
-- Group by supports artist then album, album then disc and custom title-format
-  keys and labels. Both levels fold. Keyboard navigation follows visible rows,
-  and collapsed headers show hidden selection (D-190 to D-199).
+- Header dividers resize playlist columns and title drags reorder them. Widths
+  and order persist by stable ID (D-180/D-181). F2 edits the focused cell's raw
+  tag for distinct local targets. Escape, outside presses and blur discard the
+  draft. Unlisted multi-value fields go to Properties. The asynchronous updater
+  checks file permissions and reports failures (D-182 to D-189).
+- Grouping supports two header levels, custom title-format keys and labels,
+  and folds at either level. Metadata rebuilds show flat rows. Folded
+  headers use cached selection and count as visible for playback follow
+  (D-190 to D-199).
 - Playlists support virtual rows, groups, art, sorting, editing, selection and
   queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
   names have undo and redo (D-157). Accepting an unchanged automatic tab title
   leaves it automatic, clears errors and accepts long host titles (D-161/D-164).
+- Outgoing rows use foobar2000's OLE data object. A held Shift-drag can Move
+  captured rows from a valid source. Deactivation and selection changes leave
+  the outgoing drag running. Structural origin edits cancel it, and a close
+  waits for cleanup (D-200/D-201, D-203 to D-205). Tab reorder uses the release
+  point and honours the lock. Middle click closes a tab and double click on the
+  empty strip creates a playlist (D-202).
 - The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
   repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
   changes. Wheel or keyboard navigation disarms the repeat. A row update
@@ -60,60 +64,45 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Both Rust workspaces passed fmt, release Clippy with warnings denied and
-release tests (1,372 UI and 365 mockup). Shim tests, package build and DLL
-import checks passed. Four C++ and three Rust mutations failed as expected.
-The 287 shots add the Properties note. The other PNGs match, including the
-renamed unwritable shots, three states in Light at 150% and the 500-track count.
+Formatting, release Clippy, 1,450 UI and 384 mockup tests, 298 shots, the shim,
+package build and import checks passed after merging `8a22521`. All 285 shared
+shots matched. The 13 additions cover columns, F2, and outgoing row drag. All seven
+re-check regressions and two existing grouping checks failed in the reversion
+build. Posted native input opened F2 on a grouped track and collapsed the album
+after cancelling. The headless driver covers OLE handback and cancellation.
 
-Native Preferences and the SDK reported the same multi-value field list.
-A two-Title FLAC kept its hash. Three entries referencing two WAVs opened
-and queued two targets. Clearing the Windows read-only flag left both cached
-flags set. The final build wrote the cleared WAV. Restoring read-only before
-Enter produced foobar2000's Information popup and left the WAV unchanged.
+With 50,000 folded tracks, the native playback callback median fell from
+856.2 µs to 60.0 µs. On 100,000 tracks, peak warm nested-group paint at 100%
+and 150% DPI went from 1.99 to 1.89 ms. Three native starts through first paint took
+144.16–186.72 ms before and 128.71–174.64 ms after. Both missed 50 ms.
+Stopped private bytes above Default UI fell from 8.9 to 8.2 MiB. Stopped and
+minimized samples used 0 ms CPU per 60 seconds in both builds. The matched
+settled pause samples each used 31.25 ms over 60 seconds.
 
-For 20,000 entries referencing four WAVs, F2 went from 4.03–4.31 ms to
-0.79–1.02 ms, and Enter from 13.00–14.37 ms to 1.44–1.76 ms. The earlier
-filesystem-query build took 1,792–2,651 ms at F2 and 1,637–2,287 ms at Enter.
-The matched 20,000-item startup control took 77.22–132.42 ms in shim init
-before and 76.25–77.65 ms after. Both exceed 50 ms before the first frame.
-Stopped private memory was 15.6 MiB in the prior run and 15.5 MiB now,
-7.7 MiB above the current Default UI. The component used 0 ms CPU in each
-60 s stopped, paused and minimized sample.
-The 100,000-item, 150% warm-paint peak went from 2.74 to 2.77 ms. The
-Properties-note shot took 0.96 ms. Shot timing excludes the GDI blit.
+Earlier native drag checks exercised tab creation, reorder and closure, local
+Escape, `CF_HDROP` for a local WAV, and origin invalidation after Undo (D-200
+to D-205). The outgoing shot shows selected rows after the marker clears.
 
-D-176 to D-178 record the overlay frame benchmarks and shadow-path tests.
-
-The earlier visualizer testbed runs covered same-file gapless repeat, seek,
-restart, Null Output reopen, tap removal and re-add, pause and tab return with
-1 s and 5 s buffers, and an 8-channel 192 kHz format change. D-170 verified one
-epoch through source handoffs. Retaining the core backlog avoids a buffer-
-length gap on tab return. The 64 MiB cap and visible pause retention are
-accepted exceptions to the 15 MiB added private-memory budget. A paired stereo
-5 s run used 30.0 MiB playing and paused versus 22.8 MiB on Default UI. Stopped
-was 12.6 versus 10.1 MiB. Hidden/minimized CPU ranges overlapped main in two
-18 s samples (D-170).
-
-D-166 records memory and pacing measurements. D-168 records startup overruns.
-D-174 records the off-screen scrollbar and stopped or minimized idle checks.
+The earlier F2 run on 20,000 entries referencing four WAVs measured 0.79–1.02 ms
+at F2 and 1.44–1.76 ms at Enter. The corresponding startup control measured
+76.25–77.65 ms before first paint. D-186 to D-189 record the native tag tests.
+D-168 records the startup phase split, D-174 the 100,000-track scrollbar test,
+and D-176 to D-178 the overlay frame benchmarks. The earlier visualizer testbed
+runs cover gapless repeats, seeks, restarts, buffer changes and multichannel
+weights. D-166 and D-170 record their memory and idle comparisons.
 D-151 to D-156 record toolkit and tray checks.
 
 Phase 7 direct Default UI layout import was dropped (D-230).
 
 ## Open items
 
-- Grouping edge cases include a same-count replacement before callback
-  registration, a worker failure that leaves Rust waiting and a near-8-KiB view
-  file growing past the reader. The SDK parallel sorter shares compiled scripts.
+- Grouping still has edge cases around a same-count replacement before callback
+  registration, worker failure notification and the 8 KiB view read limit.
 
-- Reject remapped field names such as %track number% in single_field.
-- Release captured field handles on quit.
-- Allow explicitly clearing a mixed selection to empty.
-- Use the same drop index when more than 16 text columns are configured.
-- Preserve stored columns when a rewrite crosses 64 KiB.
-- End a tag draft when its row leaves the view.
-
+- For F2, reject remapped field names, release captures on quit, allow clearing
+  a mixed selection to empty, and end the draft when the row leaves the view.
+  Preserve stored columns at the 64 KiB boundary and keep header drop indices
+  consistent with more than 16 text columns configured.
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including
@@ -141,6 +130,12 @@ Phase 7 direct Default UI layout import was dropped (D-230).
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.
-- A column editor, external row dragging, nested splits in
-  tabs, repeat hosted elements and empty elements remain open. Locked playlists
-  and native playlist dialogs retain the gaps in D-080 to D-088.
+- Check the returned effect for mdplay's object in Default UI and for Explorer
+  on Shift-move. Also check actual OLE cursor feedback, handback and Escape.
+- Review edge cases: duplicates or stale indices when a foreign view targets
+  the origin, Escape or close during a target's `Drop` reporting Cancelled,
+  a marker left when `dt_drop` finds the app borrowed, and rebuilding the
+  data object when the pointer repeatedly crosses the window edge.
+- A column editor, nested splits in tabs, repeat hosted elements
+  and empty elements remain open. Locked playlists and native playlist dialogs
+  retain the gaps in D-080 to D-088.

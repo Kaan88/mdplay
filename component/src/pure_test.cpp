@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include "pure.h"
+#include "drag_origin.h"
 #include "status_totals.h"
 #include "titleformat_cache.h"
 #include <cstdio>
@@ -1951,6 +1952,161 @@ static void check_remove_selected() {
     CHECK(pm.calls.empty() && copies == 0);
 }
 
+static int g_drag_origin_events = 0;
+
+void mdp_ui_event(int32_t kind, double value) {
+    CHECK(kind == MDP_EV_DRAG_ORIGIN && value == 0.0);
+    ++g_drag_origin_events;
+}
+
+static void check_drag_origin_callbacks() {
+    bool unchanged = true;
+    const auto find_origin = [] { return size_t{2}; };
+    CHECK(!invalidate_drag_origin(true, unchanged, 1, find_origin) && unchanged);
+    CHECK(invalidate_drag_origin(true, unchanged, 2, find_origin) && !unchanged);
+    CHECK(!invalidate_drag_origin(true, unchanged, 2, find_origin));
+
+    struct FakeBase {
+        enum : unsigned {
+            flag_on_items_added = 1, flag_on_items_removed = 2, flag_on_items_reordered = 4,
+            flag_on_items_replaced = 8, flag_on_playlists_removed = 16,
+        };
+        const unsigned subscribed;
+        explicit FakeBase(unsigned flags) : subscribed(flags) {}
+        virtual ~FakeBase() = default;
+        virtual void on_items_added(size_t, size_t, int, const int&) = 0;
+        virtual void on_items_removed(size_t, const int&, size_t, size_t) = 0;
+        virtual void on_items_reordered(size_t, const size_t*, size_t) = 0;
+        virtual void on_items_replaced(size_t, const int&, const int&) = 0;
+        virtual void on_playlists_removed(const int&, size_t, size_t) = 0;
+    };
+    struct Callbacks final : drag_playlist_events<FakeBase, int, int, int> {
+        size_t current = 2;
+        bool live = true;
+        bool unchanged = true;
+        bool fail_lookup = false;
+        int lookups = 0;
+        int counts_changed = 0;
+        Callbacks() : drag_playlist_events(32) {}
+        void origin_changed(size_t pl) override {
+            notify_drag_origin_change(live, unchanged, pl, [&] {
+                ++lookups;
+                if (fail_lookup) throw std::runtime_error("no playlist manager");
+                return current;
+            });
+        }
+        void origin_maybe_removed() override { origin_changed(static_cast<size_t>(-1)); }
+        void playlist_counts_changed() override { ++counts_changed; }
+    };
+    struct Probe {
+        unsigned flag;
+        void (*notify)(FakeBase&, size_t);
+        bool counts;
+    };
+    const Probe probes[] = {
+        {FakeBase::flag_on_items_added, [](FakeBase& cb, size_t i) { cb.on_items_added(i, 0, 0, 0); }, true},
+        {FakeBase::flag_on_items_removed, [](FakeBase& cb, size_t i) { cb.on_items_removed(i, 0, 2, 1); }, true},
+        {FakeBase::flag_on_items_reordered, [](FakeBase& cb, size_t i) { cb.on_items_reordered(i, nullptr, 0); }, false},
+        {FakeBase::flag_on_items_replaced, [](FakeBase& cb, size_t i) { cb.on_items_replaced(i, 0, 0); }, false},
+    };
+    for (const auto& probe : probes) {
+        Callbacks cb;
+        const int before = g_drag_origin_events;
+        CHECK((cb.subscribed & probe.flag) != 0);
+        if (cb.subscribed & probe.flag) {
+            probe.notify(cb, 1);
+            CHECK(cb.unchanged);
+            CHECK(g_drag_origin_events == before);
+            probe.notify(cb, 2);
+            CHECK(!cb.unchanged);
+            CHECK(g_drag_origin_events == before + 1);
+            probe.notify(cb, 2);
+            CHECK(g_drag_origin_events == before + 1);
+            CHECK(cb.lookups == 2);
+            CHECK(cb.counts_changed == (probe.counts ? 3 : 0));
+        }
+    }
+
+    Callbacks removed;
+    const int before_removal = g_drag_origin_events;
+    CHECK((removed.subscribed & FakeBase::flag_on_playlists_removed) != 0);
+    if (removed.subscribed & FakeBase::flag_on_playlists_removed) {
+        removed.on_playlists_removed(0, 3, 2);
+        CHECK(removed.unchanged);
+        CHECK(g_drag_origin_events == before_removal);
+        removed.current = static_cast<size_t>(-1);
+        removed.on_playlists_removed(0, 2, 1);
+        CHECK(!removed.unchanged);
+        CHECK(g_drag_origin_events == before_removal + 1);
+        CHECK(removed.counts_changed == 2);
+    }
+
+    Callbacks idle;
+    const int before_idle = g_drag_origin_events;
+    idle.live = false;
+    idle.on_items_reordered(2, nullptr, 0);
+    CHECK(idle.unchanged && idle.lookups == 0);
+    CHECK(g_drag_origin_events == before_idle);
+    Callbacks unresolved;
+    unresolved.fail_lookup = true;
+    unresolved.on_items_replaced(2, 0, 0);
+    CHECK(!unresolved.unchanged);
+    CHECK(g_drag_origin_events == before_idle + 1);
+}
+
+static void check_remove_dragged() {
+    const size_t none = static_cast<size_t>(-1);
+    struct fake_playlist {
+        std::vector<int> items{10, 11, 12, 13, 14};
+        uint32_t mask = 0;
+        std::vector<std::string> calls;
+        size_t playlist_get_item_count(size_t) { return items.size(); }
+        int playlist_get_item_handle(size_t, size_t i) { return items[i]; }
+        uint32_t playlist_lock_get_filter_mask(size_t) { return mask; }
+        void playlist_undo_backup(size_t) { calls.push_back("backup"); }
+    };
+    std::vector<uint8_t> removed;
+    fake_playlist pm;
+    auto remove = [&](size_t, const std::vector<uint8_t>& m) {
+        pm.playlist_undo_backup(0);
+        removed = m;
+        return true;
+    };
+    // A move: the items carried go, one undo step first.
+    CHECK(remove_dragged(pm, 0, none, true, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"backup"}));
+    CHECK((removed == std::vector<uint8_t>{0, 1, 0, 1, 0}));
+    // A changed origin can leave identical duplicate handles at the same indices.
+    pm = {};
+    removed.clear();
+    CHECK(remove_dragged(pm, 0, none, false, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+    // A single mismatched or missing item prevents any partial removal.
+    pm.items = {10, 13, 12, 11};
+    CHECK(remove_dragged(pm, 0, none, true, {1, 3, 7}, std::vector<int>{11, 13, 17}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+    pm.items = {10, 11, 12};
+    CHECK(remove_dragged(pm, 0, none, true, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+    // Locked against removals since the drag began: refused, no undo step.
+    pm = {};
+    removed.clear();
+    pm.mask = 4;
+    CHECK(remove_dragged(pm, 0, none, true, {0}, std::vector<int>{10}, 4u, remove) == -1);
+    CHECK(pm.calls.empty() && removed.empty());
+    // Another lock bit does not refuse it.
+    pm.mask = 2;
+    CHECK(remove_dragged(pm, 0, none, true, {0}, std::vector<int>{10}, 4u, remove) == 1);
+    CHECK(remove_dragged(pm, 0, none, true, {0}, std::vector<int>{10}, 4u,
+        [](size_t, const std::vector<uint8_t>&) { return false; }) == -1);
+    // The playlist gone, or nothing carried: nothing.
+    pm = {};
+    removed.clear();
+    CHECK(remove_dragged(pm, none, none, true, {0}, std::vector<int>{10}, 4u, remove) == 0);
+    CHECK(remove_dragged(pm, 0, none, true, {}, std::vector<int>{}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+}
+
 static void check_tag_values() {
     const std::string_view fields = "ARTIST; ALBUM ARTIST ;Genre";
     CHECK(tag_values("Allegro; Adagio", is_multivalue_field(fields, "TITLE")) ==
@@ -2127,6 +2283,8 @@ int main() {
     check_paste_at();
     check_queue_marks();
     check_remove_selected();
+    check_drag_origin_callbacks();
+    check_remove_dragged();
     check_tag_values();
     check_unlisted_fields_keep_multiple_values();
     check_field_update_replaces_values_in_order();

@@ -142,13 +142,13 @@ component's commands, Spotify via foo_librespot.
 - [x] Drag column dividers to change widths and drag column titles to change order (D-180, D-181).
 - [x] F2 edits tags inline through foobar2000's metadata updater (D-182, D-183).
 - [ ] From Default UI and Columns UI (2026-11-29, the owner's pick of what is useful):
-  - [ ] Rows dragged out: to Explorer, other programs and other playlist windows (`DoDragDrop`)
+  - [x] Rows dragged out to Explorer, other programs and other playlist windows (D-200)
   - [x] Subgroups for artist then album and album then disc (D-190)
   - [x] Custom title-format keys and header text for both grouping levels (D-191)
   - [x] Collapse and expand either grouping level (D-192)
   - [ ] A rating column set by a click (through the installed play-count component's commands)
-  - [ ] Playlist tabs reordered by a drag; check a middle click closes and a double click on the
-        empty strip makes a new playlist
+  - [x] Playlist tabs reordered by a drag, middle click closes a tab, and double click on the
+        empty strip makes a new playlist (D-202)
   - [x] The tab strip hidden when there is one playlist (Default UI's option; D-132)
   - [x] Album art: a double click opens foobar2000's viewer; front, back and disc art cycled
         (D-120: and the artist picture; from the pane's menu, a click and the wheel)
