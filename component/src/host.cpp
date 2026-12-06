@@ -47,6 +47,9 @@ static cfg_string g_cfg_layout_presets(guid_cfg_layout_presets, "");
 // {5D0B7E21-8A4C-4F3E-B6D9-2C71E9A04F58}
 static const GUID guid_cfg_view = { 0x5d0b7e21, 0x8a4c, 0x4f3e, { 0xb6, 0xd9, 0x2c, 0x71, 0xe9, 0xa0, 0x4f, 0x58 } };
 static cfg_string g_cfg_view(guid_cfg_view, "");
+// The playlist's column model (D-180): its columns, widths, order and scripts as mdplay's text.
+static const GUID guid_cfg_columns = { 0x9a3f61c2, 0x47d8, 0x4b0e, { 0x8e, 0x15, 0x3c, 0x92, 0xd7, 0x6a, 0x04, 0xb1 } };
+static cfg_string g_cfg_columns(guid_cfg_columns, "");
 
 // pure.h carries its own copies of the two row limits so it builds without the ABI header; this is
 // where the two are held together.
@@ -1827,6 +1830,157 @@ MDP_CATCH(-1)
 }
 void mdp_host_view_set(const char* v) { MDP_TRY g_cfg_view.set(v ? v : ""); MDP_CATCH_VOID
 }
+int32_t mdp_host_columns_get(char* buf, int32_t cap) { MDP_TRY
+	pfc::string8 v = g_cfg_columns.get();
+	return copy_out(v.c_str(), v.length(), buf, cap);
+MDP_CATCH(-1)
+}
+void mdp_host_columns_set(const char* v) { MDP_TRY g_cfg_columns.set(v ? v : ""); MDP_CATCH_VOID
+}
+// ---- F2's tag edit (D-182) ----------------------------------------------------------------------
+// The items F2 took and the field it edits, from its begin to its end: the handles, never indices,
+// so a playlist change in between writes to the items the edit started on.
+static metadb_handle_list g_field_items;
+static std::string g_field_name;
+static bool g_field_split;
+
+// The core's Properties Dialog > Multivalue fields entry in Advanced Preferences.
+static bool field_allows_splitting(std::string_view field) {
+	static constexpr GUID guid = {0x09035da1, 0x0e77, 0x4772, {0xb6, 0xf2, 0x49, 0x08, 0xff, 0x2e, 0x70, 0xd8}};
+	try {
+		advconfig_entry_string::ptr entry;
+		if (advconfig_entry::g_find_t(entry, guid)) {
+			pfc::string8 fields;
+			entry->get_state(fields);
+			return is_multivalue_field(fields.c_str(), field);
+		}
+	} catch (...) {
+		// A missing or unreadable setting has the same conservative policy.
+	}
+	console::print("mdplay: Could not read the Properties Multivalue fields setting. Fields with several values require Properties.");
+	return false;
+}
+
+// File attributes in the metadb can be stale. The updater checks current permissions.
+static bool field_local_target(const metadb_handle_ptr& h) {
+	return h.is_valid() && is_local_field_target(h->get_path());
+}
+
+static t_size field_value_count(const file_info& info, t_size idx) {
+	return idx == pfc::infinite_size ? 0 : info.meta_enum_value_count(idx);
+}
+
+static int32_t field_values(const metadb_handle_ptr& h, const char* field, bool split, size_t cap,
+		std::vector<std::string>& out) {
+	metadb_info_container::ptr info = h->get_info_ref();
+	if (!info.is_valid()) return -1;
+	const file_info& fi = info->info();
+	const t_size idx = fi.meta_find(field);
+	const auto count = field_value_count(fi, idx);
+	if (!field_values_editable(split, count)) return MDP_FIELD_NEEDS_PROPERTIES;
+	return read_field_values(count, cap, [&](size_t k) { return fi.meta_enum_value(idx, k); }, out) ? 0 : -1;
+}
+
+int32_t mdp_host_pl_field_begin(const char* field, char* buf, int32_t cap, int32_t* multiple) { MDP_TRY
+	const auto started = std::chrono::steady_clock::now();
+	g_field_items.remove_all();
+	g_field_name.clear();
+	if (!field || !*field || !buf || cap <= 0 || !multiple) return -1;
+	*multiple = 0;
+	buf[0] = 0;
+	if (!has_active_playlist()) return 0;
+	auto pm = playlist_manager::get();
+	const t_size n = pm->activeplaylist_get_item_count();
+	const t_size focus = pm->activeplaylist_get_focus_item();
+	// The selection when the focused item is in it, as Default UI's inline edit takes it; else
+	// the focused item alone.
+	metadb_handle_list items;
+	const auto scope = field_edit_scope(n, focus, [&](size_t i) {
+		return pm->activeplaylist_is_item_selected(i);
+	});
+	if (scope == field_scope::none) return 0;
+	if (scope == field_scope::selection) {
+		metadb_handle_list entries;
+		pm->activeplaylist_get_selected_items(entries);
+		copy_unique_field_targets(entries.get_count(), [&](size_t i) { return entries[i].get_ptr(); },
+			[&](size_t i) { items.add_item(entries[i]); });
+	} else {
+		metadb_handle_ptr h;
+		if (pm->activeplaylist_get_item_handle(h, focus) && h.is_valid()) items.add_item(h);
+	}
+	const bool split = field_allows_splitting(field);
+	field_draft_values draft;
+	for (t_size i = 0; i < items.get_count(); ++i) {
+		if (!field_local_target(items[i])) return 0;
+		std::vector<std::string> v;
+		const auto result = field_values(items[i], field, split, static_cast<size_t>(cap), v);
+		if (result < 0) return result;
+		draft.add(std::move(v));
+	}
+	const auto shown = draft.text();
+	if (copy_out(shown.c_str(), shown.size(), buf, cap) < 0) return -1;
+	g_field_items = items;
+	g_field_name = field;
+	g_field_split = split;
+	*multiple = draft.multiple ? 1 : 0;
+	mdplay_timing("mdplay timing: F2 %zu tracks %.2f ms", (size_t)items.get_count(), ms_since(started));
+	return (int32_t)items.get_count();
+MDP_CATCH(-1)
+}
+
+// Sets one field to the values typed, on the tag updater's own thread: only its own copies are read
+// there. An item whose values are already those is left unwritten.
+class field_filter : public file_info_filter {
+public:
+	field_filter(std::string name, std::vector<std::string> values, bool split)
+		: m_name(std::move(name)), m_values(std::move(values)), m_split(split) {}
+	bool apply_filter(trackRef, t_filestats, file_info& info) override {
+		const t_size idx = info.meta_find(m_name.c_str());
+		// The file can have changed since the cached check at Enter.
+		return apply_field_values(m_split, m_values, field_value_count(info, idx),
+			[&](size_t k) { return info.meta_enum_value(idx, k); },
+			[&] { info.meta_remove_field(m_name.c_str()); },
+			[&](const std::string& v) { info.meta_add(m_name.c_str(), v.c_str()); });
+	}
+private:
+	std::string m_name;
+	std::vector<std::string> m_values;
+	bool m_split;
+};
+
+int32_t mdp_host_pl_field_commit(const char* value) { MDP_TRY
+	const auto started = std::chrono::steady_clock::now();
+	metadb_handle_list items = g_field_items;
+	std::string name = std::move(g_field_name);
+	g_field_items.remove_all();
+	g_field_name.clear();
+	if (!value || name.empty()) return -1;
+	const t_size n = items.get_count();
+	const bool split = field_allows_splitting(name);
+	if (!split) {
+		for (t_size i = 0; i < n; ++i) {
+			const auto info = items[i]->get_info_ref();
+			const auto& fi = info->info();
+			if (!field_values_editable(split, field_value_count(fi, fi.meta_find(name.c_str()))))
+				return MDP_FIELD_NEEDS_PROPERTIES;
+		}
+	}
+	if (split != g_field_split) return -1;
+	return (int32_t)submit_field_update(n, [&](size_t i) { return field_local_target(items[i]); }, [&] {
+		// The updater owns the file I/O and reports permission failures.
+		auto filter = fb2k::service_new<field_filter>(std::move(name), tag_values(value, split), split);
+		metadb_io_v2::get()->update_info_async(items, filter, core_api::get_main_window(),
+			metadb_io_v2::op_flag_delay_ui, nullptr);
+		mdplay_timing("mdplay timing: Enter %zu tracks %.2f ms", (size_t)n, ms_since(started));
+	});
+MDP_CATCH(-1)
+}
+void mdp_host_pl_field_end(void) { MDP_TRY
+	g_field_items.remove_all();
+	g_field_name.clear();
+MDP_CATCH_VOID
+}
+
 int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap) { MDP_TRY
 	pfc::string8 path;
 	const char* title = save ? "Save look file" : "Open look file";

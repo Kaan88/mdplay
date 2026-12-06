@@ -40,10 +40,7 @@ impl Playlist {
         let cells = self.text.get(&item)?;
         let row_y = self.row_y(rect, self.map().row_of(item));
         let playing = self.playing == Some(item);
-        let texts = COLUMNS
-            .iter()
-            .zip(&spans)
-            .filter(|(c, _)| matches!(c.cell, columns::Cell::Text(_)));
+        let texts = self.cols.iter().zip(&spans).filter(|(c, _)| c.has_script());
         for (n, ((col, &(sx, sw)), cell)) in texts.zip(cells).enumerate() {
             if x < sx || x >= sx + sw {
                 continue;
@@ -52,7 +49,7 @@ impl Playlist {
                 return None;
             }
             let face = if skin.prototype {
-                cell_style(n, playing, &skin.pal).0
+                cell_style(&col.id, playing, &skin.pal).0
             } else {
                 Face::Ui
             };
@@ -86,19 +83,19 @@ impl Playlist {
         x: f32,
         y: f32,
         measure: &mut dyn FnMut(Face, f32, &str) -> f32,
-    ) -> Option<(usize, Rect, &'static str)> {
+    ) -> Option<(usize, Rect, &str)> {
         if !head.contains(x, y) {
             return None;
         }
         let k = self.head_column_at(list, x)?;
-        let col = COLUMNS.get(k)?;
-        if matches!(col.cell, columns::Cell::Playing) {
+        let col = self.cols.get(k)?;
+        if col.kind == Kind::Playing {
             return None;
         }
         let (_, _, spans) = self.column_layout(list);
         let &(sx, sw) = spans.get(k)?;
-        let w = measure(Face::Ui, HEAD_TEXT, col.name);
+        let w = measure(Face::Ui, HEAD_TEXT, &col.name);
         let (_, max) = columns::text_x(col.align, sx, sw, w);
-        (w > max).then_some((k, Rect::new(sx, head.y, sw, head.h), col.name))
+        (w > max).then_some((k, Rect::new(sx, head.y, sw, head.h), col.name.as_str()))
     }
 }

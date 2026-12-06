@@ -475,6 +475,9 @@ impl App {
             }
             return true;
         }
+        if self.tag_other_press((x, y)) {
+            return true;
+        }
         // The palette has the pointer: a press outside its card closes it;
         // inside, it closes the query box's edit menu, as a press of another button does.
         if self.palette.is_some() {

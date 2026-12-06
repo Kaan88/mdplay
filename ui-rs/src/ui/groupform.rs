@@ -248,6 +248,7 @@ impl App {
     }
 
     pub(super) fn open_group_form(&mut self) {
+        self.tag_cancel();
         self.menu = None;
         self.close_context();
         self.close_edit_menu();

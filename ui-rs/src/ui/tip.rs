@@ -258,7 +258,7 @@ impl App {
     }
 
     /// A text's width in logical px, as the paint measures it.
-    fn text_w(&mut self, face: Face, size: f32, s: &str) -> f32 {
+    pub(super) fn text_w(&mut self, face: Face, size: f32, s: &str) -> f32 {
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         p.measure(face, size, s)
     }

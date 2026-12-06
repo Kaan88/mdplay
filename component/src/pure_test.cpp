@@ -1951,6 +1951,131 @@ static void check_remove_selected() {
     CHECK(pm.calls.empty() && copies == 0);
 }
 
+static void check_tag_values() {
+    const std::string_view fields = "ARTIST; ALBUM ARTIST ;Genre";
+    CHECK(tag_values("Allegro; Adagio", is_multivalue_field(fields, "TITLE")) ==
+        std::vector<std::string>{"Allegro; Adagio"});
+    CHECK(tag_values("Allegro; Adagio", is_multivalue_field("TITLE", "title")) ==
+        (std::vector<std::string>{"Allegro", "Adagio"}));
+    CHECK(tag_values("a; b", is_multivalue_field("", "artist")) == std::vector<std::string>{"a; b"});
+    CHECK(tag_values("Rock; Pop", is_multivalue_field(fields, "genre")) ==
+        (std::vector<std::string>{"Rock", "Pop"}));
+    CHECK(tag_values("Alpha;Beta ; Gamma;;  Delta", is_multivalue_field(fields, "artist")) ==
+        (std::vector<std::string>{"Alpha", "Beta ", "Gamma", "Delta"}));
+    CHECK(tag_values(" spaced ; x", is_multivalue_field(fields, "album artist")) ==
+        (std::vector<std::string>{" spaced ", "x"}));
+    CHECK(tag_values("", false).empty());
+    CHECK(tag_values("; ", true).empty());
+    CHECK(tag_values("a; ; b; ", true) == (std::vector<std::string>{"a", "b"}));
+}
+
+static void check_unlisted_fields_keep_multiple_values() {
+    CHECK(field_values_editable(false, 0));
+    CHECK(field_values_editable(false, 1));
+    CHECK(!field_values_editable(is_multivalue_field("ARTIST;GENRE", "TITLE"), 2));
+    CHECK(!field_values_editable(is_multivalue_field("", "ARTIST"), 2));
+    CHECK(field_values_editable(is_multivalue_field("ARTIST;GENRE", "ARTIST"), 2));
+}
+
+static void check_field_update_replaces_values_in_order() {
+    std::vector<std::string> stored = {"old", "second old"};
+    const std::vector<std::string> expected = {"Alpha", "Beta"};
+    std::vector<std::string> operations;
+    const auto read = [&](size_t i) { return stored[i].c_str(); };
+    const auto remove = [&] { operations.push_back("remove"); stored.clear(); };
+    const auto add = [&](const std::string& value) {
+        operations.push_back("add " + value);
+        stored.push_back(value);
+    };
+    // A fresh multi-value field can appear after F2. The updater must leave it alone.
+    CHECK(!apply_field_values(false, expected, stored.size(), read, remove, add));
+    CHECK(operations.empty());
+    CHECK(stored == (std::vector<std::string>{"old", "second old"}));
+    CHECK(apply_field_values(true, expected, stored.size(), read, remove, add));
+    CHECK(operations == (std::vector<std::string>{"remove", "add Alpha", "add Beta"}));
+    CHECK(stored == expected);
+    operations.clear();
+    CHECK(!apply_field_values(true, expected, stored.size(), read, remove, add));
+    CHECK(operations.empty());
+}
+
+static void check_local_field_target() {
+    CHECK(is_local_field_target("file://C:/tracks/a.wav"));
+    CHECK(is_local_field_target("file-relative://tracks/a.wav"));
+    CHECK(!is_local_field_target("https://example.invalid/stream"));
+}
+
+static void check_field_targets_are_unique() {
+    const int first = 0, second = 0, third = 0;
+    const int* entries[] = {&first, &second, &first, &third, &second};
+    std::vector<size_t> targets;
+    copy_unique_field_targets(std::size(entries), [&](size_t i) { return entries[i]; },
+        [&](size_t i) { targets.push_back(i); });
+    CHECK(targets == (std::vector<size_t>{0, 1, 3}));
+}
+
+static void check_field_edit_scope() {
+    const bool selected[] = { false, true, true };
+    size_t asked = 0;
+    const auto is_selected = [&](size_t i) { ++asked; return selected[i]; };
+    CHECK(field_edit_scope(3, 1, is_selected) == field_scope::selection);
+    CHECK(field_edit_scope(3, 0, is_selected) == field_scope::focus);
+    CHECK(field_edit_scope(3, SIZE_MAX, is_selected) == field_scope::none);
+    CHECK(asked == 2);
+}
+
+static void check_field_length() {
+    const auto read = [](size_t n) { return n == 0 ? "ab" : "cde"; };
+    std::vector<std::string> values;
+    CHECK(read_field_values(2, 8, read, values));
+    CHECK(values == (std::vector<std::string>{"ab", "cde"}));
+    values.clear();
+    CHECK(!read_field_values(2, 7, read, values));
+}
+
+static void check_field_newlines() {
+    std::vector<std::string> values;
+    CHECK(!read_field_values(1, 64, [](size_t) { return "line\nline"; }, values));
+    CHECK(!read_field_values(1, 64, [](size_t) { return "line\rline"; }, values));
+}
+
+static void check_field_draft_values() {
+    field_draft_values draft;
+    draft.add({"Allegro", "Adagio"});
+    draft.add({"Allegro", "Adagio"});
+    CHECK(!draft.multiple);
+    CHECK(draft.text() == "Allegro; Adagio");
+    // The displayed text can be identical while the raw arrays differ.
+    draft.add({"Allegro; Adagio"});
+    draft.add({"Allegro", "Adagio"});
+    CHECK(draft.multiple);
+    CHECK(draft.text().empty());
+}
+
+static void check_field_same_value_no_write() {
+    const std::vector<std::string> expected = {"Allegro", "Adagio"};
+    const auto read = [&](size_t i) { return expected[i].c_str(); };
+    CHECK(field_values_match(expected, expected.size(), read));
+    CHECK(!field_values_match(expected, 1, read));
+    CHECK(!field_values_match(expected, 2, [&](size_t i) { return read(1 - i); }));
+    CHECK(field_values_match({}, 0, read));
+}
+
+static void check_field_update_rechecks_local_targets() {
+    std::string_view paths[] = {"file://first.wav", "file://second.wav"};
+    const auto writable = [&](size_t i) { return is_local_field_target(paths[i]); };
+    const auto captured_count = std::size(paths);
+    CHECK(writable(0) && writable(1));
+    bool submitted = false;
+    const auto submit = [&] { submitted = true; };
+    paths[1] = "https://example.invalid/stream";
+    CHECK(submit_field_update(captured_count, writable, submit) == 0);
+    CHECK(!submitted);
+    paths[1] = "file://second.wav";
+    CHECK(submit_field_update(captured_count, writable, submit) == captured_count);
+    CHECK(submitted);
+}
+
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -2002,6 +2127,17 @@ int main() {
     check_paste_at();
     check_queue_marks();
     check_remove_selected();
+    check_tag_values();
+    check_unlisted_fields_keep_multiple_values();
+    check_field_update_replaces_values_in_order();
+    check_local_field_target();
+    check_field_targets_are_unique();
+    check_field_edit_scope();
+    check_field_length();
+    check_field_newlines();
+    check_field_draft_values();
+    check_field_same_value_no_write();
+    check_field_update_rechecks_local_targets();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

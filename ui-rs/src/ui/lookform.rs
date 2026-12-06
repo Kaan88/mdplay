@@ -127,6 +127,7 @@ pub(super) fn paint_form(
 impl App {
     /// Opens the dialog, built from the look as it is now.
     pub(super) fn open_look(&mut self) {
+        self.tag_cancel();
         self.group_form = None;
         self.menu = None;
         self.close_context();

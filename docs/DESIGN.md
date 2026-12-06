@@ -845,7 +845,7 @@ that reads the host is
 `Playlist::load` (and `reveal`, which formats rows it scrolls into view), and painting reads what
 they read, so a paint never calls into foobar2000.
 
-**Columns.** The model is fixed and not stored: Default UI's stock five, Playing (24 px, the
+**Columns.** The default model is Default UI's stock five: Playing (24 px, the
 playing mark), Artist/album `[%album artist%][ - %album%]` (flex 1.0), Track no
 `$if(%tracknumber%,[%discnumber%.]%tracknumber%)` (60 px, right; nothing, not `?`, without a
 number, D-060), Title / track artist `%title%[ '//' %track artist%]` (flex 1.4; the `//` quoted, as foobar2000 otherwise reads a comment, D-058) and Duration
@@ -854,7 +854,10 @@ the row less the scrollbar gutter: the fixed ones their width, the rest shared b
 flexible one at least `FLEX_MIN` = 48 px, left to right, cut at the right edge and never negative.
 `columns::text_x` places a cell's text `PAD` = 6 px inside its span; right-aligned text that does
 not fit is laid out as left-aligned, so it is elided at its own right and never drawn over the
-column to its left. Both are pure, so a resize re-formats nothing.
+column to its left. Both are pure, so a resize re-formats nothing. D-180 gives the columns stable
+IDs. `App::new` reads widths and order from their own foobar2000 configuration key before the
+first load. The header and rows consume the same ordered spans, and the sort arrow follows its
+column ID after a move.
 
 **The column header** (D-058). `playlist::split_head` takes `HEAD_H` = 24 px off the top of the
 rows' area (under the tab strip or the edit band) when it has room for that and one row;
@@ -868,10 +871,31 @@ under a triangle at the middle of its top edge (up ascending). A press on a colu
 (win.rs's and the tests' one path) delivers the latched events, calls `mdp_host_pl_sort` (stable
 `sort_by_format_get_order`; an order already in place leaves no undo step; else one undo step and
 the reorder; -1 for `filter_reorder` or a refused reorder; a `sort` timing line), delivers again
-(the reorder's own `MDP_EV_PLAYLIST` came inside the call), then `sort_done` sets the arrow, or on a refusal `sort_note`, which the status bar
+(the reorder's own `MDP_EV_PLAYLIST` came inside the call), then `sort_done` sets the arrow, or on a refusal the playlist note, which the status bar
 shows until the next press or structural playlist change. A structural `MDP_EV_PLAYLIST` clears the
 arrow. A right press and release on the header opens its menu on `ctx` (`head_menu`, its own
 `MenuKey::Head`): Sort by <column> either way, Group by.
+
+**Header drags** (D-181). The nearest divider in the toolkit's four-pixel grip uses the
+horizontal resize cursor. Dragging shows an accent guide and releasing saves the width in logical
+pixels, clamped to 16–4000. A resized flexible column becomes fixed. A five-pixel movement of a
+title leaves the sort gesture and places a guide at the insertion gap. Release in the header
+saves the order. Escape, lost capture, and focus loss discard the current gesture.
+
+**F2 tag editing** (D-182, D-183). With the playlist focused, F2 opens the last editable cell's
+field on the focused row, or Title by default. Stock Title and Track no edit `title` and
+`tracknumber` respectively. The shim captures foobar2000 track handles and reads raw metadata
+from the focused track, or from the selection when it includes the focus. The shared
+`FieldInput` handles caret and selection gestures, keys,
+clipboard, the edit menu and its deadlines. Mixed values show a placeholder. Only a changed
+draft submitted with Enter queues a write. Escape, a press outside, focus loss, and a structural
+playlist or selection change release the captured handles. The editor shows the distinct handle
+count for a batch (D-187, D-189). The shim checks the local path at open and submit (D-189).
+The Properties Dialog's Multivalue fields setting controls which drafts split at semicolons.
+Other fields can be edited here when every target holds at most one value (D-188).
+A field-only filter goes to `metadb_io_v2::update_info_async`.
+Foobar2000 handles current file permissions and writes on its updater thread, then reports
+the resulting metadata event to the playlist.
 
 **Groups** (D-059, D-060, D-190 to D-193). The column header and layout menus share
 the Group by choices. Artist / album is the default. Artist, then album has one
@@ -895,9 +919,10 @@ A change in either key starts a run. The returned flags say whether it starts a
 top-level group and whether either key is empty. Foobar2000 formats metadata
 in batches with the existing fallback for older versions. Above 2,000 items
 the work uses the existing abortable worker and generation checks. A failed
-subgroup script behaves like empty subgroup keys. When a new grouping is
-pending after a key change or structural playlist event, the view uses flat
-rows until its runs arrive. A metadata-only event may retain the current map.
+subgroup script behaves like empty subgroup keys. The view uses flat rows
+while rebuilding after a key, structure or metadata change. Metadata callbacks
+do not name specific fields, and custom scripts can use any field. Reuse folds
+after a metadata rebuild only when the new map has the same runs (D-195).
 Grouping is event-driven.
 
 A header's disclosure toggles its body. The header text keeps selection and
@@ -911,22 +936,22 @@ reordering, inserting or removing tracks, or changing grouping keys.
 
 RowMap holds visible row offsets and cover padding per run. Toggling
 recomputes offsets once. Hit testing and painting look up visible runs by
-binary search, skipping collapsed rows. Selection flags are read in contiguous
-visible item ranges, with a cached selection indicator per visible folded
-range. Formatting and cover requests happen before painting,
-at load or reveal time. Paint reads cached cells, headers and thumbnails.
-**Installing a new map** keeps the item at the top of the window where it was: the anchor is the
-top row's item (for a header, its group's first item), clamped to the new count, and the scroll
-moves by the headers that came or went above it. If the visible anchor was a header, its
-replacement header stays at the top. When the anchor is the first item of its album and
-had no header above it, the new header becomes the top row, so groups that arrive under a view at
-the top do not hide the first header above the window.
+binary search, skipping collapsed rows. Visible tracks use contiguous
+selection reads. Folded ranges use a cached packed selection snapshot, read
+in one SDK enumeration when a folded header needs it after a selection or
+structural change. The snapshot also identifies a sole selection when all
+visible stops are folded (D-197). Formatting and cover requests happen before
+painting, at load or reveal time.
+**Installing a new map** keeps the item represented by the top row in view.
+An initial group map shows the group header when the top item starts a group.
+A structural rebuild remembers the top track's pixel offset through the flat
+view. If the user scrolls while it builds, take the anchor from the new viewport.
 
 **Virtualised.** `load(rect)` asks for the item count, the focus and the playing item, then for the
 selection of the items whose rows a view of `rect` shows — `visible_rows` turns the scroll offset
 and the height into a `(first, count)` window of rows (19 at 1100x700), and the row map turns that
 into visible item ranges and their headers. Only those are formatted: one
-`pl_format_row` call per new item with the four text scripts, one `pl_group_text` per new header.
+`pl_format_row` call per new item with the visible column scripts and one `pl_group_text` per new header.
 Each cache is trimmed against a 256-entry limit, so scrolling back costs no host
 call; each map is trimmed *before* a window is formatted, keeping the rows about to be drawn, so a
 long scroll never blanks the rows on screen. A row the host could not answer is kept blank and not
