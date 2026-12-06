@@ -71,7 +71,7 @@ otherwise.
    `dumpbin /dependents` on the DLL, fails if anything imports `msvcp*`, `vcruntime*`, `concrt*`,
    `vccorlib*`, `ucrtbase` or `api-ms-win-crt*`, and fails if `shared.dll` is not imported (D-007).
 6. **First-frame trace assertions** — `./tests/first-frame-traces.ps1` exercises the startup
-   log checker with successful registration, both failing APIs, and missing, duplicated or
+   log checker with successful registration, both failing APIs, a missing outcome, and duplicated or
    out-of-order events. The UI unit tests exercise the message handlers with a fake host.
 7. **The shim's pure test (pure_test.cpp, not part of the DLL)** — `shell: pwsh`,
    `./scripts/test-shim.ps1`. It finds Visual Studio through `vswhere`, builds

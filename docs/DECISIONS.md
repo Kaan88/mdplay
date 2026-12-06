@@ -4031,6 +4031,164 @@ The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
 
+## D-200. Exchange dragged playlist rows through foobar2000's OLE data object
+
+**2026-12-06.** Extends D-036 and D-051. A started row drag that crosses mdplay's
+client surface becomes a `DoDragDrop` source. The shim builds its data object
+with `ole_interaction::create_dataobject`, the SDK path used for copied tracks.
+The source offers Copy and offers Move when the playlist permits removal and
+the object can advertise Copy as the preferred shell effect. mdplay's OLE
+target recognizes native foobar2000 data through `ole_interaction` and routes
+it through `process_dropped_files_async`; it accepts Copy. Ordinary file and
+folder drops keep the `CF_HDROP` route. Both use the playlist's insertion point.
+
+Removal requires `DRAGDROP_S_DROP` and an unambiguous offered Move. The shim
+looks up the source playlist's GUID, checks that its content has not changed,
+checks every dragged handle at its captured index, and rechecks the lock.
+It backs up and removes the whole set in one operation. Structural callbacks
+invalidate the snapshot even when an identical duplicate takes an old index.
+
+## D-201. Own the outgoing modal drag and release the held press
+
+**2026-12-06.** Applies D-007 to the OLE source and driver. The driver keeps the
+Rust app unborrowed while OLE pumps the main thread. The scope releases mdplay's
+capture before entering OLE and owns the data object and drop-source references
+through the result. Source-window pointer and keyboard messages cannot start a
+second press during the loop. Escape cancels, and a refused drop, error, or panic
+clears the held press and its marker without an edit. Returning over the source
+window hands back to its own drag at the current point when it is still valid.
+Only a held handback reacquires capture. The window checks the corresponding
+physical button both before and after it requests capture. Off-screen tests bypass the native
+source loop and simulate OLE results and re-entrant messages without a pointer.
+
+## D-202. Use the release point when a playlist tab is dropped
+
+**2026-12-06.** Refines D-037 and D-080. A started tab or manager-row drag
+recomputes its insertion gap at button-up, including when the pointer left the
+strip after its last move message. The release honours the reordering lock at
+that moment. Middle-button release on the pressed tab removes its playlist.
+A double click on the empty strip creates and activates a playlist at the end.
+
+## D-203. Defer the source window's close until the OLE drag has cleaned up
+
+**2026-12-06.** Refines D-201. `WM_CLOSE` requests cancellation and is reposted
+once after the modal drag and its data object have finished. The normal handler
+then chooses exit or hide-to-tray. `WM_CANCELMODE` and `WM_NCDESTROY` still go
+through their regular handlers and request cancellation. Destruction discards
+a deferred close. The drag's OLE apartment reference survives window teardown
+until the source and data object have been released.
+
+## D-204. Cancel a modal drag on a structural change to its source playlist
+
+**2026-12-06.** Refines D-201. The shim signals OLE cancellation when the
+captured origin's structure changes or its GUID disappears. It resolves the
+origin independently of which playlist is active. The Windows handler latches
+the cancellation even if the Rust app is borrowed. Selection changes keep the
+outgoing payload and invalidate a local handback that would use the wrong
+selection. Deactivation leaves OLE running so the taskbar can bring up Explorer.
+
+## D-205. Offer OLE Move only during an explicit Shift-drag
+
+**2026-12-06.** Replaces D-200's outgoing effect policy. OLE takes a fixed
+effect mask at the start of its loop. The SDK does not identify a target as
+a playlist drop handler. mdplay offers Copy by default, adding Move when Shift
+is held at the handoff and the source allows removal. A Move-capable drag cancels
+if Shift is released, and removal requires a Shift-held release reported by the
+drop source followed by a successful unambiguous Move. The result is independent
+of whether the foobar2000 object can store the shell's preferred drop effect.
+
+## D-230. Drop direct import of Default UI theme files
+
+**2026-12-06.** The owner dropped the Phase 7 import of `profile\theme.fth`
+because rebuilding a layout in mdplay's editor is quick. The FTH format is
+unpublished, and there is no supported read-only decoder. The foobar2000 SDK
+(2026-10-01)
+defines how to read a serialized `ui_element_config` and enumerate a
+container's ordered children once its configuration is available. It does
+not specify how to locate the layout root in an FTH file. The child
+enumerator has no accessors for splitter sizes, tab names or the selected
+tab. The theme import in Default UI preferences is a user-facing operation.
+
+What would change this: a format reference or supported decoder that identifies
+the root and describes stock container settings with defined bounds and version
+handling, together with a reason to import rather than rebuild layouts.
+
+## D-180. Persist playlist column geometry by stable ID
+
+Completes the stored geometry described in D-058. The five shipped columns keep their existing
+scripts, widths and order on a fresh profile. Foobar2000's configuration stores column IDs and
+overrides in a dedicated text key. Grouping keeps its own configuration. The playlist uses the
+same spans for drawing, tips and header hit tests. Moving columns moves the cached cells and
+the sort indicator with them.
+
+## D-181. A divider sizes the column and a title drag moves it
+
+Completes the header gestures described in D-058. The resize grip takes precedence over sorting.
+Resize and reorder show guides while held, and save only on a changed release. A title drag
+starts after five logical pixels and drops at a gap chosen by the visible columns' midpoints.
+A release outside the header discards a reorder. Escape or a lost press abandons either gesture.
+The header and rows retain their shared layout model, including the art column and scrollbar.
+
+## D-182. Edit raw tags through foobar2000's metadata updater
+
+The focused row determines the target. If it is selected, the edit covers the selection.
+The clicked editable column determines the field, with Title as the keyboard default. Track no
+edits the raw track number. A direct tag expression can name its own field. Computed columns
+have no writable field. Use `metadb_io_v2::update_info_async` with a field-only filter and retain
+the original track handles through submission. The filter compares existing values first.
+Separate values with semicolon-space, as in Properties. An empty changed value removes the field.
+
+## D-183. Submit a tag draft only on Enter
+
+Keep the draft in the toolkit's `FieldInput` with the ordinary caret, selection, clipboard and
+edit menu behavior. An untouched value, including a mixed-value placeholder, schedules no write.
+Escape and loss of focus discard the draft, as do an outside press or a changed selection or
+playlist. The bridge refuses a selection containing a stream or read-only file and checks again
+on Enter. Foobar2000 handles errors that occur during its asynchronous write.
+
+## D-184. Follow foobar2000's multi-value preference
+
+Refines D-182. Resolve the core's Properties Dialog preference through the SDK's
+`advconfig_entry_string` service and read its current semicolon-delimited field list at
+submission. Split a draft only for a field in that list. A missing setting leaves punctuation
+literal. An empty draft still removes the field.
+
+## D-185. Check writability from the metadata cache
+
+Refines D-183. F2 and Enter check absolute and portable-relative file handles and foobar2000's
+cached read-only attribute. Skip a filesystem query on both paths. The asynchronous updater handles unknown
+attributes and changes that have not yet reached the cache. With timing enabled, log the time
+to read the draft and the time to enqueue the update.
+
+## D-186. Exercise the shim's tag rules directly
+
+The SDK-free shim tests use the same selection, cached writability, commit recheck, mixed
+value, input validation and same-value rules as the foobar2000 bridge. The Rust tests
+exercise the editor's dismissal routes and the stored column model.
+
+## D-187. Show the captured track count beside the tag draft
+
+When F2 takes more than one track, put the count at the trailing edge of the editor.
+Reserve room so text selection and scrolling operate in the input portion. A narrow column
+can borrow space from the same row to fit the label. Enter still submits directly.
+
+## D-188. Preserve multiple values that require Properties
+
+Refines D-184. Check the Properties setting when opening and submitting a draft.
+A field outside the list is editable only when every target has at most one value.
+Read failures are logged and use the same single-value policy for all fields.
+Recheck the freshly read values in the updater before replacing them. A draft
+also expires if the setting changes its interpretation. Configured fields split
+at bare semicolons and skip following spaces, as seen in native Properties.
+
+## D-189. Capture distinct local tag targets and let the updater check permissions
+
+Refines D-183 and supersedes D-185's cached attribute check. F2 and Enter
+check for local handles. The async updater checks current file permissions
+and reports failures. A cached read-only value can outlive a change on disk.
+Capture each distinct handle once, keeping the first occurrence, so the
+editor count and the updater see the same targets.
+
 ## D-225. Measure entry through the first nonempty client paint
 
 **2026-12-06.** Extends D-046 and D-168. With timing enabled, the UI thread records
@@ -4311,3 +4469,65 @@ listeners before App reads its initial state. Real notifications then cover the 
 through on_init, including same-count changes. Successful subscription avoids a synthetic
 startup reload. If early registration fails, on_init retries and reconciles the playlist
 strip, rows and groups. The listener group unwinds together on a partial registration failure.
+
+## D-229.5. Compare first paint and stopped CPU with main at 8a22521
+
+The UI thread presents the retained parent bitmap before returning control to the host.
+The hosted timer ends before Console and Spotify exist. The testbed checked for their
+visible child windows after startup. Panel-ready time was outside this probe.
+
+The normal-account comparison used the two-track fixture, identical program files and a
+private desktop. Main had the timing-only patch from c10f2ee. The merged build used the
+shipping DLL. For each build and layout, two freshly seeded profiles supplied two cold
+starts and five subsequent processes supplied the warm starts. OS caches stayed enabled.
+The cells give warm / profile-cold medians in milliseconds. Medians are taken per phase.
+
+| Phase | Plain main | Plain merged | Hosted main | Hosted merged |
+|---|---:|---:|---:|---:|
+| Window creation and show | 4.03 / 3.71 | 3.96 / 3.65 | 3.66 / 3.91 | 3.78 / 4.88 |
+| Graphics construction | 0.23 / 0.22 | 0.23 / 0.21 | 0.21 / 0.21 | 0.21 / 0.30 |
+| Remaining app and playlist | 2.35 / 2.43 | 2.30 / 2.28 | 2.19 / 2.38 | 2.19 / 3.41 |
+| Frame clock | 0.03 / 0.03 | 0.03 / 0.03 | 0.03 / 0.05 | 0.03 / 0.04 |
+| Drop setup before paint | 3.50 / 3.66 | 0 / 0 | 3.68 / 3.72 | 0 / 0 |
+| Window sync | 0.15 / 0.17 | 0.16 / 0.18 | 0.14 / 0.16 | 0.17 / 0.26 |
+| Remaining time before dispatch, excluding wait | 0.13 / 0.14 | 0.12 / 0.13 | 0.13 / 0.15 | 0.12 / 0.15 |
+| Wait from init return to paint dispatch | 18.96 / 20.93 | 0 / 0 | 19.56 / 20.64 | 0 / 0 |
+| Software draw including BeginPaint | 4.82 / 5.04 | 8.64 / 10.06 | 4.27 / 4.56 | 7.63 / 12.72 |
+| GDI presentation | 0.21 / 0.21 | 0.19 / 0.17 | 0.17 / 0.21 | 0.17 / 0.28 |
+| **Entry to first parent blit** | **34.46 / 36.55** | **15.75 / 16.71** | **34.33 / 36.01** | **14.16 / 22.02** |
+| Drop setup after paint | 0 / 0 | 4.14 / 4.18 | 0 / 0 | 3.89 / 5.80 |
+| Host process CPU through two seconds | 109.38 / 101.56 | 109.38 / 85.94 | 125.00 / 148.44 | 109.38 / 179.69 |
+
+All 14 first paints on the merge took 14.11–27.83 ms, compared with 32.67–44.82 ms on
+main. All 14 merged traces passed the ordering and successful registration assertions.
+With 100,000 playlist items, the five first paints took 47.45–57.14 ms on main and
+25.23–36.87 ms on the merge. These are raw elapsed times. The separate same-binary
+graphics calibration under the two accounts is recorded in D-229.1.
+
+Before merging, three pairs compared production main at 8a22521 and the startup branch at
+b4eec5d in the same stopped, visible testbed. Each process settled for seven seconds.
+Get-Process checked cargo, rustc and foobar2000 before launch and approximately once per
+second during measurement. Thirteen interrupted attempts were discarded. Accepted
+intervals lasted 60.56–60.70 seconds with only the measured host among those processes.
+
+| Pair | Main CPU ms | Branch CPU ms | Machine busy, main / branch | Private MiB, main / branch |
+|---|---:|---:|---:|---:|
+| 1 | 15.625 | 31.250 | 3.50% / 3.42% | 14.73 / 14.81 |
+| 2 | 15.625 | 46.875 | 4.40% / 5.94% | 14.55 / 14.69 |
+| 3 | 15.625 | 15.625 | 4.04% / 5.08% | 15.08 / 14.86 |
+
+The host used one to three 15.625 ms accounting ticks in each interval. Both builds
+missed the zero-growth stopped CPU budget. These process totals include foobar2000
+and its other loaded components.
+
+Five single reversions failed their intended assertions. Calling dui_sync on the early
+paint produced one child where the test expected zero. Omitting the readiness flag
+produced zero where it expected one. Ignoring a refused native post and skipping the
+retry while App was borrowed each failed the pending-paint assertion. Forcing registered
+on an OLE failure produced the wrong trace text. Restoring the code passed all five
+startup tests. The outcome test also checks the RegisterDragDrop HRESULT.
+
+Against a matched Default UI copy, added private memory stopped / playing / paused was
+4.7 / 3.6 / 3.5 MiB on main and 4.4 / 3.6 / 3.6 MiB on the merge. All 288 shot files
+matched main by name and SHA-256. The slowest warm shot was look-colour-150 on both
+builds, at 10.09 ms on main and 7.09 ms on the merge.

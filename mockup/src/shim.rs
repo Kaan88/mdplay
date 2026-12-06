@@ -770,6 +770,40 @@ pub unsafe extern "C" fn mdp_host_view_get(buf: *mut c_char, cap: i32) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_view_set(_value: *const c_char) {}
+/// The column model (D-180): not kept by the mockup, so every run shows the stock columns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_columns_get(buf: *mut c_char, cap: i32) -> i32 {
+    if buf.is_null() || cap <= 0 {
+        return -1;
+    }
+    unsafe { buf.write(0) };
+    0
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_columns_set(_value: *const c_char) {}
+/// F2's tag edit (D-182): the mockup has no tags to write, so nothing is taken.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_pl_field_begin(
+    _field: *const c_char,
+    buf: *mut c_char,
+    cap: i32,
+    multiple: *mut i32,
+) -> i32 {
+    if buf.is_null() || cap <= 0 || multiple.is_null() {
+        return -1;
+    }
+    unsafe {
+        buf.write(0);
+        multiple.write(0);
+    }
+    0
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_pl_field_commit(_value: *const c_char) -> i32 {
+    0
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_pl_field_end() {}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_log(text: *const c_char) {
     if let Some(t) = unsafe { text_of(text) } {

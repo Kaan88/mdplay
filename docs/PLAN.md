@@ -122,7 +122,7 @@ component's commands, Spotify via foo_librespot.
   - [x] S1: the active playlist with virtualised rows, one title-format column
         (`%list_index%. %artist% - %title%`), playing/selection/focus marks, wheel and scrollbar,
         click/double-click, list keys (D-016)
-  - [x] S2a: the owner's columns (Default UI's stock five, fixed, one host call per row) and a
+  - [x] S2a: the owner's columns (Default UI's stock five by default, one host call per row) and a
         header row above each album group, built off the main thread above 2000 items (D-017, D-018)
   - [x] S2b: the right-click menu from `contextmenu_manager`, drawn by mdplay (D-020)
   - [x] S2c: an album art column (`album_art_manager_v2`, fetched and decoded off the main thread,
@@ -139,14 +139,15 @@ component's commands, Spotify via foo_librespot.
 - [x] Grouping presets (none, artist / album, album, artist, directory, date) from the header's menu
       and the layout menu, kept in their own configuration key (D-059); no header band over streams
       and untagged files, no `?` in Track no (D-060)
-- [ ] Column widths dragged on the header, column order (not needed now; D-058 says what it takes)
+- [x] Drag column dividers to change widths and drag column titles to change order (D-180, D-181).
+- [x] F2 edits tags inline through foobar2000's metadata updater (D-182, D-183).
 - [ ] From Default UI and Columns UI (2026-11-29, the owner's pick of what is useful):
-  - [ ] Rows dragged out: to Explorer, other programs and other playlist windows (`DoDragDrop`)
+  - [x] Rows dragged out to Explorer, other programs and other playlist windows (`DoDragDrop`, D-200)
   - [ ] Subgroups: a second header level (artist, then album; a disc header inside an album)
   - [ ] The group header's text as a title-format script of the owner's, beside the presets
   - [ ] A rating column set by a click (through the installed play-count component's commands)
-  - [ ] Playlist tabs reordered by a drag; check a middle click closes and a double click on the
-        empty strip makes a new playlist
+  - [x] Playlist tabs reordered by a drag, middle click closes a tab, and double click on the
+        empty strip makes a new playlist (D-202)
   - [x] The tab strip hidden when there is one playlist (Default UI's option; D-132)
   - [x] Album art: a double click opens foobar2000's viewer; front, back and disc art cycled
         (D-120: and the artist picture; from the pane's menu, a click and the wheel)
@@ -210,7 +211,7 @@ Kept as a record of what was dropped, not to be built:
 - [x] Startup cost, memory, large playlists (D-046: measured against Default UI up to 100 000
       items; the first paint's font lookup moved to a worker to keep a warm start under 50 ms;
       a first start after an install, with a cold page cache, passes 50 ms)
-- [ ] Optional: import the current DUI layout (`profile\theme.fth`) as a starting layout
+- [ ] ~~Optional: import the current DUI layout (`profile\theme.fth`) as a starting layout~~ (dropped, D-230)
 
 ### 8. Wine (the last goal, D-019)
 - [ ] One check of everything built, under Wine with a real window manager, before the first release:
