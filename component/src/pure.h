@@ -329,6 +329,66 @@ int32_t remove_selected(Playlist& pm, size_t no_playlist, bool crop, uint32_t re
     return 1;
 }
 
+// Resolve the captured GUID on every structural notification. Passing `none` as `changed`
+// means playlists were removed, so only a missing origin becomes stale.
+template<class Find>
+bool invalidate_drag_origin(bool live, bool& unchanged, size_t changed, Find find) noexcept {
+    if (!live || !unchanged) return false;
+    try {
+        if (find() != changed) return false;
+    } catch (...) {
+        // A source we cannot resolve is unsafe to remove from.
+    }
+    unchanged = false;
+    return true;
+}
+
+// The same SDK callback overrides and subscription mask are instantiated with a fake base in
+// pure_test.cpp. Count changes still refresh the tabs and playlist manager.
+template<class Base, class Mask, class Handles, class Replacements>
+class drag_playlist_events : public Base {
+protected:
+    explicit drag_playlist_events(unsigned other_flags) : Base(other_flags |
+        Base::flag_on_items_added | Base::flag_on_items_removed | Base::flag_on_items_reordered |
+        Base::flag_on_items_replaced | Base::flag_on_playlists_removed) {}
+    virtual void origin_changed(size_t playlist) = 0;
+    virtual void origin_maybe_removed() = 0;
+    virtual void playlist_counts_changed() = 0;
+public:
+    void on_items_added(size_t pl, size_t, Handles items, const Mask&) override {
+        (void)items;
+        origin_changed(pl);
+        playlist_counts_changed();
+    }
+    void on_items_removed(size_t pl, const Mask&, size_t, size_t) override {
+        origin_changed(pl);
+        playlist_counts_changed();
+    }
+    void on_items_reordered(size_t pl, const size_t*, size_t) override { origin_changed(pl); }
+    void on_items_replaced(size_t pl, const Mask&, const Replacements&) override { origin_changed(pl); }
+    void on_playlists_removed(const Mask&, size_t, size_t) override {
+        origin_maybe_removed();
+        playlist_counts_changed();
+    }
+};
+
+// A successful OLE move removes its rows only if the source still exists, its contents were not
+// edited during the drag, and all the captured handles still match. `remove` backs up the playlist
+// and applies the complete mask. Returns 1 on success, 0 for a stale source, or -1 on refusal.
+template<class Playlist, class Handle, class Remove>
+int32_t remove_dragged(Playlist& pm, size_t pl, size_t none, bool unchanged, const std::vector<size_t>& at,
+        const std::vector<Handle>& items, uint32_t remove_mask, Remove remove) {
+    if (!unchanged || pl == none || at.empty() || at.size() != items.size()) return 0;
+    if (pm.playlist_lock_get_filter_mask(pl) & remove_mask) return -1;
+    const size_t n = pm.playlist_get_item_count(pl);
+    std::vector<uint8_t> mask(n, 0);
+    for (size_t i = 0; i < at.size(); ++i) {
+        if (at[i] >= n || mask[at[i]] || pm.playlist_get_item_handle(pl, at[i]) != items[i]) return 0;
+        mask[at[i]] = 1;
+    }
+    return remove(pl, mask) ? 1 : -1;
+}
+
 // Where a paste goes in a playlist of n items: after the focused item, at the end with no focus
 // (Columns UI's paste_at_focused_item).
 inline size_t paste_at(size_t focus, size_t n) {

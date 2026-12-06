@@ -4031,6 +4031,88 @@ The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
 
+## D-200. Exchange dragged playlist rows through foobar2000's OLE data object
+
+**2026-12-06.** Extends D-036 and D-051. A started row drag that crosses mdplay's
+client surface becomes a `DoDragDrop` source. The shim builds its data object
+with `ole_interaction::create_dataobject`, the SDK path used for copied tracks.
+The source offers Copy and offers Move when the playlist permits removal and
+the object can advertise Copy as the preferred shell effect. mdplay's OLE
+target recognizes native foobar2000 data through `ole_interaction` and routes
+it through `process_dropped_files_async`; it accepts Copy. Ordinary file and
+folder drops keep the `CF_HDROP` route. Both use the playlist's insertion point.
+
+Removal requires `DRAGDROP_S_DROP` and an unambiguous offered Move. The shim
+looks up the source playlist's GUID, checks that its content has not changed,
+checks every dragged handle at its captured index, and rechecks the lock.
+It backs up and removes the whole set in one operation. Structural callbacks
+invalidate the snapshot even when an identical duplicate takes an old index.
+
+## D-201. Own the outgoing modal drag and release the held press
+
+**2026-12-06.** Applies D-007 to the OLE source and driver. The driver keeps the
+Rust app unborrowed while OLE pumps the main thread. The scope releases mdplay's
+capture before entering OLE and owns the data object and drop-source references
+through the result. Source-window pointer and keyboard messages cannot start a
+second press during the loop. Escape cancels, and a refused drop, error, or panic
+clears the held press and its marker without an edit. Returning over the source
+window hands back to its own drag at the current point when it is still valid.
+Only a held handback reacquires capture. The window checks the corresponding
+physical button both before and after it requests capture. Off-screen tests bypass the native
+source loop and simulate OLE results and re-entrant messages without a pointer.
+
+## D-202. Use the release point when a playlist tab is dropped
+
+**2026-12-06.** Refines D-037 and D-080. A started tab or manager-row drag
+recomputes its insertion gap at button-up, including when the pointer left the
+strip after its last move message. The release honours the reordering lock at
+that moment. Middle-button release on the pressed tab removes its playlist.
+A double click on the empty strip creates and activates a playlist at the end.
+
+## D-203. Defer the source window's close until the OLE drag has cleaned up
+
+**2026-12-06.** Refines D-201. `WM_CLOSE` requests cancellation and is reposted
+once after the modal drag and its data object have finished. The normal handler
+then chooses exit or hide-to-tray. `WM_CANCELMODE` and `WM_NCDESTROY` still go
+through their regular handlers and request cancellation. Destruction discards
+a deferred close. The drag's OLE apartment reference survives window teardown
+until the source and data object have been released.
+
+## D-204. Cancel a modal drag on a structural change to its source playlist
+
+**2026-12-06.** Refines D-201. The shim signals OLE cancellation when the
+captured origin's structure changes or its GUID disappears. It resolves the
+origin independently of which playlist is active. The Windows handler latches
+the cancellation even if the Rust app is borrowed. Selection changes keep the
+outgoing payload and invalidate a local handback that would use the wrong
+selection. Deactivation leaves OLE running so the taskbar can bring up Explorer.
+
+## D-205. Offer OLE Move only during an explicit Shift-drag
+
+**2026-12-06.** Replaces D-200's outgoing effect policy. OLE takes a fixed
+effect mask at the start of its loop. The SDK does not identify a target as
+a playlist drop handler. mdplay offers Copy by default, adding Move when Shift
+is held at the handoff and the source allows removal. A Move-capable drag cancels
+if Shift is released, and removal requires a Shift-held release reported by the
+drop source followed by a successful unambiguous Move. The result is independent
+of whether the foobar2000 object can store the shell's preferred drop effect.
+
+## D-230. Drop direct import of Default UI theme files
+
+**2026-12-06.** The owner dropped the Phase 7 import of `profile\theme.fth`
+because rebuilding a layout in mdplay's editor is quick. The FTH format is
+unpublished, and there is no supported read-only decoder. The foobar2000 SDK
+(2026-10-01)
+defines how to read a serialized `ui_element_config` and enumerate a
+container's ordered children once its configuration is available. It does
+not specify how to locate the layout root in an FTH file. The child
+enumerator has no accessors for splitter sizes, tab names or the selected
+tab. The theme import in Default UI preferences is a user-facing operation.
+
+What would change this: a format reference or supported decoder that identifies
+the root and describes stock container settings with defined bounds and version
+handling, together with a reason to import rather than rebuild layouts.
+
 ## D-180. Persist playlist column geometry by stable ID
 
 Completes the stored geometry described in D-058. The five shipped columns keep their existing
@@ -4106,22 +4188,6 @@ check for local handles. The async updater checks current file permissions
 and reports failures. A cached read-only value can outlive a change on disk.
 Capture each distinct handle once, keeping the first occurrence, so the
 editor count and the updater see the same targets.
-
-## D-230. Drop direct import of Default UI theme files
-
-**2026-12-06.** The owner dropped the Phase 7 import of `profile\theme.fth`
-because rebuilding a layout in mdplay's editor is quick. The FTH format is
-unpublished, and there is no supported read-only decoder. The foobar2000 SDK
-(2026-10-01)
-defines how to read a serialized `ui_element_config` and enumerate a
-container's ordered children once its configuration is available. It does
-not specify how to locate the layout root in an FTH file. The child
-enumerator has no accessors for splitter sizes, tab names or the selected
-tab. The theme import in Default UI preferences is a user-facing operation.
-
-What would change this: a format reference or supported decoder that identifies
-the root and describes stock container settings with defined bounds and version
-handling, together with a reason to import rather than rebuild layouts.
 
 ## D-220. Typed visualizer range endpoints in the Look form
 

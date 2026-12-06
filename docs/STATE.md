@@ -1,6 +1,6 @@
 # State
 
-`mdplay-vranges` includes `main` at `a70be45`. The x64 foobar2000 UI
+`mdplay-vranges` includes `main` at `8a22521`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -9,21 +9,23 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 
-- Playlist header dividers resize columns and title drags reorder them.
-  Widths and order persist by column ID. Sorting remains a click gesture
-  (D-180, D-181).
-- F2 edits the focused cell's raw tag on the selected tracks, or the focused
-  track alone when it is outside the selection. The editor counts distinct
-  handles. Escape, outside presses and blur discard the draft. Unlisted
-  fields with multiple values go to Properties. The asynchronous updater
-  checks local file permissions and reports errors (D-182 to D-189).
-
+- Header dividers resize playlist columns and title drags reorder them. Widths
+  and order persist by stable ID (D-180/D-181). F2 edits the focused cell's raw
+  tag for distinct local targets. Escape, outside presses and blur discard the
+  draft. Unlisted multi-value fields go to Properties. The asynchronous updater
+  checks file permissions and reports failures (D-182 to D-189).
 - Playlists support virtual rows, groups, art, sorting, editing, selection and
   queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
   names have undo and redo (D-157). Accepting an unchanged automatic tab title
   leaves it automatic, clears errors and accepts long host titles (D-161/D-164).
+- Outgoing rows use foobar2000's OLE data object. A held Shift-drag can Move
+  captured rows from a valid source. Deactivation and selection changes leave
+  the outgoing drag running. Structural origin edits cancel it, and a close
+  waits for cleanup (D-200/D-201, D-203 to D-205). Tab reorder uses the release
+  point and honours the lock. Middle click closes a tab and double click on the
+  empty strip creates a playlist (D-202).
 - The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
   repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
   changes. Wheel or keyboard navigation disarms the repeat. A row update
@@ -65,42 +67,20 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-The merged branch passes formatting, release Clippy, 1,402 UI and 370 mockup
-tests, shim, package and import checks. The 296 shots include the last dense
-bar. Each of the four latest fixes failed its test on a separate scratch revert
-and passed after restoration; earlier 14-fix proof remains in branch history.
-Paired 60-second samples under concurrent build load used 14.7/14.7 MiB stopped
-and 19.3/19.2 MiB paused before/after. Stopped CPU grew 16/0 ms; paused and
-stopped/minimized stayed at zero. Playing used 484/438 ms and playing minimized
-234/172 ms. `ui_init` was 87.67/84.59 ms, above target; the span through first
-paint was not measured. The preceding round's baseline and this round's loaded
-shot runs measured 0.82/0.84 ms stopped, 1.84/2.03 ms at 150%, and 9.11/7.61 ms
-for the 150% colour picker. These samples do not establish the frame budget.
-An after-only 10-second comparison under load found 7.6 MiB added over Default UI
-stopped and 6.6 MiB paused; no new baseline comparison was taken.
+Each of the three latest fixes failed its regression test on a separate scratch
+revert and passed after restoration. The prior 14-fix proof is in branch history.
+The merged checks and budget measurements are recorded below after verification.
 
-At the earlier merge, all 275 shots matched `c5a989f` pixel for pixel, and all 273 shots
-shared with the pre-merge branch still match.
-Against `885bb13`, 246 match, including both visualizer notes. The 24 existing
-differences are overlay shadows. Five new shots cover Shadows at zero and
-scrollbar hover and repeat.
-The merged main revision's 287 shots cover the Properties note and tag editor.
+Main previously passed 1,406 UI and 365 mockup tests and 288 shots. Posted
+gestures verified playlist creation, tab reorder, middle-click closure and local
+Escape; its headless driver covers outgoing-drag modal outcomes. A posted test
+verified a native data object and `CF_HDROP` for a local WAV.
 
-The tag editor was checked against native Preferences, multi-value FLAC and
-read-only WAV files. For 20,000 entries F2 took 0.79–1.02 ms and Enter
-1.44–1.76 ms. Shim init was 76.25–77.65 ms; stopped private memory was
-15.5 MiB, 7.7 MiB above Default UI, with zero CPU in 60-second idle samples.
-
-D-176 to D-178 record the overlay frame benchmarks and shadow-path tests.
-
-Earlier visualizer runs covered gapless playback, seek, restart, tap changes,
-pause, tab return and multichannel format changes (D-166/D-170). The 64 MiB
-cap and visible pause retention are accepted exceptions to the memory budget.
-
-D-168 records the startup split and full-span overruns in earlier runs.
-D-174's 100,000-item off-screen test measured 28.02 ms shim init and zero CPU
-growth over 60 s stopped and minimized. Its posted minimize and hide messages
-cleared the held scrollbar repeat. D-151 to D-156 record toolkit and tray checks.
+Earlier tests cover native tag editing, gapless playback, seeks, restarts, buffer
+changes and multichannel weights. D-166 and D-170 document visualizer memory and
+idle comparisons; the 64 MiB cap and visible pause retention are exceptions to
+the 15 MiB added-memory budget. D-168 and D-174 cover startup and scrollbar
+measurements; D-176 to D-178 cover overlay frame benchmarks.
 
 Phase 7 direct Default UI layout import was dropped (D-230).
 
@@ -109,13 +89,10 @@ Phase 7 direct Default UI layout import was dropped (D-230).
 - f32 rounding can hide the clamp warning for `24000.0001`.
 - Heavily escaped scripts can make a Look exceed the 4096-byte read limit and
   lose its visualizer ranges on reload.
-- Reject remapped field names such as %track number% in single_field.
-- Release captured field handles on quit.
-- Allow explicitly clearing a mixed selection to empty.
-- Use the same drop index when more than 16 text columns are configured.
-- Preserve stored columns when a rewrite crosses 64 KiB.
-- End a tag draft when its row leaves the view.
-
+- For F2, reject remapped field names, release captures on quit, allow clearing
+  a mixed selection to empty, and end the draft when the row leaves the view.
+  Preserve stored columns at the 64 KiB boundary and keep header drop indices
+  consistent with more than 16 text columns configured.
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including
@@ -143,6 +120,12 @@ Phase 7 direct Default UI layout import was dropped (D-230).
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.
-- A column editor, group collapse, external row dragging, nested splits in
-  tabs, repeat hosted elements and empty elements remain open. Locked playlists
-  and native playlist dialogs retain the gaps in D-080 to D-088.
+- Check the returned effect for mdplay's object in Default UI and for Explorer
+  on Shift-move. Also check actual OLE cursor feedback, handback and Escape.
+- Review edge cases: duplicates or stale indices when a foreign view targets
+  the origin, Escape or close during a target's `Drop` reporting Cancelled,
+  a marker left when `dt_drop` finds the app borrowed, and rebuilding the
+  data object when the pointer repeatedly crosses the window edge.
+- A column editor, group collapse, nested splits in tabs, repeat hosted elements
+  and empty elements remain open. Locked playlists and native playlist dialogs
+  retain the gaps in D-080 to D-088.

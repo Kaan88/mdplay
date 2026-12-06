@@ -377,10 +377,13 @@ fn dense_hover_selects_the_bar_painted_on_the_pixel() {
     .unwrap();
     let mut levels = Levels::with_bars(256);
     levels.bars[255] = 0.8;
-    let mut out = crate::vispro::engine::Output::default();
-    out.bands = vec![crate::vispro::bands::SILENT_DB; 256];
-    out.bands[255] = -24.0;
-    out.layout = vec![(1000.0, 1100.0); 256];
+    let mut bands = vec![crate::vispro::bands::SILENT_DB; 256];
+    bands[255] = -24.0;
+    let out = crate::vispro::engine::Output {
+        bands,
+        layout: vec![(1000.0, 1100.0); 256],
+        ..Default::default()
+    };
     let readout = crate::vispro::loudness::Readout::default();
     let settings = settings::VisSettings {
         bars: 256,
