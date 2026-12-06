@@ -198,6 +198,7 @@ impl View for Bars {
         grid(p, g, s.settings, skin);
         freq_labels(p, g, s.settings, skin);
         let r = radius(skin);
+        // Keep all bar and cap pixels inside the plot even at fractional DPI or tiny widths.
         let clip = p.clip(Rect::new(g.plot.x, g.canvas.y, g.plot.w, g.canvas.h));
         for b in 0..lv.count {
             let (bar_x, bar_w) = bar_horizontal(g, b, lv.count, p.scale);

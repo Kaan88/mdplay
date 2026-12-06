@@ -122,6 +122,7 @@ impl Worker {
 
     /// A new configuration, applied before the next piece.
     pub fn set_config(&mut self, cfg: Config) {
+        // Even with an unchanged grid, avoid queuing redundant work and waking the worker.
         if self.cfg == cfg {
             return;
         }
