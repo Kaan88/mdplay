@@ -611,6 +611,40 @@ fn a_tab_dragged_along_the_strip_moves_its_playlist_there() {
 }
 
 #[test]
+fn a_tab_drag_uses_the_button_up_point_even_without_a_final_move() {
+    let mut a = tabs_app(4);
+    let start = tab(&a, 0);
+    let strip = strip(&a);
+    let after_last = (a.playlists.tab_rect(strip, 3).right() - 4.0) as i32;
+    a.mouse_down(start.0, start.1);
+    a.mouse_move(after_last, start.1, true);
+    assert!(a.pls_view().gap.is_some());
+    a.mouse_up(after_last, strip.bottom() as i32 + 20);
+    assert!(a.pending.is_empty(), "{:?}", queued(&a));
+
+    let after_second = (a.playlists.tab_rect(strip, 1).right() - 4.0) as i32;
+    a.mouse_down(start.0, start.1);
+    a.mouse_move(after_last, start.1, true);
+    a.mouse_up(after_second, start.1);
+    assert_eq!(queued(&a), ["PlsMove(0, 2)"]);
+}
+
+#[test]
+fn locking_reordering_during_a_drag_refuses_its_drop() {
+    let mut a = tabs_app(4);
+    let (x, y) = tab(&a, 0);
+    let strip = strip(&a);
+    let end = (a.playlists.tab_rect(strip, 3).right() - 4.0) as i32;
+    a.mouse_down(x, y);
+    a.mouse_move(end, y, true);
+    assert!(a.pls_view().gap.is_some());
+    a.view.reorder_locked = true;
+    a.mouse_up(end, y);
+    assert!(a.pls_view().gap.is_none());
+    assert!(a.pending.is_empty(), "{:?}", queued(&a));
+}
+
+#[test]
 fn a_tab_let_go_off_the_strip_or_at_its_own_place_moves_nothing_and_escape_drops_it() {
     let mut a = tabs_app(4);
     // Tab 1 active first, so the presses below ask for nothing of their own.

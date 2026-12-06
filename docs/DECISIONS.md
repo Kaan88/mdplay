@@ -4031,6 +4031,164 @@ The slowest frame across the four runs was 7.20 ms. No Rust compiler or linker
 was running at the start or end of the samples. All 275 shots match `c5a989f`
 pixel for pixel.
 
+## D-200. Exchange dragged playlist rows through foobar2000's OLE data object
+
+**2026-12-06.** Extends D-036 and D-051. A started row drag that crosses mdplay's
+client surface becomes a `DoDragDrop` source. The shim builds its data object
+with `ole_interaction::create_dataobject`, the SDK path used for copied tracks.
+The source offers Copy and offers Move when the playlist permits removal and
+the object can advertise Copy as the preferred shell effect. mdplay's OLE
+target recognizes native foobar2000 data through `ole_interaction` and routes
+it through `process_dropped_files_async`; it accepts Copy. Ordinary file and
+folder drops keep the `CF_HDROP` route. Both use the playlist's insertion point.
+
+Removal requires `DRAGDROP_S_DROP` and an unambiguous offered Move. The shim
+looks up the source playlist's GUID, checks that its content has not changed,
+checks every dragged handle at its captured index, and rechecks the lock.
+It backs up and removes the whole set in one operation. Structural callbacks
+invalidate the snapshot even when an identical duplicate takes an old index.
+
+## D-201. Own the outgoing modal drag and release the held press
+
+**2026-12-06.** Applies D-007 to the OLE source and driver. The driver keeps the
+Rust app unborrowed while OLE pumps the main thread. The scope releases mdplay's
+capture before entering OLE and owns the data object and drop-source references
+through the result. Source-window pointer and keyboard messages cannot start a
+second press during the loop. Escape cancels, and a refused drop, error, or panic
+clears the held press and its marker without an edit. Returning over the source
+window hands back to its own drag at the current point when it is still valid.
+Only a held handback reacquires capture. The window checks the corresponding
+physical button both before and after it requests capture. Off-screen tests bypass the native
+source loop and simulate OLE results and re-entrant messages without a pointer.
+
+## D-202. Use the release point when a playlist tab is dropped
+
+**2026-12-06.** Refines D-037 and D-080. A started tab or manager-row drag
+recomputes its insertion gap at button-up, including when the pointer left the
+strip after its last move message. The release honours the reordering lock at
+that moment. Middle-button release on the pressed tab removes its playlist.
+A double click on the empty strip creates and activates a playlist at the end.
+
+## D-203. Defer the source window's close until the OLE drag has cleaned up
+
+**2026-12-06.** Refines D-201. `WM_CLOSE` requests cancellation and is reposted
+once after the modal drag and its data object have finished. The normal handler
+then chooses exit or hide-to-tray. `WM_CANCELMODE` and `WM_NCDESTROY` still go
+through their regular handlers and request cancellation. Destruction discards
+a deferred close. The drag's OLE apartment reference survives window teardown
+until the source and data object have been released.
+
+## D-204. Cancel a modal drag on a structural change to its source playlist
+
+**2026-12-06.** Refines D-201. The shim signals OLE cancellation when the
+captured origin's structure changes or its GUID disappears. It resolves the
+origin independently of which playlist is active. The Windows handler latches
+the cancellation even if the Rust app is borrowed. Selection changes keep the
+outgoing payload and invalidate a local handback that would use the wrong
+selection. Deactivation leaves OLE running so the taskbar can bring up Explorer.
+
+## D-205. Offer OLE Move only during an explicit Shift-drag
+
+**2026-12-06.** Replaces D-200's outgoing effect policy. OLE takes a fixed
+effect mask at the start of its loop. The SDK does not identify a target as
+a playlist drop handler. mdplay offers Copy by default, adding Move when Shift
+is held at the handoff and the source allows removal. A Move-capable drag cancels
+if Shift is released, and removal requires a Shift-held release reported by the
+drop source followed by a successful unambiguous Move. The result is independent
+of whether the foobar2000 object can store the shell's preferred drop effect.
+
+## D-230. Drop direct import of Default UI theme files
+
+**2026-12-06.** The owner dropped the Phase 7 import of `profile\theme.fth`
+because rebuilding a layout in mdplay's editor is quick. The FTH format is
+unpublished, and there is no supported read-only decoder. The foobar2000 SDK
+(2026-10-01)
+defines how to read a serialized `ui_element_config` and enumerate a
+container's ordered children once its configuration is available. It does
+not specify how to locate the layout root in an FTH file. The child
+enumerator has no accessors for splitter sizes, tab names or the selected
+tab. The theme import in Default UI preferences is a user-facing operation.
+
+What would change this: a format reference or supported decoder that identifies
+the root and describes stock container settings with defined bounds and version
+handling, together with a reason to import rather than rebuild layouts.
+
+## D-180. Persist playlist column geometry by stable ID
+
+Completes the stored geometry described in D-058. The five shipped columns keep their existing
+scripts, widths and order on a fresh profile. Foobar2000's configuration stores column IDs and
+overrides in a dedicated text key. Grouping keeps its own configuration. The playlist uses the
+same spans for drawing, tips and header hit tests. Moving columns moves the cached cells and
+the sort indicator with them.
+
+## D-181. A divider sizes the column and a title drag moves it
+
+Completes the header gestures described in D-058. The resize grip takes precedence over sorting.
+Resize and reorder show guides while held, and save only on a changed release. A title drag
+starts after five logical pixels and drops at a gap chosen by the visible columns' midpoints.
+A release outside the header discards a reorder. Escape or a lost press abandons either gesture.
+The header and rows retain their shared layout model, including the art column and scrollbar.
+
+## D-182. Edit raw tags through foobar2000's metadata updater
+
+The focused row determines the target. If it is selected, the edit covers the selection.
+The clicked editable column determines the field, with Title as the keyboard default. Track no
+edits the raw track number. A direct tag expression can name its own field. Computed columns
+have no writable field. Use `metadb_io_v2::update_info_async` with a field-only filter and retain
+the original track handles through submission. The filter compares existing values first.
+Separate values with semicolon-space, as in Properties. An empty changed value removes the field.
+
+## D-183. Submit a tag draft only on Enter
+
+Keep the draft in the toolkit's `FieldInput` with the ordinary caret, selection, clipboard and
+edit menu behavior. An untouched value, including a mixed-value placeholder, schedules no write.
+Escape and loss of focus discard the draft, as do an outside press or a changed selection or
+playlist. The bridge refuses a selection containing a stream or read-only file and checks again
+on Enter. Foobar2000 handles errors that occur during its asynchronous write.
+
+## D-184. Follow foobar2000's multi-value preference
+
+Refines D-182. Resolve the core's Properties Dialog preference through the SDK's
+`advconfig_entry_string` service and read its current semicolon-delimited field list at
+submission. Split a draft only for a field in that list. A missing setting leaves punctuation
+literal. An empty draft still removes the field.
+
+## D-185. Check writability from the metadata cache
+
+Refines D-183. F2 and Enter check absolute and portable-relative file handles and foobar2000's
+cached read-only attribute. Skip a filesystem query on both paths. The asynchronous updater handles unknown
+attributes and changes that have not yet reached the cache. With timing enabled, log the time
+to read the draft and the time to enqueue the update.
+
+## D-186. Exercise the shim's tag rules directly
+
+The SDK-free shim tests use the same selection, cached writability, commit recheck, mixed
+value, input validation and same-value rules as the foobar2000 bridge. The Rust tests
+exercise the editor's dismissal routes and the stored column model.
+
+## D-187. Show the captured track count beside the tag draft
+
+When F2 takes more than one track, put the count at the trailing edge of the editor.
+Reserve room so text selection and scrolling operate in the input portion. A narrow column
+can borrow space from the same row to fit the label. Enter still submits directly.
+
+## D-188. Preserve multiple values that require Properties
+
+Refines D-184. Check the Properties setting when opening and submitting a draft.
+A field outside the list is editable only when every target has at most one value.
+Read failures are logged and use the same single-value policy for all fields.
+Recheck the freshly read values in the updater before replacing them. A draft
+also expires if the setting changes its interpretation. Configured fields split
+at bare semicolons and skip following spaces, as seen in native Properties.
+
+## D-189. Capture distinct local tag targets and let the updater check permissions
+
+Refines D-183 and supersedes D-185's cached attribute check. F2 and Enter
+check for local handles. The async updater checks current file permissions
+and reports failures. A cached read-only value can outlive a change on disk.
+Capture each distinct handle once, keeping the first occurrence, so the
+editor count and the updater see the same targets.
+
 ## D-235. Start partial paints at the neutral shadow multiplier
 
 **2026-12-06.** Extends D-171. Set the toolkit shadow multiplier to 1 before

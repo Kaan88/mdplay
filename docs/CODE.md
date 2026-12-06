@@ -241,6 +241,14 @@ minimum, cells elided and the right columns cut; `playlist-grouped-150` `playlis
 150%; the column header (D-058 to D-060): `playlist-head-light` on Light, `playlist-head-150` at 150%
 sorted by Track no descending, `playlist-sorted-asc` and `-desc` a click and a second click on Title
 / track artist, `playlist-sort-locked` the status bar's note for a locked playlist,
+`playlist-column-width-guide` and `playlist-column-order-guide` the active drag guides at 150%,
+`playlist-columns-arranged` the saved width and order with the sort arrow on its original column,
+`playlist-tag-selected` the selected raw tag, `playlist-tag-menu` the toolkit's edit menu,
+`playlist-tag-mixed` the mixed selection placeholder, `playlist-tag-unwritable` the refused edit,
+`playlist-tag-needs-properties` the note for an unlisted field with multiple values,
+`playlist-tag-open-light-150`, `playlist-tag-mixed-light-150` and
+`playlist-tag-unwritable-light-150` the open, mixed and refused states in Light at 150%,
+`playlist-tag-batch-500` the narrow Track no editor with a 500-track count,
 `playlist-head-menu` the header's menu with Group by open, `playlist-group-none`, `-album`,
 `-artist`, `-directory` and `-date` each preset over the six albums (Grouper's undated album a
 blank group by date), `playlist-streams` a radio playlist of made-up streams with no header band,
@@ -452,6 +460,9 @@ foobar2000 inherits them.
 | `MDPLAY_LOG_FILE=<path>` | with `MDPLAY_LOG_TIMING`, the same lines appended to that file, one open-append-close each, so an off-screen run whose console cannot be read gets them too |
 
 ## Measure
+
+With timing enabled, `F2` reports the captured track count and draft preparation time.
+`Enter` reports the track count and time to enqueue the asynchronous update.
 
 The budgets are in `docs/PLAN.md`; the figures reached so far are in `docs/STATE.md`. Measure before
 and after a change that could move one.

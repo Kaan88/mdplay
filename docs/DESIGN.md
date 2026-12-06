@@ -848,7 +848,7 @@ that reads the host is
 `Playlist::load` (and `reveal`, which formats rows it scrolls into view), and painting reads what
 they read, so a paint never calls into foobar2000.
 
-**Columns.** The model is fixed and not stored: Default UI's stock five, Playing (24 px, the
+**Columns.** The default model is Default UI's stock five: Playing (24 px, the
 playing mark), Artist/album `[%album artist%][ - %album%]` (flex 1.0), Track no
 `$if(%tracknumber%,[%discnumber%.]%tracknumber%)` (60 px, right; nothing, not `?`, without a
 number, D-060), Title / track artist `%title%[ '//' %track artist%]` (flex 1.4; the `//` quoted, as foobar2000 otherwise reads a comment, D-058) and Duration
@@ -857,7 +857,10 @@ the row less the scrollbar gutter: the fixed ones their width, the rest shared b
 flexible one at least `FLEX_MIN` = 48 px, left to right, cut at the right edge and never negative.
 `columns::text_x` places a cell's text `PAD` = 6 px inside its span; right-aligned text that does
 not fit is laid out as left-aligned, so it is elided at its own right and never drawn over the
-column to its left. Both are pure, so a resize re-formats nothing.
+column to its left. Both are pure, so a resize re-formats nothing. D-180 gives the columns stable
+IDs. `App::new` reads widths and order from their own foobar2000 configuration key before the
+first load. The header and rows consume the same ordered spans, and the sort arrow follows its
+column ID after a move.
 
 **The column header** (D-058). `playlist::split_head` takes `HEAD_H` = 24 px off the top of the
 rows' area (under the tab strip or the edit band) when it has room for that and one row;
@@ -871,10 +874,31 @@ under a triangle at the middle of its top edge (up ascending). A press on a colu
 (win.rs's and the tests' one path) delivers the latched events, calls `mdp_host_pl_sort` (stable
 `sort_by_format_get_order`; an order already in place leaves no undo step; else one undo step and
 the reorder; -1 for `filter_reorder` or a refused reorder; a `sort` timing line), delivers again
-(the reorder's own `MDP_EV_PLAYLIST` came inside the call), then `sort_done` sets the arrow, or on a refusal `sort_note`, which the status bar
+(the reorder's own `MDP_EV_PLAYLIST` came inside the call), then `sort_done` sets the arrow, or on a refusal the playlist note, which the status bar
 shows until the next press or structural playlist change. A structural `MDP_EV_PLAYLIST` clears the
 arrow. A right press and release on the header opens its menu on `ctx` (`head_menu`, its own
 `MenuKey::Head`): Sort by <column> either way, Group by.
+
+**Header drags** (D-181). The nearest divider in the toolkit's four-pixel grip uses the
+horizontal resize cursor. Dragging shows an accent guide and releasing saves the width in logical
+pixels, clamped to 16–4000. A resized flexible column becomes fixed. A five-pixel movement of a
+title leaves the sort gesture and places a guide at the insertion gap. Release in the header
+saves the order. Escape, lost capture, and focus loss discard the current gesture.
+
+**F2 tag editing** (D-182, D-183). With the playlist focused, F2 opens the last editable cell's
+field on the focused row, or Title by default. Stock Title and Track no edit `title` and
+`tracknumber` respectively. The shim captures foobar2000 track handles and reads raw metadata
+from the focused track, or from the selection when it includes the focus. The shared
+`FieldInput` handles caret and selection gestures, keys,
+clipboard, the edit menu and its deadlines. Mixed values show a placeholder. Only a changed
+draft submitted with Enter queues a write. Escape, a press outside, focus loss, and a structural
+playlist or selection change release the captured handles. The editor shows the distinct handle
+count for a batch (D-187, D-189). The shim checks the local path at open and submit (D-189).
+The Properties Dialog's Multivalue fields setting controls which drafts split at semicolons.
+Other fields can be edited here when every target holds at most one value (D-188).
+A field-only filter goes to `metadb_io_v2::update_info_async`.
+Foobar2000 handles current file permissions and writes on its updater thread, then reports
+the resulting metadata event to the playlist.
 
 **Groups.** The key and header script is the grouping's (D-059, `Grouping::script`): Artist /
 album by default, `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']'
@@ -1109,19 +1133,43 @@ with `op_flag_delay_ui`; its completion, inside its own try, finds the playlist 
 it is locked against adds, inserts there (clamped to its length) with an undo backup, the items
 selected and the first focused.
 
+**Rows dragged out** (D-200, D-201, D-203 to D-205; `win/drag_out.rs`). A moving row drag that leaves the
+mdplay surface hands off to `DoDragDrop`. A hosted child window can also be a destination.
+The shim exports the selected tracks through `ole_interaction::create_dataobject`. The
+default offer is Copy. Holding Shift at the handoff adds Move if the source allows removal.
+Releasing Shift cancels a Move-capable drag because OLE's offered effects are fixed. Removing
+the captured rows requires a Shift-held release and a successful, unambiguous Move. The shim
+rechecks the source playlist by GUID, the positions and handles of all captured rows, and the
+lock. A structural edit to the origin invalidates the snapshot and signals the OLE driver,
+even if an identical duplicate remains at an old index or another playlist is now active.
+
+During OLE's main-thread message loop, mdplay leaves the Rust app unborrowed. The source's
+callbacks and the modal driver catch panics. The modal scope owns cleanup of the source,
+the borrowed host data object and the held press. Escape, a refused drop and errors end the
+press without a playlist edit. `WM_CLOSE` cancels and is reposted after the drag objects are
+released. `WM_NCDESTROY` proceeds and discards a pending close, while the driver's OLE reference
+keeps COM initialized until cleanup. Deactivation leaves the drag running. A selection change
+keeps the captured payload and clears the local handback, which would use the new selection.
+A handback over mdplay uses the point from the source and restores capture only if the drag
+still exists and the button remains held.
+The off-screen testbed bypasses the native OLE source loop, which reads physical pointer and
+keyboard state. Headless tests deliver simulated OLE outcomes and re-entrant messages.
+
 **A file drag over the window** (D-051; the same `ui/rowdrag.rs`). Windows tells a window nothing
 of a drag over it until the drop (`WM_DROPFILES`) unless the window is OLE's drop target, so
 `create` makes it one: `OleInitialize` (foobar2000's own usually did it already, which answers
 S_FALSE and raises this thread's count as much as S_OK does, so `destroy` undoes one count for
 the call), and `RegisterDragDrop` with a hand-written `IDropTarget` in `win.rs`, whose own
 reference goes back once OLE holds one -- those two calls are all that app start gained. The
-target decides nothing but the effect. `DragEnter`/`DragOver` ask the data object for `CF_HDROP`
-and send the point to the window as `WM_DROP_OVER`; `DragLeave` sends
+target probes foobar2000's native formats through `ole_interaction::check_dataobject`, with
+`CF_HDROP` for filesystem drops, and sends the point to the window as `WM_DROP_OVER`; `DragLeave` sends
 `WM_DROP_LEAVE`; `Drop` reads the names as `WM_DROPFILES`'s are (strict UTF-16, the medium released
 at once) and sends `WM_DROP_FILES`. All of it is on the thread that owns the window, inside the
 message loop the drag is running: foobar2000's own for a drag from Explorer, a hosted element's
 when the drag started there, or a popup's. Each call runs under `catch_unwind` (D-007). OLE is
-told Copy only when the data object offers `CF_HDROP`, the source allows a copy, and the app would
+Native data goes through `playlist_incoming_item_filter_v2::process_dropped_files_async`,
+preserving foobar2000 track and subsong identity. OLE is
+told Copy only when the data object offers native items or `CF_HDROP`, the source allows a copy, and the app would
 take the drop (the Look dialog, the palette and Layout Editing Mode refuse it), so the pointer's
 cursor and the marker agree; an Enter or Over that answers `DROPEFFECT_NONE` sends the leave too, so
 a marker an earlier moment of the drag showed never outlives a refusal, and a `Drop` that read no
@@ -1165,7 +1213,8 @@ reason. A rename is committed when another playlist made active scrolls the stri
 outside its visible part (`shown`) is not the field's. `MDP_EV_PLAYLISTS` runs it
 alone; other events through `refresh`. Input: `pls_mouse_down` (activate, start a press), `pls_drag_move`
 (the gap inside the strip or the list, filtered by `move_to`; never started while the view's
-`reorder_locked` is on, D-080), `pls_release` (`PlsMove`),
+`reorder_locked` is on, D-080), `pls_release` (`PlsMove` at the button-up position if reordering
+is still unlocked, D-202),
 `middle_down`/`middle_up` (`PlsRemove` on the same playlist), `pls_double_click` (rename, or
 create on the empty part), `pls_wheel`, `pls_right_down`/`pls_right_up` and `open_pls_menu`
 (queues `PlsMenu`; the menu itself is below), `run_pls_menu`. The rename (`Rename`: the index, the field, its shared `FieldInput`

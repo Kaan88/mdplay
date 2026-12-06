@@ -416,11 +416,17 @@ impl App {
 
     /// The release of a tab or a manager row: a drag that found a new place asks for the move.
     /// False when none was pressed.
-    pub(super) fn pls_release(&mut self) -> bool {
+    pub(super) fn pls_release(&mut self, x: f32, y: f32) -> bool {
+        // A button-up can carry a different point from the last move. Use its actual gap only
+        // once a drag has started, and honour a lock that changed while it was held.
+        if self.pls_dragging() && !self.view.reorder_locked {
+            self.pls_drag_move(x, y);
+        }
         let Some(p) = self.pls_press.take() else {
             return false;
         };
         if p.started
+            && !self.view.reorder_locked
             && let Some(to) = p.gap
         {
             self.pending.push(Action::PlsMove(p.index, to));
@@ -468,6 +474,9 @@ impl App {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_press(x, y);
         self.tab_focus_pointer();
+        if self.tag_other_press((x, y)) {
+            return;
+        }
         if self.look_form.is_some() {
             self.look_close_text_menu();
             self.look_cancel();

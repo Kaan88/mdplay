@@ -12,6 +12,7 @@
 #include <limits>
 #define MDPLAY_TAP_TEST_HOOK
 #include "pure.h"
+#include "drag_origin.h"
 #include "status_totals.h"
 #include "titleformat_cache.h"
 #include <cstdio>
@@ -2033,6 +2034,286 @@ static void check_remove_selected() {
     CHECK(pm.calls.empty() && copies == 0);
 }
 
+static int g_drag_origin_events = 0;
+
+void mdp_ui_event(int32_t kind, double value) {
+    CHECK(kind == MDP_EV_DRAG_ORIGIN && value == 0.0);
+    ++g_drag_origin_events;
+}
+
+static void check_drag_origin_callbacks() {
+    bool unchanged = true;
+    const auto find_origin = [] { return size_t{2}; };
+    CHECK(!invalidate_drag_origin(true, unchanged, 1, find_origin) && unchanged);
+    CHECK(invalidate_drag_origin(true, unchanged, 2, find_origin) && !unchanged);
+    CHECK(!invalidate_drag_origin(true, unchanged, 2, find_origin));
+
+    struct FakeBase {
+        enum : unsigned {
+            flag_on_items_added = 1, flag_on_items_removed = 2, flag_on_items_reordered = 4,
+            flag_on_items_replaced = 8, flag_on_playlists_removed = 16,
+        };
+        const unsigned subscribed;
+        explicit FakeBase(unsigned flags) : subscribed(flags) {}
+        virtual ~FakeBase() = default;
+        virtual void on_items_added(size_t, size_t, int, const int&) = 0;
+        virtual void on_items_removed(size_t, const int&, size_t, size_t) = 0;
+        virtual void on_items_reordered(size_t, const size_t*, size_t) = 0;
+        virtual void on_items_replaced(size_t, const int&, const int&) = 0;
+        virtual void on_playlists_removed(const int&, size_t, size_t) = 0;
+    };
+    struct Callbacks final : drag_playlist_events<FakeBase, int, int, int> {
+        size_t current = 2;
+        bool live = true;
+        bool unchanged = true;
+        bool fail_lookup = false;
+        int lookups = 0;
+        int counts_changed = 0;
+        Callbacks() : drag_playlist_events(32) {}
+        void origin_changed(size_t pl) override {
+            notify_drag_origin_change(live, unchanged, pl, [&] {
+                ++lookups;
+                if (fail_lookup) throw std::runtime_error("no playlist manager");
+                return current;
+            });
+        }
+        void origin_maybe_removed() override { origin_changed(static_cast<size_t>(-1)); }
+        void playlist_counts_changed() override { ++counts_changed; }
+    };
+    struct Probe {
+        unsigned flag;
+        void (*notify)(FakeBase&, size_t);
+        bool counts;
+    };
+    const Probe probes[] = {
+        {FakeBase::flag_on_items_added, [](FakeBase& cb, size_t i) { cb.on_items_added(i, 0, 0, 0); }, true},
+        {FakeBase::flag_on_items_removed, [](FakeBase& cb, size_t i) { cb.on_items_removed(i, 0, 2, 1); }, true},
+        {FakeBase::flag_on_items_reordered, [](FakeBase& cb, size_t i) { cb.on_items_reordered(i, nullptr, 0); }, false},
+        {FakeBase::flag_on_items_replaced, [](FakeBase& cb, size_t i) { cb.on_items_replaced(i, 0, 0); }, false},
+    };
+    for (const auto& probe : probes) {
+        Callbacks cb;
+        const int before = g_drag_origin_events;
+        CHECK((cb.subscribed & probe.flag) != 0);
+        if (cb.subscribed & probe.flag) {
+            probe.notify(cb, 1);
+            CHECK(cb.unchanged);
+            CHECK(g_drag_origin_events == before);
+            probe.notify(cb, 2);
+            CHECK(!cb.unchanged);
+            CHECK(g_drag_origin_events == before + 1);
+            probe.notify(cb, 2);
+            CHECK(g_drag_origin_events == before + 1);
+            CHECK(cb.lookups == 2);
+            CHECK(cb.counts_changed == (probe.counts ? 3 : 0));
+        }
+    }
+
+    Callbacks removed;
+    const int before_removal = g_drag_origin_events;
+    CHECK((removed.subscribed & FakeBase::flag_on_playlists_removed) != 0);
+    if (removed.subscribed & FakeBase::flag_on_playlists_removed) {
+        removed.on_playlists_removed(0, 3, 2);
+        CHECK(removed.unchanged);
+        CHECK(g_drag_origin_events == before_removal);
+        removed.current = static_cast<size_t>(-1);
+        removed.on_playlists_removed(0, 2, 1);
+        CHECK(!removed.unchanged);
+        CHECK(g_drag_origin_events == before_removal + 1);
+        CHECK(removed.counts_changed == 2);
+    }
+
+    Callbacks idle;
+    const int before_idle = g_drag_origin_events;
+    idle.live = false;
+    idle.on_items_reordered(2, nullptr, 0);
+    CHECK(idle.unchanged && idle.lookups == 0);
+    CHECK(g_drag_origin_events == before_idle);
+    Callbacks unresolved;
+    unresolved.fail_lookup = true;
+    unresolved.on_items_replaced(2, 0, 0);
+    CHECK(!unresolved.unchanged);
+    CHECK(g_drag_origin_events == before_idle + 1);
+}
+
+static void check_remove_dragged() {
+    const size_t none = static_cast<size_t>(-1);
+    struct fake_playlist {
+        std::vector<int> items{10, 11, 12, 13, 14};
+        uint32_t mask = 0;
+        std::vector<std::string> calls;
+        size_t playlist_get_item_count(size_t) { return items.size(); }
+        int playlist_get_item_handle(size_t, size_t i) { return items[i]; }
+        uint32_t playlist_lock_get_filter_mask(size_t) { return mask; }
+        void playlist_undo_backup(size_t) { calls.push_back("backup"); }
+    };
+    std::vector<uint8_t> removed;
+    fake_playlist pm;
+    auto remove = [&](size_t, const std::vector<uint8_t>& m) {
+        pm.playlist_undo_backup(0);
+        removed = m;
+        return true;
+    };
+    // A move: the items carried go, one undo step first.
+    CHECK(remove_dragged(pm, 0, none, true, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 1);
+    CHECK((pm.calls == std::vector<std::string>{"backup"}));
+    CHECK((removed == std::vector<uint8_t>{0, 1, 0, 1, 0}));
+    // A changed origin can leave identical duplicate handles at the same indices.
+    pm = {};
+    removed.clear();
+    CHECK(remove_dragged(pm, 0, none, false, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+    // A single mismatched or missing item prevents any partial removal.
+    pm.items = {10, 13, 12, 11};
+    CHECK(remove_dragged(pm, 0, none, true, {1, 3, 7}, std::vector<int>{11, 13, 17}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+    pm.items = {10, 11, 12};
+    CHECK(remove_dragged(pm, 0, none, true, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+    // Locked against removals since the drag began: refused, no undo step.
+    pm = {};
+    removed.clear();
+    pm.mask = 4;
+    CHECK(remove_dragged(pm, 0, none, true, {0}, std::vector<int>{10}, 4u, remove) == -1);
+    CHECK(pm.calls.empty() && removed.empty());
+    // Another lock bit does not refuse it.
+    pm.mask = 2;
+    CHECK(remove_dragged(pm, 0, none, true, {0}, std::vector<int>{10}, 4u, remove) == 1);
+    CHECK(remove_dragged(pm, 0, none, true, {0}, std::vector<int>{10}, 4u,
+        [](size_t, const std::vector<uint8_t>&) { return false; }) == -1);
+    // The playlist gone, or nothing carried: nothing.
+    pm = {};
+    removed.clear();
+    CHECK(remove_dragged(pm, none, none, true, {0}, std::vector<int>{10}, 4u, remove) == 0);
+    CHECK(remove_dragged(pm, 0, none, true, {}, std::vector<int>{}, 4u, remove) == 0);
+    CHECK(pm.calls.empty() && removed.empty());
+}
+
+static void check_tag_values() {
+    const std::string_view fields = "ARTIST; ALBUM ARTIST ;Genre";
+    CHECK(tag_values("Allegro; Adagio", is_multivalue_field(fields, "TITLE")) ==
+        std::vector<std::string>{"Allegro; Adagio"});
+    CHECK(tag_values("Allegro; Adagio", is_multivalue_field("TITLE", "title")) ==
+        (std::vector<std::string>{"Allegro", "Adagio"}));
+    CHECK(tag_values("a; b", is_multivalue_field("", "artist")) == std::vector<std::string>{"a; b"});
+    CHECK(tag_values("Rock; Pop", is_multivalue_field(fields, "genre")) ==
+        (std::vector<std::string>{"Rock", "Pop"}));
+    CHECK(tag_values("Alpha;Beta ; Gamma;;  Delta", is_multivalue_field(fields, "artist")) ==
+        (std::vector<std::string>{"Alpha", "Beta ", "Gamma", "Delta"}));
+    CHECK(tag_values(" spaced ; x", is_multivalue_field(fields, "album artist")) ==
+        (std::vector<std::string>{" spaced ", "x"}));
+    CHECK(tag_values("", false).empty());
+    CHECK(tag_values("; ", true).empty());
+    CHECK(tag_values("a; ; b; ", true) == (std::vector<std::string>{"a", "b"}));
+}
+
+static void check_unlisted_fields_keep_multiple_values() {
+    CHECK(field_values_editable(false, 0));
+    CHECK(field_values_editable(false, 1));
+    CHECK(!field_values_editable(is_multivalue_field("ARTIST;GENRE", "TITLE"), 2));
+    CHECK(!field_values_editable(is_multivalue_field("", "ARTIST"), 2));
+    CHECK(field_values_editable(is_multivalue_field("ARTIST;GENRE", "ARTIST"), 2));
+}
+
+static void check_field_update_replaces_values_in_order() {
+    std::vector<std::string> stored = {"old", "second old"};
+    const std::vector<std::string> expected = {"Alpha", "Beta"};
+    std::vector<std::string> operations;
+    const auto read = [&](size_t i) { return stored[i].c_str(); };
+    const auto remove = [&] { operations.push_back("remove"); stored.clear(); };
+    const auto add = [&](const std::string& value) {
+        operations.push_back("add " + value);
+        stored.push_back(value);
+    };
+    // A fresh multi-value field can appear after F2. The updater must leave it alone.
+    CHECK(!apply_field_values(false, expected, stored.size(), read, remove, add));
+    CHECK(operations.empty());
+    CHECK(stored == (std::vector<std::string>{"old", "second old"}));
+    CHECK(apply_field_values(true, expected, stored.size(), read, remove, add));
+    CHECK(operations == (std::vector<std::string>{"remove", "add Alpha", "add Beta"}));
+    CHECK(stored == expected);
+    operations.clear();
+    CHECK(!apply_field_values(true, expected, stored.size(), read, remove, add));
+    CHECK(operations.empty());
+}
+
+static void check_local_field_target() {
+    CHECK(is_local_field_target("file://C:/tracks/a.wav"));
+    CHECK(is_local_field_target("file-relative://tracks/a.wav"));
+    CHECK(!is_local_field_target("https://example.invalid/stream"));
+}
+
+static void check_field_targets_are_unique() {
+    const int first = 0, second = 0, third = 0;
+    const int* entries[] = {&first, &second, &first, &third, &second};
+    std::vector<size_t> targets;
+    copy_unique_field_targets(std::size(entries), [&](size_t i) { return entries[i]; },
+        [&](size_t i) { targets.push_back(i); });
+    CHECK(targets == (std::vector<size_t>{0, 1, 3}));
+}
+
+static void check_field_edit_scope() {
+    const bool selected[] = { false, true, true };
+    size_t asked = 0;
+    const auto is_selected = [&](size_t i) { ++asked; return selected[i]; };
+    CHECK(field_edit_scope(3, 1, is_selected) == field_scope::selection);
+    CHECK(field_edit_scope(3, 0, is_selected) == field_scope::focus);
+    CHECK(field_edit_scope(3, SIZE_MAX, is_selected) == field_scope::none);
+    CHECK(asked == 2);
+}
+
+static void check_field_length() {
+    const auto read = [](size_t n) { return n == 0 ? "ab" : "cde"; };
+    std::vector<std::string> values;
+    CHECK(read_field_values(2, 8, read, values));
+    CHECK(values == (std::vector<std::string>{"ab", "cde"}));
+    values.clear();
+    CHECK(!read_field_values(2, 7, read, values));
+}
+
+static void check_field_newlines() {
+    std::vector<std::string> values;
+    CHECK(!read_field_values(1, 64, [](size_t) { return "line\nline"; }, values));
+    CHECK(!read_field_values(1, 64, [](size_t) { return "line\rline"; }, values));
+}
+
+static void check_field_draft_values() {
+    field_draft_values draft;
+    draft.add({"Allegro", "Adagio"});
+    draft.add({"Allegro", "Adagio"});
+    CHECK(!draft.multiple);
+    CHECK(draft.text() == "Allegro; Adagio");
+    // The displayed text can be identical while the raw arrays differ.
+    draft.add({"Allegro; Adagio"});
+    draft.add({"Allegro", "Adagio"});
+    CHECK(draft.multiple);
+    CHECK(draft.text().empty());
+}
+
+static void check_field_same_value_no_write() {
+    const std::vector<std::string> expected = {"Allegro", "Adagio"};
+    const auto read = [&](size_t i) { return expected[i].c_str(); };
+    CHECK(field_values_match(expected, expected.size(), read));
+    CHECK(!field_values_match(expected, 1, read));
+    CHECK(!field_values_match(expected, 2, [&](size_t i) { return read(1 - i); }));
+    CHECK(field_values_match({}, 0, read));
+}
+
+static void check_field_update_rechecks_local_targets() {
+    std::string_view paths[] = {"file://first.wav", "file://second.wav"};
+    const auto writable = [&](size_t i) { return is_local_field_target(paths[i]); };
+    const auto captured_count = std::size(paths);
+    CHECK(writable(0) && writable(1));
+    bool submitted = false;
+    const auto submit = [&] { submitted = true; };
+    paths[1] = "https://example.invalid/stream";
+    CHECK(submit_field_update(captured_count, writable, submit) == 0);
+    CHECK(!submitted);
+    paths[1] = "file://second.wav";
+    CHECK(submit_field_update(captured_count, writable, submit) == captured_count);
+    CHECK(submitted);
+}
+
 int main() {
     check_status_totals();
     check_status_jobs();
@@ -2085,6 +2366,19 @@ int main() {
     check_paste_at();
     check_queue_marks();
     check_remove_selected();
+    check_drag_origin_callbacks();
+    check_remove_dragged();
+    check_tag_values();
+    check_unlisted_fields_keep_multiple_values();
+    check_field_update_replaces_values_in_order();
+    check_local_field_target();
+    check_field_targets_are_unique();
+    check_field_edit_scope();
+    check_field_length();
+    check_field_newlines();
+    check_field_draft_values();
+    check_field_same_value_no_write();
+    check_field_update_rechecks_local_targets();
     if (g_failed) {
         std::printf("pure_test: %d check(s) failed\n", g_failed);
         return 1;

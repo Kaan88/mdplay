@@ -30,6 +30,7 @@ use windows_sys::core::{GUID, HRESULT};
 
 use crate::HookProc;
 
+mod drag_out;
 mod notify_icon;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -394,6 +395,9 @@ unsafe fn data_names(data: *mut c_void) -> Vec<String> {
 
 /// The point of an OLE drag, which is in screen pixels, in the window's own.
 fn drag_client_point(hwnd: HWND, pt: POINTL) -> (i32, i32) {
+    if hwnd.is_null() {
+        return (pt.x, pt.y);
+    }
     let mut p = windows_sys::Win32::Foundation::POINT { x: pt.x, y: pt.y };
     // SAFETY: a window of this thread and a point of this stack.
     unsafe { ScreenToClient(hwnd, &mut p) };
@@ -443,19 +447,21 @@ fn drop_effect(files: bool, allowed: u32, blocked: bool) -> u32 {
 
 /// Whether the app would refuse a drop now; with no app there is nothing to drop into.
 fn drag_blocked() -> bool {
-    with_app(|a| a.files_blocked()).unwrap_or(true)
+    // mdplay's own rows on their way out are never dropped back on it as files (D-200).
+    drag_out::running() || with_app(|a| a.files_blocked()).unwrap_or(true)
 }
 
 /// OLE's drop target for mdplay's window (D-051): the only thing Windows tells a drag over the
 /// window before it is dropped. It decides nothing: each call becomes a message to the window, on
 /// this thread, so the app's own code (`files_drag_over`, `files_drag_leave`, `files_dropped`)
-/// answers with the same insert the drop uses. It holds its reference count and whether the drag
-/// carries files, and nothing else.
+/// answers with the same insertion point the drop uses. The target remembers which data route
+/// (native playlist items or filesystem paths) the source offered at entry.
 #[repr(C)]
 struct DropTarget {
     vtbl: *const DropTargetVtbl,
     refs: std::sync::atomic::AtomicU32,
     files: std::sync::atomic::AtomicBool,
+    native: std::sync::atomic::AtomicBool,
     hwnd: HWND,
 }
 
@@ -495,7 +501,7 @@ fn guarded<R>(fallback: R, f: impl FnOnce() -> R) -> R {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(_) => {
-            host::log("mdplay: panic in the drop target");
+            host::log("mdplay: panic in OLE drag and drop");
             fallback
         }
     }
@@ -560,14 +566,17 @@ unsafe extern "system" fn dt_drag_enter(
 ) -> HRESULT {
     guarded(E_FAIL, || unsafe {
         let t = &*(me as *const DropTarget);
-        let files = has_files(data);
+        let blocked = drag_blocked();
+        let native = !blocked && host::pl_drop_native_probe(data);
+        let files = !native && has_files(data);
         t.files.store(files, std::sync::atomic::Ordering::Relaxed);
+        t.native.store(native, std::sync::atomic::Ordering::Relaxed);
         let allowed = if effect.is_null() {
             DROPEFFECT_NONE
         } else {
             *effect
         };
-        let out = drop_effect(files, allowed, drag_blocked());
+        let out = drop_effect(files || native, allowed, blocked);
         if !effect.is_null() {
             *effect = out;
         }
@@ -591,12 +600,13 @@ unsafe extern "system" fn dt_drag_over(
     guarded(E_FAIL, || unsafe {
         let t = &*(me as *const DropTarget);
         let files = t.files.load(std::sync::atomic::Ordering::Relaxed);
+        let native = t.native.load(std::sync::atomic::Ordering::Relaxed);
         let allowed = if effect.is_null() {
             DROPEFFECT_NONE
         } else {
             *effect
         };
-        let out = drop_effect(files, allowed, drag_blocked());
+        let out = drop_effect(files || native, allowed, drag_blocked());
         if !effect.is_null() {
             *effect = out;
         }
@@ -614,6 +624,7 @@ unsafe extern "system" fn dt_drag_leave(me: *mut c_void) -> HRESULT {
     guarded(E_FAIL, || unsafe {
         let t = &*(me as *const DropTarget);
         t.files.store(false, std::sync::atomic::Ordering::Relaxed);
+        t.native.store(false, std::sync::atomic::Ordering::Relaxed);
         send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
         S_OK
     })
@@ -629,12 +640,13 @@ unsafe extern "system" fn dt_drop(
     guarded(E_FAIL, || unsafe {
         let t = &*(me as *const DropTarget);
         let files = t.files.swap(false, std::sync::atomic::Ordering::Relaxed);
+        let native = t.native.swap(false, std::sync::atomic::Ordering::Relaxed);
         let allowed = if effect.is_null() {
             DROPEFFECT_NONE
         } else {
             *effect
         };
-        let out = drop_effect(files, allowed, drag_blocked());
+        let out = drop_effect(files || native, allowed, drag_blocked());
         if !effect.is_null() {
             *effect = out;
         }
@@ -642,6 +654,16 @@ unsafe extern "system" fn dt_drop(
             // Nothing to add: the marker a drag over the window still shows goes, and the data
             // object is not asked for names it would not be given.
             send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
+            return S_OK;
+        }
+        if native {
+            let (x, y) = drag_client_point(t.hwnd, pt);
+            let to = with_app(|a| a.native_drop_at(x, y)).flatten();
+            let added = to.is_some_and(|to| host::pl_drop_native(data, to));
+            if !effect.is_null() && !added {
+                *effect = DROPEFFECT_NONE;
+            }
+            sync_window();
             return S_OK;
         }
         let names = data_names(data);
@@ -728,6 +750,7 @@ fn register_drop_target(hwnd: HWND) {
         vtbl: &DROP_TARGET_VTBL,
         refs: std::sync::atomic::AtomicU32::new(1),
         files: std::sync::atomic::AtomicBool::new(false),
+        native: std::sync::atomic::AtomicBool::new(false),
         hwnd,
     });
     let p = Box::into_raw(target) as *mut c_void;
@@ -1050,9 +1073,19 @@ fn run_actions() {
                         with_app(|a| a.edit_done(kind, answer));
                     }
                 }
+                Action::PlFieldCommit(value) => {
+                    let answer = host::pl_field_commit(&value);
+                    with_app(|a| a.tag_write_done(answer));
+                }
                 Action::PlSort(col, desc) => {
                     // The order is `run_sort`'s, the one the tests run too (D-058).
-                    let answer = crate::ui::run_sort(col, desc, deliver_latched, host::pl_sort);
+                    let script = with_app(|a| a.sort_script(col)).flatten();
+                    let answer = crate::ui::run_sort(
+                        script.as_deref(),
+                        desc,
+                        deliver_latched,
+                        host::pl_sort,
+                    );
                     with_app(|a| a.sort_done(col, desc, answer));
                 }
                 Action::PlsActivate(i) => host::pls_activate(i),
@@ -2125,6 +2158,12 @@ pub fn set_status_override(text: Option<String>) {
 }
 
 pub fn event(kind: i32, value: f64) {
+    // The shim resolves the original playlist even when another playlist is active. Deliver
+    // cancellation before any App borrow, including a re-entrant callback during a paint.
+    if kind == host::EV_DRAG_ORIGIN {
+        drag_out::cancel();
+        return;
+    }
     // Every event means "re-read the state"; the app diffs it and repaints if needed. A playlist
     // content change is the one that also throws away the formatted rows; the value tells an
     // item-info change from a structural one, which decides whether the menu stays open (D-020).
@@ -2418,6 +2457,9 @@ fn dwell_change(armed: Option<(usize, usize)>, want: Option<(usize, usize)>) -> 
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if drag_out::intercept(hwnd, msg, wp) {
+        return 0;
+    }
     // foobar2000 gets every message first (global shortcuts, taskbar buttons, session end...).
     if let Some(hook) = HOOK.get() {
         let mut ret: isize = 0;
@@ -2775,6 +2817,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 )
             });
             run_actions();
+            // A row drag off mdplay's own surface goes on out of the window as OLE's (D-200).
+            if wp & 1 != 0 {
+                drag_out::after_move(hwnd, lo_i16(lp), hi_i16(lp), wp & MK_SHIFT_BIT != 0);
+            }
             sync_cursor(hwnd);
             Some(0)
         }
@@ -3051,8 +3097,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_CAPTURECHANGED => {
-            // Capture went to another window (Alt+Tab, a dialog): the drag cannot continue.
-            if lp != hwnd as isize {
+            // Capture went to another window (Alt+Tab, a dialog): the drag cannot continue. A
+            // drag out's own loop takes it too, and that ends nothing (D-200).
+            if lp != hwnd as isize && !drag_out::running() {
                 TEST_DOWN.set(false);
                 if with_app(|a| a.cancel_drag()).is_none() {
                     SCROLLBAR_CANCEL_PENDING.set(true);
@@ -4511,6 +4558,7 @@ mod tests {
             vtbl: &DROP_TARGET_VTBL,
             refs: std::sync::atomic::AtomicU32::new(1),
             files: std::sync::atomic::AtomicBool::new(false),
+            native: std::sync::atomic::AtomicBool::new(false),
             hwnd: std::ptr::null_mut(),
         });
         Box::into_raw(target) as *mut c_void
@@ -4563,6 +4611,31 @@ mod tests {
         };
         assert_eq!(hr, S_OK);
         effect
+    }
+
+    #[test]
+    fn native_playlist_drop_copies_without_file_paths_and_refuses_a_locked_playlist() {
+        use crate::host::fake;
+
+        fake::reset();
+        fake::with(|h| h.native_drop = true);
+        APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
+        let t = target();
+        let mut d = data(false, TYMED_HGLOBAL as u32);
+        assert_eq!(enters(t, &mut d, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(overs(t, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(drops(t, &mut d, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert!(fake::with(|h| h
+            .calls
+            .iter()
+            .any(|c| c == "pl_drop_native -1")));
+
+        fake::with(|h| h.pl_locked = true);
+        assert_eq!(enters(t, &mut d, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(drops(t, &mut d, DROPEFFECT_COPY), DROPEFFECT_NONE);
+        assert!(d.handed.get().is_null(), "the shell data route was unused");
+        assert_eq!(unsafe { dt_release(t) }, 0);
+        APP.with(|a| *a.borrow_mut() = None);
     }
 
     #[test]
