@@ -312,7 +312,9 @@ impl Look {
     /// The look a text describes: the default for an empty, foreign or broken text, and for each
     /// key that is missing or whose value is out of reason.
     pub fn parse(text: &str) -> Look {
-        Self::default().read_text(&tidy(cut(text, MAX_STORED_TEXT)))
+        let mut look = Self::default().read_text(&tidy(cut(text, MAX_STORED_TEXT)));
+        look.upgrade_preset_signature();
+        look
     }
 
     fn read_text(mut self, text: &str) -> Look {
@@ -343,6 +345,15 @@ impl Look {
     }
 
     fn write_text(&self, file: bool) -> String {
+        let mut pairs = self.look_pairs(Some(file));
+        if !file {
+            self.preset.write(&mut pairs);
+        }
+        pairs.extend(self.extra.iter().cloned());
+        appearance::to_text(NAME, VERSION, &pairs)
+    }
+
+    fn look_pairs(&self, behaviour: Option<bool>) -> Vec<(String, String)> {
         let mut pairs = self.base.write();
         pairs.push(("rows".into(), rows_name(self.rows).into()));
         pairs.push(("scrollbars".into(), scroll_name(self.scroll).into()));
@@ -366,6 +377,18 @@ impl Look {
         if self.status.shown != STATUS_ALL {
             pairs.push(("status-segments".into(), self.status.shown.to_string()));
         }
+        if let Some(file) = behaviour {
+            self.write_behaviour(&mut pairs, file);
+        }
+        pairs.push(("custom".into(), hex(self.custom)));
+        for (name, c) in &self.colours {
+            pairs.push((format!("{COLOUR_KEY}{name}"), hex(*c)));
+        }
+        self.vis.write(&mut pairs);
+        pairs
+    }
+
+    fn write_behaviour(&self, pairs: &mut Vec<(String, String)>, file: bool) {
         if file || self.status.script != DEFAULT_STATUS_SCRIPT {
             pairs.push(("status-format".into(), self.status.script.clone()));
         }
@@ -388,16 +411,6 @@ impl Look {
         if file || !self.window.tray_tip.is_empty() {
             pairs.push(("tray-format".into(), self.window.tray_tip.clone()));
         }
-        pairs.push(("custom".into(), hex(self.custom)));
-        for (name, c) in &self.colours {
-            pairs.push((format!("{COLOUR_KEY}{name}"), hex(*c)));
-        }
-        self.vis.write(&mut pairs);
-        if !file {
-            self.preset.write(&mut pairs);
-        }
-        pairs.extend(self.extra.iter().cloned());
-        appearance::to_text(NAME, VERSION, &pairs)
     }
 
     fn read_own(&mut self, key: &str, value: &str) -> bool {

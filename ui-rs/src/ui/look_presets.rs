@@ -38,7 +38,7 @@ impl App {
         self.refresh_preset_label();
     }
 
-    pub(super) fn refresh_preset_label(&mut self) {
+    fn refresh_preset_label(&mut self) {
         if let (Some(dialog), Some(form)) = (&mut self.look_presets, &mut self.look_form) {
             let label = self.look.preset_label(dialog.available);
             if label != dialog.label {
@@ -46,6 +46,32 @@ impl App {
                 dialog.label = label;
             }
         }
+    }
+
+    fn update_look_footer(&mut self) {
+        if let (Some(dialog), Some(form)) = (&self.look_presets, &mut self.look_form) {
+            let label = if dialog.undo.is_some() {
+                "Undo"
+            } else {
+                "Reset to defaults"
+            };
+            form.set_footer_action(Some((look::ID_LOOK_RESET, label.into())));
+        }
+    }
+
+    pub(super) fn clear_look_undo(&mut self) {
+        if let Some(dialog) = &mut self.look_presets
+            && dialog.undo.take().is_some()
+        {
+            self.update_look_footer();
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn save_look_edit(&mut self) {
+        self.clear_look_undo();
+        host::look_set(&self.look.to_text());
+        self.refresh_preset_label();
     }
 
     fn open_preset_menu(&mut self) {
@@ -186,14 +212,13 @@ impl App {
         }
         self.look
             .remember_preset(presets::name(path), Some(path.to_owned()));
-        host::look_set(&self.look.to_text());
         if let Some(dialog) = &mut self.look_presets {
             dialog.available = true;
         }
         if let Some(form) = &mut self.look_form {
             form.set_status(look::ID_PRESET, None);
         }
-        self.refresh_preset_label();
+        self.save_look_edit();
         self.dirty = true;
     }
 
@@ -243,12 +268,8 @@ impl App {
             ] {
                 form.set_status(id, None);
             }
-            let undo = self.look_presets.as_ref().is_some_and(|d| d.undo.is_some());
-            form.set_footer_action(Some((
-                look::ID_LOOK_RESET,
-                if undo { "Undo" } else { "Reset to defaults" }.into(),
-            )));
         }
+        self.update_look_footer();
         self.refresh_preset_label();
         self.dirty = true;
     }
@@ -416,6 +437,41 @@ scheme light
         app.look_outcome(Outcome::Closed);
         app.open_look();
         assert!(app.look_presets.as_ref().unwrap().undo.is_none());
+    }
+
+    #[test]
+    fn a_row_edit_disarms_preset_undo() {
+        let _profile = Profile::new("undo-edit");
+        let mut app = App::new(1.0, 1100, 700);
+        app.open_look();
+        app.choose_preset(1);
+        assert!(app.look_presets.as_ref().unwrap().undo.is_some());
+        app.look_outcome(Outcome::Changed {
+            id: look::ID_TRAY_ICON,
+            value: Value::Choice(1),
+        });
+        assert!(app.look_presets.as_ref().unwrap().undo.is_none());
+        let edited = app.look.window.tray;
+        assert_ne!(edited, Look::default().window.tray);
+        app.reset_or_undo_look();
+        assert_eq!(app.look.preset_label(true), "Default");
+        assert_eq!(app.look.window.tray, edited);
+    }
+
+    #[test]
+    fn saving_disarms_reset_undo_and_selects_the_saved_file() {
+        let profile = Profile::new("undo-save");
+        let mut app = App::new(1.0, 1100, 700);
+        app.open_look();
+        app.reset_or_undo_look();
+        assert!(app.look_presets.as_ref().unwrap().undo.is_some());
+        let path = profile.looks().join("My look.mdlook");
+        app.save_look_path(&path);
+        assert!(app.look_presets.as_ref().unwrap().undo.is_some());
+        std::fs::create_dir_all(profile.looks()).unwrap();
+        app.save_look_path(&path);
+        assert!(app.look_presets.as_ref().unwrap().undo.is_none());
+        assert_eq!(app.look.preset_label(true), "My look");
     }
 
     #[test]

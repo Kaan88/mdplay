@@ -630,19 +630,24 @@ impl App {
             && matches!(out, Outcome::Redraw)
             && let Some(value @ Value::Text(_)) = form.value(custom)
         {
-            self.look_outcome(Outcome::Changed { id: custom, value });
+            self.look_outcome_with_commit(Outcome::Changed { id: custom, value }, true);
         } else {
             self.look_outcome(out);
         }
     }
 
     pub(super) fn look_outcome(&mut self, out: Outcome) {
+        self.look_outcome_with_commit(out, false);
+    }
+
+    fn look_outcome_with_commit(&mut self, out: Outcome, commit_colour: bool) {
         match out {
             Outcome::None | Outcome::Unused => {}
             Outcome::Action(look::ID_PRESET) => self.preset_action(),
             Outcome::Action(look::ID_LOOK_RESET) => self.reset_or_undo_look(),
             Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
             Outcome::Changed { id, value } => {
+                self.clear_look_undo();
                 if let Value::Text(_) = &value
                     && let Some((low_id, high_id)) = range_pair(id)
                 {
@@ -691,9 +696,8 @@ impl App {
                     if applied {
                         if self.look.vis != next {
                             self.look.vis = next;
-                            host::look_set(&self.look.to_text());
+                            self.save_look_edit();
                             self.apply_vis_look();
-                            self.refresh_preset_label();
                         }
                     } else if low_result.is_ok() && high_result.is_ok() && !span_ok {
                         let message = if low_id == crate::look::ID_VIS_LOW {
@@ -724,11 +728,13 @@ impl App {
                     && matches!(&value, Value::Text(t) if crate::look::parse_hex(t).is_some())
                 {
                     changed |= self.set_accent(AccentFrom::Custom(self.look.custom));
+                    if !changed && commit_colour {
+                        self.save_look_edit();
+                    }
                 }
                 if changed {
-                    host::look_set(&self.look.to_text());
+                    self.save_look_edit();
                     self.apply_look();
-                    self.refresh_preset_label();
                     if id == look::ID_ACCENT {
                         self.update_accent_row();
                     }

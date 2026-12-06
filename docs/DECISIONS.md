@@ -4904,72 +4904,6 @@ launch in each diagnostic run, so these runs are used only for attribution. The 
 production pairs above supply the CPU comparison. The observations support ordinary
 host-process variation as the explanation for the earlier gap.
 
-## D-250. Keep the tap on the playing clock through batched DSP output
-
-**2026-12-06.** Amends D-169 and D-240. With ARDFTSRC after the tap on
-foobar2000 2.26.3, the 44.1 kHz tap queued 14 seconds while the 96 kHz output
-probe saturated at three seconds. A wider probe measured the output arriving
-in blocks and several seconds behind the tap's buffered end. The guard from
-2fd6b87 treated the queue difference as sustained drift and retired the run.
-
-For anchored runs, compare changes in the offset between the playing position
-and the audible stream clock. Continue reading queued PCM during long intervals
-between writer calls. Allow up to eight queue sections for same-run,
-same-format PCM pressure under the existing 64 MiB sample cap. A contiguous
-tap head waiting for the playhead returns no frames and stays live, so the
-analysers do not jump to the downstream rate on an empty poll. The explicit
-gap, seek, and unanchored-run fallback paths still apply.
-
-The off-screen testbed delivered 44.1 kHz tap PCM throughout the observed
-silent playback and to the end of a 25-second, 440 Hz tone with 96 kHz
-ARDFTSRC output. Neither run logged a fallback or a gap. The largest sampled
-PCM allocation was 9.81 MiB. Warm paint and blit p95 stayed below 1 ms in
-the matched playback spans. The shim checks cover deep batching, real clock
-drift, draining between writer calls, and keeping the tap live on an empty
-poll. The new assertions failed against their respective reverted code.
-
-## D-251. Put the Look controls on six category pages
-
-**2026-12-06.** The owner approved Theme, Window, Bars, Playlist, Visualizer and Advanced.
-The left list selects one page at a time. Below 700 logical px the same rows appear in a
-headed scroll. The form uses Colours, Accent colour, Panels, Animation, Glass, Glass covers,
-Panes see-through, Playlist see-through, Play and pause, and Menus open with. The colour row
-appears for Custom. Glass controls explain when a choice is unavailable. Toolbar, playlist
-and visualizer menus retain their commands, with directions from their Look pages.
-
-## D-252. Apply built-in and profile-folder Look presets from one row
-
-**2026-12-06.** This replaces the Open and Save section in D-042. Preset offers Default, Light,
-Warm, Cool and Solid, then names from the foobar2000 profile's `mdplay/looks` folder, Browse
-for a file… and Open presets folder. Solid disables glass and animation. Opening the dialog or
-the dropdown refreshes the capped list. The chosen file is read with the D-042 4 KiB limit.
-Save as… starts in that folder and makes the saved file current. The stored `preset` name,
-source and signature let the dialog show modifications and handle a missing file. An invalid
-file leaves the look in place and reports the filename below Preset and in the console.
-
-## D-253. Keep omitted behaviour keys and let the dialog undo a preset
-
-**2026-12-06.** This replaces D-042's whole-look replacement, the file exclusion in D-110 and
-D-113, and D-042's absence of preset undo. Appearance uses the named preset's values and
-defaults for omissions. Minimize and close, Tray icon, all three format strings and Match
-hosted panels keep their current values when those keys are omitted. Save as… includes all six,
-including their defaults. A successful preset choice or reset gives the footer one Undo.
-Undo restores the prior look and preset identity. Closing the dialog discards the undo.
-
-## D-254. Reset the preset's appearance in place
-
-**2026-12-06.** The left footer applies Default immediately. It restores every appearance row,
-toolbar buttons, the album art column and visualizer choices and ranges. The behaviour
-settings and pane layout stay as set.
-
-## D-255. Add category pages and a footer action to the shared settings form
-
-**2026-12-06.** Look keeps the toolkit's themed settings form, draggable numbers, colour picker,
-text undo and labelled edit menu. The form opts into laying out, drawing and routing input only
-to the selected category. The footer reports a secondary action. The action row's reported
-menu can be labelled like a dropdown, populated at opening and placed beside a secondary
-button. Existing callers retain their current layout and input.
-
 ## D-031.1. Composite menu opacity with the underlying frost and finish dismissal before Preferences
 
 Revises D-031's menu curves. The menu painter takes the toolkit frost key. For a
@@ -4993,6 +4927,30 @@ The largest paint in the Snappy, Fluent and Soft traces across Side and Window
 reach was 3.90 ms on main and 3.28 ms here. The slowest warm shot took 7.83 and
 7.33 ms respectively. Three 10-second samples of stopped testbed CPU each
 measured zero on both builds.
+
+## D-250. Keep the tap on the playing clock through batched DSP output
+
+**2026-12-06.** Amends D-169 and D-240. With ARDFTSRC after the tap on
+foobar2000 2.26.3, the 44.1 kHz tap queued 14 seconds while the 96 kHz output
+probe saturated at three seconds. A wider probe measured the output arriving
+in blocks and several seconds behind the tap's buffered end. The guard from
+2fd6b87 treated the queue difference as sustained drift and retired the run.
+
+For anchored runs, compare changes in the offset between the playing position
+and the audible stream clock. Continue reading queued PCM during long intervals
+between writer calls. Allow up to eight queue sections for same-run,
+same-format PCM pressure under the existing 64 MiB sample cap. A contiguous
+tap head waiting for the playhead returns no frames and stays live, so the
+analysers do not jump to the downstream rate on an empty poll. The explicit
+gap, seek, and unanchored-run fallback paths still apply.
+
+The off-screen testbed delivered 44.1 kHz tap PCM throughout the observed
+silent playback and to the end of a 25-second, 440 Hz tone with 96 kHz
+ARDFTSRC output. Neither run logged a fallback or a gap. The largest sampled
+PCM allocation was 9.81 MiB. Warm paint and blit p95 stayed below 1 ms in
+the matched playback spans. The shim checks cover deep batching, real clock
+drift, draining between writer calls, and keeping the tap live on an empty
+poll. The new assertions failed against their respective reverted code.
 
 ## D-031.2. Preserve Fluent and Snappy menu motion and reserve the linear fade for Soft
 
@@ -5027,3 +4985,58 @@ were 150, 152, 255, 255 on main and 150, 157, 164, 171 here. The largest
 paint across both reaches and all three speeds was 3.87 ms on main and
 4.34 ms here, under the 8 ms budget. Three 10-second stopped CPU samples
 on the merged DLL were all zero.
+
+## D-251. Put the Look controls on six category pages
+
+**2026-12-06.** The owner approved Theme, Window, Bars, Playlist, Visualizer and Advanced.
+The left list selects one page at a time. Below 700 logical px the same rows appear in a
+headed scroll. The form uses Colours, Accent colour, Panels, Animation, Glass, Glass covers,
+Panes see-through, Playlist see-through, Play and pause, and Menus open with. The colour row
+appears for Custom. Glass controls explain when a choice is unavailable. Toolbar, playlist
+and visualizer menus retain their commands, with directions from their Look pages.
+
+## D-252. Apply built-in and profile-folder Look presets from one row
+
+**2026-12-06.** This replaces the Open and Save section in D-042. Preset offers Default, Light,
+Warm, Cool and Solid, then names from the foobar2000 profile's `mdplay/looks` folder, Browse
+for a file… and Open presets folder. Solid disables glass and animation. Opening the dialog or
+the dropdown refreshes the capped list. The chosen file is read with the D-042 4 KiB limit.
+Save as… starts in that folder and makes the saved file current. The stored `preset` name,
+source and signature let the dialog show modifications and handle a missing file. An invalid
+file leaves the look in place and reports the filename below Preset and in the console.
+
+## D-253. Keep omitted behaviour keys and let the dialog undo a preset
+
+**2026-12-06.** This replaces D-042's whole-look replacement and lack of preset undo. It
+also replaces D-110 and D-113's exclusion of behaviour settings from look files. A preset
+uses defaults for missing appearance keys and keeps current values for missing behaviour
+keys. Save as… writes a full look, including Minimize and close, Tray icon, Status text
+format, Window title format, Tray tooltip format and Match hosted panels. It includes
+their default values. The modified label
+compares known appearance keys. A successful preset choice or reset gives the footer one
+Undo to restore the prior look and preset identity. The next edit, a successful Save as…,
+or closing the dialog discards that snapshot.
+
+## D-254. Reset the preset's appearance in place
+
+**2026-12-06.** The left footer applies Default immediately. It restores every appearance row,
+toolbar buttons, the album art column and visualizer choices and ranges. The behaviour
+settings and pane layout stay as set.
+
+## D-255. Add category pages and a footer action to the shared settings form
+
+**2026-12-06.** Look keeps the toolkit's themed settings form, draggable numbers, colour picker,
+text undo and labelled edit menu. The form opts into laying out, drawing and routing input only
+to the selected category. The footer reports a secondary action. The action row's reported
+menu can be labelled like a dropdown, populated at opening and placed beside a secondary
+button. Existing callers retain their current layout and input.
+
+## D-256. Compare palette shots under the same Windows account
+
+**2026-12-06.** The three unfiltered palette shots differed only over the checkmark text
+hint. Running the same main and merge executables under each Windows account reproduced
+both versions of the glyph. Main and the merge match byte for byte within each account.
+The desktop account reproduces the original main and pre-merge shots, and the sandbox
+account reproduces the original merge shots. The toolkit shapes the hint with the Windows
+account's font fallback. Compare `palette.png`, `palette-light.png` and `palette-150.png`
+from both builds under the same account.

@@ -5594,7 +5594,7 @@ fn a_press_outside_the_picker_applies_the_draft_and_is_consumed() {
 }
 
 #[test]
-fn applying_the_same_custom_hex_keeps_the_look_without_a_save() {
+fn only_explicit_apply_saves_the_same_custom_hex() {
     use mdshared_ui::appearance::AccentFrom;
     let mut a = custom_accent_app();
     a.choose(Choice::Look);
@@ -5607,11 +5607,11 @@ fn applying_the_same_custom_hex_keeps_the_look_without_a_save() {
     let apply = confirmation(&a).apply;
     click(&mut a, apply.cx(), apply.cy());
     assert_eq!(saved_accent(), AccentFrom::Custom(a.look.custom));
-    assert_eq!(look_writes(), 0);
+    assert_eq!(look_writes(), 1);
 }
 
 #[test]
-fn space_on_apply_with_the_same_hex_closes_the_picker_without_a_save() {
+fn space_on_apply_saves_the_same_custom_hex_and_closes_the_picker() {
     use mdshared_ui::appearance::AccentFrom;
     use mdshared_ui::colour_picker::PickerFocus;
     const VK_TAB: u32 = 0x09;
@@ -5632,7 +5632,7 @@ fn space_on_apply_with_the_same_hex_closes_the_picker_without_a_save() {
     assert!(a.key_down(VK_SPACE, Mods::NONE));
     assert!(!a.look_colour_open(), "Space on Apply closes the picker");
     assert_eq!(saved_accent(), AccentFrom::Custom(a.look.custom));
-    assert_eq!(look_writes(), 0);
+    assert_eq!(look_writes(), 1);
 }
 
 #[test]
@@ -5658,7 +5658,7 @@ fn returning_to_the_opening_colour_commits_on_enter_but_not_on_cancel() {
         assert!(!a.look_colour_open());
         assert_eq!(a.look.custom, before);
         assert_eq!(saved_accent(), AccentFrom::Custom(before));
-        assert_eq!(look_writes(), 0);
+        assert_eq!(look_writes(), usize::from(key == VK_RETURN));
     }
 }
 

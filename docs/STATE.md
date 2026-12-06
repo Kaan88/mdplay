@@ -10,9 +10,9 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 - Look has six category pages with a headed scroll below 700 logical px. Its Theme page
   applies built-in and profile presets. Reset and the dialog's single-step Undo preserve
-  the pane layout. An omitted behaviour key retains its value. Save as… writes a complete
-  look. The preset row reports a missing source as Custom and flags a modified look
-  (D-251 to D-255).
+  the pane layout. A later edit or successful Save as… disarms Undo. An omitted behaviour
+  key retains its value. Save as… writes a complete look. The preset row reports a missing
+  source as Custom and marks changes to known appearance keys (D-251 to D-255).
 - Header dividers resize columns and title drags reorder them. Widths and order
   persist by stable ID (D-180/D-181). F2 reveals the focused track's display row
   before editing its raw tag.

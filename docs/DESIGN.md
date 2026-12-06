@@ -367,11 +367,13 @@ prototype.
   `mdplay/looks` on opening and opening the dropdown. It reads the file only on selection,
   with the existing 4 KiB cap and `mdplay-look` header. The app saves the applied look and its
   source and signature, then updates the current page's rows. A missing source shows Custom.
-  The preset keeps any omitted behaviour key. Save as… writes all behaviour keys and sets
+  Only known appearance keys affect the modified label. The preset keeps any omitted
+  behaviour key. Save as… writes all behaviour keys and sets
   the saved file as current. The two native file chooser calls run outside the app's borrow.
   The red error below Preset is also written to the console.
 - **Reset and Undo** (D-253 and D-254). The left footer applies Default or restores the
-  last look replaced by Reset or a preset choice. The snapshot lasts for one dialog opening.
+  last look replaced by Reset or a preset choice. The next edit, a successful Save as…,
+  or closing the dialog discards the snapshot.
   Reset keeps the six behaviour keys and the layout. The same apply path refreshes the
   toolbar, art, visualizer, status, title and hosted appearance as needed.
 - **Preset colours.** `colour.<name>` keys (`look::COLOURS`) are kept in `Look::colours`, in that order, and put over

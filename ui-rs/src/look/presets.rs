@@ -67,7 +67,13 @@ pub(crate) fn name(path: &Path) -> String {
 pub(crate) struct Reference {
     pub name: String,
     pub file: Option<PathBuf>,
-    signature: Option<u64>,
+    signature: Option<Signature>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Signature {
+    Legacy(u64),
+    Appearance(u64),
 }
 
 impl Reference {
@@ -79,7 +85,13 @@ impl Reference {
         match key {
             "preset" => self.name = value.to_owned(),
             "preset-file" => self.file = (!value.is_empty()).then(|| PathBuf::from(value)),
-            "preset-signature" => self.signature = u64::from_str_radix(value, 16).ok(),
+            "preset-signature" => {
+                self.signature = if let Some(hex) = value.strip_prefix("appearance-v1:") {
+                    u64::from_str_radix(hex, 16).ok().map(Signature::Appearance)
+                } else {
+                    u64::from_str_radix(value, 16).ok().map(Signature::Legacy)
+                };
+            }
             _ => return false,
         }
         true
@@ -94,7 +106,11 @@ impl Reference {
             pairs.push(("preset-file".into(), path.to_string_lossy().into_owned()));
         }
         if let Some(signature) = self.signature {
-            pairs.push(("preset-signature".into(), format!("{signature:016x}")));
+            let value = match signature {
+                Signature::Legacy(hash) => format!("{hash:016x}"),
+                Signature::Appearance(hash) => format!("appearance-v1:{hash:016x}"),
+            };
+            pairs.push(("preset-signature".into(), value));
         }
     }
 }
@@ -104,26 +120,74 @@ impl Look {
         self.preset = Reference {
             name,
             file,
-            signature: Some(self.preset_signature()),
+            signature: Some(Signature::Appearance(self.preset_signature())),
         };
     }
 
     pub(crate) fn preset_label(&self, available: bool) -> String {
         if !available || self.preset.name.is_empty() {
             "Custom".into()
-        } else if self.preset.signature == Some(self.preset_signature()) {
+        } else if self.preset.signature == Some(Signature::Appearance(self.preset_signature())) {
             self.preset.name.clone()
         } else {
             format!("{} (modified)", self.preset.name)
         }
     }
 
+    pub(super) fn upgrade_preset_signature(&mut self) {
+        if let Some(Signature::Legacy(hash)) = self.preset.signature
+            && hash == signature(&self.preset_text())
+        {
+            self.preset.signature = Some(Signature::Appearance(self.preset_signature()));
+        }
+    }
+
     fn preset_signature(&self) -> u64 {
-        // FNV-1a over the file form, with every behaviour key and without the reference itself.
-        self.preset_text()
-            .bytes()
-            .fold(0xcbf29ce484222325, |hash, byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-            })
+        let pairs = self.look_pairs(None);
+        signature(&super::appearance::to_text(
+            "mdplay-look-appearance",
+            1,
+            &pairs,
+        ))
+    }
+}
+
+fn signature(text: &str) -> u64 {
+    text.bytes().fold(0xcbf29ce484222325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_appearance_changes_modify_a_preset() {
+        let look = built_in(0, &Look::default()).unwrap();
+        let text = look.to_text();
+        let mut edited = Look::parse(&format!(
+            "{text}window-close close-hides\ntray-icon always\nstatus-format New status\n\
+             title-format New title\ntray-format New tooltip\nhosted-controls off\n\
+             future-file-key retained\n"
+        ));
+        assert_ne!(edited.window, look.window);
+        assert!(edited.preset_text().contains("future-file-key retained"));
+        assert_eq!(edited.preset_label(true), "Default");
+        edited.base.scheme = Scheme::Light;
+        assert_eq!(edited.preset_label(true), "Default (modified)");
+    }
+
+    #[test]
+    fn a_matching_legacy_signature_is_upgraded_before_later_edits() {
+        let look = Look::default();
+        let legacy = signature(&look.preset_text());
+        let mut loaded = Look::parse(&format!(
+            "{}preset Paper\npreset-signature {legacy:016x}\n",
+            look.to_text()
+        ));
+        assert_eq!(loaded.preset_label(true), "Paper");
+        loaded.hosted_panel_style = false;
+        assert_eq!(loaded.preset_label(true), "Paper");
     }
 }
