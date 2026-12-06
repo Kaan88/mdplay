@@ -60,6 +60,12 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
+After merging `8a22521`, formatting and release Clippy passed in both Rust
+workspaces, along with 1,415 UI tests, 365 mockup tests and all three shim
+executables. The release DLL built and its import check passed. All 288 shots
+matched main byte for byte. At 150% scale the 100k-row paging and dragging
+warm-paint medians were 1.99 and 2.03 ms (maxima 2.25 and 2.30 ms).
+
 An off-screen testbed probe recorded 30 seek callbacks and 30 DSP flushes,
 with 20 inter-seek intervals below 250 ms. Every flush began after its paired
 callback, by 0.363–0.743 ms, and every flush was published after the callback's
