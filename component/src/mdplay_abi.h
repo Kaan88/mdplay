@@ -439,12 +439,12 @@ void    mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int
 void    mdp_host_dui_destroy(uint32_t handle);
 // Every hosted element saved and destroyed (before mdplay's window goes).
 void    mdp_host_dui_destroy_all(void);
-// The colours (0xRRGGBB) and font (pixels high, the look's UI size at the window's scale) the
-// elements are told to use, and whether mdplay is dark. A change is passed on to each instance.
-void    mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
-                           int32_t dark, int32_t font_px);
-// Layout Editing Mode on (1) or off (0): what an element's is_edit_mode_enabled answers.
-void    mdp_host_dui_edit_mode(int32_t on);
+// The colours (0xRRGGBB), dark flag and font sizes (device pixels) reported to foobar2000.
+// Tabs and the status bar use the compact size. Returns 1 when the theme is published, 0 to retry.
+int32_t mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
+                           int32_t dark, int32_t font_px, int32_t compact_font_px);
+// Layout Editing Mode as queried by elements. Returns 1 when committed, 0 to retry.
+int32_t mdp_host_dui_edit_mode(int32_t on);
 // Whether the elements' windows must be opaque to the compositor (D-057): on (1) while mdplay's
 // window has a backdrop, which makes DWM honour every pixel's alpha, and GDI leaves alpha 0. On,
 // each element's own window is made a layered child at full opacity (live ones now, new ones as
@@ -593,7 +593,7 @@ int32_t mdp_host_layout_file_dialog(int32_t save, char* buf, int32_t cap);
 void    mdp_host_log(const char* text);                     // foobar2000 console
 // A line in the timing log (MDPLAY_LOG_TIMING, with MDPLAY_LOG_FILE), nothing when it is off.
 void    mdp_host_timing(const char* text);
-void    mdp_host_shutdown(void);                            // releases cached service refs (call after mdp_ui_shutdown)
+void    mdp_host_shutdown(void);                            // called by Rust after window teardown
 
 #ifdef __cplusplus
 }

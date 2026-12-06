@@ -1,6 +1,6 @@
 # State
 
-`mdplay-vranges` includes `main` at `5324bb9`. The x64 foobar2000 UI
+`mdplay-vranges` includes `main` at `8b85b18`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -32,6 +32,12 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   waits for cleanup (D-200/D-201, D-203 to D-205). Tab reorder uses the release
   point and honours the lock. Middle click closes a tab and double click on the
   empty strip creates a playlist (D-202).
+- Hosted Default UI panes use mdplay's page colour and edge. The SDK routes
+  report the Look's colours and DPI-scaled fonts. Components paint their own
+  windows (D-210 to D-214). Startup preserves the early maximize state. If a
+  hosted callback requests shutdown during an app borrow, teardown waits for
+  its release. Failed theme and edit-mode publications can retry (D-215 to D-219).
+  Modal forms hide the children and restore backdrop through their panes (D-212).
 - The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
   repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
   changes. Wheel or keyboard navigation disarms the repeat. A row update
@@ -79,17 +85,7 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
-After merging main at `5324bb9`, formatting and release Clippy pass in both
-workspaces, together with 1,507 UI tests, 392 mockup tests, all three shim
-executables, the component build and import check. Of 309 branch shots, 285
-match main, 13 shared shots differ and 11 visualizer shots exist only on this
-branch; no main shots are missing. The dense-hover shot's readout assertion
-failed with its pointer fix reverted and passed after restoration.
-
-Budget measurements were skipped for this merge at the owner's request. Earlier
-grouping verification reported startup above its 50 ms target; a prior loaded
-visualizer run observed 16 ms of stopped/minimized CPU growth over 60 seconds.
-Neither result measures the merged branch.
+Verification of the merge is in progress.
 
 Main's earlier seek probe recorded 30 notifications and flushes in that order;
 this observation does not establish an SDK ordering guarantee (D-245). D-166

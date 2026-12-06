@@ -1077,6 +1077,9 @@ impl App {
         // A new size or scale moves the panes and their chips under a still pointer.
         self.edit_chip_refresh();
         self.dirty = true;
+        if rescaled {
+            self.send_theme();
+        }
     }
 
     pub fn bitmap(&self) -> &Bitmap {
@@ -2015,6 +2018,7 @@ impl App {
             head_press: self.head_press,
             head_marker,
             dui: &self.dui,
+            dui_panel_style: self.look.hosted_panel_style,
             vis: &self.vis,
             panes: &self.panes,
             playing: self.st.play.playing,
@@ -4688,6 +4692,7 @@ struct Elems<'a> {
     /// dialog), when their panes show their names instead.
     dui: &'a dui::Hosted,
     dui_hidden: bool,
+    dui_panel_style: bool,
     /// The visualizer (D-040, D-141).
     vis: &'a vis::Vis,
     /// The Album art and Now playing panes (D-076), and whether a track plays.
@@ -4743,28 +4748,41 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Ski
         Some(s) if crate::layout::edit::instance_of(&s.element).0 == crate::layout::edit::EMPTY => {
             panel(p, skin, r, "")
         }
-        Some(s) if dui::guid_of(&s.element).is_some() => panel(
-            p,
-            skin,
-            r,
-            &dui::pane_title(el.dui, &s.element, el.dui_hidden),
-        ),
+        Some(s) if dui::guid_of(&s.element).is_some() => {
+            // The SDK background and the visible inset share a colour. Both the inset and
+            // the edge are painted in mdplay's window, outside the element's bounds.
+            let title = dui::pane_title(el.dui, &s.element, el.dui_hidden);
+            if el.dui_panel_style && !el.dui_hidden && !el.dui.has_failed(&s.element) {
+                panel_with_background(p, skin, r, skin.pal.page, &title);
+            } else {
+                panel(p, skin, r, &title);
+            }
+        }
         Some(s) => panel(p, skin, r, s.title()),
         None => panel(p, skin, r, ""),
     }
 }
 
-/// One element's placeholder until the element itself exists: its name centred in a panel, on
-/// the bars' tone and framed, or with Cards on its card's page (the card draws the border).
+/// A panel's backing surface and optional placeholder title. Cards draw their outer edge
+/// after the contents, so a hosted element in a card does not need a second edge.
 fn panel(p: &mut Painter, skin: &Skin, r: Rect, title: &str) {
+    let back = if skin.depth == Depth::Cards {
+        skin.pal.page
+    } else {
+        skin.pal.bar
+    };
+    panel_with_background(p, skin, r, back, title);
+}
+
+fn panel_with_background(p: &mut Painter, skin: &Skin, r: Rect, back: Rgb, title: &str) {
     if r.w <= 0.0 || r.h <= 0.0 {
         return;
     }
     let pal = &skin.pal;
     if skin.depth == Depth::Cards {
-        p.fill(r, pal.page);
+        p.fill(r, back);
     } else {
-        p.frame(r, 0.0, pal.bar, pal.line);
+        p.frame(r, 0.0, back, pal.line);
     }
     p.text_center(Face::Ui, 13.0, r, title, pal.muted);
 }

@@ -30,7 +30,7 @@ namespace {
 			mdplay_dui_parent(static_cast<HWND>(wnd));
 			return static_cast<fb2k::hwnd_t>(wnd);
 		}
-		void shutdown() override { mdp_ui_shutdown(); mdp_host_shutdown(); }
+		void shutdown() override { mdp_ui_shutdown(); }
 		// Both written to the timing log (MDPLAY_LOG_TIMING), so a run can see who asked.
 		void activate() override { mdplay_timing("mdplay: foobar2000 asked to activate the window"); mdp_ui_activate(); }
 		void hide() override { mdplay_timing("mdplay: foobar2000 asked to hide the window"); mdp_ui_hide(); }

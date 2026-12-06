@@ -185,7 +185,7 @@ menu key, only two timers ever started, a key that closed a menu not repeating i
 the menu released when an event arrives outside a handler. One is in `host.rs`: a failed row read or
 an unknown kind refuses the menu. One more test is the shot runner below.
 
-The shim's own arithmetic is tested apart, with no foobar2000 and no Cargo:
+The shim tests run independently of the foobar2000 process and Cargo.
 
 ```powershell
 .\scripts\test-shim.ps1
@@ -199,6 +199,8 @@ build). It also builds `tap_callsite_test.cpp`, which includes the real `tap.cpp
 against SDK stand-ins, and `vis_callsite_test.cpp`, which compiles the actual
 reader, seek, prepare, PCM and close functions extracted from `vis.cpp` against
 stand-ins. These programs are not in the vcxproj or the DLL.
+The script also builds `dui_appearance_test.cpp` with the SDK's GUIDs and Win32 GDI
+to exercise the production font routing, notifications, handle lifetime and lazy allocation.
 
 fmt and clippy must be clean before a push; CI fails on either.
 

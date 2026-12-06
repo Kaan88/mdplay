@@ -78,6 +78,122 @@ fn alpha(a: &App, x: f32, y: f32) -> u8 {
     b.pixels[(y * b.width as usize + x) * 4 + 3]
 }
 
+#[test]
+fn whole_window_backdrops_keep_a_hosted_surround_at_the_sdk_page_colour() {
+    let guid = "0f1a7b3d-4c25-4e6b-9a8f-2d7c6e5b4a39";
+    let slot = dui::slot_id(guid);
+    for backdrop in [Backdrop::Mica, Backdrop::Acrylic] {
+        for depth in [Depth::Tones, Depth::Cards] {
+            let (mut a, _) = frosted(|l| {
+                l.backdrop = backdrop;
+                l.reach = Reach::Window;
+                l.depth = depth;
+            });
+            fake::with(|h| {
+                h.dui
+                    .push((guid.into(), "Peak meter".into(), "Utility".into()))
+            });
+            let mut layout = Layout::default_layout();
+            assert!(layout.replace("album-art", &slot));
+            a.set_layout(layout);
+            a.dui_sync();
+            a.paint();
+            let pane = a.lay.element_rect(a.main_rect(), &slot).unwrap();
+            let [x, y, _, h] = dui::to_px(pane, a.scale);
+            let (x, y) = ((x + 1) as usize, (y + h / 2) as usize);
+            let b = a.bitmap();
+            let i = (y * b.width as usize + x) * 4;
+            let mut sent = [u32::from_le_bytes(b.pixels[i..i + 4].try_into().unwrap())];
+            a.key_sent((x, y, x + 1, y + 1), &mut sent);
+            assert_eq!(
+                sent[0],
+                0xff00_0000 | dui::hex(a.skin.pal.page),
+                "{backdrop:?} {depth:?}"
+            );
+            assert_eq!(
+                alpha(&a, 300.0, 4.0),
+                MARK,
+                "the title still shows the backdrop"
+            );
+        }
+    }
+}
+
+#[test]
+fn modal_forms_restore_mica_to_the_hidden_hosted_card() {
+    use crate::playlist::view::Grouping;
+
+    let guid = "0f1a7b3d-4c25-4e6b-9a8f-2d7c6e5b4a39";
+    let slot = dui::slot_id(guid);
+    let (mut a, _) = frosted(|l| {
+        l.backdrop = Backdrop::Mica;
+        l.reach = Reach::Window;
+        l.depth = Depth::Cards;
+        l.hosted_panel_style = true;
+    });
+    fake::with(|h| {
+        h.dui
+            .push((guid.into(), "Peak meter".into(), "Utility".into()))
+    });
+    let mut layout = Layout::default_layout();
+    assert!(layout.replace("album-art", &slot));
+    a.set_layout(layout);
+    let pane = a.lay.element_rect(a.main_rect(), &slot).unwrap();
+    // Sample the body of the side card, clear of the dialog and its shadow.
+    let (x, y) = ((pane.x + 12.0) as usize, pane.cy() as usize);
+    let sent_alpha = |a: &mut App| {
+        a.paint();
+        a.dui_sync();
+        let b = a.bitmap();
+        let i = (y * b.width as usize + x) * 4;
+        let mut sent = [u32::from_le_bytes(b.pixels[i..i + 4].try_into().unwrap())];
+        a.key_sent((x, y, x + 1, y + 1), &mut sent);
+        (sent[0] >> 24) as u8
+    };
+    a.look.hosted_panel_style = false;
+    a.apply_look();
+    a.choose(Choice::Look);
+    assert!(a.modal_form_open());
+    let look_control_alpha = sent_alpha(&mut a);
+    assert_eq!(
+        look_control_alpha, 0xb8,
+        "Look dims the unstyled control pane"
+    );
+    a.key_down(0x1b, Mods::NONE);
+    assert!(!a.modal_form_open());
+    a.look.hosted_panel_style = true;
+    a.apply_look();
+
+    assert_eq!(sent_alpha(&mut a), 0xff, "a visible hosted card is opaque");
+    for (name, open, expected) in [
+        (
+            "Custom grouping",
+            (|a: &mut App| a.set_grouping(Grouping::Custom)) as fn(&mut App),
+            0xcf,
+        ),
+        (
+            "Look",
+            |a: &mut App| a.choose(Choice::Look),
+            look_control_alpha,
+        ),
+    ] {
+        open(&mut a);
+        assert!(a.modal_form_open());
+        assert_eq!(
+            sent_alpha(&mut a),
+            expected,
+            "{name} hides the child and restores Mica"
+        );
+        a.key_down(0x1b, Mods::NONE);
+        assert!(!a.modal_form_open());
+        assert_eq!(
+            sent_alpha(&mut a),
+            0xff,
+            "closing {name} restores the hosted card"
+        );
+    }
+}
+
 fn all_alphas(a: &App) -> Vec<u8> {
     let mut v: Vec<u8> = a
         .bitmap()
@@ -543,7 +659,7 @@ fn the_bars_tone_inside_a_card_away_from_its_corners_stays_opaque() {
     for px in bmp.pixels.chunks_mut(4) {
         px.copy_from_slice(&[bar[2], bar[1], bar[0], MARK]);
     }
-    super::unmark_card(&mut bmp, (0, 0, 20, 20), (0, 0, 20, 20), bar, 4, 4.0);
+    super::unmark_card(&mut bmp, (0, 0, 20, 20), (0, 0, 20, 20), Some(bar), 4, 4.0);
     let a = |x: usize, y: usize| bmp.pixels[(y * 20 + x) * 4 + 3];
     assert_eq!(a(0, 0), MARK, "a corner");
     assert_eq!(a(19, 19), MARK, "the opposite corner");

@@ -133,8 +133,17 @@ thread_local! {
     static TEST_TIMER_FAIL: Cell<bool> = const { Cell::new(false) };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShutdownState {
+    Live,
+    Pending,
+    Running,
+    Done,
+}
+
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static SHUTDOWN: Cell<ShutdownState> = const { Cell::new(ShutdownState::Live) };
     static HOOK: Cell<Option<HookProc>> = const { Cell::new(None) };
     static HWND_MAIN: Cell<isize> = const { Cell::new(0) };
     /// What minimize and close do and when the icon shows (D-110), as the look last said: read
@@ -160,6 +169,8 @@ thread_local! {
     /// `sync_window` delivers them on the next turn, so a lost EV_GROUPS cannot leave the view
     /// without its headers until some later change.
     static PENDING_EVENTS: Cell<LatchBits> = const { Cell::new(0) };
+    /// Windows geometry and settings broadcasts received while the app is borrowed.
+    static PENDING_WINDOW: Cell<WindowChanges> = const { Cell::new(WindowChanges::EMPTY) };
     static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The cursor last put on the window, so a mouse move only calls SetCursor when it changed.
     static LAST_CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
@@ -499,13 +510,15 @@ struct DropTargetVtbl {
 /// Runs one of OLE's calls so that no panic reaches ole32 (D-007): a call that would unwind
 /// fails instead.
 fn guarded<R>(fallback: R, f: impl FnOnce() -> R) -> R {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(_) => {
             host::log("mdplay: panic in OLE drag and drop");
             fallback
         }
-    }
+    };
+    finish_deferred_shutdown();
+    result
 }
 
 /// Whether two identifiers are the same one; `GUID` has none of its own here.
@@ -881,6 +894,10 @@ fn alt<R>(f: impl FnOnce(&mut AltKeys) -> R) -> R {
 /// activation, never takes the foreground and neither reads nor writes the saved placement, so
 /// automated runs cannot disturb the person using the machine.
 fn offscreen() -> bool {
+    #[cfg(test)]
+    if crate::test_clipboard::real_windows_enabled() {
+        return true;
+    }
     static OFFSCREEN: OnceLock<bool> = OnceLock::new();
     cached_offscreen(&OFFSCREEN, || {
         std::env::var_os("MDPLAY_TEST_OFFSCREEN").is_some_and(|v| v != "0" && !v.is_empty())
@@ -1678,6 +1695,7 @@ fn sync_dwell() {
 /// Applies the app's title and repaints when it changed.
 fn sync_window() {
     let hwnd = HWND_MAIN.get();
+    deliver_window_changes(hwnd as HWND);
     if hwnd == 0 {
         return;
     }
@@ -1720,6 +1738,8 @@ fn sync_window() {
         WINDOW_LOOK.set(look);
     }
     notify_icon::sync(hwnd as HWND);
+    // A host call above may have pumped another Windows change while the app was borrowed.
+    deliver_window_changes(hwnd as HWND);
     // Borrowed (re-entrant call): leave the title and repaint to the next sync.
     let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
         return;
@@ -1899,7 +1919,88 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     )
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct WindowChanges {
+    extent: Option<(u32, u32, f32)>,
+    dpi: Option<f32>,
+    maximized: Option<bool>,
+    settings: bool,
+    colorization: Option<Rgb>,
+}
+
+impl WindowChanges {
+    const EMPTY: Self = Self {
+        extent: None,
+        dpi: None,
+        maximized: None,
+        settings: false,
+        colorization: None,
+    };
+}
+
+fn latch_window_change(change: impl FnOnce(&mut WindowChanges)) {
+    let mut pending = PENDING_WINDOW.get();
+    change(&mut pending);
+    PENDING_WINDOW.set(pending);
+}
+
+fn deliver_window_changes(hwnd: HWND) {
+    while PENDING_WINDOW.get() != WindowChanges::EMPTY {
+        // Take the update only after acquiring the app. Calls below can pump newer messages.
+        if with_app(|a| {
+            let pending = PENDING_WINDOW.replace(WindowChanges::EMPTY);
+            if let Some(maximized) = pending.maximized {
+                a.set_maximized(maximized);
+            }
+            if pending.extent.is_some() || pending.dpi.is_some() {
+                let (w, h, scale) = pending.extent.unwrap_or_else(|| {
+                    let (w, h) = client_size(hwnd);
+                    (w, h, scale_of(hwnd))
+                });
+                a.resize(w, h, pending.dpi.unwrap_or(scale));
+            }
+            if let Some(color) = pending.colorization {
+                a.colorization_changed(color);
+            } else if pending.settings {
+                a.system_changed();
+            }
+            if pending.settings {
+                a.read_reduced_motion();
+                a.read_caret_period();
+                a.set_tip_delay(hover_ms());
+            }
+        })
+        .is_none()
+        {
+            break;
+        }
+    }
+}
+
+fn install_startup_app(w: u32, h: u32, scale: f32) {
+    // App::new gets the client size and DPI directly. The maximize state comes
+    // from the WM_SIZE that Win32 can send before the app exists.
+    latch_window_change(|p| {
+        p.extent = None;
+        p.dpi = None;
+    });
+    APP.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let mut app = App::new(scale, w, h);
+        latch_window_change(|p| {
+            if let Some(maximized) = p.maximized.take() {
+                app.set_maximized(maximized);
+            }
+        });
+        *slot = Some(app);
+    });
+}
+
 pub fn create(hook: Option<HookProc>) -> isize {
+    if SHUTDOWN.get() == ShutdownState::Running {
+        return 0;
+    }
+    SHUTDOWN.set(ShutdownState::Live);
     let entered = Instant::now();
     // The first text's font lookup on a worker, done by the first paint (D-046); `destroy`
     // joins it.
@@ -1943,6 +2044,14 @@ pub fn create(hook: Option<HookProc>) -> isize {
             hinst,
             std::ptr::null(),
         );
+        // The host hook can shut down before CreateWindowExW returns a handle to us.
+        if SHUTDOWN.get() == ShutdownState::Done {
+            if !hwnd.is_null() {
+                DestroyWindow(hwnd);
+            }
+            PENDING_WINDOW.set(WindowChanges::EMPTY);
+            return 0;
+        }
         if hwnd.is_null() {
             host::log("mdplay: CreateWindowExW failed");
             return 0;
@@ -1962,9 +2071,15 @@ pub fn create(hook: Option<HookProc>) -> isize {
             restore_placement(hwnd);
         }
 
+        if HWND_MAIN.get() == 0 {
+            return 0;
+        }
         let (w, h) = client_size(hwnd);
         let window_shown = Instant::now();
-        APP.with(|a| *a.borrow_mut() = Some(App::new(scale_of(hwnd), w, h)));
+        install_startup_app(w, h, scale_of(hwnd));
+        if SHUTDOWN.get() == ShutdownState::Pending {
+            return 0;
+        }
         let state_loaded = Instant::now();
         // Tooltips wait the system's hover time (D-064).
         with_app(|a| a.set_tip_delay(hover_ms()));
@@ -2001,7 +2116,11 @@ pub fn create(hook: Option<HookProc>) -> isize {
         if taskbar != 0 {
             ChangeWindowMessageFilterEx(hwnd, taskbar, MSGFLT_ALLOW, std::ptr::null_mut());
         }
-        hwnd as isize
+        if SHUTDOWN.get() == ShutdownState::Pending {
+            0
+        } else {
+            HWND_MAIN.get()
+        }
     }
 }
 
@@ -2035,14 +2154,37 @@ fn set_caption(hwnd: HWND, dark: bool, bar: Rgb, text: Rgb) {
 }
 
 pub fn destroy() {
+    if matches!(SHUTDOWN.get(), ShutdownState::Running | ShutdownState::Done) {
+        return;
+    }
+    let Some(mut app) = APP.with(|slot| slot.try_borrow_mut().ok().map(|mut app| app.take()))
+    else {
+        SHUTDOWN.set(ShutdownState::Pending);
+        return;
+    };
+    SHUTDOWN.set(ShutdownState::Running);
+    struct ResetShutdown;
+    impl Drop for ResetShutdown {
+        fn drop(&mut self) {
+            if SHUTDOWN.get() == ShutdownState::Running {
+                SHUTDOWN.set(ShutdownState::Live);
+            }
+        }
+    }
+    let _reset = ResetShutdown;
+
     // The font warm-up has long ended (it takes about 25 ms); waited for, so no thread of
     // mdplay's outlives the window.
     let _ = crate::warm::join();
     // The art jobs and their results belong to the window: they go before it does (D-021).
-    with_app(|a| a.art_cancel());
+    if let Some(app) = app.as_mut() {
+        app.art_cancel();
+    }
     host::art_cancel_all();
     // The hosted elements save their settings and go before the window that holds them.
-    with_app(|a| a.dui_destroy_all());
+    if let Some(app) = app.as_mut() {
+        app.dui_destroy_all();
+    }
     host::dui_destroy_all();
     let hwnd = HWND_MAIN.get();
     if hwnd != 0 {
@@ -2069,8 +2211,18 @@ pub fn destroy() {
             DestroyWindow(hwnd as HWND);
         }
     }
-    APP.with(|a| *a.borrow_mut() = None);
+    drop(app);
+    PENDING_WINDOW.set(WindowChanges::EMPTY);
     HOOK.set(None);
+    host::shutdown();
+    SHUTDOWN.set(ShutdownState::Done);
+}
+
+// Entry points retry after their work unwinds and any app borrow has been released.
+pub(crate) fn finish_deferred_shutdown() {
+    if SHUTDOWN.get() == ShutdownState::Pending && std::panic::catch_unwind(destroy).is_err() {
+        host::log("mdplay: panic in deferred shutdown");
+    }
 }
 
 pub fn activate() {
@@ -2468,10 +2620,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return ret;
         }
     }
-    match catch_wndproc(hwnd, msg, wp, lp) {
+    let result = match catch_wndproc(hwnd, msg, wp, lp) {
         Some(r) => r,
         None => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
-    }
+    };
+    finish_deferred_shutdown();
+    result
 }
 
 fn catch_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
@@ -2619,9 +2773,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             if wp as u32 != SIZE_MINIMIZED {
                 let (w, h) = client_size(hwnd);
                 let s = scale_of(hwnd);
-                with_app(|a| {
-                    a.set_maximized(wp as u32 == SIZE_MAXIMIZED);
-                    a.resize(w, h, s);
+                latch_window_change(|p| {
+                    p.extent = Some((w, h, s));
+                    p.maximized = Some(wp as u32 == SIZE_MAXIMIZED);
                 });
             }
             if wp as u32 == SIZE_MINIMIZED {
@@ -2652,6 +2806,11 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             Some(0)
         }
         WM_DPICHANGED => {
+            latch_window_change(|p| {
+                p.dpi = Some(((wp & 0xffff) as f32).max(96.0) / 96.0);
+                // SetWindowPos may send a synchronous WM_SIZE with the new client size.
+                p.extent = None;
+            });
             unsafe {
                 let r = &*(lp as *const RECT);
                 SetWindowPos(
@@ -2664,22 +2823,19 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
-            let (w, h) = client_size(hwnd);
-            let s = ((wp & 0xffff) as f32).max(96.0) / 96.0;
-            with_app(|a| a.resize(w, h, s));
             sync_window();
             Some(0)
         }
         // The desktop's colours may have changed: the accent is read again (D-025). Windows
         // handles the message as well.
         WM_SETTINGCHANGE => {
-            with_app(|a| {
-                a.system_changed();
-                a.read_reduced_motion();
-                a.read_caret_period();
-                // The Mouse control panel's hover time may have changed (D-064).
-                a.set_tip_delay(hover_ms());
-            });
+            latch_window_change(|p| p.settings = true);
+            sync_window();
+            None
+        }
+        WM_DWMCOLORIZATIONCOLORCHANGED => {
+            let color = [(wp >> 16) as u8, (wp >> 8) as u8, wp as u8];
+            latch_window_change(|p| p.colorization = Some(color));
             sync_window();
             None
         }
@@ -4180,6 +4336,222 @@ mod tests {
         });
         APP.with(|a| *a.borrow_mut() = Some(App::new(1.0, 1100, 700)));
         crate::host::fake::with(|h| h.calls.clear());
+    }
+
+    #[test]
+    fn dwm_colorization_publishes_the_system_accent_before_paint() {
+        install_app();
+        let hwnd = std::ptr::null_mut();
+        let calls = || {
+            host::fake::with(|h| std::mem::take(&mut h.calls))
+                .into_iter()
+                .filter(|call| call.starts_with("dui_theme "))
+                .collect::<Vec<_>>()
+        };
+        with_app(|a| assert!(a.open_look_file("mdplay-look 1\nscheme dark\naccent theme\n")));
+        calls();
+        handle(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0xff445566, 0);
+        assert!(calls().is_empty(), "a theme accent ignores the desktop");
+        with_app(|a| assert!(a.open_look_file("mdplay-look 1\nscheme dark\naccent system\n")));
+        let before = calls();
+        handle(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0xffeeddcc, 0);
+        let after = calls();
+        assert_eq!(after.len(), 1);
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn window_messages_survive_a_busy_app_and_apply_before_paint() {
+        install_app();
+        let hwnd = std::ptr::null_mut();
+        with_app(|a| assert!(a.open_look_file("mdplay-look 1\nscheme dark\naccent system\n")));
+        handle(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0xffeeddcc, 0);
+        host::fake::with(|h| h.calls.clear());
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 1100,
+            bottom: 700,
+        };
+        let rect = (&bounds as *const RECT) as LPARAM;
+        APP.with(|a| {
+            let _busy = a.borrow_mut();
+            handle(hwnd, WM_DPICHANGED, 144, rect);
+            handle(hwnd, WM_SIZE, SIZE_MAXIMIZED as WPARAM, 0);
+            handle(hwnd, WM_SETTINGCHANGE, 0, 0);
+            let pending = PENDING_WINDOW.get();
+            assert_eq!(pending.dpi, Some(1.5));
+            assert_eq!(pending.extent, Some((1, 1, 1.0)));
+            assert_eq!(pending.maximized, Some(true));
+            assert!(pending.settings);
+        });
+        assert!(host::fake::with(|h| h.calls.is_empty()));
+        sync_window();
+        assert!(PENDING_WINDOW.get() == WindowChanges::EMPTY);
+        assert_eq!(
+            with_app(|a| (a.bitmap().width, a.bitmap().height)),
+            Some((1, 1))
+        );
+        let theme_calls = || {
+            host::fake::with(|h| std::mem::take(&mut h.calls))
+                .into_iter()
+                .filter(|call| call.starts_with("dui_theme "))
+                .collect::<Vec<_>>()
+        };
+        let changes = theme_calls();
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(
+            changes.iter().all(|call| call.ends_with(" 20 18")),
+            "{changes:?}"
+        );
+
+        APP.with(|a| {
+            let _busy = a.borrow_mut();
+            handle(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0xff445566, 0);
+            handle(hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0xfffedcba, 0);
+            assert_eq!(PENDING_WINDOW.get().colorization, Some([0xfe, 0xdc, 0xba]));
+        });
+        assert!(theme_calls().is_empty());
+        sync_window();
+        assert_eq!(theme_calls().len(), 1);
+        assert!(PENDING_WINDOW.get() == WindowChanges::EMPTY);
+    }
+
+    #[test]
+    fn completed_shutdown_ignores_another_request() {
+        install_app();
+        crate::mdp_ui_shutdown();
+        assert!(APP.with(|a| a.borrow().is_none()));
+        let host_shutdowns =
+            || host::fake::with(|h| h.calls.iter().filter(|c| *c == "shutdown").count());
+        assert_eq!(host_shutdowns(), 1);
+
+        crate::mdp_ui_shutdown();
+        assert_eq!(host_shutdowns(), 1, "the shim shuts down once per init");
+    }
+
+    #[test]
+    fn shutdown_from_the_creation_hook_discards_the_window_before_installing_the_app() {
+        thread_local! {
+            static CREATED: Cell<(HWND, bool)> = const { Cell::new((std::ptr::null_mut(), false)) };
+        }
+        unsafe extern "system" fn stop_at_create(
+            hwnd: HWND,
+            msg: u32,
+            _wp: WPARAM,
+            _lp: LPARAM,
+            _result: *mut LRESULT,
+        ) -> i32 {
+            if msg == WM_CREATE {
+                CREATED.set((hwnd, unsafe { IsWindow(hwnd) } != 0));
+                crate::mdp_ui_shutdown();
+            }
+            0
+        }
+
+        host::fake::reset();
+        crate::test_clipboard::with_real_windows(|| {
+            for expected_shutdowns in 1..=2 {
+                CREATED.set((std::ptr::null_mut(), false));
+                let returned = crate::mdp_ui_init(Some(stop_at_create), 0);
+                let (created, was_live) = CREATED.get();
+                let window_survived = unsafe { IsWindow(created) } != 0;
+                let main = HWND_MAIN.get();
+                let app_installed = APP.with(|a| a.borrow().is_some());
+                let (shutdowns, sent_theme) = host::fake::with(|h| {
+                    (
+                        h.calls.iter().filter(|c| *c == "shutdown").count(),
+                        h.calls.iter().any(|c| c.starts_with("dui_theme ")),
+                    )
+                });
+                if window_survived {
+                    // Clean up even when this test finds the regression.
+                    SHUTDOWN.set(ShutdownState::Live);
+                    crate::mdp_ui_shutdown();
+                    if unsafe { IsWindow(created) } != 0 {
+                        unsafe { DestroyWindow(created) };
+                    }
+                }
+
+                assert!(
+                    was_live,
+                    "init {expected_shutdowns} must enter the hook with a live HWND"
+                );
+                assert!(!window_survived, "the creation hook leaked a live HWND");
+                assert!(returned.is_null(), "init must report cancellation");
+                assert_eq!(main, 0);
+                assert!(!app_installed);
+                assert!(!sent_theme, "startup never constructs the app");
+                assert_eq!(shutdowns, expected_shutdowns, "each init resets shutdown");
+            }
+        });
+    }
+
+    fn test_message_window() -> HWND {
+        unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                64,
+                64,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        }
+    }
+
+    #[test]
+    fn shutdown_from_a_dpi_theme_callback_tears_down_the_app_and_window() {
+        install_app();
+        let hwnd = test_message_window();
+        assert!(!hwnd.is_null());
+        HWND_MAIN.set(hwnd as isize);
+        host::fake::with(|h| {
+            h.on_dui_theme = Some(|| {
+                assert!(APP.with(|a| a.try_borrow_mut().is_err()));
+                crate::mdp_ui_shutdown();
+                assert_ne!(HWND_MAIN.get(), 0, "teardown waits for the borrow");
+            });
+        });
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 96,
+            bottom: 96,
+        };
+        unsafe { wndproc(hwnd, WM_DPICHANGED, 144, (&bounds as *const RECT) as LPARAM) };
+
+        assert!(APP.with(|a| a.borrow().is_none()));
+        assert_eq!(HWND_MAIN.get(), 0);
+        assert_eq!(unsafe { IsWindow(hwnd) }, 0);
+        host::fake::with(|h| {
+            assert!(h.on_dui_theme.is_none());
+            assert!(!h.calls.iter().any(|c| c.starts_with("log mdplay: panic")));
+            assert_eq!(h.calls.iter().filter(|c| *c == "shutdown").count(), 1);
+            assert!(h.calls.iter().any(|c| c == "dui_destroy_all"));
+        });
+    }
+
+    #[test]
+    fn a_maximized_restart_has_the_restore_caption_on_its_first_frame() {
+        host::fake::reset();
+        assert!(APP.with(|a| a.borrow().is_none()));
+        handle(std::ptr::null_mut(), WM_SIZE, SIZE_MAXIMIZED as WPARAM, 0);
+        assert_eq!(PENDING_WINDOW.get().maximized, Some(true));
+
+        install_startup_app(1100, 700, 1.5);
+        assert_eq!(with_app(|a| a.caption_is_maximized()), Some(true));
+        assert_eq!(
+            with_app(|a| (a.bitmap().width, a.bitmap().height)),
+            Some((1100, 700))
+        );
+        assert!(PENDING_WINDOW.get() == WindowChanges::EMPTY);
     }
 
     #[test]

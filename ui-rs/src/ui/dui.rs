@@ -8,7 +8,7 @@
 //! Look dialog), with mdplay's own popups that overlap it cut out of it. The host is told only what
 //! changed, so a frame that moves nothing costs no call.
 
-use crate::host::{self, DuiElement, DuiMade, PxRect};
+use crate::host::{self, DuiElement, DuiMade, DuiTheme, PxRect};
 use crate::layout::{Node, Solved, SolvedKind, Tab, edit::instance_of};
 use mdshared_ui::gfx::{Rect, Rgb};
 
@@ -40,6 +40,8 @@ pub fn hosted(element: &str) -> Option<(&str, u32)> {
 pub struct Want {
     pub element: String,
     pub rect: Rect,
+    /// The slot's card, or the enclosing tab's card when the slot is its direct child.
+    pub card: Rect,
     pub shown: bool,
 }
 
@@ -60,6 +62,7 @@ fn kept(node: &Node, rect: Rect, out: &mut Vec<Want>) {
                 out.push(Want {
                     element: slot.element.clone(),
                     rect,
+                    card: rect,
                     shown: false,
                 });
             }
@@ -71,12 +74,17 @@ fn kept(node: &Node, rect: Rect, out: &mut Vec<Want>) {
 
 /// Every hosted slot of the solved tree, depth first.
 pub fn wants(node: &Node, s: &Solved, out: &mut Vec<Want>) {
+    wants_in(node, s, None, out);
+}
+
+fn wants_in(node: &Node, s: &Solved, tab_card: Option<Rect>, out: &mut Vec<Want>) {
     match (node, &s.kind) {
         (Node::Slot(slot), SolvedKind::Slot) => {
             if guid_of(&slot.element).is_some() {
                 out.push(Want {
                     element: slot.element.clone(),
                     rect: s.rect,
+                    card: tab_card.unwrap_or(s.rect),
                     shown: true,
                 });
             }
@@ -93,7 +101,7 @@ pub fn wants(node: &Node, s: &Solved, out: &mut Vec<Want>) {
             for (i, c) in t.children.iter().enumerate() {
                 if i == *active {
                     // A sub-layout in the tab places each of its elements (D-100).
-                    wants(&c.node, inner, out);
+                    wants_in(&c.node, inner, c.as_slot().map(|_| s.rect), out);
                 } else {
                     kept(&c.node, *content, out);
                 }
@@ -108,17 +116,6 @@ pub fn wants(node: &Node, s: &Solved, out: &mut Vec<Want>) {
     }
 }
 
-/// The colours and font size the elements are asked to use.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Theme {
-    pub text: u32,
-    pub back: u32,
-    pub highlight: u32,
-    pub selection: u32,
-    pub dark: bool,
-    pub font_px: i32,
-}
-
 pub fn hex(c: Rgb) -> u32 {
     (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32
 }
@@ -130,6 +127,15 @@ pub fn to_px(r: Rect, scale: f32) -> PxRect {
     let x1 = ((r.x + r.w) * scale).round() as i32;
     let y1 = ((r.y + r.h) * scale).round() as i32;
     [x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)]
+}
+
+/// Clearance from a rounded card's snapped edges to the child window, in device pixels.
+fn card_clearance(radius: f32) -> i32 {
+    // The border's inner arc has one pixel less radius. Move half a pixel inside it
+    // to clear the antialiasing ramp, then project that distance onto the corner's
+    // diagonal. The first pixel centre is half a pixel past the child window's edge.
+    let inside = (radius - 1.5).max(0.0) * std::f32::consts::FRAC_1_SQRT_2;
+    (radius - inside - 0.5).ceil().max(1.0) as i32
 }
 
 fn overlaps(a: PxRect, b: PxRect) -> bool {
@@ -161,7 +167,8 @@ pub struct Hosted {
     /// placeholder and not tried again until the slot leaves the layout.
     failed: Vec<String>,
     next: u32,
-    theme: Option<Theme>,
+    theme: Option<DuiTheme>,
+    theme_pending: bool,
     edit: Option<bool>,
     opaque: Option<bool>,
     /// Settings an imported layout file carries, by slot (D-102, D-106): handed to the shim when
@@ -228,7 +235,7 @@ impl Hosted {
     /// Makes, places and destroys so that what is hosted is `wants`. `hide` hides every element
     /// (Layout Editing Mode, the Look dialog); `cuts` are mdplay's popups (logical px), cut out of
     /// any element they overlap.
-    pub fn sync(&mut self, wants: &[Want], hide: bool, cuts: &[Rect], scale: f32) {
+    pub fn sync(&mut self, wants: &[Want], hide: bool, cuts: &[Rect], scale: f32, inset_px: i32) {
         // Gone from the layout: saved and destroyed, and a failed slot may be tried again later.
         let mut k = 0;
         while k < self.live.len() {
@@ -280,7 +287,13 @@ impl Hosted {
             let Some(c) = self.live.iter_mut().find(|c| c.element == w.element) else {
                 continue;
             };
-            let r = to_px(w.rect, scale);
+            let [x, y, width, height] = to_px(w.rect, scale);
+            let r = [
+                x + inset_px,
+                y + inset_px,
+                (width - 2 * inset_px).max(0),
+                (height - 2 * inset_px).max(0),
+            ];
             let shown = w.shown && !hide && r[2] > 0 && r[3] > 0;
             let mine: Vec<PxRect> = if shown {
                 cuts_px
@@ -364,11 +377,11 @@ impl Hosted {
         self.failed.clear();
     }
 
-    /// Tells the shim the theme, when it changed.
-    pub fn set_theme(&mut self, t: Theme) {
-        if self.theme != Some(t) {
+    /// Tells the shim the theme and retains the last publication it acknowledged.
+    pub fn set_theme(&mut self, t: DuiTheme) {
+        self.theme_pending = self.theme != Some(t) && !host::dui_theme(t);
+        if !self.theme_pending {
             self.theme = Some(t);
-            host::dui_theme(t.text, t.back, t.highlight, t.selection, t.dark, t.font_px);
         }
     }
 
@@ -383,9 +396,8 @@ impl Hosted {
 
     /// Tells the shim whether the layout is being edited, when that changed.
     pub fn set_edit_mode(&mut self, on: bool) {
-        if self.edit != Some(on) {
+        if self.edit != Some(on) && host::dui_edit_mode(on) {
             self.edit = Some(on);
-            host::dui_edit_mode(on);
         }
     }
 }
@@ -444,10 +456,9 @@ pub fn tab_title(h: &Hosted, tab: &Tab) -> String {
 impl super::App {
     /// Brings what is hosted in line with the layout as it is drawn now (after each frame).
     pub fn dui_sync(&mut self) {
-        // The theme first, hosted slot or not: foobar2000 answers its UI configuration (its dark
-        // mode, colours and fonts, for every element and core dialog) from it (D-057). One
-        // comparison when nothing changed.
-        self.send_theme();
+        if self.dui.theme_pending {
+            self.send_theme();
+        }
         // No hosted slot and nothing held: nothing more to do, not even a solve.
         if !self.dui.any() && !has_slot(self.lay.root()) {
             return;
@@ -455,14 +466,10 @@ impl super::App {
         let solved = self.lay.solve(self.main_rect());
         let mut want = Vec::new();
         wants(self.lay.root(), &solved, &mut want);
-        // Inside the pane's hairline, and with Cards inside its rounded corners.
-        let inset = if self.skin.depth == Depth::Cards {
-            (super::card_radius(&self.skin) * 0.3).max(1.0)
-        } else {
-            1.0
-        };
-        for w in &mut want {
-            w.rect = w.rect.inset(inset);
+        if self.skin.depth != Depth::Cards && !self.look.hosted_panel_style {
+            for w in &mut want {
+                w.rect = w.rect.inset(1.0);
+            }
         }
         let hide = self.editing || self.modal_form_open();
         // The tabs and chips name the elements: the catalog is read once, the first time a hosted
@@ -476,8 +483,17 @@ impl super::App {
         self.dui.set_opaque(self.alpha_window);
         let cuts = self.popup_cuts();
         let scale = self.scale;
+        // Snap the pane's edges first, just as Painter::frame does. Leave one pixel for the
+        // outline and one for the page on each edge, regardless of fractional pane coordinates.
+        let inset_px = if self.skin.depth == Depth::Cards {
+            card_clearance(super::card_radius(&self.skin) * scale)
+        } else if self.look.hosted_panel_style {
+            2
+        } else {
+            0
+        };
         let failed_before = self.dui.failed_count();
-        self.dui.sync(&want, hide, &cuts, scale);
+        self.dui.sync(&want, hide, &cuts, scale, inset_px);
         // A slot that just failed draws its notice.
         if self.dui.failed_count() != failed_before {
             self.dirty = true;
@@ -526,15 +542,16 @@ impl super::App {
         self.dui.set_theme(theme);
     }
 
-    fn dui_theme(&self) -> Theme {
+    fn dui_theme(&self) -> DuiTheme {
         let pal = &self.skin.pal;
-        Theme {
+        DuiTheme {
             text: hex(pal.text),
             back: hex(pal.page),
             highlight: hex(pal.accent),
             selection: hex(pal.selection),
             dark: pal.dark,
             font_px: (13.0 * self.scale).round() as i32,
+            compact_font_px: (12.0 * self.scale).round() as i32,
         }
     }
 

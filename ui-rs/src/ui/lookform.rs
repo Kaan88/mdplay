@@ -511,11 +511,18 @@ impl App {
         self.set_system_accent(system_accent());
     }
 
+    /// DWM also announces colour changes separately from the system settings broadcast.
+    pub fn colorization_changed(&mut self, color: Rgb) {
+        self.set_system_accent(system_accent().or(Some(color)));
+    }
+
     /// The desktop's accent as now read; the look is applied again when it changed.
     pub(super) fn set_system_accent(&mut self, accent: Option<Rgb>) {
         if accent != self.system_accent {
             self.system_accent = accent;
-            self.apply_look();
+            if self.look.base.accent == AccentFrom::System {
+                self.apply_look();
+            }
         }
     }
 
@@ -836,6 +843,7 @@ impl App {
         {
             self.dirty = true;
         }
+        self.send_theme();
     }
 
     /// The card uses the same painter scale as the form's edit menus. Keep the portion

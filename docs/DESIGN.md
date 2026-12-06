@@ -147,8 +147,12 @@ State lives in thread-locals (`APP`, `HOOK`, the window handle); `with_app` runs
 the app is already borrowed, which is how a re-entrant call from the host is survived. Input only
 queues `Action`s; `run_actions` runs them after the borrow is released, because a host call (Exit)
 can call `shutdown` synchronously. Every `extern "C"` entry and the window procedure are wrapped in
-`catch_unwind` (D-007). Closing the window runs foobar2000's Exit command; `shutdown` then destroys
-the window.
+`catch_unwind` (D-007). Closing the window runs foobar2000's Exit command. A shutdown requested
+while the app is borrowed is completed at an entry-point boundary once the borrow is free.
+Rust detaches the app before destroying its children and window, then calls the shim's shutdown
+(D-218). Completed teardown stays latched until the next initialization. If the host's hook
+shuts down inside `CreateWindowExW`, initialization destroys the returned HWND before storing it
+or constructing the app.
 
 DPI: the scale is `GetDpiForWindow`; the bitmap is the client size in pixels and layout is in
 logical px (pixels divided by the scale). `WM_DPICHANGED` applies the suggested rectangle;
@@ -194,7 +198,8 @@ D-033, roadmap L6; `ui/caption.rs` (the row, its hit test and its buttons), `win
   window's client or row, it is a move there (`leave_stays`). `WM_NCLBUTTONDOWN`/`UP` on
   `HTMAXBUTTON` capture and press mdplay's button. Each button posts its `WM_SYSCOMMAND`
   (`button_command`). `WM_GETMINMAXINFO` counts no caption (`min_track`). `WM_SIZE` tells the
-  app whether it is maximized. `Action::Frame` (the look changed hands) sets `CUSTOM_FRAME` and
+  app whether it is maximized. Startup applies an early `WM_SIZE` to the caption before publishing
+  the app (D-215). `Action::Frame` (the look changed hands) sets `CUSTOM_FRAME` and
   sends `SWP_FRAMECHANGED`. While the Look dialog is open the row is the client's (modal).
 - **Not verified:** the snap layouts flyout needs a real pointer over the button; dragging,
   double clicks and Aero snap by hand; a real 150% monitor; Wine.
@@ -1609,12 +1614,23 @@ and its children (`RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN`) wh
 sends `ui_element_notify_visibility_changed`. `mdp_host_dui_destroy` and `_destroy_all` save the
 configuration first (`cfg_save`: `get_configuration`, `dui_cfgs_set`, `g_cfg_dui.set`; the blob
 is `dui_cfgs_write`'s "MDE1" format, parsed back by `dui_cfgs_parse`, both tested in
-`pure_test`). The receiver answers `query_color` from `mdp_host_dui_theme` (text, background,
-highlight, selection; darkmode 0 or 0xFFFFFF), `query_font_ex` with Segoe UI (Consolas for
-`ui_font_console`) at the given size, `is_edit_mode_enabled` from `mdp_host_dui_edit_mode`
+`pure_test`). The receiver answers `query_color` from `mdp_host_dui_theme` using the Look's
+text, page, accent, selection and dark flag. The same values reach the active
+`ui_config_manager`. Both font routes use Segoe UI at 13 logical px for body and list text
+and 12 for tabs and status text, with Consolas at 13 for the console (D-211).
+Win32 GDI creates the handles at the current DPI. A font-change cycle prepares
+the delivery sequence and snapshots before publishing (D-217), then keeps the
+old handles valid until listeners and elements have been notified. The compact handle
+is created on the first tabs or status query (D-214). The Look, desktop accent and
+DPI routes publish theme changes immediately. Window sync applies latched geometry
+and settings after a re-entrant call releases the app (D-213).
+The receiver answers `is_edit_mode_enabled` from `mdp_host_dui_edit_mode`
 and `is_elem_visible` from the last place. `request_activation`
 posts `MDP_EV_DUI_ACTIVATE` with the handle through `fb2k::inMainThread`. A theme or edit-mode
-change notifies every live instance. `mdp_host_shutdown` calls `mdplay_dui_shutdown`.
+change holds strong references to the current instances and skips any removed during delivery
+(D-216). The shim takes the edit-mode snapshot before changing the flag. Rust caches theme and
+edit-mode changes after the shim acknowledges them. A failed change can retry in the next hosted
+sync (D-219). `mdp_host_shutdown` calls `mdplay_dui_shutdown`.
 
 **The app** (`ui/dui.rs`). A slot is `dui.<guid>` (`slot_id`, `guid_of`). `wants` walks the solved
 layout: a split's slot is shown, a stack's tab gets the stack's content rectangle and is shown only
@@ -1624,10 +1640,15 @@ destroys what is no longer wanted, skips failed slots, creates what is new and c
 `dui_place` only when the pixel rectangle, the shown flag or the cuts that overlap it changed.
 `App::dui_sync` (from `win.rs`'s `WM_PAINT`, after `EndPaint`, the app borrowed: a paint pumped
 meanwhile is asked for again) returns at once, before any solve, when the tree has no hosted slot
-(`has_slot`) and nothing is live or failed; otherwise it insets each rectangle by the pane's hairline (by
-`card_radius * 0.3` with Cards), hides everything in Layout Editing Mode or under the Look dialog,
-and passes the theme (`dui_theme`: page, text, accent, selection, dark, 13 px times the scale), the
-edit mode and the cuts. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
+(`has_slot`) and nothing is live or failed. A square hosted pane reserves two device pixels at
+each snapped edge for the hairline and the page colour the element is offered (D-210).
+The Cards clearance fits inside the antialiased border. Whole-window Mica and Acrylic keep the
+surround of a visible hosted child opaque (D-212). The Look toggle restores the previous
+square-pane surround and reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
+window, and each component paints its own client area and controls. Failed and hidden elements
+use the normal placeholder. `dui_sync` hides the children in Layout Editing Mode and under modal
+forms such as Look and Custom grouping. The backdrop uses the same modal-form check and keys
+the hidden child's pane normally. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
 layout menu's levels, the open menu's outline around its control (`moving.drawn`), a menu still
 fading out (`ghost_at`) and the palette with its shadow. `child_pressed` (`WM_PARENTNOTIFY` for a button press) closes the
 popups as a press outside them does. `dui_activate` brings the element's tab to the front

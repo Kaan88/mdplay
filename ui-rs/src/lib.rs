@@ -27,10 +27,12 @@ use std::ffi::{CStr, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn guard<R: Default>(what: &str, f: impl FnOnce() -> R) -> R {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
+    let result = catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
         host::log(&format!("mdplay: panic in {what}"));
         R::default()
-    })
+    });
+    win::finish_deferred_shutdown();
+    result
 }
 
 pub type HookProc = unsafe extern "system" fn(

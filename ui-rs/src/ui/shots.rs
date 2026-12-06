@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 309] = [
+const NAMES: [&str; 317] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -245,6 +245,12 @@ const NAMES: [&str; 309] = [
     "palette-edit-menu",
     "palette-light",
     "palette-150",
+    "dui-panel-dark",
+    "dui-panel-light",
+    "dui-panel-cards-150",
+    "dui-panel-style-off",
+    "backdrop-window-hosted",
+    "backdrop-window-hosted-grouping",
     "dui-editing",
     "dui-missing",
     "dui-edit-menu",
@@ -277,6 +283,8 @@ const NAMES: [&str; 309] = [
     "spectrogram-hover",
     "spectrogram-newest-hover-128dpi",
     "visualizer-range-fields",
+    "look-hosted-and-visualizer",
+    "look-hosted-and-visualizer-150",
     "visualizer-range-error",
     "visualizer-range-clamped",
     "visualizer-range-pending-clamp",
@@ -4063,6 +4071,60 @@ fn render_every_shot() {
         assert!(l.set_active(&[1, 1], 2));
         l
     };
+    // The fake shim leaves the child rectangles empty, so these show mdplay's backing surface
+    // and edges under a side pane and under the selected tab.
+    for (name, scheme, depth, enabled, scale) in [
+        ("dui-panel-dark", Scheme::Dark, Depth::Tones, true, 1.0),
+        ("dui-panel-light", Scheme::Light, Depth::Tones, true, 1.0),
+        (
+            "dui-panel-cards-150",
+            Scheme::Light,
+            Depth::Cards,
+            true,
+            1.5,
+        ),
+        (
+            "dui-panel-style-off",
+            Scheme::Light,
+            Depth::Tones,
+            false,
+            1.0,
+        ),
+    ] {
+        host(None);
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        offer();
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        set_look(&mut a, |l| {
+            l.base.scheme = scheme;
+            l.depth = depth;
+            l.backdrop = mdshared_app::backdrop::Backdrop::Off;
+            l.hosted_panel_style = enabled;
+        });
+        a.set_layout(hosted(false));
+        a.dui_sync();
+        shot(name, &mut a);
+    }
+    host(None);
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    offer();
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.base.scheme = Scheme::Light;
+        l.depth = Depth::Cards;
+        l.backdrop = mdshared_app::backdrop::Backdrop::Mica;
+        l.reach = Reach::Window;
+    });
+    a.set_layout(hosted(false));
+    a.set_focused(true);
+    a.sync_frost(&mut Shows);
+    a.dui_sync();
+    shot("backdrop-window-hosted", &mut a);
+    a.set_grouping(crate::playlist::view::Grouping::Custom);
+    assert!(a.group_form.is_some());
+    a.dui_sync();
+    shot("backdrop-window-hosted-grouping", &mut a);
+
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
     offer();
@@ -4434,6 +4496,24 @@ fn render_every_shot() {
             .focus_row(crate::look::ID_VIS_SPEC_CEILING)
     );
     shot("visualizer-range-fields", &mut a);
+    assert!(
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_HOSTED_PANEL_STYLE)
+    );
+    shot("look-hosted-and-visualizer", &mut a);
+    let mut combined = spectrum(&|_| {}, &none, &heard, 1650, 1050, 1.5, true);
+    combined.open_look();
+    combined.paint();
+    assert!(
+        combined
+            .look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_HOSTED_PANEL_STYLE)
+    );
+    shot("look-hosted-and-visualizer-150", &mut combined);
     a.look_form
         .as_mut()
         .unwrap()

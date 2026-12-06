@@ -194,6 +194,7 @@ unsafe extern "C" {
     );
     fn mdp_host_dui_destroy(handle: u32);
     fn mdp_host_dui_destroy_all();
+    fn mdp_host_shutdown();
     fn mdp_host_dui_theme(
         text: u32,
         back: u32,
@@ -201,8 +202,9 @@ unsafe extern "C" {
         selection: u32,
         dark: i32,
         font_px: i32,
-    );
-    fn mdp_host_dui_edit_mode(on: i32);
+        compact_font_px: i32,
+    ) -> i32;
+    fn mdp_host_dui_edit_mode(on: i32) -> i32;
     fn mdp_host_dui_opaque(on: i32);
     fn mdp_host_dui_owns(wnd: usize) -> i32;
     fn mdp_host_vis_pcm(out: *mut f32, cap: i32, source: i32, info: *mut RawVisPcm) -> i32;
@@ -542,13 +544,39 @@ pub fn dui_destroy_all() {
     unsafe { mdp_host_dui_destroy_all() }
 }
 
-/// Colours as 0xRRGGBB.
-pub fn dui_theme(text: u32, back: u32, highlight: u32, selection: u32, dark: bool, font_px: i32) {
-    unsafe { mdp_host_dui_theme(text, back, highlight, selection, dark as i32, font_px) }
+pub fn shutdown() {
+    unsafe { mdp_host_shutdown() }
 }
 
-pub fn dui_edit_mode(on: bool) {
-    unsafe { mdp_host_dui_edit_mode(on as i32) }
+/// Colours as 0xRRGGBB.
+/// The palette and type sizes foobar2000 can report to Default UI elements.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DuiTheme {
+    pub text: u32,
+    pub back: u32,
+    pub highlight: u32,
+    pub selection: u32,
+    pub dark: bool,
+    pub font_px: i32,
+    pub compact_font_px: i32,
+}
+
+pub fn dui_theme(t: DuiTheme) -> bool {
+    unsafe {
+        mdp_host_dui_theme(
+            t.text,
+            t.back,
+            t.highlight,
+            t.selection,
+            t.dark as i32,
+            t.font_px,
+            t.compact_font_px,
+        ) != 0
+    }
+}
+
+pub fn dui_edit_mode(on: bool) -> bool {
+    unsafe { mdp_host_dui_edit_mode(on as i32) != 0 }
 }
 
 /// Whether every hosted element's window is made opaque to the compositor (D-057).
@@ -1842,6 +1870,9 @@ pub mod fake {
         pub dui_fails: Vec<String>,
         /// The hosted instances the fake holds: handle and GUID.
         pub dui_live: Vec<(u32, String)>,
+        pub on_dui_theme: Option<fn()>,
+        pub fail_dui_theme_once: bool,
+        pub fail_dui_edit_once: bool,
         /// The elements' saved settings: GUID, instance, bytes (D-102).
         pub dui_configs: Vec<(String, u32, Vec<u8>)>,
         /// What each live instance holds now, as the shim's elements do (D-106): handle,
@@ -3662,6 +3693,9 @@ pub mod fake {
             }
         });
     }
+    pub unsafe fn mdp_host_shutdown() {
+        with(|h| h.calls.push("shutdown".to_string()));
+    }
     pub unsafe fn mdp_host_dui_theme(
         text: u32,
         back: u32,
@@ -3669,15 +3703,27 @@ pub mod fake {
         selection: u32,
         dark: i32,
         font_px: i32,
-    ) {
-        with(|h| {
+        compact_font_px: i32,
+    ) -> i32 {
+        let (callback, failed) = with(|h| {
             h.calls.push(format!(
-                "dui_theme {text:06x} {back:06x} {highlight:06x} {selection:06x} {dark} {font_px}"
-            ))
+                "dui_theme {text:06x} {back:06x} {highlight:06x} {selection:06x} {dark} {font_px} {compact_font_px}"
+            ));
+            (
+                h.on_dui_theme.take(),
+                std::mem::take(&mut h.fail_dui_theme_once),
+            )
         });
+        if let Some(callback) = callback {
+            callback();
+        }
+        i32::from(!failed)
     }
-    pub unsafe fn mdp_host_dui_edit_mode(on: i32) {
-        with(|h| h.calls.push(format!("dui_edit {on}")));
+    pub unsafe fn mdp_host_dui_edit_mode(on: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("dui_edit {on}"));
+            i32::from(!std::mem::take(&mut h.fail_dui_edit_once))
+        })
     }
     pub unsafe fn mdp_host_dui_opaque(on: i32) {
         with(|h| h.calls.push(format!("dui_opaque {on}")));

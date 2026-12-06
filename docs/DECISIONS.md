@@ -4386,6 +4386,98 @@ is clipped or off-screen before opening its editor. A track hidden by a fold
 has no display row for the editor. A later reload that hides the editor still
 discards the draft.
 
+## D-210. Style the surround of hosted Default UI elements
+
+**2026-12-06.** The pane's exposed inset uses the same Look page colour that mdplay offers as
+`ui_color_background`. A square pane reserves its existing hairline and an additional
+device pixel of page around the child. Cards use their rounded outer edge and existing
+corner clearance. The Look setting defaults on and reads the WIP's saved
+`hosted-controls off` as an opt-out of the surround. mdplay paints the surround in
+its own window with Win32 child clipping. Elements own their window procedures,
+background, native controls, focus cues and drawing. A component that uses its
+own palette can keep it.
+
+## D-211. Match hosted fonts to the text roles in mdplay
+
+**2026-12-06.** The element callback and foobar2000's UI configuration manager share the Look's
+text, page, accent, selection and dark-mode answers. GDI supplies Segoe UI at
+13 logical px by default, Segoe UI at 12 px for tabs and the status bar, and
+Consolas at 13 px for the console. A change to either device size uses D-057's
+font-change notification cycle. The previous handles stay valid until it completes.
+
+## D-212. Keep a hosted surround opaque under the whole-window backdrop
+
+**2026-12-06.** Refines D-210. The page around a visible, styled hosted element
+is exempt from the Mica and Acrylic key pass so it matches the opaque SDK
+background. Tab strips, the gaps between cards and the antialiased outside
+corners retain their backdrop. Square surrounds snap both edges to device
+pixels, and card clearance follows the inside of the rounded outline.
+
+## D-213. Publish hosted themes on change and keep re-entrant window updates
+
+**2026-12-06.** Look and accent changes publish immediately, as do DPI changes.
+The System accent also follows the DWM colour broadcast. If a host call holds
+the app borrow, the window keeps the latest geometry and colour and coalesces
+system settings refreshes. The next free window sync applies them.
+
+## D-214. Allocate the compact hosted font on first query
+
+**2026-12-06.** Refines D-211. Startup creates the body and console handles.
+The tabs and status bar share one compact handle created on demand. A new DPI
+invalidates the cached font. Queried roles fall back to the available body or
+system font when needed.
+
+## D-215. Carry the startup maximize state into the first caption
+
+**2026-12-06.** Refines D-213. Creating the app takes the current client size
+and DPI from Win32, and takes the maximize state from the most recent `WM_SIZE`
+that arrived before the app existed. The first caption then offers the same
+action as the native window. Revisit if window placement is applied after app
+creation.
+
+## D-216. Hold a snapshot across hosted element notifications
+
+**2026-12-06.** Refines D-211. Take strong references to the target instances
+before calling into components. A notification can pump a shutdown, so check
+that each handle still belongs to the snapshotted instance before notifying it.
+New instances receive the current theme through their creation and query routes.
+Revisit if the SDK makes those notifications non-reentrant.
+
+## D-217. Prepare theme notifications before replacing fonts
+
+**2026-12-06.** Refines D-211. Allocate the notification sequence and the
+snapshots of SDK listeners and hosted elements before installing the new theme.
+An allocation failure leaves the published colours and handles available. Skip
+listeners that unregister during delivery. After delivery, release the previous
+handles. Revisit if the SDK changes how long clients can retain borrowed handles.
+
+## D-218. Finish re-entrant shutdown after releasing the app
+
+**2026-12-06.** Refines D-216. If a hosted callback requests shutdown during
+an app borrow, leave a pending request. A Rust entry point finishes it once
+its handler has returned and the borrow is free. Detach the app before
+destroying children and the window, then release the shim's cached services.
+Revisit if foobar2000 gives the host a separate guaranteed shutdown phase.
+
+## D-219. Acknowledge hosted theme and edit-mode publication
+
+**2026-12-06.** Refines D-213 and D-217. The shim reports whether it committed
+the requested state. It prepares the edit-mode snapshot before changing the
+flag. Rust caches acknowledged values and retries failures on a subsequent
+host sync. Revisit if the shim no longer needs to allocate notification state.
+
+### D-218 follow-up on repeat shutdown and window creation
+
+The completed state lasts until the next initialization. When the host's
+creation hook shuts down before Win32 returns a window handle, initialization
+destroys the returned window and reports cancellation before installing the app.
+
+### D-212 follow-up on modal forms
+
+The whole-window backdrop keys a hidden hosted pane as an ordinary pane. Use
+the same modal-form check for the backdrop and hosted child visibility so that
+opening Custom grouping or Look restores the material through the card.
+
 ## D-220. Typed visualizer range endpoints in the Look form
 
 **2026-12-06.** The Look form exposes the frequency, bars and spectrogram range endpoints as text, beside the visualizer menu's presets. Finite values are clamped to the existing saved-setting limits and accepted only when the resulting pair is strictly ordered; the form reports errors and clamping while the last valid settings stay active. The shared form owns text input and undo.

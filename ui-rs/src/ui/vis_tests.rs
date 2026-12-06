@@ -164,6 +164,59 @@ fn a_silent_spectrum_tick_preserves_the_earlier_field_scroll_deadline() {
 }
 
 #[test]
+fn look_form_keeps_hosted_styling_and_visualizer_ranges_together() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ids = [
+        crate::look::ID_HOSTED_PANEL_STYLE,
+        crate::look::ID_VIS_LOW,
+        crate::look::ID_VIS_HIGH,
+        crate::look::ID_VIS_FLOOR,
+        crate::look::ID_VIS_CEILING,
+        crate::look::ID_VIS_SPEC_FLOOR,
+        crate::look::ID_VIS_SPEC_CEILING,
+    ];
+    let form = a.look_form.as_ref().unwrap();
+    for id in ids {
+        assert_eq!(
+            form.rows().iter().filter(|r| r.id() == Some(id)).count(),
+            1,
+            "row {id}"
+        );
+    }
+    assert!(a.look.hosted_panel_style);
+    assert!(
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_HOSTED_PANEL_STYLE)
+    );
+    a.key_down(0x20, Mods::NONE);
+    assert!(!a.look.hosted_panel_style);
+    assert!(
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_VIS_LOW)
+    );
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    for ch in "42".chars() {
+        a.char_in(ch);
+    }
+    let saved = crate::look::Look::parse(&host::look_get());
+    assert!(!saved.hosted_panel_style);
+    assert_eq!(saved.vis.lo_hz, 42.0);
+    assert_eq!(a.vis.settings.lo_hz, 42.0);
+}
+
+#[test]
 fn typed_visualizer_range_is_saved_and_undo_restores_it() {
     let mut a = playing(spectrum_layout());
     a.open_look();

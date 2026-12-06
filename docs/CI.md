@@ -78,6 +78,7 @@ otherwise.
    fails the job. It also builds `tap_callsite_test.cpp` against the production
    `tap.cpp` and `vis_callsite_test.cpp` against functions extracted from
    `vis.cpp`, using SDK-free stand-ins to test the real call sites.
+   The native dui_appearance_test.cpp uses SDK GUIDs and GDI handles.
 7. `actions/upload-artifact@v7`, artifact `foo_ui_mdplay`, path
    `dist/foo_ui_mdplay.fb2k-component`, `if-no-files-found: error`, `retention-days: 14`.
 
