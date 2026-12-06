@@ -18,3 +18,40 @@ cmd /c "`"$vcvars`" >nul && cl /nologo /std:c++20 /EHsc /W4 /WX /Fo`"$out\\`" /F
 if ($LASTEXITCODE -ne 0) { throw "pure_test.cpp did not compile" }
 & $exe
 if ($LASTEXITCODE -ne 0) { throw "pure_test failed (exit $LASTEXITCODE)" }
+$src = Join-Path $root "component\src\tap_callsite_test.cpp"
+$exe = Join-Path $out "tap_callsite_test.exe"
+cmd /c "`"$vcvars`" >nul && cl /nologo /std:c++20 /EHsc /W4 /WX /Fo`"$out\\`" /Fe`"$exe`" `"$src`""
+if ($LASTEXITCODE -ne 0) { throw "tap_callsite_test.cpp did not compile" }
+& $exe
+if ($LASTEXITCODE -ne 0) { throw "tap_callsite_test failed (exit $LASTEXITCODE)" }
+
+# Compile the actual reader function from vis.cpp with SDK-free stand-ins. Extracting its body
+# keeps the call-site check tied to production code rather than a copy of the decision helper.
+$visText = [IO.File]::ReadAllText((Join-Path $root "component\src\vis.cpp"))
+function Extract-VisFunction([string]$signature, [string]$destination) {
+    $start = $visText.IndexOf($signature)
+    if ($start -lt 0) { throw "$signature not found in vis.cpp" }
+    $open = $visText.IndexOf('{', $start)
+    $depth = 0
+    $end = -1
+    for ($i = $open; $i -lt $visText.Length; $i++) {
+        if ($visText[$i] -eq '{') { $depth++ }
+        elseif ($visText[$i] -eq '}') {
+            $depth--
+            if ($depth -eq 0) { $end = $i + 1; break }
+        }
+    }
+    if ($open -lt 0 -or $end -lt 0) { throw "could not extract $signature" }
+    [IO.File]::WriteAllText((Join-Path $out $destination), $visText.Substring($start, $end - $start), [Text.UTF8Encoding]::new($false))
+}
+Extract-VisFunction 'int32_t read_tap(' 'vis_read_tap.inc'
+Extract-VisFunction 'void mdplay_vis_seek(' 'vis_seek.inc'
+Extract-VisFunction 'void mdp_host_vis_prepare(' 'vis_prepare.inc'
+Extract-VisFunction 'int32_t mdp_host_vis_pcm(' 'vis_pcm.inc'
+Extract-VisFunction 'void mdp_host_vis_close(' 'vis_close.inc'
+$src = Join-Path $root "component\src\vis_callsite_test.cpp"
+$exe = Join-Path $out "vis_callsite_test.exe"
+cmd /c "`"$vcvars`" >nul && cl /nologo /std:c++20 /EHsc /W4 /WX /I`"$out`" /Fo`"$out\\`" /Fe`"$exe`" `"$src`""
+if ($LASTEXITCODE -ne 0) { throw "vis_callsite_test.cpp did not compile" }
+& $exe
+if ($LASTEXITCODE -ne 0) { throw "vis_callsite_test failed (exit $LASTEXITCODE)" }

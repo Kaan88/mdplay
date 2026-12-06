@@ -1,4 +1,5 @@
 #pragma once
+#ifndef MDPLAY_TAP_CALLSITE_TEST
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -6,3 +7,4 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <SDK/foobar2000.h>
+#endif

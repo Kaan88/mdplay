@@ -1137,3 +1137,14 @@ fn a_tip_drawn_or_fading_over_the_spectrum_makes_its_frames_the_whole_windows() 
     a.tip_drawn = Some(Rect::new(r.right() + 4.0, r.y, 60.0, 24.0));
     assert!(a.vis_alone());
 }
+
+#[test]
+fn partial_visualizer_paint_uses_neutral_shadow_scale() {
+    let mut a = playing(spectrum_layout());
+    frame(&mut a, spectrum::FRAME_MS);
+    assert!(a.vis_alone());
+    let shadow = crate::theme::ShadowScale::borrow();
+    shadow.set(0.0);
+    a.paint_with_shadows(&shadow);
+    assert_eq!(mdshared_ui::gfx::shadow_scale(), 1.0);
+}

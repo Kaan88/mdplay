@@ -1,6 +1,6 @@
 # State
 
-`mdplay-vranges` includes `main` at `8a22521`. The x64 foobar2000 UI
+`mdplay-vranges` includes `main` at `6b02030`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -65,6 +65,10 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   cap. Pause retains tap PCM, hiding frees it and keeps the core backlog,
   and stop frees both (D-167, D-169, D-170).
 
+Main's cleanup retains queued tap identities, rejects earlier seek flushes,
+releases paused streams on source change and hardens tray and timer handling
+(D-235 to D-245).
+
 ## Verification and budgets
 
 Formatting, release Clippy, 1,441 UI and 372 mockup tests, shim, package and
@@ -108,26 +112,18 @@ Phase 7 direct Default UI layout import was dropped (D-230).
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including
   the palette (D-175/D-176).
-- Latch scrollbar cancellation when focus or capture is lost during a
-  re-entrant host call while track paging is held (`win.rs`).
-- Record the scrollbar repeat deadline as armed only after `SetTimer`
-  succeeds (`win.rs`).
-- Set the neutral shadow multiplier before the visualizer-only paint returns
-  early.
 - Profile startup through first paint. `Gfx::new` dominates under the managed
   sandbox and the full span exceeded 50 ms in two of three `f904c6a` runs.
-- A Converter chain can claim the tap writer. Handle run epoch wraparound,
-  possible reuse of a queued track address, and destruction after an interrupted
-  write. Move the ReplayGain settings read off the playback thread when the SDK
+- Move the ReplayGain settings read off the playback thread when the SDK
   provides a supported route.
-- Handle a seek during a chain-edit flush and prevent burst confirmation from
-  matching an earlier flush. A cap hit during a spill leaves the tap on the
-  stream until seek or track change. Release the leftover stream after selecting
-  After DSP while closed.
-- Undoing to a host playlist name with surrounding whitespace can queue a
-  trimmed rename on Enter. Share card corner coverage with the toolkit, fall
-  back to accent on `CopyIcon` refusal, and select Swash explicitly if the warm-
-  up worker begins drawing glyphs.
+- Handle a seek during a chain-edit flush. Burst confirmation now rejects a
+  flush already published when the latest seek was notified; if the matching
+  flush arrived before that notification, capture can stay on the core stream
+  until a later flush or track change.
+- Handle a spill-cap hit during format growth.
+- Bound the combined native-icon failure and fallback wait to one second.
+- Latch other held presses when capture is lost during a re-entrant host call.
+- Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.
