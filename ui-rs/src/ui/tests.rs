@@ -8037,6 +8037,28 @@ fn a_metadata_rebuild_keeps_the_top_track_when_identical_headers_return() {
 }
 
 #[test]
+fn clamping_the_temporary_flat_view_does_not_move_the_grouped_view_at_the_bottom() {
+    let mut a = app();
+    grouped_playlist(160, 8);
+    a.refresh();
+    let r = playlist_area(&a);
+    a.playlist.scroll_by(10_000.0, r);
+    let original = a.playlist.scroll();
+    let flat_max = playlist::max_scroll(160, r);
+    assert!(original > flat_max);
+
+    fake::with(|h| {
+        h.pl.swap(1, 2);
+        h.pl_groups_pending = true;
+    });
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert_eq!(a.playlist.scroll(), flat_max);
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert_eq!(a.playlist.scroll(), original);
+}
+
+#[test]
 fn keyboard_folding_keeps_its_header_in_view_after_each_toggle() {
     let mut a = app();
     grouped_playlist(160, 40);

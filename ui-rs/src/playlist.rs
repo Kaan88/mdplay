@@ -439,11 +439,19 @@ impl Playlist {
         }
         let top = max_scroll(self.rows(), rect);
         if self.scroll > top || self.scroll < 0.0 || !self.scroll.is_finite() {
+            let before_clamp = self.scroll;
             self.scroll = if self.scroll.is_finite() {
                 self.scroll.clamp(0.0, top)
             } else {
                 0.0
             };
+            // Fewer rows can clamp the flat view before the groups arrive. Keep the original
+            // anchor unless the viewport had already moved independently of the rebuild.
+            if let Some(anchor) = &mut self.rebuild_anchor
+                && anchor.pending_scroll == before_clamp
+            {
+                anchor.pending_scroll = self.scroll;
+            }
             changed = true;
         }
         let (first, shown) = self.window(rect);
