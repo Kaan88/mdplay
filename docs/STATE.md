@@ -43,11 +43,9 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   its release. Deferred child creation applies queued DPI and theme changes first.
   Shutdown from the early paint cancels the window return. Failed theme and edit-mode publications can retry (D-215 to D-219).
   Modal forms hide the children and restore backdrop through their panes (D-212).
-- The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
-  repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
-  changes. Wheel or keyboard navigation disarms the repeat. A row update
-  rechecks idle hover, and deferred metadata-only events preserve a valid hold
-  (D-172 to D-174).
+- The playlist scrollbar uses the toolkit's `BarPointer`. Paging repeats at 200 ms and
+  then 50 ms. Lost presses, structural changes, wheel and keyboard navigation cancel it.
+  Row updates recheck idle hover and metadata-only events preserve valid holds (D-172 to D-174).
 - Soft menus open linearly in 250.5 ms and close linearly in 150 ms. Fluent and Snappy retain their original curves.
   Every speed uses the frost key and releases toolbar Preferences after dismissal or on hide (D-031.2).
 - The Look form's Shadows setting reaches the colour picker, field edit menus,
@@ -98,10 +96,13 @@ byte, 27 Look shots changed, three palette checkmarks differed, and 10 Look shot
 Both Soft acrylic frames matched main. Off-screen foobar2000 previously opened and saved
 a profile preset through the redesigned dialog.
 
-The earlier Look run measured 4.8 and 4.6 MiB of stopped private memory above Default UI
-and 0 ms of stopped CPU on both builds over 15 s. Look opening medians were 2.98 and 2.69 ms
-at 100%, and 6.80 and 6.02 ms at 150%. Navigation measured 2.77 and 2.74 ms at 100%, and
-6.09 and 5.99 ms at 150%. The quiet startup comparison with `28eacc9` is pending.
+The earlier Look run measured 4.8 and 4.6 MiB above Default UI and 0 ms of stopped CPU over
+15 s on both builds. Look opening medians were 2.98 and 2.69 ms at 100%, and 6.80 and 6.02 ms
+at 150%. Navigation medians were 2.77 and 2.74 ms at 100%, and 6.09 and 5.99 ms at 150%.
+
+The quiet startup comparison with `28eacc9` reached its 30-minute limit with zero samples
+because Cargo, Rustc or another foobar2000 process kept running. Startup still reads the
+stored Look settings. Preset directory enumeration starts when Look or its dropdown opens.
 
 Earlier fade, Preferences, tap and startup comparisons are in [CODE.md](CODE.md).
 D-166 and D-170 document the visualizer memory exceptions. The seek ordering observation
@@ -114,7 +115,6 @@ in D-245 is specific to its probe. Phase 7 direct Default UI layout import was d
 - Saving a preset reports an error when its serialized text exceeds the 4 KiB file limit.
 - Grouping still has edge cases around worker failure notification and the 8 KiB
   view read limit. Startup registers playlist listeners before its first snapshot.
-
 - For F2, reject remapped field names, release captures on quit, allow clearing
   a mixed selection to empty.
   Preserve stored columns at the 64 KiB boundary and keep header drop indices
