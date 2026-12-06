@@ -63,6 +63,7 @@ fn want(element: &str, x: f32, shown: bool) -> Want {
     Want {
         element: element.to_string(),
         rect: Rect::new(x, 10.0, 100.0, 50.0),
+        card: Rect::new(x, 10.0, 100.0, 50.0),
         shown,
     }
 }
@@ -154,7 +155,7 @@ fn sync_makes_places_once_moves_hides_and_destroys() {
     fake::reset();
     offer();
     let mut h = Hosted::default();
-    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.5, 0);
     assert_eq!(
         dui_calls(),
         [
@@ -167,17 +168,17 @@ fn sync_makes_places_once_moves_hides_and_destroys() {
     assert_eq!(h.element_of(1), Some(slot(CONSOLE).as_str()));
 
     // The same frame again asks nothing of the host.
-    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.5, 0);
     assert!(dui_calls().is_empty());
 
     // Moved; then its tab is not the one showing; then everything is hidden.
-    h.sync(&[want(&slot(CONSOLE), 20.0, true)], false, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 20.0, true)], false, &[], 1.5, 0);
     assert_eq!(dui_calls(), ["dui_place 1 30,15,150,75 1 []"]);
-    h.sync(&[want(&slot(CONSOLE), 20.0, false)], false, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 20.0, false)], false, &[], 1.5, 0);
     assert_eq!(dui_calls(), ["dui_place 1 30,15,150,75 0 []"]);
-    h.sync(&[want(&slot(CONSOLE), 20.0, true)], false, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 20.0, true)], false, &[], 1.5, 0);
     assert_eq!(dui_calls(), ["dui_place 1 30,15,150,75 1 []"]);
-    h.sync(&[want(&slot(CONSOLE), 20.0, true)], true, &[], 1.5);
+    h.sync(&[want(&slot(CONSOLE), 20.0, true)], true, &[], 1.5, 0);
     assert_eq!(
         dui_calls(),
         ["dui_place 1 30,15,150,75 0 []"],
@@ -185,7 +186,7 @@ fn sync_makes_places_once_moves_hides_and_destroys() {
     );
 
     // A second element takes the next handle; the first leaves the layout and is destroyed.
-    h.sync(&[want(&slot(SPECTRUM), 0.0, true)], false, &[], 1.0);
+    h.sync(&[want(&slot(SPECTRUM), 0.0, true)], false, &[], 1.0, 0);
     assert_eq!(
         dui_calls(),
         [
@@ -211,7 +212,7 @@ fn a_popup_over_an_element_is_cut_out_of_it_and_one_elsewhere_is_not() {
         want(&slot(PEAK), 300.0, true),
     ];
     let menu = Rect::new(80.0, 0.0, 40.0, 30.0);
-    h.sync(&w, false, &[menu], 1.0);
+    h.sync(&w, false, &[menu], 1.0, 0);
     let calls = dui_calls();
     assert!(
         calls.contains(&"dui_place 1 0,10,100,50 1 [80, 0, 40, 30]".to_string()),
@@ -222,7 +223,7 @@ fn a_popup_over_an_element_is_cut_out_of_it_and_one_elsewhere_is_not() {
         "{calls:?}"
     );
     // The popup closes: the cut goes.
-    h.sync(&w, false, &[], 1.0);
+    h.sync(&w, false, &[], 1.0, 0);
     assert_eq!(dui_calls(), ["dui_place 1 0,10,100,50 1 []"]);
     // A hidden element is given no cut.
     h.sync(
@@ -230,6 +231,7 @@ fn a_popup_over_an_element_is_cut_out_of_it_and_one_elsewhere_is_not() {
         false,
         &[menu],
         1.0,
+        0,
     );
     assert_eq!(dui_calls(), ["dui_place 1 0,10,100,50 0 []"]);
 }
@@ -242,7 +244,7 @@ fn an_element_that_cannot_be_made_is_not_tried_again_until_its_slot_comes_back()
     let mut h = Hosted::default();
     let missing = "dui.00000000-0000-0000-0000-000000000001";
     let w = [want(&slot(SPECTRUM), 0.0, true), want(missing, 200.0, true)];
-    h.sync(&w, false, &[], 1.0);
+    h.sync(&w, false, &[], 1.0, 0);
     assert_eq!(
         dui_calls(),
         [
@@ -259,14 +261,14 @@ fn an_element_that_cannot_be_made_is_not_tried_again_until_its_slot_comes_back()
         pane_title(&h, missing, false),
         "This element is not installed"
     );
-    h.sync(&w, false, &[], 1.0);
+    h.sync(&w, false, &[], 1.0, 0);
     assert!(
         dui_calls().is_empty(),
         "every frame would run its failing code again"
     );
     // Out of the layout and back: tried again.
-    h.sync(&[], false, &[], 1.0);
-    h.sync(&w[..1], false, &[], 1.0);
+    h.sync(&[], false, &[], 1.0, 0);
+    h.sync(&w[..1], false, &[], 1.0, 0);
     assert_eq!(dui_calls(), [format!("dui_create 3 {SPECTRUM}")]);
 }
 
@@ -281,7 +283,7 @@ fn a_pane_names_its_element_only_while_the_element_is_hidden() {
         "Console",
         "not made yet"
     );
-    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.0);
+    h.sync(&[want(&slot(CONSOLE), 0.0, true)], false, &[], 1.0, 0);
     assert_eq!(
         pane_title(&h, &slot(CONSOLE), false),
         "",
@@ -525,8 +527,6 @@ fn the_theme_goes_to_the_shim_once_and_again_only_when_it_changes() {
     a.dui_sync();
     assert_eq!(themes(&dui_calls()), 0);
     a.resize(1100, 700, 2.0);
-    a.paint();
-    a.dui_sync();
     let calls = dui_calls();
     let t: Vec<&String> = calls
         .iter()
@@ -534,10 +534,140 @@ fn the_theme_goes_to_the_shim_once_and_again_only_when_it_changes() {
         .collect();
     assert_eq!(t.len(), 1, "{calls:?}");
     assert!(
-        t[0].ends_with(" 26"),
-        "the font follows the scale: {}",
+        t[0].ends_with(" 26 24"),
+        "body and compact fonts follow the scale before a paint: {}",
         t[0]
     );
+}
+
+#[test]
+fn a_failed_theme_is_retried_on_the_next_host_sync() {
+    let mut a = hosting(console_layout());
+    dui_calls();
+    fake::with(|h| h.fail_dui_theme_once = true);
+    let themes = || {
+        dui_calls()
+            .into_iter()
+            .filter(|c| c.starts_with("dui_theme "))
+            .collect::<Vec<_>>()
+    };
+    a.resize(1100, 700, 2.0);
+    let failed = themes();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].ends_with(" 26 24"));
+    a.dui_sync();
+    assert_eq!(themes(), failed, "retry the unpublished theme");
+    a.dui_sync();
+    assert!(themes().is_empty(), "cache the acknowledged theme");
+}
+
+#[test]
+fn a_failed_edit_mode_change_is_retried_on_the_next_host_sync() {
+    let mut a = hosting(console_layout());
+    a.dui_sync();
+    dui_calls();
+    let edit_calls = || {
+        dui_calls()
+            .into_iter()
+            .filter(|c| c.starts_with("dui_edit "))
+            .collect::<Vec<_>>()
+    };
+    fake::with(|h| h.fail_dui_edit_once = true);
+    a.editing = true;
+    a.dui_sync();
+    assert_eq!(edit_calls(), ["dui_edit 1"]);
+    a.dui_sync();
+    assert_eq!(
+        edit_calls(),
+        ["dui_edit 1"],
+        "retry the unpublished edit mode"
+    );
+    a.dui_sync();
+    assert!(edit_calls().is_empty());
+}
+
+#[test]
+fn hosted_elements_receive_the_current_look_in_light_and_dark() {
+    let mut a = hosting(peak_layout());
+    dui_calls();
+    for (scheme, dark) in [("light", 0), ("dark", 1)] {
+        assert!(a.open_look_file(&format!(
+            "mdplay-look 1\nscheme {scheme}\ncolour.text #123456\ncolour.page #234567\n\
+             accent #345678\ncolour.selection #456789\n"
+        )));
+        let accent = dui::hex(a.skin.pal.accent);
+        let calls = dui_calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(
+            calls[0].starts_with(&format!(
+                "dui_theme 123456 234567 {accent:06x} 456789 {dark} "
+            )),
+            "{calls:?}"
+        );
+    }
+}
+
+#[test]
+fn the_hosted_panel_background_and_edge_use_the_look() {
+    let mut a = hosting(peak_layout());
+    for scheme in ["light", "dark"] {
+        assert!(a.open_look_file(&format!(
+            "mdplay-look 1\nscheme {scheme}\ndepth tones\nbackdrop off\n"
+        )));
+        a.look.hosted_panel_style = true;
+        a.paint();
+        let pane = a.lay.element_rect(a.main_rect(), &slot(PEAK)).unwrap();
+        let [x, y, _, height] = dui::to_px(pane, 1.0);
+        let pixel = |a: &App, x: i32| {
+            let b = a.bitmap();
+            let i = ((y + height / 2) as usize * b.width as usize + x as usize) * 4;
+            [b.pixels[i + 2], b.pixels[i + 1], b.pixels[i]]
+        };
+        assert_eq!(pixel(&a, x), a.skin.pal.line, "{scheme} edge");
+        assert_eq!(pixel(&a, x + 1), a.skin.pal.page, "{scheme} surround");
+        assert_ne!(a.skin.pal.page, a.skin.pal.bar);
+        a.look.hosted_panel_style = false;
+        a.paint();
+        assert_eq!(pixel(&a, x + 1), a.skin.pal.bar, "{scheme} opt-out");
+    }
+}
+
+#[test]
+fn styling_reserves_the_surround_outside_the_child_window() {
+    let mut a = hosting(peak_layout());
+    a.look.depth = Depth::Tones;
+    a.look.hosted_panel_style = true;
+    a.apply_look();
+    for scale in [1.0, 1.25, 1.5, 1.75] {
+        a.resize(1651, 1051, scale);
+        let pane = a.lay.element_rect(a.main_rect(), &slot(PEAK)).unwrap();
+        let [x, y, w, h] = dui::to_px(pane, scale);
+        dui_calls();
+        a.dui_sync();
+        let [cx, cy, cw, ch] = placed_child();
+        let page_pixels = [
+            cx - x - 1,
+            cy - y - 1,
+            x + w - cx - cw - 1,
+            y + h - cy - ch - 1,
+        ];
+        assert_eq!(page_pixels, [1, 1, 1, 1], "scale {scale}");
+    }
+}
+
+fn placed_child() -> [i32; 4] {
+    let calls = dui_calls();
+    let rect = calls
+        .iter()
+        .find_map(|c| c.strip_prefix("dui_place 1 "))
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    let (rect, placement) = rect.split_once(' ').unwrap();
+    assert!(placement.starts_with("1 "), "{calls:?}");
+    rect.split(',')
+        .map(|v| v.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
 }
 
 #[test]
@@ -685,26 +815,34 @@ fn a_menu_fading_out_stays_cut_out_until_it_has_gone() {
 }
 
 #[test]
-fn with_cards_an_element_sits_inside_its_cards_rounded_corners() {
+fn a_hosted_child_never_covers_a_pixel_of_the_card_border() {
     let mut a = hosting(peak_layout());
-    a.look.depth = crate::theme::Depth::Cards;
-    a.apply_look();
-    a.pending.clear();
-    a.paint();
-    dui_calls();
-    a.dui_sync();
-    let k = (card_radius(&a.skin) * 0.3).max(1.0);
-    assert!(k > 1.0, "Cards' corners are rounder than the hairline");
-    let pane = a
-        .lay
-        .element_rect(a.main_rect(), &slot(PEAK))
-        .expect("placed");
-    let [x, y, w, h] = dui::to_px(pane.inset(k), 1.0);
-    let calls = dui_calls();
-    assert!(
-        calls.contains(&format!("dui_place 1 {x},{y},{w},{h} 1 []")),
-        "{calls:?}"
-    );
+    assert!(a.open_look_file("mdplay-look 1\nscheme light\ndepth cards\n"));
+    let mut gfx = Gfx::new();
+    for scale in [1.0, 1.25, 1.5, 1.75] {
+        let (w, h) = ((1100.0 * scale) as u32, (700.0 * scale) as u32);
+        a.resize(w, h, scale);
+        dui_calls();
+        a.dui_sync();
+        let [cx, cy, cw, ch] = placed_child();
+        let pane = a.lay.element_rect(a.main_rect(), &slot(PEAK)).unwrap();
+        // Rasterize the very same outline with maximum contrast so even the faintest
+        // rendered part of the border is visible, then check every pixel it touches.
+        let mut bitmap = Bitmap::new(w, h);
+        Painter::new(&mut bitmap, &mut gfx, scale).outline(pane, card_radius(&a.skin), [255; 3]);
+        let mut touched = 0;
+        for (i, pixel) in bitmap.pixels.as_chunks::<4>().0.iter().enumerate() {
+            if pixel[0] != 0 {
+                let (x, y) = (i as i32 % w as i32, i as i32 / w as i32);
+                assert!(
+                    x < cx || x >= cx + cw || y < cy || y >= cy + ch,
+                    "border pixel ({x}, {y}) inside child at scale {scale}"
+                );
+                touched += 1;
+            }
+        }
+        assert!(touched > 0, "the card has a painted outline");
+    }
 }
 
 #[test]
@@ -898,5 +1036,34 @@ fn exposed_hosted_panes_reuse_the_frame_until_its_pixels_change() {
     assert!(
         !app.paint_if_needed(),
         "an exposure can blit those pixels again"
+    );
+}
+
+#[test]
+fn custom_grouping_hides_hosted_panes_until_the_form_closes() {
+    let mut l = Layout::default_layout();
+    assert!(l.replace("album-art", &slot(PEAK)));
+    let mut a = hosting(l);
+    assert!(
+        dui_calls()
+            .iter()
+            .any(|c| c.starts_with("dui_place 1") && c.contains(" 1 []"))
+    );
+    fake::with(|h| h.calls.clear());
+    a.set_grouping(crate::playlist::view::Grouping::Custom);
+    a.paint();
+    a.dui_sync();
+    assert!(
+        dui_calls()
+            .iter()
+            .any(|c| c.starts_with("dui_place 1") && c.contains(" 0 []"))
+    );
+    a.key_down(0x1b, Mods::NONE);
+    a.paint();
+    a.dui_sync();
+    assert!(
+        dui_calls()
+            .iter()
+            .any(|c| c.starts_with("dui_place 1") && c.contains(" 1 []"))
     );
 }

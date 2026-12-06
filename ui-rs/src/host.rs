@@ -46,6 +46,7 @@ unsafe extern "C" {
     fn mdp_host_pl_group_text(index: i32, script: *const c_char, buf: *mut c_char, cap: i32)
     -> i32;
     fn mdp_host_pl_selection(first: i32, buf: *mut u8, cap: i32, selected: *mut u8) -> i32;
+    fn mdp_host_pl_selection_mask(words: *mut u64, cap: i32) -> i32;
     fn mdp_host_pl_select(index: i32);
     // Select a range and focus one item of it (D-052).
     fn mdp_host_pl_select_range(first: i32, count: i32, focus: i32);
@@ -194,6 +195,7 @@ unsafe extern "C" {
     );
     fn mdp_host_dui_destroy(handle: u32);
     fn mdp_host_dui_destroy_all();
+    fn mdp_host_shutdown();
     fn mdp_host_dui_theme(
         text: u32,
         back: u32,
@@ -201,8 +203,9 @@ unsafe extern "C" {
         selection: u32,
         dark: i32,
         font_px: i32,
-    );
-    fn mdp_host_dui_edit_mode(on: i32);
+        compact_font_px: i32,
+    ) -> i32;
+    fn mdp_host_dui_edit_mode(on: i32) -> i32;
     fn mdp_host_dui_opaque(on: i32);
     fn mdp_host_dui_owns(wnd: usize) -> i32;
     fn mdp_host_vis_pcm(out: *mut f32, cap: i32, source: i32, info: *mut RawVisPcm) -> i32;
@@ -324,9 +327,11 @@ pub struct CtxRow {
 /// The active playlist's album groups, as `pl_groups` found them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Groups {
-    /// The first item of each group, ascending (empty for an empty playlist), and for each whether
-    /// its key formatted empty, which the view draws no header for (D-060).
-    Ready(Vec<usize>, Vec<bool>),
+    /// The first item of each run, ascending (empty for an empty playlist), and for each the
+    /// shim's bits (`playlist::rows::RUN_*`): its group key formatted empty, which the view draws
+    /// no header for (D-060), and with a subgroup script whether it only continues the group
+    /// before it and whether its subgroup key is empty (D-190).
+    Ready(Vec<usize>, Vec<u8>),
     /// Being built off the main thread: `EV_GROUPS` says when to ask again.
     Pending,
     /// No groups: the script does not work, the build failed, or the answer made no sense.
@@ -540,13 +545,39 @@ pub fn dui_destroy_all() {
     unsafe { mdp_host_dui_destroy_all() }
 }
 
-/// Colours as 0xRRGGBB.
-pub fn dui_theme(text: u32, back: u32, highlight: u32, selection: u32, dark: bool, font_px: i32) {
-    unsafe { mdp_host_dui_theme(text, back, highlight, selection, dark as i32, font_px) }
+pub fn shutdown() {
+    unsafe { mdp_host_shutdown() }
 }
 
-pub fn dui_edit_mode(on: bool) {
-    unsafe { mdp_host_dui_edit_mode(on as i32) }
+/// Colours as 0xRRGGBB.
+/// The palette and type sizes foobar2000 can report to Default UI elements.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DuiTheme {
+    pub text: u32,
+    pub back: u32,
+    pub highlight: u32,
+    pub selection: u32,
+    pub dark: bool,
+    pub font_px: i32,
+    pub compact_font_px: i32,
+}
+
+pub fn dui_theme(t: DuiTheme) -> bool {
+    unsafe {
+        mdp_host_dui_theme(
+            t.text,
+            t.back,
+            t.highlight,
+            t.selection,
+            t.dark as i32,
+            t.font_px,
+            t.compact_font_px,
+        ) != 0
+    }
+}
+
+pub fn dui_edit_mode(on: bool) -> bool {
+    unsafe { mdp_host_dui_edit_mode(on as i32) != 0 }
 }
 
 /// Whether every hosted element's window is made opaque to the compositor (D-057).
@@ -804,7 +835,8 @@ pub fn split_cells(buf: &[u8], n: i32, count: usize) -> Option<Vec<String>> {
 }
 
 /// The active playlist's album groups by `script` (D-018): asks the count, then the starts and
-/// which of them have an empty key (D-060).
+/// which of them have an empty key (D-060). `script` may hold a subgroup script after one
+/// `MDP_GROUP_SEP` byte (D-190): the starts are then the subgroups'.
 pub fn pl_groups(script: &CStr) -> Groups {
     let g = unsafe {
         mdp_host_pl_groups(
@@ -841,7 +873,7 @@ pub fn pl_groups(script: &CStr) -> Groups {
         .map(|s| usize::try_from(s).ok())
         .collect::<Option<Vec<usize>>>()
     {
-        Some(starts) => Groups::Ready(starts, blank.into_iter().map(|b| b != 0).collect()),
+        Some(starts) => Groups::Ready(starts, blank),
         None => Groups::Off,
     }
 }
@@ -893,6 +925,15 @@ pub fn pl_selection(first: usize, count: usize) -> Option<(usize, Vec<bool>, boo
         selected == 1,
     ))
 }
+/// A bulk snapshot for folded ranges. An item count change invalidates the snapshot.
+pub fn pl_selection_mask(count: usize) -> Option<Vec<u64>> {
+    let expected = i32::try_from(count).ok()?;
+    let mut words = vec![0; count.div_ceil(64)];
+    let cap = i32::try_from(words.len()).ok()?;
+    let actual = unsafe { mdp_host_pl_selection_mask(words.as_mut_ptr(), cap) };
+    (actual == expected).then_some(words)
+}
+
 /// Selects item `index` alone, focuses it and makes foobar2000 show it.
 pub fn pl_select(index: usize) {
     if let Ok(i) = i32::try_from(index) {
@@ -1837,6 +1878,9 @@ pub mod fake {
         pub dui_fails: Vec<String>,
         /// The hosted instances the fake holds: handle and GUID.
         pub dui_live: Vec<(u32, String)>,
+        pub on_dui_theme: Option<fn()>,
+        pub fail_dui_theme_once: bool,
+        pub fail_dui_edit_once: bool,
         /// The elements' saved settings: GUID, instance, bytes (D-102).
         pub dui_configs: Vec<(String, u32, Vec<u8>)>,
         /// What each live instance holds now, as the shim's elements do (D-106): handle,
@@ -2276,22 +2320,45 @@ pub mod fake {
         let Some(script) = (unsafe { text_of(script) }).filter(|s| !s.is_empty()) else {
             return -1;
         };
-        let answer: Result<Vec<(i32, bool)>, i32> = with(|h| {
+        let answer: Result<Vec<(i32, u8)>, i32> = with(|h| {
             h.pl_group_script = script.clone();
             if h.pl_groups_pending {
                 return Err(-2);
             }
             if let Some(raw) = &h.pl_groups_raw {
-                return Ok(raw.iter().map(|s| (*s, false)).collect());
+                return Ok(raw.iter().map(|s| (*s, 0)).collect());
             }
-            let keys = match h.pl_group_keys.get(&script) {
+            // The shim's two levels (D-190): the group script, then the subgroup's after the
+            // separator; a subgroup script with no keys here formats empty for every item.
+            let (top, sub) = match script.split_once('\u{1f}') {
+                Some((t, s)) => (t.to_string(), Some(s.to_string())),
+                None => (script.clone(), None),
+            };
+            let keys = match h.pl_group_keys.get(&top) {
                 Some(k) => k,
                 None => h.pl_keys.as_ref().ok_or(-1)?,
             };
+            let none = Vec::new();
+            let subs = sub
+                .as_ref()
+                .map(|s| h.pl_group_keys.get(s).unwrap_or(&none));
             let key = |i: usize| keys.get(i).map_or("", String::as_str);
+            let subkey = |i: usize| subs.and_then(|v| v.get(i)).map_or("", String::as_str);
             Ok((0..h.pl.len())
-                .filter(|i| *i == 0 || key(*i) != key(i - 1))
-                .map(|i| (i as i32, key(i).is_empty()))
+                .filter_map(|i| {
+                    let top = i == 0 || key(i) != key(i - 1);
+                    if !top && !(subs.is_some() && subkey(i) != subkey(i - 1)) {
+                        return None;
+                    }
+                    let mut f = u8::from(key(i).is_empty());
+                    if !top {
+                        f |= 2;
+                    }
+                    if subs.is_some() && subkey(i).is_empty() {
+                        f |= 4;
+                    }
+                    Some((i as i32, f))
+                })
                 .collect())
         });
         let v = match answer {
@@ -2306,7 +2373,7 @@ pub mod fake {
                         starts.add(k).write(*s);
                     }
                     if !blank.is_null() {
-                        blank.add(k).write(u8::from(*b));
+                        blank.add(k).write(*b);
                     }
                 }
             }
@@ -2431,6 +2498,23 @@ pub mod fake {
                 let on = h.pl_selected.get(first + i).copied().unwrap_or(false);
                 // SAFETY: the caller passes a writable buffer of `cap` bytes.
                 unsafe { buf.add(i).write(u8::from(on)) };
+            }
+            h.pl.len() as i32
+        })
+    }
+    pub unsafe fn mdp_host_pl_selection_mask(words: *mut u64, cap: i32) -> i32 {
+        with(|h| {
+            h.calls.push("pl_sel_mask".into());
+            if h.pl_sel_fails {
+                return -1;
+            }
+            let cap = usize::try_from(cap).unwrap_or(0);
+            if cap >= h.pl.len().div_ceil(64) {
+                let mask = unsafe { std::slice::from_raw_parts_mut(words, cap) };
+                mask.fill(0);
+                for (i, &selected) in h.pl_selected.iter().take(h.pl.len()).enumerate() {
+                    mask[i / 64] |= u64::from(selected) << (i % 64);
+                }
             }
             h.pl.len() as i32
         })
@@ -3617,6 +3701,9 @@ pub mod fake {
             }
         });
     }
+    pub unsafe fn mdp_host_shutdown() {
+        with(|h| h.calls.push("shutdown".to_string()));
+    }
     pub unsafe fn mdp_host_dui_theme(
         text: u32,
         back: u32,
@@ -3624,15 +3711,27 @@ pub mod fake {
         selection: u32,
         dark: i32,
         font_px: i32,
-    ) {
-        with(|h| {
+        compact_font_px: i32,
+    ) -> i32 {
+        let (callback, failed) = with(|h| {
             h.calls.push(format!(
-                "dui_theme {text:06x} {back:06x} {highlight:06x} {selection:06x} {dark} {font_px}"
-            ))
+                "dui_theme {text:06x} {back:06x} {highlight:06x} {selection:06x} {dark} {font_px} {compact_font_px}"
+            ));
+            (
+                h.on_dui_theme.take(),
+                std::mem::take(&mut h.fail_dui_theme_once),
+            )
         });
+        if let Some(callback) = callback {
+            callback();
+        }
+        i32::from(!failed)
     }
-    pub unsafe fn mdp_host_dui_edit_mode(on: i32) {
-        with(|h| h.calls.push(format!("dui_edit {on}")));
+    pub unsafe fn mdp_host_dui_edit_mode(on: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("dui_edit {on}"));
+            i32::from(!std::mem::take(&mut h.fail_dui_edit_once))
+        })
     }
     pub unsafe fn mdp_host_dui_opaque(on: i32) {
         with(|h| h.calls.push(format!("dui_opaque {on}")));

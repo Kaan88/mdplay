@@ -31,6 +31,8 @@ struct Inbox {
     samples: Vec<f32>,
     pieces: Vec<Piece>,
     cfg: Option<Config>,
+    discard_columns: bool,
+    generation: u64,
     silence: bool,
     quit: bool,
     out: Output,
@@ -64,20 +66,23 @@ enum Run {
 
 pub struct Worker {
     run: Run,
+    cfg: Config,
 }
 
 impl Worker {
     /// A worker whose thread starts at the first piece.
     pub fn new(cfg: Config) -> Worker {
         Worker {
-            run: Run::Idle(cfg),
+            run: Run::Idle(cfg.clone()),
+            cfg,
         }
     }
 
     /// The engine run inline, on the caller's thread.
     pub fn inline(cfg: Config) -> Worker {
         Worker {
-            run: Run::Inline(Box::new(Engine::new(cfg))),
+            run: Run::Inline(Box::new(Engine::new(cfg.clone()))),
+            cfg,
         }
     }
 
@@ -117,11 +122,32 @@ impl Worker {
 
     /// A new configuration, applied before the next piece.
     pub fn set_config(&mut self, cfg: Config) {
+        // Even with an unchanged grid, avoid queuing redundant work and waking the worker.
+        if self.cfg == cfg {
+            return;
+        }
+        let grid_changed =
+            (self.cfg.lo_hz, self.cfg.hi_hz, self.cfg.rows) != (cfg.lo_hz, cfg.hi_hz, cfg.rows);
+        self.cfg = cfg.clone();
         match &mut self.run {
             Run::Idle(c) => *c = cfg,
-            Run::Inline(e) => e.set_config(cfg),
+            Run::Inline(e) => {
+                if grid_changed {
+                    let mut discarded = Vec::new();
+                    e.take_columns(&mut discarded);
+                }
+                e.set_config(cfg);
+            }
             Run::Thread { shared, .. } => {
-                shared.lock().cfg = Some(cfg);
+                let mut ib = shared.lock();
+                if grid_changed {
+                    ib.generation = ib.generation.wrapping_add(1);
+                    ib.out.columns.clear();
+                    ib.fresh = false;
+                    ib.discard_columns = true;
+                }
+                ib.cfg = Some(cfg);
+                drop(ib);
                 shared.wake.notify_one();
             }
         }
@@ -250,7 +276,7 @@ fn run(s: &Shared) {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut columns: Vec<u8> = Vec::new();
     loop {
-        let (cfg, silence) = {
+        let (cfg, silence, generation, discard_columns) = {
             let mut ib = s.lock();
             while !ib.quit && ib.pieces.is_empty() && ib.cfg.is_none() && !ib.silence {
                 ib = s.wake.wait(ib).unwrap_or_else(|e| e.into_inner());
@@ -260,9 +286,17 @@ fn run(s: &Shared) {
             }
             std::mem::swap(&mut samples, &mut ib.samples);
             std::mem::swap(&mut pieces, &mut ib.pieces);
-            (ib.cfg.take(), std::mem::take(&mut ib.silence))
+            (
+                ib.cfg.take(),
+                std::mem::take(&mut ib.silence),
+                ib.generation,
+                std::mem::take(&mut ib.discard_columns),
+            )
         };
         if let Some(c) = cfg {
+            if discard_columns {
+                engine.take_columns(&mut columns);
+            }
             engine.set_config(c);
         }
         if silence {
@@ -278,6 +312,10 @@ fn run(s: &Shared) {
         pieces.clear();
         engine.take_columns(&mut columns);
         let mut ib = s.lock();
+        if generation != ib.generation {
+            columns.clear();
+            continue;
+        }
         copy_into(&mut ib.out, engine.output());
         let rows = ib.out.rows;
         let pending = &mut ib.out.columns;

@@ -27,10 +27,12 @@ use std::ffi::{CStr, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn guard<R: Default>(what: &str, f: impl FnOnce() -> R) -> R {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
+    let result = catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
         host::log(&format!("mdplay: panic in {what}"));
         R::default()
-    })
+    });
+    win::finish_deferred_shutdown();
+    result
 }
 
 pub type HookProc = unsafe extern "system" fn(
@@ -47,8 +49,8 @@ pub extern "C" fn mdp_ui_init(hook: Option<HookProc>, _flags: u32) -> *mut c_voi
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn mdp_ui_ready() {
-    guard("ready", win::ready)
+pub extern "C" fn mdp_ui_ready() -> i32 {
+    i32::from(guard("ready", win::ready))
 }
 
 #[unsafe(no_mangle)]

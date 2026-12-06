@@ -109,7 +109,7 @@ impl App {
     /// the whole window, the title bar with it: while it is open nothing is the caption, as an
     /// owner window is not while its dialog is up.
     fn popup_covers(&self, x: f32, y: f32) -> bool {
-        if self.look_form.is_some() {
+        if self.modal_form_open() {
             return true;
         }
         let over = |c: &ctxmenu::Cascade| {
@@ -128,6 +128,11 @@ impl App {
                 self.dirty = true;
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn caption_is_maximized(&self) -> bool {
+        self.maximized
     }
 
     /// A caption button was clicked: Windows is asked to do what it says.

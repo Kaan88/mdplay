@@ -8,7 +8,9 @@
 // check of their own. The art queue's newest-first order, its 16-job cap, the results table's
 // take-once rule and the id wrap each have one too.
 #include <cmath>
+#include <chrono>
 #include <limits>
+#define MDPLAY_TAP_TEST_HOOK
 #include "pure.h"
 #include "drag_origin.h"
 #include "status_totals.h"
@@ -138,6 +140,41 @@ static void check_group_blanks() {
     CHECK((blank == std::vector<uint8_t>{1, 0, 0}));
     group_blanks(nullptr, 0, starts, blank);
     CHECK((blank == std::vector<uint8_t>{0, 0, 0}));
+}
+
+static void check_group_levels() {
+    std::vector<int32_t> starts;
+    std::vector<uint8_t> flags;
+    // One level: exactly group_starts and group_blanks, no other bit.
+    const uint64_t keys[6] = {0, 0, 9, 9, 9, 4};
+    group_levels(keys, nullptr, 6, starts, flags);
+    std::vector<int32_t> s1;
+    std::vector<uint8_t> b1;
+    group_starts(keys, 6, s1);
+    group_blanks(keys, 6, s1, b1);
+    CHECK(starts == s1);
+    CHECK(flags == b1);
+
+    // Two levels: an artist (7) with two albums (1, 2), the second in two runs of a blank and a
+    // named subkey; then another artist whose first album has the same subkey as the one before.
+    const uint64_t top[7] = {7, 7, 7, 7, 7, 8, 8};
+    const uint64_t sub[7] = {1, 1, 2, 0, 0, 0, 3};
+    group_levels(top, sub, 7, starts, flags);
+    CHECK((starts == std::vector<int32_t>{0, 2, 3, 5, 6}));
+    CHECK((flags == std::vector<uint8_t>{0, k_group_sub_only,
+        static_cast<uint8_t>(k_group_sub_only | k_group_sub_blank), k_group_sub_blank,
+        k_group_sub_only}));
+
+    // A blank group key with a named subkey keeps both facts.
+    const uint64_t t2[2] = {0, 0};
+    const uint64_t u2[2] = {5, 6};
+    group_levels(t2, u2, 2, starts, flags);
+    CHECK((starts == std::vector<int32_t>{0, 1}));
+    CHECK((flags == std::vector<uint8_t>{k_group_blank,
+        static_cast<uint8_t>(k_group_blank | k_group_sub_only)}));
+
+    group_levels(nullptr, sub, 7, starts, flags);
+    CHECK(starts.empty() && flags.empty());
 }
 
 static void check_group_fsm() {
@@ -1321,6 +1358,31 @@ static void check_vis_plan() {
 // its base by the position, a flush's from the seek the main thread was told of, a track's once a
 // new track was told.
 static void check_tap() {
+    CHECK(tap_playback_context(1, 1, 2));
+    CHECK(!tap_playback_context(2, 1, 2));
+    CHECK(!tap_playback_context(0, 1, 2));
+    CHECK(!tap_playback_context(3, 1, 2));
+    auto identity = std::make_shared<int>(7);
+    std::weak_ptr<int> weak = identity;
+    tap_head held;
+    tap_hold_track(held, identity);
+    held.rate = 1000;
+    held.channels = 1;
+    tap_ring queue;
+    queue.provision(4, 4);
+    const float one = 1.0f;
+    const float pair[] = {one, one};
+    CHECK(queue.write(pair, 2, held));
+    held = {};
+    identity.reset();
+    CHECK(!weak.expired());
+    const auto* item = queue.front();
+    if (item) queue.take(*item, 0, 1);
+    CHECK(!weak.expired());
+    item = queue.front();
+    if (item) queue.take(*item, 1, 1);
+    CHECK(weak.expired());
+
     // Bit for bit: the input after a write is the input before, every bit of every double,
     // NaN and infinities and negative zero included.
     std::vector<double> in = {0.5, -0.25, std::nan(""), -0.0, std::numeric_limits<double>::infinity(),
@@ -1397,6 +1459,30 @@ static tap_action tap_route(const tap_clock& c, const tap_head& h, uintptr_t tra
 }
 
 static void check_tap_regressions() {
+    std::atomic<uint32_t> epochs{UINT32_MAX - 1};
+    CHECK(tap_next_epoch(epochs) == UINT32_MAX);
+    CHECK(tap_next_epoch(epochs) == 1);
+    tap_clock wrap_clock;
+    wrap_clock.have = true;
+    wrap_clock.epoch = UINT32_MAX - 1;
+    wrap_clock.tracks = 1;
+    tap_head wrap_head;
+    wrap_head.track = 10;
+    wrap_head.epoch = UINT32_MAX;
+    CHECK(tap_route(wrap_clock, wrap_head, 10, 1, 1, 1) == tap_action::discard);
+    wrap_head.epoch = 1;
+    wrap_head.reason = k_tap_flush;
+    CHECK(tap_route(wrap_clock, wrap_head, 10, 1, 1, 1) == tap_action::anchor);
+
+    bool keep = true;
+    bool released = false;
+    tap_select_after(-1, keep, [&] { released = true; });
+    CHECK(released && !keep);
+    keep = true;
+    released = false;
+    tap_select_after(1, keep, [&] { released = true; });
+    CHECK(!released && !keep);
+
     // A seek must get past the unheard suffix of a partially read chunk from the old run.
     tap_clock clock;
     tap_head old;
@@ -1660,16 +1746,21 @@ static void check_tap_analysis_handoff() {
 
 static void check_tap_racing_seeks_and_stale_front() {
     tap_seek_sequence seeks;
-    seeks.notify(1000);
+    seeks.notify(1000, 10);
     CHECK(seeks.direct(0, 1));
-    seeks.notify(1010);
+    seeks.notify(1010, 11);
+    CHECK(!seeks.newer_than_notification(11));
+    CHECK(seeks.newer_than_notification(12));
+    CHECK(!seeks.newer_than_notification(10));
     CHECK(!seeks.direct(0, 2) && !seeks.direct(1, 2));
     double base = 0;
     CHECK(!seeks.confirmed(1020, 7.0, 0.0, 7.0, base));
     CHECK(!seeks.confirmed(1070, 20.125, 0.125, 7.0, base));
     CHECK(seeks.confirmed(1090, 7.100, 0.125, 7.0, base) && base == 7.0);
-    seeks.notify(2000);
+    seeks.notify(2000, UINT32_MAX);
     CHECK(seeks.direct(2, 3));
+    CHECK(seeks.newer_than_notification(1));
+    CHECK(!seeks.newer_than_notification(UINT32_MAX));
 
     tap_head front;
     front.epoch = 10;
@@ -1722,9 +1813,9 @@ static void check_tap_pcm_limit() {
     for (unsigned i = 0; i < 108; ++i)
         CHECK(capture.write(capture.ticket(), chunk.data(), frames, wide));
     CHECK(!capture.write(capture.ticket(), chunk.data(), frames, wide));
-    CHECK(capture.capacity_limited() && capture.sample_capacity() <= k_tap_pcm_limit);
+    CHECK(!capture.capacity_limited() && capture.sample_capacity() <= k_tap_pcm_limit); // D-240: spill is transient
     while (const auto* front = capture.front()) capture.take(*front, 0, front->frames);
-    CHECK(!capture.write(capture.ticket(), chunk.data(), frames, wide));
+    CHECK(capture.write(capture.ticket(), chunk.data(), frames, wide)); // D-240: same-run recovery
     ++wide.epoch;
     CHECK(capture.write(capture.ticket(), chunk.data(), frames, wide) && !capture.capacity_limited());
 }
@@ -1747,6 +1838,23 @@ static void check_tap_learns_buffer_depth() {
         }
         CHECK(chunks == 25 && capture.sample_capacity() == 252000);
     }
+}
+
+static void check_tap_spill_recovers_without_new_epoch() {
+    tap_capture capture;
+    capture.start(5);
+    tap_head h;
+    h.rate = 192000;
+    h.channels = 8;
+    const uint32_t frames = h.rate / 10;
+    std::vector<float> samples(size_t(frames) * h.channels, 0.25f);
+    for (unsigned i = 0; i < 108; ++i)
+        CHECK(capture.write(capture.ticket(), samples.data(), frames, h));
+    CHECK(!capture.write(capture.ticket(), samples.data(), frames, h));
+    CHECK(!capture.capacity_limited() && capture.sample_capacity() <= k_tap_pcm_limit);
+    while (const auto* front = capture.front()) capture.take(*front, 0, front->frames);
+    CHECK(capture.write(capture.ticket(), samples.data(), frames, h));
+    CHECK(!capture.capacity_limited());
 }
 
 static void check_tap_stop_during_write() {
@@ -1778,6 +1886,50 @@ static void check_tap_stop_during_write() {
     writer.join();
     reader.join();
     CHECK(written.load() && capture.sample_capacity() == 0 && capture.front() == nullptr);
+}
+
+static std::atomic<bool> tap_stop_entered{false}, tap_writer_published{false}, tap_notify_allowed{false};
+static void tap_test_stop_hook() {
+    tap_stop_entered.store(true, std::memory_order_release);
+    while (!tap_writer_published.load(std::memory_order_acquire)) std::this_thread::yield();
+}
+static void tap_test_notify_hook() {
+    tap_writer_published.store(true, std::memory_order_release);
+    while (!tap_notify_allowed.load(std::memory_order_acquire)) std::this_thread::yield();
+}
+static void check_tap_stop_waits_for_writer_notification() {
+    tap_capture capture;
+    capture.start(1);
+    std::atomic<bool> copying{false}, finish{false}, stopped{false};
+    struct delayed {
+        std::atomic<bool>& copying;
+        std::atomic<bool>& finish;
+        operator float() const {
+            copying.store(true, std::memory_order_release);
+            while (!finish.load(std::memory_order_acquire)) std::this_thread::yield();
+            throw 1;
+        }
+    } sample{copying, finish};
+    tap_head h;
+    h.rate = 44100;
+    h.channels = 1;
+    tap_test_stop_before_wait = tap_test_stop_hook;
+    tap_test_before_notify = tap_test_notify_hook;
+    std::thread writer([&] { try { capture.write(capture.ticket(), &sample, 1, h); } catch (...) {} });
+    while (!copying.load(std::memory_order_acquire)) std::this_thread::yield();
+    std::thread stopper([&] { capture.stop(); stopped.store(true, std::memory_order_release); });
+    while (!tap_stop_entered.load(std::memory_order_acquire)) std::this_thread::yield();
+    finish.store(true, std::memory_order_release);
+    while (!tap_writer_published.load(std::memory_order_acquire)) std::this_thread::yield();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    while (!stopped.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < until)
+        std::this_thread::yield();
+    CHECK(!stopped.load(std::memory_order_acquire));
+    tap_notify_allowed.store(true, std::memory_order_release);
+    writer.join();
+    stopper.join();
+    tap_test_stop_before_wait = nullptr;
+    tap_test_before_notify = nullptr;
 }
 
 // ---- editing the playlist (D-085) ----
@@ -2206,6 +2358,7 @@ int main() {
     check_pack_row();
     check_group_starts();
     check_group_blanks();
+    check_group_levels();
     check_is_identity();
     check_group_fsm();
     check_ctx_flags();
@@ -2235,7 +2388,9 @@ int main() {
     check_tap_racing_seeks_and_stale_front();
     check_tap_pcm_limit();
     check_tap_learns_buffer_depth();
+    check_tap_spill_recovers_without_new_epoch();
     check_tap_stop_during_write();
+    check_tap_stop_waits_for_writer_notification();
     check_mm_order();
     check_art();
     check_art_kinds();

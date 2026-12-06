@@ -37,6 +37,99 @@ fn cfg() -> Config {
     }
 }
 
+fn wait_for_pending_columns(shared: &Shared, timeout: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    while shared.lock().out.columns.is_empty() && start.elapsed() < timeout {
+        std::thread::yield_now();
+    }
+    !shared.lock().out.columns.is_empty()
+}
+
+#[test]
+fn waiting_for_columns_ignores_initial_config_publication() {
+    let shared = Arc::new(Shared {
+        inbox: Mutex::new(Inbox {
+            fresh: true,
+            ..Inbox::default()
+        }),
+        wake: Condvar::new(),
+    });
+    assert!(!wait_for_pending_columns(
+        &shared,
+        std::time::Duration::ZERO
+    ));
+    shared.lock().out.columns.push(1);
+    assert!(wait_for_pending_columns(&shared, std::time::Duration::ZERO));
+}
+
+#[test]
+fn unchanged_configuration_preserves_pending_spectrogram_columns() {
+    let s = signal::sine(48_000, 0.5, 1000.0, -20.0, 2);
+    for threaded in [false, true] {
+        let mut w = if threaded {
+            Worker::new(cfg())
+        } else {
+            Worker::inline(cfg())
+        };
+        w.push(piece(s.len()), &s);
+        if let Run::Thread { shared, .. } = &w.run {
+            assert!(wait_for_pending_columns(
+                shared,
+                std::time::Duration::from_secs(5)
+            ));
+        }
+        w.set_config(cfg());
+        let (mut out, mut columns) = (Output::default(), Vec::new());
+        assert!(w.take(&mut out, &mut columns));
+        assert!(!columns.is_empty(), "threaded={threaded}");
+    }
+}
+
+#[test]
+fn changing_fft_preserves_columns_on_the_same_frequency_grid() {
+    let s = signal::sine(48_000, 0.5, 1000.0, -20.0, 2);
+    for threaded in [false, true] {
+        let mut w = if threaded {
+            Worker::new(cfg())
+        } else {
+            Worker::inline(cfg())
+        };
+        w.push(piece(s.len()), &s);
+        let generation = if let Run::Thread { shared, .. } = &w.run {
+            assert!(wait_for_pending_columns(
+                shared,
+                std::time::Duration::from_secs(5)
+            ));
+            Some(shared.lock().generation)
+        } else {
+            None
+        };
+        let mut changed = cfg();
+        changed.fft *= 2;
+        w.set_config(changed);
+        if let Run::Thread { shared, .. } = &w.run {
+            assert_eq!(Some(shared.lock().generation), generation);
+        }
+        let (mut out, mut columns) = (Output::default(), Vec::new());
+        assert!(w.take(&mut out, &mut columns));
+        assert!(!columns.is_empty(), "threaded={threaded}");
+    }
+}
+
+#[test]
+fn changing_frequency_discards_untaken_columns_without_resetting_the_meter() {
+    let s = signal::sine(48_000, 1.0, 1000.0, -20.0, 2);
+    let mut w = Worker::inline(cfg());
+    w.push(piece(s.len()), &s);
+    let mut c = cfg();
+    c.lo_hz = 100.0;
+    w.set_config(c);
+    let (mut out, mut cols) = (Output::default(), Vec::new());
+    w.take(&mut out, &mut cols);
+    assert!(cols.is_empty());
+    assert!(out.meter.integrated.is_some());
+}
+
 /// Takes until the worker has caught up with `analyses`, for up to 5 s.
 fn settle(w: &mut Worker, out: &mut Output, cols: &mut Vec<u8>, analyses: u64) {
     let t = std::time::Instant::now();

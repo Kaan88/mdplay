@@ -95,7 +95,7 @@ jobs:
       - name: First-frame trace assertions
         shell: pwsh
         run: ./tests/first-frame-traces.ps1
-      - name: The shim's pure test (pure_test.cpp, not part of the DLL)
+      - name: Shim tests
         shell: pwsh
         run: ./scripts/test-shim.ps1
       - uses: actions/upload-artifact@v7

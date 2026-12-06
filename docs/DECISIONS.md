@@ -4189,6 +4189,317 @@ and reports failures. A cached read-only value can outlive a change on disk.
 Capture each distinct handle once, keeping the first occurrence, so the
 editor count and the updater see the same targets.
 
+## D-235. Start partial paints at the neutral shadow multiplier
+
+**2026-12-06.** Extends D-171. Set the toolkit shadow multiplier to 1 before
+choosing a full or partial paint. The borrowed multiplier is still restored on
+exit. A partial visualizer paint must not inherit another caller's multiplier.
+Would change if the toolkit makes the multiplier local to each painter.
+
+## D-236. Preserve an unchanged host playlist name
+
+**2026-12-06.** Extends D-157. Compare the field with the host's exact name
+before trimming a proposed rename. Undo can restore host-supplied surrounding
+whitespace, and accepting that value must not queue a different name. New names
+still use the trimmed value. Would change if host names were normalized on input.
+
+## D-237. Use the same text backend for the warm-up worker
+
+**2026-12-06.** Extends D-046. The short-lived worker selects Swash explicitly,
+as the main painter does, so its graphics object remains consistent if it ever
+draws glyphs. The worker owns its own graphics object and is joined at window
+destruction. Would change if mdplay deliberately changes its text backend.
+
+## D-238. Retain a scrollbar cancellation through re-entry
+
+**2026-12-06.** Extends D-174. If focus or capture is lost while a host call
+holds the app borrow, latch the cancellation until the next successful app
+borrow, before applying that operation. This prevents a queued repeat from
+paging after the press was lost. The latch is window-thread local and cleared
+on destruction. Would change if host calls could no longer re-enter the window.
+
+## D-239. Record only successfully armed deadline timers
+
+**2026-12-06.** Extends D-172. A deadline is recorded after `SetTimer` succeeds;
+on failure, clear the record and kill any previously armed timer. A later sync
+can retry instead of treating the failed deadline as already installed. Would
+change if timer registration became infallible.
+
+## D-240. Distinguish a tap spill from an unsupported buffer
+
+**2026-12-06.** Refines D-167. A format whose requested buffer exceeds the
+64 MiB PCM cap remains limited until a suitable run or format can be tried.
+A spill that temporarily fills the cap drops a chunk and retries after the
+reader drains it, without waiting for a new run. The original cap test keeps
+its limit, refusal and recovery assertions on an intrinsically oversized
+format; a separate spill test checks same-run recovery. Would change if a
+bounded queue could reserve spill space without dropping audio.
+
+## D-241. Keep tap instances passive without a playback context
+
+**2026-12-06.** Extends D-166. Only the SDK's explicit playback context may
+claim the shared tap writer. Converter instances and legacy instances with no
+context pass audio through without capturing it. This avoids allowing a
+Converter to seize the single writer, but means an unflagged host cannot use
+the tap. Would change if the SDK exposed an equally reliable playback identity
+for legacy instantiation.
+
+## D-242. Release a retained stream when a paused reader switches source
+
+**2026-12-06.** Refines D-170. A visible Before-DSP pane can close its reader
+after settling while paused and retain the core backlog. Selecting After DSP
+then releases that retained stream; an actively reading pane keeps it. Track
+the reader's open state on the main thread, independently of pane visibility.
+Would change if retaining the stopped reader's backlog were needed for an
+After-DSP resume.
+
+## D-243. Restore the spill-cap regression fixture
+
+**2026-12-06.** Refines D-240. Keep the original 5-second, 108-write spill
+fixture and its drain and new-run recovery. Its old expectations latched the
+limit after the refused 109th write and refused another write after draining;
+D-240 deliberately reverses those two expectations so a transient spill can
+recover in the same run. The intrinsic oversize check remains unchanged.
+Would change if spill pressure became a persistent format limit again.
+
+## D-244. Retry the tray fallback and wait on a hide attempt
+
+**2026-12-06.** Refines D-152 and D-155. A native icon failure falls back to
+the accent image unless the shell timed out. A hide waits up to one second for
+its current creation attempt, including an immediate retry after Explorer
+restarts; polling a completed attempt first uses no wait budget. The combined
+native failure and fallback can still exceed one second on the maker thread.
+Would change if the toolkit exposed one deadline across both attempts.
+
+## D-245. Reject an already-published flush during a seek burst
+
+**2026-12-06.** Extends D-169. At each seek notification the main thread
+snapshots the tap's published flush generation. Burst confirmation requires a
+later flush as well as a matching output clock, so an earlier flush cannot be
+mistaken for the latest seek. If the matching flush was published before the
+notification, the ambiguous run stays on the core stream until a later boundary.
+Thirty testbed seeks, including twenty intervals under 250 ms, all notified
+before their flush, but do not establish an SDK ordering guarantee. Would change
+if the SDK exposed a seek-to-flush correlation or a guaranteed ordering.
+
+## D-190. Group playlists at two levels
+
+**2026-12-06.** Group by offers Artist, then album and Album, then disc alongside
+the existing choices. The first puts covers at the album level. The second
+keeps one cover across the album and suppresses the disc header for a single
+disc run. The shim formats both keys from one metadata read and marks run
+starts and blank keys. D-018's worker threshold and D-060's blank headers
+still apply.
+
+## D-191. Give the grouping keys and header labels separate title-format scripts
+
+**2026-12-06.** Custom grouping opens an editor seeded from the current preset
+or the saved custom scripts. Apply writes the draft to the existing view
+configuration. Cancel discards it. Each level can fall back to displaying
+its key, and the subgroup key is optional. Header text and cover identity
+have separate caches when the display script differs from the key or when
+a subgroup's cover depends on both levels.
+
+## D-192. Put a disclosure on each visible group header
+
+**2026-12-06.** A disclosure click toggles a group or subgroup. The header text
+keeps its selection and playback commands. Left and Right act around the
+focused track. Explicit track reveals open enclosing groups. Child folds
+survive closing and opening a parent. Folds last for the current playlist
+structure and grouping keys.
+
+## D-193. Keep folding and title formatting outside playlist paint
+
+**2026-12-06.** Row offsets and art padding change on a fold or a map rebuild.
+The painter uses visible row lookups to skip folded runs. The playlist reads
+selection and formats only visible item ranges and visible headers, with the
+existing cached cover lookup for the playing track. Header-only script edits
+reuse the current grouping map.
+
+## D-194. Discard group ranges on structural playlist events
+
+**2026-12-06.** A playlist switch, reorder, insertion, removal or replacement
+can change what an item index identifies. Discard the old map and its folds
+when the event arrives. A pending rebuild shows flat rows. Metadata-only
+events can keep their ranges while the worker runs.
+
+## D-198. Reject oversized custom scripts as a whole
+
+**2026-12-06.** A script field can hold a draft beyond 400 UTF-8 bytes. The
+editor marks the field and blocks Apply until every script fits. Applying a
+valid draft keeps the existing view format and its current reader limit.
+
+## D-199. Give each collapsed header one keyboard stop and show its selection
+
+**2026-12-06.** Revises D-192. Up, Down, PageUp, PageDown, Home and End follow
+visible tracks and collapsed headers. A collapsed stop represents its first
+track for foobar2000's focus and selection. Page movement still counts display
+rows. Only Show Now Playing auto-expands a fold. Left and Right keep the
+toggled header in view. Any selection in a folded range tints its header, and
+a hidden focused track places its focus ring there. Read the range selection
+when loading visible rows and draw the cached answer.
+
+## D-195. Show flat tracks while an asynchronous metadata regroup runs
+
+**2026-12-06.** Revises D-194. The playlist callback identifies changed
+items but gives no field-specific guarantee for arbitrary key scripts.
+Pending groups show flat tracks so newly formatted text cannot act on old
+header ranges. Restore folds only if the returned map has the same runs.
+
+## D-196. Finish a form’s mouse gesture inside the form
+
+**2026-12-06.** When a left release closes a form, a following Windows
+double-click message belongs to that gesture. Middle and side buttons use
+the same form and edit-menu route. A consumed side press also takes its
+release, keeping Windows from issuing a navigation command for it.
+
+## D-197. Cache folded selection and follow visible playback headers
+
+**2026-12-06.** Refines D-199. Read one packed host selection snapshot when
+a folded header needs it. Reuse it until the selection or playlist structure
+changes, and cache ranges against the current row map. The snapshot also
+identifies a sole selection when every visible row is folded. A visible
+folded header counts as visible for playback follow, without opening the fold.
+
+## D-246. Keep tag edits on visible playlist rows
+
+**2026-12-06.** Extends D-182. F2 captures tags only for a visible focused
+track. If the editor loses its row during a reload, release the captured
+handles and discard the draft before any write.
+
+## D-247. Preserve the viewport and recheck external drops on rebuild
+
+**2026-12-06.** Extends D-195 and D-200. Structural and metadata rebuilds
+save the top track's pixel offset through the flat view. An automatic scroll
+clamp keeps that anchor. A reload also re-evaluates an external drag's marker
+at its last reported position, using the same lookup as the drop itself.
+
+## D-248. Retry a failed folded selection read
+
+**2026-12-06.** Extends D-197. A failed bulk read installs neither a snapshot
+nor answers for folded ranges. The next load that needs the mask asks again.
+
+## D-249. Reveal the focused track before opening its tag editor
+
+**2026-12-06.** Refines D-246. F2 can reveal an existing display row that
+is clipped or off-screen before opening its editor. A track hidden by a fold
+has no display row for the editor. A later reload that hides the editor still
+discards the draft.
+
+## D-210. Style the surround of hosted Default UI elements
+
+**2026-12-06.** The pane's exposed inset uses the same Look page colour that mdplay offers as
+`ui_color_background`. A square pane reserves its existing hairline and an additional
+device pixel of page around the child. Cards use their rounded outer edge and existing
+corner clearance. The Look setting defaults on and reads the WIP's saved
+`hosted-controls off` as an opt-out of the surround. mdplay paints the surround in
+its own window with Win32 child clipping. Elements own their window procedures,
+background, native controls, focus cues and drawing. A component that uses its
+own palette can keep it.
+
+## D-211. Match hosted fonts to the text roles in mdplay
+
+**2026-12-06.** The element callback and foobar2000's UI configuration manager share the Look's
+text, page, accent, selection and dark-mode answers. GDI supplies Segoe UI at
+13 logical px by default, Segoe UI at 12 px for tabs and the status bar, and
+Consolas at 13 px for the console. A change to either device size uses D-057's
+font-change notification cycle. The previous handles stay valid until it completes.
+
+## D-212. Keep a hosted surround opaque under the whole-window backdrop
+
+**2026-12-06.** Refines D-210. The page around a visible, styled hosted element
+is exempt from the Mica and Acrylic key pass so it matches the opaque SDK
+background. Tab strips, the gaps between cards and the antialiased outside
+corners retain their backdrop. Square surrounds snap both edges to device
+pixels, and card clearance follows the inside of the rounded outline.
+
+## D-213. Publish hosted themes on change and keep re-entrant window updates
+
+**2026-12-06.** Look and accent changes publish immediately, as do DPI changes.
+The System accent also follows the DWM colour broadcast. If a host call holds
+the app borrow, the window keeps the latest geometry and colour and coalesces
+system settings refreshes. The next free window sync applies them.
+
+## D-214. Allocate the compact hosted font on first query
+
+**2026-12-06.** Refines D-211. Startup creates the body and console handles.
+The tabs and status bar share one compact handle created on demand. A new DPI
+invalidates the cached font. Queried roles fall back to the available body or
+system font when needed.
+
+## D-215. Carry the startup maximize state into the first caption
+
+**2026-12-06.** Refines D-213. Creating the app takes the current client size
+and DPI from Win32, and takes the maximize state from the most recent `WM_SIZE`
+that arrived before the app existed. The first caption then offers the same
+action as the native window. Revisit if window placement is applied after app
+creation.
+
+## D-216. Hold a snapshot across hosted element notifications
+
+**2026-12-06.** Refines D-211. Take strong references to the target instances
+before calling into components. A notification can pump a shutdown, so check
+that each handle still belongs to the snapshotted instance before notifying it.
+New instances receive the current theme through their creation and query routes.
+Revisit if the SDK makes those notifications non-reentrant.
+
+## D-217. Prepare theme notifications before replacing fonts
+
+**2026-12-06.** Refines D-211. Allocate the notification sequence and the
+snapshots of SDK listeners and hosted elements before installing the new theme.
+An allocation failure leaves the published colours and handles available. Skip
+listeners that unregister during delivery. After delivery, release the previous
+handles. Revisit if the SDK changes how long clients can retain borrowed handles.
+
+## D-218. Finish re-entrant shutdown after releasing the app
+
+**2026-12-06.** Refines D-216. If a hosted callback requests shutdown during
+an app borrow, leave a pending request. A Rust entry point finishes it once
+its handler has returned and the borrow is free. Detach the app before
+destroying children and the window, then release the shim's cached services.
+Revisit if foobar2000 gives the host a separate guaranteed shutdown phase.
+
+## D-219. Acknowledge hosted theme and edit-mode publication
+
+**2026-12-06.** Refines D-213 and D-217. The shim reports whether it committed
+the requested state. It prepares the edit-mode snapshot before changing the
+flag. Rust caches acknowledged values and retries failures on a subsequent
+host sync. Revisit if the shim no longer needs to allocate notification state.
+
+### D-218 follow-up on repeat shutdown and window creation
+
+The completed state lasts until the next initialization. When the host's
+creation hook shuts down before Win32 returns a window handle, initialization
+destroys the returned window and reports cancellation before installing the app.
+
+### D-212 follow-up on modal forms
+
+The whole-window backdrop keys a hidden hosted pane as an ordinary pane. Use
+the same modal-form check for the backdrop and hosted child visibility so that
+opening Custom grouping or Look restores the material through the card.
+
+## D-220. Typed visualizer range endpoints in the Look form
+
+**2026-12-06.** The Look form exposes the frequency, bars and spectrogram range endpoints as text, beside the visualizer menu's presets. Finite values are clamped to the existing saved-setting limits and accepted only when the resulting pair is strictly ordered; the form reports errors and clamping while the last valid settings stay active. The shared form owns text input and undo.
+
+Why: exact ranges are useful without losing the quick presets, and the existing limits keep analysis and drawing within their supported bounds. Would overturn it: a dedicated visualizer settings surface that offers the same input and validation more clearly.
+
+## D-221. Validate range drafts as pairs
+
+**2026-12-06.** Revalidate both displayed endpoints after either changes and save them together; clear their statuses on loading a Look. Why: the displayed values must agree with saved settings. Would overturn it: a form with explicit transactional Apply.
+
+## D-222. Keep spectrogram history aligned with its frequency axis
+
+**2026-12-06.** Frequency changes discard the picture and queued columns, while retaining the loudness meter; level changes recolour the retained picture even at rest. Why: history must not be labelled or coloured using unrelated settings. Would overturn it: retaining enough source data to rebuild old columns accurately.
+
+## D-223. Honour narrow ranges and the spectrogram encoding
+
+**2026-12-06.** Render valid narrow ranges without widening them. Spectrogram settings use -127 to 0 dBFS, and byte zero remains silence; older lower floors are bounded on reading. Bars keep their full floating-point range. Why: scales and hover readouts should describe the signal actually rendered. Would overturn it: a higher-precision spectrogram encoding.
+
+## D-224. Explain unavailable frequencies and draw dense bars
+
+**2026-12-06.** Warn when the whole selected range is above the source's Nyquist frequency and retain at least one device pixel per visible bar. Why: an empty or invisible spectrum needs an explanation or a visible mark. Would overturn it: a display that adapts its range or bar count with explicit user consent.
+
 ## D-225. Measure entry through the first nonempty client paint
 
 **2026-12-06.** Extends D-046 and D-168. With timing enabled, the UI thread records
@@ -4531,3 +4842,31 @@ Against a matched Default UI copy, added private memory stopped / playing / paus
 4.7 / 3.6 / 3.5 MiB on main and 4.4 / 3.6 / 3.6 MiB on the merge. All 288 shot files
 matched main by name and SHA-256. The slowest warm shot was look-colour-150 on both
 builds, at 10.09 ms on main and 7.09 ms on the merge.
+
+## D-229.6. Deliver queued window changes before deferred hosted creation
+
+A first WM_PAINT can call the host hook while the shim is still in init. If that hook
+shuts down the window, mdp_ui_ready reports failure and skips drop registration. The
+shim propagates cancellation. During App construction the borrow covers early playlist
+subscription and the initial snapshot, so a nested shutdown waits for that borrow.
+
+The first paint still draws the parent before hosted readiness. A refused readiness post
+or a busy App requests a later paint. Both the paint and the readiness handler apply
+latched DPI and theme changes before they can instantiate a child. The startup hook
+test failed on an unconditional successful return after shutdown. The fallback test
+failed when paint skipped delivery of window changes: the fake host saw child creation
+and placement before the 150% theme. Both assertions passed with the changes restored.
+
+On the same two-track testbed and normal account, five warm starts per layout and
+build followed an excluded priming start. Main at 4f3ceb5 had only a first-blit timing
+probe. The merge ran its production DLL. Each start checked for competing cargo, rustc
+and foobar2000 processes. The merged trace had to pass first-frame.ps1, and the hosted
+fixture had to expose the native child windows after startup.
+
+| Layout | Main median (range), ms | Merge median (range), ms |
+|---|---:|---:|
+| Plain | 34.56 (33.22–36.12) | 16.09 (15.40–16.21) |
+| Console and Spotify | 35.08 (32.77–53.59) | 14.89 (14.50–15.21) |
+
+The span ends at the first parent blit. Native hosted creation follows that endpoint on
+the merged build.

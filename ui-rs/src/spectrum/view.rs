@@ -52,14 +52,14 @@ pub fn column_w(c: Column) -> f32 {
 const GAP: f32 = 14.0;
 
 /// The pane's geometry for `r` with `count` bars and `col`; None when it is too small to draw.
-pub fn geom(r: Rect, count: usize, col: Column) -> Option<Geom> {
+pub fn geom(r: Rect, _count: usize, col: Column) -> Option<Geom> {
     if r.w <= 0.0 || r.h <= 0.0 {
         return None;
     }
     let c = Rect::new(r.x + 16.0, r.y + 10.0, r.w - 32.0, r.h - 20.0);
     let cw = column_w(col);
     let gap = if cw > 0.0 { GAP } else { 0.0 };
-    if c.w < cw + gap + count.max(1) as f32 || c.h < 30.0 {
+    if c.w < cw + gap + 1.0 || c.h < 30.0 {
         return None;
     }
     let base = c.bottom() - 14.0;
@@ -80,13 +80,28 @@ pub trait View: Sync {
     fn paint(&self, p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin);
     /// The part of the pane a step from `before` to `after` changed, for a frame of it alone;
     /// None for nothing. The whole of its area unless it can say less.
-    fn changed(&self, g: &Geom, before: &Levels, after: &Levels) -> Option<Rect>;
+    fn changed(&self, g: &Geom, before: &Levels, after: &Levels, scale: f32) -> Option<Rect>;
 }
 
 pub struct Bars;
 pub struct Spectrogram;
 pub struct Loudness;
 pub struct Peaks;
+
+/// The horizontal range of one bar, snapped and contained in the plot.
+fn bar_horizontal(g: &Geom, b: usize, count: usize, scale: f32) -> (f32, f32) {
+    let bw = g.plot.w / count as f32;
+    let x = g.plot.x + b as f32 * bw;
+    let pixel = 1.0 / scale;
+    if bw - 2.0 < pixel {
+        let left = (g.plot.x * scale).round();
+        let right = (g.plot.right() * scale).round();
+        let snapped = (x * scale).round().clamp(left, (right - 1.0).max(left));
+        (snapped / scale, pixel)
+    } else {
+        (x + 1.0, bw - 2.0)
+    }
+}
 
 /// The main views, in the menu's order; [`Mode`] names one.
 pub static MAIN_VIEWS: [&dyn View; 2] = [&Bars, &Spectrogram];
@@ -127,7 +142,10 @@ fn radius(skin: &Skin) -> f32 {
 /// Where frequency `hz` sits across the plot.
 pub fn freq_x(g: &Geom, s: &VisSettings, hz: f32) -> f32 {
     let lo = s.lo_hz.max(1.0);
-    let hi = s.hi_hz.max(lo * 1.01);
+    let hi = s.hi_hz;
+    if !hi.is_finite() || hi <= lo {
+        return g.plot.x;
+    }
     let t = ((hz / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
     g.plot.x + t * g.plot.w
 }
@@ -179,15 +197,16 @@ impl View for Bars {
         let lv = s.levels;
         grid(p, g, s.settings, skin);
         freq_labels(p, g, s.settings, skin);
-        let bw = g.plot.w / lv.count as f32;
         let r = radius(skin);
+        // Keep all bar and cap pixels inside the plot even at fractional DPI or tiny widths.
+        let clip = p.clip(Rect::new(g.plot.x, g.canvas.y, g.plot.w, g.canvas.h));
         for b in 0..lv.count {
-            let x = g.plot.x + b as f32 * bw;
+            let (bar_x, bar_w) = bar_horizontal(g, b, lv.count, p.scale);
             let h = lv.bars[b] * g.span;
             if h > 0.5 {
                 stand(
                     p,
-                    Rect::new(x + 1.0, g.base - h, bw - 2.0, h),
+                    Rect::new(bar_x, g.base - h, bar_w, h),
                     r,
                     skin.pal.accent,
                     0.9,
@@ -195,25 +214,28 @@ impl View for Bars {
             }
             if s.settings.caps {
                 let cap = g.base - lv.caps[b] * g.span - 2.0;
-                p.fill_a(Rect::new(x + 1.0, cap, bw - 2.0, 2.0), skin.pal.muted, 0.75);
+                p.fill_a(Rect::new(bar_x, cap, bar_w, 2.0), skin.pal.muted, 0.75);
             }
         }
+        p.restore(clip);
     }
 
     /// The bars that moved, from the lowest of their tops (and caps) to the highest.
-    fn changed(&self, g: &Geom, before: &Levels, after: &Levels) -> Option<Rect> {
+    fn changed(&self, g: &Geom, before: &Levels, after: &Levels, scale: f32) -> Option<Rect> {
         if before.count != after.count {
             return Some(g.plot);
         }
-        let bw = g.plot.w / after.count as f32;
         let (mut x0, mut x1, mut lo, mut hi) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for b in 0..after.count {
             let moved = before.bars[b] != after.bars[b] || before.caps[b] != after.caps[b];
             if !moved {
                 continue;
             }
-            x0 = x0.min(g.plot.x + b as f32 * bw);
-            x1 = x1.max(g.plot.x + (b + 1) as f32 * bw);
+            let (x, width) = bar_horizontal(g, b, after.count, scale);
+            let left = (g.plot.x * scale).round() / scale;
+            let right = (g.plot.right() * scale).round() / scale;
+            x0 = x0.min(((x * scale).round() / scale).max(left));
+            x1 = x1.max((((x + width) * scale).round() / scale).min(right));
             let top = before.bars[b]
                 .max(after.bars[b])
                 .max(before.caps[b])
@@ -241,7 +263,7 @@ impl View for Spectrogram {
     }
 
     /// Its picture says when it changed (new columns, a new colour table), not the levels.
-    fn changed(&self, _: &Geom, _: &Levels, _: &Levels) -> Option<Rect> {
+    fn changed(&self, _: &Geom, _: &Levels, _: &Levels, _: f32) -> Option<Rect> {
         None
     }
 }
@@ -337,7 +359,7 @@ impl View for Loudness {
         }
     }
 
-    fn changed(&self, g: &Geom, _: &Levels, _: &Levels) -> Option<Rect> {
+    fn changed(&self, g: &Geom, _: &Levels, _: &Levels, _: f32) -> Option<Rect> {
         Some(g.col)
     }
 }
@@ -382,7 +404,7 @@ impl View for Peaks {
         }
     }
 
-    fn changed(&self, g: &Geom, before: &Levels, after: &Levels) -> Option<Rect> {
+    fn changed(&self, g: &Geom, before: &Levels, after: &Levels, _: f32) -> Option<Rect> {
         (before.meters != after.meters || before.meter_caps != after.meter_caps).then_some(g.col)
     }
 }
@@ -418,6 +440,7 @@ pub fn paint_pane(p: &mut Painter, r: Rect, s: &Scene, skin: &Skin) {
 
 /// What a step changed in the pane: the main view's part and the column's, as one rectangle;
 /// None for nothing. `readout` says whether the loudness figures were refreshed.
+#[cfg(test)]
 pub fn changed(
     r: Rect,
     s: &VisSettings,
@@ -425,8 +448,19 @@ pub fn changed(
     after: &Levels,
     readout: bool,
 ) -> Option<Rect> {
+    changed_scaled(r, s, before, after, readout, 1.0)
+}
+
+pub fn changed_scaled(
+    r: Rect,
+    s: &VisSettings,
+    before: &Levels,
+    after: &Levels,
+    readout: bool,
+    scale: f32,
+) -> Option<Rect> {
     let g = geom(r, after.count, s.column)?;
-    let mut out: Option<Rect> = main_view(s.mode).changed(&g, before, after);
+    let mut out: Option<Rect> = main_view(s.mode).changed(&g, before, after, scale);
     if let Some(c) = column_view(s.column) {
         let col = match s.column {
             // Its M and S bars move with the levels' meters; its figures with the readout.
@@ -434,7 +468,7 @@ pub fn changed(
                 (readout || before.meters != after.meters || before.meter_caps != after.meter_caps)
                     .then_some(g.col)
             }
-            _ => c.changed(&g, before, after),
+            _ => c.changed(&g, before, after, scale),
         };
         out = match (out, col) {
             (Some(a), Some(b)) => Some(union(a, b)),
@@ -476,20 +510,55 @@ pub fn same_figures(a: &Readout, b: &Readout) -> bool {
 /// on the spectrogram, how long ago); None outside the plot or with nothing measured.
 pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<String> {
     use crate::ui::vismenu::{hz_text, note};
-    if !g.plot.contains(x, y) {
+    let pixel = (x * scale).round();
+    let row = (y * scale).round();
+    if pixel < (g.plot.x * scale).round()
+        || pixel >= (g.plot.right() * scale).round()
+        || row < (g.plot.y * scale).round()
+        || row >= (g.plot.bottom() * scale).round()
+    {
         return None;
     }
     let set = s.settings;
-    let (hz, db, ago) = match set.mode {
+    let (hz, db, ago, silent) = match set.mode {
         Mode::Bars => {
             let n = s.out.bands.len();
             if n == 0 {
                 return None;
             }
-            let b = (((x - g.plot.x) / g.plot.w) * n as f32).floor() as usize;
-            let b = b.min(n - 1);
+            let covers_x = |i| {
+                let (left, width) = bar_horizontal(g, i, s.levels.count, scale);
+                let first = (left * scale).round();
+                let last = ((left + width) * scale).round();
+                pixel >= first && pixel < last
+            };
+            let active = |i| s.levels.bars[i] * g.span > 0.5;
+            let painted = (0..n.min(s.levels.count))
+                .rev()
+                .find(|&i| {
+                    let top = ((g.base - s.levels.bars[i] * g.span) * scale).round();
+                    let bottom = (g.base * scale).round();
+                    let cap = ((g.base - s.levels.caps[i] * g.span - 2.0) * scale).round();
+                    let cap_end = ((g.base - s.levels.caps[i] * g.span) * scale).round();
+                    covers_x(i)
+                        && ((active(i) && row >= top && row < bottom)
+                            || (set.caps && row >= cap && row < cap_end))
+                })
+                .or_else(|| {
+                    (0..n.min(s.levels.count))
+                        .rev()
+                        .find(|&i| covers_x(i) && active(i))
+                });
+            let b = painted.unwrap_or_else(|| {
+                ((((x - g.plot.x) / g.plot.w) * n as f32).floor() as usize).min(n - 1)
+            });
             let (lo, hi) = *s.out.layout.get(b)?;
-            ((lo * hi).sqrt(), s.out.bands[b], None)
+            (
+                (lo * hi).sqrt(),
+                s.out.bands[b],
+                None,
+                s.out.bands[b] <= crate::vispro::bands::SILENT_DB,
+            )
         }
         Mode::Spectrogram => {
             let pic = s.spectrogram?;
@@ -497,16 +566,23 @@ pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<Str
             if rows == 0 {
                 return None;
             }
-            let r = ((y - g.plot.y) * scale).floor().max(0.0) as usize;
-            let back = ((g.plot.right() - x) * scale).floor().max(0.0) as usize;
+            let r = (row - (g.plot.y * scale).round()).max(0.0) as usize;
+            // Painting aligns the newest column with the last pixel before the
+            // rounded, exclusive right edge of the plot.
+            let back = ((g.plot.right() * scale).round() - 1.0 - pixel).max(0.0) as usize;
             let t = (r as f32 + 0.5) / rows as f32;
             let hz = set.hi_hz * (set.lo_hz / set.hi_hz).powf(t);
-            let byte = pic.byte_at(r.min(rows - 1), back)?;
+            let byte = pic.byte_at(r, back)?;
             let ago = back as f32 / set.px_per_s.max(1) as f32;
-            (hz, crate::vispro::engine::byte_db(byte), Some(ago))
+            (
+                hz,
+                crate::vispro::engine::byte_db(byte),
+                Some(ago),
+                byte == 0,
+            )
         }
     };
-    let level = if db <= crate::vispro::bands::SILENT_DB + 1.0 || db <= -127.0 {
+    let level = if silent {
         "silence".to_string()
     } else {
         format!("{db:.1} dBFS")
@@ -522,9 +598,7 @@ fn paint_hover(p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
     if !s.settings.hover {
         return;
     }
-    let r = p.dev_rect(Rect::new(0.0, 0.0, 100.0, 100.0));
-    let scale = (r.2 - r.0) as f32 / 100.0;
-    let Some(text) = hover_text(g, s, x, y, scale) else {
+    let Some(text) = hover_text(g, s, x, y, p.scale) else {
         return;
     };
     let pal = &skin.pal;

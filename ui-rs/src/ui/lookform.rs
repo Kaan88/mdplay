@@ -10,6 +10,173 @@ use mdshared_ui::textfield::ContextAction;
 
 pub(super) type TextMenu = Cascade<ContextAction>;
 
+fn range_status(
+    result: &Result<(bool, Option<f32>), &'static str>,
+    applied: bool,
+) -> Option<(String, mdshared_ui::menu::ChipTone)> {
+    match result {
+        Err(message) => Some(((*message).to_owned(), mdshared_ui::menu::ChipTone::Error)),
+        Ok((_, clamped)) => clamped.map(|n| {
+            let message = if applied {
+                format!("Applied {n} (limit).")
+            } else {
+                format!("Will clamp to {n} when the range is valid.")
+            };
+            (message, mdshared_ui::menu::ChipTone::Warning)
+        }),
+    }
+}
+
+fn range_pair(id: u32) -> Option<(u32, u32)> {
+    use crate::look::*;
+    match id {
+        ID_VIS_LOW | ID_VIS_HIGH => Some((ID_VIS_LOW, ID_VIS_HIGH)),
+        ID_VIS_FLOOR | ID_VIS_CEILING => Some((ID_VIS_FLOOR, ID_VIS_CEILING)),
+        ID_VIS_SPEC_FLOOR | ID_VIS_SPEC_CEILING => Some((ID_VIS_SPEC_FLOOR, ID_VIS_SPEC_CEILING)),
+        _ => None,
+    }
+}
+
+/// Apply a finite typed endpoint only if the resulting range remains ordered.
+fn typed_vis_range(
+    vis: &mut crate::spectrum::settings::VisSettings,
+    id: u32,
+    text: &str,
+) -> Option<Result<(bool, Option<f32>), &'static str>> {
+    use crate::look::*;
+    let (low, high, min, max, is_low) = match id {
+        ID_VIS_LOW => (&mut vis.lo_hz, &mut vis.hi_hz, 10.0, 24_000.0, true),
+        ID_VIS_HIGH => (&mut vis.lo_hz, &mut vis.hi_hz, 10.0, 24_000.0, false),
+        ID_VIS_FLOOR => (&mut vis.floor_db, &mut vis.top_db, -140.0, 0.0, true),
+        ID_VIS_CEILING => (&mut vis.floor_db, &mut vis.top_db, -140.0, 0.0, false),
+        ID_VIS_SPEC_FLOOR => (
+            &mut vis.spec_floor_db,
+            &mut vis.spec_top_db,
+            -127.0,
+            0.0,
+            true,
+        ),
+        ID_VIS_SPEC_CEILING => (
+            &mut vis.spec_floor_db,
+            &mut vis.spec_top_db,
+            -127.0,
+            0.0,
+            false,
+        ),
+        _ => return None,
+    };
+    let Ok(value) = text.trim().parse::<f32>() else {
+        return Some(Err("Enter a number."));
+    };
+    if !value.is_finite() {
+        return Some(Err("Enter a finite number."));
+    }
+    let bounded = value.clamp(min, max);
+    if (is_low && bounded >= *high) || (!is_low && bounded <= *low) {
+        return Some(Err("Low must be less than high."));
+    }
+    let target = if is_low { low } else { high };
+    let changed = *target != bounded;
+    *target = bounded;
+    Some(Ok((changed, (bounded != value).then_some(bounded))))
+}
+
+#[cfg(test)]
+mod typed_range_tests {
+    use super::*;
+    use crate::look::*;
+    use crate::spectrum::settings::VisSettings;
+
+    #[test]
+    fn a_clamped_draft_does_not_claim_to_have_been_applied() {
+        let clamped = Ok((true, Some(10.0)));
+        assert!(
+            range_status(&clamped, false)
+                .unwrap()
+                .0
+                .starts_with("Will clamp")
+        );
+        assert!(
+            range_status(&clamped, true)
+                .unwrap()
+                .0
+                .starts_with("Applied")
+        );
+    }
+
+    #[test]
+    fn endpoints_are_applied_and_round_trip_in_the_look() {
+        for (id, value) in [
+            (ID_VIS_LOW, "42.5"),
+            (ID_VIS_HIGH, "18000"),
+            (ID_VIS_FLOOR, "-88.5"),
+            (ID_VIS_CEILING, "-3"),
+            (ID_VIS_SPEC_FLOOR, "-110"),
+            (ID_VIS_SPEC_CEILING, "-8"),
+        ] {
+            let mut look = Look::default();
+            assert!(
+                typed_vis_range(&mut look.vis, id, value)
+                    .unwrap()
+                    .unwrap()
+                    .0
+            );
+            assert_eq!(Look::parse(&look.to_text()).vis, look.vis, "endpoint {id}");
+        }
+    }
+
+    #[test]
+    fn invalid_and_inverted_values_do_not_change_the_saved_range() {
+        for text in ["", "abc", "NaN", "inf", "16000", "20000"] {
+            let mut vis = VisSettings::default();
+            let old = vis.clone();
+            assert!(
+                typed_vis_range(&mut vis, ID_VIS_LOW, text)
+                    .unwrap()
+                    .is_err(),
+                "{text}"
+            );
+            assert_eq!(vis, old);
+        }
+    }
+
+    #[test]
+    fn values_outside_limits_are_clamped_before_order_checking() {
+        let mut vis = VisSettings::default();
+        assert_eq!(
+            typed_vis_range(&mut vis, ID_VIS_LOW, "-20"),
+            Some(Ok((true, Some(10.0))))
+        );
+        assert_eq!(
+            typed_vis_range(&mut vis, ID_VIS_FLOOR, "-200"),
+            Some(Ok((true, Some(-140.0))))
+        );
+        assert_eq!(
+            typed_vis_range(&mut vis, ID_VIS_HIGH, "99999"),
+            Some(Ok((true, Some(24000.0))))
+        );
+        assert!(
+            typed_vis_range(&mut vis, ID_VIS_CEILING, "-999")
+                .unwrap()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn spectrogram_limits_follow_the_encoded_signal_range() {
+        let mut vis = VisSettings::default();
+        assert_eq!(
+            typed_vis_range(&mut vis, ID_VIS_SPEC_FLOOR, "-140"),
+            Some(Ok((true, Some(-127.0))))
+        );
+        assert!(
+            typed_vis_range(&mut vis, ID_VIS_SPEC_CEILING, "-140")
+                .unwrap()
+                .is_err()
+        );
+    }
+}
+
 /// Dim only the part of the background still visible around the Look card. This keeps
 /// repaints of the field edit menu from blending the opaque card's backing every time.
 pub(super) fn paint_form_behind_menu(
@@ -127,6 +294,8 @@ pub(super) fn paint_form(
 impl App {
     /// Opens the dialog, built from the look as it is now.
     pub(super) fn open_look(&mut self) {
+        self.tag_cancel();
+        self.group_form = None;
         self.menu = None;
         self.close_context();
         self.close_edit_menu();
@@ -138,19 +307,23 @@ impl App {
     }
 
     /// Whether the dialog is open (it then has the input).
-    pub fn look_open(&self) -> bool {
-        self.look_form.is_some()
+    pub fn modal_form_open(&self) -> bool {
+        self.look_form.is_some() || self.group_form.is_some()
     }
 
     /// The Look dialog and the command palette take the pointer while they are open: no chip
     /// under them lights (D-055).
     pub(super) fn edit_pointer_modal(&self) -> bool {
-        self.look_form.is_some() || self.palette.is_some()
+        self.modal_form_open() || self.palette.is_some()
     }
 
     /// The pointer moved: a held number's value (its pace following Shift), a text drag in a
     /// row or in the colour picker's hex field (wherever the pointer is), the hover.
     pub(super) fn look_pointer(&mut self, x: f32, y: f32, mods: Mods) {
+        if self.group_form.is_some() {
+            self.group_pointer((x, y));
+            return;
+        }
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         if let Some(menu) = &mut self.look_text_menu {
             self.dirty |= menu.pointer(x, y, now);
@@ -168,6 +341,10 @@ impl App {
     /// Shift, a press in their padding, and count their own clicks (a double click a word, a
     /// triple one everything); every other control answers as `press` does.
     pub(super) fn look_press(&mut self, x: f32, y: f32, mods: Mods, clicks: u8) {
+        if self.group_form.is_some() {
+            self.group_press((x, y), mods, false);
+            return;
+        }
         if let Some(menu) = &mut self.look_text_menu {
             let out = menu.click(x, y);
             self.look_menu_answer(out);
@@ -190,11 +367,16 @@ impl App {
     /// When a text drag held past a field's end scrolls next (a frame, D-043); none while
     /// nothing is held.
     pub(super) fn look_next(&self) -> Option<std::time::Instant> {
-        self.look_form.as_ref()?.text_scroll_deadline()
+        self.group_deadline()
+            .or_else(|| self.look_form.as_ref()?.text_scroll_deadline())
     }
 
     /// A frame came: a text drag held past a field's end scrolls a step when one is due.
     pub(super) fn look_frame(&mut self, now: std::time::Instant) {
+        if self.group_form.is_some() {
+            self.group_tick(now);
+            return;
+        }
         if self
             .look_form
             .as_mut()
@@ -215,7 +397,12 @@ impl App {
     /// A capture change or a move with no button. After an ordinary button-up, the pointer
     /// route kept the click sequence: don't clear it with `Form::cancel`.
     pub(super) fn look_let_go(&mut self) {
-        if self.look_held {
+        if self.look_held
+            || self
+                .group_form
+                .as_ref()
+                .is_some_and(groupform::GroupForm::dragging)
+        {
             self.look_cancel();
         }
     }
@@ -223,6 +410,7 @@ impl App {
     /// Cancel a lost press, or break the click sequence on actual keyboard focus loss or
     /// another button. A dragged value stays where it was; a pressed control does not act.
     pub(super) fn look_cancel(&mut self) {
+        self.group_cancel_press();
         self.look_held = false;
         if let Some(f) = &mut self.look_form {
             let out = f.cancel();
@@ -231,6 +419,10 @@ impl App {
     }
 
     pub(super) fn look_release(&mut self, x: f32, y: f32) {
+        if self.group_form.is_some() {
+            self.group_release((x, y));
+            return;
+        }
         if !std::mem::take(&mut self.look_held) {
             return;
         }
@@ -243,6 +435,10 @@ impl App {
     }
 
     pub(super) fn look_wheel(&mut self, x: f32, y: f32, notches: f32) {
+        if self.group_form.is_some() {
+            self.group_wheel((x, y), -notches * 32.0);
+            return;
+        }
         if let Some(menu) = &mut self.look_text_menu {
             self.dirty |= menu.wheel(x, y, -notches * 32.0);
             return;
@@ -262,6 +458,19 @@ impl App {
     /// what false says; win.rs then gives them to `DefWindowProc`, not to foobar2000.
     pub(super) fn look_key(&mut self, vk: u32, mods: Mods) -> bool {
         const VK_F10: u32 = 0x79;
+        if let Some(form) = &self.group_form {
+            if (mods.alt && !mods.ctrl) || (vk == VK_F10 && !mods.shift && !form.menu_open()) {
+                return false;
+            }
+            let name = if vk == 0x5D {
+                return self.look_keyboard_menu();
+            } else if mods.ctrl && (0x41..=0x5A).contains(&vk) {
+                Some(KeyName::Char(char::from(vk as u8).to_ascii_lowercase()))
+            } else {
+                key_name(vk)
+            };
+            return name.is_none_or(|name| self.group_key(&name, mods));
+        }
         // F10 and Alt chords (not AltGr, which is Ctrl+Alt and types) are the system's: the
         // form never sees them.
         if (vk == VK_F10 && mods.shift || vk == 0x5D)
@@ -302,16 +511,26 @@ impl App {
         self.set_system_accent(system_accent());
     }
 
+    /// DWM also announces colour changes separately from the system settings broadcast.
+    pub fn colorization_changed(&mut self, color: Rgb) {
+        self.set_system_accent(system_accent().or(Some(color)));
+    }
+
     /// The desktop's accent as now read; the look is applied again when it changed.
     pub(super) fn set_system_accent(&mut self, accent: Option<Rgb>) {
         if accent != self.system_accent {
             self.system_accent = accent;
-            self.apply_look();
+            if self.look.base.accent == AccentFrom::System {
+                self.apply_look();
+            }
         }
     }
 
     /// A typed character while the dialog is open: text for its text field.
     pub(super) fn look_char(&mut self, ch: char) -> bool {
+        if self.group_form.is_some() {
+            return self.group_text(ch);
+        }
         let Some(f) = &mut self.look_form else {
             return false;
         };
@@ -326,6 +545,10 @@ impl App {
     }
 
     pub(super) fn look_right_press(&mut self, x: f32, y: f32) {
+        if self.group_form.is_some() {
+            self.group_press((x, y), Mods::NONE, true);
+            return;
+        }
         self.look_close_text_menu();
         self.look_cancel();
         self.look_open_text_menu(Some((x, y)), (x, y));
@@ -336,6 +559,15 @@ impl App {
     }
 
     pub(super) fn look_keyboard_menu(&mut self) -> bool {
+        if self.group_form.is_some() {
+            return self.group_key(
+                &KeyName::F(10),
+                Mods {
+                    shift: true,
+                    ..Mods::NONE
+                },
+            );
+        }
         let Some(f) = &self.look_form else {
             return false;
         };
@@ -406,6 +638,78 @@ impl App {
             }
             Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
             Outcome::Changed { id, value } => {
+                if let Value::Text(_) = &value
+                    && let Some((low_id, high_id)) = range_pair(id)
+                {
+                    let Some(form) = &self.look_form else {
+                        return;
+                    };
+                    let (Some(Value::Text(low)), Some(Value::Text(high))) =
+                        (form.value(low_id), form.value(high_id))
+                    else {
+                        return;
+                    };
+                    let mut next = self.look.vis.clone();
+                    match low_id {
+                        crate::look::ID_VIS_LOW => {
+                            next.lo_hz = 10.0;
+                            next.hi_hz = 24_000.0;
+                        }
+                        crate::look::ID_VIS_FLOOR => {
+                            next.floor_db = -140.0;
+                            next.top_db = 0.0;
+                        }
+                        _ => {
+                            next.spec_floor_db = -127.0;
+                            next.spec_top_db = 0.0;
+                        }
+                    }
+                    let low_result = typed_vis_range(&mut next, low_id, &low).unwrap();
+                    let high_result = typed_vis_range(&mut next, high_id, &high).unwrap();
+                    let span_ok = match low_id {
+                        crate::look::ID_VIS_LOW => {
+                            crate::spectrum::settings::valid_hz_span(next.lo_hz, next.hi_hz)
+                        }
+                        crate::look::ID_VIS_FLOOR => {
+                            crate::spectrum::settings::valid_db_span(next.floor_db, next.top_db)
+                        }
+                        _ => crate::spectrum::settings::valid_db_span(
+                            next.spec_floor_db,
+                            next.spec_top_db,
+                        ),
+                    };
+                    let applied = low_result.is_ok() && high_result.is_ok() && span_ok;
+                    let (mut low_status, mut high_status) = (
+                        range_status(&low_result, applied),
+                        range_status(&high_result, applied),
+                    );
+                    if applied {
+                        if self.look.vis != next {
+                            self.look.vis = next;
+                            host::look_set(&self.look.to_text());
+                            self.apply_vis_look();
+                        }
+                    } else if low_result.is_ok() && high_result.is_ok() && !span_ok {
+                        let message = if low_id == crate::look::ID_VIS_LOW {
+                            "Frequency range must span at least 1%."
+                        } else {
+                            "Level range must span at least 1 dB."
+                        };
+                        let status = Some((message.to_owned(), mdshared_ui::menu::ChipTone::Error));
+                        low_status = status.clone();
+                        high_status = status;
+                    } else if matches!(high_result, Err("Low must be less than high."))
+                        && low_result.is_ok()
+                    {
+                        low_status = high_status.clone();
+                    }
+                    if let Some(form) = &mut self.look_form {
+                        form.set_status(low_id, low_status);
+                        form.set_status(high_id, high_status.take());
+                    }
+                    self.dirty = true;
+                    return;
+                }
                 let mut changed = self.look.set(id, &value);
                 // A colour given to the Custom accent row, picked or typed, is the accent the
                 // user wants: the accent becomes Custom, and the dialog's Accent row says so
@@ -478,6 +782,16 @@ impl App {
         self.look_held = false;
         if let Some(f) = &mut self.look_form {
             f.set_rows(crate::look::form(&self.look).rows().to_vec());
+            for id in [
+                crate::look::ID_VIS_LOW,
+                crate::look::ID_VIS_HIGH,
+                crate::look::ID_VIS_FLOOR,
+                crate::look::ID_VIS_CEILING,
+                crate::look::ID_VIS_SPEC_FLOOR,
+                crate::look::ID_VIS_SPEC_CEILING,
+            ] {
+                f.set_status(id, None);
+            }
         }
         self.dirty = true;
         true
@@ -529,6 +843,7 @@ impl App {
         {
             self.dirty = true;
         }
+        self.send_theme();
     }
 
     /// The card uses the same painter scale as the form's edit menus. Keep the portion

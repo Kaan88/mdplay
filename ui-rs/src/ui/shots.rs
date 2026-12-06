@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 288] = [
+const NAMES: [&str; 317] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -87,6 +87,16 @@ const NAMES: [&str; 288] = [
     "playlist-group-artist",
     "playlist-group-directory",
     "playlist-group-date",
+    "grouping-artist-album",
+    "grouping-artist-collapsed",
+    "grouping-album-disc",
+    "grouping-disc-collapsed",
+    "grouping-custom-headers",
+    "grouping-custom-editor",
+    "grouping-custom-edit-menu",
+    "grouping-custom-script-too-long",
+    "grouping-keyboard-collapsed-stop",
+    "grouping-hidden-selection",
     "playlist-streams",
     "playlist-streams-mixed",
     "playlist-art",
@@ -235,6 +245,12 @@ const NAMES: [&str; 288] = [
     "palette-edit-menu",
     "palette-light",
     "palette-150",
+    "dui-panel-dark",
+    "dui-panel-light",
+    "dui-panel-cards-150",
+    "dui-panel-style-off",
+    "backdrop-window-hosted",
+    "backdrop-window-hosted-grouping",
     "dui-editing",
     "dui-missing",
     "dui-edit-menu",
@@ -265,6 +281,19 @@ const NAMES: [&str; 288] = [
     "spectrum-menu",
     "spectrum-hover",
     "spectrogram-hover",
+    "spectrogram-newest-hover-128dpi",
+    "visualizer-range-fields",
+    "look-hosted-and-visualizer",
+    "look-hosted-and-visualizer-150",
+    "visualizer-range-error",
+    "visualizer-range-clamped",
+    "visualizer-range-pending-clamp",
+    "visualizer-range-too-narrow",
+    "spectrum-custom-range",
+    "spectrum-above-nyquist",
+    "spectrum-dense-bars",
+    "spectrum-last-dense-bar",
+    "spectrum-dense-hover",
     "toolbar-menu",
     "toolbar-menu-empty",
     "toolbar-menu-default",
@@ -1214,6 +1243,46 @@ fn render(a: &mut App) -> f64 {
     let t = Instant::now();
     a.paint_with_shadows(&shadow);
     t.elapsed().as_secs_f64() * 1000.0
+}
+
+#[test]
+fn shots_measure_grouped_100k_playlist() {
+    use crate::playlist::{rows::Row, view::Grouping};
+    const COUNT: usize = 100_000;
+    host(None);
+    let spec = Grouping::ArtistThenAlbum.spec().unwrap();
+    fake::with(|h| {
+        h.pl = vec!["Track title".into(); COUNT];
+        h.pl_selected = vec![false; COUNT];
+        h.pl_group_keys.insert(
+            spec.key.to_str().unwrap().into(),
+            (0..COUNT)
+                .map(|i| format!("Artist {}", i / 10_000))
+                .collect(),
+        );
+        h.pl_group_keys.insert(
+            spec.sub.as_ref().unwrap().0.to_str().unwrap().into(),
+            (0..COUNT).map(|i| format!("Album {i}")).collect(),
+        );
+    });
+    for scale in [1.0, 1.5] {
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        a.set_grouping(Grouping::ArtistThenAlbum);
+        for name in ["expanded", "folded"] {
+            if name == "folded" {
+                assert!(a.playlist.toggle_header(Row::Header(0)));
+                a.reload_playlist();
+            }
+            let mut samples: Vec<_> = (0..20).map(|_| render(&mut a)).collect();
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "100k nested groups {name} {scale:.1}x: warm paint median {:.2} ms, max {:.2} ms ({} frames)",
+                samples[samples.len() / 2],
+                samples[samples.len() - 1],
+                samples.len(),
+            );
+        }
+    }
 }
 
 #[test]
@@ -2189,6 +2258,146 @@ fn render_every_shot() {
         shot(name, &mut a);
     }
 
+    use crate::playlist::{rows::Row as PlaylistRow, view::Custom};
+    host(None);
+    active_playlist(20, &[], -1, -1);
+    let artist = Grouping::ArtistThenAlbum.spec().unwrap();
+    let disc = Grouping::AlbumDisc.spec().unwrap();
+    let custom = Custom {
+        key: artist.key.to_str().unwrap().to_owned(),
+        head: "'Artist: '%album artist%".into(),
+        sub_key: artist.sub.as_ref().unwrap().0.to_str().unwrap().to_owned(),
+        sub_head: "'Release: '%album%".into(),
+    };
+    fake::with(|h| {
+        let labels = |f: fn(usize) -> String| (0..20).map(f).collect::<Vec<_>>();
+        for (script, values) in [
+            (
+                artist.key.to_str().unwrap(),
+                labels(|i| if i < 12 { "Nadia Reid" } else { "Low" }.into()),
+            ),
+            (
+                custom.sub_key.as_str(),
+                labels(|i| {
+                    [
+                        "Preservation",
+                        "Out of My Province",
+                        "Double Negative",
+                        "Hey What",
+                    ][i / 6]
+                        .into()
+                }),
+            ),
+            (
+                disc.key.to_str().unwrap(),
+                labels(|i| {
+                    if i < 12 {
+                        "Nadia Reid - Preservation"
+                    } else {
+                        "Low - Double Negative"
+                    }
+                    .into()
+                }),
+            ),
+            (
+                disc.sub.as_ref().unwrap().0.to_str().unwrap(),
+                labels(|i| {
+                    if (6..12).contains(&i) {
+                        "Disc 2"
+                    } else {
+                        "Disc 1"
+                    }
+                    .into()
+                }),
+            ),
+            (
+                custom.head.as_str(),
+                labels(|i| {
+                    if i < 12 {
+                        "Artist: Nadia Reid"
+                    } else {
+                        "Artist: Low"
+                    }
+                    .into()
+                }),
+            ),
+            (
+                custom.sub_head.as_str(),
+                labels(|i| {
+                    format!(
+                        "Release: {}",
+                        [
+                            "Preservation",
+                            "Out of My Province",
+                            "Double Negative",
+                            "Hey What"
+                        ][i / 6]
+                    )
+                }),
+            ),
+        ] {
+            h.pl_group_keys.insert(script.to_owned(), values);
+        }
+    });
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_grouping(Grouping::ArtistThenAlbum);
+    shot("grouping-artist-album", &mut a);
+    let r = a.playlist_rect().unwrap();
+    click_at(&mut a, r.x + 10.0, r.y + 10.0);
+    assert_eq!(
+        a.playlist.header_at(r, r.x + 40.0, r.y + 10.0),
+        Some((0, 12))
+    );
+    assert!(a.playlist.item_rect(r, 1).is_none());
+    shot("grouping-artist-collapsed", &mut a);
+    a.set_grouping(Grouping::AlbumDisc);
+    shot("grouping-album-disc", &mut a);
+    assert!(a.playlist.toggle_header(PlaylistRow::Sub(0)));
+    a.reload_playlist();
+    shot("grouping-disc-collapsed", &mut a);
+    a.view.custom = custom;
+    a.view.set_grouping(Grouping::Custom);
+    a.apply_grouping();
+    shot("grouping-custom-headers", &mut a);
+    a.set_grouping(Grouping::Custom);
+    shot("grouping-custom-editor", &mut a);
+    assert!(a.look_keyboard_menu());
+    shot("grouping-custom-edit-menu", &mut a);
+    a.key_down(0x1b, Mods::NONE);
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    for _ in 0..=crate::playlist::view::SCRIPT_MAX / 2 {
+        a.char_in('é');
+    }
+    a.key_down(0x0d, Mods::NONE);
+    assert!(a.modal_form_open());
+    shot("grouping-custom-script-too-long", &mut a);
+
+    host(None);
+    grouped_playlist(&[], 1, -1);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().unwrap();
+    click_at(&mut a, r.x + 10.0, r.y + 10.0);
+    assert!(a.key_down(0x24, Mods::NONE));
+    a.apply_actions();
+    // The fake host updates selection without sending foobar2000's callback.
+    a.event(host::EV_SELECTION, 0.0);
+    assert_eq!(a.playlist.focus(), Some(0));
+    assert!(a.playlist.item_rect(r, 0).is_none());
+    shot("grouping-keyboard-collapsed-stop", &mut a);
+    fake::with(|h| {
+        h.pl_selected.fill(false);
+        h.pl_selected[3] = true;
+        h.pl_focus = 10;
+    });
+    a.event(host::EV_SELECTION, 0.0);
+    shot("grouping-hidden-selection", &mut a);
+
     // A radio playlist of streams (D-058): no header band over them, no `?` in the track column,
     // and no cover column, since no group has a header.
     host(Some((61.0, 245.0, false)));
@@ -3085,7 +3294,7 @@ fn render_every_shot() {
     grouped_playlist(&[14, 15, 16], 15, 12);
     let mut a = new_app(1100, 700, 1.0);
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     shot("look-dialog", &mut a);
 
     // The dialog's Corners value after a two-step drag to the right: it reads 8, and the card's
@@ -3118,7 +3327,7 @@ fn render_every_shot() {
     let mut a = new_app(1100, 700, 1.0);
     set_look(&mut a, |l| l.base.scheme = Scheme::Light);
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     shot("look-dialog-light", &mut a);
 
     // The frame-time worst case of the soft shadows: at 150%, the largest corners and the
@@ -3132,7 +3341,7 @@ fn render_every_shot() {
     let mut a = new_app(1650, 1050, 1.5);
     set_look(&mut a, max);
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     shot("look-dialog-150-max", &mut a);
 
     // The dialog scrolled to its end: the look file's Open and Save (D-042).
@@ -3862,6 +4071,60 @@ fn render_every_shot() {
         assert!(l.set_active(&[1, 1], 2));
         l
     };
+    // The fake shim leaves the child rectangles empty, so these show mdplay's backing surface
+    // and edges under a side pane and under the selected tab.
+    for (name, scheme, depth, enabled, scale) in [
+        ("dui-panel-dark", Scheme::Dark, Depth::Tones, true, 1.0),
+        ("dui-panel-light", Scheme::Light, Depth::Tones, true, 1.0),
+        (
+            "dui-panel-cards-150",
+            Scheme::Light,
+            Depth::Cards,
+            true,
+            1.5,
+        ),
+        (
+            "dui-panel-style-off",
+            Scheme::Light,
+            Depth::Tones,
+            false,
+            1.0,
+        ),
+    ] {
+        host(None);
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        offer();
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        set_look(&mut a, |l| {
+            l.base.scheme = scheme;
+            l.depth = depth;
+            l.backdrop = mdshared_app::backdrop::Backdrop::Off;
+            l.hosted_panel_style = enabled;
+        });
+        a.set_layout(hosted(false));
+        a.dui_sync();
+        shot(name, &mut a);
+    }
+    host(None);
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    offer();
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.base.scheme = Scheme::Light;
+        l.depth = Depth::Cards;
+        l.backdrop = mdshared_app::backdrop::Backdrop::Mica;
+        l.reach = Reach::Window;
+    });
+    a.set_layout(hosted(false));
+    a.set_focused(true);
+    a.sync_frost(&mut Shows);
+    a.dui_sync();
+    shot("backdrop-window-hosted", &mut a);
+    a.set_grouping(crate::playlist::view::Grouping::Custom);
+    assert!(a.group_form.is_some());
+    a.dui_sync();
+    shot("backdrop-window-hosted-grouping", &mut a);
+
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
     offer();
@@ -4206,6 +4469,205 @@ fn render_every_shot() {
     let r = a.vis_rect().expect("shown");
     hover_at(&mut a, r.x + 420.0, r.y + 60.0);
     shot("spectrogram-hover", &mut a);
+    // A single newest column at 128 DPI must still have a hover readout.
+    let scale = 128.0 / 96.0;
+    let mut a = spectrum(&|_| {}, &spec, &swept, 1467, 933, scale, true);
+    let (rows, cols) = a.vis.picture.size();
+    assert!(rows > 0 && cols > 0);
+    a.vis.picture.resize(0, 0);
+    a.vis.picture.resize(rows, cols);
+    let column = vec![crate::vispro::engine::db_byte(-24.0); rows];
+    a.vis.picture.add(&column, rows, &a.vis.settings, &a.skin);
+    let pane = a.vis_rect().unwrap();
+    let plot = crate::spectrum::view::geom(pane, a.vis.levels.count, a.vis.settings.column)
+        .unwrap()
+        .plot;
+    a.vis.hover = Some((((plot.right() * scale).round() - 1.0) / scale, plot.cy()));
+    a.dirty = true;
+    shot("spectrogram-newest-hover-128dpi", &mut a);
+
+    let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, true);
+    a.open_look();
+    a.paint();
+    assert!(
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_VIS_SPEC_CEILING)
+    );
+    shot("visualizer-range-fields", &mut a);
+    assert!(
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_HOSTED_PANEL_STYLE)
+    );
+    shot("look-hosted-and-visualizer", &mut a);
+    let mut combined = spectrum(&|_| {}, &none, &heard, 1650, 1050, 1.5, true);
+    combined.open_look();
+    combined.paint();
+    assert!(
+        combined
+            .look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_HOSTED_PANEL_STYLE)
+    );
+    shot("look-hosted-and-visualizer-150", &mut combined);
+    let show_both = |a: &mut App| {
+        a.paint();
+        let form = a.look_form.as_mut().unwrap();
+        assert!(form.focus_row(crate::look::ID_HOSTED_PANEL_STYLE));
+        a.dirty = true;
+        a.paint();
+        let form = a.look_form.as_ref().unwrap();
+        let body = form.body_rect();
+        for id in [
+            crate::look::ID_VIS_LOW,
+            crate::look::ID_VIS_SPEC_CEILING,
+            crate::look::ID_HOSTED_PANEL_STYLE,
+        ] {
+            let index = form
+                .rows()
+                .iter()
+                .position(|row| row.id() == Some(id))
+                .unwrap();
+            let row = form.rect_of_row(index);
+            assert!(
+                row.y >= body.y && row.bottom() <= body.bottom(),
+                "row {id} must be fully visible"
+            );
+        }
+    };
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_LOW);
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    a.key_down(0x41, ctrl);
+    for ch in "18000".chars() {
+        a.char_in(ch);
+    }
+    show_both(&mut a);
+    shot("visualizer-range-error", &mut a);
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_LOW);
+    a.key_down(0x41, ctrl);
+    for ch in "-25".chars() {
+        a.char_in(ch);
+    }
+    show_both(&mut a);
+    shot("visualizer-range-clamped", &mut a);
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_HIGH);
+    a.key_down(0x41, ctrl);
+    a.key_down(0x08, Mods::NONE);
+    show_both(&mut a);
+    shot("visualizer-range-pending-clamp", &mut a);
+    for (id, value) in [
+        (crate::look::ID_VIS_LOW, "1000"),
+        (crate::look::ID_VIS_HIGH, "1001"),
+    ] {
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.key_down(0x41, ctrl);
+        for ch in value.chars() {
+            a.char_in(ch);
+        }
+    }
+    show_both(&mut a);
+    shot("visualizer-range-too-narrow", &mut a);
+    let mut a = spectrum(
+        &|_| {},
+        &|s| {
+            s.lo_hz = 50.0;
+            s.hi_hz = 12_000.0;
+            s.floor_db = -90.0;
+            s.top_db = -6.0;
+        },
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    shot("spectrum-custom-range", &mut a);
+    let mut a = spectrum(
+        &|_| {},
+        &|s| {
+            s.lo_hz = 23_000.0;
+            s.hi_hz = 24_000.0;
+        },
+        &heard,
+        1100,
+        700,
+        1.0,
+        true,
+    );
+    fake::with(|h| {
+        h.vis = Some(fake::FakeVis::of(
+            crate::vispro::signal::sine(44_100, 1.0, 1000.0, -20.0, 2),
+            44_100,
+            2,
+        ))
+    });
+    for _ in 0..4 {
+        a.moving.clock.advance_ms(crate::spectrum::FRAME_MS);
+        a.frame_due();
+    }
+    shot("spectrum-above-nyquist", &mut a);
+    let mut a = spectrum(&|_| {}, &|s| s.bars = 256, &heard, 680, 700, 1.0, true);
+    shot("spectrum-dense-bars", &mut a);
+    host(None);
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_layout(
+        Layout::parse(
+            "(mdplay-layout 1 (split h 0.09 96 0.91 100 (slot spectrum) (slot playlist)))",
+        )
+        .unwrap(),
+    );
+    a.look.vis.bars = 256;
+    a.look.vis.column = Column::None;
+    a.look.vis.caps = false;
+    a.look.vis.labels = false;
+    a.apply_vis_look();
+    a.vis.levels.bars[255] = 0.8;
+    shot("spectrum-last-dense-bar", &mut a);
+    a.set_layout(
+        Layout::parse(
+            "(mdplay-layout 1 (split h 0.22 200 0.78 100 (slot spectrum) (slot playlist)))",
+        )
+        .unwrap(),
+    );
+    a.vis.levels.bars[255] = 0.8;
+    a.vis.out.bands = vec![crate::vispro::bands::SILENT_DB; 256];
+    a.vis.out.bands[255] = -24.0;
+    a.vis.out.layout = vec![(1000.0, 1100.0); 256];
+    let pane = a.vis_rect().unwrap();
+    let geom = crate::spectrum::view::geom(pane, 256, Column::None).unwrap();
+    let hover = (
+        ((geom.plot.right() * a.scale).round() - 1.0) / a.scale,
+        geom.plot.cy(),
+    );
+    let scene = crate::spectrum::view::Scene {
+        levels: &a.vis.levels,
+        out: &a.vis.out,
+        readout: &a.vis.readout,
+        settings: &a.vis.settings,
+        spectrogram: None,
+        note: None,
+        hover: Some(hover),
+    };
+    let text = crate::spectrum::view::hover_text(&geom, &scene, hover.0, hover.1, a.scale);
+    assert!(text.as_deref().is_some_and(|t| t.contains("-24.0 dBFS")));
+    a.vis.hover = Some(hover);
+    shot("spectrum-dense-hover", &mut a);
 
     // The toolbar's own menu (D-045): a right click on Play, of a toolbar without Previous and
     // Random, its "Replace with" open on them; a right click on its empty part (Add, Reset).

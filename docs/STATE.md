@@ -1,6 +1,6 @@
 # State
 
-`mdplay-startup` includes `main` at `8a22521`. The x64 foobar2000 UI
+`mdplay-startup` includes `main` at `4f3ceb5`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -9,11 +9,17 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 
-- Header dividers resize playlist columns and title drags reorder them. Widths
-  and order persist by stable ID (D-180/D-181). F2 edits the focused cell's raw
-  tag for distinct local targets. Escape, outside presses and blur discard the
-  draft. Unlisted multi-value fields go to Properties. The asynchronous updater
-  checks file permissions and reports failures (D-182 to D-189).
+- Header dividers resize columns and title drags reorder them. Widths and order
+  persist by stable ID (D-180/D-181). F2 reveals the focused track's display row
+  before editing its raw tag.
+  Folded tracks have no display row. Escape, outside presses, blur and a row
+  leaving the view discard the draft (D-246, D-249). Unlisted multi-value fields
+  require Properties. The asynchronous updater checks permissions and reports
+  failures (D-182 to D-189).
+- Grouping supports two levels, custom title-format keys and labels, and folds
+  at either level. Rebuilds preserve the viewport and update drop markers.
+  Folded headers use cached selection and count as visible for playback follow
+  (D-190 to D-199, D-247, D-248).
 - Playlists support virtual rows, groups, art, sorting, editing, selection and
   queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
@@ -26,6 +32,13 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   waits for cleanup (D-200/D-201, D-203 to D-205). Tab reorder uses the release
   point and honours the lock. Middle click closes a tab and double click on the
   empty strip creates a playlist (D-202).
+- Hosted Default UI panes use mdplay's page colour and edge. The SDK routes
+  report the Look's colours and DPI-scaled fonts. Components paint their own
+  windows (D-210 to D-214). Startup preserves the early maximize state. If a
+  hosted callback requests shutdown during an app borrow, teardown waits for
+  its release. Deferred child creation applies queued DPI and theme changes first.
+  Shutdown from the early paint cancels the window return. Failed theme and edit-mode publications can retry (D-215 to D-219).
+  Modal forms hide the children and restore backdrop through their panes (D-212).
 - The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
   repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
   changes. Wheel or keyboard navigation disarms the repeat. A row update
@@ -45,6 +58,15 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Visualizer
 
+- The Look form accepts exact frequency, bars and spectrogram range endpoints.
+  It saves valid ordered pairs, clamps finite values to the existing limits and
+  explains invalid entries. The pane menu's presets remain available (D-220).
+  Paired drafts revalidate together; frequency changes discard old history,
+  idle pictures recolour, and unavailable frequencies show a note (D-221–D-224).
+  One-percent frequency spans are accepted, dense-bar damage follows painted
+  pixels, and FFT changes preserve columns on an unchanged frequency grid.
+  Spectrogram hover uses the painted device-pixel column and row, including
+  the newest column at fractional DPI; unpainted rows have no readout.
 - Spectrum draws bars or a spectrogram with loudness or peaks. The optional
   first-in-chain tap distinguishes same-file gapless repeats, retires stale
   runs after seeks and track changes, and follows the clock through restart
@@ -58,79 +80,53 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   cap. Pause retains tap PCM, hiding frees it and keeps the core backlog,
   and stop frees both (D-167, D-169, D-170).
 
+Main's cleanup retains queued tap identities, rejects earlier seek flushes,
+releases paused streams on source change and hardens tray and timer handling
+(D-235 to D-245).
+
 ## Verification and budgets
 
-Against main at `8a22521`, warm first-blit medians fell from 34.46 to 15.75 ms on
-the plain layout and from 34.33 to 14.16 ms with Console and Spotify. All 14
-two-track starts and five 100,000-item starts on the merge met 50 ms. The hosted
-timer ends before the two panels exist. See D-229.1 for the full-paint counts and
-D-229.5 for profile-cold timings, phases and the quiet CPU comparison. Three
-60-second runs on the pre-merge branch used 31.250, 46.875 and 15.625 ms of host
-CPU. Main used 15.625 ms each time. Both exceed the zero-growth stopped budget.
+On the merge of `4f3ceb5`, all 1,530 UI and 393 mockup tests passed, along
+with fmt, release Clippy, four shim suites, first-frame traces, the four-job
+x64 build and the import check. All 317 shots matched main byte for byte.
+Five quiet warm starts per layout gave main / merged first-blit medians of
+34.56 / 16.09 ms plain and 35.08 / 14.89 ms with Console and Spotify.
+The parent timer ends before hosted creation. Every measured merged start met 50 ms.
 
-Formatting, release Clippy, 1,412 UI and 365 mockup tests, the shim, the
-component package and the import check passed. All 288 PNGs matched main.
-The slowest warm shot took 7.09 ms on the merge and 10.09 ms on main.
-The ABI test passed at event value
-18 and failed at 19. Separate C++ reverts caught a false invalidation return
-and a missing ABI event call.
-Posted testbed gestures verified empty-strip creation, tab reorder, middle
-click closure, and local Escape. The headless driver covers the modal outcomes.
-
-A posted diagnostic in foobar2000 2.26.3 verified a native data object and
-`CF_HDROP` for a local WAV. `SetData` and `GetData` both succeeded for the Copy
-preference. Undoing a row insertion notified and invalidated the captured origin.
-
-One off-screen start per build, from main `a70be45` to merged `53960f5`, measured
-13.20/13.12 ms of shim startup before first paint. Stopped private memory was
-12.80/12.37 MiB with 16/0 ms CPU over 60 seconds. Warm row-drag paint was
-1.02/1.03 ms, tab reorder 0.98/0.98 ms, and the outgoing state 0.99 ms before
-the GDI blit.
-
-The earlier F2 run on 20,000 entries referencing four WAVs measured 0.79–1.02 ms
-at F2 and 1.44–1.76 ms at Enter. The corresponding startup control measured
-76.25–77.65 ms before first paint. D-186 to D-189 record the native tag tests.
-D-168 records the startup phase split, D-174 the 100,000-track scrollbar test,
-and D-176 to D-178 the overlay frame benchmarks. The earlier visualizer testbed
-runs cover gapless repeats, seeks, restarts, buffer changes and multichannel
-weights. D-166 and D-170 record their memory and idle comparisons.
-D-151 to D-156 record toolkit and tray checks.
-
+Main's earlier seek probe recorded 30 notifications and flushes in that order;
+this observation does not establish an SDK ordering guarantee (D-245). D-166
+and D-170 document visualizer memory and idle comparisons; the 64 MiB cap and
+visible pause retention are exceptions to the 15 MiB added-memory budget.
 Phase 7 direct Default UI layout import was dropped (D-230).
 
 ## Open items
 
+- f32 rounding can hide the clamp warning for `24000.0001`.
+- Look files over the 4096-byte read limit can lose content on reload, including
+  visualizer ranges when scripts are heavily escaped.
+- Grouping still has edge cases around worker failure notification and the 8 KiB
+  view read limit. Startup registers playlist listeners before its first snapshot.
+
 - For F2, reject remapped field names, release captures on quit, allow clearing
-  a mixed selection to empty, and end the draft when the row leaves the view.
+  a mixed selection to empty.
   Preserve stored columns at the 64 KiB boundary and keep header drop indices
   consistent with more than 16 text columns configured.
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including
   the palette (D-175/D-176).
-- Latch scrollbar cancellation when focus or capture is lost during a
-  re-entrant host call while track paging is held (`win.rs`).
-- Record the scrollbar repeat deadline as armed only after `SetTimer`
-  succeeds (`win.rs`).
-- Set the neutral shadow multiplier before the visualizer-only paint returns
-  early.
-- Check whether the core hook observes WM_PAINT before UI init returns,
-  an element pumps messages during instantiation, font warm-up loses its head start,
-  or a minimized launch reports the time until restore as its first-frame span.
-- Investigate the intermittent first grouping stall and the 100,000-item
-  starts that still exceed 50 ms (D-227, D-228).
-- A Converter chain can claim the tap writer. Handle run epoch wraparound,
-  possible reuse of a queued track address, and destruction after an interrupted
-  write. Move the ReplayGain settings read off the playback thread when the SDK
+- Monitor first grouping stalls, minimized first-frame spans and font warm-up overlap.
+  Check the early-paint hook and element message pumping on additional hosts.
+- Move the ReplayGain settings read off the playback thread when the SDK
   provides a supported route.
-- Handle a seek during a chain-edit flush and prevent burst confirmation from
-  matching an earlier flush. A cap hit during a spill leaves the tap on the
-  stream until seek or track change. Release the leftover stream after selecting
-  After DSP while closed.
-- Undoing to a host playlist name with surrounding whitespace can queue a
-  trimmed rename on Enter. Share card corner coverage with the toolkit, fall
-  back to accent on `CopyIcon` refusal, and select Swash explicitly if the warm-
-  up worker begins drawing glyphs.
+- Handle a seek during a chain-edit flush. Burst confirmation now rejects a
+  flush already published when the latest seek was notified; if the matching
+  flush arrived before that notification, capture can stay on the core stream
+  until a later flush or track change.
+- Handle a spill-cap hit during format growth.
+- Bound the combined native-icon failure and fallback wait to one second.
+- Latch other held presses when capture is lost during a re-entrant host call.
+- Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.
@@ -140,6 +136,6 @@ Phase 7 direct Default UI layout import was dropped (D-230).
   the origin, Escape or close during a target's `Drop` reporting Cancelled,
   a marker left when `dt_drop` finds the app borrowed, and rebuilding the
   data object when the pointer repeatedly crosses the window edge.
-- A column editor, group collapse, nested splits in tabs, repeat hosted elements
+- A column editor, nested splits in tabs, repeat hosted elements
   and empty elements remain open. Locked playlists and native playlist dialogs
   retain the gaps in D-080 to D-088.

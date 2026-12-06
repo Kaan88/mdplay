@@ -453,7 +453,7 @@ impl App {
     pub fn middle_up(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         let pressed = self.pls_middle.take();
-        if self.look_form.is_some()
+        if self.modal_form_open()
             || self.editing
             || self.popup_open()
             || self.row_dragging()
@@ -469,20 +469,22 @@ impl App {
         }
     }
 
-    /// A middle press: the playlist under it, for the release to remove.
-    pub fn middle_down(&mut self, px: i32, py: i32) {
+    /// A middle or side button press goes to the open form or edit menu first.
+    pub fn other_button_down(&mut self, px: i32, py: i32) -> bool {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_press(x, y);
         self.tab_focus_pointer();
+        if self.modal_form_open() {
+            if !self.group_other_press((x, y)) {
+                self.look_close_text_menu();
+                self.look_cancel();
+            }
+            return true;
+        }
         if self.tag_other_press((x, y)) {
-            return;
+            return true;
         }
-        if self.look_form.is_some() {
-            self.look_close_text_menu();
-            self.look_cancel();
-            return;
-        }
-        // The palette has the pointer: a middle press outside its card closes it, as any does;
+        // The palette has the pointer: a press outside its card closes it;
         // inside, it closes the query box's edit menu, as a press of another button does.
         if self.palette.is_some() {
             if self.palette_covers(x, y) {
@@ -490,19 +492,26 @@ impl App {
             } else {
                 self.palette_close();
             }
-            return;
+            return true;
         }
         if let Some(r) = &mut self.rename
             && r.input.other_press((x, y)).taken()
         {
             self.dirty = true;
+            return true;
+        }
+        self.name_other_press(x, y)
+    }
+
+    /// A middle press over a playlist arms its removal on release.
+    pub fn middle_down(&mut self, px: i32, py: i32) {
+        self.pls_middle = None;
+        if self.other_button_down(px, py) {
             return;
         }
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         if self.rename_hit(x, y).is_none() {
             self.rename_commit();
-        }
-        if self.name_middle_press(x, y) {
-            return;
         }
         self.pls_middle = self.pls_hit(x, y).and_then(PlsHit::index);
     }
@@ -855,8 +864,14 @@ impl App {
             return;
         };
         self.dirty = true;
-        let name = r.field.text().trim();
-        if !name.is_empty() && self.playlists.get(r.index).is_some_and(|p| p.name != name) {
+        let text = r.field.text();
+        let name = text.trim();
+        if !name.is_empty()
+            && self
+                .playlists
+                .get(r.index)
+                .is_some_and(|p| p.name != text && p.name != name)
+        {
             self.pending
                 .push(Action::PlsRename(r.index, name.to_string()));
         }

@@ -164,6 +164,358 @@ fn a_silent_spectrum_tick_preserves_the_earlier_field_scroll_deadline() {
 }
 
 #[test]
+fn look_form_keeps_hosted_styling_and_visualizer_ranges_together() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ids = [
+        crate::look::ID_HOSTED_PANEL_STYLE,
+        crate::look::ID_VIS_LOW,
+        crate::look::ID_VIS_HIGH,
+        crate::look::ID_VIS_FLOOR,
+        crate::look::ID_VIS_CEILING,
+        crate::look::ID_VIS_SPEC_FLOOR,
+        crate::look::ID_VIS_SPEC_CEILING,
+    ];
+    let form = a.look_form.as_ref().unwrap();
+    for id in ids {
+        assert_eq!(
+            form.rows().iter().filter(|r| r.id() == Some(id)).count(),
+            1,
+            "row {id}"
+        );
+    }
+    assert!(a.look.hosted_panel_style);
+    assert!(
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_HOSTED_PANEL_STYLE)
+    );
+    a.key_down(0x20, Mods::NONE);
+    assert!(!a.look.hosted_panel_style);
+    assert!(
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_VIS_LOW)
+    );
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    for ch in "42".chars() {
+        a.char_in(ch);
+    }
+    let saved = crate::look::Look::parse(&host::look_get());
+    assert!(!saved.hosted_panel_style);
+    assert_eq!(saved.vis.lo_hz, 42.0);
+    assert_eq!(a.vis.settings.lo_hz, 42.0);
+}
+
+#[test]
+fn typed_visualizer_range_is_saved_and_undo_restores_it() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    assert!(
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_VIS_LOW)
+    );
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    a.key_down(0x41, ctrl);
+    for ch in "42".chars() {
+        a.char_in(ch);
+    }
+    assert_eq!(a.look.vis.lo_hz, 42.0);
+    assert_eq!(crate::look::Look::parse(&host::look_get()).vis.lo_hz, 42.0);
+    fake::with(|h| h.vis = Some(fake::FakeVis::tone(1000.0, -20.0)));
+    for _ in 0..8 {
+        frame(&mut a, spectrum::FRAME_MS);
+    }
+    assert_eq!(a.vis.out.layout.first().unwrap().0, 42.0);
+    a.key_down(0x5A, ctrl);
+    assert_eq!(a.look.vis.lo_hz, 10.0);
+    a.key_down(0x5A, ctrl);
+    assert_eq!(a.look.vis.lo_hz, 30.0);
+}
+
+#[test]
+fn changing_the_other_endpoint_revalidates_and_saves_both_drafts() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let spacing = |a: &App| {
+        let f = a.look_form.as_ref().unwrap();
+        let index = |id| f.rows().iter().position(|r| r.id() == Some(id)).unwrap();
+        let low = f.control_rect(index(crate::look::ID_VIS_LOW)).y;
+        let high = f.control_rect(index(crate::look::ID_VIS_HIGH)).y;
+        let floor = f.control_rect(index(crate::look::ID_VIS_FLOOR)).y;
+        (high - low, floor - high)
+    };
+    let normal = spacing(&a);
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (id, text) in [
+        (crate::look::ID_VIS_LOW, "18000"),
+        (crate::look::ID_VIS_HIGH, "20000"),
+    ] {
+        assert!(a.look_form.as_mut().unwrap().focus_row(id));
+        a.key_down(0x41, ctrl);
+        for ch in text.chars() {
+            a.char_in(ch);
+        }
+    }
+    let saved = crate::look::Look::parse(&host::look_get());
+    assert_eq!((saved.vis.lo_hz, saved.vis.hi_hz), (18000.0, 20000.0));
+    assert_eq!(
+        (a.vis.settings.lo_hz, a.vis.settings.hi_hz),
+        (18000.0, 20000.0)
+    );
+    a.paint();
+    assert_eq!(spacing(&a), normal, "the stale low status was cleared");
+}
+
+#[test]
+fn loading_a_look_clears_range_error_and_clamp_status() {
+    for draft in ["bad", "-100"] {
+        let mut a = playing(spectrum_layout());
+        a.open_look();
+        a.paint();
+        let id = crate::look::ID_VIS_LOW;
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.paint();
+        let spacing = |a: &App| {
+            let f = a.look_form.as_ref().unwrap();
+            let index = |id| f.rows().iter().position(|r| r.id() == Some(id)).unwrap();
+            f.control_rect(index(crate::look::ID_VIS_HIGH)).y - f.control_rect(index(id)).y
+        };
+        let normal = spacing(&a);
+        a.key_down(
+            0x41,
+            Mods {
+                ctrl: true,
+                ..Mods::NONE
+            },
+        );
+        for ch in draft.chars() {
+            a.char_in(ch);
+        }
+        a.paint();
+        assert!(spacing(&a) > normal, "the status is visible for {draft}");
+        assert!(a.open_look_file(&crate::look::Look::default().to_text()));
+        a.paint();
+        assert_eq!(spacing(&a), normal, "the status was cleared for {draft}");
+    }
+}
+
+#[test]
+fn clamp_warning_waits_for_the_other_endpoint_to_be_valid() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_HIGH);
+    a.key_down(0x41, ctrl);
+    a.key_down(0x08, Mods::NONE);
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_LOW);
+    a.key_down(0x41, ctrl);
+    for ch in "-25".chars() {
+        a.char_in(ch);
+    }
+    a.paint();
+    let drawn = a.bitmap().pixels.clone();
+    a.look_form.as_mut().unwrap().set_status(
+        crate::look::ID_VIS_LOW,
+        Some((
+            "Will clamp to 10 when the range is valid.".into(),
+            mdshared_ui::menu::ChipTone::Warning,
+        )),
+    );
+    a.dirty = true;
+    a.paint();
+    assert!(
+        a.bitmap().pixels == drawn,
+        "the displayed warning must describe the pending clamp"
+    );
+}
+
+#[test]
+fn the_form_rejects_frequency_and_db_spans_too_small_to_render() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (id, text) in [
+        (crate::look::ID_VIS_LOW, "1000"),
+        (crate::look::ID_VIS_HIGH, "1000.01"),
+        (crate::look::ID_VIS_FLOOR, "-1e-40"),
+        (crate::look::ID_VIS_CEILING, "0"),
+    ] {
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.key_down(0x41, ctrl);
+        for ch in text.chars() {
+            a.char_in(ch);
+        }
+    }
+    let saved = crate::look::Look::parse(&host::look_get()).vis;
+    assert_eq!((saved.lo_hz, saved.hi_hz), (1000.0, 16000.0));
+    assert_eq!((saved.floor_db, saved.top_db), (-72.0, -12.0));
+}
+
+#[test]
+fn the_form_accepts_the_one_percent_frequency_boundary() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (id, text) in [
+        (crate::look::ID_VIS_LOW, "1000"),
+        (crate::look::ID_VIS_HIGH, "1010"),
+    ] {
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.key_down(0x41, ctrl);
+        for ch in text.chars() {
+            a.char_in(ch);
+        }
+    }
+    let v = crate::look::Look::parse(&host::look_get()).vis;
+    assert_eq!((v.lo_hz, v.hi_hz), (1000.0, 1010.0));
+    a.look_form
+        .as_mut()
+        .unwrap()
+        .focus_row(crate::look::ID_VIS_HIGH);
+    a.key_down(0x41, ctrl);
+    for ch in "1009.999".chars() {
+        a.char_in(ch);
+    }
+    let v = crate::look::Look::parse(&host::look_get()).vis;
+    assert_eq!((v.lo_hz, v.hi_hz), (1000.0, 1010.0));
+}
+
+#[test]
+fn form_rejects_ranges_that_fail_after_storage_rounding() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (id, text) in [
+        (crate::look::ID_VIS_LOW, "1000.002"),
+        (crate::look::ID_VIS_HIGH, "1010.00202"),
+        (crate::look::ID_VIS_CEILING, "-63.000003"),
+        (crate::look::ID_VIS_FLOOR, "-64.000003"),
+    ] {
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.key_down(0x41, ctrl);
+        for ch in text.chars() {
+            a.char_in(ch);
+        }
+    }
+    let saved = crate::look::Look::parse(&host::look_get()).vis;
+    assert_eq!(saved, a.look.vis);
+    assert_ne!(saved.hi_hz, "1010.00202".parse::<f32>().unwrap());
+    assert_ne!(saved.floor_db, -64.000003_f32);
+}
+
+#[test]
+fn decimal_minimum_spans_are_accepted_by_the_form() {
+    let mut a = playing(spectrum_layout());
+    a.open_look();
+    a.paint();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    for (id, text) in [
+        (crate::look::ID_VIS_LOW, "30"),
+        (crate::look::ID_VIS_HIGH, "30.3"),
+        (crate::look::ID_VIS_CEILING, "-0.3"),
+        (crate::look::ID_VIS_FLOOR, "-1.3"),
+    ] {
+        a.look_form.as_mut().unwrap().focus_row(id);
+        a.key_down(0x41, ctrl);
+        for ch in text.chars() {
+            a.char_in(ch);
+        }
+    }
+    let saved = crate::look::Look::parse(&host::look_get()).vis;
+    assert_eq!((saved.lo_hz, saved.hi_hz), (30.0, 30.3));
+    assert_eq!((saved.floor_db, saved.top_db), (-1.3, -0.3));
+}
+
+#[test]
+fn frequency_change_discards_spectrogram_history_and_pending_columns() {
+    let mut a = playing(spectrum_layout());
+    a.look.vis.mode = crate::spectrum::settings::Mode::Spectrogram;
+    a.apply_vis_look();
+    a.vis.picture.resize(8, 8);
+    a.vis.picture.add(&[100; 8], 8, &a.vis.settings, &a.skin);
+    a.vis.columns.extend_from_slice(&[120; 8]);
+    assert_eq!(a.vis.picture.filled(), 1);
+    a.look.vis.lo_hz = 100.0;
+    a.apply_vis_look();
+    assert_eq!(a.vis.picture.filled(), 0);
+    assert!(a.vis.columns.is_empty());
+    assert_eq!(a.vis.picture.size(), (0, 0));
+}
+
+#[test]
+fn spectrogram_recolours_on_range_change_without_a_new_frame() {
+    let mut a = playing(spectrum_layout());
+    a.look.vis.mode = crate::spectrum::settings::Mode::Spectrogram;
+    a.apply_vis_look();
+    a.vis.picture.resize(8, 8);
+    a.vis.picture.add(&[160; 8], 8, &a.vis.settings, &a.skin);
+    let before = a.vis.picture.image.as_ref().unwrap().pixels.clone();
+    a.look.vis.spec_top_db = -60.0;
+    a.apply_vis_look();
+    assert_ne!(a.vis.picture.image.as_ref().unwrap().pixels, before);
+}
+
+#[test]
+fn idle_spectrogram_recolours_after_a_theme_only_change() {
+    let mut a = playing(spectrum_layout());
+    a.look.vis.mode = crate::spectrum::settings::Mode::Spectrogram;
+    a.apply_vis_look();
+    a.vis.picture.resize(8, 8);
+    a.vis.picture.add(&[160; 8], 8, &a.vis.settings, &a.skin);
+    let before = a.vis.picture.image.as_ref().unwrap().pixels.clone();
+    fake::play(10.0, 180.0, true);
+    a.refresh();
+    a.look.base.scheme = mdshared_ui::appearance::Scheme::Light;
+    a.apply_look();
+    assert_ne!(a.vis.picture.image.as_ref().unwrap().pixels, before);
+}
+
+#[test]
 fn a_frame_within_half_a_period_of_the_step_is_the_step() {
     // The window runs a clock frame due within half a period (D-043): the spectrum takes it, or
     // the frame would change nothing and the next step wait for a timer. Its steps come at the
@@ -395,7 +747,7 @@ fn anything_else_moving_or_over_the_pane_makes_the_frame_the_whole_windows() {
         }),
         ("the Look dialog", |a| {
             a.open_look();
-            assert!(a.look_open());
+            assert!(a.modal_form_open());
         }),
     ];
     for (what, set) in cases {
@@ -574,7 +926,8 @@ fn one_bar_moving_repaints_its_own_column_between_its_old_and_new_top() {
     let c = view::changed(r, &s, &before, &after, false).expect("a change");
     let bw = g.plot.w / 48.0;
     assert!(
-        (c.x - (g.plot.x + 10.0 * bw)).abs() < 1e-3 && (c.w - bw).abs() < 1e-3,
+        (c.x - (g.plot.x + 10.0 * bw + 1.0).round()).abs() < 1e-3
+            && (c.right() - (g.plot.x + 11.0 * bw - 1.0).round()).abs() < 1e-3,
         "{c:?}"
     );
     assert!(
@@ -739,6 +1092,52 @@ fn the_hover_readout_says_the_frequency_its_note_and_the_level() {
     assert!(a.vis.hover.is_none());
 }
 
+#[test]
+fn bars_hover_reports_a_real_minus_130_db_signal() {
+    let mut a = playing(spectrum_layout());
+    a.vis.out.bands = vec![-130.0];
+    a.vis.out.layout = vec![(900.0, 1100.0)];
+    let s = &a.vis;
+    let scene = crate::spectrum::view::Scene {
+        levels: &s.levels,
+        out: &s.out,
+        readout: &s.readout,
+        settings: &s.settings,
+        spectrogram: Some(&s.picture),
+        note: None,
+        hover: None,
+    };
+    let g = crate::spectrum::view::geom(a.vis_rect().unwrap(), s.levels.count, s.settings.column)
+        .unwrap();
+    let text =
+        crate::spectrum::view::hover_text(&g, &scene, g.plot.cx(), g.plot.cy(), 1.0).unwrap();
+    assert!(text.contains("-130.0 dBFS"), "{text}");
+}
+
+#[test]
+fn range_above_nyquist_shows_a_note_only_when_the_rate_is_known() {
+    let mut a = playing(spectrum_layout());
+    a.vis.settings.lo_hz = 23_000.0;
+    a.vis.settings.hi_hz = 24_000.0;
+    a.vis.out.rate = 0;
+    assert_eq!(a.vis.note(), None);
+    a.vis.out.rate = 44_100;
+    assert!(a.vis.note().unwrap().contains("Nyquist"));
+    a.vis.out.rate = 48_000;
+    assert_eq!(a.vis.note(), None);
+}
+
+#[test]
+fn nyquist_endpoint_is_included_in_the_available_range() {
+    let mut a = playing(spectrum_layout());
+    a.vis.settings.lo_hz = 22_050.0;
+    a.vis.settings.hi_hz = 24_000.0;
+    a.vis.out.rate = 44_100;
+    assert_eq!(a.vis.note(), None);
+    a.vis.settings.lo_hz = 22_051.0;
+    assert!(a.vis.note().unwrap().contains("Nyquist"));
+}
+
 // ---- a tooltip beside the pane or over it (D-133) ----
 
 fn meets(a: Rect, b: Rect) -> bool {
@@ -790,4 +1189,15 @@ fn a_tip_drawn_or_fading_over_the_spectrum_makes_its_frames_the_whole_windows() 
     // Beside it, the pane's own again.
     a.tip_drawn = Some(Rect::new(r.right() + 4.0, r.y, 60.0, 24.0));
     assert!(a.vis_alone());
+}
+
+#[test]
+fn partial_visualizer_paint_uses_neutral_shadow_scale() {
+    let mut a = playing(spectrum_layout());
+    frame(&mut a, spectrum::FRAME_MS);
+    assert!(a.vis_alone());
+    let shadow = crate::theme::ShadowScale::borrow();
+    shadow.set(0.0);
+    a.paint_with_shadows(&shadow);
+    assert_eq!(mdshared_ui::gfx::shadow_scale(), 1.0);
 }

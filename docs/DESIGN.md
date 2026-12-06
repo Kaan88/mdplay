@@ -144,8 +144,12 @@ State lives in thread-locals (`APP`, `HOOK`, the window handle); `with_app` runs
 the app is already borrowed, which is how a re-entrant call from the host is survived. Input only
 queues `Action`s; `run_actions` runs them after the borrow is released, because a host call (Exit)
 can call `shutdown` synchronously. Every `extern "C"` entry and the window procedure are wrapped in
-`catch_unwind` (D-007). Closing the window runs foobar2000's Exit command; `shutdown` then destroys
-the window.
+`catch_unwind` (D-007). Closing the window runs foobar2000's Exit command. A shutdown requested
+while the app is borrowed is completed at an entry-point boundary once the borrow is free.
+Rust detaches the app before destroying its children and window, then calls the shim's shutdown
+(D-218). Completed teardown stays latched until the next initialization. If the host's hook
+shuts down inside `CreateWindowExW`, initialization destroys the returned HWND before storing it
+or constructing the app.
 
 DPI: the scale is `GetDpiForWindow`; the bitmap is the client size in pixels and layout is in
 logical px (pixels divided by the scale). `WM_DPICHANGED` applies the suggested rectangle;
@@ -191,7 +195,8 @@ D-033, roadmap L6; `ui/caption.rs` (the row, its hit test and its buttons), `win
   window's client or row, it is a move there (`leave_stays`). `WM_NCLBUTTONDOWN`/`UP` on
   `HTMAXBUTTON` capture and press mdplay's button. Each button posts its `WM_SYSCOMMAND`
   (`button_command`). `WM_GETMINMAXINFO` counts no caption (`min_track`). `WM_SIZE` tells the
-  app whether it is maximized. `Action::Frame` (the look changed hands) sets `CUSTOM_FRAME` and
+  app whether it is maximized. Startup applies an early `WM_SIZE` to the caption before publishing
+  the app (D-215). `Action::Frame` (the look changed hands) sets `CUSTOM_FRAME` and
   sends `SWP_FRAMECHANGED`. While the Look dialog is open the row is the client's (modal).
 - **Not verified:** the snap layouts flyout needs a real pointer over the button; dragging,
   double clicks and Aero snap by hand; a real 150% monitor; Wine.
@@ -211,7 +216,8 @@ Font enumeration still uses fontique's Windows backend, and GDI presents the sof
 The first text in a process costs 18–21 ms, nearly all DirectWrite building its system font
 collection, which the process shares (fontique's own context stays per thread): `warm.rs` makes
 that first lookup on a short-lived worker started first in `win::create`, a throwaway `Gfx`
-measuring a few samples. It can overlap window creation. `win::destroy` joins it (D-046).
+measuring a few samples with Swash explicitly selected. It can overlap window creation.
+`win::destroy` joins it (D-046, D-237).
 Whether Wine shares the collection the same way is for Phase 8 (D-019).
 
 Window creation reads the saved Look once for the frame and the app. Once the shim has
@@ -219,9 +225,12 @@ installed the parent HWND for hosted elements, `mdp_ui_ready` calls `UpdateWindo
 visible, restored or maximized window. This services the pending update region through the
 normal hook, software paint, frosted regions and GDI blits. Hidden and minimized windows
 paint when shown. File-drop registration follows on the same thread before the shim returns
-the window to foobar2000 (D-226). A message posted from `initquit::on_init` enables hosted
+the window to foobar2000 (D-226). If the first paint hook shuts down the UI, readiness reports
+cancellation to the shim and skips drop registration. A message posted from `initquit::on_init` enables hosted
 element creation. A refused post opens the gate and requests a client paint. A readiness
-message received during an app borrow also requests a later paint. Earlier paints draw the parent bitmap. A rejected saved configuration falls
+message received during an app borrow also requests a later paint. Before painting or creating
+children, mdplay delivers pending DPI and theme changes. Earlier paints draw the parent bitmap.
+A rejected saved configuration falls
 back to the default. A failed slot shows a notice. Removing and re-adding the slot or importing
 its configuration permits another attempt.
 Exposures reuse the retained bitmap until a full frame or a spectrum or seek band changes. Catalog discovery redraws captions in tabbed
@@ -285,7 +294,9 @@ prototype.
   number and title are in the accent, the title semibold (`playlist::cell_style`), with no ▶;
   numbers and durations are muted; the focus frame is at 55% and left off a selected row.
 - **Shadows** follow the Look setting when the saved look loads and when the open form
-  changes (D-171). Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
+  changes (D-171). Every paint starts at the neutral toolkit multiplier, including a
+  visualizer-only or seek-only paint, before applying the overlay setting (D-235).
+  Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
   strengths and the light-scheme factor where used. The painter applies the toolkit scale
   to the command palette, Look form, field edit menus and tooltips. The Look card passes
   a strength of 1 through 100%, and passes the full strength above 100% for imported settings
@@ -893,14 +904,16 @@ pixels, clamped to 16–4000. A resized flexible column becomes fixed. A five-pi
 title leaves the sort gesture and places a guide at the insertion gap. Release in the header
 saves the order. Escape, lost capture, and focus loss discard the current gesture.
 
-**F2 tag editing** (D-182, D-183). With the playlist focused, F2 opens the last editable cell's
-field on the focused row, or Title by default. Stock Title and Track no edit `title` and
+**F2 tag editing** (D-182, D-183, D-246, D-249). With the playlist focused, F2 brings the focused
+track's row into view and opens the last editable cell, or Title by default. A folded track has
+no display row for F2. Stock Title and Track no edit `title` and
 `tracknumber` respectively. The shim captures foobar2000 track handles and reads raw metadata
 from the focused track, or from the selection when it includes the focus. The shared
 `FieldInput` handles caret and selection gestures, keys,
 clipboard, the edit menu and its deadlines. Mixed values show a placeholder. Only a changed
 draft submitted with Enter queues a write. Escape, a press outside, focus loss, and a structural
-playlist or selection change release the captured handles. The editor shows the distinct handle
+playlist or selection change release the captured handles. Reloading also ends the edit if its
+row becomes folded or leaves the viewport. The editor shows the distinct handle
 count for a batch (D-187, D-189). The shim checks the local path at open and submit (D-189).
 The Properties Dialog's Multivalue fields setting controls which drafts split at semicolons.
 Other fields can be edited here when every target holds at most one value (D-188).
@@ -908,55 +921,64 @@ A field-only filter goes to `metadb_io_v2::update_info_async`.
 Foobar2000 handles current file permissions and writes on its updater thread, then reports
 the resulting metadata event to the playlist.
 
-**Groups.** The key and header script is the grouping's (D-059, `Grouping::script`): Artist /
-album by default, `[%album artist%]$if($and(%album artist%,%album%), - )$if(%album%,['['%date%']'
-]%album%)`, or Album, Artist, Directory, Date; None asks for no groups. It is read from its own
-configuration key at `App::new`, before the first load, and changed from the header's menu or the
-layout menu (`App::set_grouping`: saved, header texts dropped, groups asked again, the rows drawn
-flat while the new key's build is pending on the worker, `regrouping`). The text is read one byte
-past its limit so a longer one is refused whole, and an unknown `group` value is written back.
-**For the owner:** a cover is keyed by its header's text (D-021), and fetched from the group's
-first item, so under Artist or Date grouping a group's cover is its first item's album's, and two
-groups with the same key (the same artist apart, the same year) share one cover. The shim
-answers the start items and, per group, whether its key formatted empty (`pl_groups`); `RowMap`
-turns them into rows: a header row above each start but a blank group's (D-060: no header, no
-pads; a map of blank groups only is flat), and `row(r)`, `row_of(item)` and
-`is_start(item)` each a binary search, so nothing is per item (100 000 items in 8 000 albums is
-64 KB of starts). A header row is `ROW_H` like an item row, so the scroll limit, the scrollbar and
-hit testing count rows and stay uniform. A map that is not valid (not from 0, not strictly
-ascending, past the end) is refused and the view is flat, and a map built for another item count
-is never used. The groups are asked for only when stale: after `MDP_EV_PLAYLIST` (`invalidate`,
-which also drops the cells and headers), after `MDP_EV_GROUPS` (`groups_changed`, which keeps the
-cells), or when a load finds the count moved without an event. `Ready` installs the map; `Pending`
-keeps the current map while the item count is unchanged (its headers re-formatted for the new
-items) and is flat otherwise; `Off` is flat. Either way nothing is asked again until the next event,
-so nothing polls while a build runs (D-011).
+**Groups** (D-059, D-060, D-190 to D-193). The column header and layout menus share
+the Group by choices. Artist / album is the default. Artist, then album has one
+artist header and an album header for each album, with art at the album level.
+Album, then disc keeps art at the album level and shows subheaders for albums
+split into several disc runs. A blank key suppresses its header. A view with
+no visible groups uses the flat list.
 
-In the shim, a build on the main thread runs inside the call for up to 2000 items
-(`g_sync_max`); above that the handles are snapshotted and the keys are computed on a
-below-normal `fb2k::splitTask` worker, whose result is installed through `fb2k::inMainThread` only
-if its generation is still current, and announced with `MDP_EV_GROUPS`. Both paths read infos with
-`metadb_v2::queryMulti_` in chunks of 4096 (an abort check between chunks), falling back to
-`get_info_ref` per item when `metadb_v2` is absent, hash each key with FNV-1a 64 into its index
-(infos arrive in any order; an empty key is exactly 0, `group_key_value`), and take a start
-wherever a key differs from the one before, with a blank byte per group (`group_blanks`). Both go
-through `group_fsm`: a full change aborts a running build; an info-only change while one runs lets
-it finish and its completion asks again, so a burst of `on_items_modified` costs one rebuild. A
-record whose info is not loaded yet is keyed against empty info, and the `on_items_modified` that
-follows its read regroups it.
+Custom grouping edits a separate key and header script for each level. Tracks
+with equal adjacent keys share a run. Empty header scripts use their key text,
+and an empty subgroup key leaves one level. Applying stores the scripts in
+the existing view configuration. The draft uses one toolkit FieldInput per
+field and is seeded from the current preset until a custom configuration has
+been saved. The form owns input, hides hosted panes, and rejects drafts longer
+than 400 UTF-8 bytes per script. All four fields keep their complete drafts
+while the limit is exceeded. Headers and covers use separate cached keys when custom label text
+or repeated album names could otherwise combine cover entries.
 
-**Installing a new map** keeps the item at the top of the window where it was: the anchor is the
-top row's item (for a header, its group's first item), clamped to the new count, and the scroll
-moves by the headers that came or went above it. When the anchor is the first item of its album and
-had no header above it, the new header becomes the top row, so groups that arrive under a view at
-the top do not hide the first header above the window.
+The shim evaluates both grouping scripts against the same metadata read.
+A change in either key starts a run. The returned flags say whether it starts a
+top-level group and whether either key is empty. Foobar2000 formats metadata
+in batches with the existing fallback for older versions. Above 2,000 items
+the work uses the existing abortable worker and generation checks. A failed
+subgroup script behaves like empty subgroup keys. The view uses flat rows
+while rebuilding after a key, structure or metadata change. Metadata callbacks
+do not name specific fields, and custom scripts can use any field. Reuse folds
+after a metadata rebuild only when the new map has the same runs (D-195).
+Grouping is event-driven.
+
+A header's disclosure toggles its body. The header text keeps selection and
+double-click playback behaviour. Left and Right fold or unfold around the
+focused track and keep the affected header in view. Show Now Playing opens
+enclosing folds. Ordinary focus and playback-follow reveals use the visible
+header for a hidden track.
+Closing a parent keeps child folds for when the parent reopens. Fold state
+follows the current run structure and resets after switching playlists,
+reordering, inserting or removing tracks, or changing grouping keys.
+
+RowMap holds visible row offsets and cover padding per run. Toggling
+recomputes offsets once. Hit testing and painting look up visible runs by
+binary search, skipping collapsed rows. Visible tracks use contiguous
+selection reads. Folded ranges use a cached packed selection snapshot, read
+in one SDK enumeration when a folded header needs it after a selection or
+structural change. A failed read leaves the mask missing, so the next load
+can retry. The snapshot also identifies a sole selection when all visible
+stops are folded (D-197, D-248). Formatting and cover requests happen before
+painting, at load or reveal time.
+**Installing a new map** keeps the item represented by the top row in view.
+An initial group map shows the group header when the top item starts a group.
+A structural or metadata rebuild remembers the top track's pixel offset through
+the flat view, including when the scroll limit clamps that temporary view. If
+the user scrolls while groups build, take the anchor from the new viewport (D-247).
 
 **Virtualised.** `load(rect)` asks for the item count, the focus and the playing item, then for the
 selection of the items whose rows a view of `rect` shows — `visible_rows` turns the scroll offset
 and the height into a `(first, count)` window of rows (19 at 1100x700), and the row map turns that
-into the item range and the groups whose headers are in it. Only those are formatted: one
-`pl_format_row` call per new item with the four text scripts, one `pl_group_text` per new header.
-Cells and headers are kept in two maps capped at 256 entries each, so scrolling back costs no host
+into visible item ranges and their headers. Only those are formatted: one
+`pl_format_row` call per new item with the visible column scripts and one `pl_group_text` per new header.
+Each cache is trimmed against a 256-entry limit, so scrolling back costs no host
 call; each map is trimmed *before* a window is formatted, keeping the rows about to be drawn, so a
 long scroll never blanks the rows on screen. A row the host could not answer is kept blank and not
 asked for again until the playlist changes. If the selection read's item count differs from
@@ -1018,15 +1040,11 @@ repeat suspended for that press. Popup drawing clears underlying scrollbar hover
 keyboard-opened palette clears it on open, including if it closes before a frame is drawn.
 Each moved page or drag step formats the incoming
 visible rows before repaint. The wheel and scrollbar both clamp at the ends.
-Arrow keys, Page Up/Down, Home and End move the focus by one item, a page of view rows or to the
-ends (headers are never focused, so Down steps over a header onto the next album), select it and
-scroll it whole into view, with the header above it when it is its album's first item (when the view
-is too short for both, the item wins); Enter plays the focused item. A page key (D-050) moves the
-focus a page of *rows*, not of items: `RowMap::page_item` takes the focus's row, adds or subtracts
-`page` rows (the headers and the pads between albums counted, held inside the playlist) and steps
-over a header or a pad row to the item nearest that way, so the focus always lands on an item; the
-view then scrolls the same page, so the focused row keeps its place on screen and the list moves a
-page under it, and at the ends `reveal` brings the row in and the movement is shorter than a page.
+Up, Down, Page Up/Down, Home and End move between visible tracks and collapsed
+headers (D-199). A collapsed header represents its first track in foobar2000.
+Expanded headers and pads count towards a page's height. A closed header is
+one stop, including when every group is closed. The view scrolls the chosen
+stop into view. Enter plays the focused track.
 The list keys go to the playlist only after it has been clicked or scrolled (or after any press
 inside it); a press anywhere else gives them back to foobar2000's shortcut manager. Ctrl and
 Alt chords go to the shortcut manager first; the editing ones it leaves alone are mdplay's
@@ -1046,8 +1064,7 @@ bit per kind, and `sync_window`, which every event and every run of actions ends
 through `deliver_latched`, playlist first, each once; still borrowed, they stay latched for the next
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
-Not part of this slice: resizing columns and a column editor (and so a stored column model), and
-collapsing groups.
+Column resizing and the stored column editor remain future work.
 
 **Editing** (D-085 to D-088; `ui/pledit.rs`, the shim's `mdp_host_pl_select_mod`, `_remove`,
 `_copy`, `_can_paste`, `_paste`, `_undo`, `_queue`). *Keys:* win.rs sends a key `key_down` first
@@ -1184,8 +1201,9 @@ a marker an earlier moment of the drag showed never outlives a refusal, and a `D
 names answers NONE and leaves, whatever Enter promised. `files_drag_over` puts `files_insert_at`'s
 `Insert` into the playlist's one marker -- the row drag's, drawn by `paint_moving`'s
 `paint_insert`, on an empty playlist too -- and `files_drag_leave`, a lost capture, entering Layout
-Editing Mode and `files_dropped` take it away; `files_dropped` reads its position from the same
-`files_insert_at`, so the marker and the drop cannot disagree. While the marker is there the view is
+Editing Mode and `files_dropped` take it away. A reload refreshes the marker at the last reported
+client point. Both drop routes use `files_insert_at`, the same lookup used to draw the marker
+(D-247). While the marker is there the view is
 held for D-050's sake: `view_held` counts it, so a new track does not scroll the rows out from under
 the pointer and a Show now playing is dropped until the drag is gone. Nothing runs while no drag is over the window: no
 timer, no polling, and a move that keeps the same row edge asks for no repaint. A repaint is the
@@ -1239,7 +1257,8 @@ bare F10 and Alt chords commit it and go on
 to their usual handlers (`rename_key` returns false, `alt_char` commits too). It commits on a
 press outside, Alt, a right press, the wheel and deactivation, is cancelled by Layout Editing
 Mode, and is drawn clipped to its strip or list (`rename_rect` gives both), its tab or row
-revealed at the start. A right or middle press (`pls_right`, `pls_middle`) keeps `mouse_move`
+revealed at the start. An exact unchanged host name stays unchanged even if it has surrounding
+whitespace; new names are trimmed (D-236). A right or middle press (`pls_right`, `pls_middle`) keeps `mouse_move`
 from calling `cancel_drag` until its release, and `mouse_leave` forgets it. A row drag (`ui/rowdrag.rs`)
 asks `pls_drop_at` for another playlist under the pointer that takes adds; with one, the row line
 is hidden and the release pushes `PlsSend`.
@@ -1609,12 +1628,23 @@ and its children (`RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN`) wh
 sends `ui_element_notify_visibility_changed`. `mdp_host_dui_destroy` and `_destroy_all` save the
 configuration first (`cfg_save`: `get_configuration`, `dui_cfgs_set`, `g_cfg_dui.set`; the blob
 is `dui_cfgs_write`'s "MDE1" format, parsed back by `dui_cfgs_parse`, both tested in
-`pure_test`). The receiver answers `query_color` from `mdp_host_dui_theme` (text, background,
-highlight, selection; darkmode 0 or 0xFFFFFF), `query_font_ex` with Segoe UI (Consolas for
-`ui_font_console`) at the given size, `is_edit_mode_enabled` from `mdp_host_dui_edit_mode`
+`pure_test`). The receiver answers `query_color` from `mdp_host_dui_theme` using the Look's
+text, page, accent, selection and dark flag. The same values reach the active
+`ui_config_manager`. Both font routes use Segoe UI at 13 logical px for body and list text
+and 12 for tabs and status text, with Consolas at 13 for the console (D-211).
+Win32 GDI creates the handles at the current DPI. A font-change cycle prepares
+the delivery sequence and snapshots before publishing (D-217), then keeps the
+old handles valid until listeners and elements have been notified. The compact handle
+is created on the first tabs or status query (D-214). The Look, desktop accent and
+DPI routes publish theme changes immediately. Window sync applies latched geometry
+and settings after a re-entrant call releases the app (D-213).
+The receiver answers `is_edit_mode_enabled` from `mdp_host_dui_edit_mode`
 and `is_elem_visible` from the last place. `request_activation`
 posts `MDP_EV_DUI_ACTIVATE` with the handle through `fb2k::inMainThread`. A theme or edit-mode
-change notifies every live instance. `mdp_host_shutdown` calls `mdplay_dui_shutdown`.
+change holds strong references to the current instances and skips any removed during delivery
+(D-216). The shim takes the edit-mode snapshot before changing the flag. Rust caches theme and
+edit-mode changes after the shim acknowledges them. A failed change can retry in the next hosted
+sync (D-219). `mdp_host_shutdown` calls `mdplay_dui_shutdown`.
 
 **The app** (`ui/dui.rs`). A slot is `dui.<guid>` (`slot_id`, `guid_of`). `wants` walks the solved
 layout: a split's slot is shown, a stack's tab gets the stack's content rectangle and is shown only
@@ -1624,10 +1654,15 @@ destroys what is no longer wanted, skips failed slots, creates what is new and c
 `dui_place` only when the pixel rectangle, the shown flag or the cuts that overlap it changed.
 `App::dui_sync` (from `win.rs`'s `WM_PAINT`, after `EndPaint`, the app borrowed: a paint pumped
 meanwhile is asked for again) returns at once, before any solve, when the tree has no hosted slot
-(`has_slot`) and nothing is live or failed; otherwise it insets each rectangle by the pane's hairline (by
-`card_radius * 0.3` with Cards), hides everything in Layout Editing Mode or under the Look dialog,
-and passes the theme (`dui_theme`: page, text, accent, selection, dark, 13 px times the scale), the
-edit mode and the cuts. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
+(`has_slot`) and nothing is live or failed. A square hosted pane reserves two device pixels at
+each snapped edge for the hairline and the page colour the element is offered (D-210).
+The Cards clearance fits inside the antialiased border. Whole-window Mica and Acrylic keep the
+surround of a visible hosted child opaque (D-212). The Look toggle restores the previous
+square-pane surround and reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
+window, and each component paints its own client area and controls. Failed and hidden elements
+use the normal placeholder. `dui_sync` hides the children in Layout Editing Mode and under modal
+forms such as Look and Custom grouping. The backdrop uses the same modal-form check and keys
+the hidden child's pane normally. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
 layout menu's levels, the open menu's outline around its control (`moving.drawn`), a menu still
 fading out (`ghost_at`) and the palette with its shadow. `child_pressed` (`WM_PARENTNOTIFY` for a button press) closes the
 popups as a press outside them does. `dui_activate` brings the element's tab to the front
@@ -1699,6 +1734,30 @@ foo_librespot's Spotify panel is one such element (Media Library Viewers, GUID
 
 ## The visualizer
 
+The Look form offers text fields for each frequency, bars and spectrogram range
+endpoint alongside the pane menu's presets (D-220). The shared settings form
+owns text input, selection, edit menus and undo. On each edit mdplay accepts only
+finite numbers, clamps frequencies to 10–24000 Hz, bars to -140–0 dBFS and
+spectrogram levels to -127–0 dBFS,
+and saves an endpoint only when the resulting pair is strictly ordered. A status
+under the field explains an invalid entry or a clamped value. The last valid
+settings remain in force while an invalid draft is visible. Both drafts are
+revalidated together. A frequency change discards history and queued columns;
+an idle picture is recoloured when its level range changes. A range entirely
+above the source's Nyquist frequency shows a note (D-221 to D-224).
+Queued and in-flight columns survive analyser changes such as FFT size when
+the frequency endpoints and row count stay the same; a changed grid discards
+the old columns before drawing them under the new axis.
+
+The minimum spans supersede D-223's acceptance of arbitrarily narrow ranges.
+The form and Look reader reject frequency ranges whose high/low ratio is less
+than 1.01, and level ranges narrower than 1 dB. Both check the shortest
+round-trip decimal representation of the stored f32 endpoints, with a small
+tolerance for decimal arithmetic. The writer uses that same representation;
+rejected drafts show
+the required minimum. An older, narrower range is ignored; the last accepted
+pair (or its default) remains in force.
+
 D-141 to D-150, D-166 to D-167 and D-169 to D-170. D-040 supplies the default look and motion. The analysis is
 `ui-rs/src/vispro/` (pure); the pane is `spectrum.rs` (the levels and their motion),
 `spectrum/view.rs` (the views), `spectrum/spectrogram.rs`, `spectrum/settings.rs`; the window's
@@ -1712,21 +1771,27 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   tries the segment boundary and catches up from there in ABI-sized pieces while the backlog is
   available. Later reads continue by sample index. A missing interval falls back to the newest
   0.2 s and marks a gap.
-- **The tap** (`tap.cpp`) passes audio through and is placed first by the owner. The main thread
-  arms capture with the device's configured buffer duration. The first active tap instance owns
+- **The tap** (`tap.cpp`) passes audio through and is placed first by the owner. Its v4 DSP entry
+  allows only an explicitly identified playback instance to capture; conversion and unknown
+  contexts stay passive. A malformed preset also yields a valid passive instance instead of a
+  null result reported as successful by the SDK. The main thread arms capture with the device's
+  configured buffer duration. The first active playback tap instance owns
   the writer and allocates PCM storage on its first chunk using the rate and channel count plus
   750 ms of headroom. A larger format or pressure from a deeper device queue opens a new section.
   The reader drains each sealed section in order and releases it. Further sections use the
   capacity learned for that capture. Across sections there is a 64 MiB limit on PCM storage.
-  The playback thread initializes only samples it copies. If a run hits the limit, the pane
-  uses the core stream. A new run or format can try again. At stop or tap removal the main
-  thread closes the capture generation and waits for an in-flight copy before freeing its
-  storage. A packet prepared for a previous generation is rejected.
+  The playback thread initializes only samples it copies. A format that needs more than the
+  cap falls back to the core stream; a transient spill at the cap drops a chunk and retries as
+  the reader makes room. At stop or tap removal the main thread closes the capture generation
+  and waits for an in-flight copy and its notification before freeing its storage. A packet
+  prepared for a previous generation is rejected.
 - Each published chunk carries its track identity, run, time in that run, format and ReplayGain
-  scale. The DSP requests track-end markers to distinguish consecutive plays of the same file.
+  scale. A shared track handle keeps the identity alive until the head is consumed. The DSP
+  requests track-end markers to distinguish consecutive plays of the same file.
   The reader discards obsolete heads and holds each current chunk until playback reaches it.
   It refreshes the flush epoch for each head. For closely spaced seeks it waits for the stream
-  clock to confirm the new position before anchoring the latest flush. An output clock reset
+  clock to confirm the new position and requires a flush newer than the latest seek notification
+  before anchoring it. An ambiguous earlier flush stays on the core stream. An output clock reset
   independently invalidates the tap clock. A fresh DSP can use the new stream origin. A retained
   run or mid-track rebuild uses the output frontier, allowing for one in-flight chunk. Sustained
   clock drift with DSPs after the tap sends that run to the core stream.
@@ -1734,7 +1799,9 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
   PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
   playback, so the pane can read after DSP until the tap has caught up. Both sources share the
-  transport's analysis epoch. A short output-clock wobble waits for the next unread sample.
+  transport's analysis epoch. A paused pane whose reader has closed releases that retained
+  stream when switched to After DSP; an open reader keeps it (D-242). A short output-clock
+  wobble waits for the next unread sample.
   The pane shows “After DSP: mdplay tap audio unavailable” after 450 ms of fallback, using its
   running frame times. The wrong-position note appears immediately and warns that the SDK's
   track mark can flush DSPs ahead of the tap and affect gapless playback.
@@ -1799,7 +1866,12 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   as the panes' cascade; a choice goes through `pane_command` to `vis_command`, which saves the
   look and applies it. The hover (`vis_hover`): the pointer over the pane, with no press, popup or
   editing, paints the window whole with `view::hover_text` (the band's or row's frequency, the
-  nearest note and cents, the level, and on the spectrogram how long ago).
+  nearest note and cents, the level, and on the spectrogram how long ago). Bar
+  hit-testing uses the painter's scale and the same snapped device pixels as
+  the bars, including at fractional DPI. Spectrogram hover counts columns from
+  the last painted pixel before the exclusive right edge and rows from the
+  painted top; its filled-column clip uses that same painter scale. Pixels
+  outside the retained picture have no spectrogram hover readout.
 - **The timing log** (`MDPLAY_LOG_TIMING`): the stream's first read; the latency check's line
   (`mdplay: visualizer click at T s shown at position P s: X ms`) for a file of silence with a
   click a second; every 2 s of frames, their intervals' percentiles.
@@ -1844,8 +1916,9 @@ suppresses the repeated click within the shell's double-click interval.
 
 `win/notify_icon.rs` owns the toolkit's `Tray` on the main thread. The shim loads the
 foobar2000 icon there and transfers the owned `HICON` to mdplay's maker thread. The toolkit
-copies it in `Tray::from_hicon` and mdplay releases the original. If the host gives no icon,
-the maker calls `Tray::new_within` with the fallback image. Both initial shell waits are
+copies it in `Tray::from_hicon` and mdplay releases the original. If the host gives no icon or
+native icon creation fails without a timeout, the maker calls `Tray::new_within` with the
+fallback image. Both initial shell waits are
 bounded at one second. The maker posts its result to the window so ordinary window events
 can return promptly. A request to hide can wait up to a second for that result, then
 minimizes if the icon is unavailable. Dropping an icon can wait on the toolkit's worker,
@@ -1857,6 +1930,7 @@ reads `Tray::is_shown`, drops a lost tray and restores a window hidden to it. A 
 starts a 10 s delay before the next event can retry. mdplay's own `TaskbarCreated`
 handler retries immediately when the tray is missing. During creation it records the broadcast
 on the pending attempt. If that attempt fails, the next sync retries immediately once (D-155).
+The hide that takes a failed pending attempt waits up to one second for its retry (D-244).
 A shell that never answers can keep a timed-out toolkit thread alive until the process exits
 (D-152).
 

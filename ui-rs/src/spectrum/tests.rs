@@ -18,6 +18,23 @@ fn frequencies_sit_on_a_log_scale_from_30_hz_to_16_khz() {
 }
 
 #[test]
+fn narrow_frequency_range_keeps_the_label_at_its_true_position() {
+    let s = settings::VisSettings {
+        lo_hz: 999.0,
+        hi_hz: 1001.0,
+        ..Default::default()
+    };
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 600.0, 300.0),
+        48,
+        settings::Column::None,
+    )
+    .unwrap();
+    let fraction = (view::freq_x(&g, &s, 1000.0) - g.plot.x) / g.plot.w;
+    assert!((fraction - 0.5).abs() < 0.002, "{fraction}");
+}
+
+#[test]
 fn a_magnitude_is_read_in_decibels_between_the_floor_and_the_top() {
     for nothing in [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert_eq!(db_level(nothing, FLOOR_DB, TOP_DB), 0.0, "{nothing}");
@@ -203,6 +220,531 @@ fn the_pane_is_the_page_and_its_bars_stand_square_on_the_baseline() {
     // Tops round: the very corner pixel is not.
     assert_eq!(top(bar, 0.5 * span), skin.pal.page, "the bar's top corner");
     assert_ne!(top(bar + bw / 2.0, 0.5 * span), skin.pal.page);
+}
+
+#[test]
+fn dense_bars_each_leave_a_visible_device_pixel() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    let skin = crate::look::Look::default().skin(None, None);
+    let mut bmp = Bitmap::new(544, 200);
+    let mut gfx = Gfx::new();
+    let mut levels = Levels::with_bars(256);
+    levels.bars.fill(0.8);
+    let settings = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        caps: false,
+        labels: false,
+        ..Default::default()
+    };
+    let out = crate::vispro::engine::Output::default();
+    let readout = crate::vispro::loudness::Readout::default();
+    let scene = view::Scene {
+        levels: &levels,
+        out: &out,
+        readout: &readout,
+        settings: &settings,
+        spectrogram: None,
+        note: None,
+        hover: None,
+    };
+    view::paint_pane(
+        &mut Painter::new(&mut bmp, &mut gfx, 1.0),
+        Rect::new(0.0, 0.0, 544.0, 200.0),
+        &scene,
+        &skin,
+    );
+    let y = 160;
+    for x in (16..528).step_by(2) {
+        let i = (y * 544 + x) * 4;
+        assert_ne!(
+            &bmp.pixels[i..i + 3],
+            &[skin.pal.page[2], skin.pal.page[1], skin.pal.page[0]],
+            "bar at {x}"
+        );
+    }
+}
+
+#[test]
+fn a_plot_narrower_than_its_bar_count_is_still_drawn() {
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 180.0, 100.0),
+        256,
+        settings::Column::None,
+    );
+    assert!(g.is_some());
+}
+
+#[test]
+fn dense_bars_do_not_paint_past_the_plots_right_edge() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    use view::View;
+    let skin = crate::look::Look::default().skin(None, None);
+    let mut bmp = Bitmap::new(60, 100);
+    let mut gfx = Gfx::new();
+    let mut levels = Levels::with_bars(256);
+    levels.bars.fill(0.8);
+    let settings = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        caps: false,
+        labels: false,
+        ..Default::default()
+    };
+    let out = crate::vispro::engine::Output::default();
+    let readout = crate::vispro::loudness::Readout::default();
+    let scene = view::Scene {
+        levels: &levels,
+        out: &out,
+        readout: &readout,
+        settings: &settings,
+        spectrogram: None,
+        note: None,
+        hover: None,
+    };
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 33.1, 100.0),
+        256,
+        settings::Column::None,
+    )
+    .unwrap();
+    view::Bars.paint(
+        &mut Painter::new(&mut bmp, &mut gfx, 1.0),
+        &g,
+        &scene,
+        &skin,
+    );
+    let pixel = |x: usize| &bmp.pixels[(60 * 60 + x) * 4..(60 * 60 + x) * 4 + 3];
+    assert_ne!(pixel(16), &[0, 0, 0]);
+    assert_eq!(pixel(17), &[0, 0, 0]);
+}
+
+#[test]
+fn the_last_dense_bar_remains_visible_inside_the_plot() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    use view::View;
+    let skin = crate::look::Look::default().skin(None, None);
+    let mut bmp = Bitmap::new(100, 100);
+    let mut gfx = Gfx::new();
+    let mut levels = Levels::with_bars(256);
+    levels.bars[255] = 0.8;
+    let settings = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        caps: false,
+        labels: false,
+        ..Default::default()
+    };
+    let out = crate::vispro::engine::Output::default();
+    let readout = crate::vispro::loudness::Readout::default();
+    let scene = view::Scene {
+        levels: &levels,
+        out: &out,
+        readout: &readout,
+        settings: &settings,
+        spectrogram: None,
+        note: None,
+        hover: None,
+    };
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 96.0, 100.0),
+        256,
+        settings::Column::None,
+    )
+    .unwrap();
+    assert_eq!((g.plot.x, g.plot.right()), (16.0, 80.0));
+    view::Bars.paint(
+        &mut Painter::new(&mut bmp, &mut gfx, 1.0),
+        &g,
+        &scene,
+        &skin,
+    );
+    let pixel = |x: usize| &bmp.pixels[(60 * 100 + x) * 4..(60 * 100 + x) * 4 + 3];
+    assert_ne!(pixel(79), &[0, 0, 0]);
+    assert_eq!(pixel(80), &[0, 0, 0]);
+}
+
+#[test]
+fn tooltip_uses_the_painters_exact_fractional_dpi_scale() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    let scale = 110.0 / 96.0;
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 96.0, 100.0),
+        256,
+        settings::Column::None,
+    )
+    .unwrap();
+    let mut levels = Levels::with_bars(256);
+    let mut bands = vec![crate::vispro::bands::SILENT_DB; 256];
+    let readout = crate::vispro::loudness::Readout::default();
+    let settings = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        caps: false,
+        ..Default::default()
+    };
+    let mut gfx = Gfx::new();
+    let skin = crate::look::Look::default().skin(None, None);
+    let mut found = false;
+    for bar in 0..256 {
+        levels.bars[bar] = 0.8;
+        bands[bar] = -24.0;
+        let out = crate::vispro::engine::Output {
+            bands: bands.clone(),
+            layout: vec![(1000.0, 1100.0); 256],
+            ..Default::default()
+        };
+        let scene = view::Scene {
+            levels: &levels,
+            out: &out,
+            readout: &readout,
+            settings: &settings,
+            spectrogram: None,
+            note: None,
+            hover: None,
+        };
+        for pixel in 20..90 {
+            let x = pixel as f32 / scale;
+            let y = g.plot.cy();
+            let exact = view::hover_text(&g, &scene, x, y, scale);
+            let rounded = view::hover_text(&g, &scene, x, y, 1.15);
+            if exact != rounded && exact.as_deref().is_some_and(|t| t.contains("-24.0 dBFS")) {
+                let reference = crate::vispro::engine::Output {
+                    bands: vec![-24.0; 256],
+                    layout: vec![(1000.0, 1100.0); 256],
+                    ..Default::default()
+                };
+                let actual_scene = view::Scene {
+                    hover: Some((x, y)),
+                    ..scene
+                };
+                let expected_scene = view::Scene {
+                    out: &reference,
+                    ..actual_scene
+                };
+                let mut actual = Bitmap::new(200, 200);
+                let mut expected = Bitmap::new(200, 200);
+                let rect = Rect::new(0.0, 0.0, 96.0, 100.0);
+                view::paint_pane(
+                    &mut Painter::new(&mut actual, &mut gfx, scale),
+                    rect,
+                    &actual_scene,
+                    &skin,
+                );
+                view::paint_pane(
+                    &mut Painter::new(&mut expected, &mut gfx, scale),
+                    rect,
+                    &expected_scene,
+                    &skin,
+                );
+                assert!(
+                    actual.pixels == expected.pixels,
+                    "tooltip must describe the painted bar"
+                );
+                found = true;
+                break;
+            }
+        }
+        levels.bars[bar] = 0.0;
+        bands[bar] = crate::vispro::bands::SILENT_DB;
+        if found {
+            break;
+        }
+    }
+    assert!(found, "fixture must distinguish 110 DPI from 115%");
+}
+
+#[test]
+fn hover_matches_every_painted_spectrogram_pixel_across_dpis() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    use view::View;
+    let skin = crate::look::Look::default().skin(None, None);
+    let mut gfx = Gfx::new();
+    for rect in [
+        Rect::new(0.0, 2.0, 112.0, 99.0),
+        Rect::new(0.0, 0.0, 112.0, 100.0),
+    ] {
+        let g = view::geom(rect, 48, settings::Column::None).unwrap();
+        for scale in [128.0 / 96.0, 1.0, 1.1, 110.0 / 96.0, 1.25, 1.5, 1.75] {
+            let mut bmp = Bitmap::new(256, 256);
+            let (x0, y0, x1, y1) = Painter::new(&mut bmp, &mut gfx, scale).dev_rect(g.plot);
+            if scale == 128.0 / 96.0 {
+                assert_eq!(x1, 128, "the reported 128-DPI edge");
+            }
+            let rows = (g.plot.h * scale).round() as usize;
+            let cols = (g.plot.w * scale).round() as usize;
+            let settings = settings::VisSettings {
+                mode: settings::Mode::Spectrogram,
+                labels: false,
+                column: settings::Column::None,
+                ..Default::default()
+            };
+            for filled in [0, 1, 2, 7, cols] {
+                let mut picture = spectrogram::Picture::default();
+                picture.resize(rows, cols);
+                let values: Vec<u8> = (0..filled)
+                    .map(|i| {
+                        if i + 1 == filled {
+                            crate::vispro::engine::db_byte(-24.0)
+                        } else if i + 2 == filled {
+                            crate::vispro::engine::db_byte(-60.0)
+                        } else {
+                            80 + (i * 2 % 150) as u8
+                        }
+                    })
+                    .collect();
+                let data: Vec<u8> = values
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(column, &value)| {
+                        (0..rows).map(move |row| {
+                            if column + 2 >= filled {
+                                value
+                            } else {
+                                80 + ((column * 11 + row * 3) % 150) as u8
+                            }
+                        })
+                    })
+                    .collect();
+                picture.add(&data, rows, &settings, &skin);
+                let levels = Levels::with_bars(48);
+                let out = crate::vispro::engine::Output::default();
+                let readout = crate::vispro::loudness::Readout::default();
+                let scene = view::Scene {
+                    levels: &levels,
+                    out: &out,
+                    readout: &readout,
+                    settings: &settings,
+                    spectrogram: Some(&picture),
+                    note: None,
+                    hover: None,
+                };
+                let mut drawn = Bitmap::new(256, 256);
+                view::Spectrogram.paint(
+                    &mut Painter::new(&mut drawn, &mut gfx, scale),
+                    &g,
+                    &scene,
+                    &skin,
+                );
+                let image = picture.image.as_ref().unwrap();
+                if rect.y == 2.0 && scale == 128.0 / 96.0 && filled == 1 {
+                    let pixel = (102 * 256 + 127) * 4;
+                    assert_eq!(drawn.pixels[pixel + 3], 0, "the bottom row is unpainted");
+                    assert!(
+                        view::hover_text(&g, &scene, 127.0 / scale, 102.0 / scale, scale).is_none(),
+                        "the unpainted bottom row has no readout"
+                    );
+                }
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let i = ((y as usize * 256) + x as usize) * 4;
+                        let text =
+                            view::hover_text(&g, &scene, x as f32 / scale, y as f32 / scale, scale);
+                        let painted = drawn.pixels[i + 3] != 0;
+                        let expected_painted =
+                            y < y0 + rows as i32 && x >= x0.max(x1 - filled as i32);
+                        assert_eq!(
+                            painted, expected_painted,
+                            "paint coverage scale={scale} rect={rect:?} filled={filled} pixel={x},{y}"
+                        );
+                        if !painted {
+                            assert!(
+                                text.is_none(),
+                                "unpainted pixel scale={scale} rect={rect:?} filled={filled} pixel={x},{y} got={text:?}"
+                            );
+                            continue;
+                        }
+                        let back = (x1 - 1 - x) as usize;
+                        let b = data[(filled - 1 - back) * rows + (y - y0) as usize];
+                        let j = (((y - y0) as usize * cols) + cols - 1 - back) * 4;
+                        assert_eq!(
+                            &drawn.pixels[i..i + 4],
+                            &image.pixels[j..j + 4],
+                            "scale={scale} filled={filled} pixel={x},{y} not painted"
+                        );
+                        let expected = format!("{:.1} dBFS", crate::vispro::engine::byte_db(b));
+                        assert!(
+                            text.as_deref().is_some_and(|t| t.contains(&expected)),
+                            "scale={scale} filled={filled} pixel={x},{y} expected={expected} got={text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hover_matches_every_lit_bar_pixel_across_dpis() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    use view::View;
+    let skin = crate::look::Look::default().skin(None, None);
+    let mut gfx = Gfx::new();
+    // Include 110 DPI as well as the 110% scale.
+    for scale in [1.0, 1.1, 110.0 / 96.0, 1.25, 1.5, 1.75] {
+        for count in [8, 48, 256] {
+            let g = view::geom(
+                Rect::new(0.0, 0.0, 96.0, 100.0),
+                count,
+                settings::Column::None,
+            )
+            .unwrap();
+            for bar in 0..count {
+                let mut levels = Levels::with_bars(count);
+                levels.bars[bar] = 0.8;
+                let mut bands = vec![crate::vispro::bands::SILENT_DB; count];
+                bands[bar] = -24.0;
+                let out = crate::vispro::engine::Output {
+                    bands,
+                    layout: vec![(1000.0, 1100.0); count],
+                    ..Default::default()
+                };
+                let readout = crate::vispro::loudness::Readout::default();
+                let settings = settings::VisSettings {
+                    bars: count,
+                    column: settings::Column::None,
+                    caps: false,
+                    labels: false,
+                    grid: false,
+                    ..Default::default()
+                };
+                let scene = view::Scene {
+                    levels: &levels,
+                    out: &out,
+                    readout: &readout,
+                    settings: &settings,
+                    spectrogram: None,
+                    note: None,
+                    hover: None,
+                };
+                let mut bmp = Bitmap::new(200, 200);
+                view::Bars.paint(
+                    &mut Painter::new(&mut bmp, &mut gfx, scale),
+                    &g,
+                    &scene,
+                    &skin,
+                );
+                let mut lit = 0;
+                for y in 0..200usize {
+                    for x in 0..200usize {
+                        let pixel = &bmp.pixels[(y * 200 + x) * 4..][..3];
+                        if pixel != [0, 0, 0] {
+                            lit += 1;
+                            let text = view::hover_text(
+                                &g,
+                                &scene,
+                                x as f32 / scale,
+                                y as f32 / scale,
+                                scale,
+                            );
+                            assert!(
+                                text.as_deref().is_some_and(|t| t.contains("-24.0 dBFS")),
+                                "scale={scale} count={count} bar={bar} pixel={x},{y} {text:?}"
+                            );
+                        }
+                    }
+                }
+                assert!(lit > 0, "scale={scale} count={count} bar={bar}");
+            }
+        }
+    }
+}
+
+#[test]
+fn dense_hover_selects_the_bar_painted_on_the_pixel() {
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 96.0, 100.0),
+        256,
+        settings::Column::None,
+    )
+    .unwrap();
+    let mut levels = Levels::with_bars(256);
+    levels.bars[255] = 0.8;
+    let mut bands = vec![crate::vispro::bands::SILENT_DB; 256];
+    bands[255] = -24.0;
+    let out = crate::vispro::engine::Output {
+        bands,
+        layout: vec![(1000.0, 1100.0); 256],
+        ..Default::default()
+    };
+    let readout = crate::vispro::loudness::Readout::default();
+    let settings = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        caps: false,
+        ..Default::default()
+    };
+    let scene = view::Scene {
+        levels: &levels,
+        out: &out,
+        readout: &readout,
+        settings: &settings,
+        spectrogram: None,
+        note: None,
+        hover: None,
+    };
+    let text = view::hover_text(&g, &scene, 79.0, g.plot.cy(), 1.0).unwrap();
+    assert!(text.contains("-24.0 dBFS"), "{text}");
+}
+
+#[test]
+fn dense_hover_prefers_the_bar_covering_the_hovered_row() {
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 96.0, 100.0),
+        256,
+        settings::Column::None,
+    )
+    .unwrap();
+    let mut levels = Levels::with_bars(256);
+    levels.bars[254] = 0.9;
+    levels.bars[255] = 0.2;
+    let mut bands = vec![crate::vispro::bands::SILENT_DB; 256];
+    bands[254] = -30.0;
+    bands[255] = -24.0;
+    let out = crate::vispro::engine::Output {
+        bands,
+        layout: vec![(1000.0, 1100.0); 256],
+        ..Default::default()
+    };
+    let readout = crate::vispro::loudness::Readout::default();
+    let settings = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        caps: false,
+        ..Default::default()
+    };
+    let scene = view::Scene {
+        levels: &levels,
+        out: &out,
+        readout: &readout,
+        settings: &settings,
+        spectrogram: None,
+        note: None,
+        hover: None,
+    };
+    let text = view::hover_text(&g, &scene, 79.0, g.plot.y + g.span * 0.2, 1.0).unwrap();
+    assert!(text.contains("-30.0 dBFS"), "{text}");
+}
+
+#[test]
+fn dense_bar_damage_covers_the_pixel_that_is_painted() {
+    let r = Rect::new(0.0, 0.0, 96.0, 100.0);
+    let before = Levels::with_bars(256);
+    let mut after = before.clone();
+    after.bars[3] = 0.8;
+    let s = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        ..Default::default()
+    };
+    let dirty = view::changed(r, &s, &before, &after, false).unwrap();
+    assert_eq!((dirty.x, dirty.right()), (17.0, 18.0));
 }
 
 #[test]

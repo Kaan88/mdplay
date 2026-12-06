@@ -127,7 +127,7 @@ impl Picture {
             return false;
         }
         self.key = Some(key);
-        let span = (key.top - key.floor).max(1.0);
+        let span = (key.top - key.floor).max(f32::MIN_POSITIVE);
         let gamma = if key.gamma.is_finite() {
             key.gamma.clamp(0.2, 5.0)
         } else {
@@ -135,9 +135,13 @@ impl Picture {
         };
         self.table = (0..=255u8)
             .map(|b| {
-                let t = ((byte_db(b) - key.floor) / span)
-                    .clamp(0.0, 1.0)
-                    .powf(gamma);
+                let t = if b == 0 {
+                    0.0
+                } else {
+                    ((byte_db(b) - key.floor) / span)
+                        .clamp(0.0, 1.0)
+                        .powf(gamma)
+                };
                 let c = colour(key.palette, t, key.page, key.accent, key.text);
                 [c[2], c[1], c[0], 255]
             })
@@ -216,9 +220,9 @@ pub fn paint(p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
         if filled > 0 {
             // Only the filled columns: the rest is the page, already drawn.
             let clip2 = p.clip(Rect::new(
-                ((x1 - filled) as f32) / p_scale(p),
+                ((x1 - filled) as f32) / p.scale,
                 g.plot.y,
-                filled as f32 / p_scale(p),
+                filled as f32 / p.scale,
                 g.plot.h,
             ));
             p.blit(img, 0, img.height as i32, dx, dy);
@@ -257,7 +261,7 @@ pub fn paint(p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
             );
         }
         // The time axis: seconds back from now.
-        let px_s = set.px_per_s.max(1) as f32 / p_scale(p);
+        let px_s = set.px_per_s.max(1) as f32 / p.scale;
         let mut sec = 5.0;
         while g.plot.w > 0.0 && sec * px_s < g.plot.w {
             let x = g.plot.right() - sec * px_s;
@@ -273,11 +277,6 @@ pub fn paint(p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
             sec += 5.0;
         }
     }
-}
-
-fn p_scale(p: &Painter) -> f32 {
-    let r = p.dev_rect(Rect::new(0.0, 0.0, 100.0, 100.0));
-    (r.2 - r.0) as f32 / 100.0
 }
 
 #[cfg(test)]

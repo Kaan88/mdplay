@@ -26,11 +26,11 @@ namespace {
 			if (!wnd) throw std::runtime_error("mdplay: could not create the main window");
 			const HWND hwnd = static_cast<HWND>(wnd);
 			mdplay_dui_parent(hwnd);
-			mdp_ui_ready();
+			if (!mdp_ui_ready()) throw std::runtime_error("mdplay: shutdown during first paint");
 			mdplay_timing("mdplay timing: ui_init %.2f ms", ms);
 			return static_cast<fb2k::hwnd_t>(wnd);
 		}
-		void shutdown() override { mdp_ui_shutdown(); mdp_host_shutdown(); }
+		void shutdown() override { mdp_ui_shutdown(); }
 		// Both written to the timing log (MDPLAY_LOG_TIMING), so a run can see who asked.
 		void activate() override { mdplay_timing("mdplay: foobar2000 asked to activate the window"); mdp_ui_activate(); }
 		void hide() override { mdplay_timing("mdplay: foobar2000 asked to hide the window"); mdp_ui_hide(); }

@@ -277,7 +277,7 @@ impl App {
     /// Alt with a character (`WM_SYSCHAR`): the title it names opens its menu. False when no
     /// title has that letter, or the Look dialog or the layout menu has the keyboard.
     pub fn alt_char(&mut self, ch: char) -> bool {
-        if self.look_form.is_some() || self.palette.is_some() || self.edit_menu.is_some() {
+        if self.modal_form_open() || self.palette.is_some() || self.edit_menu.is_some() {
             return false;
         }
         // A row drag holds the keyboard: Alt and a letter open nothing (and are not the system's).
@@ -302,7 +302,7 @@ impl App {
         }
         // Alt keeps a name being edited, as an edit box losing the keyboard does.
         self.rename_commit();
-        if self.look_form.is_some()
+        if self.modal_form_open()
             || self.palette.is_some()
             || self.edit_menu.is_some()
             || self.bar.is_empty()

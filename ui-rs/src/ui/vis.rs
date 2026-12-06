@@ -219,6 +219,9 @@ impl Vis {
     /// The note the pane writes over its plot: the source it reads, when it is not the one asked
     /// for (D-141: no tap in the chain reads after DSP, and says so).
     pub(super) fn note(&self) -> Option<&'static str> {
+        if self.out.rate > 0 && self.settings.lo_hz > self.out.rate as f32 / 2.0 {
+            return Some("Frequency range is above this track's Nyquist frequency.");
+        }
         if self.settings.source != VisSource::BeforeDsp || self.source.tap_live {
             return None;
         }
@@ -446,12 +449,13 @@ impl App {
             self.vis.note_drawn = note;
             Some(pane)
         } else {
-            view::changed(
+            view::changed_scaled(
                 pane,
                 &self.vis.settings,
                 &self.vis.drawn,
                 &self.vis.levels,
                 figures,
+                self.scale,
             )
         };
         let changed = match (changed, picture) {
@@ -552,8 +556,23 @@ impl App {
     /// file opened, the menu's change saved).
     pub(super) fn apply_vis_look(&mut self) {
         if self.vis.settings != self.look.vis {
+            let old = &self.vis.settings;
+            if (old.lo_hz, old.hi_hz) != (self.look.vis.lo_hz, self.look.vis.hi_hz) {
+                self.vis.picture.resize(0, 0);
+                self.vis.columns.clear();
+            }
             self.vis.settings = self.look.vis.clone();
             self.vis_settings_changed();
+        }
+        if self.vis.settings.mode == crate::spectrum::settings::Mode::Spectrogram {
+            let rows = self.vis.picture.size().0;
+            if self
+                .vis
+                .picture
+                .add(&[], rows, &self.vis.settings, &self.skin)
+            {
+                self.dirty = true;
+            }
         }
     }
 

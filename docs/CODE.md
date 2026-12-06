@@ -185,7 +185,7 @@ menu key, only two timers ever started, a key that closed a menu not repeating i
 the menu released when an event arrives outside a handler. One is in `host.rs`: a failed row read or
 an unknown kind refuses the menu. One more test is the shot runner below.
 
-The shim's own arithmetic is tested apart, with no foobar2000 and no Cargo:
+The shim tests run independently of the foobar2000 process and Cargo.
 
 ```powershell
 .\scripts\test-shim.ps1
@@ -195,7 +195,12 @@ It finds Visual Studio as `build.ps1` does, builds `component\src\pure_test.cpp`
 `cl /std:c++20 /EHsc /W4 /WX` into `component\build\pure_test\`, runs it, and fails on a compile
 error or a non-zero exit. Its checks bind `pure.h`: the UTF-8 cut, row packing, the group starts and
 the group state machine (an out-of-date completion, an info-only change during a build, a failed
-build). `pure_test.cpp` is not in the vcxproj, so it is not in the DLL.
+build). It also builds `tap_callsite_test.cpp`, which includes the real `tap.cpp`
+against SDK stand-ins, and `vis_callsite_test.cpp`, which compiles the actual
+reader, seek, prepare, PCM and close functions extracted from `vis.cpp` against
+stand-ins. These programs are not in the vcxproj or the DLL.
+The script also builds `dui_appearance_test.cpp` with the SDK's GUIDs and Win32 GDI
+to exercise the production font routing, notifications, handle lifetime and lazy allocation.
 
 fmt and clippy must be clean before a push; CI fails on either.
 
@@ -250,7 +255,13 @@ sorted by Track no descending, `playlist-sorted-asc` and `-desc` a click and a s
 `-artist`, `-directory` and `-date` each preset over the six albums (Grouper's undated album a
 blank group by date), `playlist-streams` a radio playlist of made-up streams with no header band,
 `playlist-streams-mixed` an album before them; `layout-edit-menu-group` the layout menu's Group by; `playlist-page-down` PageDown from the first row, the focus a page of rows down (the headers
-taken too) and the view scrolled with it; `playlist-now-playing` `show_now_playing` with the
+taken too) and the view scrolled with it. The grouping shots cover the expanded artist and
+album hierarchy (`grouping-artist-album`), its collapsed artist (`grouping-artist-collapsed`),
+an album with disc subheaders (`grouping-album-disc`) and a collapsed disc
+(`grouping-disc-collapsed`). Custom labels appear in `grouping-custom-headers`, with the script
+editor and its edit menu in `grouping-custom-editor` and `grouping-custom-edit-menu`. The shot
+runner also times expanded and folded views of 100,000 tracks at 100% and 150%. The review shots cover the script-size error, keyboard focus on a closed header, and a hidden selection tint.
+`playlist-now-playing` `show_now_playing` with the
 playing row scrolled out of sight, its row centred under its album's header (D-050). The
 right-click menu: `playlist-menu` opened by a right click, the row under it selected and Sort
 lit with no submenu yet (a check mark, a disabled row, rules, a shortcut hint, arrows, no
@@ -326,6 +337,16 @@ Shadows and 150% DPI, the picker median and both the field edit menu and command
 palette's 95th percentiles must stay under 8 ms.
 The test acquires the shared toolkit shadow lock before timing the batch so
 the reported wall time excludes other tests' paint-lock waits.
+
+The typed visualizer range shots show the Look form's fields
+(`visualizer-range-fields`), an inverted range (`visualizer-range-error`), a
+clamped endpoint (`visualizer-range-clamped`), and the spectrum drawn with custom
+frequency and level ranges (`spectrum-custom-range`).
+`visualizer-range-pending-clamp` shows a clamp awaiting a valid pair and
+`visualizer-range-too-narrow` shows the minimum-span error.
+`spectrum-above-nyquist` shows the unavailable-frequency note;
+`spectrum-dense-bars` shows 256 bars; `spectrum-last-dense-bar` isolates the
+last bar in a narrow plot and `spectrum-dense-hover` shows its readout.
 
 ## The testbed
 

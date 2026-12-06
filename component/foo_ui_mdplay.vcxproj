@@ -86,6 +86,7 @@
     <ClInclude Include="src\status_totals.h" />
     <ClInclude Include="src\titleformat_cache.h" />
     <ClInclude Include="src\dui.h" />
+    <ClInclude Include="src\dui_appearance.h" />
     <ClInclude Include="src\vis.h" />
     <ClInclude Include="src\tap.h" />
   </ItemGroup>

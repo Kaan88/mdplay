@@ -132,7 +132,7 @@ impl App {
     /// while the layout is edited, a dialog is open or something is being dragged.
     pub(super) fn open_palette(&mut self) {
         if self.editing
-            || self.look_form.is_some()
+            || self.modal_form_open()
             || self.palette.is_some()
             || self.row_dragging()
             || self.pls_dragging()

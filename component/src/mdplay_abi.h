@@ -14,7 +14,7 @@ typedef int32_t (__stdcall *mdp_hook_proc)(void* hwnd, uint32_t msg, uintptr_t w
 
 // ---- implemented by Rust (ui-rs/src/lib.rs), called by the shim ----------------------------
 void*   mdp_ui_init(mdp_hook_proc hook, uint32_t flags);   // creates the main window, returns its HWND (NULL on failure)
-void    mdp_ui_ready(void);                                // once the shim has set the hosted elements' parent
+int32_t mdp_ui_ready(void);                                // once the shim has set the hosted elements' parent
 void    mdp_ui_host_initialized(void);                     // initquit::on_init, after the host owns its window
 void    mdp_ui_shutdown(void);                              // saves placement, destroys the window
 void    mdp_ui_activate(void);
@@ -125,6 +125,16 @@ int32_t mdp_host_pl_format_row(int32_t index, const char* const* scripts, int32_
 // groups (a NULL or empty script, one that does not compile, a build that failed); asked again
 // after the next playlist change. 0: an empty playlist, or none active. Calling it again before a
 // change reads the groups built, it does not build again.
+// Two levels (D-190): `script` may hold a second script after one MDP_GROUP_SEP byte, the subgroup
+// key. An item then starts a run when either key differs from the item before it, the starts are the
+// runs', and each `blank` byte holds bits: MDP_GROUP_BLANK the group key formatted empty,
+// MDP_GROUP_SUB_ONLY the run continues the group before it (only the subgroup key changed),
+// MDP_GROUP_SUB_BLANK the subgroup key formatted empty. With no separator the byte is 0 or 1 as
+// before. A subgroup script that is empty or does not compile is no second level.
+#define MDP_GROUP_SEP       ''
+#define MDP_GROUP_BLANK     1
+#define MDP_GROUP_SUB_ONLY  2
+#define MDP_GROUP_SUB_BLANK 4
 int32_t mdp_host_pl_groups(const char* script, int32_t* starts, uint8_t* blank, int32_t cap);
 
 // The text a group header shows: `script` formatted for item `index` exactly as the group key is
@@ -136,6 +146,9 @@ int32_t mdp_host_pl_group_text(int32_t index, const char* script, char* buf, int
 // playlist's item count (-1 on failure). The view reads only the window it shows.
 // `selected` optionally receives 1 if the focused row is the playlist's sole selection, else 0.
 int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap, uint8_t* selected);
+// The active playlist's selection, packed with item zero at the low bit of word zero.
+// Returns the active item count. The caller retries on the next change if the buffer no longer fits.
+int32_t mdp_host_pl_selection_mask(uint64_t* words, int32_t cap);
 // Selects item `index` alone, focuses it and makes foobar2000 show it.
 void    mdp_host_pl_select(int32_t index);
 // Make the items `first .. first + count - 1` the whole selection and focus one of them, in one
@@ -429,12 +442,12 @@ void    mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int
 void    mdp_host_dui_destroy(uint32_t handle);
 // Every hosted element saved and destroyed (before mdplay's window goes).
 void    mdp_host_dui_destroy_all(void);
-// The colours (0xRRGGBB) and font (pixels high, the look's UI size at the window's scale) the
-// elements are told to use, and whether mdplay is dark. A change is passed on to each instance.
-void    mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
-                           int32_t dark, int32_t font_px);
-// Layout Editing Mode on (1) or off (0): what an element's is_edit_mode_enabled answers.
-void    mdp_host_dui_edit_mode(int32_t on);
+// The colours (0xRRGGBB), dark flag and font sizes (device pixels) reported to foobar2000.
+// Tabs and the status bar use the compact size. Returns 1 when the theme is published, 0 to retry.
+int32_t mdp_host_dui_theme(uint32_t text, uint32_t back, uint32_t highlight, uint32_t selection,
+                           int32_t dark, int32_t font_px, int32_t compact_font_px);
+// Layout Editing Mode as queried by elements. Returns 1 when committed, 0 to retry.
+int32_t mdp_host_dui_edit_mode(int32_t on);
 // Whether the elements' windows must be opaque to the compositor (D-057): on (1) while mdplay's
 // window has a backdrop, which makes DWM honour every pixel's alpha, and GDI leaves alpha 0. On,
 // each element's own window is made a layered child at full opacity (live ones now, new ones as
@@ -583,7 +596,7 @@ int32_t mdp_host_layout_file_dialog(int32_t save, char* buf, int32_t cap);
 void    mdp_host_log(const char* text);                     // foobar2000 console
 // A line in the timing log (MDPLAY_LOG_TIMING, with MDPLAY_LOG_FILE), nothing when it is off.
 void    mdp_host_timing(const char* text);
-void    mdp_host_shutdown(void);                            // releases cached service refs (call after mdp_ui_shutdown)
+void    mdp_host_shutdown(void);                            // called by Rust after window teardown
 
 #ifdef __cplusplus
 }
