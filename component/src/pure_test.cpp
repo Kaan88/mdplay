@@ -743,6 +743,11 @@ static void check_mm_all() {
 // The art queue, its results table and the id rule (D-021 §3.1): LIFO order, the drop at 17, a
 // dropped id answering -1, a taken id forgotten, -2 while running, clear, and the int32 wrap.
 static void check_art() {
+    for (auto path : {"HTTP://host/cover.mp3", "https:track", "ftp://x", "FtPs://x", "sftp://x",
+             "mms://x", "rtsp://x", "RTMPTS://x", "icy://x", "udp://x", "smb://x"})
+        CHECK(art_network_url(path));
+    for (auto path : {"", "http", "http-local://x", "file://C:/http:/x", "C:\\x", "fixture:track:id"})
+        CHECK(!art_network_url(path));
     CHECK(art_size_ok(1) && art_size_ok(88) && art_size_ok(512));
     CHECK(!art_size_ok(0) && !art_size_ok(-1) && !art_size_ok(513) && !art_size_ok(INT32_MAX));
 

@@ -577,6 +577,24 @@ every 2 s, which is not what playing costs. The first `pl_count` of a start load
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
 
+### Private art sources and early requests (D-021.6)
+
+The CI art fixture registers both a remote filesystem and a cover extractor for
+one private path. It checks the decoded result and the focused Album art pane.
+A second path has two filesystem owners. The fixture seeds the SDK cache with
+the local owner and checks that mdplay still uses the remote owner's art route.
+A third extractor starts claiming its path after core initialization. The fixture
+requests it before UI initialization and reads the picture from the original ID.
+
+Restoring D-021.5 failed both the remote-filesystem lookup and its focus-pane check.
+Restoring first-match classification alone failed the overlapping-owner case. Eager
+routing lost the early request. Removing the network scheme check sent HTTP and
+HTTPS MP3 paths to dispatch, where the fixture refused their timers before any open.
+
+With the same 24-item portable profile, first frames at `3582246` took 39.72,
+37.35 and 37.53 ms. With D-021.6 they took 49.56, 40.61 and 37.14 ms. Both
+used 0 ms CPU over 15 seconds stopped. Private bytes were 12.49 and 12.22 MiB.
+
 ### Recognized remote MP3 URLs (D-021.5)
 
 On portable foobar2000 2.26.3, both `http://radio.invalid/stream.mp3` and the HTTPS

@@ -11,11 +11,19 @@ namespace {
 constexpr std::string_view scheme = "mdplay-art-test:";
 constexpr std::string_view stream_scheme = "fixture-stream://";
 constexpr const char* cache_uri = "fixture-stream://cached-picture";
+constexpr std::string_view owned_uri = "fixture-owned://picture";
+constexpr std::string_view late_uri = "fixture-late://picture";
+constexpr std::string_view overlap_uri = "fixture-overlap://picture";
+constexpr const char* overlap_prime = "fixture-overlap://prime";
+std::atomic<unsigned> owned_opens{}, late_opens{}, filesystem_opens{};
+bool pending_before_init = false;
 constexpr std::string_view radio_uri = "http://radio.invalid/live";
 constexpr std::string_view unowned_uri = "fixture-unowned://track";
 std::atomic<unsigned> radio_claim_checks{}, radio_opens{}, unowned_claim_checks{};
 std::set<int32_t> stream_pane_jobs; // main thread only
 bool stream_pane_received = false;
+std::set<int32_t> owned_pane_jobs;
+bool owned_pane_received = false;
 std::atomic<unsigned> slow_calls{}, abort_calls{}, lost_calls{}, miss_calls{}, absent_calls{}, cache_calls{};
 std::atomic<unsigned> gated_calls{}, cancel_calls{}, cancelled{}, grouped_calls{}, long_aborts{}, live_timers{};
 std::atomic<bool> slow_done{}, fast_during_slow{}, fast_during_gates{};
@@ -82,16 +90,51 @@ private:
 	bool broken;
 };
 
+// This source owns a remote filesystem as well as a separate cover extractor.
+// File and directory I/O must never be involved in its cover lookup.
+class fixture_remote_fs : public filesystem {
+public:
+	bool is_our_path(const char* path) override { return path == owned_uri || path == overlap_uri; }
+	bool is_remote(const char*) override { return true; }
+	bool get_canonical_path(const char* path, pfc::string_base& out) override {
+		if (!is_our_path(path)) return false;
+		out = path;
+		return true;
+	}
+	bool get_display_path(const char* path, pfc::string_base& out) override { return get_canonical_path(path, out); }
+	void open(file::ptr&, const char*, t_open_mode, abort_callback&) override { ++filesystem_opens; throw exception_io_denied(); }
+	void remove(const char*, abort_callback&) override { throw exception_io_denied(); }
+	void move(const char*, const char*, abort_callback&) override { throw exception_io_denied(); }
+	void create_directory(const char*, abort_callback&) override { throw exception_io_denied(); }
+	void list_directory(const char*, directory_callback&, abort_callback&) override { throw exception_io_denied(); }
+	void get_stats(const char*, t_filestats&, bool&, abort_callback&) override { throw exception_io_not_found(); }
+	bool supports_content_types() override { return false; }
+};
+service_factory_single_t<fixture_remote_fs> remote_fs_factory;
+class fixture_local_fs : public fixture_remote_fs {
+public:
+	bool is_our_path(const char* path) override { return std::string_view(path).starts_with("fixture-overlap://"); }
+	bool is_remote(const char*) override { return false; }
+};
+service_factory_single_t<fixture_local_fs> local_fs_factory;
+
 class fixture_extractor : public album_art_extractor_v2 {
 public:
 	GUID get_guid() override { return pfc::guid_null; }
 	bool is_our_path(const char* path, const char*) override {
+		if (path == owned_uri || path == overlap_uri) return true;
+		if (path == late_uri) return !core_api::is_initializing();
 		if (std::string_view(path) == "fixture-stream://broken-claim") throw exception_io_data();
 		if (path == radio_uri) ++radio_claim_checks;
 		if (path == unowned_uri) ++unowned_claim_checks;
 		return std::string_view(path).starts_with(stream_scheme);
 	}
 	album_art_extractor_instance_ptr open(file_ptr, const char* path, abort_callback&) override {
+		if (path == overlap_uri) return new service_impl_t<fixture_picture>();
+		if (path == owned_uri || path == late_uri) {
+			if (path == owned_uri) ++owned_opens; else ++late_opens;
+			return new service_impl_t<fixture_picture>();
+		}
 		if (path == radio_uri) { ++radio_opens; throw exception_io_data(); }
 		if (std::string_view(path) != cache_uri) {
 			++streaming_calls;
@@ -109,6 +152,7 @@ struct fixture_manager {
 	album_art_extractor_instance_v2::ptr open(metadb_handle_list_cref items, const pfc::list_base_const_t<GUID>& ids,
 			abort_callback& abort) {
 		std::string_view path = items[0]->get_path();
+		if (path == overlap_uri) throw exception_io_data();
 		if (grouped_probe() && path.find("mdplay-art-albums") != path.npos) {
 			if (++grouped_calls == 1) throw exception_aborted();
 			if (path.ends_with("02 - Olson.wav")) {
@@ -230,11 +274,14 @@ extern "C" int32_t mdp_host_art_request_track(int32_t which, int32_t size) {
 	auto item = art_track(which);
 	if (which == MDP_ART_FOCUS && id > 0 && item.is_valid() && std::string_view(item->get_path()) == cache_uri)
 		stream_pane_jobs.insert(id);
+	if (which == MDP_ART_FOCUS && id > 0 && item.is_valid() && item->get_path() == owned_uri)
+		owned_pane_jobs.insert(id);
 	return id;
 }
 extern "C" int32_t mdp_host_art_take_kind(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h, int32_t* kind) {
 	auto result = fixture_take_kind(id, rgba, cap, w, h, kind);
 	if (result != -2 && stream_pane_jobs.erase(id) && result == 1 && *w > 0 && *h > 0) stream_pane_received = true;
+	if (result != -2 && owned_pane_jobs.erase(id) && result == 1 && *w > 0 && *h > 0) owned_pane_received = true;
 	return result;
 }
 
@@ -244,6 +291,9 @@ void ask(const char* name) {
 	auto path = std::string(scheme) + name;
 	if (std::string_view(name) == "radio") path = radio_uri;
 	if (std::string_view(name) == "unowned") path = unowned_uri;
+	if (std::string_view(name) == "remote-owned") path = owned_uri;
+	if (std::string_view(name) == "late-provider") path = late_uri;
+	if (std::string_view(name) == "overlap") path = overlap_uri;
 	if (std::string_view(name) == "cache") path = cache_uri;
 	if (std::string_view(name) == "broken-claim") path = "fixture-stream://broken-claim";
 	if (std::string_view(name).starts_with("stream-")) path = std::string(stream_scheme) + name;
@@ -287,6 +337,13 @@ void run_probe() {
 	check_remote_mp3("http-mp3-no-art", "http://radio.invalid/stream.mp3");
 	check_remote_mp3("https-mp3-no-art", "https://radio.invalid/stream.mp3");
 	for (auto name : {"slow", "lost", "broken", "invalid-instance", "error", "absent", "early-missing", "abort", "cache", "fast"}) ask(name);
+	ask("remote-owned");
+	// Seed the SDK protocol cache with its local claimant, just as a previous
+	// unrelated lookup can do. The second path also has a registered remote owner.
+	filesystem::ptr fs;
+	const bool local_first = filesystem::g_get_interface(fs, overlap_prime)
+		&& filesystem::g_get_interface(fs, overlap_uri.data()) && !fs->is_remote(overlap_uri.data());
+	ask("overlap");
 	ask("radio");
 	check("remote-none-without-worker", ids.at("radio") > 0 && take("radio") == 0
 		&& !g_art.requests.contains(ids.at("radio")) && radio_claim_checks == 0 && radio_opens == 0);
@@ -295,7 +352,11 @@ void run_probe() {
 		&& !g_art.requests.contains(ids.at("unowned")) && unowned_claim_checks > 0);
 	ask("broken-claim");
 	check("claim-error-retryable", take("broken-claim") == -4);
-	fb2k::callLater(14, [] {
+	fb2k::callLater(14, [local_first] {
+		check("remote-owner-beats-cached-local-owner", local_first && take("overlap") == 1);
+		check("remote-filesystem-extractor-cover", filesystem::g_is_recognized_and_remote(owned_uri.data())
+			&& take("remote-owned") == 1 && owned_opens == 1 && filesystem_opens == 0);
+		check("pre-init-request-recovers-after-init", pending_before_init && take("late-provider") == 1 && late_opens == 1);
 		check("five-second-cover-installed-once", take("slow") == 1 && slow_calls == 1);
 		check("fast-cover-before-slow-reply", fast_before_slow && fast_during_slow);
 		check("real-not-found-bounded", take("absent") == 0 && absent_calls == 2);
@@ -390,6 +451,15 @@ void run_probe() {
 	});
 }
 
+// Request art at a real core startup stage. No second ask or view change in the fixture.
+void probe_before_ui_init() {
+	char flag[2]{};
+	if (GetEnvironmentVariableA("MDPLAY_TEST_OFFSCREEN", flag, sizeof flag) != 1 || flag[0] != '1' || grouped_probe()) return;
+	ask("late-provider");
+	pending_before_init = core_api::is_initializing() && take("late-provider") == -2;
+}
+FB2K_ON_INIT_STAGE(probe_before_ui_init, init_stages::before_ui_init);
+
 class art_probe : public initquit {
 public:
 	void on_init() override {
@@ -423,8 +493,17 @@ public:
 							pm->activeplaylist_set_focus_by_handle(stream);
 							fb2k::callLater(12, [] {
 								check("claimed-stream-cover-in-art-pane", cache_calls > 0 && stream_pane_received);
-								ask("quit");
-								quit_abort = g_art.workers.live.back().worker.lock();
+								auto pm = playlist_manager::get();
+								auto owned = metadb::get()->handle_create(owned_uri.data(), 0);
+								metadb_handle_list items;
+								items.add_item(owned);
+								pm->activeplaylist_insert_items(pfc_infinite, items, pfc::bit_array_true());
+								pm->activeplaylist_set_focus_by_handle(owned);
+								fb2k::callLater(12, [] {
+									check("remote-filesystem-cover-in-art-pane", owned_pane_received && owned_opens > 0 && filesystem_opens == 0);
+									ask("quit");
+									quit_abort = g_art.workers.live.back().worker.lock();
+								});
 							});
 						});
 					});

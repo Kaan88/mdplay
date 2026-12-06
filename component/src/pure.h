@@ -625,6 +625,21 @@ inline constexpr size_t k_art_queue_max = 16;
 
 inline bool art_size_ok(int32_t size) { return size >= 1 && size <= k_art_size_max; }
 
+// Compare the complete scheme, including for opaque URLs and mixed-case playlist entries.
+inline bool art_network_url(std::string_view path) {
+    const auto colon = path.find(':');
+    if (colon == path.npos || colon < 2) return false;
+    const auto scheme = path.substr(0, colon);
+    for (std::string_view name : {"http", "https", "ftp", "ftps", "sftp", "mms", "mmsh", "mmst",
+            "rtsp", "rtsps", "rtp", "rtmp", "rtmps", "rtmpt", "rtmpte", "rtmpts", "rtmpe",
+            "icy", "icyx", "udp", "tcp", "smb", "nfs", "ws", "wss"}) {
+        if (std::equal(scheme.begin(), scheme.end(), name.begin(), name.end(), [](char c, char lower) {
+            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
+        })) return true;
+    }
+    return false;
+}
+
 // The kinds of picture a track's job may ask for (D-120), MDP_ART_FRONT.. in mdplay_abi.h: front,
 // back, disc, artist, the order a click on the Album art pane cycles through.
 inline constexpr int32_t k_art_kinds = 4;

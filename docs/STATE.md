@@ -1,6 +1,6 @@
 # State
 
-`mdplay-art` includes main at `f8d7328`.
+`mdplay-art` is based on main at `3582246`.
 The x64 UI paints in Rust with Swash and presents through GDI. The C++ shim delegates playback,
 DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to foobar2000.
 Both Rust workspaces pin the published toolkit revision `7d4b9d4d`.
@@ -24,7 +24,7 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   at either level. Rebuilds preserve the viewport and update drop markers.
   Folded headers use cached selection and count as visible for playback follow
   (D-190 to D-199, D-247, D-248).
-- Slow covers yield after three seconds and can still arrive. Recognized remote paths cache no art. Only filesystem-unrecognized paths go directly to claiming extractors, with two workers shared across sources. Failed covers wait for a view change (D-021.3, D-021.5).
+- Slow covers yield after three seconds and can still arrive. Network transports cache no art. Hosted extractors can serve remote private paths, with two workers shared across sources. Startup requests wait for core initialization. Failed covers wait for a view change (D-021.3, D-021.6).
   Playlists support virtual rows, groups, art, sorting, editing, selection, queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
@@ -91,10 +91,10 @@ releases paused streams on source change and hardens tray and timer handling
 ## Verification and budgets
 
 Windows passed 1,555 UI tests, 395 mockup tests, four shim suites, fmt and release Clippy.
-The portable fixture tests 5- and 61-second covers, local art with blocked non-local reads,
-stable open counts during playback, lost replies after the watchdog and shutdown aborts.
-`f0b1f0a` and this build each used 0 ms stopped CPU over 15 s. Private memory was 12.92
-and 12.52 MiB. All 329 shots matched `f0b1f0a`. First-frame samples and revert checks are in [CODE.md](CODE.md).
+The portable fixture covers remote private sources, overlapping filesystem claims,
+pre-init requests, slow covers, blocked workers, live playback, lost replies and shutdown.
+`3582246` and this build each used 0 ms stopped CPU over 15 s. Private memory was 12.49
+and 12.22 MiB. All 329 shots matched `3582246`. First-frame samples are in [CODE.md](CODE.md).
 
 The earlier Look run measured 4.8 and 4.6 MiB above Default UI and 0 ms of stopped CPU over
 15 s on both builds. Look opening medians were 2.98 and 2.69 ms at 100%, and 6.80 and 6.02 ms

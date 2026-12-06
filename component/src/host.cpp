@@ -1558,6 +1558,8 @@ struct art_t {
 	int32_t active = 0;
 	uint64_t next_token = 0;
 	fb2k::objRef handoff;
+	bool shim_initialized = false, art_ready = false;
+	fb2k::objRef init_timer;
 	art_worker_leases<abort_callback_impl> workers;
 	std::chrono::steady_clock::time_point startup = std::chrono::steady_clock::now();
 };
@@ -1642,7 +1644,7 @@ static void art_complete(int32_t id, uint64_t token, art_reply* reply) {
 }
 
 static void art_start() {
-	if (g_art.active || g_art.queue.empty()) return;
+	if (!g_art.art_ready || g_art.active || g_art.queue.empty()) return;
 	auto abort = std::make_shared<abort_callback_impl>();
 	auto& waiting = g_art.queue.ids;
 	// Leave refused requests in place. Another path can still use the reserved capacity.
@@ -1787,37 +1789,78 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 	} catch (...) {} // The deadline also covers failure to post this reply.
 }
 
-// Queues a job for `h` at `size` (the front cover, or the `kinds` given, in the order to try them)
-// and starts the worker if none runs; the job's id.
+// More than one filesystem can claim an opaque path. The SDK caches the first
+// match, which can be a local catch-all. Honour a remote owner in either order.
+static bool art_nonlocal(const char* path) {
+	if (std::string_view(path).starts_with("file://"))
+		return filesystem::g_is_remote_or_unrecognized(path);
+	bool recognized = false;
+	for (auto fs : filesystem::enumerate()) {
+		if (!fs->is_our_path(path)) continue;
+		if (fs->is_remote(path)) return true;
+		recognized = true;
+	}
+	return !recognized;
+}
+
+static void art_route(int32_t id) {
+	auto it = g_art.requests.find(id);
+	if (it == g_art.requests.end()) return;
+	try {
+		const char* path = it->second.item->get_path();
+		if (art_network_url(path) || (art_nonlocal(path) &&
+				!album_art_extractor::g_get_interface(it->second.extractor, path))) {
+			g_art.requests.erase(it);
+			g_art.results.none(id);
+			mdp_ui_event(MDP_EV_ART, 0);
+			return;
+		}
+	} catch (...) {
+		g_art.requests.erase(id);
+		g_art.results.failed(id);
+		mdp_ui_event(MDP_EV_ART, MDP_EV_ART_RETRYABLE);
+		return;
+	}
+	art_queue_id(id);
+	mdplay_timing("mdplay timing: art request sent id %d queue %zu tick %llu", id, g_art.queue.size(), GetTickCount64());
+	art_start();
+}
+
+// The UI can request covers before initquit runs, and other components can init
+// after us. Preserve the pending IDs so both panes and columns receive the answer.
+static void art_finish_init() {
+	if (g_art.art_ready || !g_art.shim_initialized) return;
+	if (core_api::is_initializing()) {
+		if (g_art.queue.empty() || g_art.init_timer.is_valid()) return;
+		// A nested message pump ran the posted callback before startup returned.
+		try { g_art.init_timer = art_timer(0.05, art_finish_init); } catch (...) {}
+		if (!g_art.init_timer.is_valid()) {
+			for (auto id : std::exchange(g_art.queue.ids, {})) {
+				g_art.requests.erase(id);
+				g_art.results.failed(id);
+			}
+			mdp_ui_event(MDP_EV_ART, MDP_EV_ART_RETRYABLE);
+		}
+		return;
+	}
+	g_art.init_timer.release();
+	g_art.art_ready = true;
+	auto deferred = std::exchange(g_art.queue.ids, {});
+	for (auto id : deferred) art_route(id);
+}
+
 static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size,
 	std::vector<int32_t> kinds = {}) {
 	const int32_t id = g_art.results.next_id(g_art.last_id);
 	g_art.last_id = id;
 	g_art.results.running(id);
-	album_art_extractor::ptr extractor;
-	try {
-		const char* path = h->get_path();
-		filesystem::ptr fs;
-		// An extractor can claim a network URL by extension alone. Consult extractors
-		// only when no filesystem owns the path.
-		const bool no_art = filesystem::g_get_interface(fs, path)
-			? fs->is_remote(path)
-			: !album_art_extractor::g_get_interface(extractor, path);
-		if (no_art) {
-			g_art.results.none(id);
-			mdp_ui_event(MDP_EV_ART, 0);
-			return id;
-		}
-	} catch (...) {
-		g_art.results.failed(id);
-		mdp_ui_event(MDP_EV_ART, MDP_EV_ART_RETRYABLE);
-		return id;
-	}
 	if (kinds.empty()) kinds.push_back(MDP_ART_FRONT);
-	g_art.requests.emplace(id, art_request{h, size, std::move(kinds), std::move(extractor)});
-	art_queue_id(id);
-	mdplay_timing("mdplay timing: art request sent id %d queue %zu tick %llu", id, g_art.queue.size(), GetTickCount64());
-	art_start();
+	g_art.requests.emplace(id, art_request{h, size, std::move(kinds), {}});
+	if (g_art.art_ready) art_route(id);
+	else {
+		art_queue_id(id);
+		art_finish_init();
+	}
 	return id;
 }
 
@@ -1922,6 +1965,7 @@ void mdp_host_art_cancel_all(void) { MDP_TRY
 		if (auto abort = lease.worker.lock()) abort->abort();
 	}
 	g_art.handoff.release();
+	g_art.init_timer.release();
 	g_art.active = 0;
 	g_art.queue.clear();
 	g_art.results.clear();
@@ -2351,6 +2395,11 @@ namespace {
 				} catch (std::exception const& e) { mdplay_report_exception(e); } catch (...) {}
 			}
 			mdp_ui_host_initialized();
+			auto resume = [] {
+				g_art.shim_initialized = true;
+				try { art_finish_init(); } catch (std::exception const& e) { mdplay_report_exception(e); } catch (...) {}
+			};
+			try { fb2k::inMainThread(resume); } catch (...) { resume(); }
 		}
 		void on_quit() override {
 			// The menu's manager is released on this thread too, when the UI shut down first or not

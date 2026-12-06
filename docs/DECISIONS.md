@@ -5126,3 +5126,24 @@ When a filesystem recognizes a path, its `is_remote` answer decides the route. R
 items get immediate, cacheable no art. Local items use the album art manager. Only a path
 without a filesystem owner can go directly to a registered extractor that claims it.
 That hosted source owns any network use. This rule applies to every registered filesystem.
+
+## D-021.6. Distinguish network transports from hosted cover sources
+
+This replaces D-021.5. A filesystem can report a private track as remote and its
+component can still provide the picture. In the owner's capture, the same track
+sometimes matched a filesystem reporting local. The album art manager then returned
+a picture in one launch and no picture in two others. Both routes occurred before
+mdplay's init callback. The SDK remembers matching filesystem services by protocol,
+and the first match need not be the only owner of a path.
+
+Standard network transports, including HTTP(S), FTP, MMS, RTSP and RTMP, receive
+immediate no art after startup, before any extractor can claim the extension.
+Local files keep the SDK art manager. For other schemes a remote filesystem claim
+takes precedence over a local claim. A remote or unrecognized path goes directly
+to its first claiming art extractor, with a cacheable miss if none claims it.
+Any network access inside that hosted source belongs to the source.
+
+Requests arriving during startup keep their IDs in the bounded queue. Routing starts
+after mdplay's init callback and the core's initialization have finished. The
+playlist and panes can therefore receive the picture on the original request while
+playback is stopped. Completed startup leaves no polling timer.
