@@ -1,6 +1,6 @@
 # State
 
-`mdplay-motion` includes main at `cdfde59`. The x64 UI paints in Rust and presents through GDI.
+`mdplay-art` starts from main at `28eacc9`. The x64 UI paints in Rust and presents through GDI.
 The C++ shim delegates playback, DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to foobar2000.
 Both Rust workspaces use Swash and toolkit revision `487c9bf8`. The native UI uses `windows-sys` 0.61.2.
 See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
@@ -18,8 +18,8 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   at either level. Rebuilds preserve the viewport and update drop markers.
   Folded headers use cached selection and count as visible for playback follow
   (D-190 to D-199, D-247, D-248).
-- Playlists support virtual rows, groups, art, sorting, editing, selection and
-  queue marks, tabs and a manager. The playlist's own Remove uses danger ink
+- Cover jobs have a three-second deadline and one delayed retry for errors or early misses (D-021.1).
+  Playlists support virtual rows, groups, art, sorting, editing, selection, queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
   names have undo and redo (D-157). Accepting an unchanged automatic tab title

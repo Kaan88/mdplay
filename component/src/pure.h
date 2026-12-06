@@ -693,6 +693,22 @@ struct art_queue {
     }
 };
 
+// A timed-out extractor may still own its SDK worker. Limit live workers across cancellations
+// and retries, leaving one slot for a different path even if two attempts ignore their abort.
+struct art_worker_leases {
+    struct lease { std::string path; std::weak_ptr<void> worker; };
+    std::vector<lease> live;
+
+    bool acquire(std::string_view path, const std::shared_ptr<void>& worker) {
+        std::erase_if(live, [](const lease& slot) { return slot.worker.expired(); });
+        const auto same = std::count_if(live.begin(), live.end(),
+            [path](const lease& slot) { return slot.path == path; });
+        if (live.size() >= 3 || same >= 2) return false;
+        live.push_back({std::string(path), worker});
+        return true;
+    }
+};
+
 enum art_state { art_running = 0, art_done_art = 1, art_done_none = 2 };
 
 // Every id the UI may ask about: queued or running ones (art_running), finished ones with their

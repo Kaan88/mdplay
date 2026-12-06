@@ -4985,3 +4985,24 @@ were 150, 152, 255, 255 on main and 150, 157, 164, 171 here. The largest
 paint across both reaches and all three speeds was 3.87 ms on main and
 4.34 ms here, under the 8 ms budget. Three 10-second stopped CPU samples
 on the merged DLL were all zero.
+
+## D-021.1. Release the art queue independently of extractor completion
+
+**2026-12-06.** Amends D-021's one-worker rule. On main an extractor could throw
+`exception_aborted` without mdplay having cancelled anything. The only completion
+path then returned early. On a fresh testbed start the group worker published four
+albums, but the first abort prevented the grouped column from receiving any covers.
+
+Each dispatched attempt owns a three-second SDK timer on the main thread. Expiry
+signals its abort and releases the slot. The generation check discards a late
+delivery even if another request is already running. Retries keep the original
+request id, handle, size and picture order. A missing reply or an extractor error
+can retry once after one second. A miss within the first 30 seconds of component
+loading gets the same allowance. Completed misses then follow D-077. Remote
+and unrecognized paths still follow D-079.
+
+Third-party code can ignore abort. The shim permits three live workers, at most
+two for one path, so both attempts for a single blocked track leave room for other
+covers. Multiple permanently blocked paths can exhaust the limit. SDK split tasks
+retain the host shutdown reference until they actually exit. All deadline and retry
+timers are released at completion or cancellation.

@@ -1522,15 +1522,13 @@ void mdp_host_ctx_close(uint32_t gen) { MDP_TRY
 MDP_CATCH_VOID
 }
 // ---- album art (Phase 3 slice 2c, D-021) ------------------------------------------------------
-// The front cover of one album, fetched on a single below-normal worker at a time and decoded there
-// by the Rust side (mdp_ui_art_decode). The main thread queues a job per album the view is about to
-// show and only installs finished thumbnails: no disk work, no decoding and no title formatting
-// runs for art on the main thread. Nothing polls (D-011): a finished job posts MDP_EV_ART, and a
-// lost event costs one load, not a thumbnail.
+// The main thread dispatches one current request and installs finished thumbnails. Each worker
+// owns its SDK handle and abort while fetching and decoding. A deadline releases the queue if
+// the worker or its delivery stalls. Nothing polls once outstanding work settles (D-021.1).
 
 struct art_reply {
-	int32_t id = 0;
 	bool ok = false;
+	bool failed = false;
 	std::vector<uint8_t> rgba;  // w * h * 4 bytes, rows packed
 	int32_t w = 0, h = 0;
 	int32_t kind = 0;           // the kind of picture found (D-120)
@@ -1539,22 +1537,31 @@ struct art_reply {
 	double total_ms = 0;        // everything the job did
 };
 
+extern "C++" {
+struct art_request {
+	metadb_handle_ptr item;
+	int32_t size;
+	std::vector<int32_t> kinds;
+	bool retried = false;
+	fb2k::objRef retry_timer;
+};
+
 struct art_t {
-	art_queue queue;                             // waiting ids, oldest first
-	art_results results;                         // every id the UI may still ask about
-	std::map<int32_t, metadb_handle_ptr> items;  // the handle per waiting id
-	std::map<int32_t, int32_t> sizes;            // the size per waiting id
-	std::map<int32_t, std::vector<int32_t>> kinds;  // the kinds to try per waiting id (none: front)
-	int32_t last_id = 0;                         // the last id handed out (0: none yet)
-	bool running = false;                        // one job at a time
-	std::shared_ptr<abort_callback_impl> abort;  // the running job's, to cancel it
-	uint32_t job = 0;                            // bumped per started job and by cancel_all
+	art_queue queue;
+	art_results results;
+	std::map<int32_t, art_request> requests;
+	int32_t last_id = 0;
+	int32_t active = 0;
+	uint64_t generation = 0;
+	std::shared_ptr<abort_callback_impl> abort;
+	fb2k::objRef deadline;
+	art_worker_leases workers;
+	std::chrono::steady_clock::time_point startup = std::chrono::steady_clock::now();
 };
 static art_t g_art;
-
 static void art_start();
 static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
-	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint32_t job);
+	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint64_t job);
 
 // The SDK's identifier of each mdp_art_kind (D-120).
 static const GUID& art_kind_guid(int32_t kind) {
@@ -1570,91 +1577,97 @@ static double ms_since(std::chrono::steady_clock::time_point t0) {
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-// Forgets everything known about `id`: what a dropped, taken or cancelled job leaves.
-static void art_forget(int32_t id) {
-	g_art.results.forget(id);
-	g_art.items.erase(id);
-	g_art.sizes.erase(id);
-	g_art.kinds.erase(id);
+static void art_queue_id(int32_t id) {
+	if (const auto dropped = g_art.queue.push(id)) {
+		g_art.results.forget(dropped);
+		g_art.requests.erase(dropped);
+	}
 }
 
-// A finished job, on the main thread. A job started before cancel_all, or replaced by a newer one,
-// is dropped without a word; otherwise the result is stored for mdp_host_art_take, announced by
-// MDP_EV_ART, and the next waiting job starts. Called through fb2k::inMainThread only.
-static void art_complete(uint32_t job, std::shared_ptr<art_reply> reply) {
-	if (!reply || job != g_art.job) return;
-	g_art.running = false;
-	g_art.abort.reset();
-	if (g_art.results.has(reply->id)) {
-		if (reply->ok && !reply->rgba.empty()) {
-			mdplay_timing("mdplay timing: art %zu bytes %dx%d %.2f ms (fetch %.2f ms)", reply->bytes,
-				reply->w, reply->h, reply->total_ms, reply->fetch_ms);
-			g_art.results.art(reply->id, std::move(reply->rgba), reply->w, reply->h, reply->kind);
-		} else {
-			mdplay_timing("mdplay timing: art none %.2f ms", reply->total_ms);
-			g_art.results.none(reply->id);
-		}
-		mdp_ui_event(MDP_EV_ART, 0);
+// Only this generation owns the slot. A deadline can retire it even when open/query ignores
+// abort or the worker finished but its main-thread delivery was lost.
+static void art_complete(uint64_t job, art_reply* reply) {
+	if (!g_art.active || job != g_art.generation) return;
+	const int32_t id = g_art.active;
+	const bool failed = !reply || reply->failed;
+	auto& request = g_art.requests.at(id);
+	if (!reply) {
+		g_art.abort->abort();
+		mdplay_timing("mdplay timing: art aborted id %d deadline queue %zu tick %llu", id, g_art.queue.size(), GetTickCount64());
 	}
+	g_art.active = 0;
+	auto deadline = std::move(g_art.deadline);
+	g_art.abort.reset();
+	const bool startup = std::chrono::steady_clock::now() - g_art.startup < std::chrono::seconds(30);
+	const bool retry = (!reply || !reply->ok) && (failed || startup) && !request.retried;
+	if (retry && g_art.requests.size() <= 2 * k_art_queue_max) {
+		request.retried = true;
+		try {
+			request.retry_timer = fb2k::registerTimer(1.0, [id] {
+				auto it = g_art.requests.find(id);
+				if (it == g_art.requests.end() || !it->second.retry_timer.is_valid()) return;
+				auto timer = std::move(it->second.retry_timer);
+				art_queue_id(id);
+				art_start();
+			});
+		} catch (...) {} // Even if the host cannot schedule a retry, release the UI's id.
+		if (request.retry_timer.is_valid()) {
+			art_start();
+			return;
+		}
+	}
+	g_art.requests.erase(id);
+	if (retry) {
+		// Retry backlog full, or the host could not arm its timer. Let the next view load ask
+		// again, just as it does for an evicted queue id. No extractor established a final miss.
+		g_art.results.forget(id);
+	} else if (reply && reply->ok) {
+		mdplay_timing("mdplay timing: art %zu bytes %dx%d %.2f ms (fetch %.2f ms)", reply->bytes,
+			reply->w, reply->h, reply->total_ms, reply->fetch_ms);
+		g_art.results.art(id, std::move(reply->rgba), reply->w, reply->h, reply->kind);
+	} else {
+		if (reply) mdplay_timing("mdplay timing: art none %.2f ms", reply->total_ms);
+		g_art.results.none(id);
+	}
+	mdp_ui_event(MDP_EV_ART, 0);
 	art_start();
 }
 
-// Starts the newest waiting job unless one runs. A job whose handle or size went missing, or whose
-// thread could not be started, answers "no art" for its id at once, so the UI never waits on it.
 static void art_start() {
-	while (!g_art.running) {
-		const int32_t id = g_art.queue.pop();
-		if (id == 0) return;
-		metadb_handle_ptr item;
-		if (auto it = g_art.items.find(id); it != g_art.items.end()) {
-			item = it->second;
-			g_art.items.erase(it);
-		}
-		int32_t size = 0;
-		if (auto it = g_art.sizes.find(id); it != g_art.sizes.end()) {
-			size = it->second;
-			g_art.sizes.erase(it);
-		}
-		std::vector<int32_t> kinds;
-		if (auto it = g_art.kinds.find(id); it != g_art.kinds.end()) {
-			kinds = std::move(it->second);
-			g_art.kinds.erase(it);
-		}
-		if (kinds.empty()) kinds.push_back(MDP_ART_FRONT);
-		if (!item.is_valid() || size <= 0) {
-			if (g_art.results.has(id)) {
-				g_art.results.none(id);
-				mdp_ui_event(MDP_EV_ART, 0);
-			}
-			continue;
-		}
+	if (g_art.active) return;
+	const int32_t id = g_art.queue.pop();
+	if (!id) return;
+	auto& request = g_art.requests.at(id);
+	const uint64_t job = ++g_art.generation;
+	g_art.active = id;
+	try {
 		auto abort = std::make_shared<abort_callback_impl>();
 		g_art.abort = abort;
-		g_art.running = true;
-		const uint32_t job = ++g_art.job;
-		try {
+		g_art.deadline = fb2k::registerTimer(3.0, [job] { art_complete(job, nullptr); });
+		if (g_art.deadline.is_valid() && g_art.workers.acquire(request.item->get_path(), abort)) {
 			fb2k::splitTask(pfc::thread::argWinPriority(THREAD_PRIORITY_BELOW_NORMAL),
-				[item, size, id, kinds, abort, job] { art_worker(item, size, id, kinds, abort, job); });
+				[item = request.item, size = request.size, kinds = request.kinds, id, abort, job,
+				 attempt = request.retried ? 2 : 1, queued = g_art.queue.size()]() mutable {
+					mdplay_timing("mdplay timing: art started id %d attempt %d queue-at-dispatch %zu tick %llu",
+						id, attempt, queued, GetTickCount64());
+					try {
+						art_worker(item, size, id, std::move(kinds), std::move(abort), job);
+					} catch (...) {} // A failure preparing the reply is covered by the deadline.
+				});
 			return;
-		} catch (...) {
-			// No thread: the job answers no art rather than never.
-			g_art.running = false;
-			g_art.abort.reset();
-			if (g_art.results.has(id)) {
-				g_art.results.none(id);
-				mdp_ui_event(MDP_EV_ART, 0);
-			}
 		}
-	}
+	} catch (...) {}
+	art_reply failure;
+	failure.failed = true;
+	art_complete(job, &failure);
 }
 
 // The worker. fb2k::splitTask runs this body bare on a pfc::splitThread, so nothing may escape it.
-// It touches no globals: the handle, the size, the id and the abort pointer are its own, and the
-// result goes back through fb2k::inMainThread.
+// It owns its inputs. Only the main thread touches the scheduler and installs the result.
 static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
-	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint32_t job) {
+	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint64_t job) {
 	auto reply = std::make_shared<art_reply>();
-	reply->id = id;
+	bool aborted = false;
 	const auto t0 = std::chrono::steady_clock::now();
 	try {
 		std::vector<uint8_t> bytes;
@@ -1707,9 +1720,9 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 		} catch (exception_album_art_not_found const&) {
 			found = -1;
 		} catch (exception_aborted const&) {
-			throw;
+			aborted = true;
 		} catch (...) {
-			found = -1;
+			reply->failed = true;
 		}
 		reply->fetch_ms = ms_since(t1) - decode_ms;
 		reply->bytes = found >= 0 ? bytes.size() : 0;
@@ -1721,23 +1734,20 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 			reply->kind = found;
 			reply->ok = true;
 		}
-		reply->total_ms = ms_since(t0);
-		fb2k::inMainThread([job, reply] {
-			try { art_complete(job, reply); } catch (...) {}
-		});
-	} catch (exception_aborted const&) {
-		// Cancelled: cancel_all has already forgotten the id and moved the job on.
 	} catch (...) {
-		// Nothing may leave a splitTask body, not even a reporting path.
-		try {
-			reply->ok = false;
-			reply->bytes = 0;
-			reply->total_ms = ms_since(t0);
-			fb2k::inMainThread([job, reply] {
-				try { art_complete(job, reply); } catch (...) {}
-			});
-		} catch (...) {}
+		reply->failed = true;
 	}
+	aborted |= abort->is_aborting();
+	reply->failed |= aborted;
+	abort.reset(); // Release the worker's lease before the main thread starts the next job.
+	reply->total_ms = ms_since(t0);
+	mdplay_timing("mdplay timing: art finished id %d generation %llu %s %.2f ms tick %llu", id, job,
+		aborted ? "aborted" : reply->failed ? "error" : reply->ok ? "art" : "none", reply->total_ms, GetTickCount64());
+	try {
+		fb2k::inMainThread([job, reply] {
+			try { art_complete(job, reply.get()); } catch (...) {}
+		});
+	} catch (...) {} // The deadline also covers failure to post this reply.
 }
 
 // Queues a job for `h` at `size` (the front cover, or the `kinds` given, in the order to try them)
@@ -1747,21 +1757,21 @@ static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size,
 	const int32_t id = art_id_next(g_art.last_id);
 	g_art.last_id = id;
 	g_art.results.running(id);
-	// A stream or anything not on this machine is "no art" at once: looking for a picture beside
-	// an http path would reach the network, and mdplay makes no network use of its own (D-079).
 	if (filesystem::g_is_remote_or_unrecognized(h->get_path())) {
+		mdplay_timing("mdplay timing: art skipped remote id %d queue %zu", id, g_art.queue.size());
 		g_art.results.none(id);
 		mdp_ui_event(MDP_EV_ART, 0);
 		return id;
 	}
-	g_art.items[id] = h;
-	g_art.sizes[id] = size;
-	if (!kinds.empty()) g_art.kinds[id] = std::move(kinds);
-	const int32_t dropped = g_art.queue.push(id);
-	if (dropped) art_forget(dropped);
+	if (kinds.empty()) kinds.push_back(MDP_ART_FRONT);
+	g_art.requests.emplace(id, art_request{h, size, std::move(kinds)});
+	art_queue_id(id);
+	mdplay_timing("mdplay timing: art request sent id %d queue %zu tick %llu", id, g_art.queue.size(), GetTickCount64());
 	art_start();
 	return id;
 }
+
+} // extern "C++"
 
 int32_t mdp_host_art_request(int32_t item, int32_t size) { MDP_TRY
 	if (!art_size_ok(size) || item < 0 || !has_active_playlist()) return 0;
@@ -1774,6 +1784,7 @@ MDP_CATCH(0)
 }
 // The panes' track: the one playing (paused counts), or the active playlist's focused item. An
 // invalid handle when there is none or `which` is neither.
+extern "C++" {
 static metadb_handle_ptr art_track(int32_t which) {
 	metadb_handle_ptr h;
 	if (which == MDP_ART_PLAYING) {
@@ -1786,6 +1797,7 @@ static metadb_handle_ptr art_track(int32_t which) {
 	}
 	return h;
 }
+} // extern "C++"
 int32_t mdp_host_art_request_track(int32_t which, int32_t size) { MDP_TRY
 	if (!art_size_ok(size)) return 0;
 	metadb_handle_ptr h = art_track(which);
@@ -1844,15 +1856,17 @@ MDP_CATCH(-1)
 void mdp_host_art_cancel_all(void) { MDP_TRY
 	// The running job is told to stop and its completion is made stale; everything waiting and every
 	// untaken result goes now.
-	if (g_art.abort) g_art.abort->abort();
+	if (g_art.abort) {
+		g_art.abort->abort();
+		mdplay_timing("mdplay timing: art aborted id %d cancel queue %zu tick %llu", g_art.active, g_art.queue.size(), GetTickCount64());
+	}
 	g_art.abort.reset();
-	g_art.running = false;
-	++g_art.job;
+	g_art.deadline.release();
+	g_art.active = 0;
+	++g_art.generation;
 	g_art.queue.clear();
 	g_art.results.clear();
-	g_art.items.clear();
-	g_art.sizes.clear();
-	g_art.kinds.clear();
+	g_art.requests.clear();
 MDP_CATCH_VOID
 }
 
@@ -2121,7 +2135,7 @@ void mdp_host_shutdown(void) { MDP_TRY
 	// aborted so foobar2000's shutdown does not wait on it.
 	groups_invalidate(false);
 	g_status_totals.shutdown();
-	// No art job outlives the window: a running one is aborted and its result dropped.
+	// Release all art timers and ids. A worker still inside third-party code owns its abort.
 	mdp_host_art_cancel_all();
 	// The menu's manager is released here too (a release is main-thread only), so no path leaves a
 	// service reference to static destruction.

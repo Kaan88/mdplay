@@ -2373,7 +2373,22 @@ static void check_field_update_rechecks_local_targets() {
     CHECK(submitted);
 }
 
+static void check_timed_out_art_workers_stay_bounded() {
+    art_worker_leases leases;
+    auto slow = std::make_shared<int>(0);
+    auto retry = std::make_shared<int>(0);
+    auto other = std::make_shared<int>(0);
+    CHECK(leases.acquire("slow", slow));
+    CHECK(leases.acquire("slow", retry));
+    CHECK(!leases.acquire("slow", other));
+    CHECK(leases.acquire("another album", other));
+    CHECK(!leases.acquire("over limit", other));
+    slow.reset();
+    CHECK(leases.acquire("after worker exit", other));
+}
+
 int main() {
+    check_timed_out_art_workers_stay_bounded();
     check_status_totals();
     check_status_jobs();
     check_status_playlist_events();

@@ -1383,7 +1383,12 @@ DPI change) makes the next load ask again at the new size; what is held draws sc
 **The shim's job.** A path `filesystem::g_is_remote_or_unrecognized` calls remote or unknown (a stream) is answered "no
 art" at once, so no lookup can reach the network (D-079). `mdp_host_art_request` pushes onto a LIFO queue of at most 16 (the oldest is
 dropped and its id answers unknown) and starts the worker if none runs: one `fb2k::splitTask` at
-below-normal priority, one job at a time. The worker opens `album_art_manager_v2` for the item,
+below-normal priority, one current request at a time. After three seconds the shim signals abort
+and moves to the next job, even when a worker is still inside an extractor. A late completion is
+identified by its generation. A transient error or deadline gets one delayed retry under the same
+request id. A missing cover gets that allowance during the first 30 seconds (D-021.1). If the
+retry backlog is full or the timer cannot be armed, the id answers unknown for a later view load.
+The worker opens `album_art_manager_v2` for the item,
 queries `cover_front` under an abort, and hands the bytes to the Rust export `mdp_ui_art_decode`,
 which runs on that thread, touches nothing of the app, and is under `catch_unwind`. The result is
 moved to the main thread with `fb2k::inMainThread`, stored by id, and `MDP_EV_ART` (value 0) is

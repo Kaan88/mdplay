@@ -204,6 +204,14 @@ to exercise the production font routing, notifications, handle lifetime and lazy
 
 fmt and clippy must be clean before a push; CI fails on either.
 
+The art deadline regression runs in two off-screen launches of a fresh portable
+testbed. Build the DLL first, then run `tests/art-testbed.ps1 -Source <portable-program-copy>`.
+It builds a separate test DLL under `component/build/art-testbed`. A synthetic
+extractor delays a reply past its deadline, drops a completion, throws an abort
+and returns startup misses. The second launch restores four tagged albums and
+checks covers taken by the Rust column after asynchronous grouping. The
+`-HostSource` parameter accepts a copy of main's host.cpp for the red comparison.
+
 ## Shots
 
 ```powershell
@@ -482,7 +490,7 @@ foobar2000 inherits them.
 | Variable | Effect |
 |---|---|
 | `MDPLAY_GROUP_SYNC_MAX=<n>` | the largest playlist whose groups are built on the main thread (default 2000); `0` sends every build to the worker, so the 60-item testbed can drive that path |
-| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first presentation and file-drop setup have separate timing lines), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, one per menu built, `mdplay timing: ctx_build N rows X ms`, one per column sort, `mdplay timing: sort N items X ms (order Y ms)` or `(in order already)` (D-058), and one per album art job, `mdplay timing: art B bytes WxH X ms (fetch Y ms)` or `mdplay timing: art none X ms` (written on the main thread when the result is installed; the times are the worker's), and for each visualisation stream the visualizer opens its first read, `mdplay: visualizer stream: N frames of C channels at R Hz from T s, ReplayGain S`, and `mdplay: visualizer stream let go` when it is released, every 2 s of visualizer frames `mdplay: visualizer frames: ...` (their intervals, D-148), and for a file of silence with a click a second `mdplay: visualizer click at T s shown at position P s: X ms` (the latency check, D-144), and `mdplay: foobar2000 asked to hide the window` or `... to activate the window` each time foobar2000 does |
+| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first presentation and file-drop setup have separate timing lines), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, one per menu built, `mdplay timing: ctx_build N rows X ms`, one per column sort, `mdplay timing: sort N items X ms (order Y ms)` or `(in order already)` (D-058), and art request, worker start, worker finish and abort lines with job ids and monotonic millisecond ticks (the request and dispatch lines include queue depth). A completed art request also logs `mdplay timing: art B bytes WxH X ms (fetch Y ms)` or `mdplay timing: art none X ms` (written on the main thread when the result is installed; the times are the worker's), and for each visualisation stream the visualizer opens its first read, `mdplay: visualizer stream: N frames of C channels at R Hz from T s, ReplayGain S`, and `mdplay: visualizer stream let go` when it is released, every 2 s of visualizer frames `mdplay: visualizer frames: ...` (their intervals, D-148), and for a file of silence with a click a second `mdplay: visualizer click at T s shown at position P s: X ms` (the latency check, D-144), and `mdplay: foobar2000 asked to hide the window` or `... to activate the window` each time foobar2000 does |
 | `MDPLAY_LOG_FILE=<path>` | with `MDPLAY_LOG_TIMING`, the same lines appended to that file, one open-append-close each, so an off-screen run whose console cannot be read gets them too |
 
 ## Measure
@@ -567,6 +575,30 @@ on `test-wavs.ps1`): with 2 s ones the seek bar crosses its width every 2 s and 
 every 2 s, which is not what playing costs. The first `pl_count` of a start loads the playlist's
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
+
+### Off-screen art queue comparison
+
+On main at `28eacc9` the fake extractor threw an abort at fresh startup. The async
+group worker published four albums, the extractor opened once, and the Rust
+column took zero covers. With D-021.1 the same profile opened five times and
+the column took three covers. Separate runs removed the generation check, retry
+limit, timer release or handling of a refused timer. Each corresponding regression
+failed. The full fixture also left its extractor blocked across the start of
+another job and dropped a worker's main-thread reply.
+
+All 319 shot PNGs matched main by SHA-256. Warm grouped paints at 100% and 150%
+took 1.19 and 2.21 ms on main, and 1.12 and 2.86 ms on the art branch. The
+production DLLs were also measured with `MDPLAY_TEST_OFFSCREEN=1` on a never-shown
+desktop. For a nonempty first paint the harness moved only that process's window
+into the private desktop's drawable area without activation. The time includes
+waiting for that move. Three first-blit samples were 72.17, 66.36 and 60.37 ms
+on main and 48.95, 47.81 and 48.14 ms on the art branch. An earlier matched
+run gave median times of 47.37 and 47.33 ms.
+
+With 24 silent items in six albums, ten stopped seconds used 0 ms of host CPU
+on each build. Stopped private memory above Default UI was 3.1 MiB on main and
+3.6 MiB on the art branch. Ten paused seconds used 0 and 16 ms of host CPU.
+The fixture counted zero art timer callbacks during four seconds at rest.
 
 ### Off-screen fade, Preferences and tap comparison
 
