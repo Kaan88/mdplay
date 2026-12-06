@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 293] = [
+const NAMES: [&str; 303] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -87,6 +87,16 @@ const NAMES: [&str; 293] = [
     "playlist-group-artist",
     "playlist-group-directory",
     "playlist-group-date",
+    "grouping-artist-album",
+    "grouping-artist-collapsed",
+    "grouping-album-disc",
+    "grouping-disc-collapsed",
+    "grouping-custom-headers",
+    "grouping-custom-editor",
+    "grouping-custom-edit-menu",
+    "grouping-custom-script-too-long",
+    "grouping-keyboard-collapsed-stop",
+    "grouping-hidden-selection",
     "playlist-streams",
     "playlist-streams-mixed",
     "playlist-art",
@@ -1222,6 +1232,46 @@ fn render(a: &mut App) -> f64 {
 }
 
 #[test]
+fn shots_measure_grouped_100k_playlist() {
+    use crate::playlist::{rows::Row, view::Grouping};
+    const COUNT: usize = 100_000;
+    host(None);
+    let spec = Grouping::ArtistThenAlbum.spec().unwrap();
+    fake::with(|h| {
+        h.pl = vec!["Track title".into(); COUNT];
+        h.pl_selected = vec![false; COUNT];
+        h.pl_group_keys.insert(
+            spec.key.to_str().unwrap().into(),
+            (0..COUNT)
+                .map(|i| format!("Artist {}", i / 10_000))
+                .collect(),
+        );
+        h.pl_group_keys.insert(
+            spec.sub.as_ref().unwrap().0.to_str().unwrap().into(),
+            (0..COUNT).map(|i| format!("Album {i}")).collect(),
+        );
+    });
+    for scale in [1.0, 1.5] {
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        a.set_grouping(Grouping::ArtistThenAlbum);
+        for name in ["expanded", "folded"] {
+            if name == "folded" {
+                assert!(a.playlist.toggle_header(Row::Header(0)));
+                a.reload_playlist();
+            }
+            let mut samples: Vec<_> = (0..20).map(|_| render(&mut a)).collect();
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "100k nested groups {name} {scale:.1}x: warm paint median {:.2} ms, max {:.2} ms ({} frames)",
+                samples[samples.len() / 2],
+                samples[samples.len() - 1],
+                samples.len(),
+            );
+        }
+    }
+}
+
+#[test]
 fn clipping_the_picker_shadow_matches_an_unclipped_form() {
     host(None);
     let mut a = new_app(1650, 1050, 1.5);
@@ -2194,6 +2244,146 @@ fn render_every_shot() {
         shot(name, &mut a);
     }
 
+    use crate::playlist::{rows::Row as PlaylistRow, view::Custom};
+    host(None);
+    active_playlist(20, &[], -1, -1);
+    let artist = Grouping::ArtistThenAlbum.spec().unwrap();
+    let disc = Grouping::AlbumDisc.spec().unwrap();
+    let custom = Custom {
+        key: artist.key.to_str().unwrap().to_owned(),
+        head: "'Artist: '%album artist%".into(),
+        sub_key: artist.sub.as_ref().unwrap().0.to_str().unwrap().to_owned(),
+        sub_head: "'Release: '%album%".into(),
+    };
+    fake::with(|h| {
+        let labels = |f: fn(usize) -> String| (0..20).map(f).collect::<Vec<_>>();
+        for (script, values) in [
+            (
+                artist.key.to_str().unwrap(),
+                labels(|i| if i < 12 { "Nadia Reid" } else { "Low" }.into()),
+            ),
+            (
+                custom.sub_key.as_str(),
+                labels(|i| {
+                    [
+                        "Preservation",
+                        "Out of My Province",
+                        "Double Negative",
+                        "Hey What",
+                    ][i / 6]
+                        .into()
+                }),
+            ),
+            (
+                disc.key.to_str().unwrap(),
+                labels(|i| {
+                    if i < 12 {
+                        "Nadia Reid - Preservation"
+                    } else {
+                        "Low - Double Negative"
+                    }
+                    .into()
+                }),
+            ),
+            (
+                disc.sub.as_ref().unwrap().0.to_str().unwrap(),
+                labels(|i| {
+                    if (6..12).contains(&i) {
+                        "Disc 2"
+                    } else {
+                        "Disc 1"
+                    }
+                    .into()
+                }),
+            ),
+            (
+                custom.head.as_str(),
+                labels(|i| {
+                    if i < 12 {
+                        "Artist: Nadia Reid"
+                    } else {
+                        "Artist: Low"
+                    }
+                    .into()
+                }),
+            ),
+            (
+                custom.sub_head.as_str(),
+                labels(|i| {
+                    format!(
+                        "Release: {}",
+                        [
+                            "Preservation",
+                            "Out of My Province",
+                            "Double Negative",
+                            "Hey What"
+                        ][i / 6]
+                    )
+                }),
+            ),
+        ] {
+            h.pl_group_keys.insert(script.to_owned(), values);
+        }
+    });
+    let mut a = new_app(1100, 700, 1.0);
+    a.set_grouping(Grouping::ArtistThenAlbum);
+    shot("grouping-artist-album", &mut a);
+    let r = a.playlist_rect().unwrap();
+    click_at(&mut a, r.x + 10.0, r.y + 10.0);
+    assert_eq!(
+        a.playlist.header_at(r, r.x + 40.0, r.y + 10.0),
+        Some((0, 12))
+    );
+    assert!(a.playlist.item_rect(r, 1).is_none());
+    shot("grouping-artist-collapsed", &mut a);
+    a.set_grouping(Grouping::AlbumDisc);
+    shot("grouping-album-disc", &mut a);
+    assert!(a.playlist.toggle_header(PlaylistRow::Sub(0)));
+    a.reload_playlist();
+    shot("grouping-disc-collapsed", &mut a);
+    a.view.custom = custom;
+    a.view.set_grouping(Grouping::Custom);
+    a.apply_grouping();
+    shot("grouping-custom-headers", &mut a);
+    a.set_grouping(Grouping::Custom);
+    shot("grouping-custom-editor", &mut a);
+    assert!(a.look_keyboard_menu());
+    shot("grouping-custom-edit-menu", &mut a);
+    a.key_down(0x1b, Mods::NONE);
+    a.key_down(
+        0x41,
+        Mods {
+            ctrl: true,
+            ..Mods::NONE
+        },
+    );
+    for _ in 0..=crate::playlist::view::SCRIPT_MAX / 2 {
+        a.char_in('é');
+    }
+    a.key_down(0x0d, Mods::NONE);
+    assert!(a.modal_form_open());
+    shot("grouping-custom-script-too-long", &mut a);
+
+    host(None);
+    grouped_playlist(&[], 1, -1);
+    let mut a = new_app(1100, 700, 1.0);
+    let r = a.playlist_rect().unwrap();
+    click_at(&mut a, r.x + 10.0, r.y + 10.0);
+    assert!(a.key_down(0x24, Mods::NONE));
+    a.apply_actions();
+    // The fake host updates selection without sending foobar2000's callback.
+    a.event(host::EV_SELECTION, 0.0);
+    assert_eq!(a.playlist.focus(), Some(0));
+    assert!(a.playlist.item_rect(r, 0).is_none());
+    shot("grouping-keyboard-collapsed-stop", &mut a);
+    fake::with(|h| {
+        h.pl_selected.fill(false);
+        h.pl_selected[3] = true;
+        h.pl_focus = 10;
+    });
+    a.event(host::EV_SELECTION, 0.0);
+    shot("grouping-hidden-selection", &mut a);
+
     // A radio playlist of streams (D-058): no header band over them, no `?` in the track column,
     // and no cover column, since no group has a header.
     host(Some((61.0, 245.0, false)));
@@ -3090,7 +3280,7 @@ fn render_every_shot() {
     grouped_playlist(&[14, 15, 16], 15, 12);
     let mut a = new_app(1100, 700, 1.0);
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     shot("look-dialog", &mut a);
 
     // The dialog's Corners value after a two-step drag to the right: it reads 8, and the card's
@@ -3123,7 +3313,7 @@ fn render_every_shot() {
     let mut a = new_app(1100, 700, 1.0);
     set_look(&mut a, |l| l.base.scheme = Scheme::Light);
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     shot("look-dialog-light", &mut a);
 
     // The frame-time worst case of the soft shadows: at 150%, the largest corners and the
@@ -3137,7 +3327,7 @@ fn render_every_shot() {
     let mut a = new_app(1650, 1050, 1.5);
     set_look(&mut a, max);
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     shot("look-dialog-150-max", &mut a);
 
     // The dialog scrolled to its end: the look file's Open and Save (D-042).

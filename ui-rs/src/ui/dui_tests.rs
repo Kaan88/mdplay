@@ -1024,3 +1024,32 @@ fn the_seek_time_recuts_a_hosted_element_only_when_its_place_changes() {
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(calls[0].starts_with("dui_place"), "{calls:?}");
 }
+
+#[test]
+fn custom_grouping_hides_hosted_panes_until_the_form_closes() {
+    let mut l = Layout::default_layout();
+    assert!(l.replace("album-art", &slot(PEAK)));
+    let mut a = hosting(l);
+    assert!(
+        dui_calls()
+            .iter()
+            .any(|c| c.starts_with("dui_place 1") && c.contains(" 1 []"))
+    );
+    fake::with(|h| h.calls.clear());
+    a.set_grouping(crate::playlist::view::Grouping::Custom);
+    a.paint();
+    a.dui_sync();
+    assert!(
+        dui_calls()
+            .iter()
+            .any(|c| c.starts_with("dui_place 1") && c.contains(" 0 []"))
+    );
+    a.key_down(0x1b, Mods::NONE);
+    a.paint();
+    a.dui_sync();
+    assert!(
+        dui_calls()
+            .iter()
+            .any(|c| c.starts_with("dui_place 1") && c.contains(" 1 []"))
+    );
+}

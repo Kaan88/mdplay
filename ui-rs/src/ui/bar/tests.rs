@@ -312,7 +312,7 @@ fn the_look_dialog_keeps_alt_and_its_letters_for_windows() {
     a.choose(Choice::Look);
     assert!(!a.alt_tap());
     assert!(!a.alt_char('f'));
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -489,4 +489,18 @@ fn a_click_on_the_bars_own_row_keeps_a_bar_alt_showed() {
     click(&mut a, last.right() + 200.0, last.cy());
     assert!(a.bar.shown, "still in sight");
     assert_eq!(a.title_rects().len(), 6);
+}
+
+#[test]
+fn custom_grouping_blocks_the_main_menu_access_key_and_alt_tap() {
+    let mut a = bar_app(MenuBar::Row);
+    a.set_grouping(crate::playlist::view::Grouping::Custom);
+    assert!(!a.alt_char('f'));
+    assert!(!a.alt_tap());
+    assert!(actions(&mut a).is_empty());
+    assert!(a.modal_form_open());
+    assert!(a.key_down(VK_ESCAPE, Mods::NONE));
+    assert!(a.alt_char('f'));
+    run(&mut a);
+    assert!(a.ctx.is_some());
 }

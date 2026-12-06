@@ -255,7 +255,13 @@ sorted by Track no descending, `playlist-sorted-asc` and `-desc` a click and a s
 `-artist`, `-directory` and `-date` each preset over the six albums (Grouper's undated album a
 blank group by date), `playlist-streams` a radio playlist of made-up streams with no header band,
 `playlist-streams-mixed` an album before them; `layout-edit-menu-group` the layout menu's Group by; `playlist-page-down` PageDown from the first row, the focus a page of rows down (the headers
-taken too) and the view scrolled with it; `playlist-now-playing` `show_now_playing` with the
+taken too) and the view scrolled with it. The grouping shots cover the expanded artist and
+album hierarchy (`grouping-artist-album`), its collapsed artist (`grouping-artist-collapsed`),
+an album with disc subheaders (`grouping-album-disc`) and a collapsed disc
+(`grouping-disc-collapsed`). Custom labels appear in `grouping-custom-headers`, with the script
+editor and its edit menu in `grouping-custom-editor` and `grouping-custom-edit-menu`. The shot
+runner also times expanded and folded views of 100,000 tracks at 100% and 150%. The review shots cover the script-size error, keyboard focus on a closed header, and a hidden selection tint.
+`playlist-now-playing` `show_now_playing` with the
 playing row scrolled out of sight, its row centred under its album's header (D-050). The
 right-click menu: `playlist-menu` opened by a right click, the row under it selected and Sort
 lit with no submenu yet (a check mark, a disabled row, rules, a shortcut hint, arrows, no

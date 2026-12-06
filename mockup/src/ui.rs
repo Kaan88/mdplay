@@ -813,6 +813,9 @@ impl App {
         }
         match kind {
             host::EV_PLAYLIST => {
+                if value != host::EV_PLAYLIST_INFO {
+                    self.dirty |= self.playlist.discard_group_map();
+                }
                 if value != host::EV_PLAYLIST_INFO && self.playlist.scrollbar_cancel_hold() {
                     self.pressed = Hit::None;
                     self.dirty = true;
@@ -820,7 +823,9 @@ impl App {
                 self.playlist.invalidate();
             }
             // Selection and focus moved; the rows on screen are re-read, not re-formatted.
-            host::EV_SELECTION => {}
+            host::EV_SELECTION if value != host::EV_SELECTION_FOCUS => {
+                self.dirty |= self.playlist.selection_changed();
+            }
             // A build off the main thread finished: the groups are read, the cells are kept.
             host::EV_GROUPS => self.playlist.groups_changed(),
             // Art jobs finished: install what is ready. Nothing is asked for here; a lost event
@@ -1493,6 +1498,12 @@ impl App {
                     if out.scrolled {
                         self.reload_playlist();
                     } else if !out.over
+                        && let Some(header) = self.playlist.disclosure_at(r, x, y)
+                    {
+                        self.pressed = Hit::None;
+                        self.playlist.toggle_header(header);
+                        self.reload_playlist();
+                    } else if !out.over
                         && let Some(row) = self.playlist.row_at(r, x, y)
                     {
                         self.select_row(row);
@@ -1512,11 +1523,19 @@ impl App {
 
     /// A double click: the second press (which selects as any click does), then play the row.
     pub fn double_click(&mut self, px: i32, py: i32) {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if !self.editing
+            && !self.popup_open()
+            && self
+                .playlist_rect()
+                .is_some_and(|r| self.playlist.disclosure_at(r, x, y).is_some())
+        {
+            return;
+        }
         self.mouse_down(px, py);
         if self.editing {
             return;
         }
-        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         if self.pressed != Hit::Playlist {
             // MOCKUP: a double click on the knob puts it back at 0 dB.
             if self.pressed == Hit::Volume && self.ex.knob.reset() {
@@ -1872,23 +1891,23 @@ impl App {
         let Some(r) = self.playlist_rect() else {
             return false;
         };
-        let last = self.playlist.count() - 1;
         let at = self.playlist.focus().unwrap_or(0);
         let page = playlist::page(r);
         let target = match vk {
-            VK_UP => at.saturating_sub(1),
-            VK_DOWN => (at + 1).min(last),
-            VK_PRIOR => at.saturating_sub(page),
-            VK_NEXT => (at + page).min(last),
-            VK_HOME => 0,
-            VK_END => last,
+            VK_UP => self.playlist.page_item(at, 1, false),
+            VK_DOWN => self.playlist.page_item(at, 1, true),
+            VK_PRIOR => self.playlist.page_item(at, page, false),
+            VK_NEXT => self.playlist.page_item(at, page, true),
+            VK_HOME => self.playlist.edge_item(false),
+            VK_END => self.playlist.edge_item(true),
             VK_RETURN => {
                 self.pending.push(Action::PlPlay(at));
                 self.dirty = true;
                 return true;
             }
             _ => return false,
-        };
+        }
+        .unwrap_or(at);
         self.playlist.interrupt_track_repeat();
         let moved = self.playlist.focus() != Some(target);
         if moved {
@@ -1993,11 +2012,10 @@ impl App {
                 }
                 self.pending.push(Action::PlCtxSelect(i, 1));
             }
-            Some(playlist::rows::Row::Header(g)) => {
+            Some(playlist::rows::Row::Header(_) | playlist::rows::Row::Sub(_)) => {
                 // A header means its album, as Default UI's list treats it.
-                if let Some((start, len)) = self.playlist.group_range(g) {
-                    self.pending.push(Action::PlCtxSelect(start, len));
-                }
+                let (start, len) = self.playlist.header_at(r, x, y).unwrap_or((0, 0));
+                self.pending.push(Action::PlCtxSelect(start, len));
             }
             // Below the rows, and on a blank pad row, nothing is selected and foobar2000's menu
             // for that is shown.

@@ -675,6 +675,7 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
+    group_form: Option<groupform::GroupForm>,
     /// Applied to toolkit overlays whose strength mdplay does not set explicitly.
     toolkit_shadow: f32,
     /// A primary press routed to the form, not its host-owned edit menu.
@@ -797,6 +798,8 @@ pub struct App {
     row_drag: Option<rowdrag::RowDrag>,
     /// The playlist a row drag would copy its rows to: another one's tab or manager row (D-037).
     row_drop_pls: Option<usize>,
+    /// The last client-pixel position reported by the external drop target.
+    files_drag_point: Option<(i32, i32)>,
     /// foobar2000's playlists, for the tab strip and the manager (D-037).
     playlists: Playlists,
     /// What the pointer is over in the strip or the manager.
@@ -893,6 +896,7 @@ impl App {
             toolkit_shadow: look.base.shadow.min(1.0),
             look,
             look_form: None,
+            group_form: None,
             look_held: false,
             look_text_menu: None,
             caret: Default::default(),
@@ -964,6 +968,7 @@ impl App {
             find: Default::default(),
             row_drag: None,
             row_drop_pls: None,
+            files_drag_point: None,
             playlists: Playlists::new(),
             pls_hover: None,
             pls_press: None,
@@ -995,7 +1000,8 @@ impl App {
             pane_menu_gen: 0,
         };
         // Grouped as chosen before the first load, so the start builds the groups once (D-058).
-        app.playlist.set_grouping(app.view.grouping);
+        app.playlist
+            .set_group_spec(app.view.grouping, app.view.spec());
         app.playlist.set_columns(app.columns.shown());
         // The tab strip over one playlist, as chosen (D-132).
         app.playlists.set_hide_single(app.view.hide_single_tab);
@@ -1199,14 +1205,20 @@ impl App {
     fn reload_playlist(&mut self) -> bool {
         let bar_held = self.playlist.scrollbar_held();
         let changed = self.playlist.load(self.playlist_rect());
+        if self.tag_edit.is_some() && self.tag_area().is_none() {
+            self.tag_cancel();
+        }
         if bar_held && !self.playlist.scrollbar_held() {
             self.pressed = Hit::None;
         }
         // The panes' covers at the panes' sizes now (D-076): a resize, a tab, a new tree.
         self.panes_ask();
-        // A view that scrolled under a row drag (the wheel, its edge steps) moves its marker to
-        // the rows now under the pointer, where the release will drop.
-        self.row_drag_mark();
+        // A reload can change the insertion point without a pointer move.
+        if self.files_drag_point.is_some() {
+            self.files_drag_mark();
+        } else {
+            self.row_drag_mark();
+        }
         changed
     }
 
@@ -1271,6 +1283,9 @@ impl App {
     pub fn cursor(&self) -> Cursor {
         use mdshared_ui::cursor::Cursor as Shared;
         let at = self.last_pointer;
+        if let Some(cursor) = self.group_cursor(at) {
+            return cursor;
+        }
         if let Some(f) = &self.look_form {
             return match (
                 self.look_text_menu.is_some(),
@@ -1529,6 +1544,7 @@ impl App {
                 // the "same item as the last new track" idea ends here (D-050). An info-only change
                 // (value 1) moves no item and keeps it.
                 if value != host::EV_PLAYLIST_INFO {
+                    self.dirty |= self.playlist.discard_group_map();
                     self.last_followed = None;
                     // The items moved: the anchor names another item now (D-052).
                     self.sel_anchor = None;
@@ -1542,7 +1558,10 @@ impl App {
             host::EV_STOP => self.last_followed = None,
             // A build off the main thread finished: the groups are read, the cells are kept.
             host::EV_GROUPS => self.playlist.groups_changed(),
-            // Selection and focus moved, or the playing item's own info changed (a tag write, the
+            host::EV_SELECTION if value != host::EV_SELECTION_FOCUS => {
+                self.dirty |= self.playlist.selection_changed();
+            }
+            // Focus moved, or the playing item's own info changed (a tag write, the
             // play count, a stream's title): the rows on screen are re-read, not re-formatted.
             host::EV_SELECTION | host::EV_TRACK_INFO => {}
             // Art jobs finished: install what is ready. Nothing is asked for here; a lost event
@@ -1737,6 +1756,7 @@ impl App {
             .look_text_menu
             .as_ref()
             .map(|_| self.scaled_form_style());
+        let form_open = self.modal_form_open();
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         // The closed menu's last pixels, taken before anything is drawn over them.
         let top_only = self.moving.top_only.take();
@@ -2002,7 +2022,7 @@ impl App {
             vis: &self.vis,
             panes: &self.panes,
             playing: self.st.play.playing,
-            dui_hidden: self.editing || self.look_form.is_some(),
+            dui_hidden: self.editing || form_open,
         };
         paint_layout(
             &mut p,
@@ -2025,7 +2045,7 @@ impl App {
                 r,
                 at,
                 &skin,
-                caret_on && self.look_form.is_none() && self.palette.is_none(),
+                caret_on && !form_open && self.palette.is_none(),
             );
         }
         // The keyboard's ring on the active tab of the strip it is on (D-065).
@@ -2059,7 +2079,7 @@ impl App {
                 f,
                 at,
                 &skin,
-                caret_on && self.look_form.is_none() && self.palette.is_none(),
+                caret_on && !form_open && self.palette.is_none(),
             );
         }
         if casts {
@@ -2208,7 +2228,9 @@ impl App {
                 (shadow, self.toolkit_shadow),
             );
         }
-        if let Some(f) = &mut self.look_form {
+        if let Some(form) = &mut self.group_form {
+            form.draw(&mut p, &skin, window, caret_on);
+        } else if let Some(f) = &mut self.look_form {
             if let Some(style) = menu_form_style {
                 lookform::paint_form_behind_menu(
                     f,
@@ -2499,11 +2521,11 @@ impl App {
         {
             self.cancel_drag();
         }
-        if self.tag_pointer((x, y), false, left_down) || self.head_move(x, y) {
+        if self.modal_form_open() {
+            self.look_pointer(x, y, mods);
             return;
         }
-        if self.look_form.is_some() {
-            self.look_pointer(x, y, mods);
+        if self.tag_pointer((x, y), false, left_down) || self.head_move(x, y) {
             return;
         }
         if self.palette.is_some() {
@@ -2619,7 +2641,12 @@ impl App {
         // With no press or picker open, the stand-in just clears the form's hover.
         self.last_pointer = edit::NO_POINTER;
         let (x, y) = edit::NO_POINTER;
-        if self.look_text_menu.is_some() || (!self.look_held && !self.look_colour_open()) {
+        if !self
+            .group_form
+            .as_ref()
+            .is_some_and(groupform::GroupForm::dragging)
+            && (self.look_text_menu.is_some() || (!self.look_held && !self.look_colour_open()))
+        {
             self.look_pointer(x, y, Mods::NONE);
         }
         if self.rename_menu_open() {
@@ -2681,11 +2708,11 @@ impl App {
         if self.playlist_note.take().is_some() {
             self.dirty = true;
         }
-        if self.tag_press((x, y), mods, false) {
+        if self.modal_form_open() {
+            self.look_press(x, y, mods, 1);
             return;
         }
-        if self.look_form.is_some() {
-            self.look_press(x, y, mods, 1);
+        if self.tag_press((x, y), mods, false) {
             return;
         }
         if self.palette.is_some() {
@@ -2804,6 +2831,16 @@ impl App {
                         self.scrollbar_changed(bar.scrolled, bar.changed);
                         return;
                     }
+                    if !mods.ctrl
+                        && !mods.shift
+                        && let Some(row) = self.playlist.disclosure_at(r, x, y)
+                    {
+                        self.pressed = Hit::None;
+                        self.cancel_show_playing();
+                        self.dirty |= self.playlist.toggle_header(row);
+                        self.reload_playlist();
+                        return;
+                    }
                     if self.playlist.row_at(r, x, y).is_some() {
                         self.tag_column = self
                             .playlist
@@ -2884,7 +2921,7 @@ impl App {
         // The Album art pane's last click, kept only for a second press that reaches the pane.
         let art_click = self.panes.take_art_click();
         self.reset_caret();
-        if self.look_form.is_some() {
+        if self.modal_form_open() {
             self.look_press(px as f32 / self.scale, py as f32 / self.scale, mods, 2);
             return;
         }
@@ -2893,6 +2930,17 @@ impl App {
             return;
         }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        // The first press already toggled the disclosure.
+        if !mods.shift
+            && !mods.ctrl
+            && !self.editing
+            && !self.popup_open()
+            && self
+                .playlist_rect()
+                .is_some_and(|r| self.playlist.disclosure_at(r, x, y).is_some())
+        {
+            return;
+        }
         // The field counts its own clicks: this second press selects a word there.
         if self.tag_press((x, y), mods, false) || self.rename_press(x, y, mods) {
             return;
@@ -2998,8 +3046,9 @@ impl App {
         if self.closing_click {
             return;
         }
-        if self.look_form.is_some() {
+        if self.modal_form_open() {
             self.look_release(x, y);
+            self.closing_click = !self.modal_form_open();
             return;
         }
         if self.palette.is_some() {
@@ -3144,7 +3193,7 @@ impl App {
         }
         // The field would scroll away from its tab or row: the name typed is kept.
         self.rename_commit();
-        if self.look_form.is_some() {
+        if self.modal_form_open() {
             self.look_wheel(x, y, notches);
             return;
         }
@@ -3236,7 +3285,7 @@ impl App {
             }
             return true;
         }
-        if self.look_form.is_some() {
+        if self.modal_form_open() {
             return self.look_key(vk, mods);
         }
         if self.palette.is_some() {
@@ -3348,24 +3397,31 @@ impl App {
         let Some(r) = self.playlist_rect() else {
             return false;
         };
-        let last = self.playlist.count() - 1;
+        if !shift && matches!(vk, 0x25 | 0x27) {
+            if !self.playlist.fold_focused(r, vk == 0x27) {
+                return false;
+            }
+            self.cancel_show_playing();
+            self.reload_playlist();
+            self.dirty = true;
+            return true;
+        }
         let at = self.playlist.focus().unwrap_or(0);
         let page = playlist::page(r);
-        // A page key moves the view by a page of rows, not of items (the headers and the pads
-        // between albums take rows too) and lands on an item; the view scrolls with the focus, so
-        // the focused row keeps its place on screen and the list moves a page under it (D-050).
+        // Page keys measure a page in display rows, including headers and pads. A collapsed
+        // header is also a stop for item navigation (D-050, D-199).
         let page_rows = if vk == VK_PRIOR {
             -(page as f32)
         } else {
             page as f32
         };
         let target = match vk {
-            VK_UP => at.saturating_sub(1),
-            VK_DOWN => (at + 1).min(last),
-            VK_PRIOR => self.playlist.page_item(at, page, false).unwrap_or(at),
-            VK_NEXT => self.playlist.page_item(at, page, true).unwrap_or(at),
-            VK_HOME => 0,
-            VK_END => last,
+            VK_UP => self.playlist.page_item(at, 1, false),
+            VK_DOWN => self.playlist.page_item(at, 1, true),
+            VK_PRIOR => self.playlist.page_item(at, page, false),
+            VK_NEXT => self.playlist.page_item(at, page, true),
+            VK_HOME => self.playlist.edge_item(false),
+            VK_END => self.playlist.edge_item(true),
             // Shift and Enter play nothing of mdplay's: whatever foobar2000 binds it to runs.
             VK_RETURN if !shift => {
                 self.pending.push(Action::PlPlay(at));
@@ -3373,7 +3429,8 @@ impl App {
                 return true;
             }
             _ => return false,
-        };
+        }
+        .unwrap_or(at);
         self.playlist.interrupt_track_repeat();
         let already_selected = !shift
             && self.sel_anchor == Some(target)
@@ -3422,7 +3479,7 @@ impl App {
         self.menu.is_some()
             || self.ctx.is_some()
             || self.edit_menu.is_some()
-            || self.look_form.is_some()
+            || self.modal_form_open()
             || self.palette.is_some()
             || self.rename_menu_open()
             || self.name_menu_open()
@@ -3439,10 +3496,15 @@ impl App {
                     || self.name_menu_open()
                     || self.tag_menu_open(),
             )
+            + u8::from(
+                self.group_form
+                    .as_ref()
+                    .is_some_and(groupform::GroupForm::menu_open),
+            )
     }
 
     pub fn text_fields_open(&self) -> bool {
-        self.look_open()
+        self.modal_form_open()
             || self.palette_open()
             || self.rename_open()
             || self.name_field_open()
@@ -3494,7 +3556,7 @@ impl App {
         self.tab_focus_pointer();
         self.reset_caret();
         // The Look dialog has the pointer: nothing under it is selected or opened.
-        if self.look_form.is_some() {
+        if self.modal_form_open() {
             self.look_right_press(px as f32 / self.scale, py as f32 / self.scale);
             return;
         }
@@ -3595,14 +3657,15 @@ impl App {
                 self.md_focus = Some(i);
                 self.pending.push(Action::PlCtxSelect(i, 1));
             }
-            Some(playlist::rows::Row::Header(g)) => {
+            Some(playlist::rows::Row::Header(_) | playlist::rows::Row::Sub(_)) => {
                 // A header means its album, as Default UI's list treats it; Shift extends from its
-                // first item then (D-052).
-                if let Some((start, len)) = self.playlist.group_range(g) {
+                // first item then (D-052). A subgroup's header means its subgroup (D-190).
+                let (start, len) = self.playlist.header_at(r, x, y).unwrap_or((0, 0));
+                if len > 0 {
                     self.sel_anchor = Some(start);
                     self.md_focus = Some(start);
-                    self.pending.push(Action::PlCtxSelect(start, len));
                 }
+                self.pending.push(Action::PlCtxSelect(start, len));
             }
             // Below the rows, and on a blank pad row, nothing is selected and foobar2000's menu
             // for that is shown.
@@ -3619,7 +3682,7 @@ impl App {
         }
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.last_pointer = (x, y);
-        if self.look_form.is_some() || self.palette.is_some() {
+        if self.modal_form_open() || self.palette.is_some() {
             return;
         }
         if self.editing {
@@ -3669,14 +3732,14 @@ impl App {
 
     /// `WM_CONTEXTMENU` from the keyboard: the menu at the focused row, scrolled into view.
     pub fn context_key(&mut self, full: bool) {
-        if self.tag_edit.is_some() {
-            self.tag_key(0x5d, Mods::NONE);
-            return;
-        }
-        if self.look_form.is_some() {
+        if self.modal_form_open() {
             if self.look_text_menu.is_none() {
                 self.look_keyboard_menu();
             }
+            return;
+        }
+        if self.tag_edit.is_some() {
+            self.tag_key(0x5d, Mods::NONE);
             return;
         }
         if self.popup_open()
@@ -3697,11 +3760,7 @@ impl App {
         if self.playlist.reveal(r) {
             self.dirty = true;
         }
-        let Some(row) = self
-            .playlist
-            .focus()
-            .and_then(|i| self.playlist.item_rect(r, i))
-        else {
+        let Some(row) = self.playlist.focus_rect(r) else {
             return;
         };
         self.pending.push(Action::CtxOpen {
@@ -4035,7 +4094,7 @@ impl App {
         if self.row_dragging() || self.pls_dragging() {
             return true;
         }
-        if self.look_form.is_some() {
+        if self.modal_form_open() {
             return self.look_char(ch);
         }
         if self.palette.is_some() {
@@ -4737,6 +4796,7 @@ fn divider_highlight(dir: Dir, r: Rect) -> Rect {
     }
 }
 
+mod groupform;
 mod lookform;
 mod text_caret;
 

@@ -157,6 +157,7 @@ thread_local! {
     /// button-less WM_MOUSEMOVE from the real cursor position; while this is set such moves count
     /// as 'button held', as they would for a person holding the button.
     static TEST_DOWN: Cell<bool> = const { Cell::new(false) };
+    static X_BUTTONS_TAKEN: Cell<usize> = const { Cell::new(0) };
     static TRACKING: Cell<bool> = const { Cell::new(false) };
     /// Whether the seekbar timer is running (see `sync_timer`).
     static TIMER_ON: Cell<bool> = const { Cell::new(false) };
@@ -3050,6 +3051,24 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             run_actions();
             Some(0)
         }
+        WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => {
+            alt(AltKeys::other_input);
+            let button = (wp >> 16) & 3;
+            let taken = with_app(|a| a.other_button_down(lo_i16(lp), hi_i16(lp))).unwrap_or(false);
+            X_BUTTONS_TAKEN.set((X_BUTTONS_TAKEN.get() & !button) | if taken { button } else { 0 });
+            if taken {
+                run_actions();
+                sync_cursor(hwnd);
+            }
+            taken.then_some(1)
+        }
+        WM_XBUTTONUP => {
+            // Prevent DefWindowProc from turning a consumed press into WM_APPCOMMAND.
+            let button = (wp >> 16) & 3;
+            let taken = X_BUTTONS_TAKEN.get();
+            X_BUTTONS_TAKEN.set(taken & !button);
+            (taken & button != 0).then_some(1)
+        }
         WM_RBUTTONUP => {
             let shift = wp & MK_SHIFT_BIT != 0;
             with_app(|a| a.right_up(lo_i16(lp), hi_i16(lp), shift));
@@ -3332,7 +3351,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             let depth = with_app(|a| a.text_popup_depth()).unwrap_or(0);
             // The Look dialog and the command palette hold the keyboard: none of their keys is
             // one of foobar2000's shortcuts.
-            let dialog = with_app(|a| a.look_open() || a.palette_open()).unwrap_or(false);
+            let dialog = with_app(|a| a.modal_form_open() || a.palette_open()).unwrap_or(false);
             let consumed = with_app(|a| a.key_down(vk, mods)).unwrap_or(false);
             if (open && !with_app(|a| a.popup_open()).unwrap_or(true))
                 || (depth > 0 && with_app(|a| a.text_popup_depth()).is_some_and(|now| now < depth))
@@ -5211,6 +5230,29 @@ mod tests {
 
     fn playlist_row() -> f32 {
         crate::playlist::ROW_H
+    }
+
+    #[test]
+    fn both_side_buttons_are_consumed_by_the_custom_scripts_edit_menu() {
+        use crate::playlist::view::Grouping;
+        use crate::ui::Mods;
+        let hwnd = std::ptr::null_mut();
+        APP.with_borrow_mut(|app| *app = Some(App::new(1.0, 1100, 700)));
+        for button in [1, 2] {
+            with_app(|a| {
+                a.set_grouping(Grouping::Custom);
+                a.context_key(false);
+                assert!(a.modal_form_open());
+            });
+            // Escape closes the form in one press only if the edit menu has already closed.
+            assert_eq!(handle(hwnd, WM_XBUTTONDOWN, button << 16, 0), Some(1));
+            assert_eq!(handle(hwnd, WM_XBUTTONUP, button << 16, 0), Some(1));
+            assert_eq!(with_app(|a| a.key_down(0x1b, Mods::NONE)), Some(true));
+            assert_eq!(with_app(|a| a.modal_form_open()), Some(false));
+        }
+        assert_eq!(handle(hwnd, WM_XBUTTONDOWN, 1 << 16, 0), None);
+        assert_eq!(handle(hwnd, WM_XBUTTONUP, 1 << 16, 0), None);
+        APP.with_borrow_mut(|app| *app = None);
     }
 
     #[test]

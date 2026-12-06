@@ -1,6 +1,6 @@
 # State
 
-`mdplay-skin` includes `main` at `6b02030`. The x64 foobar2000 UI
+`mdplay-skin` includes `main` at `5324bb9`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -9,11 +9,17 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 
-- Header dividers resize playlist columns and title drags reorder them. Widths
-  and order persist by stable ID (D-180/D-181). F2 edits the focused cell's raw
-  tag for distinct local targets. Escape, outside presses and blur discard the
-  draft. Unlisted multi-value fields go to Properties. The asynchronous updater
-  checks file permissions and reports failures (D-182 to D-189).
+- Header dividers resize columns and title drags reorder them. Widths and order
+  persist by stable ID (D-180/D-181). F2 reveals the focused track's display row
+  before editing its raw tag.
+  Folded tracks have no display row. Escape, outside presses, blur and a row
+  leaving the view discard the draft (D-246, D-249). Unlisted multi-value fields
+  require Properties. The asynchronous updater checks permissions and reports
+  failures (D-182 to D-189).
+- Grouping supports two levels, custom title-format keys and labels, and folds
+  at either level. Rebuilds preserve the viewport and update drop markers.
+  Folded headers use cached selection and count as visible for playback follow
+  (D-190 to D-199, D-247, D-248).
 - Playlists support virtual rows, groups, art, sorting, editing, selection and
   queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
@@ -65,28 +71,14 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-With main `6b02030`, formatting, release Clippy, 1,426 UI and 366 mockup
-tests, the shim, package build and import checks passed. Of 293 shots, 276
-match main byte for byte, 12 reflect the longer Look form, and five show
-hosted surrounds. Reverts caught the shutdown borrow panic and suppressed
-theme and edit-mode retries (D-218/D-219). Earlier reverts covered the first
-maximize caption, the notification snapshot and font allocation (D-215 to D-217).
-The row-drag ABI test failed at event value 19 versus 18. Its C++ reverts
-caught a false invalidation return and a missing ABI event call.
-The earlier cleanup probe saw 30 paired seek callbacks and DSP flushes,
-including 20 inter-seek intervals below 250 ms. Flushes began 0.363–0.743 ms
-after their callbacks. In a separate 10 s cleanup run, stopped and paused CPU
-were 0 ms on both builds. D-245 describes the unverified scheduling order.
+The grouping branch's native starts through first paint took
+129.70–175.95 ms before and 117.14–164.36 ms after grouping. Stopped private
+memory went from 17.6 to 17.4 MiB. Stopped and minimized CPU were 0 ms in each
+60-second sample, and paused CPU went from 0 to 63 ms in that comparison.
 
-Posted testbed gestures verified empty-strip creation, tab reorder, middle
-click closure, and local Escape. The headless driver covers the modal outcomes.
-
-Paused CPU was unmeasured in this pass. Concurrent builds interrupted the
-earlier 20-minute comparison against `8a22521` before a sample completed.
-
-A posted diagnostic in foobar2000 2.26.3 verified a native data object and
-`CF_HDROP` for a local WAV. `SetData` and `GetData` both succeeded for the Copy
-preference. Undoing a row insertion notified and invalidated the captured origin.
+Earlier hosted reverts caught the shutdown borrow panic and suppressed theme
+and edit-mode retries (D-218/D-219). D-200 to D-205 record the native tab and
+row-drag checks. D-245 records the seek callback and DSP flush probe.
 
 The earlier F2 run on 20,000 entries referencing four WAVs measured 0.79–1.02 ms
 at F2 and 1.44–1.76 ms at Enter. The corresponding startup control measured
@@ -102,8 +94,11 @@ Phase 7 direct Default UI layout import was dropped (D-230).
 ## Open items
 
 - Read Look files over 4096 bytes.
+- Grouping still has edge cases around a same-count replacement before callback
+  registration, worker failure notification and the 8 KiB view read limit.
+
 - For F2, reject remapped field names, release captures on quit, allow clearing
-  a mixed selection to empty, and end the draft when the row leaves the view.
+  a mixed selection to empty.
   Preserve stored columns at the 64 KiB boundary and keep header drop indices
   consistent with more than 16 text columns configured.
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
@@ -131,6 +126,6 @@ Phase 7 direct Default UI layout import was dropped (D-230).
   the origin, Escape or close during a target's `Drop` reporting Cancelled,
   a marker left when `dt_drop` finds the app borrowed, and rebuilding the
   data object when the pointer repeatedly crosses the window edge.
-- A column editor, group collapse, nested splits in tabs, repeat hosted elements
+- A column editor, nested splits in tabs, repeat hosted elements
   and empty elements remain open. Locked playlists and native playlist dialogs
   retain the gaps in D-080 to D-088.

@@ -4282,6 +4282,110 @@ Thirty testbed seeks, including twenty intervals under 250 ms, all notified
 before their flush, but do not establish an SDK ordering guarantee. Would change
 if the SDK exposed a seek-to-flush correlation or a guaranteed ordering.
 
+## D-190. Group playlists at two levels
+
+**2026-12-06.** Group by offers Artist, then album and Album, then disc alongside
+the existing choices. The first puts covers at the album level. The second
+keeps one cover across the album and suppresses the disc header for a single
+disc run. The shim formats both keys from one metadata read and marks run
+starts and blank keys. D-018's worker threshold and D-060's blank headers
+still apply.
+
+## D-191. Give the grouping keys and header labels separate title-format scripts
+
+**2026-12-06.** Custom grouping opens an editor seeded from the current preset
+or the saved custom scripts. Apply writes the draft to the existing view
+configuration. Cancel discards it. Each level can fall back to displaying
+its key, and the subgroup key is optional. Header text and cover identity
+have separate caches when the display script differs from the key or when
+a subgroup's cover depends on both levels.
+
+## D-192. Put a disclosure on each visible group header
+
+**2026-12-06.** A disclosure click toggles a group or subgroup. The header text
+keeps its selection and playback commands. Left and Right act around the
+focused track. Explicit track reveals open enclosing groups. Child folds
+survive closing and opening a parent. Folds last for the current playlist
+structure and grouping keys.
+
+## D-193. Keep folding and title formatting outside playlist paint
+
+**2026-12-06.** Row offsets and art padding change on a fold or a map rebuild.
+The painter uses visible row lookups to skip folded runs. The playlist reads
+selection and formats only visible item ranges and visible headers, with the
+existing cached cover lookup for the playing track. Header-only script edits
+reuse the current grouping map.
+
+## D-194. Discard group ranges on structural playlist events
+
+**2026-12-06.** A playlist switch, reorder, insertion, removal or replacement
+can change what an item index identifies. Discard the old map and its folds
+when the event arrives. A pending rebuild shows flat rows. Metadata-only
+events can keep their ranges while the worker runs.
+
+## D-198. Reject oversized custom scripts as a whole
+
+**2026-12-06.** A script field can hold a draft beyond 400 UTF-8 bytes. The
+editor marks the field and blocks Apply until every script fits. Applying a
+valid draft keeps the existing view format and its current reader limit.
+
+## D-199. Give each collapsed header one keyboard stop and show its selection
+
+**2026-12-06.** Revises D-192. Up, Down, PageUp, PageDown, Home and End follow
+visible tracks and collapsed headers. A collapsed stop represents its first
+track for foobar2000's focus and selection. Page movement still counts display
+rows. Only Show Now Playing auto-expands a fold. Left and Right keep the
+toggled header in view. Any selection in a folded range tints its header, and
+a hidden focused track places its focus ring there. Read the range selection
+when loading visible rows and draw the cached answer.
+
+## D-195. Show flat tracks while an asynchronous metadata regroup runs
+
+**2026-12-06.** Revises D-194. The playlist callback identifies changed
+items but gives no field-specific guarantee for arbitrary key scripts.
+Pending groups show flat tracks so newly formatted text cannot act on old
+header ranges. Restore folds only if the returned map has the same runs.
+
+## D-196. Finish a form’s mouse gesture inside the form
+
+**2026-12-06.** When a left release closes a form, a following Windows
+double-click message belongs to that gesture. Middle and side buttons use
+the same form and edit-menu route. A consumed side press also takes its
+release, keeping Windows from issuing a navigation command for it.
+
+## D-197. Cache folded selection and follow visible playback headers
+
+**2026-12-06.** Refines D-199. Read one packed host selection snapshot when
+a folded header needs it. Reuse it until the selection or playlist structure
+changes, and cache ranges against the current row map. The snapshot also
+identifies a sole selection when every visible row is folded. A visible
+folded header counts as visible for playback follow, without opening the fold.
+
+## D-246. Keep tag edits on visible playlist rows
+
+**2026-12-06.** Extends D-182. F2 captures tags only for a visible focused
+track. If the editor loses its row during a reload, release the captured
+handles and discard the draft before any write.
+
+## D-247. Preserve the viewport and recheck external drops on rebuild
+
+**2026-12-06.** Extends D-195 and D-200. Structural and metadata rebuilds
+save the top track's pixel offset through the flat view. An automatic scroll
+clamp keeps that anchor. A reload also re-evaluates an external drag's marker
+at its last reported position, using the same lookup as the drop itself.
+
+## D-248. Retry a failed folded selection read
+
+**2026-12-06.** Extends D-197. A failed bulk read installs neither a snapshot
+nor answers for folded ranges. The next load that needs the mask asks again.
+
+## D-249. Reveal the focused track before opening its tag editor
+
+**2026-12-06.** Refines D-246. F2 can reveal an existing display row that
+is clipped or off-screen before opening its editor. A track hidden by a fold
+has no display row for the editor. A later reload that hides the editor still
+discards the draft.
+
 ## D-210. Style the surround of hosted Default UI elements
 
 **2026-12-06.** The pane's exposed inset uses the same Look page colour that mdplay offers as

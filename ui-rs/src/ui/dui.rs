@@ -471,7 +471,7 @@ impl super::App {
                 w.rect = w.rect.inset(1.0);
             }
         }
-        let hide = self.editing || self.look_form.is_some();
+        let hide = self.editing || self.modal_form_open();
         // The tabs and chips name the elements: the catalog is read once, the first time a hosted
         // slot is in the layout, and the frame drawn before it is drawn again.
         if self.dui.catalog_read().is_none() {
