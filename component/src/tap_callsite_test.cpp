@@ -82,6 +82,7 @@ static void passive_callbacks_cannot_capture_or_advance_runs(unsigned flags) {
     abort_callback abort;
     audio_chunk chunk;
     mdplay_tap passive(flags);
+    CHECK(!passive.need_track_change_mark());
     const auto epoch = g_epochs.load();
     CHECK(passive.on_chunk(&chunk, abort));
     CHECK(g_tap_ring.front() == nullptr);
@@ -92,6 +93,79 @@ static void passive_callbacks_cannot_capture_or_advance_runs(unsigned flags) {
     passive.flush();
     CHECK(g_epochs.load() == epoch);
     g_tap_ring.stop();
+}
+
+static void entry_preserves_playback_and_conversion_context() {
+    tap_entry entry;
+    dsp_preset preset;
+    preset.owner = g_tap_guid;
+    for (unsigned flags : {dsp_entry::flag_playback, dsp_entry::flag_conversion}) {
+        g_tap_ring.start(1);
+        auto* instance = entry.instantiate_v4(preset, flags);
+        CHECK(instance != nullptr);
+        if (instance) {
+            auto* tap = static_cast<mdplay_tap*>(instance);
+            abort_callback abort;
+            audio_chunk chunk;
+            CHECK(tap->need_track_change_mark() == (flags == dsp_entry::flag_playback));
+            CHECK(tap->on_chunk(&chunk, abort));
+            CHECK((g_tap_ring.front() != nullptr) == (flags == dsp_entry::flag_playback));
+            delete instance;
+        }
+        g_tap_ring.stop();
+    }
+}
+
+static void new_track_replaces_the_retained_identity() {
+    auto first = std::make_shared<fake_track>();
+    auto second = std::make_shared<fake_track>();
+    test_track.value = first;
+    g_tap_ring.start(1);
+    {
+        mdplay_tap playback(dsp_entry::flag_playback);
+        abort_callback abort;
+        audio_chunk chunk;
+        CHECK(playback.on_chunk(&chunk, abort));
+        const auto* old = g_tap_ring.front();
+        if (old) g_tap_ring.take(*old, 0, old->frames);
+        test_track.value = second;
+        CHECK(playback.on_chunk(&chunk, abort));
+        const auto* head = g_tap_ring.front();
+        CHECK(head && head->track_lifetime);
+        if (head && head->track_lifetime) {
+            const auto held = std::static_pointer_cast<const metadb_handle_ptr>(head->track_lifetime);
+            CHECK(held->get_ptr() == second.get());
+        }
+    }
+    test_track.value.reset();
+    g_tap_ring.stop();
+}
+
+static void each_callback_skips_zero_at_epoch_wrap() {
+    g_epochs.store(UINT32_MAX);
+    {
+        mdplay_tap playback(dsp_entry::flag_playback);
+        CHECK(g_epochs.load() == 1); // constructor
+        abort_callback abort;
+        audio_chunk chunk;
+        auto first = std::make_shared<fake_track>();
+        auto second = std::make_shared<fake_track>();
+        test_track.value = first;
+        g_tap_ring.start(1);
+        CHECK(playback.on_chunk(&chunk, abort));
+        test_track.value = second;
+        g_epochs.store(UINT32_MAX);
+        CHECK(playback.on_chunk(&chunk, abort));
+        CHECK(g_epochs.load() == 1); // changed file
+        g_epochs.store(UINT32_MAX);
+        playback.on_endoftrack(abort);
+        CHECK(g_epochs.load() == 1);
+        g_epochs.store(UINT32_MAX);
+        playback.flush();
+        CHECK(g_epochs.load() == 1);
+        g_tap_ring.stop();
+    }
+    test_track.value.reset();
 }
 
 static void queued_head_keeps_the_real_callback_track_alive_until_taken() {
@@ -154,6 +228,9 @@ static void malformed_preset_is_a_valid_passive_dsp() {
 int main() {
     passive_callbacks_cannot_capture_or_advance_runs(dsp_entry::flag_conversion);
     passive_callbacks_cannot_capture_or_advance_runs(0);
+    entry_preserves_playback_and_conversion_context();
+    new_track_replaces_the_retained_identity();
+    each_callback_skips_zero_at_epoch_wrap();
     queued_head_keeps_the_real_callback_track_alive_until_taken();
     drain_releases_the_queued_track();
     malformed_preset_is_a_valid_passive_dsp();
