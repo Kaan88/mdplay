@@ -427,6 +427,27 @@ fn files_dragged_over_the_rows_show_the_marker_where_they_would_land() {
 }
 
 #[test]
+fn regrouping_updates_an_external_drop_marker_under_a_stationary_pointer() {
+    let mut a = drag_app(10);
+    fake::with(|h| h.pl_keys = Some(vec!["Album".into(); 10]));
+    a.event(host::EV_PLAYLIST, 0.0);
+    let (x, y) = at_row(&a, 0, 0.75);
+    assert!(a.files_drag_over(x, y));
+    assert_eq!(a.insert_marker(), Some(Insert { to: 0, line: 0 }));
+
+    fake::with(|h| h.pl_groups_pending = true);
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    assert_eq!(a.insert_marker(), Some(Insert { to: 1, line: 1 }));
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    let marker = a.insert_marker().unwrap();
+    assert_eq!(marker, Insert { to: 0, line: 0 });
+    assert_eq!(a.native_drop_at(x, y), Some(marker.to));
+    a.event(host::EV_GROUPS, 0.0);
+    assert!(a.insert_marker().is_none());
+}
+
+#[test]
 fn files_dragged_over_a_header_land_before_its_album_and_below_the_rows_at_the_end() {
     fake::reset();
     let n = 6;

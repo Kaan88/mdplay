@@ -304,10 +304,15 @@ impl App {
     /// shows where the drop would insert them, as a row drag's does. False when nothing would be
     /// added, and so no marker is shown.
     pub fn files_drag_over(&mut self, px: i32, py: i32) -> bool {
-        if self.files_blocked() {
-            return false;
-        }
-        let at = self.files_insert_at(px, py);
+        self.files_drag_point = Some((px, py));
+        self.files_drag_mark()
+    }
+
+    pub(super) fn files_drag_mark(&mut self) -> bool {
+        let at = self
+            .files_drag_point
+            .filter(|_| !self.files_blocked())
+            .and_then(|(px, py)| self.files_insert_at(px, py));
         if self.playlist.set_insert(at) {
             self.dirty = true;
         }
@@ -323,6 +328,7 @@ impl App {
 
     /// The file drag left the window, or its source cancelled it: the marker goes.
     pub fn files_drag_leave(&mut self) {
+        self.files_drag_point = None;
         if self.playlist.set_insert(None) {
             self.dirty = true;
         }
@@ -342,12 +348,8 @@ impl App {
     /// Files or folders dropped from Explorer at a physical point: added where they are dropped
     /// in the playlist view, or at its end anywhere else. False when there is nothing to add.
     pub fn files_dropped(&mut self, paths: Vec<String>, px: i32, py: i32) -> bool {
-        // The drop ends any file drag over the window: its marker goes, shown or not.
-        let shown = self.playlist.set_insert(None);
+        self.files_drag_leave();
         if paths.is_empty() || self.files_blocked() {
-            if shown {
-                self.dirty = true;
-            }
             return false;
         }
         // The same insert the marker was shown for, so the two cannot disagree.

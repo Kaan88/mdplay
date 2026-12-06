@@ -798,6 +798,8 @@ pub struct App {
     row_drag: Option<rowdrag::RowDrag>,
     /// The playlist a row drag would copy its rows to: another one's tab or manager row (D-037).
     row_drop_pls: Option<usize>,
+    /// The last client-pixel position reported by the external drop target.
+    files_drag_point: Option<(i32, i32)>,
     /// foobar2000's playlists, for the tab strip and the manager (D-037).
     playlists: Playlists,
     /// What the pointer is over in the strip or the manager.
@@ -966,6 +968,7 @@ impl App {
             find: Default::default(),
             row_drag: None,
             row_drop_pls: None,
+            files_drag_point: None,
             playlists: Playlists::new(),
             pls_hover: None,
             pls_press: None,
@@ -1207,9 +1210,12 @@ impl App {
         }
         // The panes' covers at the panes' sizes now (D-076): a resize, a tab, a new tree.
         self.panes_ask();
-        // A view that scrolled under a row drag (the wheel, its edge steps) moves its marker to
-        // the rows now under the pointer, where the release will drop.
-        self.row_drag_mark();
+        // A reload can change the insertion point without a pointer move.
+        if self.files_drag_point.is_some() {
+            self.files_drag_mark();
+        } else {
+            self.row_drag_mark();
+        }
         changed
     }
 
