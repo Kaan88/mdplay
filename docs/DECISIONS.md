@@ -4346,3 +4346,18 @@ snapshots of SDK listeners and hosted elements before installing the new theme.
 An allocation failure leaves the published colours and handles available. Skip
 listeners that unregister during delivery. After delivery, release the previous
 handles. Revisit if the SDK changes how long clients can retain borrowed handles.
+
+## D-218. Finish re-entrant shutdown after releasing the app
+
+**2026-12-06.** Refines D-216. If a hosted callback requests shutdown during
+an app borrow, leave a pending request. A Rust entry point finishes it once
+its handler has returned and the borrow is free. Detach the app before
+destroying children and the window, then release the shim's cached services.
+Revisit if foobar2000 gives the host a separate guaranteed shutdown phase.
+
+## D-219. Acknowledge hosted theme and edit-mode publication
+
+**2026-12-06.** Refines D-213 and D-217. The shim reports whether it committed
+the requested state. It prepares the edit-mode snapshot before changing the
+flag. Rust caches acknowledged values and retries failures on a subsequent
+host sync. Revisit if the shim no longer needs to allocate notification state.

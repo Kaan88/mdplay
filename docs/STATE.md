@@ -28,9 +28,9 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   empty strip creates a playlist (D-202).
 - Hosted Default UI panes use mdplay's page colour and edge. The SDK routes
   report the Look's colours and DPI-scaled fonts. Components paint their own
-  windows (D-210 to D-214). Startup preserves the early maximize state, and
-  native theme notifications tolerate shutdown and allocation failure (D-215
-  to D-217).
+  windows (D-210 to D-214). Startup preserves the early maximize state. If a
+  hosted callback requests shutdown during an app borrow, teardown waits for
+  its release. Failed theme and edit-mode publications can retry (D-215 to D-219).
 - The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
   repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
   changes. Wheel or keyboard navigation disarms the repeat. A row update
@@ -65,12 +65,12 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-With main `8a22521`, formatting, release Clippy, 1,414 UI and 366 mockup
+With main `6b02030`, formatting, release Clippy, 1,426 UI and 366 mockup
 tests, the shim, package build and import checks passed. Of 293 shots, 276
 match main byte for byte, 12 reflect the longer Look form, and five show
-hosted surrounds. The shared `playlist-drag-out` shot shows selected tracks
-after the insertion marker clears. Earlier reverts caught startup maximize,
-hosted notification shutdown and font allocation regressions (D-215 to D-217).
+hosted surrounds. Reverts caught the shutdown borrow panic and suppressed
+theme and edit-mode retries (D-218/D-219). Earlier reverts covered the first
+maximize caption, the notification snapshot and font allocation (D-215 to D-217).
 The row-drag ABI test failed at event value 19 versus 18. Its C++ reverts
 caught a false invalidation return and a missing ABI event call.
 The earlier cleanup probe saw 30 paired seek callbacks and DSP flushes,
@@ -81,8 +81,8 @@ were 0 ms on both builds. D-245 describes the unverified scheduling order.
 Posted testbed gestures verified empty-strip creation, tab reorder, middle
 click closure, and local Escape. The headless driver covers the modal outcomes.
 
-The 20-minute paused CPU comparison against `8a22521` yielded zero valid
-60-second samples. Concurrent builds interrupted both attempted trials.
+Paused CPU was unmeasured in this pass. Concurrent builds interrupted the
+earlier 20-minute comparison against `8a22521` before a sample completed.
 
 A posted diagnostic in foobar2000 2.26.3 verified a native data object and
 `CF_HDROP` for a local WAV. `SetData` and `GetData` both succeeded for the Copy

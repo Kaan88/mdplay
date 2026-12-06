@@ -147,8 +147,10 @@ State lives in thread-locals (`APP`, `HOOK`, the window handle); `with_app` runs
 the app is already borrowed, which is how a re-entrant call from the host is survived. Input only
 queues `Action`s; `run_actions` runs them after the borrow is released, because a host call (Exit)
 can call `shutdown` synchronously. Every `extern "C"` entry and the window procedure are wrapped in
-`catch_unwind` (D-007). Closing the window runs foobar2000's Exit command; `shutdown` then destroys
-the window.
+`catch_unwind` (D-007). Closing the window runs foobar2000's Exit command. A shutdown requested
+while the app is borrowed is completed at an entry-point boundary once the borrow is free.
+Rust detaches the app before destroying its children and window, then calls the shim's shutdown
+(D-218).
 
 DPI: the scale is `GetDpiForWindow`; the bitmap is the client size in pixels and layout is in
 logical px (pixels divided by the scale). `WM_DPICHANGED` applies the suggested rectangle;
@@ -1617,7 +1619,9 @@ The receiver answers `is_edit_mode_enabled` from `mdp_host_dui_edit_mode`
 and `is_elem_visible` from the last place. `request_activation`
 posts `MDP_EV_DUI_ACTIVATE` with the handle through `fb2k::inMainThread`. A theme or edit-mode
 change holds strong references to the current instances and skips any removed during delivery
-(D-216). `mdp_host_shutdown` calls `mdplay_dui_shutdown`.
+(D-216). The shim takes the edit-mode snapshot before changing the flag. Rust caches theme and
+edit-mode changes after the shim acknowledges them. A failed change can retry in the next hosted
+sync (D-219). `mdp_host_shutdown` calls `mdplay_dui_shutdown`.
 
 **The app** (`ui/dui.rs`). A slot is `dui.<guid>` (`slot_id`, `guid_of`). `wants` walks the solved
 layout: a split's slot is shown, a stack's tab gets the stack's content rectangle and is shown only
