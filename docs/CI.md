@@ -86,6 +86,8 @@ otherwise.
    verifies its pinned SHA-256, and extracts the program files with 7-Zip. The runner builds
    the fixture DLL and starts two fresh portable sessions with `MDPLAY_TEST_OFFSCREEN=1`.
    Synthetic sources exercise slow covers, a saturated queue, cancellation and lost delivery.
+   The fixture probes real SDK claims for HTTP and HTTPS MP3 URLs and requires immediate
+   no art for both. Dispatch is disabled during these probes so a regression cannot open a URL.
    The second launch checks slow covers taken by the grouped playlist and verifies that a
    persistently failing source settles at idle and throughout advancing playback. It also checks
    that the Album art pane receives a private-scheme extractor's thumbnail when focused. The exit

@@ -12,7 +12,8 @@ constexpr std::string_view scheme = "mdplay-art-test:";
 constexpr std::string_view stream_scheme = "fixture-stream://";
 constexpr const char* cache_uri = "fixture-stream://cached-picture";
 constexpr std::string_view radio_uri = "http://radio.invalid/live";
-std::atomic<unsigned> radio_claim_checks{}, radio_opens{};
+constexpr std::string_view unowned_uri = "fixture-unowned://track";
+std::atomic<unsigned> radio_claim_checks{}, radio_opens{}, unowned_claim_checks{};
 std::set<int32_t> stream_pane_jobs; // main thread only
 bool stream_pane_received = false;
 std::atomic<unsigned> slow_calls{}, abort_calls{}, lost_calls{}, miss_calls{}, absent_calls{}, cache_calls{};
@@ -87,6 +88,7 @@ public:
 	bool is_our_path(const char* path, const char*) override {
 		if (std::string_view(path) == "fixture-stream://broken-claim") throw exception_io_data();
 		if (path == radio_uri) ++radio_claim_checks;
+		if (path == unowned_uri) ++unowned_claim_checks;
 		return std::string_view(path).starts_with(stream_scheme);
 	}
 	album_art_extractor_instance_ptr open(file_ptr, const char* path, abort_callback&) override {
@@ -102,11 +104,6 @@ public:
 };
 service_factory_single_t<fixture_extractor> extractor_factory;
 
-struct fixture_filesystem : filesystem {
-	static bool g_is_remote_or_unrecognized(const char* path) {
-		return !std::string_view(path).starts_with(scheme) && filesystem::g_is_remote_or_unrecognized(path);
-	}
-};
 struct fixture_manager {
 	static fixture_manager* get() { static fixture_manager instance; return &instance; }
 	album_art_extractor_instance_v2::ptr open(metadb_handle_list_cref items, const pfc::list_base_const_t<GUID>& ids,
@@ -209,13 +206,11 @@ template<typename F> objRef fixture_timer(double interval, F callback) {
 #define mdp_host_art_take fixture_take
 #define mdp_host_art_request_track fixture_request_track
 #define mdp_host_art_take_kind fixture_take_kind
-#define filesystem fixture_filesystem
 #define album_art_manager_v2 fixture_manager
 #define inMainThread fixture_delivery
 #include "art_testbed_host.inc"
 #undef inMainThread
 #undef album_art_manager_v2
-#undef filesystem
 #undef mdp_host_art_take
 #undef mdp_host_art_request_track
 #undef mdp_host_art_take_kind
@@ -248,6 +243,7 @@ std::map<std::string, int32_t> ids;
 void ask(const char* name) {
 	auto path = std::string(scheme) + name;
 	if (std::string_view(name) == "radio") path = radio_uri;
+	if (std::string_view(name) == "unowned") path = unowned_uri;
 	if (std::string_view(name) == "cache") path = cache_uri;
 	if (std::string_view(name) == "broken-claim") path = "fixture-stream://broken-claim";
 	if (std::string_view(name).starts_with("stream-")) path = std::string(stream_scheme) + name;
@@ -269,11 +265,34 @@ void observe_fast() {
 	fast_taken.set_state(true);
 }
 void check(const char* label, bool ok) { mdplay_timing("art fixture %s %s", label, ok ? "PASS" : "FAIL"); }
+void check_remote_mp3(const char* label, const char* path) {
+	auto item = metadb::get()->handle_create(path, 0);
+	auto actual = item->get_path();
+	filesystem::ptr fs;
+	const bool remote = filesystem::g_get_interface(fs, actual) && fs->is_remote(actual);
+	album_art_extractor::ptr claimant;
+	const bool claimed = album_art_extractor::g_get_interface(claimant, actual);
+	mdplay_timing("art fixture SDK probe %s remote=%d claimed=%d extractor=%s", actual, remote, claimed,
+		claimed ? pfc::print_guid(claimant->get_guid()).c_str() : "none");
+	// Even on the reverted host, a refused timer prevents dispatch from opening the URL.
+	refuse_timers = true;
+	ids[label] = art_enqueue(item, 16);
+	refuse_timers = false;
+	const int result = take(label);
+	if (result == -2) mdp_host_art_cancel_all(); // Drop a regressed, still-queued URL before the main thread yields.
+	mdplay_timing("art fixture %s immediate result %d", label, result);
+	check(label, remote && ids.at(label) > 0 && result == 0);
+}
 void run_probe() {
+	check_remote_mp3("http-mp3-no-art", "http://radio.invalid/stream.mp3");
+	check_remote_mp3("https-mp3-no-art", "https://radio.invalid/stream.mp3");
 	for (auto name : {"slow", "lost", "broken", "invalid-instance", "error", "absent", "early-missing", "abort", "cache", "fast"}) ask(name);
 	ask("radio");
 	check("remote-none-without-worker", ids.at("radio") > 0 && take("radio") == 0
-		&& !g_art.requests.contains(ids.at("radio")) && radio_claim_checks > 0 && radio_opens == 0);
+		&& !g_art.requests.contains(ids.at("radio")) && radio_claim_checks == 0 && radio_opens == 0);
+	ask("unowned");
+	check("unclaimed-private-no-art", ids.at("unowned") > 0 && take("unowned") == 0
+		&& !g_art.requests.contains(ids.at("unowned")) && unowned_claim_checks > 0);
 	ask("broken-claim");
 	check("claim-error-retryable", take("broken-claim") == -4);
 	fb2k::callLater(14, [] {

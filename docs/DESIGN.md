@@ -1380,11 +1380,12 @@ header text) the cache does not hold at the current device size, calls `mdp_host
 item, ART_SIZE x scale)`: at most 8 per load, each key asked once. A new scale (`set_scale`, on a
 DPI change) makes the next load ask again at the new size; what is held draws scaled meanwhile.
 
-**The shim's job.** Local paths use `album_art_manager_v2`. For a remote or unrecognized
-path, the shim asks the SDK for the first registered extractor whose `is_our_path` accepts
-it and carries that service reference to the worker. Only that service opens the path.
-If none claims it, the shim returns an immediate no-art ID. The column caches that
-answer and both art panes show their usual note (D-021.3, D-021.4).
+**The shim's job.** The shim asks the SDK which filesystem owns the path. If that
+filesystem reports a remote item, the shim immediately returns a cacheable no-art ID.
+Local items use `album_art_manager_v2`. Only a path without a filesystem owner goes
+through extractor selection. The first registered extractor whose `is_our_path`
+accepts it opens it on a worker. If none claims it, the shim also returns immediate
+no art. The column caches that answer and both art panes show their usual note (D-021.5).
 
 The queue holds 16 waiting IDs and favours the newest eligible request. Each worker owns
 an abort callback. After three seconds the foreground slot becomes available and its

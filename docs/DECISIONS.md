@@ -5114,3 +5114,15 @@ claims the path. That extractor opens it on a worker. Only local paths use the a
 art manager and its folder fallbacks. An unclaimed path immediately yields cacheable
 no art. A failed claim check remains retryable under D-021.3. Local art can use the
 third worker even when two unrelated non-local sources are blocked.
+
+## D-021.5. Classify the filesystem before asking an art extractor
+
+This narrows D-021.4 to paths no registered filesystem recognizes. The SDK passes the
+filename extension to every extractor it tests. In the portable host, the same extractor
+claimed both HTTP and HTTPS URLs ending in `/stream.mp3`. Handing either URL to its
+`open` method could initiate network I/O on mdplay's behalf.
+
+When a filesystem recognizes a path, its `is_remote` answer decides the route. Remote
+items get immediate, cacheable no art. Local items use the album art manager. Only a path
+without a filesystem owner can go directly to a registered extractor that claims it.
+That hosted source owns any network use. This rule applies to every registered filesystem.

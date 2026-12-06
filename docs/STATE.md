@@ -24,7 +24,7 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   at either level. Rebuilds preserve the viewport and update drop markers.
   Folded headers use cached selection and count as visible for playback follow
   (D-190 to D-199, D-247, D-248).
-- Slow covers yield after three seconds and can still arrive. Registered extractors can claim non-local paths, with two workers shared across sources. Unclaimed streams cache no art. Failed covers wait for a view change (D-021.3, D-021.4).
+- Slow covers yield after three seconds and can still arrive. Recognized remote paths cache no art. Only filesystem-unrecognized paths go directly to claiming extractors, with two workers shared across sources. Failed covers wait for a view change (D-021.3, D-021.5).
   Playlists support virtual rows, groups, art, sorting, editing, selection, queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
@@ -93,8 +93,8 @@ releases paused streams on source change and hardens tray and timer handling
 Windows passed 1,555 UI tests, 395 mockup tests, four shim suites, fmt and release Clippy.
 The portable fixture tests 5- and 61-second covers, local art with blocked non-local reads,
 stable open counts during playback, lost replies after the watchdog and shutdown aborts.
-`f181bf3` and this build each used 0 ms stopped CPU over 15 s. Private memory was 12.47
-and 12.21 MiB. All 329 shots matched `f181bf3`. First-frame samples and revert checks are in [CODE.md](CODE.md).
+`f0b1f0a` and this build each used 0 ms stopped CPU over 15 s. Private memory was 12.92
+and 12.52 MiB. All 329 shots matched `f0b1f0a`. First-frame samples and revert checks are in [CODE.md](CODE.md).
 
 The earlier Look run measured 4.8 and 4.6 MiB above Default UI and 0 ms of stopped CPU over
 15 s on both builds. Look opening medians were 2.98 and 2.69 ms at 100%, and 6.80 and 6.02 ms

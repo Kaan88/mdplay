@@ -64,7 +64,7 @@ try {
     & "$root\scripts\stop-testbed.ps1" -Dir $dir
     $exitCheck = Select-String -LiteralPath $env:MDPLAY_LOG_FILE -SimpleMatch "art fixture abort-before-host-exit PASS" -Quiet
     if (!(Select-String -LiteralPath $env:MDPLAY_LOG_FILE -SimpleMatch "art fixture shutdown-worker-released PASS" -Quiet) -or
-        $checks.Count -ne 29 -or @($checks -notlike "* PASS").Count -or
+        $checks.Count -ne 32 -or @($checks -notlike "* PASS").Count -or
         !($grouped -match ' PASS ') -or !($trace -contains 'art fixture persistent-error-at-rest PASS') -or !$exitCheck -or
         !($trace -contains 'art fixture persistent-error-while-playing PASS') -or
         !($trace -contains 'art fixture claimed-stream-cover-in-art-pane PASS') -or

@@ -577,6 +577,19 @@ every 2 s, which is not what playing costs. The first `pl_count` of a start load
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
 
+### Recognized remote MP3 URLs (D-021.5)
+
+On portable foobar2000 2.26.3, both `http://radio.invalid/stream.mp3` and the HTTPS
+equivalent had a remote filesystem owner. The SDK selected extractor
+`BE201A57-47B5-4685-9383-607E8B3741B8` for both. At `f0b1f0a` each request entered
+the work queue and returned −4 when the fixture refused its dispatch timers. The
+filesystem check returns 0 (cacheable no art) immediately for both URLs. The fixture
+also covers a claimed private scheme, an unclaimed private scheme and a throwing claim.
+
+With the same 24-item portable profile, first frames took 41.74, 39.71 and 38.38 ms
+at `f0b1f0a`, and 38.14, 36.26 and 36.50 ms with the filesystem check. Both builds
+used 0 ms CPU over 15 seconds stopped. Private memory was 12.92 and 12.52 MiB.
+
 ### Registered non-local art sources (D-021.4)
 
 The portable fixture registers an extractor for `fixture-stream://`. The SDK classifies

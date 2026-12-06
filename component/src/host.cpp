@@ -1796,9 +1796,14 @@ static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size,
 	g_art.results.running(id);
 	album_art_extractor::ptr extractor;
 	try {
-		// The SDK returns the first registered extractor whose is_our_path claims this path.
-		if (filesystem::g_is_remote_or_unrecognized(h->get_path())
-			&& !album_art_extractor::g_get_interface(extractor, h->get_path())) {
+		const char* path = h->get_path();
+		filesystem::ptr fs;
+		// An extractor can claim a network URL by extension alone. Consult extractors
+		// only when no filesystem owns the path.
+		const bool no_art = filesystem::g_get_interface(fs, path)
+			? fs->is_remote(path)
+			: !album_art_extractor::g_get_interface(extractor, path);
+		if (no_art) {
 			g_art.results.none(id);
 			mdp_ui_event(MDP_EV_ART, 0);
 			return id;
