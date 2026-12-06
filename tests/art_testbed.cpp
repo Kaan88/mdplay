@@ -4,11 +4,17 @@
 #include "timing.h"
 #include <SDK/album_art_helpers.h>
 #include <atomic>
+#include <set>
 #include <string_view>
 
 namespace {
 constexpr std::string_view scheme = "mdplay-art-test:";
-constexpr const char* cache_uri = "spotify:track:mdplay-offline-fixture";
+constexpr std::string_view stream_scheme = "fixture-stream://";
+constexpr const char* cache_uri = "fixture-stream://cached-picture";
+constexpr std::string_view radio_uri = "http://radio.invalid/live";
+std::atomic<unsigned> radio_claim_checks{}, radio_opens{};
+std::set<int32_t> stream_pane_jobs; // main thread only
+bool stream_pane_received = false;
 std::atomic<unsigned> slow_calls{}, abort_calls{}, lost_calls{}, miss_calls{}, absent_calls{}, cache_calls{};
 std::atomic<unsigned> gated_calls{}, cancel_calls{}, cancelled{}, grouped_calls{}, long_aborts{}, live_timers{};
 std::atomic<bool> slow_done{}, fast_during_slow{}, fast_during_gates{};
@@ -78,8 +84,13 @@ private:
 class fixture_extractor : public album_art_extractor_v2 {
 public:
 	GUID get_guid() override { return pfc::guid_null; }
-	bool is_our_path(const char* path, const char*) override { return std::string_view(path).starts_with("spotify:track:mdplay-"); }
+	bool is_our_path(const char* path, const char*) override {
+		if (std::string_view(path) == "fixture-stream://broken-claim") throw exception_io_data();
+		if (path == radio_uri) ++radio_claim_checks;
+		return std::string_view(path).starts_with(stream_scheme);
+	}
 	album_art_extractor_instance_ptr open(file_ptr, const char* path, abort_callback&) override {
+		if (path == radio_uri) { ++radio_opens; throw exception_io_data(); }
 		if (std::string_view(path) != cache_uri) {
 			++streaming_calls;
 			streaming_gate.wait_for(90);
@@ -93,7 +104,6 @@ service_factory_single_t<fixture_extractor> extractor_factory;
 
 struct fixture_filesystem : filesystem {
 	static bool g_is_remote_or_unrecognized(const char* path) {
-		if (std::string_view(path).starts_with("spotify:track:mdplay-")) return true;
 		return !std::string_view(path).starts_with(scheme) && filesystem::g_is_remote_or_unrecognized(path);
 	}
 };
@@ -112,7 +122,8 @@ struct fixture_manager {
 			abort.sleep(5);
 			return new service_impl_t<fixture_picture>();
 		}
-		if (path == "https://radio.invalid/live") throw exception_io_data();
+		if (path == radio_uri) { ++radio_opens; throw exception_io_data(); }
+		if (path.starts_with(stream_scheme)) throw exception_io_data();
 		if (path.ends_with("cover-alpha.png")) return new service_impl_t<fixture_picture>();
 		if (!path.starts_with(scheme)) return album_art_manager_v2::get()->open(items, ids, abort);
 		auto name = path.substr(scheme.size());
@@ -196,6 +207,8 @@ template<typename F> objRef fixture_timer(double interval, F callback) {
 #define registerTimer fixture_timer
 #define abort_callback_impl fixture_abort
 #define mdp_host_art_take fixture_take
+#define mdp_host_art_request_track fixture_request_track
+#define mdp_host_art_take_kind fixture_take_kind
 #define filesystem fixture_filesystem
 #define album_art_manager_v2 fixture_manager
 #define inMainThread fixture_delivery
@@ -204,6 +217,8 @@ template<typename F> objRef fixture_timer(double interval, F callback) {
 #undef album_art_manager_v2
 #undef filesystem
 #undef mdp_host_art_take
+#undef mdp_host_art_request_track
+#undef mdp_host_art_take_kind
 #undef registerTimer
 #undef mainAborter
 #undef standard_commands
@@ -215,13 +230,27 @@ extern "C" int32_t mdp_host_art_take(int32_t id, uint8_t* rgba, int32_t cap, int
 	return result;
 }
 
+extern "C" int32_t mdp_host_art_request_track(int32_t which, int32_t size) {
+	auto id = fixture_request_track(which, size);
+	auto item = art_track(which);
+	if (which == MDP_ART_FOCUS && id > 0 && item.is_valid() && std::string_view(item->get_path()) == cache_uri)
+		stream_pane_jobs.insert(id);
+	return id;
+}
+extern "C" int32_t mdp_host_art_take_kind(int32_t id, uint8_t* rgba, int32_t cap, int32_t* w, int32_t* h, int32_t* kind) {
+	auto result = fixture_take_kind(id, rgba, cap, w, h, kind);
+	if (result != -2 && stream_pane_jobs.erase(id) && result == 1 && *w > 0 && *h > 0) stream_pane_received = true;
+	return result;
+}
+
 namespace {
 std::map<std::string, int32_t> ids;
 void ask(const char* name) {
 	auto path = std::string(scheme) + name;
-	if (std::string_view(name) == "radio") path = "https://radio.invalid/live";
+	if (std::string_view(name) == "radio") path = radio_uri;
 	if (std::string_view(name) == "cache") path = cache_uri;
-	if (std::string_view(name).starts_with("stream-")) path = std::string("spotify:track:mdplay-") + name;
+	if (std::string_view(name) == "broken-claim") path = "fixture-stream://broken-claim";
+	if (std::string_view(name).starts_with("stream-")) path = std::string(stream_scheme) + name;
 	if (std::string_view(name) == "local") {
 		char local[4096]{};
 		GetEnvironmentVariableA("MDPLAY_ART_FIXTURE_PNG", local, sizeof local);
@@ -243,7 +272,10 @@ void check(const char* label, bool ok) { mdplay_timing("art fixture %s %s", labe
 void run_probe() {
 	for (auto name : {"slow", "lost", "broken", "invalid-instance", "error", "absent", "early-missing", "abort", "cache", "fast"}) ask(name);
 	ask("radio");
-	check("remote-none-without-worker", ids.at("radio") > 0 && take("radio") == 0);
+	check("remote-none-without-worker", ids.at("radio") > 0 && take("radio") == 0
+		&& !g_art.requests.contains(ids.at("radio")) && radio_claim_checks > 0 && radio_opens == 0);
+	ask("broken-claim");
+	check("claim-error-retryable", take("broken-claim") == -4);
 	fb2k::callLater(14, [] {
 		check("five-second-cover-installed-once", take("slow") == 1 && slow_calls == 1);
 		check("fast-cover-before-slow-reply", fast_before_slow && fast_during_slow);
@@ -363,8 +395,18 @@ public:
 							mdplay_timing("art fixture playback %.2f to %.2f seconds, failing opens %u to %u",
 								position, end, before, after);
 							check("persistent-error-while-playing", before > 0 && after == before && end > position + 3);
-							ask("quit");
-							quit_abort = g_art.workers.live.back().worker.lock();
+							playback_control::get()->stop();
+							auto pm = playlist_manager::get();
+							auto stream = metadb::get()->handle_create(cache_uri, 0);
+							metadb_handle_list items;
+							items.add_item(stream);
+							pm->activeplaylist_insert_items(pfc_infinite, items, pfc::bit_array_true());
+							pm->activeplaylist_set_focus_by_handle(stream);
+							fb2k::callLater(12, [] {
+								check("claimed-stream-cover-in-art-pane", cache_calls > 0 && stream_pane_received);
+								ask("quit");
+								quit_abort = g_art.workers.live.back().worker.lock();
+							});
 						});
 					});
 				});

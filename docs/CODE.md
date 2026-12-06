@@ -577,6 +577,19 @@ every 2 s, which is not what playing costs. The first `pl_count` of a start load
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
 
+### Registered non-local art sources (D-021.4)
+
+The portable fixture registers an extractor for `fixture-stream://`. The SDK classifies
+the private scheme through its real filesystem services. The fixture also checks an
+unclaimed HTTP radio URL and a throwing claim check. Restoring the old scheme gate
+rejects the private source. Removing the immediate no-art answer queues the radio URL.
+Restoring the named worker cap admits a third non-local lookup and prevents the local
+thumbnail from arriving while those lookups are blocked.
+
+On the same 24-item testbed profile, first frames took 41.69, 39.68 and 38.34 ms at
+`f181bf3`, and 36.53, 35.35 and 33.53 ms with registered-source selection. Both
+processes used 0 ms CPU over 15 seconds stopped. Private memory was 12.47 and 12.21 MiB.
+
 ### Off-screen art retries and shutdown (D-021.3)
 
 The fixture uses an isolated portable host and four tagged 90-second WAVs. The second

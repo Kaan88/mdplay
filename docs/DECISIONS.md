@@ -5101,3 +5101,16 @@ During extraction each worker also forwards the SDK's shutdown signal to its own
 callback. This covers shutdown initiated elsewhere, before the core waits for its
 `splitTask` references. The core must keep component code and SDK objects alive until
 workers return. An extractor that ignores abort can still delay exit indefinitely.
+
+## D-021.4. Let registered art sources claim non-local paths
+
+The owner approved mdplay triggering lookups in hosted art sources for remote or
+unrecognized paths. Any network access belongs to the hosted source. This amends
+D-021.2's scheme restriction and extends its two-worker limit to all non-local sources
+combined. mdplay names no component or scheme when choosing an art source.
+
+The shim asks the SDK for the first registered album art extractor whose `is_our_path`
+claims the path. That extractor opens it on a worker. Only local paths use the album
+art manager and its folder fallbacks. An unclaimed path immediately yields cacheable
+no art. A failed claim check remains retryable under D-021.3. Local art can use the
+third worker even when two unrelated non-local sources are blocked.

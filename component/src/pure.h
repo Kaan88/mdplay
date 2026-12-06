@@ -697,18 +697,18 @@ struct art_queue {
 // cancellation, keeping one slot available to another path.
 template<typename Worker = void>
 struct art_worker_leases {
-    struct lease { std::string path; std::weak_ptr<Worker> worker; bool streaming; };
+    struct lease { std::string path; std::weak_ptr<Worker> worker; bool nonlocal; };
     std::vector<lease> live;
 
-    bool acquire(std::string_view path, const std::shared_ptr<Worker>& worker) {
+    bool acquire(std::string_view path, bool nonlocal, const std::shared_ptr<Worker>& worker) {
         std::erase_if(live, [](const lease& slot) { return slot.worker.expired(); });
         const auto same = std::count_if(live.begin(), live.end(),
             [path](const lease& slot) { return slot.path == path; });
-        const bool streaming = path.starts_with("spotify:track:");
+
         if (live.size() >= 3 || same >= 2) return false;
-        if (streaming && std::count_if(live.begin(), live.end(),
-                [](const lease& slot) { return slot.streaming; }) >= 2) return false;
-        live.push_back({std::string(path), worker, streaming});
+        if (nonlocal && std::count_if(live.begin(), live.end(),
+                [](const lease& slot) { return slot.nonlocal; }) >= 2) return false;
+        live.push_back({std::string(path), worker, nonlocal});
         return true;
     }
 };

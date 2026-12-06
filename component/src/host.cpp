@@ -1390,7 +1390,7 @@ int32_t mdp_host_pls_ctx_build(int32_t i, int32_t view, uint32_t* gen) { MDP_TRY
 	playlist_manager::get()->playlist_get_all_items((t_size)i, items);
 	if (items.get_count() == 0) return 0;
 	// What Default UI's tabs and playlist manager ask for (D-080): the playlist's items with the
-	// manager as the caller, so a component's items for a playlist (foo_librespot's Detach) show.
+	// manager as the caller, so a component's items for a playlist show.
 	auto m = contextmenu_manager::g_create();
 	m->init_context_ex(items, ctx_flags(view), contextmenu_item::caller_playlist_manager);
 	return ctx_keep(m, t0, "pls_ctx_build", gen);
@@ -1542,7 +1542,7 @@ struct art_request {
 	metadb_handle_ptr item;
 	int32_t size;
 	std::vector<int32_t> kinds;
-	bool direct = false;
+	album_art_extractor::ptr extractor;
 	bool retried = false;
 	uint64_t token = 0;
 	fb2k::objRef timer; // delivery watchdog while dispatched, or the delayed startup reread
@@ -1564,7 +1564,7 @@ struct art_t {
 static art_t g_art;
 static void art_start();
 static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
-	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint64_t job, bool direct,
+	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint64_t job, album_art_extractor::ptr extractor,
 	std::shared_ptr<art_reply> reply);
 
 // The SDK's identifier of each mdp_art_kind (D-120).
@@ -1647,7 +1647,8 @@ static void art_start() {
 	auto& waiting = g_art.queue.ids;
 	// Leave refused requests in place. Another path can still use the reserved capacity.
 	auto next = std::find_if(waiting.rbegin(), waiting.rend(), [&](int32_t id) {
-		return g_art.workers.acquire(g_art.requests.at(id).item->get_path(), abort);
+		const auto& request = g_art.requests.at(id);
+		return g_art.workers.acquire(request.item->get_path(), request.extractor.is_valid(), abort);
 	});
 	if (next == waiting.rend()) return;
 	const int32_t id = *next;
@@ -1676,12 +1677,12 @@ static void art_start() {
 		});
 		if (request.timer.is_valid() && g_art.handoff.is_valid()) {
 			fb2k::splitTask(pfc::thread::argWinPriority(THREAD_PRIORITY_BELOW_NORMAL),
-				[item = request.item, size = request.size, kinds = request.kinds, direct = request.direct,
+				[item = request.item, size = request.size, kinds = request.kinds, extractor = request.extractor,
 				 id, abort, token, reply, queued = waiting.size()]() mutable {
 					mdplay_timing("mdplay timing: art started id %d token %llu queue-at-dispatch %zu tick %llu",
 						id, token, queued, GetTickCount64());
 					try {
-						art_worker(item, size, id, std::move(kinds), std::move(abort), token, direct, std::move(reply));
+						art_worker(item, size, id, std::move(kinds), std::move(abort), token, std::move(extractor), std::move(reply));
 					} catch (...) {} // Expiry releases the id if allocating or posting a reply failed.
 				});
 			return;
@@ -1694,7 +1695,7 @@ static void art_start() {
 // The worker. fb2k::splitTask runs this body bare on a pfc::splitThread, so nothing may escape it.
 // It owns its inputs. Only the main thread touches the scheduler and installs the result.
 static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
-	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint64_t job, bool direct,
+	std::vector<int32_t> kinds, std::shared_ptr<abort_callback_impl> abort, uint64_t job, album_art_extractor::ptr extractor,
 	std::shared_ptr<art_reply> reply) {
 	bool aborted = false;
 	const auto t0 = std::chrono::steady_clock::now();
@@ -1708,21 +1709,15 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 		double decode_ms = 0;
 		const auto t1 = std::chrono::steady_clock::now();
 		try {
-			// The album's first item, as the group's own key is read: foobar2000's rules for an
-			// embedded picture, a folder picture and other components' fallbacks all apply here.
-			// The kinds are tried in order and the first found that decodes is the answer
-			// (D-120): a missing one is not found, a broken one does not decode, and the next is
-			// tried.
-			metadb_handle_list items;
-			items.add_item(item);
-			pfc::list_t<GUID> ids;
-			for (int32_t k : kinds) ids.add_item(art_kind_guid(k));
 			album_art_extractor_instance_ptr inst;
-			if (direct) {
-				album_art_extractor::ptr owner;
-				const char* path = item->get_path();
-				if (album_art_extractor::g_get_interface(owner, path)) inst = owner->open({}, path, *abort);
+			if (extractor.is_valid()) {
+				inst = extractor->open({}, item->get_path(), *abort);
 			} else {
+				// Only local items use the manager's embedded, folder and fallback sources.
+				metadb_handle_list items;
+				items.add_item(item);
+				pfc::list_t<GUID> ids;
+				for (int32_t k : kinds) ids.add_item(art_kind_guid(k));
 				inst = album_art_manager_v2::get()->open(items, ids, *abort);
 			}
 			if (inst.is_valid()) {
@@ -1796,19 +1791,25 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 // and starts the worker if none runs; the job's id.
 static int32_t art_enqueue(metadb_handle_ptr const& h, int32_t size,
 	std::vector<int32_t> kinds = {}) {
-	// A component-owned Spotify URI can have an extractor before the SDK recognizes a
-	// filesystem for it. In that case ask only the registered owner, never folder fallbacks.
-	const bool direct = filesystem::g_is_remote_or_unrecognized(h->get_path());
 	const int32_t id = g_art.results.next_id(g_art.last_id);
 	g_art.last_id = id;
-	if (direct && !std::string_view(h->get_path()).starts_with("spotify:track:")) {
-		g_art.results.none(id);
-		mdp_ui_event(MDP_EV_ART, 0);
+	g_art.results.running(id);
+	album_art_extractor::ptr extractor;
+	try {
+		// The SDK returns the first registered extractor whose is_our_path claims this path.
+		if (filesystem::g_is_remote_or_unrecognized(h->get_path())
+			&& !album_art_extractor::g_get_interface(extractor, h->get_path())) {
+			g_art.results.none(id);
+			mdp_ui_event(MDP_EV_ART, 0);
+			return id;
+		}
+	} catch (...) {
+		g_art.results.failed(id);
+		mdp_ui_event(MDP_EV_ART, MDP_EV_ART_RETRYABLE);
 		return id;
 	}
-	g_art.results.running(id);
 	if (kinds.empty()) kinds.push_back(MDP_ART_FRONT);
-	g_art.requests.emplace(id, art_request{h, size, std::move(kinds), direct});
+	g_art.requests.emplace(id, art_request{h, size, std::move(kinds), std::move(extractor)});
 	art_queue_id(id);
 	mdplay_timing("mdplay timing: art request sent id %d queue %zu tick %llu", id, g_art.queue.size(), GetTickCount64());
 	art_start();

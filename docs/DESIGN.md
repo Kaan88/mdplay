@@ -1380,15 +1380,16 @@ header text) the cache does not hold at the current device size, calls `mdp_host
 item, ART_SIZE x scale)`: at most 8 per load, each key asked once. A new scale (`set_scale`, on a
 DPI change) makes the next load ask again at the new size; what is held draws scaled meanwhile.
 
-**The shim's job.** Local paths use `album_art_manager_v2`. For a `spotify:track:` URI
-that the filesystem reports as remote or unknown, the shim asks the registered extractor
-directly. Other remote or unrecognized paths receive an immediate no-art ID without opening
-an extractor. The column caches that answer and both art panes show their usual note (D-021.3).
+**The shim's job.** Local paths use `album_art_manager_v2`. For a remote or unrecognized
+path, the shim asks the SDK for the first registered extractor whose `is_our_path` accepts
+it and carries that service reference to the worker. Only that service opens the path.
+If none claims it, the shim returns an immediate no-art ID. The column caches that
+answer and both art panes show their usual note (D-021.3, D-021.4).
 
 The queue holds 16 waiting IDs and favours the newest eligible request. Each worker owns
 an abort callback. After three seconds the foreground slot becomes available and its
 original request remains pending. Up to three workers can be live, with at most two for
-one path and at most two for Spotify tracks combined. A request that cannot acquire a
+one path and at most two for all non-local sources combined. A request that cannot acquire a
 lease stays queued. Even a cancelled worker wakes the queue when it finishes.
 
 The main thread installs results by request ID and attempt token. A one-shot 60-second SDK

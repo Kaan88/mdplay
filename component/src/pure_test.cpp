@@ -2379,13 +2379,21 @@ static void check_timed_out_art_workers_stay_bounded() {
     auto slow = std::make_shared<int>(0);
     auto retry = std::make_shared<int>(0);
     auto other = std::make_shared<int>(0);
-    CHECK(leases.acquire("slow", slow));
-    CHECK(leases.acquire("slow", retry));
-    CHECK(!leases.acquire("slow", other));
-    CHECK(leases.acquire("another album", other));
-    CHECK(!leases.acquire("over limit", other));
+    CHECK(leases.acquire("slow", false, slow));
+    CHECK(leases.acquire("slow", false, retry));
+    CHECK(!leases.acquire("slow", false, other));
+    CHECK(leases.acquire("another album", false, other));
+    CHECK(!leases.acquire("over limit", false, other));
     slow.reset();
-    CHECK(leases.acquire("after worker exit", other));
+    CHECK(leases.acquire("after worker exit", false, other));
+
+    art_worker_leases mixed;
+    CHECK(mixed.acquire("source-a://first", true, retry));
+    CHECK(mixed.acquire("source-b://second", true, other));
+    CHECK(!mixed.acquire("source-c://third", true, other));
+    CHECK(mixed.acquire("local album", false, other));
+    retry.reset();
+    CHECK(mixed.acquire("source-c://third", true, other));
 }
 
 int main() {
