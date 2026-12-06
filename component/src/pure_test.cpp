@@ -1857,6 +1857,30 @@ static void check_tap_spill_recovers_without_new_epoch() {
     CHECK(!capture.capacity_limited());
 }
 
+static void check_tap_keeps_a_deep_single_format_batch() {
+    tap_capture capture;
+    capture.start(1);
+    tap_head h;
+    h.rate = 44100;
+    h.channels = 2;
+    const uint32_t frames = h.rate / 10;
+    std::vector<float> samples(size_t(frames) * h.channels, 0.25f);
+    unsigned queued = 0;
+    for (unsigned i = 0; i < 250; ++i) {
+        h.start = i / 10.0;
+        queued += capture.write(capture.ticket(), samples.data(), frames, h);
+    }
+    CHECK(queued == 250);
+    CHECK(!capture.capacity_limited() && capture.sample_capacity() <= k_tap_pcm_limit);
+    unsigned drained = 0;
+    while (const auto* front = capture.front()) {
+        CHECK(!front->gap && front->start == drained / 10.0);
+        capture.take(*front, 0, front->frames);
+        ++drained;
+    }
+    CHECK(drained == 250);
+}
+
 static void check_tap_stop_during_write() {
     tap_capture capture;
     capture.start(1.0);
@@ -2389,6 +2413,7 @@ int main() {
     check_tap_pcm_limit();
     check_tap_learns_buffer_depth();
     check_tap_spill_recovers_without_new_epoch();
+    check_tap_keeps_a_deep_single_format_batch();
     check_tap_stop_during_write();
     check_tap_stop_waits_for_writer_notification();
     check_mm_order();

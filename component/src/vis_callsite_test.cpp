@@ -13,7 +13,6 @@ struct fake_track {
 static fake_track g_playing;
 static tap_capture g_tap_ring;
 static std::atomic<uint32_t> g_tap_flush{0};
-static std::atomic<uint64_t> g_tap_seen{0};
 static tap_clock g_tap_clock;
 static tap_seek_sequence g_tap_seeks;
 static tap_anchor g_tap_anchor;
@@ -22,9 +21,8 @@ static vis_gain g_gain;
 static uint32_t g_track = 1, g_seeks = 0, g_epoch = 1, g_tap_bad_epoch = 0;
 static uint32_t g_tap_from = 0, g_tap_wait_run = 0;
 static uint64_t g_tap_wait_since = 0, g_tap_probe_at = 0;
-static uint64_t g_tap_enabled_at = 0;
 static double g_seek_to = 0, g_tap_end = -1, g_stream_end = -1;
-static bool g_tap_gap = false;
+static bool g_tap_gap = false, g_tap_has_suffix = false;
 static bool g_after_seek = false, g_vis_logged = false;
 static size_t g_tap_last_capacity = 0;
 static constexpr double k_lead_s = 0.2;
@@ -38,9 +36,11 @@ static void tap_discard(const tap_head& h) {
     g_tap_ring.take(h, g_tap_from, h.frames - g_tap_from);
     g_tap_from = 0;
 }
-static bool tap_clock_drifting(const tap_head&, uint64_t, double, double) { return false; }
 static bool tap_rebuild_anchor(const tap_head&, uint64_t, double, double, double&) { return false; }
-static uint64_t GetTickCount64() { return 1000; }
+static uint64_t test_tick = 1000;
+static double test_position = 0;
+static int test_tap_place = 0;
+static uint64_t GetTickCount64() { return test_tick; }
 
 static int32_t g_requested = -1;
 static bool g_keep_stream = false, g_vis_reader_open = false, test_paused = true;
@@ -63,17 +63,18 @@ static struct {
 struct playback_control {
     static playback_control* get() { static playback_control value; return &value; }
     bool is_paused() const { return test_paused; }
-    double playback_get_position() const { return 0; }
+    double playback_get_position() const { return test_position; }
     void get_now_playing(fake_track&) const {}
 };
 static void stop_capture() {}
-static void start_capture(uint64_t) {}
-static int tap_place() { return 0; }
+static void start_capture() {}
+static int tap_place() { return test_tap_place; }
 static void open_stream() {}
 #define MDP_TRY try {
 #define MDP_CATCH_VOID } catch (...) {}
 #define MDP_CATCH(value) } catch (...) { return value; }
 
+#include "vis_tap_clock_drifting.inc"
 #include "vis_read_tap.inc"
 #include "vis_seek.inc"
 #include "vis_prepare.inc"
@@ -157,11 +158,70 @@ static void pcm_marks_an_open_reader_before_switching_source() {
     CHECK(g_vis.valid && g_vis.releases == 0);
 }
 
+static void batched_output_does_not_retire_tap_pcm_on_the_playing_clock() {
+    g_tap_ring.start(1);
+    tap_head h;
+    h.epoch = 20;
+    h.rate = 1000;
+    h.channels = 1;
+    h.start = 13.9; // the suffix has read well beyond its published output
+    float samples[100]{};
+    CHECK(g_tap_ring.write(g_tap_ring.ticket(), samples, 100, h));
+    CHECK(g_tap_ring.front() != nullptr);
+    h.frames = 100;
+
+    g_tap_has_suffix = true;
+    g_tap_probe_at = 0;
+    g_tap_drift = {};
+    CHECK(!tap_clock_drifting(h, 1000, 1.0, 1.5));
+    CHECK(!tap_clock_drifting(h, 1500, 1.5, 2.0));
+    CHECK(!tap_clock_drifting(h, 2000, 2.0, 2.5));
+    // A real, sustained change in the playing clocks still retires the run.
+    CHECK(!tap_clock_drifting(h, 2500, 2.5, 3.5));
+    CHECK(!tap_clock_drifting(h, 3000, 3.0, 4.0));
+    CHECK(tap_clock_drifting(h, 3500, 3.5, 4.5));
+    g_tap_ring.stop();
+    g_tap_has_suffix = false;
+}
+
+static void pcm_drains_an_already_queued_chunk_between_writer_batches() {
+    g_tap_ring.start(1);
+    test_tick = 4000;
+    test_position = 0.05;
+    test_tap_place = 1;
+    g_tap_clock = {};
+    g_tap_clock.have = true;
+    g_tap_clock.epoch = 21;
+    g_tap_clock.tracks = g_track;
+    g_tap_clock.seeks = g_seeks;
+    g_tap_from = 0;
+    g_stream_end = -1;
+    tap_head h;
+    h.track = reinterpret_cast<uintptr_t>(g_playing.get_ptr());
+    h.epoch = 21;
+    h.rate = 1000;
+    h.channels = 1;
+    float samples[100]{0.25f};
+    CHECK(g_tap_ring.write(g_tap_ring.ticket(), samples, 100, h));
+    float out[100]{};
+    mdp_vis_pcm info{};
+    CHECK(mdp_host_vis_pcm(out, 100, MDP_VIS_BEFORE_DSP, &info) == 50);
+    CHECK(info.flags & MDP_VIS_TAP_LIVE);
+    CHECK(info.rate == 1000 && out[0] == 0.25f);
+    // With the same playhead and a contiguous tap head waiting, a 96 kHz
+    // downstream reader must not get a turn.
+    CHECK(mdp_host_vis_pcm(out, 100, MDP_VIS_BEFORE_DSP, &info) == 0);
+    CHECK(info.flags == MDP_VIS_TAP_LIVE);
+    g_tap_ring.stop();
+}
+
 int main() {
     burst_cannot_adopt_a_flush_already_seen_at_the_latest_seek();
     paused_before_dsp_to_after_releases_the_retained_stream();
     seek_snapshots_the_current_flush_generation();
     pcm_marks_an_open_reader_before_switching_source();
+    batched_output_does_not_retire_tap_pcm_on_the_playing_clock();
+    pcm_drains_an_already_queued_chunk_between_writer_batches();
     if (failed) return 1;
     std::puts("vis_callsite_test: all checks passed");
 }

@@ -891,7 +891,9 @@ fn brief_tap_fallback_is_quiet_and_a_sustained_fallback_gets_a_note() {
     frame(&mut a, 450);
     assert_eq!(
         a.vis.note(),
-        Some("After DSP: mdplay tap audio unavailable")
+        Some(
+            "Using after-DSP audio. mdplay tap is first in the DSP chain, but its audio is currently unavailable."
+        )
     );
     // Pausing or hiding starts a fresh delay even if the tap still cannot deliver.
     a.vis_rest();

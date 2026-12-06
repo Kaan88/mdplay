@@ -42,7 +42,7 @@ tap_drift g_tap_drift;
 uint32_t g_tap_bad_epoch = 0;
 uint64_t g_tap_probe_at = 0;
 uint32_t g_tap_from = 0;  // frames of the front chunk already taken
-uint64_t g_tap_enabled_at = 0;
+bool g_tap_enabled = false;
 uint64_t g_tap_wait_since = 0;
 uint32_t g_tap_wait_run = 0;
 bool g_tap_gap = false;
@@ -71,16 +71,15 @@ int tap_place() {
 }
 
 void stop_capture() {
-    if (g_tap_enabled_at == 0) return;
+    if (!g_tap_enabled) return;
     g_tap_ring.stop();
-    g_tap_enabled_at = 0;
+    g_tap_enabled = false;
     if (g_tap_last_capacity != 0) mdplay_timing("mdplay: tap released its PCM buffer");
     g_tap_last_capacity = 0;
 }
 
-void start_capture(uint64_t now) {
-    if (g_tap_enabled_at != 0) return;
-    g_tap_seen.store(0, std::memory_order_relaxed);
+void start_capture() {
+    if (g_tap_enabled) return;
     g_tap_ring.start(output_manager::get()->getCoreConfig().m_buffer_length);
     // Keep the accepted run and event counters over a pause. New seeks and tracks still have
     // to retire its queued audio when the reader comes back.
@@ -92,7 +91,7 @@ void start_capture(uint64_t now) {
     g_tap_drift = {};
     g_tap_probe_at = 0;
     g_keep_stream = true;
-    g_tap_enabled_at = now;
+    g_tap_enabled = true;
 }
 
 class tap_chain_callback : public dsp_config_callback {
@@ -106,7 +105,7 @@ public:
                 g_keep_stream = false;
             }
             else if (g_requested == MDP_VIS_BEFORE_DSP && playback_control::get()->is_playing())
-                start_capture(GetTickCount64());
+                start_capture();
         } catch (...) {
         }
     }
@@ -147,17 +146,11 @@ bool tap_rebuild_anchor(const tap_head& tail, uint64_t now, double clock, double
 }
 
 bool tap_clock_drifting(const tap_head& f, uint64_t now, double clock, double pos) {
-    if (!g_tap_has_suffix || now < g_tap_probe_at) return false;
+    if (!g_tap_has_suffix || clock < 0 || now < g_tap_probe_at) return false;
     g_tap_probe_at = now + 500;
-    const auto* latest = g_tap_ring.back();
-    if (!latest || latest->epoch != f.epoch) return false;
-    const auto tail = *latest;
-    double frontier = 0;
-    if (!tap_frontier(clock, pos, frontier)) return false;
-    const auto* after = g_tap_ring.back();
-    if (!after || after->epoch != tail.epoch || tap_end(*after) != tap_end(tail)) return false;
-    const double error = frontier - (g_tap_clock.base + tap_end(tail));
-    return g_tap_drift.observe(now, error, static_cast<double>(tail.frames) / tail.rate);
+    // A suffix can read far ahead and release output in blocks. Compare the playing
+    // clocks, whose origins may differ, instead of the ends of two buffers.
+    return g_tap_drift.observe_clocks(now, pos, clock, static_cast<double>(f.frames) / f.rate);
 }
 
 int32_t read_tap(float* out, int32_t cap, mdp_vis_pcm* info, uint64_t now, double clock, double pos) {
@@ -240,6 +233,16 @@ int32_t read_tap(float* out, int32_t cap, mdp_vis_pcm* info, uint64_t now, doubl
             }
         }
         const uint32_t n = tap_heard(g_tap_clock, *f, g_tap_from, pos);
+        if (n == 0 && !written && g_tap_end >= 0 && g_stream_end < 0 &&
+            (g_tap_from != 0 || !f->gap)) {
+            const double next = g_tap_clock.base + f->start + static_cast<double>(g_tap_from) / f->rate;
+            if (std::abs(next - g_tap_end) <= 1.0 / f->rate) {
+                // The playhead has not advanced to the next queued sample. A core
+                // stream read here could feed a different sample rate to the analyser.
+                if (info) info->flags = MDP_VIS_TAP_LIVE;
+                return 0;
+            }
+        }
         const size_t room = (static_cast<size_t>(cap) - written) / f->channels;
         const uint32_t k = static_cast<uint32_t>(std::min<size_t>(n, room));
         if (k == 0) break;
@@ -312,8 +315,7 @@ void mdplay_vis_starting() {
         g_tap_seeks = {};
         g_tap_end = g_stream_end = -1;
         if (g_requested < 0) return;
-        const uint64_t now = GetTickCount64();
-        if (g_requested == MDP_VIS_BEFORE_DSP && tap_place() == 1) start_capture(now);
+        if (g_requested == MDP_VIS_BEFORE_DSP && tap_place() == 1) start_capture();
         open_stream();
     } catch (...) {
     }
@@ -397,12 +399,11 @@ int32_t mdp_host_vis_pcm(float* out, int32_t cap, int32_t source, mdp_vis_pcm* i
         const uint64_t tick = GetTickCount64();
         const int place = tap_place();
         if (place == 1) {
-            start_capture(tick);
-            const uint64_t seen = g_tap_seen.load(std::memory_order_relaxed);
-            if (tick - g_tap_enabled_at < 2000 || (seen != 0 && (seen >= tick || tick - seen < 2000))) {
-                const int32_t n = read_tap(out, cap, info, tick, have_clock ? now : -1.0, position);
-                if (n > 0) return n;
-            }
+            start_capture();
+            // A buffered DSP may go seconds without calling the writer while its
+            // already queued tap PCM is still reaching the playhead.
+            const int32_t n = read_tap(out, cap, info, tick, have_clock ? now : -1.0, position);
+            if (n >= 0) return n;
         } else {
             stop_capture();
         }

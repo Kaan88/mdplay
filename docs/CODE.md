@@ -568,6 +568,54 @@ every 2 s, which is not what playing costs. The first `pl_count` of a start load
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
 
+### Off-screen fade, Preferences and tap comparison
+
+The comparison used foobar2000 2.26.3 x64, fresh portable profiles and a
+never-shown desktop. Posted clicks and Escape exercised the toolbar menu and
+order dropdown on the same display. The trace sampled menu progress and
+completed blits. Each cell gives median frame interval in ms, frame count
+including both endpoints, and fade duration in ms. The intervals and durations
+span the medians of two batches of three fades, and the counts span all six.
+
+| Plain layout | a70be45 | 2ccecee |
+|---|---|---|
+| Menu in | 7.66–7.67 / 18–23 / 168.3–173.4 | 7.59–7.63 / 23–24 / 167.9–168.2 |
+| Menu out | 7.63–7.68 / 23 / 168.4–169.2 | 7.58–7.59 / 23–24 / 167.7–169.4 |
+| Order in | 7.58–7.66 / 23 / 168.4–168.9 | 7.59–7.61 / 22–23 / 167.9–168.0 |
+| Order out | 7.61–7.64 / 23 / 168.3–168.5 | 7.61–7.62 / 23–24 / 167.6–170.7 |
+
+A light layout with hosted Console and 1,200 silent playlist entries gave
+7.55–7.67 / 22–24 / 169.6–173.4 on a70be45 and
+7.61–7.63 / 23–24 / 168.1–173.0 on 2ccecee across all four fade cases.
+With tracing sent only to a file, this fixture's 95th-percentile
+paint-and-blit time was at most 4.78 / 3.51 ms. A quiet stopped process
+sample accumulated 0 / 31.25 ms CPU over 60 seconds with tracing off.
+The settled menu and order shots matched byte for byte. The fallback
+caption matched, with changed grouping in the playlist above it.
+
+The full overlay sweep exceeded the 8 ms budget for the 150% Look field
+edit menu at p95 8.45 / 9.44 ms. Both focused repeats passed per build,
+with p95 of 6.28–7.21 / 6.46–7.74 ms.
+
+The first native Preferences paint completed 56.2 and 66.2 ms after the
+host command on a70be45, and 56.9 and 51.1 ms on 2ccecee in the plain
+fixture. Opening immediately after startup gave 46.2 / 33.3 ms, and the
+hosted fixture gave 41.2 / 36.7 ms. There were zero mdplay frame-clock
+messages and zero mdplay window paints during the host call in these
+traces. The retained-bitmap branch in 5ba1bae served exposures separately
+from the sampled fades, which rasterized their animation frames. The timing
+probes yielded no failing endpoint for a bisect. Windows compositor
+presentation on the visible desktop remains unverified.
+
+With the tap first in the actual chain, both builds read 44.1 kHz stereo tap
+PCM from the silent file. On 2ccecee the DSP instance received the playback
+flag and an empty preset. The empty-chain control read the core stream.
+The before-DSP pane displays the add-tap instruction for an empty chain and
+the separate 450 ms fallback note when the first tap has no usable audio.
+The fallback branch dates to 2fd6b87 and its current text to 1587aed.
+This check covered fresh playback with a single tap. The owner's chain,
+output device and transport state at the time of the warning remain unknown.
+
 ## Install
 
 Into the testbed, which is the default target:

@@ -25,7 +25,6 @@ struct replaygain_manager {
     static replaygain_manager* get() { static replaygain_manager value; return &value; }
     t_replaygain_config get_core_settings() const { return {}; }
 };
-inline uint64_t GetTickCount64() { return 100; }
 struct abort_callback {};
 struct audio_chunk {
     float sample = 0.5f;
