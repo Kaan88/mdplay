@@ -150,7 +150,9 @@ can call `shutdown` synchronously. Every `extern "C"` entry and the window proce
 `catch_unwind` (D-007). Closing the window runs foobar2000's Exit command. A shutdown requested
 while the app is borrowed is completed at an entry-point boundary once the borrow is free.
 Rust detaches the app before destroying its children and window, then calls the shim's shutdown
-(D-218).
+(D-218). Completed teardown stays latched until the next initialization. If the host's hook
+shuts down inside `CreateWindowExW`, initialization destroys the returned HWND before storing it
+or constructing the app.
 
 DPI: the scale is `GetDpiForWindow`; the bitmap is the client size in pixels and layout is in
 logical px (pixels divided by the scale). `WM_DPICHANGED` applies the suggested rectangle;

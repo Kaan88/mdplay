@@ -4361,3 +4361,9 @@ Revisit if foobar2000 gives the host a separate guaranteed shutdown phase.
 the requested state. It prepares the edit-mode snapshot before changing the
 flag. Rust caches acknowledged values and retries failures on a subsequent
 host sync. Revisit if the shim no longer needs to allocate notification state.
+
+### D-218 follow-up on repeat shutdown and window creation
+
+The completed state lasts until the next initialization. When the host's
+creation hook shuts down before Win32 returns a window handle, initialization
+destroys the returned window and reports cancellation before installing the app.
