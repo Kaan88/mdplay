@@ -214,7 +214,8 @@ Font enumeration still uses fontique's Windows backend, and GDI presents the sof
 The first text in a process costs 18–21 ms, nearly all DirectWrite building its system font
 collection, which the process shares (fontique's own context stays per thread): `warm.rs` makes
 that first lookup on a short-lived worker started first in `win::create`, a throwaway `Gfx`
-measuring a few samples, so the first paint finds it done; `win::destroy` joins it (D-046).
+measuring a few samples with Swash explicitly selected, so the first paint finds it done;
+`win::destroy` joins it (D-046, D-237).
 Whether Wine shares the collection the same way is for Phase 8 (D-019).
 
 Colours and shapes are read from a `Skin` (`theme.rs`), copied once per paint: the palette with
@@ -274,7 +275,9 @@ prototype.
   number and title are in the accent, the title semibold (`playlist::cell_style`), with no ▶;
   numbers and durations are muted; the focus frame is at 55% and left off a selected row.
 - **Shadows** follow the Look setting when the saved look loads and when the open form
-  changes (D-171). Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
+  changes (D-171). Every paint starts at the neutral toolkit multiplier, including a
+  visualizer-only or seek-only paint, before applying the overlay setting (D-235).
+  Covers, pane cards, the bars' cast shadows and mdplay menus keep their explicit
   strengths and the light-scheme factor where used. The painter applies the toolkit scale
   to the command palette, Look form, field edit menus and tooltips. The Look card passes
   a strength of 1 through 100%, and passes the full strength above 100% for imported settings
@@ -882,14 +885,15 @@ pixels, clamped to 16–4000. A resized flexible column becomes fixed. A five-pi
 title leaves the sort gesture and places a guide at the insertion gap. Release in the header
 saves the order. Escape, lost capture, and focus loss discard the current gesture.
 
-**F2 tag editing** (D-182, D-183). With the playlist focused, F2 opens the last editable cell's
-field on the focused row, or Title by default. Stock Title and Track no edit `title` and
+**F2 tag editing** (D-182, D-183, D-246). With the playlist focused, F2 opens the last editable
+cell's field on the visible focused row, or Title by default. Stock Title and Track no edit `title` and
 `tracknumber` respectively. The shim captures foobar2000 track handles and reads raw metadata
 from the focused track, or from the selection when it includes the focus. The shared
 `FieldInput` handles caret and selection gestures, keys,
 clipboard, the edit menu and its deadlines. Mixed values show a placeholder. Only a changed
 draft submitted with Enter queues a write. Escape, a press outside, focus loss, and a structural
-playlist or selection change release the captured handles. The editor shows the distinct handle
+playlist or selection change release the captured handles. Reloading also ends the edit if its
+row becomes folded or leaves the viewport. The editor shows the distinct handle
 count for a batch (D-187, D-189). The shim checks the local path at open and submit (D-189).
 The Properties Dialog's Multivalue fields setting controls which drafts split at semicolons.
 Other fields can be edited here when every target holds at most one value (D-188).
@@ -939,13 +943,15 @@ recomputes offsets once. Hit testing and painting look up visible runs by
 binary search, skipping collapsed rows. Visible tracks use contiguous
 selection reads. Folded ranges use a cached packed selection snapshot, read
 in one SDK enumeration when a folded header needs it after a selection or
-structural change. The snapshot also identifies a sole selection when all
-visible stops are folded (D-197). Formatting and cover requests happen before
+structural change. A failed read leaves the mask missing, so the next load
+can retry. The snapshot also identifies a sole selection when all visible
+stops are folded (D-197, D-248). Formatting and cover requests happen before
 painting, at load or reveal time.
 **Installing a new map** keeps the item represented by the top row in view.
 An initial group map shows the group header when the top item starts a group.
-A structural rebuild remembers the top track's pixel offset through the flat
-view. If the user scrolls while it builds, take the anchor from the new viewport.
+A structural or metadata rebuild remembers the top track's pixel offset through
+the flat view, including when the scroll limit clamps that temporary view. If
+the user scrolls while groups build, take the anchor from the new viewport (D-247).
 
 **Virtualised.** `load(rect)` asks for the item count, the focus and the playing item, then for the
 selection of the items whose rows a view of `rect` shows — `visible_rows` turns the scroll offset
@@ -1175,8 +1181,9 @@ a marker an earlier moment of the drag showed never outlives a refusal, and a `D
 names answers NONE and leaves, whatever Enter promised. `files_drag_over` puts `files_insert_at`'s
 `Insert` into the playlist's one marker -- the row drag's, drawn by `paint_moving`'s
 `paint_insert`, on an empty playlist too -- and `files_drag_leave`, a lost capture, entering Layout
-Editing Mode and `files_dropped` take it away; `files_dropped` reads its position from the same
-`files_insert_at`, so the marker and the drop cannot disagree. While the marker is there the view is
+Editing Mode and `files_dropped` take it away. A reload refreshes the marker at the last reported
+client point. Both drop routes use `files_insert_at`, the same lookup used to draw the marker
+(D-247). While the marker is there the view is
 held for D-050's sake: `view_held` counts it, so a new track does not scroll the rows out from under
 the pointer and a Show now playing is dropped until the drag is gone. Nothing runs while no drag is over the window: no
 timer, no polling, and a move that keeps the same row edge asks for no repaint. A repaint is the
@@ -1230,7 +1237,8 @@ bare F10 and Alt chords commit it and go on
 to their usual handlers (`rename_key` returns false, `alt_char` commits too). It commits on a
 press outside, Alt, a right press, the wheel and deactivation, is cancelled by Layout Editing
 Mode, and is drawn clipped to its strip or list (`rename_rect` gives both), its tab or row
-revealed at the start. A right or middle press (`pls_right`, `pls_middle`) keeps `mouse_move`
+revealed at the start. An exact unchanged host name stays unchanged even if it has surrounding
+whitespace; new names are trimmed (D-236). A right or middle press (`pls_right`, `pls_middle`) keeps `mouse_move`
 from calling `cancel_drag` until its release, and `mouse_leave` forgets it. A row drag (`ui/rowdrag.rs`)
 asks `pls_drop_at` for another playlist under the pointer that takes adds; with one, the row line
 is hidden and the release pushes `PlsSend`.
@@ -1703,21 +1711,27 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   tries the segment boundary and catches up from there in ABI-sized pieces while the backlog is
   available. Later reads continue by sample index. A missing interval falls back to the newest
   0.2 s and marks a gap.
-- **The tap** (`tap.cpp`) passes audio through and is placed first by the owner. The main thread
-  arms capture with the device's configured buffer duration. The first active tap instance owns
+- **The tap** (`tap.cpp`) passes audio through and is placed first by the owner. Its v4 DSP entry
+  allows only an explicitly identified playback instance to capture; conversion and unknown
+  contexts stay passive. A malformed preset also yields a valid passive instance instead of a
+  null result reported as successful by the SDK. The main thread arms capture with the device's
+  configured buffer duration. The first active playback tap instance owns
   the writer and allocates PCM storage on its first chunk using the rate and channel count plus
   750 ms of headroom. A larger format or pressure from a deeper device queue opens a new section.
   The reader drains each sealed section in order and releases it. Further sections use the
   capacity learned for that capture. Across sections there is a 64 MiB limit on PCM storage.
-  The playback thread initializes only samples it copies. If a run hits the limit, the pane
-  uses the core stream. A new run or format can try again. At stop or tap removal the main
-  thread closes the capture generation and waits for an in-flight copy before freeing its
-  storage. A packet prepared for a previous generation is rejected.
+  The playback thread initializes only samples it copies. A format that needs more than the
+  cap falls back to the core stream; a transient spill at the cap drops a chunk and retries as
+  the reader makes room. At stop or tap removal the main thread closes the capture generation
+  and waits for an in-flight copy and its notification before freeing its storage. A packet
+  prepared for a previous generation is rejected.
 - Each published chunk carries its track identity, run, time in that run, format and ReplayGain
-  scale. The DSP requests track-end markers to distinguish consecutive plays of the same file.
+  scale. A shared track handle keeps the identity alive until the head is consumed. The DSP
+  requests track-end markers to distinguish consecutive plays of the same file.
   The reader discards obsolete heads and holds each current chunk until playback reaches it.
   It refreshes the flush epoch for each head. For closely spaced seeks it waits for the stream
-  clock to confirm the new position before anchoring the latest flush. An output clock reset
+  clock to confirm the new position and requires a flush newer than the latest seek notification
+  before anchoring it. An ambiguous earlier flush stays on the core stream. An output clock reset
   independently invalidates the tap clock. A fresh DSP can use the new stream origin. A retained
   run or mid-track rebuild uses the output frontier, allowing for one in-flight chunk. Sustained
   clock drift with DSPs after the tap sends that run to the core stream.
@@ -1725,7 +1739,9 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
   PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
   playback, so the pane can read after DSP until the tap has caught up. Both sources share the
-  transport's analysis epoch. A short output-clock wobble waits for the next unread sample.
+  transport's analysis epoch. A paused pane whose reader has closed releases that retained
+  stream when switched to After DSP; an open reader keeps it (D-242). A short output-clock
+  wobble waits for the next unread sample.
   The pane shows “After DSP: mdplay tap audio unavailable” after 450 ms of fallback, using its
   running frame times. The wrong-position note appears immediately and warns that the SDK's
   track mark can flush DSPs ahead of the tap and affect gapless playback.
@@ -1835,8 +1851,9 @@ suppresses the repeated click within the shell's double-click interval.
 
 `win/notify_icon.rs` owns the toolkit's `Tray` on the main thread. The shim loads the
 foobar2000 icon there and transfers the owned `HICON` to mdplay's maker thread. The toolkit
-copies it in `Tray::from_hicon` and mdplay releases the original. If the host gives no icon,
-the maker calls `Tray::new_within` with the fallback image. Both initial shell waits are
+copies it in `Tray::from_hicon` and mdplay releases the original. If the host gives no icon or
+native icon creation fails without a timeout, the maker calls `Tray::new_within` with the
+fallback image. Both initial shell waits are
 bounded at one second. The maker posts its result to the window so ordinary window events
 can return promptly. A request to hide can wait up to a second for that result, then
 minimizes if the icon is unavailable. Dropping an icon can wait on the toolkit's worker,
@@ -1848,6 +1865,7 @@ reads `Tray::is_shown`, drops a lost tray and restores a window hidden to it. A 
 starts a 10 s delay before the next event can retry. mdplay's own `TaskbarCreated`
 handler retries immediately when the tray is missing. During creation it records the broadcast
 on the pending attempt. If that attempt fails, the next sync retries immediately once (D-155).
+The hide that takes a failed pending attempt waits up to one second for its retry (D-244).
 A shell that never answers can keep a timed-out toolkit thread alive until the process exits
 (D-152).
 

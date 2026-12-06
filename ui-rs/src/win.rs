@@ -100,7 +100,7 @@ const TIMER_IDS: [usize; 5] = [TIMER_ID, DWELL_ID, ANIM_ID, TIP_ID, SCROLLBAR_ID
 
 /// `SetTimer`, and in tests a note of which ids were used, so a timer added elsewhere fails the
 /// watchdog in the tests below.
-fn set_timer(hwnd: HWND, id: usize, ms: u32) {
+fn set_timer(hwnd: HWND, id: usize, ms: u32) -> bool {
     #[cfg(test)]
     TIMERS_SEEN.with(|t| {
         let mut t = t.borrow_mut();
@@ -110,15 +110,18 @@ fn set_timer(hwnd: HWND, id: usize, ms: u32) {
     });
     #[cfg(test)]
     if hwnd.is_null() {
+        if TEST_TIMER_FAIL.get() {
+            return false;
+        }
         TEST_WINDOW_TIMERS.with(|timers| {
             let mut timers = timers.borrow_mut();
             if !timers.contains(&id) {
                 timers.push(id);
             }
         });
-        return;
+        return true;
     }
-    unsafe { SetTimer(hwnd, id, ms, None) };
+    unsafe { SetTimer(hwnd, id, ms, None) != 0 }
 }
 
 #[cfg(test)]
@@ -127,6 +130,7 @@ thread_local! {
     // A null HWND in the tests represents the app's window. A timer remains
     // registered here until the same call that kills it in Win32 reaches the shim.
     static TEST_WINDOW_TIMERS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static TEST_TIMER_FAIL: Cell<bool> = const { Cell::new(false) };
 }
 
 thread_local! {
@@ -175,6 +179,8 @@ thread_local! {
     /// When the tooltip timer is armed for (see `sync_tip`).
     static TIP_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
     static SCROLLBAR_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// A lost press delivered while the host has the app borrowed.
+    static SCROLLBAR_CANCEL_PENDING: Cell<bool> = const { Cell::new(false) };
     /// mdplay draws the title bar (L6): the caption is taken out of the frame and hit-tested
     /// here. Read before the window exists, so its first frame is already the right one.
     static CUSTOM_FRAME: Cell<bool> = const { Cell::new(false) };
@@ -895,7 +901,16 @@ fn colorref(c: [u8; 3]) -> u32 {
 
 /// Runs `f` on the app unless it is already borrowed (a re-entrant call from the host).
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    APP.with(|a| {
+        a.try_borrow_mut().ok().and_then(|mut g| {
+            g.as_mut().map(|app| {
+                if SCROLLBAR_CANCEL_PENDING.replace(false) {
+                    app.cancel_scrollbar();
+                }
+                f(app)
+            })
+        })
+    })
 }
 
 /// Puts `c` on the window now and remembers it.
@@ -1482,7 +1497,9 @@ fn sync_frame(hwnd: HWND, next: Option<Instant>) {
     };
     clock_due(next.filter(|_| source == FrameSource::Clock));
     match source {
-        FrameSource::Timer(ms) => set_timer(hwnd, ANIM_ID, ms),
+        FrameSource::Timer(ms) => {
+            set_timer(hwnd, ANIM_ID, ms);
+        }
         FrameSource::Clock | FrameSource::Nothing => unsafe {
             KillTimer(hwnd, ANIM_ID);
         },
@@ -1803,8 +1820,12 @@ fn sync_deadline(
     match deadline_change(armed.get(), want) {
         DeadlineOp::Keep => {}
         DeadlineOp::Arm(at) => {
-            armed.set(Some(at));
-            set_timer(hwnd, id, deadline_ms(Instant::now(), at));
+            if set_timer(hwnd, id, deadline_ms(Instant::now(), at)) {
+                armed.set(Some(at));
+            } else {
+                armed.set(None);
+                kill_deadline_timer(hwnd, id);
+            }
         }
         DeadlineOp::Kill => {
             armed.set(None);
@@ -2989,6 +3010,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 if dirty {
                     unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
                 }
+            } else {
+                SCROLLBAR_CANCEL_PENDING.set(true);
             }
             sync_scrollbar(hwnd);
             None
@@ -3097,13 +3120,16 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // drag out's own loop takes it too, and that ends nothing (D-200).
             if lp != hwnd as isize && !drag_out::running() {
                 TEST_DOWN.set(false);
-                with_app(|a| a.cancel_drag());
+                if with_app(|a| a.cancel_drag()).is_none() {
+                    SCROLLBAR_CANCEL_PENDING.set(true);
+                }
                 sync_cursor(hwnd);
                 sync_window();
             }
             None
         }
         WM_NCDESTROY => {
+            SCROLLBAR_CANCEL_PENDING.set(false);
             unsafe {
                 KillTimer(hwnd, TIMER_ID);
                 KillTimer(hwnd, DWELL_ID);
@@ -4268,6 +4294,56 @@ mod tests {
                 "cancelling through message {cancel:#x} kills the timer"
             );
         }
+    }
+
+    #[test]
+    fn scrollbar_press_lost_during_reentrant_host_call_is_cancelled() {
+        for message in [WM_KILLFOCUS, WM_CAPTURECHANGED] {
+            install_app();
+            crate::host::fake::with(|h| h.pl.resize(500, "Track".into()));
+            with_app(|a| a.refresh());
+            let hwnd = std::ptr::null_mut();
+            let (x, y) = with_app(|a| {
+                let r = a.playlist_rect().unwrap();
+                ((r.right() - 4.0) as i32, (r.bottom() - 6.0) as i32)
+            })
+            .unwrap();
+            with_app(|a| a.mouse_down(x, y));
+            assert!(with_app(|a| a.scrollbar_deadline()).unwrap().is_some());
+            APP.with(|a| {
+                let _held = a.borrow_mut();
+                handle(hwnd, message, 0, 1);
+            });
+            assert_eq!(
+                with_app(|a| a.scrollbar_deadline()),
+                Some(None),
+                "message {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_scrollbar_timer_is_not_recorded_as_armed() {
+        let hwnd = std::ptr::null_mut();
+        let due = Instant::now() + Duration::from_millis(200);
+        SCROLLBAR_ARMED.set(None);
+        TEST_TIMER_FAIL.set(true);
+        sync_deadline(hwnd, SCROLLBAR_ID, &SCROLLBAR_ARMED, Some(due));
+        TEST_TIMER_FAIL.set(false);
+        assert_eq!(SCROLLBAR_ARMED.get(), None);
+        sync_deadline(hwnd, SCROLLBAR_ID, &SCROLLBAR_ARMED, Some(due));
+        assert_eq!(SCROLLBAR_ARMED.get(), Some(due));
+        TEST_TIMER_FAIL.set(true);
+        sync_deadline(
+            hwnd,
+            SCROLLBAR_ID,
+            &SCROLLBAR_ARMED,
+            Some(due + Duration::from_millis(50)),
+        );
+        TEST_TIMER_FAIL.set(false);
+        assert_eq!(SCROLLBAR_ARMED.get(), None);
+        assert!(!TEST_WINDOW_TIMERS.with(|timers| timers.borrow().contains(&SCROLLBAR_ID)));
+        sync_deadline(hwnd, SCROLLBAR_ID, &SCROLLBAR_ARMED, None);
     }
 
     #[test]

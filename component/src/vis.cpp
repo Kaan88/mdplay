@@ -48,6 +48,7 @@ uint32_t g_tap_wait_run = 0;
 bool g_tap_gap = false;
 bool g_tap_has_suffix = false;
 bool g_keep_stream = false;
+bool g_vis_reader_open = false;
 int g_tap_place = -1;
 size_t g_tap_last_capacity = 0;
 double g_tap_end = -1.0, g_stream_end = -1.0;
@@ -204,7 +205,8 @@ int32_t read_tap(float* out, int32_t cap, mdp_vis_pcm* info, uint64_t now, doubl
             if (seek_burst && f->reason == k_tap_flush) {
                 // Use the actual reset clock once it identifies the requested position.
                 // An earlier flush can be at the front while the latest seek is still pending.
-                if (f->epoch != flush() || !g_tap_seeks.confirmed(now, pos, clock, g_seek_to, base)) break;
+                if (f->epoch != flush() || !g_tap_seeks.newer_than_notification(f->epoch) ||
+                    !g_tap_seeks.confirmed(now, pos, clock, g_seek_to, base)) break;
             } else if (rebuild && !tap_restart_base(g_tap_clock, *f, pos, clock, base) &&
                        (!last || last->epoch != f->epoch || !tap_rebuild_anchor(*last, now, clock, pos, base))) {
                 break;
@@ -340,7 +342,7 @@ void mdplay_vis_seek(double to) {
     g_rd.have = false;
     g_rd.gap = false;
     ++g_seeks;
-    g_tap_seeks.notify(GetTickCount64());
+    g_tap_seeks.notify(GetTickCount64(), g_tap_flush.load(std::memory_order_acquire));
     g_tap_end = g_stream_end = -1;
     g_seek_to = to;
     g_after_seek = true;
@@ -353,15 +355,18 @@ void mdplay_vis_stop() {
     g_playing.release();
     stop_capture();
     g_keep_stream = false;
+    g_vis_reader_open = false;
     g_tap_end = g_stream_end = -1;
     g_vis.release();
 }
 
 void mdp_host_vis_prepare(int32_t source) { MDP_TRY
     if (source == g_requested) return;
+    const auto previous = g_requested;
     g_requested = source;
     if (source != MDP_VIS_BEFORE_DSP) stop_capture();
-    if (source == MDP_VIS_AFTER_DSP) g_keep_stream = false;
+    if (source == MDP_VIS_AFTER_DSP)
+        tap_select_after(g_vis_reader_open ? previous : -1, g_keep_stream, [] { g_vis.release(); });
 MDP_CATCH_VOID
 }
 
@@ -372,6 +377,7 @@ int32_t mdp_host_vis_pcm(float* out, int32_t cap, int32_t source, mdp_vis_pcm* i
     }
     if (!out || cap <= 0) return -1;
     open_stream();
+    g_vis_reader_open = g_vis.is_valid();
     double now = -1.0;
     const bool have_clock = g_vis.is_valid() && g_vis->get_absolute_time(now);
     // Both readers use the same playhead. Sampling it again on fallback could cross a
@@ -481,6 +487,7 @@ MDP_CATCH(0)
 }
 
 void mdp_host_vis_close(void) { MDP_TRY
+    g_vis_reader_open = false;
     // Keep the core backlog while a before-DSP pane is away. When it returns, the tap may
     // only have newly decoded audio at the far end of the output queue.
     if (!g_keep_stream) {

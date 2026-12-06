@@ -4189,6 +4189,99 @@ and reports failures. A cached read-only value can outlive a change on disk.
 Capture each distinct handle once, keeping the first occurrence, so the
 editor count and the updater see the same targets.
 
+## D-235. Start partial paints at the neutral shadow multiplier
+
+**2026-12-06.** Extends D-171. Set the toolkit shadow multiplier to 1 before
+choosing a full or partial paint. The borrowed multiplier is still restored on
+exit. A partial visualizer paint must not inherit another caller's multiplier.
+Would change if the toolkit makes the multiplier local to each painter.
+
+## D-236. Preserve an unchanged host playlist name
+
+**2026-12-06.** Extends D-157. Compare the field with the host's exact name
+before trimming a proposed rename. Undo can restore host-supplied surrounding
+whitespace, and accepting that value must not queue a different name. New names
+still use the trimmed value. Would change if host names were normalized on input.
+
+## D-237. Use the same text backend for the warm-up worker
+
+**2026-12-06.** Extends D-046. The short-lived worker selects Swash explicitly,
+as the main painter does, so its graphics object remains consistent if it ever
+draws glyphs. The worker owns its own graphics object and is joined at window
+destruction. Would change if mdplay deliberately changes its text backend.
+
+## D-238. Retain a scrollbar cancellation through re-entry
+
+**2026-12-06.** Extends D-174. If focus or capture is lost while a host call
+holds the app borrow, latch the cancellation until the next successful app
+borrow, before applying that operation. This prevents a queued repeat from
+paging after the press was lost. The latch is window-thread local and cleared
+on destruction. Would change if host calls could no longer re-enter the window.
+
+## D-239. Record only successfully armed deadline timers
+
+**2026-12-06.** Extends D-172. A deadline is recorded after `SetTimer` succeeds;
+on failure, clear the record and kill any previously armed timer. A later sync
+can retry instead of treating the failed deadline as already installed. Would
+change if timer registration became infallible.
+
+## D-240. Distinguish a tap spill from an unsupported buffer
+
+**2026-12-06.** Refines D-167. A format whose requested buffer exceeds the
+64 MiB PCM cap remains limited until a suitable run or format can be tried.
+A spill that temporarily fills the cap drops a chunk and retries after the
+reader drains it, without waiting for a new run. The original cap test keeps
+its limit, refusal and recovery assertions on an intrinsically oversized
+format; a separate spill test checks same-run recovery. Would change if a
+bounded queue could reserve spill space without dropping audio.
+
+## D-241. Keep tap instances passive without a playback context
+
+**2026-12-06.** Extends D-166. Only the SDK's explicit playback context may
+claim the shared tap writer. Converter instances and legacy instances with no
+context pass audio through without capturing it. This avoids allowing a
+Converter to seize the single writer, but means an unflagged host cannot use
+the tap. Would change if the SDK exposed an equally reliable playback identity
+for legacy instantiation.
+
+## D-242. Release a retained stream when a paused reader switches source
+
+**2026-12-06.** Refines D-170. A visible Before-DSP pane can close its reader
+after settling while paused and retain the core backlog. Selecting After DSP
+then releases that retained stream; an actively reading pane keeps it. Track
+the reader's open state on the main thread, independently of pane visibility.
+Would change if retaining the stopped reader's backlog were needed for an
+After-DSP resume.
+
+## D-243. Restore the spill-cap regression fixture
+
+**2026-12-06.** Refines D-240. Keep the original 5-second, 108-write spill
+fixture and its drain and new-run recovery. Its old expectations latched the
+limit after the refused 109th write and refused another write after draining;
+D-240 deliberately reverses those two expectations so a transient spill can
+recover in the same run. The intrinsic oversize check remains unchanged.
+Would change if spill pressure became a persistent format limit again.
+
+## D-244. Retry the tray fallback and wait on a hide attempt
+
+**2026-12-06.** Refines D-152 and D-155. A native icon failure falls back to
+the accent image unless the shell timed out. A hide waits up to one second for
+its current creation attempt, including an immediate retry after Explorer
+restarts; polling a completed attempt first uses no wait budget. The combined
+native failure and fallback can still exceed one second on the maker thread.
+Would change if the toolkit exposed one deadline across both attempts.
+
+## D-245. Reject an already-published flush during a seek burst
+
+**2026-12-06.** Extends D-169. At each seek notification the main thread
+snapshots the tap's published flush generation. Burst confirmation requires a
+later flush as well as a matching output clock, so an earlier flush cannot be
+mistaken for the latest seek. If the matching flush was published before the
+notification, the ambiguous run stays on the core stream until a later boundary.
+Thirty testbed seeks, including twenty intervals under 250 ms, all notified
+before their flush, but do not establish an SDK ordering guarantee. Would change
+if the SDK exposed a seek-to-flush correlation or a guaranteed ordering.
+
 ## D-190. Group playlists at two levels
 
 **2026-12-06.** Group by offers Artist, then album and Album, then disc alongside
@@ -4267,3 +4360,21 @@ a folded header needs it. Reuse it until the selection or playlist structure
 changes, and cache ranges against the current row map. The snapshot also
 identifies a sole selection when every visible row is folded. A visible
 folded header counts as visible for playback follow, without opening the fold.
+
+## D-246. Keep tag edits on visible playlist rows
+
+**2026-12-06.** Extends D-182. F2 captures tags only for a visible focused
+track. If the editor loses its row during a reload, release the captured
+handles and discard the draft before any write.
+
+## D-247. Preserve the viewport and recheck external drops on rebuild
+
+**2026-12-06.** Extends D-195 and D-200. Structural and metadata rebuilds
+save the top track's pixel offset through the flat view. An automatic scroll
+clamp keeps that anchor. A reload also re-evaluates an external drag's marker
+at its last reported position, using the same lookup as the drop itself.
+
+## D-248. Retry a failed folded selection read
+
+**2026-12-06.** Extends D-197. A failed bulk read installs neither a snapshot
+nor answers for folded ranges. The next load that needs the mask asks again.

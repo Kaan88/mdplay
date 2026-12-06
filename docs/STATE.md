@@ -1,6 +1,6 @@
 # State
 
-`mdplay-groups` includes `main` at `8a22521`. The x64 foobar2000 UI
+`mdplay-groups` includes `main` at `6b02030`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -11,13 +11,13 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 - Header dividers resize playlist columns and title drags reorder them. Widths
   and order persist by stable ID (D-180/D-181). F2 edits the focused cell's raw
-  tag for distinct local targets. Escape, outside presses and blur discard the
-  draft. Unlisted multi-value fields go to Properties. The asynchronous updater
+  tag for distinct local targets when the row is visible. Escape, outside presses,
+  blur and a row leaving the view discard the draft (D-246). Unlisted multi-value fields go to Properties. The asynchronous updater
   checks file permissions and reports failures (D-182 to D-189).
-- Grouping supports two header levels, custom title-format keys and labels,
-  and folds at either level. Metadata rebuilds show flat rows. Folded
-  headers use cached selection and count as visible for playback follow
-  (D-190 to D-199).
+- Grouping supports two levels, custom title-format keys and labels, and folds
+  at either level. Rebuilds preserve the viewport and update drop markers.
+  Folded headers use cached selection and count as visible for playback follow
+  (D-190 to D-199, D-247, D-248).
 - Playlists support virtual rows, groups, art, sorting, editing, selection and
   queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
@@ -64,24 +64,36 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-Formatting, release Clippy, 1,450 UI and 384 mockup tests, 298 shots, the shim,
-package build and import checks passed after merging `8a22521`. All 285 shared
-shots matched. The 13 additions cover columns, F2, and outgoing row drag. All seven
-re-check regressions and two existing grouping checks failed in the reversion
-build. Posted native input opened F2 on a grouped track and collapsed the album
-after cancelling. The headless driver covers OLE handback and cancellation.
+After merging `6b02030`, formatting, release Clippy, 1,465 UI tests, 384 mockup
+tests, all three shim checks, the package and its DLL import check passed.
+All six regressions failed with their fixes reverted. All 298 shots match
+`d714eb1`. Against `6b02030`, 93 match, 195 differ and 10 show grouping states
+present only on this branch. Posted native input exercised F2 on an expanded
+track and then on a folded selection. Both disposable WAVs kept their hashes.
 
-With 50,000 folded tracks, the native playback callback median fell from
-856.2 µs to 60.0 µs. On 100,000 tracks, peak warm nested-group paint at 100%
-and 150% DPI went from 1.99 to 1.89 ms. Three native starts through first paint took
-144.16–186.72 ms before and 128.71–174.64 ms after. Both missed 50 ms.
-Stopped private bytes above Default UI fell from 8.9 to 8.2 MiB. Stopped and
-minimized samples used 0 ms CPU per 60 seconds in both builds. The matched
-settled pause samples each used 31.25 ms over 60 seconds.
+On 100,000 tracks, peak warm paint went from 1.89 to 2.28 ms for nested
+grouping and from 2.17 to 2.69 ms for scrollbar interaction. Three native
+starts through first paint took 116.55–136.58 ms before and 113.57–210.18 ms
+after, above the 50 ms target. Stopped private memory was 17.4 MiB in both
+builds, 8.8 and 8.1 MiB above their respective Default UI samples. Stopped and
+minimized samples used 0 ms CPU over 60 seconds. The paused samples each used 63 ms.
 
-Earlier native drag checks exercised tab creation, reorder and closure, local
-Escape, `CF_HDROP` for a local WAV, and origin invalidation after Undo (D-200
-to D-205). The outgoing shot shows selected rows after the marker clears.
+An off-screen testbed probe recorded 30 seek callbacks and 30 DSP flushes,
+with 20 inter-seek intervals below 250 ms. Every flush began after its paired
+callback, by 0.363–0.743 ms, and every flush was published after the callback's
+generation snapshot. The probe used the performance counter and was removed
+from the final build. This observation does not prove every scheduling order.
+
+Before this merge, back-to-back off-screen 10 s samples of main `8a22521` and
+the cleanup branch were guarded against Cargo and Rust compiler activity.
+Stopped and paused CPU were 0/0 ms; stopped private memory was 14.9/14.8 MiB
+and paused was 26.4/26.4 MiB. Playing CPU was 844/531 ms and private memory
+26.4/26.4 MiB. Playing minimized was 31/31 ms; stopped minimized was 0/0 ms
+and 18.4/18.2 MiB. Managed-context `ui_init` was 81.00/141.88 ms; this single
+pair does not explain the variability, and first paint was not timed. A second
+pair was discarded when a build overlapped it.
+
+D-200 to D-205 record native tab and drag checks and the OLE headless driver.
 
 The earlier F2 run on 20,000 entries referencing four WAVs measured 0.79–1.02 ms
 at F2 and 1.44–1.76 ms at Enter. The corresponding startup control measured
@@ -100,33 +112,25 @@ Phase 7 direct Default UI layout import was dropped (D-230).
   registration, worker failure notification and the 8 KiB view read limit.
 
 - For F2, reject remapped field names, release captures on quit, allow clearing
-  a mixed selection to empty, and end the draft when the row leaves the view.
+  a mixed selection to empty.
   Preserve stored columns at the 64 KiB boundary and keep header drop indices
   consistent with more than 16 text columns configured.
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including
   the palette (D-175/D-176).
-- Latch scrollbar cancellation when focus or capture is lost during a
-  re-entrant host call while track paging is held (`win.rs`).
-- Record the scrollbar repeat deadline as armed only after `SetTimer`
-  succeeds (`win.rs`).
-- Set the neutral shadow multiplier before the visualizer-only paint returns
-  early.
 - Profile startup through first paint. `Gfx::new` dominates under the managed
   sandbox and the full span exceeded 50 ms in two of three `f904c6a` runs.
-- A Converter chain can claim the tap writer. Handle run epoch wraparound,
-  possible reuse of a queued track address, and destruction after an interrupted
-  write. Move the ReplayGain settings read off the playback thread when the SDK
+- Move the ReplayGain settings read off the playback thread when the SDK
   provides a supported route.
-- Handle a seek during a chain-edit flush and prevent burst confirmation from
-  matching an earlier flush. A cap hit during a spill leaves the tap on the
-  stream until seek or track change. Release the leftover stream after selecting
-  After DSP while closed.
-- Undoing to a host playlist name with surrounding whitespace can queue a
-  trimmed rename on Enter. Share card corner coverage with the toolkit, fall
-  back to accent on `CopyIcon` refusal, and select Swash explicitly if the warm-
-  up worker begins drawing glyphs.
+- Handle a seek during a chain-edit flush. Burst confirmation now rejects a
+  flush already published when the latest seek was notified; if the matching
+  flush arrived before that notification, capture can stay on the core stream
+  until a later flush or track change.
+- Handle a spill-cap hit during format growth.
+- Bound the combined native-icon failure and fallback wait to one second.
+- Latch other held presses when capture is lost during a re-entrant host call.
+- Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.

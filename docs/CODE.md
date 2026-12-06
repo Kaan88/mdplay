@@ -195,7 +195,10 @@ It finds Visual Studio as `build.ps1` does, builds `component\src\pure_test.cpp`
 `cl /std:c++20 /EHsc /W4 /WX` into `component\build\pure_test\`, runs it, and fails on a compile
 error or a non-zero exit. Its checks bind `pure.h`: the UTF-8 cut, row packing, the group starts and
 the group state machine (an out-of-date completion, an info-only change during a build, a failed
-build). `pure_test.cpp` is not in the vcxproj, so it is not in the DLL.
+build). It also builds `tap_callsite_test.cpp`, which includes the real `tap.cpp`
+against SDK stand-ins, and `vis_callsite_test.cpp`, which compiles the actual
+reader, seek, prepare, PCM and close functions extracted from `vis.cpp` against
+stand-ins. These programs are not in the vcxproj or the DLL.
 
 fmt and clippy must be clean before a push; CI fails on either.
 
