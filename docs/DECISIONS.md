@@ -4378,3 +4378,10 @@ at its last reported position, using the same lookup as the drop itself.
 
 **2026-12-06.** Extends D-197. A failed bulk read installs neither a snapshot
 nor answers for folded ranges. The next load that needs the mask asks again.
+
+## D-249. Reveal the focused track before opening its tag editor
+
+**2026-12-06.** Refines D-246. F2 can reveal an existing display row that
+is clipped or off-screen before opening its editor. A track hidden by a fold
+has no display row for the editor. A later reload that hides the editor still
+discards the draft.

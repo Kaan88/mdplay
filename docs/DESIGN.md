@@ -885,8 +885,9 @@ pixels, clamped to 16–4000. A resized flexible column becomes fixed. A five-pi
 title leaves the sort gesture and places a guide at the insertion gap. Release in the header
 saves the order. Escape, lost capture, and focus loss discard the current gesture.
 
-**F2 tag editing** (D-182, D-183, D-246). With the playlist focused, F2 opens the last editable
-cell's field on the visible focused row, or Title by default. Stock Title and Track no edit `title` and
+**F2 tag editing** (D-182, D-183, D-246, D-249). With the playlist focused, F2 brings the focused
+track's row into view and opens the last editable cell, or Title by default. A folded track has
+no display row for F2. Stock Title and Track no edit `title` and
 `tracknumber` respectively. The shim captures foobar2000 track handles and reads raw metadata
 from the focused track, or from the selection when it includes the focus. The shared
 `FieldInput` handles caret and selection gestures, keys,

@@ -45,7 +45,7 @@ impl App {
         let Some((list, row)) = self.playlist_rect().zip(self.playlist.focus()) else {
             return false;
         };
-        if self.playlist.item_rect(list, row).is_none() {
+        if self.playlist.item_row(row).is_none() || list.h < playlist::ROW_H {
             return true;
         }
         let cols = self.playlist.columns();
@@ -78,6 +78,7 @@ impl App {
             }
         };
         self.playlist_note = None;
+        self.playlist.reveal(list);
         let mut text = TextField::new();
         text.set_text(&read.value);
         text.select_all();

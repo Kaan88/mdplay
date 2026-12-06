@@ -1766,15 +1766,17 @@ impl Playlist {
         changed
     }
 
+    /// The item's display row, even outside the viewport. Folded items have no track row.
+    pub(crate) fn item_row(&self, item: usize) -> Option<usize> {
+        let map = self.map();
+        (item < self.count && map.item_visible(item)).then(|| map.row_of(item))
+    }
+
     /// The rectangle item `item` is drawn in, in logical px, when it is whole inside a view of
     /// `rect`: where the keyboard's menu opens (`context_key`), and nothing is asked of a row the
     /// view does not show.
     pub fn item_rect(&self, rect: Rect, item: usize) -> Option<Rect> {
-        let map = self.map();
-        if item >= self.count || !map.item_visible(item) {
-            return None;
-        }
-        self.row_rect(rect, map.row_of(item))
+        self.row_rect(rect, self.item_row(item)?)
     }
 
     pub fn focus_rect(&self, rect: Rect) -> Option<Rect> {

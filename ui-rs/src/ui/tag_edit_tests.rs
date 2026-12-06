@@ -56,6 +56,53 @@ fn with_draft() -> App {
     a
 }
 
+fn scrolled_flat_playlist(focus: i32) -> App {
+    let mut a = app([true, false, false]);
+    fake::with(|h| {
+        h.pl = (0..64).map(|i| format!("Track {i}")).collect();
+        h.pl_selected = vec![false; h.pl.len()];
+        h.pl_focus = focus;
+        h.fields.insert("title".into(), h.pl.clone());
+    });
+    a.set_grouping(crate::playlist::view::Grouping::None);
+    a.event(host::EV_PLAYLIST, 0.0);
+    let list = a.playlist_rect().unwrap();
+    assert!(a.playlist.scroll_by(0.3, list));
+    a.refresh();
+    a
+}
+
+#[test]
+fn f2_reveals_a_partly_visible_focused_track_and_opens_its_editor() {
+    let mut a = scrolled_flat_playlist(0);
+    let list = a.playlist_rect().unwrap();
+    assert_eq!(a.playlist.row_at(list, list.cx(), list.y + 1.0), Some(0));
+    assert!(a.playlist.item_rect(list, 0).is_none());
+
+    begin(&mut a);
+    assert!(a.playlist.item_rect(list, 0).is_some());
+    assert!(a.tag_area().is_some());
+    assert_eq!(a.tag_edit.as_ref().unwrap().field.text(), "Track 0");
+    a.key_down(0x1b, Mods::NONE);
+    fake::with(|h| assert!(h.field_taken.is_none()));
+}
+
+#[test]
+fn f2_scrolls_to_an_offscreen_focused_track_and_opens_its_editor() {
+    let mut a = scrolled_flat_playlist(40);
+    let list = a.playlist_rect().unwrap();
+    let old_scroll = a.playlist.scroll();
+    assert!(a.playlist.item_rect(list, 40).is_none());
+
+    begin(&mut a);
+    assert!(a.playlist.scroll() > old_scroll);
+    assert!(a.playlist.item_rect(list, 40).is_some());
+    assert!(a.tag_area().is_some());
+    assert_eq!(a.tag_edit.as_ref().unwrap().field.text(), "Track 40");
+    a.key_down(0x1b, Mods::NONE);
+    fake::with(|h| assert!(h.field_taken.is_none()));
+}
+
 fn folded_album() -> App {
     let mut a = app([true, true, false]);
     fake::with(|h| h.pl_keys = Some(vec!["Album".into(); 3]));

@@ -9,11 +9,13 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 
-- Header dividers resize playlist columns and title drags reorder them. Widths
-  and order persist by stable ID (D-180/D-181). F2 edits the focused cell's raw
-  tag for distinct local targets when the row is visible. Escape, outside presses,
-  blur and a row leaving the view discard the draft (D-246). Unlisted multi-value fields go to Properties. The asynchronous updater
-  checks file permissions and reports failures (D-182 to D-189).
+- Header dividers resize columns and title drags reorder them. Widths and order
+  persist by stable ID (D-180/D-181). F2 reveals the focused track's display row
+  before editing its raw tag.
+  Folded tracks have no display row. Escape, outside presses, blur and a row
+  leaving the view discard the draft (D-246, D-249). Unlisted multi-value fields
+  require Properties. The asynchronous updater checks permissions and reports
+  failures (D-182 to D-189).
 - Grouping supports two levels, custom title-format keys and labels, and folds
   at either level. Rebuilds preserve the viewport and update drop markers.
   Folded headers use cached selection and count as visible for playback follow
@@ -64,19 +66,18 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Verification and budgets
 
-After merging `6b02030`, formatting, release Clippy, 1,465 UI tests, 384 mockup
-tests, all three shim checks, the package and its DLL import check passed.
-All six regressions failed with their fixes reverted. All 298 shots match
-`d714eb1`. Against `6b02030`, 93 match, 195 differ and 10 show grouping states
-present only on this branch. Posted native input exercised F2 on an expanded
-track and then on a folded selection. Both disposable WAVs kept their hashes.
+With main still at `6b02030`, formatting, release Clippy, 1,467 UI tests,
+384 mockup tests, all three shim checks, the package and DLL import check passed.
+Both F2 reveal tests failed with the fix reverted. The folded-track test still
+passed. All 298 shots match `c12127a`. Against `6b02030`, 93 match, 195 differ
+and 10 show grouping states present only on this branch.
 
-On 100,000 tracks, peak warm paint went from 1.89 to 2.28 ms for nested
-grouping and from 2.17 to 2.69 ms for scrollbar interaction. Three native
-starts through first paint took 116.55–136.58 ms before and 113.57–210.18 ms
-after, above the 50 ms target. Stopped private memory was 17.4 MiB in both
-builds, 8.8 and 8.1 MiB above their respective Default UI samples. Stopped and
-minimized samples used 0 ms CPU over 60 seconds. The paused samples each used 63 ms.
+On 100,000 tracks, peak warm paint went from 2.28 to 2.53 ms for nested
+grouping and from 2.69 to 2.10 ms for scrollbar interaction. Three native
+starts through first paint took 129.70–175.95 ms before and 117.14–164.36 ms
+after, above the 50 ms target. Stopped private memory went from 17.6 to
+17.4 MiB. Stopped and minimized samples used 0 ms CPU over 60 seconds.
+Paused CPU went from 0 to 63 ms over 60 seconds.
 
 An off-screen testbed probe recorded 30 seek callbacks and 30 DSP flushes,
 with 20 inter-seek intervals below 250 ms. Every flush began after its paired
