@@ -552,3 +552,52 @@ fn a_pane_click_long_ago_is_not_taken_back_by_a_later_double_click() {
         calls()
     );
 }
+
+#[test]
+fn a_double_click_on_album_art_beside_a_disc_header_opens_the_viewer() {
+    use crate::playlist::{rows::Row, view::Grouping};
+    fake::reset();
+    fake::with(|h| {
+        h.pl = ["First", "Second", "Third"].map(str::to_owned).to_vec();
+        h.pl_selected = vec![false; 3];
+        h.pl_keys = Some(vec!["Album".into(); 3]);
+        h.pl_group_keys.insert(
+            Grouping::AlbumDisc
+                .sub_script()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .into(),
+            ["1", "2", "2"].map(str::to_owned).to_vec(),
+        );
+        h.art.insert(0, fixtures::RGB.to_vec());
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    a.set_grouping(Grouping::AlbumDisc);
+    a.event(host::EV_ART, 0.0);
+    let r = a.playlist_rect().unwrap();
+    let x = (r.x + 4.0 + a.playlist.art_side() / 2.0) as i32;
+    let y = (r.y.ceil() as i32..r.bottom() as i32)
+        .find(|&y| {
+            a.playlist.row_kind_at(r, x as f32, y as f32) == Some(Row::Sub(1))
+                && a.playlist.cover_at(r, x as f32, y as f32) == Some(0)
+        })
+        .expect("the album art overlaps the second disc header");
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.double_click(x, y);
+    a.mouse_up(x, y);
+    a.apply_actions();
+    let c = calls();
+    assert!(c.contains(&"art_view_item 0 0".to_string()), "{c:?}");
+    assert!(
+        !c.iter()
+            .any(|s| s.starts_with("pl_play") || s.starts_with("pl_select")),
+        "{c:?}"
+    );
+    let x = r.right() as i32 - 80;
+    a.double_click(x, y);
+    a.mouse_up(x, y);
+    a.apply_actions();
+    assert!(calls().contains(&"pl_play 1".to_string()));
+}

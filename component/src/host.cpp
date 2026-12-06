@@ -56,6 +56,8 @@ static cfg_string g_cfg_columns(guid_cfg_columns, "");
 // where the two are held together.
 static_assert(k_row_scripts_max == MDP_ROW_SCRIPTS_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_cell_max == MDP_CELL_MAX, "pure.h and mdplay_abi.h disagree");
+static_assert(k_group_sep == MDP_GROUP_SEP && k_group_blank == MDP_GROUP_BLANK && k_group_sub_only == MDP_GROUP_SUB_ONLY
+	&& k_group_sub_blank == MDP_GROUP_SUB_BLANK, "pure.h and mdplay_abi.h disagree");
 static_assert(k_ctx_rows_max == MDP_CTX_ROWS_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_ctx_depth_max == MDP_CTX_DEPTH_MAX, "pure.h and mdplay_abi.h disagree");
 static_assert(k_ctx_label_max == MDP_CTX_LABEL_MAX, "pure.h and mdplay_abi.h disagree");
@@ -115,7 +117,7 @@ struct groups_t {
 	std::string script;                          // the script the state below is for
 	group_fsm fsm;                               // gen, state, dirty
 	std::vector<int32_t> starts;                 // ascending; starts[0] == 0 when ready and non-empty
-	std::vector<uint8_t> blank;                  // one per start: 1 where the key is empty (D-060)
+	std::vector<uint8_t> blank;                  // one per start: pure.h's k_group_* bits (D-060, D-190)
 	std::shared_ptr<abort_callback_impl> abort;  // the running build's, if any
 	t_size playlist = pfc::infinite_size;        // the playlist those starts describe
 	t_size count = 0;                            // its item count when the build began
@@ -225,11 +227,16 @@ static void group_key(const playable_location& loc, const file_info& info,
 // reads each item's own info reference, which is never null. Infos arrive in any order, so every
 // callback writes the index it was given. A record whose info is not loaded yet is formatted against
 // empty info and regroups when the info read's on_items_modified arrives. queryMulti_ delivers its
-// callbacks on the calling thread, so one compiled script is never run from two threads at once (the
-// parallel query would do that, and run_hook's thread safety is not documented); nothing may escape
-// a callback (rule 10), and in the worker an abort is noticed at once.
-static bool keys_for(metadb_handle_list_cref items, const titleformat_object::ptr& obj, bool batch,
-	abort_callback& abort, uint64_t* keys) {
+// callbacks on the calling thread, so each build can reuse its scratch buffers. The compiled object
+// can also run on the UI thread. The SDK's sort_by_format_get_order_v3 shares its compiled object
+// across parallel formatters too. Nothing may escape a callback (rule 10), and the worker notices
+// an abort at once.
+// `obj2` and `keys2`, when given, are the subgroup script and its keys (D-190): the same info read
+// formats both, so a second level costs one more script run per item and no second query.
+static bool keys_for(metadb_handle_list_cref items, const titleformat_object::ptr& obj,
+	const titleformat_object::ptr& obj2, bool batch, abort_callback& abort, uint64_t* keys,
+	uint64_t* keys2) {
+	const bool two = keys2 && obj2.is_valid();
 	const size_t n = items.get_count();
 	std::atomic<bool> failed{ false };
 	file_info_impl empty;
@@ -252,6 +259,10 @@ static bool keys_for(metadb_handle_list_cref items, const titleformat_object::pt
 					pfc::string8 text;
 					group_key(h->get_location(), *info, obj, text);
 					keys[base + idx] = group_key_value(text.c_str(), strlen(text.c_str()));
+					if (two) {
+						group_key(h->get_location(), *info, obj2, text);
+						keys2[base + idx] = group_key_value(text.c_str(), strlen(text.c_str()));
+					}
 				} catch (...) {
 					failed.store(true, std::memory_order_relaxed);
 				}
@@ -266,6 +277,10 @@ static bool keys_for(metadb_handle_list_cref items, const titleformat_object::pt
 			metadb_info_container::ptr info = h->get_info_ref();
 			group_key(h->get_location(), info->info(), obj, out);
 			keys[i] = group_key_value(out.c_str(), strlen(out.c_str()));
+			if (two) {
+				group_key(h->get_location(), info->info(), obj2, out);
+				keys2[i] = group_key_value(out.c_str(), strlen(out.c_str()));
+			}
 		}
 	}
 	return true;
@@ -365,17 +380,18 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 // would end foobar2000: every path stays inside try/catch. It never touches g_groups or g_tf_cache;
 // its own references keep the snapshot and the compiled script alive.
 static void groups_worker(std::shared_ptr<metadb_handle_list> items, titleformat_object::ptr obj,
-	std::shared_ptr<abort_callback_impl> abort, uint32_t gen, bool batch, bool first,
+	titleformat_object::ptr obj2, bool has_sub, std::shared_ptr<abort_callback_impl> abort, uint32_t gen, bool batch, bool first,
 	std::chrono::steady_clock::time_point t0) {
 	const size_t n = items->get_count();
 	try {
 		std::vector<uint64_t> keys(n, 0);
-		const bool ok = keys_for(*items, obj, batch, *abort, keys.data());
+		std::vector<uint64_t> keys2(has_sub ? n : 0, k_blank_key);
+		uint64_t* sub = has_sub ? keys2.data() : nullptr;
+		const bool ok = keys_for(*items, obj, obj2, batch, *abort, keys.data(), sub);
 		std::shared_ptr<group_result> res;
 		if (ok) {
 			res = std::make_shared<group_result>();
-			group_starts(keys.data(), n, res->starts);
-			group_blanks(keys.data(), n, res->starts, res->blank);
+			group_levels(keys.data(), sub, n, res->starts, res->blank);
 		}
 		fb2k::inMainThread([abort, gen, res, ok, n, batch, first, t0] {
 			try { groups_complete(abort, gen, res, ok, n, true, batch, first, t0); } catch (...) {}
@@ -708,11 +724,21 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, uint8_t* blank, 
 			g_groups.count = 0;
 			return 0;
 		}
-		auto obj = tf_cached(script);
+		// The group script, then after k_group_sep the subgroup script when there is one (D-190). A
+		// subgroup script that is empty or does not compile is no second level, not no groups.
+		const char* sep = strchr(script, k_group_sep);
+		const std::string top = sep ? std::string(script, sep) : std::string(script);
+		if (top.empty()) {
+			groups_fail();
+			return -1;
+		}
+		auto obj = tf_cached(top.c_str());
 		if (!obj.is_valid()) {
 			groups_fail();
 			return -1;
 		}
+		titleformat_object::ptr obj2;
+		if (sep && sep[1]) obj2 = tf_cached(sep + 1);
 
 		const auto t0 = std::chrono::steady_clock::now();
 		const bool batch = metadb_v2::tryGet().is_valid();
@@ -729,13 +755,14 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, uint8_t* blank, 
 			g_groups.count = count;
 			const uint32_t gen = g_groups.fsm.begin(false);
 			std::vector<uint64_t> keys(count, 0);
-			if (!keys_for(items, obj, batch, fb2k::noAbort, keys.data())) {
+			std::vector<uint64_t> keys2(sep ? count : 0, k_blank_key);
+			uint64_t* sub = sep ? keys2.data() : nullptr;
+			if (!keys_for(items, obj, obj2, batch, fb2k::noAbort, keys.data(), sub)) {
 				groups_fail();
 				return -1;
 			}
 			group_result res;
-			group_starts(keys.data(), count, res.starts);
-			group_blanks(keys.data(), count, res.starts, res.blank);
+			group_levels(keys.data(), sub, count, res.starts, res.blank);
 			// The pass finishes through the same state machine a worker's does, so an info-only change
 			// raised while it ran is not lost: that leaves the state stale and the next ask rebuilds.
 			// The map is the playlist's own either way, so it is answered now in both cases.
@@ -761,8 +788,8 @@ int32_t mdp_host_pl_groups(const char* script, int32_t* starts, uint8_t* blank, 
 		g_groups.abort = abort;
 		try {
 			fb2k::splitTask(pfc::thread::argWinPriority(THREAD_PRIORITY_BELOW_NORMAL),
-				[snapshot, obj, abort, gen, batch, first, t0] {
-					groups_worker(snapshot, obj, abort, gen, batch, first, t0);
+				[snapshot, obj, obj2, has_sub = sep != nullptr, abort, gen, batch, first, t0] {
+					groups_worker(snapshot, obj, obj2, has_sub, abort, gen, batch, first, t0);
 				});
 		} catch (...) {
 			groups_fail();
@@ -814,6 +841,24 @@ int32_t mdp_host_pl_selection(int32_t first, uint8_t* buf, int32_t cap, uint8_t*
 	for (int32_t i = 0; i < cap; i++) {
 		t_size item = (t_size)first + (t_size)i;
 		buf[i] = item < n && pm->playlist_is_item_selected(pl, item) ? 1 : 0;
+	}
+	return (int32_t)n;
+MDP_CATCH(-1)
+}
+int32_t mdp_host_pl_selection_mask(uint64_t* words, int32_t cap) { MDP_TRY
+	if (!words || cap < 0) return -1;
+	auto pm = playlist_manager::get();
+	const t_size pl = pm->get_active_playlist();
+	if (pl == pfc::infinite_size) return 0;
+	const t_size n = pm->playlist_get_item_count(pl);
+	if (n > INT32_MAX) return -1;
+	const t_size required = (n + 63) / 64;
+	if (required > (t_size)cap) return (int32_t)n;
+	bit_array_bittable mask(n);
+	pm->playlist_get_selection_mask(pl, mask);
+	std::fill_n(words, required, uint64_t{0});
+	for (t_size i = mask.find_first(true, 0, n); i < n; i = mask.find_next(true, i, n)) {
+		words[i / 64] |= uint64_t{1} << (i % 64);
 	}
 	return (int32_t)n;
 MDP_CATCH(-1)

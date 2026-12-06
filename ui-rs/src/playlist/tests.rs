@@ -794,7 +794,13 @@ fn a_grouped_view_formats_only_the_items_and_headers_on_screen() {
     // seven-row step, and the window's own are the last asked.
     let (first, shown) = pl.window(rect());
     let (_, groups) = pl.contents(first, shown);
-    let last: Vec<String> = groups.map(|g| format!("pl_gtext {}", g * 10)).collect();
+    let last: Vec<String> = groups
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Header(g) => Some(format!("pl_gtext {}", g * 10)),
+            _ => None,
+        })
+        .collect();
     let asked = calls_of("pl_gtext");
     assert!(asked.len() <= 20 * 2, "{asked:?}");
     assert!(asked.ends_with(&last), "{asked:?} ends with {last:?}");
@@ -833,24 +839,21 @@ fn pending_groups_draw_flat_and_ask_nothing_until_the_event() {
 }
 
 #[test]
-fn pending_groups_keep_the_old_headers_while_the_count_is_unchanged() {
+fn pending_groups_hide_the_old_headers_even_when_the_count_is_unchanged() {
     items(30);
     group_keys(10);
     let mut pl = Playlist::default();
     pl.load(Some(rect()));
     assert_eq!(pl.rows(), 33);
-    let before: Vec<Option<Row>> = (0..33).map(|r| pl.map().row(r)).collect();
     pl.invalidate();
     fake::with(|h| {
         h.pl_groups_pending = true;
         h.calls.clear();
     });
     pl.load(Some(rect()));
-    assert_eq!(pl.rows(), 33, "the headers stay");
-    let after: Vec<Option<Row>> = (0..33).map(|r| pl.map().row(r)).collect();
-    assert_eq!(before, after);
-    assert_eq!(calls_of("pl_gtext"), ["pl_gtext 0", "pl_gtext 10"]);
-    assert_eq!(pl.head(0), "Album 0");
+    assert_eq!(pl.rows(), 30, "the old header ranges are unavailable");
+    assert_eq!(pl.map().row(0), Some(Row::Item(0)));
+    assert!(calls_of("pl_gtext").is_empty());
 }
 
 #[test]
@@ -2065,11 +2068,26 @@ fn a_new_grouping_asks_for_its_own_key_and_drops_the_old_headers() {
 
 #[test]
 fn every_grouping_but_none_has_a_key_and_no_part_formats_a_question_mark() {
+    // Every preset's key, and the subgroup's where it has two levels (D-190). `Custom` has no
+    // script of its own: its scripts are the owner's (D-191).
+    let mut scripts = Vec::new();
     for g in view::Grouping::ALL {
         let Some(s) = g.script() else {
-            assert_eq!(g, view::Grouping::None);
+            assert!(
+                matches!(g, view::Grouping::None | view::Grouping::Custom),
+                "{g:?}"
+            );
+            assert!(g.sub_script().is_none(), "{g:?}");
             continue;
         };
+        scripts.push((g, s));
+        scripts.extend(g.sub_script().map(|s| (g, s)));
+    }
+    assert!(
+        scripts.len() > view::Grouping::ALL.len() - 2,
+        "two presets have a second level"
+    );
+    for (g, s) in scripts {
         let s = s.to_str().expect("ASCII");
         // foobar2000 reads `//` as the start of a comment: a `file://` or `://` in a script cut it
         // off and every key formatted empty (seen in the testbed, D-059).
@@ -2230,20 +2248,20 @@ fn a_changed_grouping_still_building_draws_flat_not_the_old_headers() {
     pl.load(Some(rect()));
     assert_eq!(pl.rows(), 6, "flat until they arrive");
     assert!(pl.groups_pending());
-    // An info-only change while the same grouping builds keeps the rows as they are (D-018).
+    // An info-only change can change the runs even when the grouping script stays the same.
     fake::with(|h| h.pl_groups_pending = false);
     pl.groups_changed();
     pl.load(Some(rect()));
     assert!(pl.rows() > 6, "the new groups");
     fake::with(|h| h.pl_groups_pending = true);
-    pl.groups_changed();
-    let before = pl.rows();
+    pl.invalidate();
     pl.load(Some(rect()));
-    assert_eq!(
-        pl.rows(),
-        before,
-        "the same key's map is kept while it rebuilds"
-    );
+    assert_eq!(pl.rows(), 6, "the metadata rebuild also shows flat tracks");
+    assert!(pl.groups_pending());
+    fake::with(|h| h.pl_groups_pending = false);
+    pl.groups_changed();
+    pl.load(Some(rect()));
+    assert!(pl.rows() > 6, "the rebuilt headers are back");
 }
 
 #[test]

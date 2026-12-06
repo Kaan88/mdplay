@@ -56,6 +56,98 @@ fn with_draft() -> App {
     a
 }
 
+fn scrolled_flat_playlist(focus: i32) -> App {
+    let mut a = app([true, false, false]);
+    fake::with(|h| {
+        h.pl = (0..64).map(|i| format!("Track {i}")).collect();
+        h.pl_selected = vec![false; h.pl.len()];
+        h.pl_focus = focus;
+        h.fields.insert("title".into(), h.pl.clone());
+    });
+    a.set_grouping(crate::playlist::view::Grouping::None);
+    a.event(host::EV_PLAYLIST, 0.0);
+    let list = a.playlist_rect().unwrap();
+    assert!(a.playlist.scroll_by(0.3, list));
+    a.refresh();
+    a
+}
+
+#[test]
+fn f2_reveals_a_partly_visible_focused_track_and_opens_its_editor() {
+    let mut a = scrolled_flat_playlist(0);
+    let list = a.playlist_rect().unwrap();
+    assert_eq!(a.playlist.row_at(list, list.cx(), list.y + 1.0), Some(0));
+    assert!(a.playlist.item_rect(list, 0).is_none());
+
+    begin(&mut a);
+    assert!(a.playlist.item_rect(list, 0).is_some());
+    assert!(a.tag_area().is_some());
+    assert_eq!(a.tag_edit.as_ref().unwrap().field.text(), "Track 0");
+    a.key_down(0x1b, Mods::NONE);
+    fake::with(|h| assert!(h.field_taken.is_none()));
+}
+
+#[test]
+fn f2_scrolls_to_an_offscreen_focused_track_and_opens_its_editor() {
+    let mut a = scrolled_flat_playlist(40);
+    let list = a.playlist_rect().unwrap();
+    let old_scroll = a.playlist.scroll();
+    assert!(a.playlist.item_rect(list, 40).is_none());
+
+    begin(&mut a);
+    assert!(a.playlist.scroll() > old_scroll);
+    assert!(a.playlist.item_rect(list, 40).is_some());
+    assert!(a.tag_area().is_some());
+    assert_eq!(a.tag_edit.as_ref().unwrap().field.text(), "Track 40");
+    a.key_down(0x1b, Mods::NONE);
+    fake::with(|h| assert!(h.field_taken.is_none()));
+}
+
+fn folded_album() -> App {
+    let mut a = app([true, true, false]);
+    fake::with(|h| h.pl_keys = Some(vec!["Album".into(); 3]));
+    a.event(host::EV_PLAYLIST, 0.0);
+    let list = a.playlist_rect().unwrap();
+    let (x, y) = ((list.x + 10.0) as i32, (list.y + 10.0) as i32);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    assert!(a.playlist.item_rect(list, 0).is_none());
+    a
+}
+
+#[test]
+fn f2_consumes_the_key_without_capturing_tracks_behind_a_fold() {
+    let mut a = folded_album();
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert!(a.tag_edit.is_none());
+    fake::with(|h| assert!(h.field_taken.is_none()));
+    a.char_in('x');
+    a.key_down(0x0d, Mods::NONE);
+    no_write(&mut a);
+}
+
+#[test]
+fn a_returning_fold_cancels_the_draft_opened_on_its_temporary_flat_row() {
+    let mut a = folded_album();
+    fake::with(|h| h.pl_groups_pending = true);
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    begin(&mut a);
+    draft(&mut a, "discard");
+
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert!(
+        a.playlist
+            .item_rect(a.playlist_rect().unwrap(), 0)
+            .is_none()
+    );
+    assert!(a.tag_edit.is_none());
+    fake::with(|h| assert!(h.field_taken.is_none()));
+    a.char_in('x');
+    a.key_down(0x0d, Mods::NONE);
+    no_write(&mut a);
+}
+
 #[test]
 fn a_field_that_needs_properties_has_a_specific_note_at_open_and_submit() {
     let mut a = app([true, true, false]);
@@ -115,6 +207,29 @@ fn scrolling_the_playlist_discards_the_tag_draft() {
     let mut a = with_draft();
     a.wheel(600, 220, -1.0);
     no_write(&mut a);
+}
+
+#[test]
+fn side_button_closes_the_inline_edit_menu_and_a_form_releases_the_tag_draft() {
+    for custom in [false, true] {
+        let mut a = with_draft();
+        a.paint();
+        let field = a.tag_area().unwrap().frame();
+        let (x, y) = (field.cx() as i32, field.cy() as i32);
+        a.right_down(x, y);
+        assert!(a.tag_menu_open());
+        assert!(a.other_button_down(x, y));
+        assert!(!a.tag_menu_open());
+        assert!(a.tag_edit.is_some());
+
+        if custom {
+            a.set_grouping(crate::playlist::view::Grouping::Custom);
+        } else {
+            a.open_look();
+        }
+        assert!(a.modal_form_open());
+        no_write(&mut a);
+    }
 }
 
 #[test]

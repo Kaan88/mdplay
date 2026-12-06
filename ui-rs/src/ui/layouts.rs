@@ -680,8 +680,8 @@ impl App {
         true
     }
 
-    /// A middle press: it closes the field's edit menu, as a press of another button does.
-    pub(super) fn name_middle_press(&mut self, x: f32, y: f32) -> bool {
+    /// A middle or side button press closes the field's edit menu.
+    pub(super) fn name_other_press(&mut self, x: f32, y: f32) -> bool {
         let Some(f) = self.lays.field.as_mut() else {
             return false;
         };

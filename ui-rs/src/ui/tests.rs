@@ -4034,10 +4034,10 @@ fn look_and_its_picker_block_hover_on_resize_and_closing_look_reconciles_it() {
         "resize can't hit-test behind the picker"
     );
     assert!(a.key_down(VK_ESCAPE, Mods::NONE));
-    assert!(a.look_open() && !a.look_colour_open());
+    assert!(a.modal_form_open() && !a.look_colour_open());
     assert!(full_chips(&a).is_empty());
     assert!(a.key_down(VK_ESCAPE, Mods::NONE));
-    assert!(!a.look_open());
+    assert!(!a.modal_form_open());
     assert_eq!(
         full_chips(&a),
         ["Playlist"],
@@ -4354,14 +4354,14 @@ fn a_stored_look_is_read_at_start() {
 fn look_in_the_menu_opens_the_dialog_and_it_takes_every_key() {
     let mut a = app();
     a.choose(Choice::Look);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
     let before = a.playlist.focus();
     assert!(a.key_down(VK_DOWN, Mods::NONE), "the dialog had the key");
     assert!(a.char_in('x'));
     assert!(actions(&mut a).is_empty(), "nothing reached foobar2000");
     assert_eq!(a.playlist.focus(), before);
     a.key_down(VK_ESCAPE, Mods::NONE);
-    assert!(!a.look_open(), "Escape closed it");
+    assert!(!a.modal_form_open(), "Escape closed it");
     assert!(!a.key_down(VK_DOWN, Mods::NONE), "closed, it takes no key");
 }
 
@@ -4502,7 +4502,7 @@ fn a_right_click_under_the_look_dialog_selects_and_opens_nothing() {
         "nothing selected, nothing opened"
     );
     assert!(a.ctx.is_none());
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -4529,7 +4529,7 @@ fn the_look_dialog_lets_the_systems_own_keys_through() {
         ..Mods::NONE
     };
     assert!(a.key_down(0x33, altgr));
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -4604,7 +4604,7 @@ fn a_double_click_that_closes_the_look_dialog_does_not_reach_the_row_under_it() 
     let row = a.playlist.item_rect(r, 2).expect("the row");
     let (px, py) = ((r.right() - 10.0) as i32, row.cy() as i32);
     a.mouse_down(px, py);
-    assert!(!a.look_open(), "a press on the backdrop closed it");
+    assert!(!a.modal_form_open(), "a press on the backdrop closed it");
     a.mouse_up(px, py);
     a.double_click(px, py);
     a.mouse_up(px, py);
@@ -5550,7 +5550,10 @@ fn clicking_cancel_discards_the_draft_and_keeps_the_dialog_open() {
     assert_eq!(a.look.custom, before, "the colour came back");
     assert_eq!(saved_custom(), before, "the saved colour didn't change");
     assert_eq!(look_writes(), 0);
-    assert!(a.look_open(), "Cancel closed the picker, not the dialog");
+    assert!(
+        a.modal_form_open(),
+        "Cancel closed the picker, not the dialog"
+    );
 }
 
 #[test]
@@ -5563,7 +5566,10 @@ fn a_press_outside_the_picker_applies_the_draft_and_is_consumed() {
     let preview = picked_preview(&mut a);
     click(&mut a, 4.0, 4.0);
     assert!(!a.look_colour_open());
-    assert!(a.look_open(), "the outside press must not close the form");
+    assert!(
+        a.modal_form_open(),
+        "the outside press must not close the form"
+    );
     assert!(
         a.closing_click,
         "its release or second click must not reach the form"
@@ -5666,7 +5672,7 @@ fn the_look_rows_edit_menu_takes_input_and_select_all_targets_the_row() {
     assert!(a.look_text_menu.is_some());
     a.char_in('x');
     a.key_down(0x1B, Mods::NONE);
-    assert!(a.look_open() && a.look_text_menu.is_none());
+    assert!(a.modal_form_open() && a.look_text_menu.is_none());
     assert!(a.key_down(0x5D, Mods::NONE));
     assert!(
         a.look_text_menu.is_some(),
@@ -5963,7 +5969,7 @@ fn escape_from_a_picker_opened_on_text_that_is_no_colour_keeps_the_colour() {
         a.look_form.as_ref().unwrap().value(crate::look::ID_CUSTOM),
         Some(Value::Text("#12".into()))
     );
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -6028,7 +6034,7 @@ fn enter_on_the_focused_custom_accent_opens_the_picker() {
         Some(crate::look::ID_CUSTOM),
         "Enter opened the picker"
     );
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -6056,7 +6062,7 @@ fn a_lost_button_during_a_picker_drag_keeps_the_colour_and_ends_the_drag() {
     // A later move that still says the button is down does not take the square again.
     a.mouse_move_mods(px + 40, py, true, Mods::NONE);
     assert_eq!(picked_preview(&mut a), dragged, "the drag is over");
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -6240,7 +6246,7 @@ fn the_dialogs_open_and_save_buttons_ask_for_a_look_file_and_leave_the_dialog_op
     assert_eq!(actions(&mut a), vec!["LookFile(false)"]);
     a.look_outcome(Outcome::Action(crate::look::ID_SAVE_FILE));
     assert_eq!(actions(&mut a), vec!["LookFile(true)"]);
-    assert!(a.look_open());
+    assert!(a.modal_form_open());
 }
 
 #[test]
@@ -7898,4 +7904,370 @@ fn look_uses_the_form_edit_labels_for_the_row_and_picker_hex() {
     let hex = a.look_form.as_ref().unwrap().picker_layout().unwrap().hex;
     a.right_down(hex.cx() as i32, hex.cy() as i32);
     check(&a);
+}
+
+#[test]
+fn an_other_button_closes_the_look_edit_menu_and_keeps_the_form_open() {
+    let mut a = app();
+    a.open_look();
+    a.paint();
+    let (x, _, y) = custom_field_points(&a);
+    a.right_down(x as i32, y as i32);
+    assert!(a.look_text_menu.is_some());
+    assert!(a.other_button_down(x as i32, y as i32));
+    assert!(a.look_text_menu.is_none());
+    assert!(a.look_form.is_some());
+}
+
+#[test]
+fn a_structural_playlist_event_cannot_select_or_delete_through_stale_headers() {
+    for switch in [false, true] {
+        let mut a = app();
+        grouped_playlist(6, 3);
+        a.refresh();
+        let r = playlist_area(&a);
+        let (x, y) = row_point(&a, 0);
+        assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 3)));
+
+        fake::with(|h| {
+            h.pl.reverse();
+            h.pl_keys = Some(
+                ["New", "Other", "Other", "Other", "Other", "Other"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            );
+            h.pl_groups_pending = true;
+            if switch {
+                h.pls_active = 1;
+            }
+        });
+        a.event(host::EV_PLAYLIST, 0.0);
+        assert!(a.playlist.groups_pending());
+        click(&mut a, x as f32, y as f32);
+        assert_eq!(
+            queued(&a),
+            ["PlSelect(0)"],
+            "the pending view acts on a flat row"
+        );
+        apply(&mut a);
+        assert!(
+            a.key_down(0x2e, Mods::NONE) || host::key(0x2e) || a.key_unclaimed(0x2e, Mods::NONE)
+        );
+        apply(&mut a);
+        assert_eq!(
+            fake::with(|h| h.pl.len()),
+            5,
+            "Delete removed only the single clicked track"
+        );
+
+        fake::with(|h| h.pl_groups_pending = false);
+        a.event(host::EV_GROUPS, 0.0);
+        assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 5)));
+    }
+}
+
+#[test]
+fn an_album_retag_hides_stale_header_ranges_until_the_rebuild_finishes() {
+    let mut a = app();
+    grouped_playlist(3, 3);
+    a.refresh();
+    let r = playlist_area(&a);
+    let (x, y) = row_point(&a, 0);
+    assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 3)));
+
+    fake::with(|h| {
+        h.pl_keys = Some(["Solo", "Album", "Album"].map(str::to_owned).to_vec());
+        h.pl_groups_pending = true;
+    });
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    click(&mut a, x as f32, y as f32);
+    assert_eq!(queued(&a), ["PlSelect(0)"]);
+    apply(&mut a);
+
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 1)));
+}
+
+#[test]
+fn a_reorder_below_the_view_keeps_the_top_track_when_headers_return() {
+    for (track, line) in [(0, 1.25), (16, 19.25)] {
+        let mut a = app();
+        grouped_playlist(160, 8);
+        a.refresh();
+        let r = playlist_area(&a);
+        a.playlist.scroll_by(line, r);
+        let (x, _) = row_point(&a, 0);
+        let top = |a: &App| a.playlist.row_at(r, x as f32, r.y + 1.0);
+        let scroll = a.playlist.scroll();
+        assert_eq!(top(&a), Some(track));
+
+        fake::with(|h| {
+            h.pl.swap(105, 121);
+            h.pl_keys.as_mut().unwrap().swap(105, 121);
+            h.pl_groups_pending = true;
+        });
+        a.event(host::EV_PLAYLIST, 0.0);
+        assert_eq!(top(&a), Some(track));
+        fake::with(|h| h.pl_groups_pending = false);
+        a.event(host::EV_GROUPS, 0.0);
+        assert_eq!(top(&a), Some(track));
+        assert_eq!(a.playlist.scroll(), scroll);
+    }
+}
+
+#[test]
+fn a_metadata_rebuild_keeps_the_top_track_when_identical_headers_return() {
+    let mut a = app();
+    grouped_playlist(160, 8);
+    a.refresh();
+    let r = playlist_area(&a);
+    a.playlist.scroll_by(19.25, r);
+    let scroll = a.playlist.scroll();
+    let x = r.cx();
+    assert_eq!(a.playlist.row_at(r, x, r.y + 1.0), Some(16));
+
+    fake::with(|h| h.pl_groups_pending = true);
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    assert_eq!(a.playlist.row_at(r, x, r.y + 1.0), Some(16));
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert_eq!(a.playlist.row_at(r, x, r.y + 1.0), Some(16));
+    assert_eq!(a.playlist.scroll(), scroll);
+}
+
+#[test]
+fn clamping_the_temporary_flat_view_does_not_move_the_grouped_view_at_the_bottom() {
+    let mut a = app();
+    grouped_playlist(160, 8);
+    a.refresh();
+    let r = playlist_area(&a);
+    a.playlist.scroll_by(10_000.0, r);
+    let original = a.playlist.scroll();
+    let flat_max = playlist::max_scroll(160, r);
+    assert!(original > flat_max);
+
+    fake::with(|h| {
+        h.pl.swap(1, 2);
+        h.pl_groups_pending = true;
+    });
+    a.event(host::EV_PLAYLIST, 0.0);
+    assert_eq!(a.playlist.scroll(), flat_max);
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert_eq!(a.playlist.scroll(), original);
+}
+
+#[test]
+fn keyboard_folding_keeps_its_header_in_view_after_each_toggle() {
+    let mut a = app();
+    grouped_playlist(160, 40);
+    a.refresh();
+    let r = playlist_area(&a);
+    assert!(a.playlist.scroll_by(20.0, r));
+    let (x, y) = row_point(&a, 0);
+    click(&mut a, x as f32, y as f32);
+    apply(&mut a);
+    assert_eq!(focused(), 19);
+
+    for vk in [0x25, 0x27] {
+        assert!(a.key_down(vk, Mods::NONE));
+        assert_eq!(a.playlist.header_at(r, x as f32, y as f32), Some((0, 40)));
+        assert!(a.playlist.scroll_by(20.0, r));
+    }
+    assert_eq!(focused(), 19);
+}
+
+fn fold_album_by_click(app: &mut App, g: usize) {
+    use crate::playlist::rows::Row;
+    let r = playlist_area(app);
+    let x = r.x + 10.0;
+    let y = (0..playlist::page(r))
+        .map(|row| r.y + (row as f32 + 0.5) * playlist::ROW_H)
+        .find(|&y| app.playlist.row_kind_at(r, x, y) == Some(Row::Header(g)))
+        .expect("the album header is in view");
+    click(app, x, y);
+}
+
+#[test]
+fn keyboard_moves_and_pages_between_headers_when_every_album_is_closed() {
+    let mut a = app();
+    grouped_playlist(40, 4);
+    a.refresh();
+    for g in 0..10 {
+        fold_album_by_click(&mut a, g);
+    }
+    assert_eq!(a.playlist.rows(), 10);
+    for (key, item) in [
+        (VK_END, 36),
+        (VK_UP, 32),
+        (VK_HOME, 0),
+        (VK_DOWN, 4),
+        (VK_NEXT, 36),
+        (VK_PRIOR, 0),
+    ] {
+        assert!(a.key_down(key, Mods::NONE));
+        apply(&mut a);
+        assert_eq!(focused(), item as i32, "key {key:#x}");
+        assert_eq!(selected_items(), [item]);
+        assert_eq!(a.playlist.rows(), 10, "key {key:#x} opened a fold");
+    }
+}
+
+#[test]
+fn up_and_down_step_over_hidden_tracks_and_stop_once_at_their_header() {
+    let mut a = app();
+    grouped_playlist(12, 4);
+    a.refresh();
+    fold_album_by_click(&mut a, 1);
+    let r = playlist_area(&a);
+    let preceding = a.playlist.item_rect(r, 3).unwrap();
+    click(&mut a, preceding.cx(), preceding.cy());
+    apply(&mut a);
+    for (key, item) in [(VK_DOWN, 4), (VK_DOWN, 8), (VK_UP, 4), (VK_UP, 3)] {
+        assert!(a.key_down(key, Mods::NONE));
+        apply(&mut a);
+        assert_eq!(focused(), item);
+        assert!(a.playlist.item_rect(r, 5).is_none());
+    }
+}
+
+#[test]
+fn playback_follow_keeps_the_fold_closed_until_show_now_playing() {
+    let mut a = app();
+    grouped_playlist(12, 4);
+    a.refresh();
+    fold_album_by_click(&mut a, 1);
+    let r = playlist_area(&a);
+    fake::with(|h| {
+        h.cursor_follows = true;
+        h.pl_playing = 5;
+    });
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(a.playlist.item_rect(r, 5).is_none());
+    a.show_now_playing();
+    apply(&mut a);
+    assert!(a.playlist.item_rect(r, 5).is_some());
+}
+
+#[test]
+fn playback_follow_continues_from_a_visible_folded_header() {
+    let mut a = app();
+    grouped_playlist(160, 40);
+    a.refresh();
+    fold_album_by_click(&mut a, 0);
+    let r = playlist_area(&a);
+    fake::with(|h| h.pl_playing = 5);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(a.playlist.item_rect(r, 5).is_none());
+    assert!(a.playlist.item_rect(r, 79).is_none());
+
+    fake::with(|h| h.pl_playing = 79);
+    a.event(host::EV_NEW_TRACK, 0.0);
+    assert!(a.playlist.item_rect(r, 79).is_some());
+    assert!(a.playlist.item_rect(r, 5).is_none());
+}
+
+#[test]
+fn playback_ticks_reuse_the_selection_snapshot_for_a_50000_track_fold() {
+    let mut a = app();
+    grouped_playlist(50_016, 50_000);
+    a.refresh();
+    fold_album_by_click(&mut a, 0);
+    fake::play(0.0, 240.0, false);
+    a.event(host::EV_NEW_TRACK, 0.0);
+
+    fake::with(|h| {
+        h.calls.clear();
+        h.pl_selected[49_999] = true;
+    });
+    a.event(host::EV_SELECTION, 0.0);
+    assert_eq!(calls_of("pl_sel_mask"), ["pl_sel_mask"]);
+    assert!(!calls_of("pl_sel ").contains(&"pl_sel 0 50000".to_owned()));
+
+    fake::with(|h| h.calls.clear());
+    for t in 1..=3 {
+        fake::play(f64::from(t), 240.0, false);
+        a.event(host::EV_TIME, f64::from(t));
+    }
+    assert!(calls_of("pl_sel_mask").is_empty());
+    assert!(!calls_of("pl_sel ").contains(&"pl_sel 0 50000".to_owned()));
+}
+
+#[test]
+fn the_next_reload_retries_a_failed_selection_snapshot_for_a_folded_header() {
+    let mut a = app();
+    grouped_playlist(4, 4);
+    a.refresh();
+    fold_album_by_click(&mut a, 0);
+    fake::with(|h| {
+        h.pl_selected[2] = true;
+        h.pl_focus = 2;
+        h.pl_sel_fails = true;
+        h.calls.clear();
+    });
+    a.event(host::EV_SELECTION, 0.0);
+    assert_eq!(calls_of("pl_sel_mask"), ["pl_sel_mask"]);
+    assert!(!a.playlist.is_sole_selection(2));
+
+    fake::with(|h| h.pl_sel_fails = false);
+    a.event(host::EV_TIME, 1.0);
+    assert_eq!(calls_of("pl_sel_mask"), ["pl_sel_mask", "pl_sel_mask"]);
+    assert!(a.playlist.is_sole_selection(2));
+    a.event(host::EV_TIME, 2.0);
+    assert_eq!(calls_of("pl_sel_mask"), ["pl_sel_mask", "pl_sel_mask"]);
+}
+
+#[test]
+fn repeated_end_leaves_the_sole_selected_folded_stop_alone() {
+    let mut a = app();
+    grouped_playlist(16, 4);
+    a.refresh();
+    for group in 0..4 {
+        fold_album_by_click(&mut a, group);
+    }
+    assert!(a.key_down(0x23, Mods::NONE));
+    apply(&mut a);
+    a.event(host::EV_SELECTION, 0.0);
+    assert_eq!(focused(), 12);
+    assert!(a.key_down(0x23, Mods::NONE));
+    assert!(queued(&a).is_empty());
+
+    fake::with(|h| h.pl_selected[15] = true);
+    a.event(host::EV_SELECTION, 0.0);
+    assert!(a.key_down(0x23, Mods::NONE));
+    assert_eq!(queued(&a), ["PlSelect(12)"]);
+}
+
+#[test]
+fn selection_events_tint_a_collapsed_header_and_delete_removes_its_hidden_track() {
+    let mut a = app();
+    grouped_playlist(12, 4);
+    a.refresh();
+    fold_album_by_click(&mut a, 0);
+    let r = playlist_area(&a);
+    assert!(a.playlist.item_rect(r, 2).is_none());
+    a.paint();
+    let px = |a: &App| {
+        let b = a.bitmap();
+        let i = ((r.y + 5.0) as usize * b.width as usize + (r.right() - 60.0) as usize) * 4;
+        [b.pixels[i], b.pixels[i + 1], b.pixels[i + 2]]
+    };
+    let plain = px(&a);
+    let removed = fake::with(|h| {
+        h.pl_selected[2] = true;
+        h.pl_focus = 4;
+        h.pl[2].clone()
+    });
+    a.event(host::EV_SELECTION, 0.0);
+    a.paint();
+    assert_ne!(
+        px(&a),
+        plain,
+        "the hidden selection must be visible in the header"
+    );
+    assert!(a.key_down(0x2e, Mods::NONE) || host::key(0x2e) || a.key_unclaimed(0x2e, Mods::NONE));
+    apply(&mut a);
+    assert!(!fake::with(|h| h.pl.contains(&removed)));
+    assert_eq!(a.playlist.count(), 11);
 }

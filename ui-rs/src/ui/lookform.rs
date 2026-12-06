@@ -294,6 +294,8 @@ pub(super) fn paint_form(
 impl App {
     /// Opens the dialog, built from the look as it is now.
     pub(super) fn open_look(&mut self) {
+        self.tag_cancel();
+        self.group_form = None;
         self.menu = None;
         self.close_context();
         self.close_edit_menu();
@@ -305,19 +307,23 @@ impl App {
     }
 
     /// Whether the dialog is open (it then has the input).
-    pub fn look_open(&self) -> bool {
-        self.look_form.is_some()
+    pub fn modal_form_open(&self) -> bool {
+        self.look_form.is_some() || self.group_form.is_some()
     }
 
     /// The Look dialog and the command palette take the pointer while they are open: no chip
     /// under them lights (D-055).
     pub(super) fn edit_pointer_modal(&self) -> bool {
-        self.look_form.is_some() || self.palette.is_some()
+        self.modal_form_open() || self.palette.is_some()
     }
 
     /// The pointer moved: a held number's value (its pace following Shift), a text drag in a
     /// row or in the colour picker's hex field (wherever the pointer is), the hover.
     pub(super) fn look_pointer(&mut self, x: f32, y: f32, mods: Mods) {
+        if self.group_form.is_some() {
+            self.group_pointer((x, y));
+            return;
+        }
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         if let Some(menu) = &mut self.look_text_menu {
             self.dirty |= menu.pointer(x, y, now);
@@ -335,6 +341,10 @@ impl App {
     /// Shift, a press in their padding, and count their own clicks (a double click a word, a
     /// triple one everything); every other control answers as `press` does.
     pub(super) fn look_press(&mut self, x: f32, y: f32, mods: Mods, clicks: u8) {
+        if self.group_form.is_some() {
+            self.group_press((x, y), mods, false);
+            return;
+        }
         if let Some(menu) = &mut self.look_text_menu {
             let out = menu.click(x, y);
             self.look_menu_answer(out);
@@ -357,11 +367,16 @@ impl App {
     /// When a text drag held past a field's end scrolls next (a frame, D-043); none while
     /// nothing is held.
     pub(super) fn look_next(&self) -> Option<std::time::Instant> {
-        self.look_form.as_ref()?.text_scroll_deadline()
+        self.group_deadline()
+            .or_else(|| self.look_form.as_ref()?.text_scroll_deadline())
     }
 
     /// A frame came: a text drag held past a field's end scrolls a step when one is due.
     pub(super) fn look_frame(&mut self, now: std::time::Instant) {
+        if self.group_form.is_some() {
+            self.group_tick(now);
+            return;
+        }
         if self
             .look_form
             .as_mut()
@@ -382,7 +397,12 @@ impl App {
     /// A capture change or a move with no button. After an ordinary button-up, the pointer
     /// route kept the click sequence: don't clear it with `Form::cancel`.
     pub(super) fn look_let_go(&mut self) {
-        if self.look_held {
+        if self.look_held
+            || self
+                .group_form
+                .as_ref()
+                .is_some_and(groupform::GroupForm::dragging)
+        {
             self.look_cancel();
         }
     }
@@ -390,6 +410,7 @@ impl App {
     /// Cancel a lost press, or break the click sequence on actual keyboard focus loss or
     /// another button. A dragged value stays where it was; a pressed control does not act.
     pub(super) fn look_cancel(&mut self) {
+        self.group_cancel_press();
         self.look_held = false;
         if let Some(f) = &mut self.look_form {
             let out = f.cancel();
@@ -398,6 +419,10 @@ impl App {
     }
 
     pub(super) fn look_release(&mut self, x: f32, y: f32) {
+        if self.group_form.is_some() {
+            self.group_release((x, y));
+            return;
+        }
         if !std::mem::take(&mut self.look_held) {
             return;
         }
@@ -410,6 +435,10 @@ impl App {
     }
 
     pub(super) fn look_wheel(&mut self, x: f32, y: f32, notches: f32) {
+        if self.group_form.is_some() {
+            self.group_wheel((x, y), -notches * 32.0);
+            return;
+        }
         if let Some(menu) = &mut self.look_text_menu {
             self.dirty |= menu.wheel(x, y, -notches * 32.0);
             return;
@@ -429,6 +458,19 @@ impl App {
     /// what false says; win.rs then gives them to `DefWindowProc`, not to foobar2000.
     pub(super) fn look_key(&mut self, vk: u32, mods: Mods) -> bool {
         const VK_F10: u32 = 0x79;
+        if let Some(form) = &self.group_form {
+            if (mods.alt && !mods.ctrl) || (vk == VK_F10 && !mods.shift && !form.menu_open()) {
+                return false;
+            }
+            let name = if vk == 0x5D {
+                return self.look_keyboard_menu();
+            } else if mods.ctrl && (0x41..=0x5A).contains(&vk) {
+                Some(KeyName::Char(char::from(vk as u8).to_ascii_lowercase()))
+            } else {
+                key_name(vk)
+            };
+            return name.is_none_or(|name| self.group_key(&name, mods));
+        }
         // F10 and Alt chords (not AltGr, which is Ctrl+Alt and types) are the system's: the
         // form never sees them.
         if (vk == VK_F10 && mods.shift || vk == 0x5D)
@@ -479,6 +521,9 @@ impl App {
 
     /// A typed character while the dialog is open: text for its text field.
     pub(super) fn look_char(&mut self, ch: char) -> bool {
+        if self.group_form.is_some() {
+            return self.group_text(ch);
+        }
         let Some(f) = &mut self.look_form else {
             return false;
         };
@@ -493,6 +538,10 @@ impl App {
     }
 
     pub(super) fn look_right_press(&mut self, x: f32, y: f32) {
+        if self.group_form.is_some() {
+            self.group_press((x, y), Mods::NONE, true);
+            return;
+        }
         self.look_close_text_menu();
         self.look_cancel();
         self.look_open_text_menu(Some((x, y)), (x, y));
@@ -503,6 +552,15 @@ impl App {
     }
 
     pub(super) fn look_keyboard_menu(&mut self) -> bool {
+        if self.group_form.is_some() {
+            return self.group_key(
+                &KeyName::F(10),
+                Mods {
+                    shift: true,
+                    ..Mods::NONE
+                },
+            );
+        }
         let Some(f) = &self.look_form else {
             return false;
         };

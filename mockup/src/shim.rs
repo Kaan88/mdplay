@@ -535,6 +535,20 @@ pub unsafe extern "C" fn mdp_host_pl_selection(
     })
 }
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn mdp_host_pl_selection_mask(words: *mut u64, cap: i32) -> i32 {
+    with(|s| {
+        let cap = usize::try_from(cap).unwrap_or(0);
+        if cap >= s.items.len().div_ceil(64) {
+            let mask = unsafe { std::slice::from_raw_parts_mut(words, cap) };
+            mask.fill(0);
+            for (i, &selected) in s.selected.iter().take(s.items.len()).enumerate() {
+                mask[i / 64] |= u64::from(selected) << (i % 64);
+            }
+        }
+        s.items.len() as i32
+    })
+}
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn mdp_host_pl_select(index: i32) {
     with(|s| {
         if let Ok(i) = usize::try_from(index)

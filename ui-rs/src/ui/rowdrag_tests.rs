@@ -309,6 +309,7 @@ fn the_drop_point_in_an_album_view_follows_headers_and_blank_rows() {
                 seen[0] = true;
                 assert_eq!(ins, Insert { to: g * 2, line: r }, "header {g}");
             }
+            Some(Row::Sub(_)) => panic!("the album fixture has only top-level headers"),
             Some(Row::Item(i)) => {
                 assert_eq!(ins, Insert { to: i, line: r });
                 let low = a.playlist.insert_at(v, y + 0.5 * ROW_H).unwrap();
@@ -423,6 +424,27 @@ fn files_dragged_over_the_rows_show_the_marker_where_they_would_land() {
     assert!(!a.files_drag_over(5, 5));
     assert_eq!(a.playlist.insert(), None);
     assert!(a.dirty);
+}
+
+#[test]
+fn regrouping_updates_an_external_drop_marker_under_a_stationary_pointer() {
+    let mut a = drag_app(10);
+    fake::with(|h| h.pl_keys = Some(vec!["Album".into(); 10]));
+    a.event(host::EV_PLAYLIST, 0.0);
+    let (x, y) = at_row(&a, 0, 0.75);
+    assert!(a.files_drag_over(x, y));
+    assert_eq!(a.insert_marker(), Some(Insert { to: 0, line: 0 }));
+
+    fake::with(|h| h.pl_groups_pending = true);
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    assert_eq!(a.insert_marker(), Some(Insert { to: 1, line: 1 }));
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    let marker = a.insert_marker().unwrap();
+    assert_eq!(marker, Insert { to: 0, line: 0 });
+    assert_eq!(a.native_drop_at(x, y), Some(marker.to));
+    a.event(host::EV_GROUPS, 0.0);
+    assert!(a.insert_marker().is_none());
 }
 
 #[test]
@@ -937,4 +959,49 @@ fn a_move_out_the_playlist_refused_is_said_in_the_status_bar() {
     assert_eq!(a.status_text(), pledit::REMOVE_LOCKED);
     a.row_drag_moved_out(host::Edited::Done);
     assert_ne!(a.status_text(), pledit::REMOVE_LOCKED);
+}
+
+#[test]
+fn explorer_can_drop_after_the_last_collapsed_group() {
+    let mut a = drag_app(8);
+    fake::with(|h| h.pl_keys = Some((0..8).map(|i| format!("Album {}", i / 4)).collect()));
+    a.event(host::EV_PLAYLIST, 0.0);
+    let r = rect(&a);
+    let last = (0..a.playlist.rows())
+        .find(|&row| {
+            let (x, y) = at_row(&a, row, 0.5);
+            a.playlist.row_kind_at(r, x as f32, y as f32) == Some(Row::Header(1))
+        })
+        .expect("the last album header");
+    let (_, y) = at_row(&a, last, 0.5);
+    let x = (r.x + 10.0) as i32;
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    assert_eq!(a.playlist.rows(), last + 1);
+
+    for (fraction, to, line) in [(0.25, 4, last), (0.75, 8, last + 1)] {
+        let (x, y) = at_row(&a, last, fraction);
+        assert!(a.files_drag_over(x, y));
+        assert_eq!(a.insert_marker(), Some(Insert { to, line }));
+        assert_eq!(a.native_drop_at(x, y), Some(to));
+        assert!(a.insert_marker().is_none());
+        assert!(a.files_dropped(vec![r"C:\end.flac".into()], x, y));
+        assert_eq!(queued(&a), [format!(r#"PlAdd(["C:\\end.flac"], {to})"#)]);
+        a.pending.clear();
+    }
+}
+
+#[test]
+fn custom_grouping_blocks_explorer_drops_and_their_markers() {
+    let mut a = drag_app(10);
+    let r = rect(&a);
+    let (x, y) = (r.cx() as i32, (r.y + 135.0) as i32);
+    a.set_grouping(crate::playlist::view::Grouping::Custom);
+    assert!(!a.files_drag_over(x, y));
+    assert_eq!(a.native_drop_at(x, y), None);
+    assert!(a.insert_marker().is_none());
+    assert!(!a.files_dropped(vec![r"C:\example.flac".into()], x, y));
+    assert!(a.pending.is_empty());
+    assert!(a.key_down(0x1b, Mods::NONE));
+    assert!(a.files_drag_over(x, y));
 }
