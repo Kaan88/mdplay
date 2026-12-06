@@ -1828,7 +1828,8 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   hit-testing uses the painter's scale and the same snapped device pixels as
   the bars, including at fractional DPI. Spectrogram hover counts columns from
   the last painted pixel before the exclusive right edge and rows from the
-  painted top; its filled-column clip uses that same painter scale.
+  painted top; its filled-column clip uses that same painter scale. Pixels
+  outside the retained picture have no spectrogram hover readout.
 - **The timing log** (`MDPLAY_LOG_TIMING`): the stream's first read; the latency check's line
   (`mdplay: visualizer click at T s shown at position P s: X ms`) for a file of silence with a
   click a second; every 2 s of frames, their intervals' percentiles.

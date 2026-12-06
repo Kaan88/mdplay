@@ -465,89 +465,114 @@ fn hover_matches_every_painted_spectrogram_pixel_across_dpis() {
     use view::View;
     let skin = crate::look::Look::default().skin(None, None);
     let mut gfx = Gfx::new();
-    let rect = Rect::new(0.0, 0.0, 112.0, 100.0);
-    let g = view::geom(rect, 48, settings::Column::None).unwrap();
-    for scale in [1.0, 1.1, 110.0 / 96.0, 1.25, 128.0 / 96.0, 1.5, 1.75] {
-        let mut bmp = Bitmap::new(256, 256);
-        let (x0, y0, x1, y1) = Painter::new(&mut bmp, &mut gfx, scale).dev_rect(g.plot);
-        if scale == 128.0 / 96.0 {
-            assert_eq!(x1, 128, "the reported 128-DPI edge");
-        }
-        let rows = (g.plot.h * scale).round() as usize;
-        let cols = (g.plot.w * scale).round() as usize;
-        let settings = settings::VisSettings {
-            mode: settings::Mode::Spectrogram,
-            labels: false,
-            column: settings::Column::None,
-            ..Default::default()
-        };
-        for filled in [1, 2, 7, cols] {
-            let mut picture = spectrogram::Picture::default();
-            picture.resize(rows, cols);
-            let values: Vec<u8> = (0..filled)
-                .map(|i| {
-                    if i + 1 == filled {
-                        crate::vispro::engine::db_byte(-24.0)
-                    } else if i + 2 == filled {
-                        crate::vispro::engine::db_byte(-60.0)
-                    } else {
-                        80 + (i * 2 % 150) as u8
-                    }
-                })
-                .collect();
-            let data: Vec<u8> = values
-                .iter()
-                .enumerate()
-                .flat_map(|(column, &value)| {
-                    (0..rows).map(move |row| {
-                        if column + 2 >= filled {
-                            value
+    for rect in [
+        Rect::new(0.0, 2.0, 112.0, 99.0),
+        Rect::new(0.0, 0.0, 112.0, 100.0),
+    ] {
+        let g = view::geom(rect, 48, settings::Column::None).unwrap();
+        for scale in [128.0 / 96.0, 1.0, 1.1, 110.0 / 96.0, 1.25, 1.5, 1.75] {
+            let mut bmp = Bitmap::new(256, 256);
+            let (x0, y0, x1, y1) = Painter::new(&mut bmp, &mut gfx, scale).dev_rect(g.plot);
+            if scale == 128.0 / 96.0 {
+                assert_eq!(x1, 128, "the reported 128-DPI edge");
+            }
+            let rows = (g.plot.h * scale).round() as usize;
+            let cols = (g.plot.w * scale).round() as usize;
+            let settings = settings::VisSettings {
+                mode: settings::Mode::Spectrogram,
+                labels: false,
+                column: settings::Column::None,
+                ..Default::default()
+            };
+            for filled in [0, 1, 2, 7, cols] {
+                let mut picture = spectrogram::Picture::default();
+                picture.resize(rows, cols);
+                let values: Vec<u8> = (0..filled)
+                    .map(|i| {
+                        if i + 1 == filled {
+                            crate::vispro::engine::db_byte(-24.0)
+                        } else if i + 2 == filled {
+                            crate::vispro::engine::db_byte(-60.0)
                         } else {
-                            80 + ((column * 11 + row * 3) % 150) as u8
+                            80 + (i * 2 % 150) as u8
                         }
                     })
-                })
-                .collect();
-            picture.add(&data, rows, &settings, &skin);
-            let levels = Levels::with_bars(48);
-            let out = crate::vispro::engine::Output::default();
-            let readout = crate::vispro::loudness::Readout::default();
-            let scene = view::Scene {
-                levels: &levels,
-                out: &out,
-                readout: &readout,
-                settings: &settings,
-                spectrogram: Some(&picture),
-                note: None,
-                hover: None,
-            };
-            let mut drawn = Bitmap::new(256, 256);
-            view::Spectrogram.paint(
-                &mut Painter::new(&mut drawn, &mut gfx, scale),
-                &g,
-                &scene,
-                &skin,
-            );
-            let image = picture.image.as_ref().unwrap();
-            let first = x0.max(x1 - filled as i32);
-            for y in y0..y1.min(y0 + rows as i32) {
-                for x in first..x1 {
-                    let back = (x1 - 1 - x) as usize;
-                    let b = data[(filled - 1 - back) * rows + (y - y0) as usize];
-                    let i = ((y as usize * 256) + x as usize) * 4;
-                    let j = (((y - y0) as usize * cols) + cols - 1 - back) * 4;
-                    assert_eq!(
-                        &drawn.pixels[i..i + 4],
-                        &image.pixels[j..j + 4],
-                        "scale={scale} filled={filled} pixel={x},{y} not painted"
-                    );
-                    let text =
-                        view::hover_text(&g, &scene, x as f32 / scale, y as f32 / scale, scale);
-                    let expected = format!("{:.1} dBFS", crate::vispro::engine::byte_db(b));
+                    .collect();
+                let data: Vec<u8> = values
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(column, &value)| {
+                        (0..rows).map(move |row| {
+                            if column + 2 >= filled {
+                                value
+                            } else {
+                                80 + ((column * 11 + row * 3) % 150) as u8
+                            }
+                        })
+                    })
+                    .collect();
+                picture.add(&data, rows, &settings, &skin);
+                let levels = Levels::with_bars(48);
+                let out = crate::vispro::engine::Output::default();
+                let readout = crate::vispro::loudness::Readout::default();
+                let scene = view::Scene {
+                    levels: &levels,
+                    out: &out,
+                    readout: &readout,
+                    settings: &settings,
+                    spectrogram: Some(&picture),
+                    note: None,
+                    hover: None,
+                };
+                let mut drawn = Bitmap::new(256, 256);
+                view::Spectrogram.paint(
+                    &mut Painter::new(&mut drawn, &mut gfx, scale),
+                    &g,
+                    &scene,
+                    &skin,
+                );
+                let image = picture.image.as_ref().unwrap();
+                if rect.y == 2.0 && scale == 128.0 / 96.0 && filled == 1 {
+                    let pixel = (102 * 256 + 127) * 4;
+                    assert_eq!(drawn.pixels[pixel + 3], 0, "the bottom row is unpainted");
                     assert!(
-                        text.as_deref().is_some_and(|t| t.contains(&expected)),
-                        "scale={scale} filled={filled} pixel={x},{y} expected={expected} got={text:?}"
+                        view::hover_text(&g, &scene, 127.0 / scale, 102.0 / scale, scale).is_none(),
+                        "the unpainted bottom row has no readout"
                     );
+                }
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let i = ((y as usize * 256) + x as usize) * 4;
+                        let text =
+                            view::hover_text(&g, &scene, x as f32 / scale, y as f32 / scale, scale);
+                        let painted = drawn.pixels[i + 3] != 0;
+                        let expected_painted =
+                            y < y0 + rows as i32 && x >= x0.max(x1 - filled as i32);
+                        assert_eq!(
+                            painted, expected_painted,
+                            "paint coverage scale={scale} rect={rect:?} filled={filled} pixel={x},{y}"
+                        );
+                        if !painted {
+                            assert!(
+                                text.is_none(),
+                                "unpainted pixel scale={scale} rect={rect:?} filled={filled} pixel={x},{y} got={text:?}"
+                            );
+                            continue;
+                        }
+                        let back = (x1 - 1 - x) as usize;
+                        let b = data[(filled - 1 - back) * rows + (y - y0) as usize];
+                        let j = (((y - y0) as usize * cols) + cols - 1 - back) * 4;
+                        assert_eq!(
+                            &drawn.pixels[i..i + 4],
+                            &image.pixels[j..j + 4],
+                            "scale={scale} filled={filled} pixel={x},{y} not painted"
+                        );
+                        let expected = format!("{:.1} dBFS", crate::vispro::engine::byte_db(b));
+                        assert!(
+                            text.as_deref().is_some_and(|t| t.contains(&expected)),
+                            "scale={scale} filled={filled} pixel={x},{y} expected={expected} got={text:?}"
+                        );
+                    }
                 }
             }
         }

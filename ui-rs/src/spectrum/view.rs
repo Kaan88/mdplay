@@ -572,7 +572,7 @@ pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<Str
             let back = ((g.plot.right() * scale).round() - 1.0 - pixel).max(0.0) as usize;
             let t = (r as f32 + 0.5) / rows as f32;
             let hz = set.hi_hz * (set.lo_hz / set.hi_hz).powf(t);
-            let byte = pic.byte_at(r.min(rows - 1), back)?;
+            let byte = pic.byte_at(r, back)?;
             let ago = back as f32 / set.px_per_s.max(1) as f32;
             (
                 hz,
