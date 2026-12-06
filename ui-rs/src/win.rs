@@ -1709,7 +1709,7 @@ fn sync_window() {
     // Something queued outside any handler (a latched event, a resize, a mouse leave) may need the
     // host now, and a close must not wait for the next input message: no queued action waits
     // (D-020). `run_actions` ends here again, and finds nothing pending.
-    if with_app(|a| !a.pending.is_empty()).unwrap_or(false) {
+    if with_app(|a| a.release_menu_dialog(is_visible()) || !a.pending.is_empty()).unwrap_or(false) {
         run_actions();
         return;
     }
@@ -3298,6 +3298,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             });
             sync_frame(hwnd, None);
             sync_scrollbar(hwnd);
+            if with_app(|a| a.release_menu_dialog(false)).unwrap_or(false) {
+                run_actions();
+            }
             None
         }
         WM_SETFOCUS | WM_SHOWWINDOW => {

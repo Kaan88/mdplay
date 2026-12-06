@@ -25,7 +25,7 @@ pub(crate) struct Motions {
     pub fade_fast: Motion,
     /// 167 ms, decelerating: something entering or growing.
     pub enter: Motion,
-    /// 167 ms, accelerating: something leaving.
+    /// A menu leaves linearly, in less time than it takes to enter.
     pub exit: Motion,
     /// 167 ms, point to point: a part moving to a new place.
     pub travel: Motion,
@@ -40,7 +40,7 @@ impl Motions {
             fade: m(fluent::FASTER, Easing::Linear),
             fade_fast: m(fluent::FAST, Easing::Linear),
             enter: m(fluent::FAST, fluent::DECELERATE),
-            exit: m(fluent::FAST, fluent::ACCELERATE),
+            exit: m(fluent::web::DURATION_FASTER, Easing::Linear),
             travel: m(fluent::FAST, fluent::POINT_TO_POINT),
             page: m(fluent::NORMAL, fluent::DECELERATE),
         }
@@ -75,6 +75,8 @@ pub(crate) struct Moving {
     pub top_only: Option<Snapshot>,
     /// The generation of the open menu, moved on each time another one opens.
     pub menu_gen: u64,
+    /// A native Preferences command waiting for the closing menu to be presented.
+    pub dialog_after_menu: Option<i32>,
 }
 
 impl Moving {
@@ -92,6 +94,7 @@ impl Moving {
             ghost_at: None,
             top_only: None,
             menu_gen: 0,
+            dialog_after_menu: None,
         }
     }
 }

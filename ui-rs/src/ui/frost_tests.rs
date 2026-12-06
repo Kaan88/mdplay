@@ -868,3 +868,111 @@ fn side_frost_keeps_the_art_in_a_tab_stacks_lower_corners_keyed_as_bars() {
         );
     }
 }
+
+/// Drive the real painter at its requested deadlines. Sample the backdrop alpha after
+/// the same key pass as the window blit, inside the menu and clear of text and its edges.
+#[test]
+fn dropdown_opacity_progresses_on_each_display_frame_over_acrylic() {
+    use mdshared_ui::{anim::Clock, appearance::Speed};
+    let timed = std::env::var_os("MDPLAY_MOTION_TIMINGS").is_some();
+    let mut mismatches = Vec::new();
+    for reach in [Reach::Side, Reach::Window] {
+        for speed in [Speed::Snappy, Speed::Fluent, Speed::Soft] {
+            let (mut a, _) = frosted(|l| {
+                l.base.motion = speed;
+                l.reach = reach;
+                l.playlist_frost = 35;
+                l.depth = Depth::Cards;
+                l.entrance = Entrance::Drop;
+                l.pane_frost = 35;
+            });
+            a.moving.in_tests = true;
+            a.apply_look();
+            let period = crate::frameclock::period(Some(60.0));
+            a.set_frame_period(period);
+            let field = a.geom().order;
+            let (x, y) = (field.cx() as i32, field.cy() as i32);
+            a.mouse_down(x, y);
+            a.mouse_up(x, y);
+            a.mouse_move(0, 690, false);
+            a.paint();
+            let r = a.menu.as_ref().unwrap().rect();
+            let inset = if reach == Reach::Window {
+                r.w - 14.0
+            } else {
+                14.0
+            };
+            let (x, y) = ((r.x + inset) as usize, (r.y + 36.0) as usize);
+            for opening in [true, false] {
+                if !opening {
+                    a.key_down(0x1b, Mods::NONE);
+                    a.paint();
+                }
+                let start = a.moving.clock.now();
+                let mut samples = Vec::new();
+                let wall_start = Instant::now();
+                let (send, receive) = std::sync::mpsc::channel();
+                let clock = timed.then(|| {
+                    crate::frameclock::FrameClock::new(
+                        period,
+                        Box::new(move || send.send(()).is_ok()),
+                    )
+                });
+                let mut paints = Vec::new();
+                loop {
+                    let now = a.moving.clock.now();
+                    let i = (y * a.bitmap().width as usize + x) * 4;
+                    let mut pixel = [u32::from_le_bytes(
+                        a.bitmap().pixels[i..i + 4].try_into().unwrap(),
+                    )];
+                    a.key_sent((x, y, x + 1, y + 1), &mut pixel);
+                    let name = if opening { "menu-in" } else { "menu-out" };
+                    let opacity = a
+                        .moving
+                        .anim
+                        .get::<f32>((name, a.moving.menu_gen))
+                        .unwrap_or(0.0);
+                    samples.push((
+                        (now - start).as_secs_f64() * 1000.0,
+                        opacity,
+                        pixel[0] >> 24,
+                    ));
+                    let Some(due) = a.moving.anim_next else { break };
+                    assert_eq!(due - now, period);
+                    if let Some(clock) = &clock {
+                        clock.set_due(Some(wall_start + (due - start)));
+                        receive
+                            .recv_timeout(std::time::Duration::from_secs(2))
+                            .expect("frame clock");
+                        clock.taken();
+                        a.moving
+                            .clock
+                            .advance(wall_start.elapsed().saturating_sub(now - start));
+                    } else {
+                        a.moving.clock.advance(period);
+                    }
+                    let before_paint = Instant::now();
+                    a.frame_due();
+                    a.paint();
+                    paints.push(before_paint.elapsed().as_secs_f64() * 1000.0);
+                    assert!(samples.len() < 32);
+                }
+                if timed {
+                    eprintln!(
+                        "{reach:?} {speed:?} open={opening} frames={samples:?} paint_ms={paints:?}"
+                    );
+                }
+                let lo = samples.iter().map(|v| v.2).min().unwrap();
+                let hi = samples.iter().map(|v| v.2).max().unwrap();
+                assert!(hi - lo > 20);
+                for (_, opacity, alpha) in samples {
+                    let expected = lo as f32 + opacity * (hi - lo) as f32;
+                    if (alpha as f32 - expected).abs() > 2.0 {
+                        mismatches.push((reach, speed, opening, alpha, expected));
+                    }
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}

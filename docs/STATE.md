@@ -1,6 +1,6 @@
 # State
 
-`mdplay-startup` includes `main` at `4f3ceb5`. The x64 foobar2000 UI
+`mdplay-motion` builds on `main` at `2ccecee`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -44,6 +44,9 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   changes. Wheel or keyboard navigation disarms the repeat. A row update
   rechecks idle hover, and deferred metadata-only events preserve a valid hold
   (D-172 to D-174).
+- Menu opacity changes linearly at the display cadence over acrylic and per-pane frost.
+  Soft opens in 250.5 ms and closes in 150 ms. Toolbar Preferences waits for dismissal
+  before asking the host to construct its native window (D-031.1).
 - The Look form's Shadows setting reaches the colour picker, field edit menus,
   command palette and tips. The picker skips shadow work under its fill.
   Field menus and the palette draw the legacy shadow only on the visible strips

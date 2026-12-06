@@ -4903,3 +4903,27 @@ address (335 / 342 switches, main / merge). A foo_librespot.dll thread accounted
 launch in each diagnostic run, so these runs are used only for attribution. The quiet
 production pairs above supply the CPU comparison. The observations support ordinary
 host-process variation as the explanation for the earlier gap.
+
+## D-031.1. Composite menu opacity with the underlying frost and finish dismissal before Preferences
+
+Revises D-031's menu curves. The menu painter takes the toolkit frost key. For a
+whole-window backdrop, mdplay resolves the menu footprint with its own pane veils
+and card-corner coverage before blending. The toolkit already handles keyed
+premultiplied blending. Leaving the key unset on main mixed two alpha tags, 254
+and 255, which turned a continuous opacity change into an abrupt compositor switch.
+
+Menu entry uses 167 ms linear progress for both the fade and the drop. Exit uses
+the 100 ms Fluent web token with linear opacity. The existing speed ratios and
+display-frame schedule apply to both. Toolbar Preferences and Switch to Default UI
+dispatch after the closing menu has been painted out, so synchronous native setup
+can occupy the UI thread without holding a half-drawn menu on screen.
+
+At 1100 by 700 with the real frame-clock thread at 60 Hz and simulated acrylic,
+Fluent and Soft frame intervals were 16.7 to 17.3 ms on both versions.
+The Soft opening pixel on main went from alpha 150 to 152 to 255 in 34 ms.
+With the key supplied, its first five frames were 150, 157, 164, 171 and 179.
+Soft dismissal finished on the 153 ms frame instead of the 254 ms frame.
+The largest paint in the Snappy, Fluent and Soft traces across Side and Window
+reach was 3.90 ms on main and 3.28 ms here. The slowest warm shot took 7.83 and
+7.33 ms respectively. Three 10-second samples of stopped testbed CPU each
+measured zero on both builds.

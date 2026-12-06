@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 317] = [
+const NAMES: [&str; 319] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -203,6 +203,8 @@ const NAMES: [&str; 317] = [
     "motion-unfold",
     "motion-drop",
     "motion-closing",
+    "backdrop-soft-drop",
+    "backdrop-soft-closing",
     "motion-submenu",
     "motion-tab",
     "motion-bar-unfold",
@@ -3717,8 +3719,32 @@ fn render_every_shot() {
     a.key_down(0x1B, Mods::NONE);
     hover_at(&mut a, 0.0, 601.0);
     a.paint();
-    frames_for(&mut a, 130);
+    frames_for(&mut a, 65);
     shot("motion-closing", &mut a);
+    // The owner's Soft drop and dismissal over acrylic, at half opacity in each direction.
+    for (name, opening) in [
+        ("backdrop-soft-drop", true),
+        ("backdrop-soft-closing", false),
+    ] {
+        let mut a = moving(&|l| {
+            l.base.motion = mdshared_ui::appearance::Speed::Soft;
+            l.depth = Depth::Cards;
+            l.entrance = crate::theme::Entrance::Drop;
+            l.pane_frost = 35;
+        });
+        a.set_focused(true);
+        a.sync_frost(&mut Shows);
+        open_order(&mut a);
+        if opening {
+            frames_for(&mut a, 125);
+        } else {
+            frames_for(&mut a, 300);
+            a.key_down(0x1b, Mods::NONE);
+            a.paint();
+            frames_for(&mut a, 75);
+        }
+        shot(name, &mut a);
+    }
     // A submenu sliding in from beside its row, the playlist's menu open at rest.
     let mut a = moving(&|_| {});
     grouped_playlist(&[14, 15, 16], 15, 12);

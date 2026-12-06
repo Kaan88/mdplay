@@ -326,6 +326,14 @@ The visualizer (D-141 to D-149), twenty states fed generated audio through the f
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the
 same size are identical, and writes nothing.
 
+The `backdrop-soft-drop` and `backdrop-soft-closing` shots show half-opacity on acrylic
+with Cards and the Soft drop entrance. To trace clock deliveries from the release unit
+harness, set `MDPLAY_MOTION_TIMINGS=1` and run
+`cargo test --release dropdown_opacity_progresses -- --nocapture` in `ui-rs`.
+Each sample contains elapsed milliseconds, animation opacity and the alpha sent to
+the compositor. The separate paint times exclude the window blit. With the variable
+unset, the regression test advances the same scene at exact 60 Hz deadlines.
+
 For the overlay paint budget, set `MDPLAY_OVERLAY_TIMINGS=1` and run
 `cargo test --release overlay_paint_timings -- --nocapture` from `ui-rs` on an idle
 machine after other builds finish. Use `MDPLAY_OVERLAY_TIMINGS=edit-menu` to time

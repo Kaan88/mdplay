@@ -1776,20 +1776,23 @@ impl App {
             .as_ref()
             .map(|_| self.scaled_form_style());
         let form_open = self.modal_form_open();
-        let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         // The closed menu's last pixels, taken before anything is drawn over them.
         let top_only = self.moving.top_only.take();
         if let Some(r) = leaving.filter(|r| r.w > 0.0 && r.h > 0.0)
             && self.moving.anim.animates()
         {
-            let under = top_only.unwrap_or_else(|| p.snapshot(r));
+            let under = top_only.unwrap_or_else(|| {
+                self.resolve_menu_layers(r);
+                Painter::new(&mut self.bmp, &mut self.gfx, self.scale).snapshot(r)
+            });
             self.moving.ghost = Some((under, menu_gen));
             self.moving.ghost_at = Some(r);
         }
+        let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         let mut top_only = None;
         let anim = &mut self.moving.anim;
         let menu_t = if open_key.is_some() {
-            anim.value_from(("menu-in", menu_gen), 0.0_f32, 1.0, mo.enter)
+            anim.value_from(("menu-in", menu_gen), 0.0_f32, 1.0, mo.fade_fast)
         } else {
             1.0
         };
@@ -2119,6 +2122,10 @@ impl App {
         self.frost_playlist = marked.playlist;
         self.frost_corner = marked.corner;
         self.frost_cards = marked.cards;
+        self.prepare_menu_layers(menu_t);
+        let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+        p.set_frost_key(self.frost.key().copied());
+        let anim = &mut self.moving.anim;
         // A closed menu's pixels fade out over what is there now (a menu opening drops them).
         if let Some((ghost, n)) = &self.moving.ghost {
             let g = anim.value_from(("menu-out", *n), 1.0_f32, 0.0, mo.exit);
@@ -2182,7 +2189,7 @@ impl App {
                     return (menu_t, root);
                 }
                 let id = ("menu-sub", menu_gen, path.to_vec());
-                let t = anim.value_from(id, 0.0_f32, 1.0, mo.enter);
+                let t = anim.value_from(id, 0.0_f32, 1.0, mo.fade_fast);
                 let leftward = sides.get(k).copied().unwrap_or(false);
                 (t, MenuEntrance::Side { leftward })
             };
@@ -2216,7 +2223,7 @@ impl App {
                     return (menu_t, MenuEntrance::Drop);
                 }
                 let id = ("menu-sub", menu_gen, path.to_vec());
-                let t = anim.value_from(id, 0.0_f32, 1.0, mo.enter);
+                let t = anim.value_from(id, 0.0_f32, 1.0, mo.fade_fast);
                 let leftward = sides.get(k).copied().unwrap_or(false);
                 (t, MenuEntrance::Side { leftward })
             };
@@ -4154,7 +4161,7 @@ impl App {
     }
 
     fn choose(&mut self, c: Choice) {
-        self.pending.push(match c {
+        let action = match c {
             Choice::EditLayout => {
                 self.toggle_edit();
                 return;
@@ -4175,7 +4182,29 @@ impl App {
             Choice::Preferences => Action::Cmd(host::CMD_PREFERENCES),
             Choice::SwitchDefault => Action::Cmd(host::CMD_SWITCH_DEFAULT_UI),
             Choice::Exit => Action::Cmd(host::CMD_EXIT),
-        });
+        };
+        // Native dialog construction occupies the UI thread before its message loop starts.
+        if let Action::Cmd(cmd @ (host::CMD_PREFERENCES | host::CMD_SWITCH_DEFAULT_UI)) = action
+            && self.moving.drawn.is_some()
+            && self.moving.anim.animates()
+        {
+            self.moving.dialog_after_menu = Some(cmd);
+        } else {
+            self.pending.push(action);
+        }
+    }
+
+    pub fn release_menu_dialog(&mut self, visible: bool) -> bool {
+        if self.moving.dialog_after_menu.is_some()
+            && (!visible
+                || self.menu_key().is_some()
+                || (self.moving.drawn.is_none() && self.moving.ghost.is_none()))
+            && let Some(cmd) = self.moving.dialog_after_menu.take()
+        {
+            self.pending.push(Action::Cmd(cmd));
+            return true;
+        }
+        false
     }
 
     fn open_order_menu(&mut self, lay: &Lay) {
