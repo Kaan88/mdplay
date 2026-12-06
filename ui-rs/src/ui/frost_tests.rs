@@ -150,22 +150,39 @@ fn modal_forms_restore_mica_to_the_hidden_hosted_card() {
         a.key_sent((x, y, x + 1, y + 1), &mut sent);
         (sent[0] >> 24) as u8
     };
+    a.look.hosted_panel_style = false;
+    a.apply_look();
+    a.choose(Choice::Look);
+    assert!(a.modal_form_open());
+    let look_control_alpha = sent_alpha(&mut a);
+    assert_eq!(
+        look_control_alpha, 0xb8,
+        "Look dims the unstyled control pane"
+    );
+    a.key_down(0x1b, Mods::NONE);
+    assert!(!a.modal_form_open());
+    a.look.hosted_panel_style = true;
+    a.apply_look();
+
     assert_eq!(sent_alpha(&mut a), 0xff, "a visible hosted card is opaque");
     for (name, open, expected) in [
         (
             "Custom grouping",
             (|a: &mut App| a.set_grouping(Grouping::Custom)) as fn(&mut App),
-            0xcf..=0xcf,
+            0xcf,
         ),
-        // Look also dims the underlying frame. Its pane still takes the backdrop.
-        ("Look", |a: &mut App| a.choose(Choice::Look), 0..=0xfe),
+        (
+            "Look",
+            |a: &mut App| a.choose(Choice::Look),
+            look_control_alpha,
+        ),
     ] {
         open(&mut a);
         assert!(a.modal_form_open());
-        let sent = sent_alpha(&mut a);
-        assert!(
-            expected.contains(&sent),
-            "{name} hides the child and restores Mica (got {sent:#04x})"
+        assert_eq!(
+            sent_alpha(&mut a),
+            expected,
+            "{name} hides the child and restores Mica"
         );
         a.key_down(0x1b, Mods::NONE);
         assert!(!a.modal_form_open());
