@@ -86,6 +86,11 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
+Off-screen fade, Preferences and silent tap comparisons between a70be45 and
+2ccecee found no reproducible regression in the sampled cases. The timings
+and limits are under “Off-screen fade, Preferences and tap comparison” in
+[CODE.md](CODE.md).
+
 On the merge of `4f3ceb5`, all 1,530 UI and 393 mockup tests passed, along
 with fmt, release Clippy, four shim suites, first-frame traces, the four-job
 x64 build and the import check. All 317 shots matched main byte for byte.
