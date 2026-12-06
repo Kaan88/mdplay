@@ -1770,11 +1770,17 @@ static void check_tap_pcm_limit() {
     capture.start(30);
     CHECK(!capture.write(capture.ticket(), chunk.data(), frames, wide));
     CHECK(capture.capacity_limited() && capture.sample_capacity() == 0);
-    CHECK(capture.capacity_limited() && capture.sample_capacity() <= k_tap_pcm_limit);
-    while (const auto* front = capture.front()) capture.take(*front, 0, front->frames);
+    capture.stop();
+    capture.start(5);
+    // A modest burst beyond 5.75 s can spill. It never reserves a second full buffer
+    // while the first section is still queued.
+    for (unsigned i = 0; i < 108; ++i)
+        CHECK(capture.write(capture.ticket(), chunk.data(), frames, wide));
     CHECK(!capture.write(capture.ticket(), chunk.data(), frames, wide));
+    CHECK(!capture.capacity_limited() && capture.sample_capacity() <= k_tap_pcm_limit); // D-240: spill is transient
+    while (const auto* front = capture.front()) capture.take(*front, 0, front->frames);
+    CHECK(capture.write(capture.ticket(), chunk.data(), frames, wide)); // D-240: same-run recovery
     ++wide.epoch;
-    wide.channels = 2; // the same 30 s buffer now fits; the original format never can
     CHECK(capture.write(capture.ticket(), chunk.data(), frames, wide) && !capture.capacity_limited());
 }
 

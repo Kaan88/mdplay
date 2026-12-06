@@ -4094,3 +4094,12 @@ then releases that retained stream; an actively reading pane keeps it. Track
 the reader's open state on the main thread, independently of pane visibility.
 Would change if retaining the stopped reader's backlog were needed for an
 After-DSP resume.
+
+## D-243. Restore the spill-cap regression fixture
+
+**2026-12-06.** Refines D-240. Keep the original 5-second, 108-write spill
+fixture and its drain and new-run recovery. Its old expectations latched the
+limit after the refused 109th write and refused another write after draining;
+D-240 deliberately reverses those two expectations so a transient spill can
+recover in the same run. The intrinsic oversize check remains unchanged.
+Would change if spill pressure became a persistent format limit again.
