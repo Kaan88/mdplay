@@ -521,12 +521,30 @@ pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<Str
                 return None;
             }
             let pixel = (x * scale).floor();
-            let painted = (0..n.min(s.levels.count)).rev().find(|&i| {
+            let row = (y * scale).floor();
+            let covers_x = |i| {
                 let (left, width) = bar_horizontal(g, i, s.levels.count, scale);
                 let first = (left * scale).round();
                 let last = ((left + width) * scale).round();
-                pixel >= first && pixel < last && s.levels.bars[i] * g.span > 0.5
-            });
+                pixel >= first && pixel < last
+            };
+            let active = |i| s.levels.bars[i] * g.span > 0.5;
+            let painted = (0..n.min(s.levels.count))
+                .rev()
+                .find(|&i| {
+                    let top = ((g.base - s.levels.bars[i] * g.span) * scale).round();
+                    let bottom = (g.base * scale).round();
+                    let cap = ((g.base - s.levels.caps[i] * g.span - 2.0) * scale).round();
+                    let cap_end = ((g.base - s.levels.caps[i] * g.span) * scale).round();
+                    covers_x(i)
+                        && ((active(i) && row >= top && row < bottom)
+                            || (set.caps && row >= cap && row < cap_end))
+                })
+                .or_else(|| {
+                    (0..n.min(s.levels.count))
+                        .rev()
+                        .find(|&i| covers_x(i) && active(i))
+                });
             let b = painted.unwrap_or_else(|| {
                 ((((x - g.plot.x) / g.plot.w) * n as f32).floor() as usize).min(n - 1)
             });

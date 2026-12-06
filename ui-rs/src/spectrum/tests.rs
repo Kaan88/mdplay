@@ -405,6 +405,45 @@ fn dense_hover_selects_the_bar_painted_on_the_pixel() {
 }
 
 #[test]
+fn dense_hover_prefers_the_bar_covering_the_hovered_row() {
+    let g = view::geom(
+        Rect::new(0.0, 0.0, 96.0, 100.0),
+        256,
+        settings::Column::None,
+    )
+    .unwrap();
+    let mut levels = Levels::with_bars(256);
+    levels.bars[254] = 0.9;
+    levels.bars[255] = 0.2;
+    let mut bands = vec![crate::vispro::bands::SILENT_DB; 256];
+    bands[254] = -30.0;
+    bands[255] = -24.0;
+    let out = crate::vispro::engine::Output {
+        bands,
+        layout: vec![(1000.0, 1100.0); 256],
+        ..Default::default()
+    };
+    let readout = crate::vispro::loudness::Readout::default();
+    let settings = settings::VisSettings {
+        bars: 256,
+        column: settings::Column::None,
+        caps: false,
+        ..Default::default()
+    };
+    let scene = view::Scene {
+        levels: &levels,
+        out: &out,
+        readout: &readout,
+        settings: &settings,
+        spectrogram: None,
+        note: None,
+        hover: None,
+    };
+    let text = view::hover_text(&g, &scene, 79.0, g.plot.y + g.span * 0.2, 1.0).unwrap();
+    assert!(text.contains("-30.0 dBFS"), "{text}");
+}
+
+#[test]
 fn dense_bar_damage_covers_the_pixel_that_is_painted() {
     let r = Rect::new(0.0, 0.0, 96.0, 100.0);
     let before = Levels::with_bars(256);
