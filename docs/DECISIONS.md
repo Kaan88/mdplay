@@ -5006,3 +5006,58 @@ two for one path, so both attempts for a single blocked track leave room for oth
 covers. Multiple permanently blocked paths can exhaust the limit. SDK split tasks
 retain the host shutdown reference until they actually exit. All deadline and retry
 timers are released at completion or cancellation.
+
+## D-251. Put the Look controls on six category pages
+
+**2026-12-06.** The owner approved Theme, Window, Bars, Playlist, Visualizer and Advanced.
+The left list selects one page at a time. Below 700 logical px the same rows appear in a
+headed scroll. The form uses Colours, Accent colour, Panels, Animation, Glass, Glass covers,
+Panes see-through, Playlist see-through, Play and pause, and Menus open with. The colour row
+appears for Custom. Glass controls explain when a choice is unavailable. Toolbar, playlist
+and visualizer menus retain their commands, with directions from their Look pages.
+
+## D-252. Apply built-in and profile-folder Look presets from one row
+
+**2026-12-06.** This replaces the Open and Save section in D-042. Preset offers Default, Light,
+Warm, Cool and Solid, then names from the foobar2000 profile's `mdplay/looks` folder, Browse
+for a file… and Open presets folder. Solid disables glass and animation. Opening the dialog or
+the dropdown refreshes the capped list. The chosen file is read with the D-042 4 KiB limit.
+Save as… starts in that folder and makes the saved file current. The stored `preset` name,
+source and signature let the dialog show modifications and handle a missing file. An invalid
+file leaves the look in place and reports the filename below Preset and in the console.
+
+## D-253. Keep omitted behaviour keys and let the dialog undo a preset
+
+**2026-12-06.** This replaces D-042's whole-look replacement and lack of preset undo. It
+also replaces D-110 and D-113's exclusion of behaviour settings from look files. A preset
+uses defaults for missing appearance keys and keeps current values for missing behaviour
+keys. Save as… writes a full look, including Minimize and close, Tray icon, Status text
+format, Window title format, Tray tooltip format and Match hosted panels. It includes
+their default values. The modified label
+compares known appearance keys. A successful preset choice or reset gives the footer one
+Undo to restore the prior look and preset identity. The next edit, a successful Save as…,
+or closing the dialog discards that snapshot.
+
+## D-254. Reset the preset's appearance in place
+
+**2026-12-06.** The left footer applies Default immediately. It restores every appearance row,
+toolbar buttons, the album art column and visualizer choices and ranges. The behaviour
+settings and pane layout stay as set.
+
+## D-255. Add category pages and a footer action to the shared settings form
+
+**2026-12-06.** Look keeps the toolkit's themed settings form, draggable numbers, colour picker,
+text undo and labelled edit menu. The form opts into laying out, drawing and routing input only
+to the selected category. The footer reports a secondary action. The action row's reported
+menu can be labelled like a dropdown, populated at opening and placed beside a secondary
+button. Existing callers retain their current layout and input.
+
+## D-256. Compare palette shots under the same Windows account
+
+**2026-12-06.** The three unfiltered palette shots differed only over the checkmark text
+hint. Running the same main and merge executables under each Windows account reproduced
+both versions of the glyph. Main and the merge match byte for byte within each account.
+The desktop account reproduces the original main and pre-merge shots, and the sandbox
+account reproduces the original merge shots. The toolkit shapes the hint with the Windows
+account's font fallback. Compare `palette.png`, `palette-light.png` and `palette-150.png`
+from both builds under the same account.

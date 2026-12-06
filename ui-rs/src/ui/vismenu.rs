@@ -411,7 +411,7 @@ impl App {
             return;
         }
         self.look.vis = next;
-        host::look_set(&self.look.to_text());
+        self.save_look_edit();
         self.apply_vis_look();
     }
 

@@ -130,15 +130,12 @@ fn a_changed_title_script_shows_at_once_and_is_saved() {
 }
 
 #[test]
-fn a_look_file_leaves_how_the_window_closes_and_its_title_alone() {
+fn a_preset_changes_the_window_behaviour_key_it_names_and_keeps_the_others() {
     let mut a = playing_with_look(
         "mdplay-look 1\nwindow-close minimize-hides\ntray-icon always\ntitle-format %title% (own)\n",
     );
     assert!(a.open_look_file("mdplay-look 1\nscheme light\nwindow-close close-hides\n"));
-    assert_eq!(
-        a.window_look(),
-        (WindowClose::MinimizeHides, TrayShow::Always)
-    );
+    assert_eq!(a.window_look(), (WindowClose::CloseHides, TrayShow::Always));
     assert_eq!(a.look.window.title_script(), "%title% (own)");
     assert_eq!(a.title, "Song (own)");
 }

@@ -882,7 +882,7 @@ impl App {
             && k != self.look.art_kind
         {
             self.look.art_kind = k;
-            host::look_set(&self.look.to_text());
+            self.save_look_edit();
         }
         if cycled.is_some() {
             // The accent's front cover, when the pane left it or came back to it. (The event's
@@ -1062,12 +1062,20 @@ impl App {
         {
             return;
         }
-        host::look_set(&self.look.to_text());
+        self.save_look_edit();
         self.apply_art_column();
         let playing = self.st.play.playing;
         self.panes_read(playing);
         self.panes_ask();
         self.dirty = true;
+    }
+
+    pub(super) fn refresh_look_art(&mut self) {
+        self.panes.art_click = None;
+        self.panes.playing.cancel_cycle(self.look.art_kind);
+        self.panes.focus.cancel_cycle(self.look.art_kind);
+        self.panes_read(self.st.play.playing);
+        self.panes_ask();
     }
 
     /// A right press on the Album art pane: kept for its release. True when it was the pane's.
@@ -1144,7 +1152,7 @@ impl App {
         }
         if self.look.art_kind != chosen {
             self.look.art_kind = chosen;
-            host::look_set(&self.look.to_text());
+            self.save_look_edit();
         }
         self.panes_ask();
         self.pending

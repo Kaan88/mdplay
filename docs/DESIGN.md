@@ -333,8 +333,11 @@ prototype.
   click, double click included, goes no further). While it is open it has the pointer, the wheel
   and every key, so foobar2000's shortcuts wait; bare F10 and Alt chords go to Windows alone
   (`DefWindowProc`), AltGr types, and Ctrl with a letter reaches its text field.
-  It offers only what is drawn, the title bar (L6) and the backdrop
-  (L7) included.
+  Theme, Window, Bars, Playlist, Visualizer and Advanced are real category pages (D-251).
+  At 700 logical px and above, layout, painting, pointer routing and keyboard stops belong
+  to the selected page. Below that the groups share a headed scroll. The Window page
+  disables Glass covers when Glass is Off and the two see-through controls until Glass
+  covers the whole window. The three pane menus keep their own commands.
   The pointer takes the form's opt-in pointer route (D-053): `look_press` is
   `Form::pointer_press` (the event's time from the frames' clock, `gfx`, the scale),
   `look_pointer` `pointer_motion`, `look_release` `pointer_release`, so a text row and the open
@@ -354,29 +357,26 @@ prototype.
   number and the I-beam over text, including the hex field in the open picker. A positionless
   window leave during a held press is not forwarded as a far-off move: it would jump a number
   to its minimum or break the text click run. Real captured moves still reach the form.
-  The Custom accent row uses `show_as_colour_with_confirmation` (D-056). The picker previews
-  the draft in its own swatch and hex field. A primary press outside is consumed and saves a
-  changed draft, including when the opening row held incomplete hex (D-075). A draft still
-  at the colour the picker opened on (the grey fallback for incomplete hex) changes nothing:
-  the toolkit's own rule since 1fe58d6 (D-090), so mdplay no longer restores the row itself.
-  Cancel and Escape discard the draft without writing. Apply or Enter picks Custom even
-  when the hex is unchanged. Applied or directly typed valid colours choose Custom in
-  `look_outcome` (`set_accent` also updates the Accent row); `Look::set` itself still keeps
-  the chosen accent. Leave is not forwarded to the
-  open picker, so a held square or strip cannot jump to an edge. Which stop has the keyboard
-  is the form's answer, `Form::picker_focus` (D-090): the hex caret blinks only on `Hex`, and
-  Space activates Apply when that button has focus. After press, release and key, mdplay
-  reads `Form::take_colour_applied`. An explicit Apply with an unchanged hex reports a
-  redraw, so mdplay selects Custom from the row's existing colour. A changed colour follows
-  the ordinary form change path and saves once (D-153). The focused hex field uses the
-  toolkit's accent outline and inner glow (D-151).
-- **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
-  (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
-  foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
-  `App::look_file_text` or reads at most 4 KiB (`Look::read_file`) and hands it to
-  `App::open_look_file`: `Look::from_file` wants the `mdplay-look` header, and the look found
-  replaces the old one, saved, applied, and shown in the open dialog (`Form::set_rows`).
-  `colour.<name>` keys (`look::COLOURS`) are kept in `Look::colours`, in that order, and put over
+  Accent colour appears for Custom and uses `show_as_colour_with_confirmation` (D-056).
+  A changed draft applies on Apply, Enter or a consumed primary press outside. Cancel and
+  Escape discard the draft. The grey fallback for incomplete hex follows D-075 and D-090.
+  The hex caret blinks on `Form::picker_focus`'s `Hex` stop and Space activates Apply on its
+  own stop. The focused hex field uses the accent outline and inner glow (D-151).
+- **Presets** (D-252 and D-253). The Theme page's Preset dropdown and Save as… share an action
+  row. The host supplies its native profile path. The dialog reads at most 48 names from
+  `mdplay/looks` on opening and opening the dropdown. It reads the file only on selection,
+  with the existing 4 KiB cap and `mdplay-look` header. The app saves the applied look and its
+  source and signature, then updates the current page's rows. A missing source shows Custom.
+  Only known appearance keys affect the modified label. The preset keeps any omitted
+  behaviour key. Save as… writes all behaviour keys and sets
+  the saved file as current. The two native file chooser calls run outside the app's borrow.
+  The red error below Preset is also written to the console.
+- **Reset and Undo** (D-253 and D-254). The left footer applies Default or restores the
+  last look replaced by Reset or a preset choice. The next edit, a successful Save as…,
+  or closing the dialog discards the snapshot.
+  Reset keeps the six behaviour keys and the layout. The same apply path refreshes the
+  toolbar, art, visualizer, status, title and hosted appearance as needed.
+- **Preset colours.** `colour.<name>` keys (`look::COLOURS`) are kept in `Look::colours`, in that order, and put over
   the scheme's palette by `Look::coloured` before the accent and again after it (which rewrites
   `on`, `on_accent`, `selection`), in `skin` and `caption`; each line's indent is taken off before it is
   parsed (`look::tidy`). Another scheme chosen in the dialog clears them.
@@ -1906,7 +1906,7 @@ non-default playback order only if the toolbar is not displaying it. A foobar200
 (`override_statusbar_text`) replaces both sides until it reverts. On narrow bars the right side
 gets space first, within a cap that leaves room for the track text.
 
-Look > Status bar stores three switches (playing track, playlist/selection and indicators) and
+Look > Bars stores three switches (playing track, playlist/selection and indicators) and
 the single-line title-format script with the look. At most 512 UTF-8 bytes (1536 escaped),
 plus the other fields and an escaped 1 KiB allowance for unknown keys, fit the 4 KiB look
 limit. The status field decodes only `%25`, `%0A` and `%0D`, leaving hand-written fields such

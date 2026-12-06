@@ -1,12 +1,18 @@
 # State
 
-`mdplay-art` starts from main at `28eacc9`. The x64 UI paints in Rust and presents through GDI.
-The C++ shim delegates playback, DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to foobar2000.
-Both Rust workspaces use Swash and toolkit revision `487c9bf8`. The native UI uses `windows-sys` 0.61.2.
+`mdplay-art` includes main at `f8d7328`.
+The x64 UI paints in Rust with Swash and presents through GDI. The C++ shim delegates playback,
+DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to foobar2000.
+Both Rust workspaces pin the published toolkit revision `7d4b9d4d`.
 See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 
+- Look has six category pages with a headed scroll below 700 logical px. Its Theme page
+  applies built-in and profile presets. Reset and the dialog's single-step Undo preserve
+  the pane layout. A later edit or successful Save as… disarms Undo. An omitted behaviour
+  key retains its value. Save as… writes a complete look. The preset row reports a missing
+  source as Custom and marks changes to known appearance keys (D-251 to D-255).
 - Header dividers resize columns and title drags reorder them. Widths and order
   persist by stable ID (D-180/D-181). F2 reveals the focused track's display row
   before editing its raw tag.
@@ -37,11 +43,9 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   its release. Deferred child creation applies queued DPI and theme changes first.
   Shutdown from the early paint cancels the window return. Failed theme and edit-mode publications can retry (D-215 to D-219).
   Modal forms hide the children and restore backdrop through their panes (D-212).
-- The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
-  repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
-  changes. Wheel or keyboard navigation disarms the repeat. A row update
-  rechecks idle hover, and deferred metadata-only events preserve a valid hold
-  (D-172 to D-174).
+- The playlist scrollbar uses the toolkit's `BarPointer`. Paging repeats at 200 ms and
+  then 50 ms. Lost presses, structural changes, wheel and keyboard navigation cancel it.
+  Row updates recheck idle hover and metadata-only events preserve valid holds (D-172 to D-174).
 - Soft menus open linearly in 250.5 ms and close linearly in 150 ms. Fluent and Snappy retain their original curves.
   Every speed uses the frost key and releases toolbar Preferences after dismissal or on hide (D-031.2).
 - The Look form's Shadows setting reaches the colour picker, field edit menus,
@@ -86,35 +90,31 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
-Off-screen fade, Preferences and silent tap comparisons between a70be45 and
-2ccecee found no reproducible regression in the sampled cases. The timings
-and limits are under “Off-screen fade, Preferences and tap comparison” in
-[CODE.md](CODE.md).
+The merged Windows build passed 1,546 UI tests, 393 mockup tests, four shim suites,
+formatting and release Clippy. All 329 shots rendered. Against main, 289 matched byte for
+byte, 27 Look shots changed, three palette checkmarks differed, and 10 Look shots were added.
+Both Soft acrylic frames matched main. Off-screen foobar2000 previously opened and saved
+a profile preset through the redesigned dialog.
 
-On the merge of `4f3ceb5`, all 1,530 UI and 393 mockup tests passed, along
-with fmt, release Clippy, four shim suites, first-frame traces, the four-job
-x64 build and the import check. All 317 shots matched main byte for byte.
-Five quiet warm starts per layout gave main / merged first-blit medians of
-34.56 / 16.09 ms plain and 35.08 / 14.89 ms with Console and Spotify.
-The parent timer ends before hosted creation. Every measured merged start met 50 ms.
-Three quiet stopped samples totalled 140.625 ms of host CPU on each build. A separate
-trace found zero mdplay window messages and most cycles on an msctfmonitor.dll thread.
-The 150% Look form reached 8.41 ms on a repeated warm shot (D-229.6).
+The earlier Look run measured 4.8 and 4.6 MiB above Default UI and 0 ms of stopped CPU over
+15 s on both builds. Look opening medians were 2.98 and 2.69 ms at 100%, and 6.80 and 6.02 ms
+at 150%. Navigation medians were 2.77 and 2.74 ms at 100%, and 6.09 and 5.99 ms at 150%.
 
-Main's earlier seek probe recorded 30 notifications and flushes in that order;
-this observation does not establish an SDK ordering guarantee (D-245). D-166
-and D-170 document visualizer memory and idle comparisons; the 64 MiB cap and
-visible pause retention are exceptions to the 15 MiB added-memory budget.
-Phase 7 direct Default UI layout import was dropped (D-230).
+The quiet startup comparison with `28eacc9` reached its 30-minute limit with zero samples
+because Cargo, Rustc or another foobar2000 process kept running. Startup still reads the
+stored Look settings. Preset directory enumeration starts when Look or its dropdown opens.
+
+Earlier fade, Preferences, tap and startup comparisons are in [CODE.md](CODE.md).
+D-166 and D-170 document the visualizer memory exceptions. The seek ordering observation
+in D-245 is specific to its probe. Phase 7 direct Default UI layout import was dropped
+(D-230).
 
 ## Open items
 
 - f32 rounding can hide the clamp warning for `24000.0001`.
-- Look files over the 4096-byte read limit can lose content on reload, including
-  visualizer ranges when scripts are heavily escaped.
+- Saving a preset reports an error when its serialized text exceeds the 4 KiB file limit.
 - Grouping still has edge cases around worker failure notification and the 8 KiB
   view read limit. Startup registers playlist listeners before its first snapshot.
-
 - For F2, reject remapped field names, release captures on quit, allow clearing
   a mixed selection to empty.
   Preserve stored columns at the 64 KiB boundary and keep header drop indices

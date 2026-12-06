@@ -2077,11 +2077,19 @@ void mdp_host_pl_field_end(void) { MDP_TRY
 MDP_CATCH_VOID
 }
 
-int32_t mdp_host_look_file_dialog(int32_t save, char* buf, int32_t cap) { MDP_TRY
+int32_t mdp_host_profile_path(char* buf, int32_t cap) { MDP_TRY
+	const char* profile = core_api::get_profile_path();
+	if (!profile) return -1;
+	pfc::string8 path(profile);
+	if (strstr(profile, "://") && !filesystem::g_get_native_path(profile, path)) return -1;
+	return copy_out(path.c_str(), path.length(), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_look_file_dialog(int32_t save, const char* folder, char* buf, int32_t cap) { MDP_TRY
 	pfc::string8 path;
-	const char* title = save ? "Save look file" : "Open look file";
+	const char* title = save ? "Save look preset as" : "Open look preset";
 	if (!uGetOpenFileName(core_api::get_main_window(), "mdplay look|*.mdlook|All files|*.*", 0, "mdlook",
-			title, nullptr, path, save ? TRUE : FALSE))
+			title, folder, path, save ? TRUE : FALSE))
 		return 0;
 	return copy_out(path.c_str(), path.length(), buf, cap);
 MDP_CATCH(-1)

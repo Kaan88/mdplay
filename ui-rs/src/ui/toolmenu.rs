@@ -201,7 +201,7 @@ impl App {
             _ => {}
         }
         if *list != before {
-            host::look_set(&self.look.to_text());
+            self.save_look_edit();
             self.apply_look();
         }
         self.dirty = true;

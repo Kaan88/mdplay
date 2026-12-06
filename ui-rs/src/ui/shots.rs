@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 319] = [
+const NAMES: [&str; 329] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -174,7 +174,17 @@ const NAMES: [&str; 319] = [
     "look-dialog-light",
     "look-dialog-150-max",
     "look-dialog-file",
+    "look-dialog-undo",
+    "look-dialog-preset-modified",
+    "look-dialog-preset-error",
     "look-dialog-window",
+    "look-page-bars",
+    "look-page-playlist",
+    "look-page-visualizer",
+    "look-page-advanced",
+    "look-dialog-window-glass-off",
+    "look-dialog-window-whole-glass",
+    "look-dialog-narrow",
     "look-colour",
     "look-colour-preview",
     "look-picker-edit-menu",
@@ -709,6 +719,15 @@ fn set_look(a: &mut App, f: impl FnOnce(&mut crate::look::Look)) {
 /// Opens the Look dialog's Custom accent picker as a click on its swatch does, and picks a
 /// colour in its saturation and brightness square (D-048).
 fn open_accent_picker(a: &mut App) {
+    if !matches!(
+        a.look.base.accent,
+        mdshared_ui::appearance::AccentFrom::Custom(_)
+    ) {
+        a.look_outcome(mdshared_ui::settings::Outcome::Changed {
+            id: crate::look::ID_ACCENT,
+            value: mdshared_ui::settings::Value::Choice(3),
+        });
+    }
     // The rows are laid out by a paint: before it every control's rectangle is empty.
     a.paint();
     let i = a
@@ -998,7 +1017,7 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
     let b = a.geom().buttons[crate::theme::ToolItem::Next as usize];
     rest(&mut a, b.cx(), b.cy());
     shot("tip-button", &mut a);
-    check_shadow_sample(&mut a, "tooltip", (128, 108));
+    check_shadow_sample(&mut a, "tooltip", &[(128, 108)]);
     check_toolkit_shadows(&mut a, "tip-button-no-shadow", shot);
     // A playlist's name its tab cuts off, whole under the tab.
     host(Some((61.0, 245.0, false)));
@@ -1170,20 +1189,39 @@ fn menu_and_tip_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
 
 /// Sample the shadow just outside this overlay. Leave mdplay's other paint strengths
 /// alone so the reference pixels differ only by the toolkit overlay shadows.
-fn check_shadow_sample(a: &mut App, overlay: &str, (x, y): (usize, usize)) {
-    let index = (y * a.bmp.width as usize + x) * 4;
-    let pixel = |a: &App| -> [u8; 3] { a.bmp.pixels[index..index + 3].try_into().unwrap() };
-    let actual = pixel(a);
+fn check_shadow_sample(a: &mut App, overlay: &str, points: &[(usize, usize)]) {
+    let samples = |a: &App| -> Vec<[u8; 3]> {
+        points
+            .iter()
+            .map(|&(x, y)| {
+                let index = (y * a.bmp.width as usize + x) * 4;
+                a.bmp.pixels[index..index + 3].try_into().unwrap()
+            })
+            .collect()
+    };
+    let actual = samples(a);
     let applied = a.toolkit_shadow;
 
     a.toolkit_shadow = 0.0;
     render(a);
-    let background = pixel(a);
+    let background = samples(a);
     a.toolkit_shadow = 1.0;
     render(a);
-    let full = pixel(a);
+    let full = samples(a);
     a.toolkit_shadow = applied;
     render(a);
+    let (i, _) = background
+        .iter()
+        .zip(&full)
+        .enumerate()
+        .max_by_key(|(_, (bg, fg))| {
+            (0..3)
+                .map(|c| i16::from(bg[c]) - i16::from(fg[c]))
+                .max()
+                .unwrap()
+        })
+        .unwrap();
+    let (actual, background, full) = (actual[i], background[i], full[i]);
 
     // Calculate the expected darkening from the reference pixels, without asking a
     // painter to render at an expected scale of 60%.
@@ -1199,6 +1237,15 @@ fn check_shadow_sample(a: &mut App, overlay: &str, (x, y): (usize, usize)) {
             "{overlay}: one 60% multiplication in channel {c}, got {actual_darkening} from {full_darkening}"
         );
     }
+}
+
+fn shadow_points(card: Rect) -> [(usize, usize); 4] {
+    [
+        (card.cx() as usize, (card.y - 2.0) as usize),
+        (card.cx() as usize, (card.bottom() + 2.0) as usize),
+        ((card.x - 2.0) as usize, card.cy() as usize),
+        ((card.right() + 2.0) as usize, card.cy() as usize),
+    ]
 }
 
 /// Compare the actual Look row against the toolkit's zero and original scale. Force
@@ -1361,6 +1408,9 @@ fn clipping_the_edit_menu_backdrop_matches_the_whole_form() {
 }
 
 fn open_timed_look_edit_menu(a: &mut App) {
+    set_look(a, |l| {
+        l.base.accent = mdshared_ui::appearance::AccentFrom::Custom(l.custom)
+    });
     a.choose(Choice::Look);
     a.paint();
     let r = a
@@ -1700,6 +1750,7 @@ fn render_every_shot() {
         shot(names[5], &mut a);
         a.open_look();
         a.paint();
+        a.select_look_page(5);
         assert!(a.look_form.as_mut().unwrap().focus_row(ID_STATUS_FORMAT));
         shot(names[6], &mut a);
     }
@@ -3346,33 +3397,90 @@ fn render_every_shot() {
     assert!(a.modal_form_open());
     shot("look-dialog-150-max", &mut a);
 
-    // The dialog scrolled to its end: the look file's Open and Save (D-042).
+    // Preset files in a fake profile, listed by name and read only when chosen.
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
+    let profile = std::env::temp_dir().join(format!("mdplay-look-shots-{}", std::process::id()));
+    let folder = profile.join("mdplay").join("looks");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("Evening.mdlook"),
+        "mdplay-look 1\nscheme warm\n",
+    )
+    .unwrap();
+    std::fs::write(folder.join("Paper.mdlook"), "mdplay-look 1\nscheme light\n").unwrap();
+    std::fs::write(folder.join("Broken.mdlook"), "not a look").unwrap();
+    fake::with(|h| h.profile_path = profile.to_string_lossy().into_owned());
     let mut a = new_app(1100, 700, 1.0);
     a.choose(Choice::Look);
     a.paint();
-    let f = a.look_form.as_mut().expect("open");
-    assert!(f.focus_row(crate::look::ID_SAVE_FILE));
-    a.dirty = true;
+    use mdshared_ui::settings::Slot;
+    let f = a.look_form.as_ref().unwrap();
+    let i = f
+        .rows()
+        .iter()
+        .position(|r| r.id() == Some(crate::look::ID_PRESET))
+        .unwrap();
+    let dropdown = f.slot_rect(i, Slot::More);
+    click_at(&mut a, dropdown.cx(), dropdown.cy());
     shot("look-dialog-file", &mut a);
+    a.key_down(0x0D, Mods::NONE);
+    assert_eq!(a.look.preset.name, "Default");
+    shot("look-dialog-undo", &mut a);
+    let form = a.look_form.as_ref().unwrap();
+    let corners = form
+        .rows()
+        .iter()
+        .position(|row| row.id() == Some(crate::look::ID_RADIUS))
+        .unwrap();
+    let plus = form.stepper_parts(corners).2;
+    click_at(&mut a, plus.cx(), plus.cy());
+    assert_eq!(a.look.preset_label(true), "Default (modified)");
+    shot("look-dialog-preset-modified", &mut a);
+    a.open_look_path(&folder.join("Broken.mdlook"));
+    shot("look-dialog-preset-error", &mut a);
+    std::fs::remove_dir_all(profile).unwrap();
 
-    // The Window section (D-110, D-113): close hides, the icon always, a title script of its own,
-    // the tooltip's left empty (its placeholder shown).
+    // Each left-hand category has its own page with the same footer.
+    for (page, name) in [
+        (1, "look-dialog-window"),
+        (2, "look-page-bars"),
+        (3, "look-page-playlist"),
+        (4, "look-page-visualizer"),
+        (5, "look-page-advanced"),
+    ] {
+        host(Some((61.0, 245.0, false)));
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        let mut a = new_app(1100, 700, 1.0);
+        a.choose(Choice::Look);
+        a.paint();
+        let tab = a.look_form.as_ref().unwrap().category_rect(page);
+        click_at(&mut a, tab.cx(), tab.cy());
+        shot(name, &mut a);
+    }
+
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
-    fake::with(|h| {
-        h.look = "mdplay-look 1\nwindow-close close-hides\ntray-icon always\n\
-                  title-format %title% - foobar2000\n"
-            .into();
-    });
     let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.backdrop = mdshared_app::backdrop::Backdrop::Off
+    });
     a.choose(Choice::Look);
-    a.paint();
-    let f = a.look_form.as_mut().expect("open");
-    assert!(f.focus_row(crate::look::ID_TRAY_FORMAT));
-    a.dirty = true;
-    shot("look-dialog-window", &mut a);
+    a.select_look_page(1);
+    shot("look-dialog-window-glass-off", &mut a);
+
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |look| look.reach = theme::Reach::Window);
+    a.choose(Choice::Look);
+    a.select_look_page(1);
+    shot("look-dialog-window-whole-glass", &mut a);
+
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    let mut a = new_app(650, 700, 1.0);
+    a.choose(Choice::Look);
+    shot("look-dialog-narrow", &mut a);
+    assert!(!a.look_form.as_ref().unwrap().has_nav());
 
     // The custom accent's confirming picker, showing the old colour and the draft.
     host(Some((61.0, 245.0, false)));
@@ -3384,7 +3492,8 @@ fn render_every_shot() {
     a.choose(Choice::Look);
     open_accent_picker(&mut a);
     shot("look-colour", &mut a);
-    check_shadow_sample(&mut a, "colour picker", (592, 290));
+    let picker = a.look_form.as_ref().unwrap().picker_rect();
+    check_shadow_sample(&mut a, "colour picker", &shadow_points(picker));
     let picker = a
         .look_form
         .as_ref()
@@ -3472,7 +3581,8 @@ fn render_every_shot() {
     right_click_at(&mut a, c.right() - 20.0, c.cy(), false);
     assert!(a.look_text_menu.is_some());
     shot("look-row-edit-menu", &mut a);
-    check_shadow_sample(&mut a, "field edit menu", (802, 244));
+    let menu = a.look_text_menu.as_ref().unwrap().menu(0).unwrap().rect();
+    check_shadow_sample(&mut a, "field edit menu", &shadow_points(menu));
 
     // A picker changed from incomplete text saves its draft on an outside press (D-075).
     for (scheme, name) in [
@@ -4029,7 +4139,7 @@ fn render_every_shot() {
     };
     let mut a = palette(&|_| {});
     shot("palette", &mut a);
-    check_shadow_sample(&mut a, "command palette", (872, 408));
+    check_shadow_sample(&mut a, "command palette", &[(872, 408)]);
     for ch in "play".chars() {
         a.char_in(ch);
     }
@@ -4514,6 +4624,7 @@ fn render_every_shot() {
 
     let mut a = spectrum(&|_| {}, &none, &heard, 1100, 700, 1.0, true);
     a.open_look();
+    a.select_look_page(4);
     a.paint();
     assert!(
         a.look_form
@@ -4522,6 +4633,7 @@ fn render_every_shot() {
             .focus_row(crate::look::ID_VIS_SPEC_CEILING)
     );
     shot("visualizer-range-fields", &mut a);
+    a.select_look_page(5);
     assert!(
         a.look_form
             .as_mut()
@@ -4531,6 +4643,7 @@ fn render_every_shot() {
     shot("look-hosted-and-visualizer", &mut a);
     let mut combined = spectrum(&|_| {}, &none, &heard, 1650, 1050, 1.5, true);
     combined.open_look();
+    combined.select_look_page(5);
     combined.paint();
     assert!(
         combined
@@ -4540,19 +4653,12 @@ fn render_every_shot() {
             .focus_row(crate::look::ID_HOSTED_PANEL_STYLE)
     );
     shot("look-hosted-and-visualizer-150", &mut combined);
-    let show_both = |a: &mut App| {
-        a.paint();
-        let form = a.look_form.as_mut().unwrap();
-        assert!(form.focus_row(crate::look::ID_HOSTED_PANEL_STYLE));
+    let show_ranges = |a: &mut App| {
         a.dirty = true;
         a.paint();
         let form = a.look_form.as_ref().unwrap();
         let body = form.body_rect();
-        for id in [
-            crate::look::ID_VIS_LOW,
-            crate::look::ID_VIS_SPEC_CEILING,
-            crate::look::ID_HOSTED_PANEL_STYLE,
-        ] {
+        for id in [crate::look::ID_VIS_LOW, crate::look::ID_VIS_SPEC_CEILING] {
             let index = form
                 .rows()
                 .iter()
@@ -4560,11 +4666,13 @@ fn render_every_shot() {
                 .unwrap();
             let row = form.rect_of_row(index);
             assert!(
-                row.y >= body.y && row.bottom() <= body.bottom(),
+                row.h > 0.0 && row.y >= body.y && row.bottom() <= body.bottom(),
                 "row {id} must be fully visible"
             );
         }
     };
+    a.select_look_page(4);
+    a.paint();
     a.look_form
         .as_mut()
         .unwrap()
@@ -4577,7 +4685,7 @@ fn render_every_shot() {
     for ch in "18000".chars() {
         a.char_in(ch);
     }
-    show_both(&mut a);
+    show_ranges(&mut a);
     shot("visualizer-range-error", &mut a);
     a.look_form
         .as_mut()
@@ -4587,7 +4695,7 @@ fn render_every_shot() {
     for ch in "-25".chars() {
         a.char_in(ch);
     }
-    show_both(&mut a);
+    show_ranges(&mut a);
     shot("visualizer-range-clamped", &mut a);
     a.look_form
         .as_mut()
@@ -4595,7 +4703,7 @@ fn render_every_shot() {
         .focus_row(crate::look::ID_VIS_HIGH);
     a.key_down(0x41, ctrl);
     a.key_down(0x08, Mods::NONE);
-    show_both(&mut a);
+    show_ranges(&mut a);
     shot("visualizer-range-pending-clamp", &mut a);
     for (id, value) in [
         (crate::look::ID_VIS_LOW, "1000"),
@@ -4607,7 +4715,7 @@ fn render_every_shot() {
             a.char_in(ch);
         }
     }
-    show_both(&mut a);
+    show_ranges(&mut a);
     shot("visualizer-range-too-narrow", &mut a);
     let mut a = spectrum(
         &|_| {},
@@ -4959,4 +5067,45 @@ fn render_every_shot() {
         t.elapsed().as_secs_f64() * 1e4,
         text.len()
     );
+}
+
+/// Measures the full software frame requested by opening Look and by moving to Advanced.
+/// The pre-page comparison reveals the Advanced control in the previous scrolling form.
+#[test]
+fn shots_measure_look_open_and_navigation() {
+    for (width, height, scale) in [(1100, 700, 1.0), (1650, 1050, 1.5)] {
+        host(Some((61.0, 245.0, false)));
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        let mut a = new_app(width, height, scale);
+        a.caret_period_for_test(None);
+        let mut open = Vec::new();
+        let mut navigate = Vec::new();
+        for pass in 0..23 {
+            let start = Instant::now();
+            a.open_look();
+            a.paint();
+            if pass >= 3 {
+                open.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+
+            let start = Instant::now();
+            let tab = a.look_form.as_ref().unwrap().category_rect(5);
+            click_at(&mut a, tab.cx(), tab.cy());
+            a.paint();
+            if pass >= 3 {
+                navigate.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            a.look_outcome(mdshared_ui::settings::Outcome::Closed);
+            a.paint();
+        }
+        open.sort_by(f64::total_cmp);
+        navigate.sort_by(f64::total_cmp);
+        println!(
+            "Look {scale:.1}x: open {:.2} ms median, {:.2} ms max; navigate {:.2} ms median, {:.2} ms max (20 frames)",
+            (open[9] + open[10]) / 2.0,
+            open[19],
+            (navigate[9] + navigate[10]) / 2.0,
+            navigate[19]
+        );
+    }
 }
