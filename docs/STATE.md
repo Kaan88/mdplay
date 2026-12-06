@@ -102,6 +102,13 @@ and D-170 document visualizer memory and idle comparisons; the 64 MiB cap and
 visible pause retention are exceptions to the 15 MiB added-memory budget.
 Phase 7 direct Default UI layout import was dropped (D-230).
 
+## Wine release check
+
+Phase 8 (D-019) remains open. The supplied `2ccecee` package matched its
+x64 Release DLL. SSH to the Wine testbed timed out before authentication
+and Windows reported the local neighbor unreachable. The runtime checks
+and screenshots are pending. See [D-250](DECISIONS.md#d-250-phase-8-is-pending-access-to-the-wine-testbed).
+
 ## Open items
 
 - f32 rounding can hide the clamp warning for `24000.0001`.

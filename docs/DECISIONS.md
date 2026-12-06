@@ -4903,3 +4903,37 @@ address (335 / 342 switches, main / merge). A foo_librespot.dll thread accounted
 launch in each diagnostic run, so these runs are used only for attribution. The quiet
 production pairs above supply the CPU comparison. The observations support ordinary
 host-process variation as the explanation for the earlier gap.
+
+## D-250. Phase 8 is pending access to the Wine testbed
+
+**2026-12-06.** The D-019 release check targeted main at `2ccecee`.
+The supplied x64 component package contained the same DLL as the Release
+build output (SHA-256
+`9525bc4275f660c8c6ada2c11907471dfe7dca0bff0e55509cffff8747b976ec`).
+The component was not rebuilt.
+
+SSH timed out before authentication on repeated attempts from Windows.
+The on-link neighbor lookup ended in Unreachable. The VM testbed was
+not reached. There was no window-manager installation or audio-module
+change, and no program launched. No screenshots were captured.
+
+| Area | Result |
+| --- | --- |
+| Painting and fonts, including fallback | Blocked before launch |
+| Clicks, keys, wheel, F2 and in-window dragging | Blocked before launch |
+| Resize, move, placement on restart, maximise and restore | Blocked before launch |
+| DPI | Blocked before launch |
+| Silent playback, pause, seek and visualizer motion | Blocked before launch |
+| Playlist tabs and grouping | Blocked before launch |
+| Look dialog | Blocked before launch |
+| Hosted Default UI Console | Blocked before launch |
+| Tray, where supported | Blocked before launch |
+| Shutdown with `/exit` | Blocked before launch |
+| Mica and OLE drag to other programs | Expected Wine limitations |
+
+There is no mdplay defect reproduction from this attempt. The earlier
+no-window-manager resize and placement observation in D-019 remains open.
+WebView2, font fallback, actual tray availability, DPI support and runtime
+budgets were not verified. This attempt changed documentation only and cannot
+affect startup, memory, frame time or idle CPU. Phase 8 stays open until the
+supplied build can be run with a window manager on the Wine testbed.
