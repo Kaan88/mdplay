@@ -56,6 +56,51 @@ fn with_draft() -> App {
     a
 }
 
+fn folded_album() -> App {
+    let mut a = app([true, true, false]);
+    fake::with(|h| h.pl_keys = Some(vec!["Album".into(); 3]));
+    a.event(host::EV_PLAYLIST, 0.0);
+    let list = a.playlist_rect().unwrap();
+    let (x, y) = ((list.x + 10.0) as i32, (list.y + 10.0) as i32);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    assert!(a.playlist.item_rect(list, 0).is_none());
+    a
+}
+
+#[test]
+fn f2_consumes_the_key_without_capturing_tracks_behind_a_fold() {
+    let mut a = folded_album();
+    assert!(a.key_down(0x71, Mods::NONE));
+    assert!(a.tag_edit.is_none());
+    fake::with(|h| assert!(h.field_taken.is_none()));
+    a.char_in('x');
+    a.key_down(0x0d, Mods::NONE);
+    no_write(&mut a);
+}
+
+#[test]
+fn a_returning_fold_cancels_the_draft_opened_on_its_temporary_flat_row() {
+    let mut a = folded_album();
+    fake::with(|h| h.pl_groups_pending = true);
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    begin(&mut a);
+    draft(&mut a, "discard");
+
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert!(
+        a.playlist
+            .item_rect(a.playlist_rect().unwrap(), 0)
+            .is_none()
+    );
+    assert!(a.tag_edit.is_none());
+    fake::with(|h| assert!(h.field_taken.is_none()));
+    a.char_in('x');
+    a.key_down(0x0d, Mods::NONE);
+    no_write(&mut a);
+}
+
 #[test]
 fn a_field_that_needs_properties_has_a_specific_note_at_open_and_submit() {
     let mut a = app([true, true, false]);

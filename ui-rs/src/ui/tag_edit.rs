@@ -45,6 +45,9 @@ impl App {
         let Some((list, row)) = self.playlist_rect().zip(self.playlist.focus()) else {
             return false;
         };
+        if self.playlist.item_rect(list, row).is_none() {
+            return true;
+        }
         let cols = self.playlist.columns();
         let col = self
             .tag_column
@@ -75,7 +78,6 @@ impl App {
             }
         };
         self.playlist_note = None;
-        self.playlist.reveal(list);
         let mut text = TextField::new();
         text.set_text(&read.value);
         text.select_all();
@@ -106,6 +108,10 @@ impl App {
     }
 
     fn tag_commit(&mut self) {
+        if self.tag_area().is_none() {
+            self.tag_cancel();
+            return;
+        }
         let Some(mut edit) = self.tag_edit.take() else {
             return;
         };

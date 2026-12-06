@@ -1199,6 +1199,9 @@ impl App {
     fn reload_playlist(&mut self) -> bool {
         let bar_held = self.playlist.scrollbar_held();
         let changed = self.playlist.load(self.playlist_rect());
+        if self.tag_edit.is_some() && self.tag_area().is_none() {
+            self.tag_cancel();
+        }
         if bar_held && !self.playlist.scrollbar_held() {
             self.pressed = Hit::None;
         }
