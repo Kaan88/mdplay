@@ -71,34 +71,26 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
-Formatting, release Clippy, 1,441 UI and 372 mockup tests, shim, package and
-import checks pass. Of 298 shots, 276 match main, 12 Look shots differ and ten
-visualizer shots are new. Each of the three fixes and the overlapping-bar
-follow-up failed its test on a scratch revert and passed after restoration.
+Formatting and release Clippy pass in both workspaces. The merged branch passes
+1,454 UI tests, 373 mockup tests, all three shim executables, component package
+and import checks. Of 298 shots, 276 match main, 12 Look shots differ and ten
+visualizer shots are new. Each of the three precision fixes failed its own test
+when reverted alone and passed after restoration.
 
-Paired 60-second samples under concurrent load used 14.3/14.7 MiB stopped and
-18.9/18.6 MiB paused before/after. CPU growth was zero in both stopped, paused
-and stopped/minimized samples; playing used 625/750 ms, playing minimized
-156/141 ms. `ui_init` was 80.62/75.82 ms, above target; the span through first
-paint was not measured. Loaded main/branch warm shot samples were 0.83/0.83 ms
-stopped, 1.86/1.84 ms at 150%, and 7.35/7.24 ms for the 150% colour picker.
-These single-frame samples do not establish the frame budget.
-An after-only 10-second comparison under load found 7.2 MiB added over Default
-UI stopped and 5.2 MiB paused; no new baseline comparison was taken.
+Under concurrent load, paired 60-second samples before/after used 14.2/14.8 MiB
+stopped and 18.0/18.0 MiB paused. CPU growth was zero in both stopped, paused
+and stopped/minimized samples; playing used 812/656 ms, playing minimized
+234/219 ms. `ui_init` was 113.75/77.87 ms, above target even without first paint.
+Short 10-second Default UI comparisons under load found 7.4/7.6 MiB added
+stopped and 5.0/5.8 MiB paused. Main/branch single warm-shot samples under load
+were 0.83/0.88 ms stopped, 1.86/1.84 ms at 150%, and 7.43/7.88 ms for the
+150% colour picker; these do not establish the full frame budget.
 
-Main previously passed 1,406 UI and 365 mockup tests and 288 shots. Posted
-gestures verified playlist creation, tab reorder, middle-click closure and local
-Escape; its headless driver covers outgoing-drag modal outcomes. A posted test
-verified a native data object and `CF_HDROP` for a local WAV.
-
-Earlier tests cover native tag editing, gapless playback, seeks, restarts, buffer
-changes and multichannel weights. D-166 and D-170 document visualizer memory and
-idle comparisons; the 64 MiB cap and visible pause retention are exceptions to
-the 15 MiB added-memory budget. D-168 and D-174 cover startup and scrollbar
-measurements; D-176 to D-178 cover overlay frame benchmarks.
-
+Main's earlier seek probe recorded 30 notifications and flushes in that order;
+this observation does not establish an SDK ordering guarantee (D-245). D-166
+and D-170 document visualizer memory and idle comparisons; the 64 MiB cap and
+visible pause retention are exceptions to the 15 MiB added-memory budget.
 Phase 7 direct Default UI layout import was dropped (D-230).
-
 ## Open items
 
 - f32 rounding can hide the clamp warning for `24000.0001`.
