@@ -119,6 +119,62 @@ fn whole_window_backdrops_keep_a_hosted_surround_at_the_sdk_page_colour() {
     }
 }
 
+#[test]
+fn modal_forms_restore_mica_to_the_hidden_hosted_card() {
+    use crate::playlist::view::Grouping;
+
+    let guid = "0f1a7b3d-4c25-4e6b-9a8f-2d7c6e5b4a39";
+    let slot = dui::slot_id(guid);
+    let (mut a, _) = frosted(|l| {
+        l.backdrop = Backdrop::Mica;
+        l.reach = Reach::Window;
+        l.depth = Depth::Cards;
+        l.hosted_panel_style = true;
+    });
+    fake::with(|h| {
+        h.dui
+            .push((guid.into(), "Peak meter".into(), "Utility".into()))
+    });
+    let mut layout = Layout::default_layout();
+    assert!(layout.replace("album-art", &slot));
+    a.set_layout(layout);
+    let pane = a.lay.element_rect(a.main_rect(), &slot).unwrap();
+    // Sample the body of the side card, clear of the dialog and its shadow.
+    let (x, y) = ((pane.x + 12.0) as usize, pane.cy() as usize);
+    let sent_alpha = |a: &mut App| {
+        a.paint();
+        a.dui_sync();
+        let b = a.bitmap();
+        let i = (y * b.width as usize + x) * 4;
+        let mut sent = [u32::from_le_bytes(b.pixels[i..i + 4].try_into().unwrap())];
+        a.key_sent((x, y, x + 1, y + 1), &mut sent);
+        (sent[0] >> 24) as u8
+    };
+    assert_eq!(sent_alpha(&mut a), 0xff, "a visible hosted card is opaque");
+    for (name, open) in [
+        (
+            "Custom grouping",
+            (|a: &mut App| a.set_grouping(Grouping::Custom)) as fn(&mut App),
+        ),
+        ("Look", |a: &mut App| a.choose(Choice::Look)),
+    ] {
+        open(&mut a);
+        assert!(a.modal_form_open());
+        assert_eq!(
+            sent_alpha(&mut a),
+            0xcf,
+            "{name} hides the child and restores Mica"
+        );
+        a.key_down(0x1b, Mods::NONE);
+        assert!(!a.modal_form_open());
+        assert_eq!(
+            sent_alpha(&mut a),
+            0xff,
+            "closing {name} restores the hosted card"
+        );
+    }
+}
+
 fn all_alphas(a: &App) -> Vec<u8> {
     let mut v: Vec<u8> = a
         .bitmap()

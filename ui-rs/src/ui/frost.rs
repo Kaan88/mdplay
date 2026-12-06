@@ -288,7 +288,7 @@ impl App {
                 let solved = self.lay.solve(main);
                 leaves(&solved, &mut panes);
                 if self.look.hosted_panel_style
-                    && self.look_form.is_none()
+                    && !self.modal_form_open()
                     && dui::has_slot(self.lay.root())
                 {
                     let mut hosted = Vec::new();
