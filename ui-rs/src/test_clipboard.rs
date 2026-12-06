@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr::{NonNull, null_mut};
 use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HINSTANCE, HWND};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::WindowsAndMessaging::{HMENU, HWND_MESSAGE};
 use windows_sys::core::PCWSTR;
 
@@ -23,6 +24,7 @@ impl Drop for Text {
 thread_local! {
     static PROBES: Cell<usize> = const { Cell::new(0) };
     static TEXT: RefCell<Option<Text>> = const { RefCell::new(None) };
+    static REAL_WINDOWS: Cell<Option<WindowImports>> = const { Cell::new(None) };
 }
 
 pub fn probes() -> usize {
@@ -82,21 +84,71 @@ type CreateWindow = unsafe extern "system" fn(
     HINSTANCE,
     *const c_void,
 ) -> HWND;
+type DestroyWindow = unsafe extern "system" fn(HWND) -> i32;
+
+#[derive(Clone, Copy)]
+struct WindowImports {
+    create: CreateWindow,
+    destroy: DestroyWindow,
+}
+
+pub fn real_windows_enabled() -> bool {
+    REAL_WINDOWS.get().is_some()
+}
+
+/// Bypass the window stubs on this thread without exposing the desktop clipboard.
+pub fn with_real_windows<R>(run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<WindowImports>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REAL_WINDOWS.set(self.0);
+        }
+    }
+
+    let name: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+    // Resolve the exports directly so calls do not go back through the test IAT.
+    // SAFETY: user32 is already loaded by the test's Win32 imports, and its two exports
+    // have the signatures above.
+    let imports = unsafe {
+        let user32 = GetModuleHandleW(name.as_ptr());
+        assert!(!user32.is_null());
+        let get = |name: &std::ffi::CStr| {
+            GetProcAddress(user32, name.as_ptr().cast()).expect("user32 window export")
+        };
+        WindowImports {
+            create: std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateWindow>(get(
+                c"CreateWindowExW",
+            )),
+            destroy: std::mem::transmute::<unsafe extern "system" fn() -> isize, DestroyWindow>(
+                get(c"DestroyWindow"),
+            ),
+        }
+    };
+    let _restore = Restore(REAL_WINDOWS.replace(Some(imports)));
+    run()
+}
 
 unsafe extern "system" fn create_window(
-    _: u32,
-    _: PCWSTR,
-    _: PCWSTR,
-    _: u32,
-    _: i32,
-    _: i32,
-    _: i32,
-    _: i32,
+    ex_style: u32,
+    class: PCWSTR,
+    title: PCWSTR,
+    style: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
     parent: HWND,
-    _: HMENU,
-    _: HINSTANCE,
-    _: *const c_void,
+    menu: HMENU,
+    instance: HINSTANCE,
+    param: *const c_void,
 ) -> HWND {
+    if let Some(window) = REAL_WINDOWS.get() {
+        return unsafe {
+            (window.create)(
+                ex_style, class, title, style, x, y, width, height, parent, menu, instance, param,
+            )
+        };
+    }
     if parent == HWND_MESSAGE {
         NonNull::dangling().as_ptr()
     } else {
@@ -104,8 +156,10 @@ unsafe extern "system" fn create_window(
     }
 }
 
-unsafe extern "system" fn destroy_window(_: HWND) -> i32 {
-    1
+unsafe extern "system" fn destroy_window(hwnd: HWND) -> i32 {
+    REAL_WINDOWS
+        .get()
+        .map_or(1, |window| unsafe { (window.destroy)(hwnd) })
 }
 
 macro_rules! fake_import {
@@ -156,6 +210,6 @@ fake_import!(CREATE, "__imp_CreateWindowExW", CreateWindow, create_window);
 fake_import!(
     DESTROY,
     "__imp_DestroyWindow",
-    unsafe extern "system" fn(HWND) -> i32,
+    DestroyWindow,
     destroy_window
 );

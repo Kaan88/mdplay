@@ -131,7 +131,6 @@ thread_local! {
     // registered here until the same call that kills it in Win32 reaches the shim.
     static TEST_WINDOW_TIMERS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     static TEST_TIMER_FAIL: Cell<bool> = const { Cell::new(false) };
-    static TEST_CREATE_WINDOW: Cell<Option<fn() -> HWND>> = const { Cell::new(None) };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -896,7 +895,7 @@ fn alt<R>(f: impl FnOnce(&mut AltKeys) -> R) -> R {
 /// automated runs cannot disturb the person using the machine.
 fn offscreen() -> bool {
     #[cfg(test)]
-    if TEST_CREATE_WINDOW.get().is_some() {
+    if crate::test_clipboard::real_windows_enabled() {
         return true;
     }
     static OFFSCREEN: OnceLock<bool> = OnceLock::new();
@@ -2031,28 +2030,20 @@ pub fn create(hook: Option<HookProc>) -> isize {
         // Who draws the title bar is known before the first WM_NCCALCSIZE (L6).
         let look = crate::look::Look::load();
         CUSTOM_FRAME.set(look.titlebar == TitleBar::Custom);
-        let make_window = || {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                title.as_ptr(),
-                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                if offscreen() { -32000 } else { CW_USEDEFAULT },
-                if offscreen() { -32000 } else { CW_USEDEFAULT },
-                (1100.0 * sys_dpi) as i32,
-                (700.0 * sys_dpi) as i32,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                hinst,
-                std::ptr::null(),
-            )
-        };
-        #[cfg(test)]
-        let hwnd = TEST_CREATE_WINDOW
-            .get()
-            .map_or_else(make_window, |make| make());
-        #[cfg(not(test))]
-        let hwnd = make_window();
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            if offscreen() { -32000 } else { CW_USEDEFAULT },
+            if offscreen() { -32000 } else { CW_USEDEFAULT },
+            (1100.0 * sys_dpi) as i32,
+            (700.0 * sys_dpi) as i32,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null(),
+        );
         // The host hook can shut down before CreateWindowExW returns a handle to us.
         if SHUTDOWN.get() == ShutdownState::Done {
             if !hwnd.is_null() {
@@ -4442,66 +4433,58 @@ mod tests {
     #[test]
     fn shutdown_from_the_creation_hook_discards_the_window_before_installing_the_app() {
         thread_local! {
-            static CREATING_HWND: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
+            static CREATED: Cell<(HWND, bool)> = const { Cell::new((std::ptr::null_mut(), false)) };
         }
         unsafe extern "system" fn stop_at_create(
             hwnd: HWND,
             msg: u32,
             _wp: WPARAM,
             _lp: LPARAM,
-            result: *mut LRESULT,
+            _result: *mut LRESULT,
         ) -> i32 {
-            if msg == WM_NCCREATE {
-                CREATING_HWND.set(hwnd);
+            if msg == WM_CREATE {
+                CREATED.set((hwnd, unsafe { IsWindow(hwnd) } != 0));
                 crate::mdp_ui_shutdown();
-                unsafe { *result = 1 };
-                return 1;
             }
             0
         }
-        fn create_with_hook() -> HWND {
-            let hwnd = test_message_window();
-            if !hwnd.is_null() {
-                // Deliver the synchronous hook before returning the HWND to startup.
-                unsafe { wndproc(hwnd, WM_NCCREATE, 0, 0) };
-            }
-            hwnd
-        }
 
         host::fake::reset();
-        for expected_shutdowns in 1..=2 {
-            TEST_CREATE_WINDOW.set(Some(create_with_hook));
-            CREATING_HWND.set(std::ptr::null_mut());
-            let returned = crate::mdp_ui_init(Some(stop_at_create), 0);
-            let created = CREATING_HWND.get();
-            let window_survived = unsafe { IsWindow(created) } != 0;
-            let main = HWND_MAIN.get();
-            let app_installed = APP.with(|a| a.borrow().is_some());
-            let (shutdowns, sent_theme) = host::fake::with(|h| {
-                (
-                    h.calls.iter().filter(|c| *c == "shutdown").count(),
-                    h.calls.iter().any(|c| c.starts_with("dui_theme ")),
-                )
-            });
-            if window_survived {
-                // Clean up the window if the regression test finds that startup leaked it.
-                SHUTDOWN.set(ShutdownState::Live);
-                crate::mdp_ui_shutdown();
-            }
-            TEST_CREATE_WINDOW.set(None);
+        crate::test_clipboard::with_real_windows(|| {
+            for expected_shutdowns in 1..=2 {
+                CREATED.set((std::ptr::null_mut(), false));
+                let returned = crate::mdp_ui_init(Some(stop_at_create), 0);
+                let (created, was_live) = CREATED.get();
+                let window_survived = unsafe { IsWindow(created) } != 0;
+                let main = HWND_MAIN.get();
+                let app_installed = APP.with(|a| a.borrow().is_some());
+                let (shutdowns, sent_theme) = host::fake::with(|h| {
+                    (
+                        h.calls.iter().filter(|c| *c == "shutdown").count(),
+                        h.calls.iter().any(|c| c.starts_with("dui_theme ")),
+                    )
+                });
+                if window_survived {
+                    // Clean up even when this test finds the regression.
+                    SHUTDOWN.set(ShutdownState::Live);
+                    crate::mdp_ui_shutdown();
+                    if unsafe { IsWindow(created) } != 0 {
+                        unsafe { DestroyWindow(created) };
+                    }
+                }
 
-            assert!(
-                !created.is_null(),
-                "init {expected_shutdowns} must reach the creation hook: {:?}",
-                host::fake::with(|h| h.calls.clone())
-            );
-            assert!(returned.is_null(), "init must report cancellation");
-            assert!(!window_survived);
-            assert_eq!(main, 0);
-            assert!(!app_installed);
-            assert!(!sent_theme, "startup never constructs the app");
-            assert_eq!(shutdowns, expected_shutdowns, "each init resets shutdown");
-        }
+                assert!(
+                    was_live,
+                    "init {expected_shutdowns} must enter the hook with a live HWND"
+                );
+                assert!(!window_survived, "the creation hook leaked a live HWND");
+                assert!(returned.is_null(), "init must report cancellation");
+                assert_eq!(main, 0);
+                assert!(!app_installed);
+                assert!(!sent_theme, "startup never constructs the app");
+                assert_eq!(shutdowns, expected_shutdowns, "each init resets shutdown");
+            }
+        });
     }
 
     fn test_message_window() -> HWND {
