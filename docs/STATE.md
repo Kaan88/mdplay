@@ -1,14 +1,19 @@
 # State
 
-`mdplay-startup` includes `main` at `4f3ceb5`. The x64 foobar2000 UI
-paints a software bitmap in Rust and presents it through GDI. The C++ shim
-delegates playback, DSP, playlists, library, title formatting, shortcuts and
-hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
-at `487c9bf8` and use Swash. The native UI uses `windows-sys` 0.61.2.
+The `mdplay-look` worktree is based on `main` at `cdfde59`. The x64 foobar2000 UI
+paints a software bitmap in Rust and presents it through GDI. The C++ shim delegates playback,
+DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to
+foobar2000. The published toolkit pin is `487c9bf8`. Look builds use the local toolkit
+category-page, footer and dropdown changes at `7d4b9d4d` until that revision is published.
 See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 
+- Look has six category pages with a headed scroll below 700 logical px. Its Theme page
+  applies built-in and profile presets. Reset and the dialog's single-step Undo preserve
+  the pane layout. An omitted behaviour key retains its value. Save as… writes a complete
+  look. The preset row reports a missing source as Custom and flags a modified look
+  (D-251 to D-255).
 - Header dividers resize columns and title drags reorder them. Widths and order
   persist by stable ID (D-180/D-181). F2 reveals the focused track's display row
   before editing its raw tag.
@@ -86,32 +91,26 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
-Off-screen fade, Preferences and silent tap comparisons between a70be45 and
-2ccecee found no reproducible regression in the sampled cases. The timings
-and limits are under “Off-screen fade, Preferences and tap comparison” in
-[CODE.md](CODE.md).
+Look verification on Windows passed 1,540 UI tests, 393 mockup tests, four shim suites
+and the Release x64 build. All 327 shots rendered and 290 baseline shots matched byte for
+byte. Off-screen foobar2000 applied a profile preset and opened both native file choosers.
 
-On the merge of `4f3ceb5`, all 1,530 UI and 393 mockup tests passed, along
-with fmt, release Clippy, four shim suites, first-frame traces, the four-job
-x64 build and the import check. All 317 shots matched main byte for byte.
-Five quiet warm starts per layout gave main / merged first-blit medians of
-34.56 / 16.09 ms plain and 35.08 / 14.89 ms with Console and Spotify.
-The parent timer ends before hosted creation. Every measured merged start met 50 ms.
-Three quiet stopped samples totalled 140.625 ms of host CPU on each build. A separate
-trace found zero mdplay window messages and most cycles on an msctfmonitor.dll thread.
-The 150% Look form reached 8.41 ms on a repeated warm shot (D-229.6).
+Three starts put first-frame medians at 19.04 ms (main) and 24.43 ms (Look), with maxima
+of 20.34 and 45.16 ms. Stopped private memory over Default UI was 4.8 and 4.6 MiB.
+Both stopped samples used 0 ms CPU over 15 s. At 100% the median time to paint after
+opening Look was 2.98 and 2.69 ms, and navigation was 2.77 and 2.74 ms. At 150% those
+times were 6.80 and 6.02 ms to open, and 6.09 and 5.99 ms to navigate. The baseline
+reveals the Advanced controls in the old scroll. The redesign selects the Advanced page.
 
-Main's earlier seek probe recorded 30 notifications and flushes in that order;
-this observation does not establish an SDK ordering guarantee (D-245). D-166
-and D-170 document visualizer memory and idle comparisons; the 64 MiB cap and
-visible pause retention are exceptions to the 15 MiB added-memory budget.
-Phase 7 direct Default UI layout import was dropped (D-230).
+Earlier fade, Preferences, tap and startup comparisons are in [CODE.md](CODE.md).
+D-166 and D-170 document the visualizer memory exceptions. The seek ordering observation
+in D-245 is specific to its probe. Phase 7 direct Default UI layout import was dropped
+(D-230).
 
 ## Open items
 
 - f32 rounding can hide the clamp warning for `24000.0001`.
-- Look files over the 4096-byte read limit can lose content on reload, including
-  visualizer ranges when scripts are heavily escaped.
+- Saving a preset reports an error when its serialized text exceeds the 4 KiB file limit.
 - Grouping still has edge cases around worker failure notification and the 8 KiB
   view read limit. Startup registers playlist listeners before its first snapshot.
 

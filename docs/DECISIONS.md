@@ -4927,3 +4927,45 @@ PCM allocation was 9.81 MiB. Warm paint and blit p95 stayed below 1 ms in
 the matched playback spans. The shim checks cover deep batching, real clock
 drift, draining between writer calls, and keeping the tap live on an empty
 poll. The new assertions failed against their respective reverted code.
+
+## D-251. Put the Look controls on six category pages
+
+**2026-12-06.** The owner approved Theme, Window, Bars, Playlist, Visualizer and Advanced.
+The left list selects one page at a time. Below 700 logical px the same rows appear in a
+headed scroll. The form uses Colours, Accent colour, Panels, Animation, Glass, Glass covers,
+Panes see-through, Playlist see-through, Play and pause, and Menus open with. The colour row
+appears for Custom. Glass controls explain when a choice is unavailable. Toolbar, playlist
+and visualizer menus retain their commands, with directions from their Look pages.
+
+## D-252. Apply built-in and profile-folder Look presets from one row
+
+**2026-12-06.** This replaces the Open and Save section in D-042. Preset offers Default, Light,
+Warm, Cool and Solid, then names from the foobar2000 profile's `mdplay/looks` folder, Browse
+for a file… and Open presets folder. Solid disables glass and animation. Opening the dialog or
+the dropdown refreshes the capped list. The chosen file is read with the D-042 4 KiB limit.
+Save as… starts in that folder and makes the saved file current. The stored `preset` name,
+source and signature let the dialog show modifications and handle a missing file. An invalid
+file leaves the look in place and reports the filename below Preset and in the console.
+
+## D-253. Keep omitted behaviour keys and let the dialog undo a preset
+
+**2026-12-06.** This replaces D-042's whole-look replacement, the file exclusion in D-110 and
+D-113, and D-042's absence of preset undo. Appearance uses the named preset's values and
+defaults for omissions. Minimize and close, Tray icon, all three format strings and Match
+hosted panels keep their current values when those keys are omitted. Save as… includes all six,
+including their defaults. A successful preset choice or reset gives the footer one Undo.
+Undo restores the prior look and preset identity. Closing the dialog discards the undo.
+
+## D-254. Reset the preset's appearance in place
+
+**2026-12-06.** The left footer applies Default immediately. It restores every appearance row,
+toolbar buttons, the album art column and visualizer choices and ranges. The behaviour
+settings and pane layout stay as set.
+
+## D-255. Add category pages and a footer action to the shared settings form
+
+**2026-12-06.** Look keeps the toolkit's themed settings form, draggable numbers, colour picker,
+text undo and labelled edit menu. The form opts into laying out, drawing and routing input only
+to the selected category. The footer reports a secondary action. The action row's reported
+menu can be labelled like a dropdown, populated at opening and placed beside a secondary
+button. Existing callers retain their current layout and input.
