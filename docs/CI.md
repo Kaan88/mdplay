@@ -70,9 +70,15 @@ otherwise.
 5. **No C++ runtime dependency** — `shell: pwsh`, `./scripts/check_dll.ps1`. It runs
    `dumpbin /dependents` on the DLL, fails if anything imports `msvcp*`, `vcruntime*`, `concrt*`,
    `vccorlib*`, `ucrtbase` or `api-ms-win-crt*`, and fails if `shared.dll` is not imported (D-007).
-6. **Shim tests** — `./scripts/test-shim.ps1` builds and runs the SDK-free
-   `pure_test.cpp` and the native `dui_appearance_test.cpp` under `/W4 /WX`.
-   The second test uses the SDK's font and notification GUIDs and GDI handles.
+6. **The shim's pure test (pure_test.cpp, not part of the DLL)** — `shell: pwsh`,
+   `./scripts/test-shim.ps1`. It finds Visual Studio through `vswhere`, builds
+   `component/src/pure_test.cpp` with `cl /std:c++20 /EHsc /W4 /WX` into
+   `component/build/pure_test/` and runs it: the UTF-8 cut, row packing, the group starts and the
+   group-build state machine of `component/src/pure.h`. A warning, a compile error or a failed check
+   fails the job. It also builds `tap_callsite_test.cpp` against the production
+   `tap.cpp` and `vis_callsite_test.cpp` against functions extracted from
+   `vis.cpp`, using SDK-free stand-ins to test the real call sites.
+   The native dui_appearance_test.cpp uses SDK GUIDs and GDI handles.
 7. `actions/upload-artifact@v7`, artifact `foo_ui_mdplay`, path
    `dist/foo_ui_mdplay.fb2k-component`, `if-no-files-found: error`, `retention-days: 14`.
 

@@ -9,11 +9,13 @@
 // inside `MDP_TRY`.
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1256,12 +1258,23 @@ enum tap_reason : uint32_t {
     k_tap_flush = 2,  // a flush (a seek)
 };
 
+inline uint32_t tap_next_epoch(std::atomic<uint32_t>& epochs) {
+    uint32_t next;
+    do { next = ++epochs; } while (next == 0);
+    return next;
+}
+
+inline bool tap_playback_context(unsigned flags, unsigned playback, unsigned conversion) {
+    return (flags & playback) != 0 && (flags & conversion) == 0;
+}
+
 // One chunk the tap copied: its place in the ring and in its run.
 struct tap_head {
     uint32_t epoch = 0;     // the run (changes with each start, track or flush)
     uint32_t reason = 0;    // tap_reason of the run
     uint32_t writer = 0;    // identity of the DSP instance
     uintptr_t track = 0;    // identity only, never dereferenced by the reader
+    std::shared_ptr<const void> track_lifetime; // keeps that identity alive while queued
     double start = 0;       // seconds of the run before this chunk, including format changes
     uint32_t rate = 0, channels = 0, mask = 0;
 
@@ -1270,6 +1283,10 @@ struct tap_head {
     float rg_scale = 1.0f;  // the ReplayGain scale applied before the chain (divided out on reading)
     bool gap = false;       // chunks were dropped just before this one (the ring was full)
 };
+
+inline void tap_hold_track(tap_head& head, const std::shared_ptr<const void>& identity) {
+    head.track_lifetime = identity;
+}
 
 // Request an end marker even when two successive plays share a metadb handle.
 struct tap_run {
@@ -1315,6 +1332,11 @@ inline size_t tap_sample_capacity(double seconds, uint32_t rate, uint32_t channe
 }
 constexpr size_t k_tap_heads = 4096;
 constexpr size_t k_tap_pcm_limit = (64u << 20) / sizeof(float);
+
+#ifdef MDPLAY_TAP_TEST_HOOK
+inline void (*tap_test_stop_before_wait)() = nullptr;
+inline void (*tap_test_before_notify)() = nullptr;
+#endif
 
 // Only the first active instance owns the writer end. Release in the DSP destructor publishes
 // its last write to the next owner, including the writer's non-atomic state.
@@ -1393,7 +1415,11 @@ public:
     void take(const tap_head& h, uint32_t from, uint32_t frames) {
         const uint64_t end = h.at + static_cast<uint64_t>(from + frames) * h.channels;
         s_read.store(end, std::memory_order_release);
-        if (from + frames >= h.frames) h_read.store(h_read.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+        if (from + frames >= h.frames) {
+            const auto read = h_read.load(std::memory_order_relaxed);
+            heads[read % heads.size()].track_lifetime.reset();
+            h_read.store(read + 1, std::memory_order_release);
+        }
     }
     // Everything written so far dropped (a stop, a reader that was away).
     void drain() {
@@ -1403,6 +1429,8 @@ public:
         if (end == h_read.load(std::memory_order_relaxed)) return;
         const tap_head& last = heads[(end - 1) % heads.size()];
         s_read.store(last.at + static_cast<uint64_t>(last.frames) * last.channels, std::memory_order_release);
+        for (auto i = h_read.load(std::memory_order_relaxed); i != end; ++i)
+            heads[i % heads.size()].track_lifetime.reset();
         h_read.store(end, std::memory_order_release);
     }
     const tap_head* back() const {
@@ -1435,6 +1463,8 @@ class tap_capture {
     enum state : uint64_t { off, ready, writing, stopping };
     static constexpr uint64_t state_mask = 3;
     std::atomic<uint64_t> life{off};
+    std::mutex completion_lock;
+    std::condition_variable completion;
     std::atomic<section*> first{nullptr};
     section* reader = nullptr;
     section* writer = nullptr;
@@ -1451,8 +1481,12 @@ class tap_capture {
     void finish_write(uint64_t ticket) {
         auto was = (ticket & ~state_mask) | writing;
         if (!life.compare_exchange_strong(was, ticket, std::memory_order_release, std::memory_order_relaxed)) {
+            std::lock_guard lock(completion_lock);
             life.store(ticket & ~state_mask, std::memory_order_release);
-            life.notify_one();
+#ifdef MDPLAY_TAP_TEST_HOOK
+            if (tap_test_before_notify) tap_test_before_notify();
+#endif
+            completion.notify_one();
         }
     }
 
@@ -1479,8 +1513,13 @@ public:
     void stop() {
         const auto generation = life.load(std::memory_order_relaxed) & ~state_mask;
         const auto closed = generation | stopping;
-        if ((life.exchange(closed, std::memory_order_acq_rel) & state_mask) == writing)
-            life.wait(closed, std::memory_order_acquire);
+        if ((life.exchange(closed, std::memory_order_acq_rel) & state_mask) == writing) {
+#ifdef MDPLAY_TAP_TEST_HOOK
+            if (tap_test_stop_before_wait) tap_test_stop_before_wait();
+#endif
+            std::unique_lock lock(completion_lock);
+            completion.wait(lock, [&] { return life.load(std::memory_order_acquire) != closed; });
+        }
         auto* head = reader ? reader : first.load(std::memory_order_relaxed);
         while (head) {
             auto* next = head->next.load(std::memory_order_relaxed);
@@ -1546,7 +1585,12 @@ public:
         // Fit a spill section beside unread audio already charged to the cap. A short
         // burst at a supported rate need not fit a second full device buffer.
         capacity = std::min(capacity, k_tap_pcm_limit - allocated.load(std::memory_order_relaxed));
-        if (capacity < size_t(frames) * h.channels) return reject_capacity();
+        if (capacity < size_t(frames) * h.channels) {
+            // The cap is occupied by unread sections, not by this format's required buffer.
+            // Drop this chunk and retry after the reader has made room.
+            dropped = true;
+            return false;
+        }
         if (sections.load(std::memory_order_acquire) >= max_sections) {
             dropped = true;
             return false;
@@ -1649,6 +1693,12 @@ inline bool tap_keep_paused(bool requested, bool paused) {
     return requested && paused;
 }
 
+template <typename Release>
+inline void tap_select_after(int previous, bool& keep, Release release) {
+    if (previous < 0 && keep) release();
+    keep = false;
+}
+
 // Whether the run of `h` can be taken up now, given the main thread's counts of seeks and new
 // tracks and the last seek's target; sets the clock's base when it can.
 inline bool tap_adopt(tap_clock& c, const tap_head& h, uint32_t seeks, uint32_t tracks,
@@ -1675,7 +1725,10 @@ inline tap_action tap_route_front(const tap_clock& c, const tap_head& h, uintptr
     const uint32_t flush = read_flush();
     const bool track_changed = c.tracks != tracks;
     const bool seek_pending = !track_changed && c.seeks != seeks;
-    if (seek_pending && flush != 0 && h.epoch < flush) return tap_action::discard;
+    // Live queued runs are separated by far fewer than half the sequence space.
+    const uint32_t behind = flush - h.epoch;
+    if (seek_pending && flush != 0 && behind != 0 && behind < 0x80000000u)
+        return tap_action::discard;
     if ((track_changed || seek_pending) && c.have && h.epoch == c.epoch) return tap_action::discard;
     if (h.track != track) return track_changed ? tap_action::discard : tap_action::wait;
     if (c.have && c.epoch == h.epoch) return c.rebase ? tap_action::anchor : tap_action::play;
@@ -1689,8 +1742,10 @@ inline tap_action tap_route_front(const tap_clock& c, const tap_head& h, uintptr
 struct tap_seek_sequence {
     uint64_t last = 0;
     bool close = false;
+    uint32_t flush_at_notification = 0;
 
-    void notify(uint64_t now) {
+    void notify(uint64_t now, uint32_t flush = 0) {
+        flush_at_notification = flush;
         close = last != 0 && now - last < 250;
         last = now;
     }
@@ -1703,6 +1758,12 @@ struct tap_seek_sequence {
         if (origin < target - 0.125 || origin > target + 0.125) return false;
         base = target;
         return true;
+    }
+    bool newer_than_notification(uint32_t epoch) const {
+        if (epoch == 0) return false;
+        if (flush_at_notification == 0) return true;
+        const uint32_t ahead = epoch - flush_at_notification;
+        return ahead != 0 && ahead < 0x80000000u;
     }
 };
 

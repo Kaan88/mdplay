@@ -1,6 +1,6 @@
 # State
 
-`mdplay-skin` includes `main` at `8a22521`. The x64 foobar2000 UI
+`mdplay-skin` includes `main` at `6b02030`. The x64 foobar2000 UI
 paints a software bitmap in Rust and presents it through GDI. The C++ shim
 delegates playback, DSP, playlists, library, title formatting, shortcuts and
 hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
@@ -73,6 +73,11 @@ after the insertion marker clears. Earlier reverts caught startup maximize,
 hosted notification shutdown and font allocation regressions (D-215 to D-217).
 The row-drag ABI test failed at event value 19 versus 18. Its C++ reverts
 caught a false invalidation return and a missing ABI event call.
+The earlier cleanup probe saw 30 paired seek callbacks and DSP flushes,
+including 20 inter-seek intervals below 250 ms. Flushes began 0.363–0.743 ms
+after their callbacks. In a separate 10 s cleanup run, stopped and paused CPU
+were 0 ms on both builds. D-245 describes the unverified scheduling order.
+
 Posted testbed gestures verified empty-strip creation, tab reorder, middle
 click closure, and local Escape. The headless driver covers the modal outcomes.
 
@@ -82,12 +87,6 @@ The 20-minute paused CPU comparison against `8a22521` yielded zero valid
 A posted diagnostic in foobar2000 2.26.3 verified a native data object and
 `CF_HDROP` for a local WAV. `SetData` and `GetData` both succeeded for the Copy
 preference. Undoing a row insertion notified and invalidated the captured origin.
-
-One off-screen start per build, from main `a70be45` to merged `53960f5`, measured
-13.20/13.12 ms of shim startup before first paint. Stopped private memory was
-12.80/12.37 MiB with 16/0 ms CPU over 60 seconds. Warm row-drag paint was
-1.02/1.03 ms, tab reorder 0.98/0.98 ms, and the outgoing state 0.99 ms before
-the GDI blit.
 
 The earlier F2 run on 20,000 entries referencing four WAVs measured 0.79–1.02 ms
 at F2 and 1.44–1.76 ms at Enter. The corresponding startup control measured
@@ -111,26 +110,18 @@ Phase 7 direct Default UI layout import was dropped (D-230).
   the picker can return to one form draw. Use the same helper for stock menu
   cards and make the fractional blend fast for all covered shadows, including
   the palette (D-175/D-176).
-- Latch scrollbar cancellation when focus or capture is lost during a
-  re-entrant host call while track paging is held (`win.rs`).
-- Record the scrollbar repeat deadline as armed only after `SetTimer`
-  succeeds (`win.rs`).
-- Set the neutral shadow multiplier before the visualizer-only paint returns
-  early.
 - Profile startup through first paint. `Gfx::new` dominates under the managed
   sandbox and the full span exceeded 50 ms in two of three `f904c6a` runs.
-- A Converter chain can claim the tap writer. Handle run epoch wraparound,
-  possible reuse of a queued track address, and destruction after an interrupted
-  write. Move the ReplayGain settings read off the playback thread when the SDK
+- Move the ReplayGain settings read off the playback thread when the SDK
   provides a supported route.
-- Handle a seek during a chain-edit flush and prevent burst confirmation from
-  matching an earlier flush. A cap hit during a spill leaves the tap on the
-  stream until seek or track change. Release the leftover stream after selecting
-  After DSP while closed.
-- Undoing to a host playlist name with surrounding whitespace can queue a
-  trimmed rename on Enter. Share card corner coverage with the toolkit, fall
-  back to accent on `CopyIcon` refusal, and select Swash explicitly if the warm-
-  up worker begins drawing glyphs.
+- Handle a seek during a chain-edit flush. Burst confirmation now rejects a
+  flush already published when the latest seek was notified; if the matching
+  flush arrived before that notification, capture can stay on the core stream
+  until a later flush or track change.
+- Handle a spill-cap hit during format growth.
+- Bound the combined native-icon failure and fallback wait to one second.
+- Latch other held presses when capture is lost during a re-entrant host call.
+- Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150%
   DPI, manual Windows gestures, live Explorer restart and Wine. Original
   visualizer review item 11 and owner visual approval remain open.

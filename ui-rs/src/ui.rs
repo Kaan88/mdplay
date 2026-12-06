@@ -1643,6 +1643,7 @@ impl App {
     }
 
     fn paint_with_shadows(&mut self, shadow: &crate::theme::ShadowScale) {
+        shadow.set(1.0);
         // The bar's step is drawn for the time it was due, which a frame may come a little before.
         let seek_at = self.seek_time(mdshared_ui::anim::Clock::now(&self.moving.clock));
         // A frame of the spectrum alone (D-040): its pane, and nothing else, drawn again.
@@ -1657,7 +1658,6 @@ impl App {
             self.update_frame_deadline(self.vis_next());
             return;
         }
-        shadow.set(1.0);
         if self.popup_open() {
             self.playlist.scrollbar_leave();
         }
