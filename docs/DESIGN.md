@@ -1705,9 +1705,10 @@ the old columns before drawing them under the new axis.
 
 The minimum spans supersede D-223's acceptance of arbitrarily narrow ranges.
 The form and Look reader reject frequency ranges whose high/low ratio is less
-than 1%, and level ranges narrower than 1 dB. The comparison uses the typed
-f64 values with a small tolerance before storing f32, and leaves enough span
-for the renderer; rejected drafts show
+than 1.01, and level ranges narrower than 1 dB. Both check the shortest
+round-trip decimal representation of the stored f32 endpoints, with a small
+tolerance for decimal arithmetic. The writer uses that same representation;
+rejected drafts show
 the required minimum. An older, narrower range is ignored; the last accepted
 pair (or its default) remains in force.
 
@@ -1811,7 +1812,9 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   as the panes' cascade; a choice goes through `pane_command` to `vis_command`, which saves the
   look and applies it. The hover (`vis_hover`): the pointer over the pane, with no press, popup or
   editing, paints the window whole with `view::hover_text` (the band's or row's frequency, the
-  nearest note and cents, the level, and on the spectrogram how long ago).
+  nearest note and cents, the level, and on the spectrogram how long ago). Bar
+  hit-testing uses the painter's scale and the same snapped device pixels as
+  the bars, including at fractional DPI.
 - **The timing log** (`MDPLAY_LOG_TIMING`): the stream's first read; the latency check's line
   (`mdplay: visualizer click at T s shown at position P s: X ms`) for a file of silence with a
   click a second; every 2 s of frames, their intervals' percentiles.

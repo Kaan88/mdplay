@@ -388,7 +388,7 @@ fn form_rejects_ranges_that_fail_after_storage_rounding() {
     }
     let saved = crate::look::Look::parse(&host::look_get()).vis;
     assert_eq!(saved, a.look.vis);
-    assert_ne!(saved.hi_hz, 1010.00202_f32);
+    assert_ne!(saved.hi_hz, "1010.00202".parse::<f32>().unwrap());
     assert_ne!(saved.floor_db, -64.000003_f32);
 }
 

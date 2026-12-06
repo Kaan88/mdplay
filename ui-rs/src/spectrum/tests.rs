@@ -441,8 +441,8 @@ fn tooltip_uses_the_painters_exact_fractional_dpi_scale() {
                     &expected_scene,
                     &skin,
                 );
-                assert_eq!(
-                    actual.pixels, expected.pixels,
+                assert!(
+                    actual.pixels == expected.pixels,
                     "tooltip must describe the painted bar"
                 );
                 found = true;
@@ -465,13 +465,8 @@ fn hover_matches_every_lit_bar_pixel_across_dpis() {
     use view::View;
     let skin = crate::look::Look::default().skin(None, None);
     let mut gfx = Gfx::new();
-    for dpi in [100, 110, 125, 150, 175] {
-        // Percentages here include a 110-DPI monitor, which is not 115%.
-        let scale = if dpi == 110 {
-            110.0 / 96.0
-        } else {
-            dpi as f32 / 100.0
-        };
+    // Include 110 DPI as well as the 110% scale.
+    for scale in [1.0, 1.1, 110.0 / 96.0, 1.25, 1.5, 1.75] {
         for count in [8, 48, 256] {
             let g = view::geom(
                 Rect::new(0.0, 0.0, 96.0, 100.0),
@@ -529,12 +524,12 @@ fn hover_matches_every_lit_bar_pixel_across_dpis() {
                             );
                             assert!(
                                 text.as_deref().is_some_and(|t| t.contains("-24.0 dBFS")),
-                                "dpi={dpi} count={count} bar={bar} pixel={x},{y} {text:?}"
+                                "scale={scale} count={count} bar={bar} pixel={x},{y} {text:?}"
                             );
                         }
                     }
                 }
-                assert!(lit > 0, "dpi={dpi} count={count} bar={bar}");
+                assert!(lit > 0, "scale={scale} count={count} bar={bar}");
             }
         }
     }
