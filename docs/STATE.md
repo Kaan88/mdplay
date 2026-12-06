@@ -1,14 +1,18 @@
 # State
 
-`mdplay-startup` includes `main` at `4f3ceb5`. The x64 foobar2000 UI
-paints a software bitmap in Rust and presents it through GDI. The C++ shim
-delegates playback, DSP, playlists, library, title formatting, shortcuts and
-hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
-at `487c9bf8` and use Swash. The native UI uses `windows-sys` 0.61.2.
+`mdplay-art` is based on main at `3582246`.
+The x64 UI paints in Rust with Swash and presents through GDI. The C++ shim delegates playback,
+DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to foobar2000.
+Both Rust workspaces pin the published toolkit revision `7d4b9d4d`.
 See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 
+- Look has six category pages with a headed scroll below 700 logical px. Its Theme page
+  applies built-in and profile presets. Reset and the dialog's single-step Undo preserve
+  the pane layout. A later edit or successful Save as… disarms Undo. An omitted behaviour
+  key retains its value. Save as… writes a complete look. The preset row reports a missing
+  source as Custom and marks changes to known appearance keys (D-251 to D-255).
 - Header dividers resize columns and title drags reorder them. Widths and order
   persist by stable ID (D-180/D-181). F2 reveals the focused track's display row
   before editing its raw tag.
@@ -20,8 +24,8 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   at either level. Rebuilds preserve the viewport and update drop markers.
   Folded headers use cached selection and count as visible for playback follow
   (D-190 to D-199, D-247, D-248).
-- Playlists support virtual rows, groups, art, sorting, editing, selection and
-  queue marks, tabs and a manager. The playlist's own Remove uses danger ink
+- Slow covers yield after three seconds and can still arrive. Network transports cache no art. Hosted extractors can serve remote private paths, with two workers shared across sources. Startup requests wait for core initialization. Failed covers wait for a view change (D-021.3, D-021.6).
+  Playlists support virtual rows, groups, art, sorting, editing, selection, queue marks, tabs and a manager. The playlist's own Remove uses danger ink
   (D-158). Layout editing supports splits, named tabs, saved layouts, hidden
   panes, hosted elements and locked dividers. Playlist, saved-layout and tab
   names have undo and redo (D-157). Accepting an unchanged automatic tab title
@@ -39,11 +43,11 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   its release. Deferred child creation applies queued DPI and theme changes first.
   Shutdown from the early paint cancels the window return. Failed theme and edit-mode publications can retry (D-215 to D-219).
   Modal forms hide the children and restore backdrop through their panes (D-212).
-- The f64 playlist scrollbar uses the toolkit's `BarPointer`. Track paging
-  repeats at 200 ms and then 50 ms, and cancels on lost presses or structural
-  changes. Wheel or keyboard navigation disarms the repeat. A row update
-  rechecks idle hover, and deferred metadata-only events preserve a valid hold
-  (D-172 to D-174).
+- The playlist scrollbar uses the toolkit's `BarPointer`. Paging repeats at 200 ms and
+  then 50 ms. Lost presses, structural changes, wheel and keyboard navigation cancel it.
+  Row updates recheck idle hover and metadata-only events preserve valid holds (D-172 to D-174).
+- Soft menus open linearly in 250.5 ms and close linearly in 150 ms. Fluent and Snappy retain their original curves.
+  Every speed uses the frost key and releases toolbar Preferences after dismissal or on hide (D-031.2).
 - The Look form's Shadows setting reaches the colour picker, field edit menus,
   command palette and tips. The picker skips shadow work under its fill.
   Field menus and the palette draw the legacy shadow only on the visible strips
@@ -73,9 +77,9 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   or device reopen. ReplayGain follows the decoder, channel masks set BS.1770
   weights, resize discards old-height columns, and pacing follows the window's
   monitor (D-141 to D-150, D-166, D-169).
-- Empty tap reads fall back to the core stream. Both sources share one analysis
-  epoch and playhead snapshot. The fallback note waits 450 ms, and the wrong-
-  position note warns about flushing earlier DSPs and gapless playback.
+- Unavailable tap PCM falls back to the core stream. Both sources share one analysis
+  epoch and playhead snapshot. Contiguous queued tap PCM stays live while it
+  waits for the playhead. Batched DSP output no longer retires the tap (D-250).
   Capture sizes the queue to the device buffer and format with a 64 MiB PCM
   cap. Pause retains tap PCM, hiding frees it and keeps the core backlog,
   and stop frees both (D-167, D-169, D-170).
@@ -86,37 +90,38 @@ releases paused streams on source change and hardens tray and timer handling
 
 ## Verification and budgets
 
-On the merge of `4f3ceb5`, all 1,530 UI and 393 mockup tests passed, along
-with fmt, release Clippy, four shim suites, first-frame traces, the four-job
-x64 build and the import check. All 317 shots matched main byte for byte.
-Five quiet warm starts per layout gave main / merged first-blit medians of
-34.56 / 16.09 ms plain and 35.08 / 14.89 ms with Console and Spotify.
-The parent timer ends before hosted creation. Every measured merged start met 50 ms.
-Three quiet stopped samples totalled 140.625 ms of host CPU on each build. A separate
-trace found zero mdplay window messages and most cycles on an msctfmonitor.dll thread.
-The 150% Look form reached 8.41 ms on a repeated warm shot (D-229.6).
+Windows passed 1,555 UI tests, 395 mockup tests, four shim suites, fmt and release Clippy.
+The portable fixture covers remote private sources, overlapping filesystem claims,
+pre-init requests, slow covers, blocked workers, live playback, lost replies and shutdown.
+`3582246` and this build each used 0 ms stopped CPU over 15 s. Private memory was 12.49
+and 12.22 MiB. All 329 shots matched `3582246`. First-frame samples are in [CODE.md](CODE.md).
 
-Main's earlier seek probe recorded 30 notifications and flushes in that order;
-this observation does not establish an SDK ordering guarantee (D-245). D-166
-and D-170 document visualizer memory and idle comparisons; the 64 MiB cap and
-visible pause retention are exceptions to the 15 MiB added-memory budget.
-Phase 7 direct Default UI layout import was dropped (D-230).
+The earlier Look run measured 4.8 and 4.6 MiB above Default UI and 0 ms of stopped CPU over
+15 s on both builds. Look opening medians were 2.98 and 2.69 ms at 100%, and 6.80 and 6.02 ms
+at 150%. Navigation medians were 2.77 and 2.74 ms at 100%, and 6.09 and 5.99 ms at 150%.
+
+The quiet startup comparison with `28eacc9` reached its 30-minute limit with zero samples
+because Cargo, Rustc or another foobar2000 process kept running. Startup still reads the
+stored Look settings. Preset directory enumeration starts when Look or its dropdown opens.
+
+Earlier fade, Preferences, tap and startup comparisons are in [CODE.md](CODE.md).
+D-166 and D-170 document the visualizer memory exceptions. The seek ordering observation
+in D-245 is specific to its probe. Phase 7 direct Default UI layout import was dropped
+(D-230).
 
 ## Wine release check
 
 Phase 8 (D-019) remains open. The supplied `2ccecee` package matched its
 x64 Release DLL. SSH to the Wine testbed timed out before authentication
 and Windows reported the local neighbor unreachable. The runtime checks
-and screenshots are pending. See [D-250](DECISIONS.md#d-250-phase-8-is-pending-access-to-the-wine-testbed).
+and screenshots are pending. See [D-257](DECISIONS.md#d-257-phase-8-is-pending-access-to-the-wine-testbed).
 
 ## Open items
 
 - f32 rounding can hide the clamp warning for `24000.0001`.
-- Look files over the 4096-byte read limit can lose content on reload, including
-  visualizer ranges when scripts are heavily escaped.
+- Saving a preset reports an error when its serialized text exceeds the 4 KiB file limit.
 - Grouping still has edge cases around worker failure notification and the 8 KiB
   view read limit. Startup registers playlist listeners before its first snapshot.
-
 - For F2, reject remapped field names, release captures on quit, allow clearing
   a mixed selection to empty.
   Preserve stored columns at the 64 KiB boundary and keep header drop indices

@@ -112,6 +112,7 @@ unsafe extern "C" {
     fn mdp_host_art_request_track(which: i32, size: i32) -> i32;
     fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
     fn mdp_host_art_cancel_all();
+    fn mdp_host_art_has_abandoned() -> i32;
     // The kinds of picture and foobar2000's own viewer (D-120).
     fn mdp_host_art_request_track_kind(which: i32, size: i32, kind: i32, step: i32) -> i32;
     fn mdp_host_art_take_kind(
@@ -153,7 +154,13 @@ unsafe extern "C" {
     fn mdp_host_pl_field_commit(value: *const c_char) -> i32;
     fn mdp_host_pl_field_end();
     // A look file's open or save dialog (D-042).
-    fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_profile_path(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_look_file_dialog(
+        save: i32,
+        folder: *const c_char,
+        buf: *mut c_char,
+        cap: i32,
+    ) -> i32;
     // The saved layouts (D-070), their own cfg_var, and a layout file's dialog.
     fn mdp_host_layout_presets_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_layout_presets_set(value: *const c_char);
@@ -248,6 +255,7 @@ pub const CELL_MAX: usize = 1024;
 
 /// The album art event: a job finished (or was dropped); take what is ready.
 pub const EV_ART: i32 = 11;
+pub const EV_ART_RETRYABLE: f64 = 1.0;
 /// The playlists changed (made, removed, renamed, moved, locked, made active, items added or
 /// removed): read them again (D-037).
 pub const EV_PLAYLISTS: i32 = 12;
@@ -1401,6 +1409,8 @@ pub enum Taken {
     Done(i32),
     /// The shim does not know the id (-1): dropped, cancelled or already taken.
     Unknown,
+    /// The source or delivery failed. Retry on a change of view.
+    Failed,
     /// Not finished (-2).
     Running,
     /// The buffer was too small (-3); the result is kept.
@@ -1421,9 +1431,15 @@ pub fn art_take(id: u32, buf: &mut [u8]) -> (Taken, u32, u32) {
         1 | 0 => Taken::Done(code),
         -2 => Taken::Running,
         -3 => Taken::Small,
+        -4 => Taken::Failed,
         _ => Taken::Unknown,
     };
     (taken, w.max(0) as u32, h.max(0) as u32)
+}
+
+/// A worker lost its reply after the one-shot watchdog checked it.
+pub fn art_has_abandoned() -> bool {
+    unsafe { mdp_host_art_has_abandoned() != 0 }
 }
 
 /// Drops every waiting job and every untaken result. Called when the window goes.
@@ -1505,6 +1521,7 @@ pub fn art_take_kind(id: u32, buf: &mut [u8]) -> (Taken, u32, u32, Option<ArtKin
         1 | 0 => Taken::Done(code),
         -2 => Taken::Running,
         -3 => Taken::Small,
+        -4 => Taken::Failed,
         _ => Taken::Unknown,
     };
     let kind = (code == 1).then(|| ArtKind::from_i32(kind)).flatten();
@@ -1575,10 +1592,13 @@ pub fn layout_set(value: &str) {
 /// The look's text foobar2000 has stored (D-024), empty when there is none; read up to the
 /// parser's own limit.
 pub fn look_get() -> String {
-    read_cap(crate::look::MAX_TEXT + 1, |b, cap| unsafe {
-        mdp_host_look_get(b, cap)
-    })
-    .unwrap_or_default()
+    let read = |b, cap| unsafe { mdp_host_look_get(b, cap) };
+    let text = read_cap(crate::look::MAX_TEXT + 1, read).unwrap_or_default();
+    if text.len() >= crate::look::MAX_TEXT {
+        read_cap(crate::look::MAX_STORED_TEXT + 1, read).unwrap_or_default()
+    } else {
+        text
+    }
 }
 pub fn look_set(value: &str) {
     let s = c(value);
@@ -1661,14 +1681,23 @@ const MAX_PATH_TEXT: usize = 32767 * 3;
 /// Asks for a look file to open, or (`save`) a path to save one to (D-042): the path, or None
 /// when the dialog was cancelled or failed, or the path was longer than mdplay reads. Modal: it
 /// runs a message loop, so it is called with no borrow of the app.
-pub fn look_file_dialog(save: bool) -> Option<String> {
+pub fn look_file_dialog(save: bool, folder: Option<&std::path::Path>) -> Option<String> {
+    let folder = folder.map(|path| c(&path.to_string_lossy()));
     let mut full = false;
     let path = read_cap(MAX_PATH_TEXT + 1, |b, cap| {
-        let n = unsafe { mdp_host_look_file_dialog(i32::from(save), b, cap) };
+        let initial = folder.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let n = unsafe { mdp_host_look_file_dialog(i32::from(save), initial, b, cap) };
         full = n >= cap - 1;
         n
     })?;
     (!path.is_empty() && !full).then_some(path)
+}
+/// The host's profile in native filesystem syntax.
+pub fn profile_path() -> Option<String> {
+    let path = read_cap(MAX_PATH_TEXT + 1, |b, cap| unsafe {
+        mdp_host_profile_path(b, cap)
+    })?;
+    (!path.is_empty() && path.len() < MAX_PATH_TEXT).then_some(path)
 }
 /// The saved layouts' text foobar2000 has stored (D-070), empty when there is none; read up to
 /// the parser's own limit.
@@ -1816,6 +1845,7 @@ pub mod fake {
         pub art_pending: bool,
         /// Makes `art_request` answer a job that `art_take` reports unknown (-1).
         pub art_drop: bool,
+        pub art_fail: bool,
         /// Every `art_request` made: (item, size, id).
         pub art_calls: Vec<(i32, i32, i32)>,
         /// The playing track's picture bytes for `art_request_track` (the item playing in the
@@ -1854,6 +1884,7 @@ pub mod fake {
         pub look: String,
         /// The path the look file dialog answers with; empty: cancelled.
         pub look_file: String,
+        pub profile_path: String,
         /// The saved layouts' text foobar2000 has stored (D-070).
         pub layout_presets: String,
         /// The path the layout file dialog answers with; empty: cancelled.
@@ -3124,6 +3155,10 @@ pub mod fake {
                 return -1;
             };
             // A dropped job is unknown, and a pending one has no answer yet.
+            if h.art_fail && h.art_results.remove(&id).is_some() {
+                h.track_pending.retain(|p| *p != id);
+                return -4;
+            }
             if h.art_drop {
                 h.art_results.remove(&id);
                 return -1;
@@ -3182,6 +3217,9 @@ pub mod fake {
             h.art_results.remove(&id);
             1
         })
+    }
+    pub unsafe fn mdp_host_art_has_abandoned() -> i32 {
+        0
     }
     pub unsafe fn mdp_host_art_cancel_all() {
         with(|h| {
@@ -4155,7 +4193,16 @@ pub mod fake {
             }
         });
     }
-    pub unsafe fn mdp_host_look_file_dialog(save: i32, buf: *mut c_char, cap: i32) -> i32 {
+    pub unsafe fn mdp_host_profile_path(buf: *mut c_char, cap: i32) -> i32 {
+        let path = with(|h| h.profile_path.clone());
+        put(&path, buf, cap)
+    }
+    pub unsafe fn mdp_host_look_file_dialog(
+        save: i32,
+        _folder: *const c_char,
+        buf: *mut c_char,
+        cap: i32,
+    ) -> i32 {
         let s = with(|h| {
             h.calls.push(format!("look file dialog {save}"));
             h.look_file.clone()

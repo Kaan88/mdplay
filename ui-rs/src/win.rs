@@ -979,40 +979,61 @@ fn cursor_change(
     (current != wanted && hit() == Some(HTCLIENT)).then_some(wanted)
 }
 
-/// A look file opened or saved (D-042): the dialog is modal and runs a message loop, so it is
-/// shown with no borrow of the app and with the mouse released. What fails is said in
-/// foobar2000's console; the look is left as it was.
+/// The host's modal file chooser runs without a borrow of the app.
 fn look_file(save: bool) {
     let hwnd = HWND_MAIN.get() as HWND;
     if !hwnd.is_null() && unsafe { GetCapture() } == hwnd {
         unsafe { ReleaseCapture() };
     }
-    let Some(path) = host::look_file_dialog(save) else {
+    let folder = with_app(|a| a.look_presets_folder()).flatten();
+    if save
+        && folder
+            .as_ref()
+            .is_some_and(|folder| std::fs::create_dir_all(folder).is_err())
+    {
+        with_app(|a| a.preset_error("Could not create the presets folder".into()));
+        return;
+    }
+    let initial = folder.as_deref().filter(|folder| folder.is_dir());
+    let Some(path) = host::look_file_dialog(save, initial) else {
         return;
     };
-    let path = std::path::PathBuf::from(path);
-    if save {
-        // The window went while the dialog was up: nothing is written over the file.
-        let Some(text) = with_app(|a| a.look_file_text()) else {
-            return;
-        };
-        if std::fs::write(&path, text).is_err() {
-            host::log(&format!(
-                "mdplay: could not save the look to {}",
-                path.display()
-            ));
+    let path = std::path::Path::new(&path);
+    with_app(|a| {
+        if a.look_dialog_open() && a.look_presets_folder() == folder {
+            if save {
+                a.save_look_path(path);
+            } else {
+                a.open_look_path(path);
+            }
         }
-    } else {
-        let Some(text) = crate::look::Look::read_file(&path) else {
-            host::log(&format!(
-                "mdplay: could not read a look from {} (unreadable, over 4 KiB or not UTF-8)",
-                path.display()
-            ));
-            return;
-        };
-        if with_app(|a| a.open_look_file(&text)) == Some(false) {
-            host::log(&format!("mdplay: {} is not a look file", path.display()));
-        }
+    });
+}
+
+fn open_look_presets_folder() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let Some(folder) = with_app(|a| a.look_presets_folder())
+        .flatten()
+        .filter(|p| p.is_dir())
+    else {
+        host::log("Save a preset to create the presets folder.");
+        return;
+    };
+    let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the path is NUL terminated and kept alive during the call.
+    let result = unsafe {
+        ShellExecuteW(
+            HWND_MAIN.get() as HWND,
+            std::ptr::null(),
+            path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        host::log("Could not open the presets folder.");
     }
 }
 
@@ -1268,6 +1289,7 @@ fn run_actions() {
                     }
                 }
                 Action::LookFile(save) => look_file(save),
+                Action::LookPresetsFolder => open_look_presets_folder(),
                 Action::LayoutFile(save) => layout_file(save),
                 Action::ArtView(v) => {
                     // foobar2000's viewer window opens: mdplay lets go of the mouse first (D-120).
@@ -1322,7 +1344,7 @@ fn sync_timer() {
 type LatchBits = u16;
 const _: () = assert!(LATCHED.len() <= LatchBits::BITS as usize);
 
-const LATCHED: [(i32, f64); 10] = [
+const LATCHED: [(i32, f64); 11] = [
     (host::EV_PLAYLIST, 0.0),
     (host::EV_PLAYLIST, host::EV_PLAYLIST_INFO),
     (host::EV_GROUPS, 0.0),
@@ -1331,6 +1353,7 @@ const LATCHED: [(i32, f64); 10] = [
     // change has the final say on the anchor, regardless of the order they were latched in.
     (host::EV_SELECTION, host::EV_SELECTION_FOCUS),
     (host::EV_ART, 0.0),
+    (host::EV_ART, host::EV_ART_RETRYABLE),
     // The playlists are read again only after their event (D-037).
     (host::EV_PLAYLISTS, 0.0),
     (host::EV_STATUS_TOTAL, 0.0),
@@ -1345,6 +1368,7 @@ fn latch(kind: i32, value: f64) {
     let value = match kind {
         host::EV_PLAYLIST if value == host::EV_PLAYLIST_INFO => value,
         host::EV_SELECTION if value == host::EV_SELECTION_FOCUS => value,
+        host::EV_ART if value == host::EV_ART_RETRYABLE => value,
         _ => 0.0,
     };
     if let Some(k) = LATCHED.iter().position(|l| *l == (kind, value)) {
@@ -1709,7 +1733,7 @@ fn sync_window() {
     // Something queued outside any handler (a latched event, a resize, a mouse leave) may need the
     // host now, and a close must not wait for the next input message: no queued action waits
     // (D-020). `run_actions` ends here again, and finds nothing pending.
-    if with_app(|a| !a.pending.is_empty()).unwrap_or(false) {
+    if with_app(|a| a.release_menu_dialog(is_visible()) || !a.pending.is_empty()).unwrap_or(false) {
         run_actions();
         return;
     }
@@ -3298,6 +3322,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             });
             sync_frame(hwnd, None);
             sync_scrollbar(hwnd);
+            if with_app(|a| a.release_menu_dialog(false)).unwrap_or(false) {
+                run_actions();
+            }
             None
         }
         WM_SETFOCUS | WM_SHOWWINDOW => {
@@ -4623,6 +4650,40 @@ mod tests {
         );
         SWALLOW.set(None);
         APP.with(|a| *a.borrow_mut() = None);
+    }
+
+    fn check_preferences_dispatch(finished: bool) {
+        let mut app = App::test_preferences_selected();
+        if finished {
+            app.test_settle_menu();
+        } else {
+            app.paint();
+        }
+        APP.with(|slot| *slot.borrow_mut() = Some(app));
+        HWND_MAIN.set(HWND_MESSAGE as isize);
+        let calls =
+            || host::fake::with(|h| h.calls.iter().filter(|c| c.as_str() == "cmd 0").count());
+        assert_eq!(calls(), 0);
+        for _ in 0..2 {
+            if finished {
+                sync_window();
+            } else {
+                handle(HWND_MESSAGE, WM_SHOWWINDOW, 0, 0);
+            }
+            assert_eq!(calls(), 1);
+        }
+        HWND_MAIN.set(0);
+        APP.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    #[test]
+    fn window_sync_dispatches_preferences_after_the_last_menu_paint() {
+        check_preferences_dispatch(true);
+    }
+
+    #[test]
+    fn hiding_the_window_dispatches_preferences_during_menu_dismissal() {
+        check_preferences_dispatch(false);
     }
 
     fn install_app() {

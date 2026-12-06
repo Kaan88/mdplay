@@ -625,6 +625,21 @@ inline constexpr size_t k_art_queue_max = 16;
 
 inline bool art_size_ok(int32_t size) { return size >= 1 && size <= k_art_size_max; }
 
+// Compare the complete scheme, including for opaque URLs and mixed-case playlist entries.
+inline bool art_network_url(std::string_view path) {
+    const auto colon = path.find(':');
+    if (colon == path.npos || colon < 2) return false;
+    const auto scheme = path.substr(0, colon);
+    for (std::string_view name : {"http", "https", "ftp", "ftps", "sftp", "mms", "mmsh", "mmst",
+            "rtsp", "rtsps", "rtp", "rtmp", "rtmps", "rtmpt", "rtmpte", "rtmpts", "rtmpe",
+            "icy", "icyx", "udp", "tcp", "smb", "nfs", "ws", "wss"}) {
+        if (std::equal(scheme.begin(), scheme.end(), name.begin(), name.end(), [](char c, char lower) {
+            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
+        })) return true;
+    }
+    return false;
+}
+
 // The kinds of picture a track's job may ask for (D-120), MDP_ART_FRONT.. in mdplay_abi.h: front,
 // back, disc, artist, the order a click on the Album art pane cycles through.
 inline constexpr int32_t k_art_kinds = 4;
@@ -693,7 +708,27 @@ struct art_queue {
     }
 };
 
-enum art_state { art_running = 0, art_done_art = 1, art_done_none = 2 };
+// A detached extractor still owns its worker. Bound live workers across handoff and
+// cancellation, keeping one slot available to another path.
+template<typename Worker = void>
+struct art_worker_leases {
+    struct lease { std::string path; std::weak_ptr<Worker> worker; bool nonlocal; };
+    std::vector<lease> live;
+
+    bool acquire(std::string_view path, bool nonlocal, const std::shared_ptr<Worker>& worker) {
+        std::erase_if(live, [](const lease& slot) { return slot.worker.expired(); });
+        const auto same = std::count_if(live.begin(), live.end(),
+            [path](const lease& slot) { return slot.path == path; });
+
+        if (live.size() >= 3 || same >= 2) return false;
+        if (nonlocal && std::count_if(live.begin(), live.end(),
+                [](const lease& slot) { return slot.nonlocal; }) >= 2) return false;
+        live.push_back({std::string(path), worker, nonlocal});
+        return true;
+    }
+};
+
+enum art_state { art_running = 0, art_done_art = 1, art_done_none = 2, art_failed };
 
 // Every id the UI may ask about: queued or running ones (art_running), finished ones with their
 // pixels or without, until mdp_host_art_take takes them. Main thread only.
@@ -722,11 +757,16 @@ struct art_results {
         m[id] = std::move(e);
     }
     void forget(int32_t id) { m.erase(id); }
+    void failed(int32_t id) { m.at(id).st = art_failed; }
     void clear() { m.clear(); }
     bool has(int32_t id) const { return m.find(id) != m.end(); }
+    int32_t next_id(int32_t last) const {
+        do { last = art_id_next(last); } while (has(last));
+        return last;
+    }
     size_t size() const { return m.size(); }
     // What mdp_host_art_take answers: 1 art copied, 0 no art, -1 unknown id or a null buffer, -2
-    // not finished, -3 cap too small (the result is kept for a bigger one). A taken id is
+    // not finished, -3 cap too small (kept for a bigger one), -4 failed. A taken id is
     // forgotten; a running or refused one is not. `kind`, when given, gets the picture's kind
     // with art (1) and is left alone otherwise.
     int32_t take(int32_t id, uint8_t* out, size_t cap, int32_t* w, int32_t* h,
@@ -737,6 +777,9 @@ struct art_results {
         switch (it->second.st) {
         case art_running:
             return -2;
+        case art_failed:
+            m.erase(it);
+            return -4;
         case art_done_none:
             m.erase(it);
             return 0;
@@ -1504,6 +1547,7 @@ class tap_capture {
     uint32_t blocked_epoch = 0;
     uint32_t blocked_rate = 0, blocked_channels = 0;
     static constexpr unsigned max_sections = 4;
+    static constexpr unsigned max_batch_sections = 8;
 
     void finish_write(uint64_t ticket) {
         auto was = (ticket & ~state_mask) | writing;
@@ -1588,6 +1632,7 @@ public:
             return false;
         };
         if (capacity > k_tap_pcm_limit) return reject_capacity();
+        unsigned section_limit = max_sections;
         h.gap = dropped;
         if (writer && (capacity <= writer->ring.sample_count ||
                        (writer->rate == h.rate && writer->channels == h.channels))) {
@@ -1607,6 +1652,10 @@ public:
             if (last_epoch == h.epoch && !writer->ring.sample_space(size_t(frames) * h.channels)) {
                 const size_t limit = tap_sample_capacity(std::min(seconds + 6.0, 61.0), h.rate, h.channels, frames);
                 capacity = std::max(capacity, std::min(limit, capacity + capacity / 2));
+                // A downstream DSP can consume several device buffers before releasing a
+                // block. Allow extra same-format spills without raising the PCM byte cap.
+                if (writer->rate == h.rate && writer->channels == h.channels)
+                    section_limit = max_batch_sections;
             }
         }
         // Fit a spill section beside unread audio already charged to the cap. A short
@@ -1618,7 +1667,7 @@ public:
             dropped = true;
             return false;
         }
-        if (sections.load(std::memory_order_acquire) >= max_sections) {
+        if (sections.load(std::memory_order_acquire) >= section_limit) {
             dropped = true;
             return false;
         }
@@ -1830,6 +1879,14 @@ struct tap_anchor {
 
 struct tap_drift {
     uint64_t since = 0;
+    std::optional<double> origin;
+
+    bool observe_clocks(uint64_t now, double position, double clock, double chunk_seconds) {
+        const double offset = position - clock;
+        if (!origin) origin = offset;
+        return observe(now, offset - *origin, chunk_seconds);
+    }
+
     bool observe(uint64_t now, double error, double chunk_seconds) {
         if (error >= -0.25 - chunk_seconds && error <= 0.25 + chunk_seconds) {
             since = 0;

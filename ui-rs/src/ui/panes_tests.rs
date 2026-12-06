@@ -80,6 +80,76 @@ fn the_default_layout_draws_both_panes_not_their_names() {
 }
 
 #[test]
+fn failing_covers_stay_quiet_on_playback_ticks_until_the_view_changes() {
+    fake::reset();
+    fake::play(2.0, 120.0, false);
+    fake::with(|h| {
+        h.pl = vec!["track".into(); 60];
+        h.pl_keys = Some(vec!["Album".into(); 60]);
+        h.pl_selected = vec![false; 60];
+        h.np_texts
+            .insert(KEY_SCRIPT.into(), "Album\tfile://x".into());
+        h.art_fail = true;
+    });
+    let mut a = App::new(1.0, 1100, 700);
+    let requests = || fake::with(|h| (h.art_calls.len(), h.track_art_calls.len()));
+    a.event(host::EV_ART, host::EV_ART_RETRYABLE);
+    let initial = requests();
+    assert!(initial.0 > 0 && initial.1 >= 2, "{initial:?}");
+    for _ in 0..20 {
+        a.tick();
+        a.event(host::EV_ART, host::EV_ART_RETRYABLE);
+    }
+    assert_eq!(requests(), initial);
+    a.resize(1200, 750, 1.0);
+    let retried = requests();
+    assert!(retried.0 > initial.0 && retried.1 > initial.1);
+    a.event(host::EV_ART, host::EV_ART_RETRYABLE);
+    let rect = a.playlist_rect().unwrap();
+    assert!(a.playlist.scroll_by(2, rect));
+    a.reload_playlist();
+    let scrolled = requests();
+    assert!(scrolled.0 > retried.0 && scrolled.1 > retried.1);
+    a.event(host::EV_ART, host::EV_ART_RETRYABLE);
+    a.focus_changed(false);
+    a.focus_changed(true);
+    let focused = requests();
+    assert!(focused.0 > scrolled.0 && focused.1 > scrolled.1);
+    for event in [host::EV_NEW_TRACK, host::EV_PLAYLIST] {
+        a.event(host::EV_ART, host::EV_ART_RETRYABLE);
+        let before = requests();
+        a.event(event, 0.0);
+        let after = requests();
+        assert!(after.0 > before.0 && after.1 > before.1, "event {event}");
+    }
+}
+
+#[test]
+fn a_playing_stream_without_art_draws_the_placeholder_in_both_panes() {
+    let mut a = playing(None);
+    fake::with(|h| {
+        h.np_texts.insert(
+            KEY_SCRIPT.into(),
+            "Radio\thttps://radio.invalid/live".into(),
+        )
+    });
+    a.event(host::EV_NEW_TRACK, 0.0);
+    a.event(host::EV_ART, 0.0);
+    a.paint();
+    assert_eq!(a.panes.playing.shown(), Shown::NoArt);
+    assert_eq!(a.panes.now_art.shown(), Shown::NoArt);
+    for sq in [
+        art_square(a.pane_rect(ART_ELEMENT).unwrap()).0,
+        now_cover(a.pane_rect(NOW_ELEMENT).unwrap()).unwrap(),
+    ] {
+        assert_eq!(pixel(&a, sq.x + 8.0, sq.y + 8.0), a.skin.pal.field);
+        assert!(
+            (0..sq.h as i32).any(|dy| pixel(&a, sq.cx(), sq.y + dy as f32) == a.skin.pal.faint)
+        );
+    }
+}
+
+#[test]
 fn a_track_with_no_cover_draws_a_plain_field_and_nothing_playing_a_note() {
     let mut a = playing(None);
     assert_eq!(a.panes.playing.shown(), Shown::NoArt);
@@ -387,6 +457,42 @@ fn the_art_pane_coming_back_into_view_reads_its_track_again() {
     );
     assert_eq!(a.panes.caption.0, "Next album");
     assert!(a.panes.playing.pending_len() > 0 || a.panes.playing.has_pixels());
+}
+
+#[test]
+fn an_unknown_reread_of_a_held_cover_can_be_asked_again() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    fake::with(|h| h.np_art = Some(fixtures::RGB.to_vec()));
+    let mut t = TrackArt::default();
+    t.set_key(Some("album".into()));
+    assert!(t.ask(ArtTrack::Playing, 64));
+    assert!(t.take());
+    t.reread();
+    assert!(t.ask(ArtTrack::Playing, 64));
+    fake::with(|h| h.art_drop = true);
+    assert!(!t.take());
+    fake::with(|h| h.art_drop = false);
+    assert!(t.ask(ArtTrack::Playing, 64));
+}
+
+#[test]
+fn a_late_reread_cannot_overwrite_a_newer_answer() {
+    fake::reset();
+    fake::play(1.0, 100.0, false);
+    let mut t = TrackArt::default();
+    t.set_key(Some("album".into()));
+    t.reread();
+    fake::with(|h| h.art_pending = true);
+    assert!(t.ask(ArtTrack::Playing, 64));
+    fake::with(|h| h.np_art = Some(fixtures::RGB.to_vec()));
+    assert!(t.ask(ArtTrack::Playing, 256));
+    let newer = t.pending.last().unwrap().id;
+    fake::with(|h| h.track_pending.retain(|id| *id != newer));
+    assert!(t.take());
+    fake::with(|h| h.art_pending = false);
+    assert!(!t.take());
+    assert_eq!(t.held_size(), 256);
 }
 
 #[test]

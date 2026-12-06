@@ -82,7 +82,17 @@ otherwise.
    `tap.cpp` and `vis_callsite_test.cpp` against functions extracted from
    `vis.cpp`, using SDK-free stand-ins to test the real call sites.
    The native dui_appearance_test.cpp uses SDK GUIDs and GDI handles.
-8. `actions/upload-artifact@v7`, artifact `foo_ui_mdplay`, path
+8. **Off-screen album art testbed** downloads the official x64 foobar2000 2.26.3 installer,
+   verifies its pinned SHA-256, and extracts the program files with 7-Zip. The runner builds
+   the fixture DLL and starts two fresh portable sessions with `MDPLAY_TEST_OFFSCREEN=1`.
+   Synthetic sources exercise slow covers, a saturated queue, cancellation and lost delivery.
+   The fixture probes real SDK claims for HTTP and HTTPS MP3 URLs and requires immediate
+   no art for both. Dispatch is disabled during these probes so a regression cannot open a URL.
+   The second launch checks slow covers taken by the grouped playlist and verifies that a
+   persistently failing source settles at idle and throughout advancing playback. It also checks
+   that the Album art pane receives a private-scheme extractor's thumbnail when focused. The exit
+   probe checks abort delivery to a live worker. Each session has a five-minute trace deadline.
+9. `actions/upload-artifact@v7`, artifact `foo_ui_mdplay`, path
    `dist/foo_ui_mdplay.fb2k-component`, `if-no-files-found: error`, `retention-days: 14`.
 
 ## What `ci.yml` does not do
@@ -90,8 +100,6 @@ otherwise.
 - **No Wine check.** D-004 requires every phase to be checked under Wine before it is merged; that
   is done by hand on a Linux machine or WSL2 with a Wine prefix, not here.
 - **No x86 and no Debug.** The component is x64 Release only.
-- **It never starts foobar2000.** No testbed, no `start-testbed.ps1`, no posted input, no
-  screenshot of a real window: the shots are rendered off-screen, without a window.
 - **No measurements.** `scripts/measure.ps1`, startup time and private memory are not part of any
   job; the budgets are checked by hand.
 - **No pixel comparison.** The shot job checks presence, format and paint time only, so a visual

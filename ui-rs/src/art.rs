@@ -208,6 +208,8 @@ pub struct ArtCache {
     scratch: Vec<u8>,
     /// Keys held from before a re-read was asked for (D-077): drawn as they are, wanted again.
     stale: HashSet<String>,
+    /// Extractor failures held until the view or requested size changes.
+    failed: HashMap<String, u32>,
     /// RGBA bytes the column needs held at once (its albums on screen at its size), when that is
     /// more than [`CACHE_BYTES`] (D-079): a large column at 200% does not evict what it draws.
     budget: usize,
@@ -218,7 +220,7 @@ impl ArtCache {
     /// it. An entry of another size (after a scale change) is not asked for again here: it draws
     /// scaled until the new one arrives.
     pub fn wants(&self, key: &str, size: u32) -> bool {
-        if self.pending.iter().any(|(_, k, _)| k == key) {
+        if self.failed.get(key) == Some(&size) || self.pending.iter().any(|(_, k, _)| k == key) {
             return false;
         }
         if self.stale.contains(key) {
@@ -258,7 +260,6 @@ impl ArtCache {
     }
 
     /// Jobs still waiting for an answer.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pending(&self) -> &[(u32, String, u32)] {
         &self.pending
     }
@@ -324,6 +325,9 @@ impl ArtCache {
                 }
                 Taken::Done(_) => self.install_missing(key, size),
                 Taken::Running => still.push((id, key, size)),
+                Taken::Failed => {
+                    self.failed.insert(key, size);
+                }
                 // Unknown or a buffer the shim refused: asked for again on the next load if the
                 // album still wants art.
                 Taken::Unknown | Taken::Small => {}
@@ -358,6 +362,10 @@ impl ArtCache {
     /// answer comes (D-077): a cover changed, added or removed on disk shows then.
     pub fn mark_stale(&mut self) {
         self.stale = self.entries.keys().cloned().collect();
+    }
+
+    pub fn retry_failures(&mut self) {
+        self.failed.clear();
     }
 
     /// Forgets every pending job (the window is going, or the host cancelled them).

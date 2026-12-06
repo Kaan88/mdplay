@@ -2,6 +2,7 @@
 //! colour picker's draft (D-056). The form, its picker and its text edit menu take input here.
 
 use super::*;
+use crate::look;
 use mdshared_ui::appearance::AccentFrom;
 use mdshared_ui::keys::{KeyName, Mods as KeyMods};
 use mdshared_ui::settings::{Outcome, Value};
@@ -299,10 +300,17 @@ impl App {
         self.menu = None;
         self.close_context();
         self.close_edit_menu();
-        self.look_form = Some(crate::look::form(&self.look).style(self.scaled_form_style()));
+        self.look_form = Some(look::form(&self.look).style(self.scaled_form_style()));
+        self.open_look_presets();
         self.look_held = false;
         self.look_text_menu = None;
         self.edit_chip_refresh();
+        self.dirty = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn select_look_page(&mut self, page: usize) {
+        self.look_form.as_mut().unwrap().jump_to_category(page);
         self.dirty = true;
     }
 
@@ -622,22 +630,24 @@ impl App {
             && matches!(out, Outcome::Redraw)
             && let Some(value @ Value::Text(_)) = form.value(custom)
         {
-            self.look_outcome(Outcome::Changed { id: custom, value });
+            self.look_outcome_with_commit(Outcome::Changed { id: custom, value }, true);
         } else {
             self.look_outcome(out);
         }
     }
 
     pub(super) fn look_outcome(&mut self, out: Outcome) {
+        self.look_outcome_with_commit(out, false);
+    }
+
+    fn look_outcome_with_commit(&mut self, out: Outcome, commit_colour: bool) {
         match out {
             Outcome::None | Outcome::Unused => {}
-            Outcome::Action(id @ (crate::look::ID_OPEN_FILE | crate::look::ID_SAVE_FILE)) => {
-                self.pending
-                    .push(Action::LookFile(id == crate::look::ID_SAVE_FILE));
-                self.dirty = true;
-            }
+            Outcome::Action(look::ID_PRESET) => self.preset_action(),
+            Outcome::Action(look::ID_LOOK_RESET) => self.reset_or_undo_look(),
             Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
             Outcome::Changed { id, value } => {
+                self.clear_look_undo();
                 if let Value::Text(_) = &value
                     && let Some((low_id, high_id)) = range_pair(id)
                 {
@@ -686,7 +696,7 @@ impl App {
                     if applied {
                         if self.look.vis != next {
                             self.look.vis = next;
-                            host::look_set(&self.look.to_text());
+                            self.save_look_edit();
                             self.apply_vis_look();
                         }
                     } else if low_result.is_ok() && high_result.is_ok() && !span_ok {
@@ -718,10 +728,21 @@ impl App {
                     && matches!(&value, Value::Text(t) if crate::look::parse_hex(t).is_some())
                 {
                     changed |= self.set_accent(AccentFrom::Custom(self.look.custom));
+                    if !changed && commit_colour {
+                        self.save_look_edit();
+                    }
                 }
                 if changed {
-                    host::look_set(&self.look.to_text());
+                    self.save_look_edit();
                     self.apply_look();
+                    if id == look::ID_ACCENT {
+                        self.update_accent_row();
+                    }
+                    if matches!(id, look::ID_BACKDROP | look::ID_REACH)
+                        && let Some(form) = &mut self.look_form
+                    {
+                        look::update_glass_rows(form, &self.look);
+                    }
                     if matches!(
                         id,
                         crate::look::ID_STATUS_TRACK
@@ -742,6 +763,7 @@ impl App {
             }
             Outcome::Closed => {
                 self.look_form = None;
+                self.look_presets = None;
                 self.look_held = false;
                 self.look_close_text_menu();
                 self.edit_chip_refresh();
@@ -766,40 +788,25 @@ impl App {
         true
     }
 
-    /// A look file's text, opened (D-042): it becomes the look, saved and applied, and the open
-    /// dialog shows it. False, and nothing changes, when the text is not a look file.
-    pub fn open_look_file(&mut self, text: &str) -> bool {
-        let Some(mut look) = crate::look::Look::from_file(text) else {
-            return false;
+    fn update_accent_row(&mut self) {
+        let Some(form) = &mut self.look_form else {
+            return;
         };
-        // How the window closes and its title are this foobar2000's, not the file's (D-110).
-        look.window = self.look.window.clone();
-        self.look = look;
-        host::look_set(&self.look.to_text());
-        self.apply_look();
-        self.status_settings_changed();
-        self.look_close_text_menu();
-        self.look_held = false;
-        if let Some(f) = &mut self.look_form {
-            f.set_rows(crate::look::form(&self.look).rows().to_vec());
-            for id in [
-                crate::look::ID_VIS_LOW,
-                crate::look::ID_VIS_HIGH,
-                crate::look::ID_VIS_FLOOR,
-                crate::look::ID_VIS_CEILING,
-                crate::look::ID_VIS_SPEC_FLOOR,
-                crate::look::ID_VIS_SPEC_CEILING,
-            ] {
-                f.set_status(id, None);
-            }
+        let custom = matches!(self.look.base.accent, AccentFrom::Custom(_));
+        let had_custom = form.value(look::ID_CUSTOM).is_some();
+        if custom == had_custom {
+            return;
         }
-        self.dirty = true;
-        true
-    }
-
-    /// The text a look file is saved with: the look as foobar2000 keeps it.
-    pub fn look_file_text(&self) -> String {
-        self.look.to_text()
+        let mut rows = form.rows().to_vec();
+        if custom {
+            let fresh = look::form_rows(&self.look);
+            if let Some(i) = fresh.iter().position(|r| r.id() == Some(look::ID_CUSTOM)) {
+                rows.insert(i, fresh[i].clone());
+            }
+        } else {
+            rows.retain(|r| r.id() != Some(look::ID_CUSTOM));
+        }
+        form.set_rows(rows);
     }
 
     /// Builds the skin from the look, the system's accent and the playing cover's, and tells the

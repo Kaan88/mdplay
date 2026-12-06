@@ -438,6 +438,28 @@ fn a_touchpad_swipe_of_small_turns_cycles_once_per_notch() {
 }
 
 #[test]
+fn an_art_error_waits_for_an_independent_load_before_retrying() {
+    let mut a = playing_with(Some(fixtures::RGB), &[(ArtKind::Back, fixtures::GREY)]);
+    let (x, y) = art_point(&a);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    let attempts = || fake::with(|h| h.kind_art_calls.len());
+    let before = attempts();
+    fake::with(|h| h.art_drop = true);
+    a.event(host::EV_ART, host::EV_ART_RETRYABLE);
+    assert_eq!(
+        attempts(),
+        before,
+        "a failed cover must not drive its own load"
+    );
+    fake::with(|h| h.art_drop = false);
+    a.refresh();
+    assert!(attempts() > before);
+    a.event(host::EV_ART, 0.0);
+    assert_eq!(shown_kind(&a), Some(ArtKind::Back));
+}
+
+#[test]
 fn a_cycle_the_shim_lost_is_asked_again() {
     let mut a = playing_with(Some(fixtures::RGB), &[(ArtKind::Back, fixtures::GREY)]);
     let (x, y) = art_point(&a);

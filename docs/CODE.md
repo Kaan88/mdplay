@@ -33,7 +33,7 @@ The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
 |---|---|
 | Rust | 1.99.1, `x86_64-pc-windows-msvc` (`README.md`, and `RUST_TOOLCHAIN` in `.github/workflows/ci.yml`). There is no `rust-toolchain` file: the installed toolchain is used, and this checkout has 1.99.1. |
 | Rust edition | 2024 (`ui-rs/Cargo.toml`). |
-| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app` at `487c9bf8e3386f42340d715db716c1ba932ad6ee` in both workspaces (D-151). mdplay opts out of the default DirectWrite glyph rasteriser. The tray and Look form opt-ins are in D-152 and D-153. |
+| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app` at `7d4b9d4dfcc829d92a81543858d4cbd1dde719e5` in both workspaces. mdplay opts out of the default DirectWrite glyph rasteriser (D-151). The tray and Look form opt-ins are in D-152, D-153 and D-255. |
 | windows-sys | `ui-rs` uses `0.61.2` (D-154). The OLE file-drop bridge enables `Win32_System_Com_StructuredStorage` for its existing medium type and release function. `mockup/` and the toolkit still use `0.59`. |
 | Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
 | Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |
@@ -204,6 +204,15 @@ to exercise the production font routing, notifications, handle lifetime and lazy
 
 fmt and clippy must be clean before a push; CI fails on either.
 
+The off-screen art regression runs from `tests/art-testbed.ps1 -Source <portable-program-copy>`
+after the production build. The runner builds a separate fixture DLL and starts two portable
+sessions. Synthetic extractors exercise five-second covers, saturated leases, lost replies,
+a cover arriving after the 60-second lost-delivery check, cancellation and timer cleanup. A fresh startup checks slow covers
+taken by the Rust playlist after asynchronous grouping and measures whether a persistent error
+stops generating work. To compare a reverted scheduler,
+pass `-HostSource` pointing to its host.cpp in a checkout with matching headers.
+The Windows component CI job provisions the program files from the pinned x64 installer.
+
 ## Shots
 
 ```powershell
@@ -325,6 +334,14 @@ The visualizer (D-141 to D-149), twenty states fed generated audio through the f
 
 Run without `MDPLAY_SHOTS_DIR`, the test still renders every state, checks that no two frames of the
 same size are identical, and writes nothing.
+
+The `backdrop-soft-drop` and `backdrop-soft-closing` shots show half-opacity on acrylic
+with Cards and the Soft drop entrance. To trace clock deliveries from the release unit
+harness, set `MDPLAY_MOTION_TIMINGS=1` and run
+`cargo test --release dropdown_opacity_progresses -- --nocapture` in `ui-rs`.
+Each sample contains elapsed milliseconds, animation opacity and the alpha sent to
+the compositor. The separate paint times exclude the window blit. With the variable
+unset, the regression test advances the same scene at exact 60 Hz deadlines.
 
 For the overlay paint budget, set `MDPLAY_OVERLAY_TIMINGS=1` and run
 `cargo test --release overlay_paint_timings -- --nocapture` from `ui-rs` on an idle
@@ -474,7 +491,7 @@ foobar2000 inherits them.
 | Variable | Effect |
 |---|---|
 | `MDPLAY_GROUP_SYNC_MAX=<n>` | the largest playlist whose groups are built on the main thread (default 2000); `0` sends every build to the worker, so the 60-item testbed can drive that path |
-| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first presentation and file-drop setup have separate timing lines), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, one per menu built, `mdplay timing: ctx_build N rows X ms`, one per column sort, `mdplay timing: sort N items X ms (order Y ms)` or `(in order already)` (D-058), and one per album art job, `mdplay timing: art B bytes WxH X ms (fetch Y ms)` or `mdplay timing: art none X ms` (written on the main thread when the result is installed; the times are the worker's), and for each visualisation stream the visualizer opens its first read, `mdplay: visualizer stream: N frames of C channels at R Hz from T s, ReplayGain S`, and `mdplay: visualizer stream let go` when it is released, every 2 s of visualizer frames `mdplay: visualizer frames: ...` (their intervals, D-148), and for a file of silence with a click a second `mdplay: visualizer click at T s shown at position P s: X ms` (the latency check, D-144), and `mdplay: foobar2000 asked to hide the window` or `... to activate the window` each time foobar2000 does |
+| `MDPLAY_LOG_TIMING=1` | one console line per start, `mdplay timing: ui_init X ms` (all of `mdp_ui_init`: `App::new`, the first load and a main-thread group pass; the first presentation and file-drop setup have separate timing lines), and one per group build, `mdplay: groups: N items, G groups, X ms (main thread` or `worker`, `batch` or `fallback`, `first` or `later)`, one per menu built, `mdplay timing: ctx_build N rows X ms`, one per column sort, `mdplay timing: sort N items X ms (order Y ms)` or `(in order already)` (D-058), and art request, start, finish, detach and expiry lines with job ids. Dispatch and finish carry the attempt token. Queue events report depth and the worker reports elapsed time. An installed thumbnail logs `mdplay timing: art B bytes WxH X ms (fetch Y ms)` on the main thread, and for each visualisation stream the visualizer opens its first read, `mdplay: visualizer stream: N frames of C channels at R Hz from T s, ReplayGain S`, and `mdplay: visualizer stream let go` when it is released, every 2 s of visualizer frames `mdplay: visualizer frames: ...` (their intervals, D-148), and for a file of silence with a click a second `mdplay: visualizer click at T s shown at position P s: X ms` (the latency check, D-144), and `mdplay: foobar2000 asked to hide the window` or `... to activate the window` each time foobar2000 does |
 | `MDPLAY_LOG_FILE=<path>` | with `MDPLAY_LOG_TIMING`, the same lines appended to that file, one open-append-close each, so an off-screen run whose console cannot be read gets them too |
 
 ## Measure
@@ -559,6 +576,166 @@ on `test-wavs.ps1`): with 2 s ones the seek bar crosses its width every 2 s and 
 every 2 s, which is not what playing costs. The first `pl_count` of a start loads the playlist's
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
+
+### Private art sources and early requests (D-021.6)
+
+The CI art fixture registers both a remote filesystem and a cover extractor for
+one private path. It checks the decoded result and the focused Album art pane.
+A second path has two filesystem owners. The fixture seeds the SDK cache with
+the local owner and checks that mdplay still uses the remote owner's art route.
+A third extractor starts claiming its path after core initialization. The fixture
+requests it before UI initialization and reads the picture from the original ID.
+
+Restoring D-021.5 failed both the remote-filesystem lookup and its focus-pane check.
+Restoring first-match classification alone failed the overlapping-owner case. Eager
+routing lost the early request. Removing the network scheme check sent HTTP and
+HTTPS MP3 paths to dispatch, where the fixture refused their timers before any open.
+
+With the same 24-item portable profile, first frames at `3582246` took 39.72,
+37.35 and 37.53 ms. With D-021.6 they took 49.56, 40.61 and 37.14 ms. Both
+used 0 ms CPU over 15 seconds stopped. Private bytes were 12.49 and 12.22 MiB.
+
+### Recognized remote MP3 URLs (D-021.5)
+
+On portable foobar2000 2.26.3, both `http://radio.invalid/stream.mp3` and the HTTPS
+equivalent had a remote filesystem owner. The SDK selected extractor
+`BE201A57-47B5-4685-9383-607E8B3741B8` for both. At `f0b1f0a` each request entered
+the work queue and returned −4 when the fixture refused its dispatch timers. The
+filesystem check returns 0 (cacheable no art) immediately for both URLs. The fixture
+also covers a claimed private scheme, an unclaimed private scheme and a throwing claim.
+
+With the same 24-item portable profile, first frames took 41.74, 39.71 and 38.38 ms
+at `f0b1f0a`, and 38.14, 36.26 and 36.50 ms with the filesystem check. Both builds
+used 0 ms CPU over 15 seconds stopped. Private memory was 12.92 and 12.52 MiB.
+
+### Registered non-local art sources (D-021.4)
+
+The portable fixture registers an extractor for `fixture-stream://`. The SDK classifies
+the private scheme through its real filesystem services. The fixture also checks an
+unclaimed HTTP radio URL and a throwing claim check. Restoring the old scheme gate
+rejects the private source. Removing the immediate no-art answer queues the radio URL.
+Restoring the named worker cap admits a third non-local lookup and prevents the local
+thumbnail from arriving while those lookups are blocked.
+
+On the same 24-item testbed profile, first frames took 41.69, 39.68 and 38.34 ms at
+`f181bf3`, and 36.53, 35.35 and 33.53 ms with registered-source selection. Both
+processes used 0 ms CPU over 15 seconds stopped. Private memory was 12.47 and 12.21 MiB.
+
+### Off-screen art retries and shutdown (D-021.3)
+
+The fixture uses an isolated portable host and four tagged 90-second WAVs. The second
+album always fails extraction. The grouped test samples its open count at rest and again
+while the playback position advances, using foobar2000's null output. The direct phase
+also tests an unsupported radio URL, a worker held beyond its watchdog, and a delivery
+lost after the watchdog fired. It probes the SDK shutdown signal and closes mdplay with a
+worker inside extraction. Each phase has a 300-second deadline. The fast-cover ordering
+check takes the fast answer from its delivery callback while the slow source is still open.
+
+Reverting both Rust failure holds produced 22 column and 42 pane requests after 20
+playback ticks, up from two each. The previous host failed the immediate stream-none,
+single-watchdog and shutdown checks. The old 120-second trace deadline expired during
+the passing direct fixture. The reference shots also caught a premature pane result
+read during a view change. Extra draining is now limited to a known abandoned reply.
+Independently reverting the immediate no-art answer, one-shot timer, late-loss check
+and shutdown forwarding failed their respective off-screen probes.
+In a separate portable session, an external foobar2000 `/exit` reached the running
+extractor's abort callback and the host exited in 0.05 seconds. In the full fixture,
+playback advanced from 23.99 to 32.00 seconds while the failing source stayed at five opens.
+
+Three private-desktop first-frame samples with the same 24-item profile were 38.83,
+36.22 and 36.35 ms at `2a6fabf`, and 40.18, 45.06 and 33.39 ms with this change.
+Each process used 0 ms CPU over 15 seconds stopped. Private memory was 12.88 and
+12.51 MiB respectively.
+
+### Off-screen art handoff (D-021.2)
+
+The portable x64 2.26.3 fixture took the fast thumbnail while the five-second request was
+still running, then took the slow thumbnail once. A 61-second request also delivered.
+Two blocked Spotify extractors left a worker for a local path. The grouped playlist took
+two slow covers and stopped asking a persistently failing source. At rest the art scheduler
+held zero timers. Reverting the error notification alone caused 162 opens by the grouped
+check at 22 seconds. The old three-second abort delivered zero grouped column covers.
+Disabling handoff alone failed the fast-before-slow check. Reverting the timer guard,
+stream reservation, live-delivery check, attempt-token check and timer cleanup failed
+their respective fixture checks. The Rust tests also failed with the previous pane code.
+
+With the same 24-item testbed profile on a private desktop, three first-frame totals
+were 52.67, 47.74 and 54.71 ms on main (f8d7328), and 38.76, 38.66 and 41.15 ms with
+the handoff. Each stopped process accumulated 0 ms CPU over 15 seconds. Private memory
+at the end of those samples was 12.29 and 12.54 MiB respectively. These short samples
+used synthetic local media. The testbed does not contact a live Spotify service.
+
+### Off-screen art queue comparison at 030ee02
+
+On main at `28eacc9` the fake extractor threw an abort at fresh startup. The async
+group worker published four albums, the extractor opened once, and the Rust
+column took zero covers. With D-021.1 the same profile opened five times and
+the column took three covers. Separate runs removed the generation check, retry
+limit, timer release or handling of a refused timer. Each corresponding regression
+failed. The full fixture also left its extractor blocked across the start of
+another job and dropped a worker's main-thread reply.
+
+All 319 shot PNGs matched main by SHA-256. Warm grouped paints at 100% and 150%
+took 1.19 and 2.21 ms on main, and 1.12 and 2.86 ms on the art branch. The
+production DLLs were also measured with `MDPLAY_TEST_OFFSCREEN=1` on a never-shown
+desktop. For a nonempty first paint the harness moved only that process's window
+into the private desktop's drawable area without activation. The time includes
+waiting for that move. Three first-blit samples were 72.17, 66.36 and 60.37 ms
+on main and 48.95, 47.81 and 48.14 ms on the art branch. An earlier matched
+run gave median times of 47.37 and 47.33 ms.
+
+With 24 silent items in six albums, ten stopped seconds used 0 ms of host CPU
+on each build. Stopped private memory above Default UI was 3.1 MiB on main and
+3.6 MiB on the art branch. Ten paused seconds used 0 and 16 ms of host CPU.
+The fixture counted zero art timer callbacks during four seconds at rest.
+
+### Off-screen fade, Preferences and tap comparison
+
+The comparison used foobar2000 2.26.3 x64, fresh portable profiles and a
+never-shown desktop. Posted clicks and Escape exercised the toolbar menu and
+order dropdown on the same display. The trace sampled menu progress and
+completed blits. Each cell gives median frame interval in ms, frame count
+including both endpoints, and fade duration in ms. The intervals and durations
+span the medians of two batches of three fades, and the counts span all six.
+
+| Plain layout | a70be45 | 2ccecee |
+|---|---|---|
+| Menu in | 7.66–7.67 / 18–23 / 168.3–173.4 | 7.59–7.63 / 23–24 / 167.9–168.2 |
+| Menu out | 7.63–7.68 / 23 / 168.4–169.2 | 7.58–7.59 / 23–24 / 167.7–169.4 |
+| Order in | 7.58–7.66 / 23 / 168.4–168.9 | 7.59–7.61 / 22–23 / 167.9–168.0 |
+| Order out | 7.61–7.64 / 23 / 168.3–168.5 | 7.61–7.62 / 23–24 / 167.6–170.7 |
+
+A light layout with hosted Console and 1,200 silent playlist entries gave
+7.55–7.67 / 22–24 / 169.6–173.4 on a70be45 and
+7.61–7.63 / 23–24 / 168.1–173.0 on 2ccecee across all four fade cases.
+With tracing sent only to a file, this fixture's 95th-percentile
+paint-and-blit time was at most 4.78 / 3.51 ms. A quiet stopped process
+sample accumulated 0 / 31.25 ms CPU over 60 seconds with tracing off.
+The settled menu and order shots matched byte for byte. The fallback
+caption matched, with changed grouping in the playlist above it.
+
+The full overlay sweep exceeded the 8 ms budget for the 150% Look field
+edit menu at p95 8.45 / 9.44 ms. Both focused repeats passed per build,
+with p95 of 6.28–7.21 / 6.46–7.74 ms.
+
+The first native Preferences paint completed 56.2 and 66.2 ms after the
+host command on a70be45, and 56.9 and 51.1 ms on 2ccecee in the plain
+fixture. Opening immediately after startup gave 46.2 / 33.3 ms, and the
+hosted fixture gave 41.2 / 36.7 ms. There were zero mdplay frame-clock
+messages and zero mdplay window paints during the host call in these
+traces. The retained-bitmap branch in 5ba1bae served exposures separately
+from the sampled fades, which rasterized their animation frames. The timing
+probes yielded no failing endpoint for a bisect. Windows compositor
+presentation on the visible desktop remains unverified.
+
+With the tap first in the actual chain, both builds read 44.1 kHz stereo tap
+PCM from the silent file. On 2ccecee the DSP instance received the playback
+flag and an empty preset. The empty-chain control read the core stream.
+The before-DSP pane displays the add-tap instruction for an empty chain and
+the separate 450 ms fallback note when the first tap has no usable audio.
+The fallback branch dates to 2fd6b87 and its current text to 1587aed.
+This check covered fresh playback with a single tap. The owner's chain,
+output device and transport state at the time of the warning remain unknown.
 
 ## Install
 

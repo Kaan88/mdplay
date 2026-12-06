@@ -209,7 +209,15 @@ fn the_form_shows_the_look_as_it_is() {
     assert_eq!(f.value(ID_ACCENT), Some(Value::Choice(2)));
     assert_eq!(f.value(ID_ROWS), Some(Value::Choice(0)));
     assert_eq!(f.value(ID_SHADOW), Some(Value::Number(60)));
-    assert_eq!(f.value(ID_CUSTOM), Some(Value::Text("#4fa3a5".into())));
+    assert!(
+        f.value(ID_CUSTOM).is_none(),
+        "Album art hides the colour field"
+    );
+    l.base.accent = AccentFrom::Custom(l.custom);
+    assert_eq!(
+        form(&l).value(ID_CUSTOM),
+        Some(Value::Text("#4fa3a5".into()))
+    );
 }
 
 #[test]
@@ -718,10 +726,24 @@ fn a_look_file_on_disk_is_read_without_its_bom_and_a_long_or_broken_one_is_not()
 }
 
 #[test]
-fn the_dialog_ends_with_the_look_file_rows() {
+fn the_dialog_has_six_pages_with_the_preset_first() {
     let f = form(&Look::default());
-    let ids: Vec<_> = f.rows().iter().filter_map(|r| r.id()).collect();
-    assert_eq!(ids[ids.len() - 2..], [ID_OPEN_FILE, ID_SAVE_FILE]);
+    assert_eq!(
+        f.categories(),
+        [
+            "Theme",
+            "Window",
+            "Bars",
+            "Playlist",
+            "Visualizer",
+            "Advanced"
+        ]
+    );
+    assert_eq!(f.rows()[1].id(), Some(ID_PRESET));
+    assert_eq!(
+        f.rows().last().and_then(Row::id),
+        Some(ID_HOSTED_PANEL_STYLE)
+    );
 }
 
 #[test]

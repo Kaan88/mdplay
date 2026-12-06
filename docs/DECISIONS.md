@@ -4904,7 +4904,251 @@ launch in each diagnostic run, so these runs are used only for attribution. The 
 production pairs above supply the CPU comparison. The observations support ordinary
 host-process variation as the explanation for the earlier gap.
 
-## D-250. Phase 8 is pending access to the Wine testbed
+## D-031.1. Composite menu opacity with the underlying frost and finish dismissal before Preferences
+
+Revises D-031's menu curves. The menu painter takes the toolkit frost key. For a
+whole-window backdrop, mdplay resolves the menu footprint with its own pane veils
+and card-corner coverage before blending. The toolkit already handles keyed
+premultiplied blending. Leaving the key unset on main mixed two alpha tags, 254
+and 255, which turned a continuous opacity change into an abrupt compositor switch.
+
+Menu entry uses 167 ms linear progress for both the fade and the drop. Exit uses
+the 100 ms Fluent web token with linear opacity. The existing speed ratios and
+display-frame schedule apply to both. Toolbar Preferences and Switch to Default UI
+dispatch after the closing menu has been painted out, so synchronous native setup
+can occupy the UI thread without holding a half-drawn menu on screen.
+
+At 1100 by 700 with the real frame-clock thread at 60 Hz and simulated acrylic,
+Fluent and Soft frame intervals were 16.7 to 17.3 ms on both versions.
+The Soft opening pixel on main went from alpha 150 to 152 to 255 in 34 ms.
+With the key supplied, its first five frames were 150, 157, 164, 171 and 179.
+Soft dismissal finished on the 153 ms frame instead of the 254 ms frame.
+The largest paint in the Snappy, Fluent and Soft traces across Side and Window
+reach was 3.90 ms on main and 3.28 ms here. The slowest warm shot took 7.83 and
+7.33 ms respectively. Three 10-second samples of stopped testbed CPU each
+measured zero on both builds.
+
+## D-250. Keep the tap on the playing clock through batched DSP output
+
+**2026-12-06.** Amends D-169 and D-240. With ARDFTSRC after the tap on
+foobar2000 2.26.3, the 44.1 kHz tap queued 14 seconds while the 96 kHz output
+probe saturated at three seconds. A wider probe measured the output arriving
+in blocks and several seconds behind the tap's buffered end. The guard from
+2fd6b87 treated the queue difference as sustained drift and retired the run.
+
+For anchored runs, compare changes in the offset between the playing position
+and the audible stream clock. Continue reading queued PCM during long intervals
+between writer calls. Allow up to eight queue sections for same-run,
+same-format PCM pressure under the existing 64 MiB sample cap. A contiguous
+tap head waiting for the playhead returns no frames and stays live, so the
+analysers do not jump to the downstream rate on an empty poll. The explicit
+gap, seek, and unanchored-run fallback paths still apply.
+
+The off-screen testbed delivered 44.1 kHz tap PCM throughout the observed
+silent playback and to the end of a 25-second, 440 Hz tone with 96 kHz
+ARDFTSRC output. Neither run logged a fallback or a gap. The largest sampled
+PCM allocation was 9.81 MiB. Warm paint and blit p95 stayed below 1 ms in
+the matched playback spans. The shim checks cover deep batching, real clock
+drift, draining between writer calls, and keeping the tap live on an empty
+poll. The new assertions failed against their respective reverted code.
+
+## D-031.2. Preserve Fluent and Snappy menu motion and reserve the linear fade for Soft
+
+The owner revised D-031.1 after reviewing the motion shots. Fluent retains D-031's
+167 ms decelerating entry and 167 ms accelerating exit. Snappy uses the same curves
+over 110.22 ms. Each menu's displacement and opacity use the same entry progress.
+Soft opens linearly over 250.5 ms and closes linearly over 150 ms. Off remains immediate.
+Every speed uses D-031.1's frost compositing and native Preferences handoff.
+
+Five Fluent shots return to the corresponding frames on main at `cdfde59`:
+
+- `motion-unfold` shows the order dropdown unfolding below its field at 60 ms.
+- `motion-drop` shows the full-height order dropdown fading and dropping into place at 60 ms.
+- `motion-closing` shows the dismissed order dropdown fading over the seek bar at 130 ms.
+- `motion-bar-unfold` shows Edit unfolding beneath its menu-bar title at 60 ms.
+- `motion-submenu` shows the playlist's Sort submenu sliding in beside its parent at 60 ms.
+
+Two shots show the Soft states on acrylic with Cards and 35% pane frost:
+
+- `backdrop-soft-drop` shows the order dropdown halfway through entry at 125 ms.
+- `backdrop-soft-closing` shows the same dropdown halfway through dismissal at 75 ms.
+
+The Windows dispatch tests count Preferences calls at the fake host. The completed
+paint releases the command through `sync_window`. Hiding during the fade releases it
+through `WM_SHOWWINDOW`. Repeating either notification dispatches the command only once.
+
+The reviewed build reproduced all 317 existing PNGs byte-for-byte against cdfde59.
+The 1100 by 700, 60 Hz Side-reach acrylic trace measured Fluent entry/exit at
+169.3/169.6 ms on main and 168.9/169.2 ms here. Soft measured 253.7/253.5 ms
+on main and 254.5/152.7 ms here. The first four Soft entering pixel alphas
+were 150, 152, 255, 255 on main and 150, 157, 164, 171 here. The largest
+paint across both reaches and all three speeds was 3.87 ms on main and
+4.34 ms here, under the 8 ms budget. Three 10-second stopped CPU samples
+on the merged DLL were all zero.
+
+## D-021.1. Release the art queue independently of extractor completion
+
+**2026-12-06.** Amends D-021's one-worker rule. On main an extractor could throw
+`exception_aborted` without mdplay having cancelled anything. The only completion
+path then returned early. On a fresh testbed start the group worker published four
+albums, but the first abort prevented the grouped column from receiving any covers.
+
+Each dispatched attempt owns a three-second SDK timer on the main thread. Expiry
+signals its abort and releases the slot. The generation check discards a late
+delivery even if another request is already running. Retries keep the original
+request id, handle, size and picture order. A missing reply or an extractor error
+can retry once after one second. A miss within the first 30 seconds of component
+loading gets the same allowance. Completed misses then follow D-077. Remote
+and unrecognized paths still follow D-079.
+
+Third-party code can ignore abort. The shim permits three live workers, at most
+two for one path, so both attempts for a single blocked track leave room for other
+covers. Multiple permanently blocked paths can exhaust the limit. SDK split tasks
+retain the host shutdown reference until they actually exit. All deadline and retry
+timers are released at completion or cancellation.
+
+## D-251. Put the Look controls on six category pages
+
+**2026-12-06.** The owner approved Theme, Window, Bars, Playlist, Visualizer and Advanced.
+The left list selects one page at a time. Below 700 logical px the same rows appear in a
+headed scroll. The form uses Colours, Accent colour, Panels, Animation, Glass, Glass covers,
+Panes see-through, Playlist see-through, Play and pause, and Menus open with. The colour row
+appears for Custom. Glass controls explain when a choice is unavailable. Toolbar, playlist
+and visualizer menus retain their commands, with directions from their Look pages.
+
+## D-252. Apply built-in and profile-folder Look presets from one row
+
+**2026-12-06.** This replaces the Open and Save section in D-042. Preset offers Default, Light,
+Warm, Cool and Solid, then names from the foobar2000 profile's `mdplay/looks` folder, Browse
+for a file… and Open presets folder. Solid disables glass and animation. Opening the dialog or
+the dropdown refreshes the capped list. The chosen file is read with the D-042 4 KiB limit.
+Save as… starts in that folder and makes the saved file current. The stored `preset` name,
+source and signature let the dialog show modifications and handle a missing file. An invalid
+file leaves the look in place and reports the filename below Preset and in the console.
+
+## D-253. Keep omitted behaviour keys and let the dialog undo a preset
+
+**2026-12-06.** This replaces D-042's whole-look replacement and lack of preset undo. It
+also replaces D-110 and D-113's exclusion of behaviour settings from look files. A preset
+uses defaults for missing appearance keys and keeps current values for missing behaviour
+keys. Save as… writes a full look, including Minimize and close, Tray icon, Status text
+format, Window title format, Tray tooltip format and Match hosted panels. It includes
+their default values. The modified label
+compares known appearance keys. A successful preset choice or reset gives the footer one
+Undo to restore the prior look and preset identity. The next edit, a successful Save as…,
+or closing the dialog discards that snapshot.
+
+## D-254. Reset the preset's appearance in place
+
+**2026-12-06.** The left footer applies Default immediately. It restores every appearance row,
+toolbar buttons, the album art column and visualizer choices and ranges. The behaviour
+settings and pane layout stay as set.
+
+## D-255. Add category pages and a footer action to the shared settings form
+
+**2026-12-06.** Look keeps the toolkit's themed settings form, draggable numbers, colour picker,
+text undo and labelled edit menu. The form opts into laying out, drawing and routing input only
+to the selected category. The footer reports a secondary action. The action row's reported
+menu can be labelled like a dropdown, populated at opening and placed beside a secondary
+button. Existing callers retain their current layout and input.
+
+## D-256. Compare palette shots under the same Windows account
+
+**2026-12-06.** The three unfiltered palette shots differed only over the checkmark text
+hint. Running the same main and merge executables under each Windows account reproduced
+both versions of the glyph. Main and the merge match byte for byte within each account.
+The desktop account reproduces the original main and pre-merge shots, and the sandbox
+account reproduces the original merge shots. The toolkit shapes the hint with the Windows
+account's font fallback. Compare `palette.png`, `palette-light.png` and `palette-150.png`
+from both builds under the same account.
+
+## D-021.2. Keep slow cover requests alive after releasing the queue
+
+**2026-12-06.** Replaces D-021.1's three-second abort and automatic error retry.
+An uncached bridge and track-info request can take about 45 seconds. The three-second
+timer now releases the foreground slot. The original attempt can still publish art.
+A 60-second watchdog checks whether the worker or its queued delivery still owns
+the reply. Only an abandoned reply expires. Successful delivery and explicit cancellation
+release the timers. Every SDK art timer uses the same C++ exception boundary (D-007).
+
+Three worker leases bound concurrency, with up to two for one path and up to two for
+Spotify tracks together. A refused ID stays queued. Dispatch skips it to find eligible
+work, so a local track can use the third lease. Cancellation signals detached workers too.
+Errors, unusable data and abandoned replies leave the cover eligible on a later view load.
+A retryable art event drains results without the full refresh that would immediately ask
+the failing source again. Only an explicit not-found for all requested kinds can become
+Missing. During startup the first such answer still gets one delayed reread. D-079 continues to restrict remote paths.
+An opaque Spotify track can use its registered extractor directly.
+
+Each dispatch has an attempt token. The art pane also retires its older outstanding reads
+of a track when accepting a newer answer, including a newer confirmed miss.
+
+## D-021.3. Retry failed covers when the view changes
+
+This revises D-021.2. Playback ticks reload the visible playlist and ask both art panes
+for pictures. A failed or abandoned lookup now returns a distinct result. The column
+and panes remember it for the current key and size until a scroll, resize, track or
+playlist change, or return to the window gives them a reason to ask again. A held
+thumbnail remains visible. Unsupported remote paths immediately answer no art under
+D-079 and use the ordinary missing-cover cache and music-note placeholders.
+
+Each attempt gets one watchdog firing. A live worker or posted reply can still deliver
+afterwards. A later result read detects a reply abandoned after the watchdog fired.
+Neither waiting nor remembering failures needs another timer.
+
+Exit from mdplay signals active and detached workers before passing Exit to the host.
+During extraction each worker also forwards the SDK's shutdown signal to its own abort
+callback. This covers shutdown initiated elsewhere, before the core waits for its
+`splitTask` references. The core must keep component code and SDK objects alive until
+workers return. An extractor that ignores abort can still delay exit indefinitely.
+
+## D-021.4. Let registered art sources claim non-local paths
+
+The owner approved mdplay triggering lookups in hosted art sources for remote or
+unrecognized paths. Any network access belongs to the hosted source. This amends
+D-021.2's scheme restriction and extends its two-worker limit to all non-local sources
+combined. mdplay names no component or scheme when choosing an art source.
+
+The shim asks the SDK for the first registered album art extractor whose `is_our_path`
+claims the path. That extractor opens it on a worker. Only local paths use the album
+art manager and its folder fallbacks. An unclaimed path immediately yields cacheable
+no art. A failed claim check remains retryable under D-021.3. Local art can use the
+third worker even when two unrelated non-local sources are blocked.
+
+## D-021.5. Classify the filesystem before asking an art extractor
+
+This narrows D-021.4 to paths no registered filesystem recognizes. The SDK passes the
+filename extension to every extractor it tests. In the portable host, the same extractor
+claimed both HTTP and HTTPS URLs ending in `/stream.mp3`. Handing either URL to its
+`open` method could initiate network I/O on mdplay's behalf.
+
+When a filesystem recognizes a path, its `is_remote` answer decides the route. Remote
+items get immediate, cacheable no art. Local items use the album art manager. Only a path
+without a filesystem owner can go directly to a registered extractor that claims it.
+That hosted source owns any network use. This rule applies to every registered filesystem.
+
+## D-021.6. Distinguish network transports from hosted cover sources
+
+This replaces D-021.5. A filesystem can report a private track as remote and its
+component can still provide the picture. In the owner's capture, the same track
+sometimes matched a filesystem reporting local. The album art manager then returned
+a picture in one launch and no picture in two others. Both routes occurred before
+mdplay's init callback. The SDK remembers matching filesystem services by protocol,
+and the first match need not be the only owner of a path.
+
+Standard network transports, including HTTP(S), FTP, MMS, RTSP and RTMP, receive
+immediate no art after startup, before any extractor can claim the extension.
+Local files keep the SDK art manager. For other schemes a remote filesystem claim
+takes precedence over a local claim. A remote or unrecognized path goes directly
+to its first claiming art extractor, with a cacheable miss if none claims it.
+Any network access inside that hosted source belongs to the source.
+
+Requests arriving during startup keep their IDs in the bounded queue. Routing starts
+after mdplay's init callback and the core's initialization have finished. The
+playlist and panes can therefore receive the picture on the original request while
+playback is stopped. Completed startup leaves no polling timer.
+
+## D-257. Phase 8 is pending access to the Wine testbed
 
 **2026-12-06.** The D-019 release check targeted main at `2ccecee`.
 The supplied x64 component package contained the same DLL as the Release

@@ -129,6 +129,7 @@ fn silence_is_read_each_frame_and_not_painted_and_the_next_frame_is_still_asked_
 fn a_silent_spectrum_tick_preserves_the_earlier_field_scroll_deadline() {
     let mut a = playing(spectrum_layout());
     fake::with(|h| h.vis = Some(fake::FakeVis::silence()));
+    a.look.base.accent = mdshared_ui::appearance::AccentFrom::Custom(a.look.custom);
     a.open_look();
     a.paint();
     let f = a.look_form.as_ref().unwrap();
@@ -164,7 +165,7 @@ fn a_silent_spectrum_tick_preserves_the_earlier_field_scroll_deadline() {
 }
 
 #[test]
-fn look_form_keeps_hosted_styling_and_visualizer_ranges_together() {
+fn the_visualizer_and_advanced_pages_keep_their_own_editable_settings() {
     let mut a = playing(spectrum_layout());
     a.open_look();
     a.paint();
@@ -186,6 +187,7 @@ fn look_form_keeps_hosted_styling_and_visualizer_ranges_together() {
         );
     }
     assert!(a.look.hosted_panel_style);
+    a.select_look_page(5);
     assert!(
         a.look_form
             .as_mut()
@@ -194,6 +196,7 @@ fn look_form_keeps_hosted_styling_and_visualizer_ranges_together() {
     );
     a.key_down(0x20, Mods::NONE);
     assert!(!a.look.hosted_panel_style);
+    a.select_look_page(4);
     assert!(
         a.look_form
             .as_mut()
@@ -220,6 +223,7 @@ fn look_form_keeps_hosted_styling_and_visualizer_ranges_together() {
 fn typed_visualizer_range_is_saved_and_undo_restores_it() {
     let mut a = playing(spectrum_layout());
     a.open_look();
+    a.select_look_page(4);
     a.paint();
     assert!(
         a.look_form
@@ -252,6 +256,7 @@ fn typed_visualizer_range_is_saved_and_undo_restores_it() {
 fn changing_the_other_endpoint_revalidates_and_saves_both_drafts() {
     let mut a = playing(spectrum_layout());
     a.open_look();
+    a.select_look_page(4);
     a.paint();
     let spacing = |a: &App| {
         let f = a.look_form.as_ref().unwrap();
@@ -291,6 +296,7 @@ fn loading_a_look_clears_range_error_and_clamp_status() {
     for draft in ["bad", "-100"] {
         let mut a = playing(spectrum_layout());
         a.open_look();
+        a.select_look_page(4);
         a.paint();
         let id = crate::look::ID_VIS_LOW;
         a.look_form.as_mut().unwrap().focus_row(id);
@@ -323,6 +329,7 @@ fn loading_a_look_clears_range_error_and_clamp_status() {
 fn clamp_warning_waits_for_the_other_endpoint_to_be_valid() {
     let mut a = playing(spectrum_layout());
     a.open_look();
+    a.select_look_page(4);
     a.paint();
     let ctrl = Mods {
         ctrl: true,
@@ -363,6 +370,7 @@ fn clamp_warning_waits_for_the_other_endpoint_to_be_valid() {
 fn the_form_rejects_frequency_and_db_spans_too_small_to_render() {
     let mut a = playing(spectrum_layout());
     a.open_look();
+    a.select_look_page(4);
     a.paint();
     let ctrl = Mods {
         ctrl: true,
@@ -389,6 +397,7 @@ fn the_form_rejects_frequency_and_db_spans_too_small_to_render() {
 fn the_form_accepts_the_one_percent_frequency_boundary() {
     let mut a = playing(spectrum_layout());
     a.open_look();
+    a.select_look_page(4);
     a.paint();
     let ctrl = Mods {
         ctrl: true,
@@ -422,6 +431,7 @@ fn the_form_accepts_the_one_percent_frequency_boundary() {
 fn form_rejects_ranges_that_fail_after_storage_rounding() {
     let mut a = playing(spectrum_layout());
     a.open_look();
+    a.select_look_page(4);
     a.paint();
     let ctrl = Mods {
         ctrl: true,
@@ -449,6 +459,7 @@ fn form_rejects_ranges_that_fail_after_storage_rounding() {
 fn decimal_minimum_spans_are_accepted_by_the_form() {
     let mut a = playing(spectrum_layout());
     a.open_look();
+    a.select_look_page(4);
     a.paint();
     let ctrl = Mods {
         ctrl: true,
@@ -891,7 +902,9 @@ fn brief_tap_fallback_is_quiet_and_a_sustained_fallback_gets_a_note() {
     frame(&mut a, 450);
     assert_eq!(
         a.vis.note(),
-        Some("After DSP: mdplay tap audio unavailable")
+        Some(
+            "Using after-DSP audio. mdplay tap is first in the DSP chain, but its audio is currently unavailable."
+        )
     );
     // Pausing or hiding starts a fresh delay even if the tap still cannot deliver.
     a.vis_rest();

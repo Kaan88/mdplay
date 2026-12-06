@@ -231,7 +231,7 @@ impl Vis {
             )
         } else if self.source.tap_first {
             self.show_tap_fallback
-                .then_some("After DSP: mdplay tap audio unavailable")
+                .then_some("Using after-DSP audio. mdplay tap is first in the DSP chain, but its audio is currently unavailable.")
         } else {
             Some("After DSP: add mdplay tap first in the DSP chain to see before it")
         }

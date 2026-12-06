@@ -162,6 +162,7 @@ pub enum Action {
     Frame(bool),
     /// Ask for a look file and open it, or (`true`) save the look to one (D-042).
     LookFile(bool),
+    LookPresetsFolder,
     /// Ask for a layout file and import it, or (`true`) export the layout to one (D-070).
     LayoutFile(bool),
     /// Show what plays (D-050): the playlist it plays from becomes the active one and its playing
@@ -675,6 +676,7 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
+    look_presets: Option<Box<look_presets::PresetDialog>>,
     group_form: Option<groupform::GroupForm>,
     /// Applied to toolkit overlays whose strength mdplay does not set explicitly.
     toolkit_shadow: f32,
@@ -719,6 +721,7 @@ pub struct App {
     hover_tab: Option<TabHit>,
     /// The playlist element in the layout slot named `playlist` (D-016).
     playlist: Playlist,
+    art_view: Option<(f64, Option<Rect>, f32)>,
     /// Whether the list keys go to the playlist: set by clicking or scrolling it, so a key press
     /// elsewhere keeps going to foobar2000's own shortcuts.
     playlist_keys: bool,
@@ -903,6 +906,7 @@ impl App {
             toolkit_shadow: look.base.shadow.min(1.0),
             look,
             look_form: None,
+            look_presets: None,
             group_form: None,
             look_held: false,
             look_text_menu: None,
@@ -932,6 +936,7 @@ impl App {
             tip_fade: mdshared_ui::anim::Transient::new(),
             seek_tip_quiet: false,
             playlist: Playlist::default(),
+            art_view: None,
             playlist_keys: false,
             show_playing_pending: false,
             sel_anchor: None,
@@ -1210,6 +1215,10 @@ impl App {
 
     /// Reads the playlist rows the view shows now; true when something drawn changed.
     fn reload_playlist(&mut self) -> bool {
+        let view = (self.playlist.scroll(), self.playlist_rect(), self.scale);
+        if self.art_view.replace(view) != Some(view) {
+            self.retry_failed_art();
+        }
         let bar_held = self.playlist.scrollbar_held();
         let changed = self.playlist.load(self.playlist_rect());
         if self.tag_edit.is_some() && self.tag_area().is_none() {
@@ -1462,6 +1471,12 @@ impl App {
     /// for a playlist change, 1 says only the items' info changed (a tag or statistics write), and
     /// the open right-click menu stays then, as a native one would (D-020).
     pub fn event(&mut self, kind: i32, value: f64) {
+        if matches!(
+            kind,
+            host::EV_NEW_TRACK | host::EV_PLAYLIST | host::EV_GROUPS
+        ) {
+            self.retry_failed_art();
+        }
         match kind {
             host::EV_STATUS_TOTAL => {
                 self.read_status_summary();
@@ -1578,6 +1593,15 @@ impl App {
             host::EV_ART => {
                 art_dirty = self.playlist.art_finished(self.playlist_rect());
                 art_dirty |= self.panes_art_finished();
+                if value == host::EV_ART_RETRYABLE {
+                    // A refresh asks for missing work. Let the next independent load do that
+                    // so a persistently failing source cannot keep an idle window busy.
+                    self.dirty |= art_dirty;
+                    if self.update_cover() && self.look.uses_cover() {
+                        self.apply_look();
+                    }
+                    return;
+                }
             }
             // A new track's cover is read again, the same file's too (D-077).
             host::EV_NEW_TRACK => self.panes_new_track(),
@@ -1776,20 +1800,23 @@ impl App {
             .as_ref()
             .map(|_| self.scaled_form_style());
         let form_open = self.modal_form_open();
-        let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         // The closed menu's last pixels, taken before anything is drawn over them.
         let top_only = self.moving.top_only.take();
         if let Some(r) = leaving.filter(|r| r.w > 0.0 && r.h > 0.0)
             && self.moving.anim.animates()
         {
-            let under = top_only.unwrap_or_else(|| p.snapshot(r));
+            let under = top_only.unwrap_or_else(|| {
+                self.resolve_menu_layers(r);
+                Painter::new(&mut self.bmp, &mut self.gfx, self.scale).snapshot(r)
+            });
             self.moving.ghost = Some((under, menu_gen));
             self.moving.ghost_at = Some(r);
         }
+        let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         let mut top_only = None;
         let anim = &mut self.moving.anim;
         let menu_t = if open_key.is_some() {
-            anim.value_from(("menu-in", menu_gen), 0.0_f32, 1.0, mo.enter)
+            anim.value_from(("menu-in", menu_gen), 0.0_f32, 1.0, mo.menu_enter)
         } else {
             1.0
         };
@@ -2119,6 +2146,10 @@ impl App {
         self.frost_playlist = marked.playlist;
         self.frost_corner = marked.corner;
         self.frost_cards = marked.cards;
+        self.prepare_menu_layers(menu_t);
+        let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+        p.set_frost_key(self.frost.key().copied());
+        let anim = &mut self.moving.anim;
         // A closed menu's pixels fade out over what is there now (a menu opening drops them).
         if let Some((ghost, n)) = &self.moving.ghost {
             let g = anim.value_from(("menu-out", *n), 1.0_f32, 0.0, mo.exit);
@@ -2182,7 +2213,7 @@ impl App {
                     return (menu_t, root);
                 }
                 let id = ("menu-sub", menu_gen, path.to_vec());
-                let t = anim.value_from(id, 0.0_f32, 1.0, mo.enter);
+                let t = anim.value_from(id, 0.0_f32, 1.0, mo.menu_enter);
                 let leftward = sides.get(k).copied().unwrap_or(false);
                 (t, MenuEntrance::Side { leftward })
             };
@@ -2216,7 +2247,7 @@ impl App {
                     return (menu_t, MenuEntrance::Drop);
                 }
                 let id = ("menu-sub", menu_gen, path.to_vec());
-                let t = anim.value_from(id, 0.0_f32, 1.0, mo.enter);
+                let t = anim.value_from(id, 0.0_f32, 1.0, mo.menu_enter);
                 let leftward = sides.get(k).copied().unwrap_or(false);
                 (t, MenuEntrance::Side { leftward })
             };
@@ -4154,7 +4185,7 @@ impl App {
     }
 
     fn choose(&mut self, c: Choice) {
-        self.pending.push(match c {
+        let action = match c {
             Choice::EditLayout => {
                 self.toggle_edit();
                 return;
@@ -4175,7 +4206,29 @@ impl App {
             Choice::Preferences => Action::Cmd(host::CMD_PREFERENCES),
             Choice::SwitchDefault => Action::Cmd(host::CMD_SWITCH_DEFAULT_UI),
             Choice::Exit => Action::Cmd(host::CMD_EXIT),
-        });
+        };
+        // Native dialog construction occupies the UI thread before its message loop starts.
+        if let Action::Cmd(cmd @ (host::CMD_PREFERENCES | host::CMD_SWITCH_DEFAULT_UI)) = action
+            && self.moving.drawn.is_some()
+            && self.moving.anim.animates()
+        {
+            self.moving.dialog_after_menu = Some(cmd);
+        } else {
+            self.pending.push(action);
+        }
+    }
+
+    pub fn release_menu_dialog(&mut self, visible: bool) -> bool {
+        if self.moving.dialog_after_menu.is_some()
+            && (!visible
+                || self.menu_key().is_some()
+                || (self.moving.drawn.is_none() && self.moving.ghost.is_none()))
+            && let Some(cmd) = self.moving.dialog_after_menu.take()
+        {
+            self.pending.push(Action::Cmd(cmd));
+            return true;
+        }
+        false
     }
 
     fn open_order_menu(&mut self, lay: &Lay) {
@@ -4816,6 +4869,7 @@ fn divider_highlight(dir: Dir, r: Rect) -> Rect {
 }
 
 mod groupform;
+mod look_presets;
 mod lookform;
 mod text_caret;
 

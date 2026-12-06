@@ -333,8 +333,11 @@ prototype.
   click, double click included, goes no further). While it is open it has the pointer, the wheel
   and every key, so foobar2000's shortcuts wait; bare F10 and Alt chords go to Windows alone
   (`DefWindowProc`), AltGr types, and Ctrl with a letter reaches its text field.
-  It offers only what is drawn, the title bar (L6) and the backdrop
-  (L7) included.
+  Theme, Window, Bars, Playlist, Visualizer and Advanced are real category pages (D-251).
+  At 700 logical px and above, layout, painting, pointer routing and keyboard stops belong
+  to the selected page. Below that the groups share a headed scroll. The Window page
+  disables Glass covers when Glass is Off and the two see-through controls until Glass
+  covers the whole window. The three pane menus keep their own commands.
   The pointer takes the form's opt-in pointer route (D-053): `look_press` is
   `Form::pointer_press` (the event's time from the frames' clock, `gfx`, the scale),
   `look_pointer` `pointer_motion`, `look_release` `pointer_release`, so a text row and the open
@@ -354,29 +357,26 @@ prototype.
   number and the I-beam over text, including the hex field in the open picker. A positionless
   window leave during a held press is not forwarded as a far-off move: it would jump a number
   to its minimum or break the text click run. Real captured moves still reach the form.
-  The Custom accent row uses `show_as_colour_with_confirmation` (D-056). The picker previews
-  the draft in its own swatch and hex field. A primary press outside is consumed and saves a
-  changed draft, including when the opening row held incomplete hex (D-075). A draft still
-  at the colour the picker opened on (the grey fallback for incomplete hex) changes nothing:
-  the toolkit's own rule since 1fe58d6 (D-090), so mdplay no longer restores the row itself.
-  Cancel and Escape discard the draft without writing. Apply or Enter picks Custom even
-  when the hex is unchanged. Applied or directly typed valid colours choose Custom in
-  `look_outcome` (`set_accent` also updates the Accent row); `Look::set` itself still keeps
-  the chosen accent. Leave is not forwarded to the
-  open picker, so a held square or strip cannot jump to an edge. Which stop has the keyboard
-  is the form's answer, `Form::picker_focus` (D-090): the hex caret blinks only on `Hex`, and
-  Space activates Apply when that button has focus. After press, release and key, mdplay
-  reads `Form::take_colour_applied`. An explicit Apply with an unchanged hex reports a
-  redraw, so mdplay selects Custom from the row's existing colour. A changed colour follows
-  the ordinary form change path and saves once (D-153). The focused hex field uses the
-  toolkit's accent outline and inner glow (D-151).
-- **The look file** (D-042): the dialog's last section, Look file, has Open... and Save...
-  (`ID_OPEN_FILE`, `ID_SAVE_FILE`), which queue `Action::LookFile`; `win::look_file` shows
-  foobar2000's dialog (`host::look_file_dialog`) outside the app's borrow, then writes
-  `App::look_file_text` or reads at most 4 KiB (`Look::read_file`) and hands it to
-  `App::open_look_file`: `Look::from_file` wants the `mdplay-look` header, and the look found
-  replaces the old one, saved, applied, and shown in the open dialog (`Form::set_rows`).
-  `colour.<name>` keys (`look::COLOURS`) are kept in `Look::colours`, in that order, and put over
+  Accent colour appears for Custom and uses `show_as_colour_with_confirmation` (D-056).
+  A changed draft applies on Apply, Enter or a consumed primary press outside. Cancel and
+  Escape discard the draft. The grey fallback for incomplete hex follows D-075 and D-090.
+  The hex caret blinks on `Form::picker_focus`'s `Hex` stop and Space activates Apply on its
+  own stop. The focused hex field uses the accent outline and inner glow (D-151).
+- **Presets** (D-252 and D-253). The Theme page's Preset dropdown and Save as… share an action
+  row. The host supplies its native profile path. The dialog reads at most 48 names from
+  `mdplay/looks` on opening and opening the dropdown. It reads the file only on selection,
+  with the existing 4 KiB cap and `mdplay-look` header. The app saves the applied look and its
+  source and signature, then updates the current page's rows. A missing source shows Custom.
+  Only known appearance keys affect the modified label. The preset keeps any omitted
+  behaviour key. Save as… writes all behaviour keys and sets
+  the saved file as current. The two native file chooser calls run outside the app's borrow.
+  The red error below Preset is also written to the console.
+- **Reset and Undo** (D-253 and D-254). The left footer applies Default or restores the
+  last look replaced by Reset or a preset choice. The next edit, a successful Save as…,
+  or closing the dialog discards the snapshot.
+  Reset keeps the six behaviour keys and the layout. The same apply path refreshes the
+  toolbar, art, visualizer, status, title and hosted appearance as needed.
+- **Preset colours.** `colour.<name>` keys (`look::COLOURS`) are kept in `Look::colours`, in that order, and put over
   the scheme's palette by `Look::coloured` before the accent and again after it (which rewrites
   `on`, `on_accent`, `selection`), in `skin` and `caption`; each line's indent is taken off before it is
   parsed (`look::tidy`). Another scheme chosen in the dialog clears them.
@@ -436,7 +436,7 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
 
 D-031. `ui/motion.rs` holds the animator (shared `anim::Animator`), its clock (the system's;
 a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the chosen speed:
-`fade` 83 ms linear, `fade_fast` 167 linear, `enter` 167 decelerating, `exit` 167 accelerating,
+`fade` 83 ms linear, `fade_fast` 167 linear, `enter` 167 decelerating,
 `travel` 167 point to point, `page` 250 decelerating) and what menus need between frames.
 
 - **The frame loop.** `paint` begins an animator frame, asks for each moving value by name, and
@@ -494,7 +494,14 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
   paint fades those pixels from the previous frame over the new one (`Moving::ghost`). A cascade is drawn in two steps (`Cascade::draw_levels`): while a submenu is open the
   top level alone is kept between them (`Moving::top_only`), and that is what a closing cascade
   fades. A menu opening drops a ghost still fading; a resize keeps which menu is open (so it does
-  not enter again) and drops the pixels.
+  not enter again) and drops the pixels. Opacity and displacement share the entrance
+  curve. Fluent decelerates on entry and accelerates on dismissal, each over 167 ms.
+  Snappy scales both to 110.22 ms. Soft uses linear entry over 250.5 ms and linear
+  dismissal over 150 ms.
+  The painter receives the chrome frost key. Where pane veils differ, the menu footprint
+  uses the same keys and card-corner coverage as the window blit before blending.
+  The toolbar's Preferences commands run after the last dismissal paint. Hiding or
+  minimizing the window releases a waiting command immediately (D-031.2).
 - **Off.** The look's Off, Windows' Animation effects off (`set_system_reduced`), and every test
   that does not set `Moving::in_tests` give the animator the policy Never: each value is at its
   target in the frame it changes.
@@ -1059,8 +1066,8 @@ next to the playlist can be taken hold of.
 
 **Events while the app is borrowed.** `win::event` reaches the app through `with_app`, which does
 nothing while the app is already borrowed (a call back from the host inside one of the app's own
-calls). `MDP_EV_PLAYLIST`, `MDP_EV_GROUPS`, `MDP_EV_SELECTION` and `MDP_EV_ART` that arrive then are latched, one
-bit per kind, and `sync_window`, which every event and every run of actions ends in, delivers them
+calls). `MDP_EV_PLAYLIST`, `MDP_EV_GROUPS`, `MDP_EV_SELECTION` and `MDP_EV_ART` that arrive then are latched.
+Playlist metadata, focus and retryable art failures have separate bits. `sync_window`, which every event and every run of actions ends in, delivers them
 through `deliver_latched`, playlist first, each once; still borrowed, they stay latched for the next
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
@@ -1373,17 +1380,39 @@ header text) the cache does not hold at the current device size, calls `mdp_host
 item, ART_SIZE x scale)`: at most 8 per load, each key asked once. A new scale (`set_scale`, on a
 DPI change) makes the next load ask again at the new size; what is held draws scaled meanwhile.
 
-**The shim's job.** A path `filesystem::g_is_remote_or_unrecognized` calls remote or unknown (a stream) is answered "no
-art" at once, so no lookup can reach the network (D-079). `mdp_host_art_request` pushes onto a LIFO queue of at most 16 (the oldest is
-dropped and its id answers unknown) and starts the worker if none runs: one `fb2k::splitTask` at
-below-normal priority, one job at a time. The worker opens `album_art_manager_v2` for the item,
+**The shim's job.** Requests made before host initialization completes keep their
+pending IDs. Once ready, the shim rejects standard network transport schemes before
+testing extractor claims. Local items use `album_art_manager_v2`. A remote or
+unrecognized item goes directly to the first registered extractor whose
+`is_our_path` accepts it. A remote owner takes precedence when multiple filesystems
+claim a private path. An unclaimed item receives immediate no art. The column caches
+that answer and both art panes show their usual note (D-021.6).
+
+The queue holds 16 waiting IDs and favours the newest eligible request. Each worker owns
+an abort callback. After three seconds the foreground slot becomes available and its
+original request remains pending. Up to three workers can be live, with at most two for
+one path and at most two for all non-local sources combined. A request that cannot acquire a
+lease stays queued. Even a cancelled worker wakes the queue when it finishes.
+
+The main thread installs results by request ID and attempt token. A one-shot 60-second SDK
+timer checks a weak reference to the reply. As long as the worker or a queued delivery owns
+it, the request stays valid. Subsequent result reads can detect a later abandoned reply.
+Abandonment, extractor errors and unusable images return a retryable failure. All art timers
+share the D-007 exception guard. A pane accepting a newer answer
+discards older outstanding answers for that track. Only a real not-found for every
+requested kind can install Missing. A real startup miss can
+receive one delayed reread. The worker opens the extractor for the item,
 queries `cover_front` under an abort, and hands the bytes to the Rust export `mdp_ui_art_decode`,
 which runs on that thread, touches nothing of the app, and is under `catch_unwind`. The result is
-moved to the main thread with `fb2k::inMainThread`, stored by id, and `MDP_EV_ART` (value 0) is
-raised. `mdp_host_art_take(id, buf, cap, &w, &h)` answers 1 (a thumbnail, removed), 0 (no art,
-removed), -1 (unknown), -2 (running) or -3 (buffer too small, kept). `mdp_host_art_cancel_all`
-aborts the running job and drops everything; `win::destroy`, `mdp_host_shutdown` and `on_quit`
-call it. The queue and the results table are in `pure.h`, tested by `pure_test.cpp`.
+moved to the main thread with `fb2k::inMainThread` and stored by ID. `MDP_EV_ART` normally
+refreshes the view. For a retryable failure its distinct latched value drains pending results
+without starting a new load. The column and panes remember failed lookups across playback
+ticks. A change of scroll position, size, track or playlist, or regaining focus, allows a retry.
+`mdp_host_art_take(id, buf, cap, &w, &h)` answers 1 (a thumbnail, removed), 0 (no art,
+removed), -1 (unknown), -2 (running), -3 (buffer too small, kept) or -4 (failed, removed).
+`mdp_host_art_cancel_all` signals live workers and drops timers and IDs before mdplay
+delegates Exit and during teardown. Workers also subscribe to the core shutdown signal while
+inside the extractor. The queue and the results table are in `pure.h`, tested by `pure_test.cpp`.
 
 **Decoding.** `art::decode(bytes, size)`: JPEG by `zune-jpeg` (one or three channels widened to
 RGBA), PNG by the shared `decode_png_rgba`, anything else no art. Over 16 MiB of bytes or 4096x4096
@@ -1457,8 +1486,9 @@ cycle per whole notch of 120, so a touchpad's small turns do not cycle at each) 
 next `ask` sends step 1 or -1 from the kind after the one shown (`shown_kind`: the kind of the
 picture held for this track, else the front), the worker tries all four from there and answers the
 first found; the answer's kind is the choice, written to the look (`panes_art_finished`). A cycle
-the shim refused or lost (its queue full) stays asked for the next `ask` (every foobar2000 event's
-refresh asks, `MDP_EV_ART`'s included). A job carries its kind and step; an answer for a kind no longer wanted is dropped, and a
+the shim refused or lost stays pending for the next view load. A retryable art failure drains
+results and leaves that load to a later event. A job carries its kind and step. The pane drops
+an answer for a kind it no longer wants, and a
 kind chosen from the menu marks a cycle on its way unwanted (`cancel_cycle`). Only a front cover
 gives the accent: while the pane holds another kind of the playing track (not merely chose one: a
 front shown in its place gives the accent itself) and nothing else gives one, `now_art` asks a 64
@@ -1779,7 +1809,8 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   the writer and allocates PCM storage on its first chunk using the rate and channel count plus
   750 ms of headroom. A larger format or pressure from a deeper device queue opens a new section.
   The reader drains each sealed section in order and releases it. Further sections use the
-  capacity learned for that capture. Across sections there is a 64 MiB limit on PCM storage.
+  capacity learned for that capture. Same-run PCM bursts at the same format can open eight
+  sections instead of four. Across sections there is a 64 MiB limit on PCM storage.
   The playback thread initializes only samples it copies. A format that needs more than the
   cap falls back to the core stream; a transient spill at the cap drops a chunk and retries as
   the reader makes room. At stop or tap removal the main thread closes the capture generation
@@ -1793,17 +1824,22 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   clock to confirm the new position and requires a flush newer than the latest seek notification
   before anchoring it. An ambiguous earlier flush stays on the core stream. An output clock reset
   independently invalidates the tap clock. A fresh DSP can use the new stream origin. A retained
-  run or mid-track rebuild uses the output frontier, allowing for one in-flight chunk. Sustained
-  clock drift with DSPs after the tap sends that run to the core stream.
+  run or mid-track rebuild uses the output frontier, allowing for one in-flight chunk.
+  For an anchored run with DSPs after the tap, the reader measures changes in the offset
+  between the playback position and the audible stream clock. A sustained change sends the
+  run to the core stream. Different input and output queue depths are normal for a DSP
+  that releases PCM in batches. The reader keeps draining queued PCM between writer calls.
 - **Fallback**: every empty tap read tries the core stream. Both reads use the same playhead
   snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
   PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
   playback, so the pane can read after DSP until the tap has caught up. Both sources share the
   transport's analysis epoch. A paused pane whose reader has closed releases that retained
-  stream when switched to After DSP; an open reader keeps it (D-242). A short output-clock
-  wobble waits for the next unread sample.
-  The pane shows “After DSP: mdplay tap audio unavailable” after 450 ms of fallback, using its
-  running frame times. The wrong-position note appears immediately and warns that the SDK's
+  stream when switched to After DSP; an open reader keeps it (D-242). If a contiguous tap
+  sample is queued and the playhead has yet to reach it, the reader waits. Substituting
+  core PCM for that empty poll could reset the analysis at the resampler's output rate.
+  After 450 ms of fallback the pane shows “Using after-DSP audio. mdplay tap is first in
+  the DSP chain, but its audio is currently unavailable.” The wrong-position note appears
+  immediately and warns that the SDK's
   track mark can flush DSPs ahead of the tap and affect gapless playback.
 - **ReplayGain**: the reader holds the gain in effect for the current decoder. It refreshes
   on a new track or when the core stream clock resets on a playback restart. Ordinary seeks
@@ -1888,7 +1924,7 @@ non-default playback order only if the toolbar is not displaying it. A foobar200
 (`override_statusbar_text`) replaces both sides until it reverts. On narrow bars the right side
 gets space first, within a cap that leaves room for the track text.
 
-Look > Status bar stores three switches (playing track, playlist/selection and indicators) and
+Look > Bars stores three switches (playing track, playlist/selection and indicators) and
 the single-line title-format script with the look. At most 512 UTF-8 bytes (1536 escaped),
 plus the other fields and an escaped 1 KiB allowance for unknown keys, fit the 4 KiB look
 limit. The status field decodes only `%25`, `%0A` and `%0D`, leaving hand-written fields such

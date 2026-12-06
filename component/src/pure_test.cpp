@@ -743,6 +743,11 @@ static void check_mm_all() {
 // The art queue, its results table and the id rule (D-021 §3.1): LIFO order, the drop at 17, a
 // dropped id answering -1, a taken id forgotten, -2 while running, clear, and the int32 wrap.
 static void check_art() {
+    for (auto path : {"HTTP://host/cover.mp3", "https:track", "ftp://x", "FtPs://x", "sftp://x",
+             "mms://x", "rtsp://x", "RTMPTS://x", "icy://x", "udp://x", "smb://x"})
+        CHECK(art_network_url(path));
+    for (auto path : {"", "http", "http-local://x", "file://C:/http:/x", "C:\\x", "fixture:track:id"})
+        CHECK(!art_network_url(path));
     CHECK(art_size_ok(1) && art_size_ok(88) && art_size_ok(512));
     CHECK(!art_size_ok(0) && !art_size_ok(-1) && !art_size_ok(513) && !art_size_ok(INT32_MAX));
 
@@ -779,6 +784,7 @@ static void check_art() {
     uint8_t buf[16];
     CHECK(r.take(1, buf, sizeof buf, &w, &h) == -1);
     r.running(1);
+    CHECK(r.next_id(INT32_MAX) == 2);  // a detached job can survive ID wrap
     CHECK(r.has(1));
     CHECK(r.take(1, buf, sizeof buf, &w, &h) == -2);  // not finished yet, and kept
     CHECK(r.has(1));
@@ -1857,6 +1863,30 @@ static void check_tap_spill_recovers_without_new_epoch() {
     CHECK(!capture.capacity_limited());
 }
 
+static void check_tap_keeps_a_deep_single_format_batch() {
+    tap_capture capture;
+    capture.start(1);
+    tap_head h;
+    h.rate = 44100;
+    h.channels = 2;
+    const uint32_t frames = h.rate / 10;
+    std::vector<float> samples(size_t(frames) * h.channels, 0.25f);
+    unsigned queued = 0;
+    for (unsigned i = 0; i < 250; ++i) {
+        h.start = i / 10.0;
+        queued += capture.write(capture.ticket(), samples.data(), frames, h);
+    }
+    CHECK(queued == 250);
+    CHECK(!capture.capacity_limited() && capture.sample_capacity() <= k_tap_pcm_limit);
+    unsigned drained = 0;
+    while (const auto* front = capture.front()) {
+        CHECK(!front->gap && front->start == drained / 10.0);
+        capture.take(*front, 0, front->frames);
+        ++drained;
+    }
+    CHECK(drained == 250);
+}
+
 static void check_tap_stop_during_write() {
     tap_capture capture;
     capture.start(1.0);
@@ -2349,7 +2379,30 @@ static void check_field_update_rechecks_local_targets() {
     CHECK(submitted);
 }
 
+static void check_timed_out_art_workers_stay_bounded() {
+    art_worker_leases leases;
+    auto slow = std::make_shared<int>(0);
+    auto retry = std::make_shared<int>(0);
+    auto other = std::make_shared<int>(0);
+    CHECK(leases.acquire("slow", false, slow));
+    CHECK(leases.acquire("slow", false, retry));
+    CHECK(!leases.acquire("slow", false, other));
+    CHECK(leases.acquire("another album", false, other));
+    CHECK(!leases.acquire("over limit", false, other));
+    slow.reset();
+    CHECK(leases.acquire("after worker exit", false, other));
+
+    art_worker_leases mixed;
+    CHECK(mixed.acquire("source-a://first", true, retry));
+    CHECK(mixed.acquire("source-b://second", true, other));
+    CHECK(!mixed.acquire("source-c://third", true, other));
+    CHECK(mixed.acquire("local album", false, other));
+    retry.reset();
+    CHECK(mixed.acquire("source-c://third", true, other));
+}
+
 int main() {
+    check_timed_out_art_workers_stay_bounded();
     check_status_totals();
     check_status_jobs();
     check_status_playlist_events();
@@ -2389,6 +2442,7 @@ int main() {
     check_tap_pcm_limit();
     check_tap_learns_buffer_depth();
     check_tap_spill_recovers_without_new_epoch();
+    check_tap_keeps_a_deep_single_format_batch();
     check_tap_stop_during_write();
     check_tap_stop_waits_for_writer_notification();
     check_mm_order();
