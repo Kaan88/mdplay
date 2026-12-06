@@ -4103,3 +4103,12 @@ limit after the refused 109th write and refused another write after draining;
 D-240 deliberately reverses those two expectations so a transient spill can
 recover in the same run. The intrinsic oversize check remains unchanged.
 Would change if spill pressure became a persistent format limit again.
+
+## D-244. Retry the tray fallback and wait on a hide attempt
+
+**2026-12-06.** Refines D-152 and D-155. A native icon failure falls back to
+the accent image unless the shell timed out. A hide waits up to one second for
+its current creation attempt, including an immediate retry after Explorer
+restarts; polling a completed attempt first uses no wait budget. The combined
+native failure and fallback can still exceed one second on the maker thread.
+Would change if the toolkit exposed one deadline across both attempts.

@@ -1810,7 +1810,7 @@ reads `Tray::is_shown`, drops a lost tray and restores a window hidden to it. A 
 starts a 10 s delay before the next event can retry. mdplay's own `TaskbarCreated`
 handler retries immediately when the tray is missing. During creation it records the broadcast
 on the pending attempt. If that attempt fails, the next sync retries immediately once (D-155).
-The retry does not add a second hide wait after the pending attempt has already failed.
+The hide that takes a failed pending attempt waits up to one second for its retry (D-244).
 A shell that never answers can keep a timed-out toolkit thread alive until the process exits
 (D-152).
 

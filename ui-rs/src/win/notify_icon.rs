@@ -224,7 +224,7 @@ fn refused(why: &str) {
     }
 }
 
-fn took(answer: io::Result<Tray>) -> bool {
+fn took(answer: io::Result<Tray>) {
     let retry_after_failure =
         MAKING.with(|m| m.borrow_mut().take().is_some_and(|m| m.retry_after_failure));
     match answer {
@@ -233,25 +233,22 @@ fn took(answer: io::Result<Tray>) -> bool {
             GIVEN.with(|g| *g.borrow_mut() = None);
             REFUSED.set(None);
             LOGGED.set(false);
-            false
         }
         Err(_) if retry_after_failure => {
             REFUSED.set(None);
-            true
         }
         Err(e) => {
             refused(&e.to_string());
-            false
         }
     }
 }
 
 /// Takes the icon being made, if its answer has come (waiting up to `wait`).
-fn take_made(wait: Duration) -> bool {
+fn take_made(wait: Duration) {
     #[cfg(test)]
     if !wait.is_zero() && TEST_FAKE_MAKER.get() {
         TEST_HIDE_WAITS.set(TEST_HIDE_WAITS.get() + 1);
-        return false;
+        return;
     }
     let answer = MAKING.with(|m| {
         let m = m.borrow();
@@ -264,7 +261,7 @@ fn take_made(wait: Duration) -> bool {
         })
     });
     match answer {
-        None | Some(Err(false)) => false,
+        None | Some(Err(false)) => {}
         Some(Ok(a)) => took(a),
         Some(Err(true)) => took(Err(io::Error::other("the icon's thread ended"))),
     }
@@ -332,16 +329,14 @@ pub(super) fn sync(hwnd: HWND) {
 /// minimized instead.
 pub(super) fn hide_to_tray(hwnd: HWND) {
     IS_READY.set(true);
-    let retry_without_wait = take_made(Duration::ZERO);
+    take_made(Duration::ZERO);
     if icon_status() == IconStatus::Lost {
         discard_lost_icon();
     }
     let mut plan = tray::hide_plan(icon_status() == IconStatus::Shown, making(), may_try());
     if plan == HidePlan::MakeAndWait {
         start_make(hwnd);
-        if !retry_without_wait {
-            take_made(HIDE_WAIT);
-        }
+        take_made(HIDE_WAIT);
         plan = tray::hide_plan(icon_status() == IconStatus::Shown, false, false);
     }
     if plan != HidePlan::Hide {
@@ -553,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn hide_consuming_restart_failure_does_not_wait_again() {
+    fn hide_consuming_restart_failure_waits_for_its_retry() {
         shutdown();
         TEST_FAKE_MAKER.set(true);
         TEST_HIDE_WAITS.set(0);
@@ -570,8 +565,8 @@ mod tests {
         hide_to_tray(std::ptr::null_mut());
         assert_eq!(
             TEST_HIDE_WAITS.get(),
-            0,
-            "the consuming hide does not wait again"
+            1,
+            "the consuming hide waits for the retry"
         );
         TEST_FAKE_MAKER.set(false);
         shutdown();
