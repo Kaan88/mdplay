@@ -428,9 +428,11 @@ impl Playlist {
                 }
                 Groups::Off => RowMap::flat(self.count),
             };
-            if self.set_map(new) {
-                changed = true;
-            }
+            changed |= if self.groups_pending && !regrouping {
+                self.set_flat_rebuild_map(new)
+            } else {
+                self.set_map(new)
+            };
             if !self.groups_pending {
                 self.rebuild_anchor = None;
             }
@@ -755,6 +757,11 @@ impl Playlist {
     /// A structural event invalidates every header's item range, including on a same-count change.
     pub fn discard_group_map(&mut self) -> bool {
         self.pending_folds = None;
+        self.selection_changed() | self.set_flat_rebuild_map(RowMap::flat(self.count))
+    }
+
+    /// Remembers the viewport before showing flat rows during a structural or metadata rebuild.
+    fn set_flat_rebuild_map(&mut self, flat: RowMap) -> bool {
         let keep_track = self.map.has_groups() || self.rebuild_anchor.is_some();
         let anchor = self
             .rebuild_anchor
@@ -767,7 +774,7 @@ impl Playlist {
                     None
                 }
             });
-        let changed = self.selection_changed() | self.set_map(RowMap::flat(self.count));
+        let changed = self.set_map(flat);
         self.rebuild_anchor = anchor.map(|anchor| TrackAnchor {
             pending_scroll: self.scroll,
             ..anchor

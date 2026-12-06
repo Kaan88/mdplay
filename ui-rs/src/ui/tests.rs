@@ -8017,6 +8017,26 @@ fn a_reorder_below_the_view_keeps_the_top_track_when_headers_return() {
 }
 
 #[test]
+fn a_metadata_rebuild_keeps_the_top_track_when_identical_headers_return() {
+    let mut a = app();
+    grouped_playlist(160, 8);
+    a.refresh();
+    let r = playlist_area(&a);
+    a.playlist.scroll_by(19.25, r);
+    let scroll = a.playlist.scroll();
+    let x = r.cx();
+    assert_eq!(a.playlist.row_at(r, x, r.y + 1.0), Some(16));
+
+    fake::with(|h| h.pl_groups_pending = true);
+    a.event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+    assert_eq!(a.playlist.row_at(r, x, r.y + 1.0), Some(16));
+    fake::with(|h| h.pl_groups_pending = false);
+    a.event(host::EV_GROUPS, 0.0);
+    assert_eq!(a.playlist.row_at(r, x, r.y + 1.0), Some(16));
+    assert_eq!(a.playlist.scroll(), scroll);
+}
+
+#[test]
 fn keyboard_folding_keeps_its_header_in_view_after_each_toggle() {
     let mut a = app();
     grouped_playlist(160, 40);
