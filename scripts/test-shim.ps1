@@ -45,7 +45,9 @@ function Extract-VisFunction([string]$signature, [string]$destination) {
     [IO.File]::WriteAllText((Join-Path $out $destination), $visText.Substring($start, $end - $start), [Text.UTF8Encoding]::new($false))
 }
 Extract-VisFunction 'int32_t read_tap(' 'vis_read_tap.inc'
+Extract-VisFunction 'void mdplay_vis_seek(' 'vis_seek.inc'
 Extract-VisFunction 'void mdp_host_vis_prepare(' 'vis_prepare.inc'
+Extract-VisFunction 'int32_t mdp_host_vis_pcm(' 'vis_pcm.inc'
 Extract-VisFunction 'void mdp_host_vis_close(' 'vis_close.inc'
 $src = Join-Path $root "component\src\vis_callsite_test.cpp"
 $exe = Join-Path $out "vis_callsite_test.exe"
