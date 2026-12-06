@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 296] = [
+const NAMES: [&str; 297] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -273,6 +273,7 @@ const NAMES: [&str; 296] = [
     "spectrum-above-nyquist",
     "spectrum-dense-bars",
     "spectrum-last-dense-bar",
+    "spectrum-dense-hover",
     "toolbar-menu",
     "toolbar-menu-empty",
     "toolbar-menu-default",
@@ -4334,6 +4335,15 @@ fn render_every_shot() {
     a.apply_vis_look();
     a.vis.levels.bars[255] = 0.8;
     shot("spectrum-last-dense-bar", &mut a);
+    a.vis.out.bands = vec![crate::vispro::bands::SILENT_DB; 256];
+    a.vis.out.bands[255] = -24.0;
+    a.vis.out.layout = vec![(1000.0, 1100.0); 256];
+    let pane = a.vis_rect().unwrap();
+    let plot = crate::spectrum::view::geom(pane, 256, Column::None)
+        .unwrap()
+        .plot;
+    a.vis.hover = Some((plot.right().round() - 0.5, plot.cy()));
+    shot("spectrum-dense-hover", &mut a);
 
     // The toolbar's own menu (D-045): a right click on Play, of a toolbar without Previous and
     // Random, its "Replace with" open on them; a right click on its empty part (Add, Reset).

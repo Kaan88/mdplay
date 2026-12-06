@@ -519,8 +519,16 @@ pub fn hover_text(g: &Geom, s: &Scene, x: f32, y: f32, scale: f32) -> Option<Str
             if n == 0 {
                 return None;
             }
-            let b = (((x - g.plot.x) / g.plot.w) * n as f32).floor() as usize;
-            let b = b.min(n - 1);
+            let pixel = (x * scale).floor();
+            let painted = (0..n.min(s.levels.count)).rev().find(|&i| {
+                let (left, width) = bar_horizontal(g, i, s.levels.count, scale);
+                let first = (left * scale).round();
+                let last = ((left + width) * scale).round();
+                pixel >= first && pixel < last && s.levels.bars[i] * g.span > 0.5
+            });
+            let b = painted.unwrap_or_else(|| {
+                ((((x - g.plot.x) / g.plot.w) * n as f32).floor() as usize).min(n - 1)
+            });
             let (lo, hi) = *s.out.layout.get(b)?;
             (
                 (lo * hi).sqrt(),
