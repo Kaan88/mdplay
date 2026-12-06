@@ -220,7 +220,8 @@ visible, restored or maximized window. This services the pending update region t
 normal hook, software paint, frosted regions and GDI blits. Hidden and minimized windows
 paint when shown. File-drop registration follows on the same thread before the shim returns
 the window to foobar2000 (D-226). A message posted from `initquit::on_init` enables hosted
-element creation. Earlier paints draw the parent bitmap. A rejected saved configuration falls
+element creation. A refused post opens the gate and requests a client paint. A readiness
+message received during an app borrow also requests a later paint. Earlier paints draw the parent bitmap. A rejected saved configuration falls
 back to the default. A failed slot shows a notice. Removing and re-adding the slot or importing
 its configuration permits another attempt.
 Exposures reuse the retained bitmap until a full frame or a spectrum or seek band changes. Catalog discovery redraws captions in tabbed

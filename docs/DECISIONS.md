@@ -4165,7 +4165,7 @@ were 90.02 and 59.64 ms. The branch measured 25.53, 19.73, 22.30, 19.33 and
 17.87 ms warm, and 22.01 and 19.44 ms cold. Across this repeat and D-226, all 14
 matched normal-account branch starts with playable tracks met the 50 ms budget.
 
-#### Startup review measurements
+## D-229.1. Measure startup with and without native hosted elements
 
 The baseline is the runtime from main at `84e67b1` with the timing probe from `c10f2ee`.
 The middle column in each layout is the branch submitted for review at `1da6239`.
@@ -4283,3 +4283,31 @@ overlapping intervals gave the following three windows. Process CPU did not ente
 
 Shared-machine activity prevented three qualifying quiet windows per build. The repeated
 whole-process samples establish the observed variation. A quiet-machine zero-CPU result remains open.
+
+## D-229.2. Open the hosted-element gate after core initialization
+
+The early WM_PAINT presents mdplay's parent bitmap. An element may ask foobar2000 for
+its main window while being instantiated, so initquit::on_init posts WM_HOST_INITIALIZED
+after UI init has returned the HWND. Receipt enables hosted creation. A refused post
+opens the gate and invalidates the client. If the readiness handler finds App borrowed,
+it requests a paint that can perform the sync once App is free. A hidden window syncs on
+its next paint. Tests dispatch both window messages and count children in the fake host.
+
+**The hosted first-frame figures in D-229.1 end before either native panel exists.**
+Fable observed panel creation 18–38 ms after on_init. That interval starts at a different
+event and cannot be added to the recorded first-frame medians to obtain a panel-ready median.
+
+## D-229.3. Reuse the rasterized bitmap on exposure
+
+WM_PAINT still presents the exposed rectangle. App::paint_if_needed composes new pixels
+only for a dirty full frame or a pending seek or spectrum band. The retained bitmap serves
+unchanged exposures and repeated clears of an already-empty status override. A changed
+caption, a failed hosted slot or completed visible artwork still invalidates its pixels.
+
+## D-229.4. Subscribe before reading the first playlist snapshot
+
+This replaces D-018's on_init clause. Install the playlist, active-playlist and order
+listeners before App reads its initial state. Real notifications then cover the interval
+through on_init, including same-count changes. Successful subscription avoids a synthetic
+startup reload. If early registration fails, on_init retries and reconciles the playlist
+strip, rows and groups. The listener group unwinds together on a partial registration failure.
