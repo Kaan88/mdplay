@@ -1792,7 +1792,7 @@ impl App {
         let mut top_only = None;
         let anim = &mut self.moving.anim;
         let menu_t = if open_key.is_some() {
-            anim.value_from(("menu-in", menu_gen), 0.0_f32, 1.0, mo.fade_fast)
+            anim.value_from(("menu-in", menu_gen), 0.0_f32, 1.0, mo.menu_enter)
         } else {
             1.0
         };
@@ -2189,7 +2189,7 @@ impl App {
                     return (menu_t, root);
                 }
                 let id = ("menu-sub", menu_gen, path.to_vec());
-                let t = anim.value_from(id, 0.0_f32, 1.0, mo.fade_fast);
+                let t = anim.value_from(id, 0.0_f32, 1.0, mo.menu_enter);
                 let leftward = sides.get(k).copied().unwrap_or(false);
                 (t, MenuEntrance::Side { leftward })
             };
@@ -2223,7 +2223,7 @@ impl App {
                     return (menu_t, MenuEntrance::Drop);
                 }
                 let id = ("menu-sub", menu_gen, path.to_vec());
-                let t = anim.value_from(id, 0.0_f32, 1.0, mo.fade_fast);
+                let t = anim.value_from(id, 0.0_f32, 1.0, mo.menu_enter);
                 let leftward = sides.get(k).copied().unwrap_or(false);
                 (t, MenuEntrance::Side { leftward })
             };

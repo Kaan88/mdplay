@@ -4628,6 +4628,40 @@ mod tests {
         APP.with(|a| *a.borrow_mut() = None);
     }
 
+    fn check_preferences_dispatch(finished: bool) {
+        let mut app = App::test_preferences_selected();
+        if finished {
+            app.test_settle_menu();
+        } else {
+            app.paint();
+        }
+        APP.with(|slot| *slot.borrow_mut() = Some(app));
+        HWND_MAIN.set(HWND_MESSAGE as isize);
+        let calls =
+            || host::fake::with(|h| h.calls.iter().filter(|c| c.as_str() == "cmd 0").count());
+        assert_eq!(calls(), 0);
+        for _ in 0..2 {
+            if finished {
+                sync_window();
+            } else {
+                handle(HWND_MESSAGE, WM_SHOWWINDOW, 0, 0);
+            }
+            assert_eq!(calls(), 1);
+        }
+        HWND_MAIN.set(0);
+        APP.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    #[test]
+    fn window_sync_dispatches_preferences_after_the_last_menu_paint() {
+        check_preferences_dispatch(true);
+    }
+
+    #[test]
+    fn hiding_the_window_dispatches_preferences_during_menu_dismissal() {
+        check_preferences_dispatch(false);
+    }
+
     fn install_app() {
         crate::host::fake::reset();
         crate::host::fake::with(|h| {

@@ -1,10 +1,8 @@
 # State
 
-`mdplay-motion` builds on `main` at `2ccecee`. The x64 foobar2000 UI
-paints a software bitmap in Rust and presents it through GDI. The C++ shim
-delegates playback, DSP, playlists, library, title formatting, shortcuts and
-hosted Default UI elements to foobar2000. Both Rust workspaces pin the toolkit
-at `487c9bf8` and use Swash. The native UI uses `windows-sys` 0.61.2.
+`mdplay-motion` includes main at `cdfde59`. The x64 UI paints in Rust and presents through GDI.
+The C++ shim delegates playback, DSP, playlists, library, title formatting, shortcuts and hosted Default UI elements to foobar2000.
+Both Rust workspaces use Swash and toolkit revision `487c9bf8`. The native UI uses `windows-sys` 0.61.2.
 See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
@@ -44,9 +42,8 @@ See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
   changes. Wheel or keyboard navigation disarms the repeat. A row update
   rechecks idle hover, and deferred metadata-only events preserve a valid hold
   (D-172 to D-174).
-- Menu opacity changes linearly at the display cadence over acrylic and per-pane frost.
-  Soft opens in 250.5 ms and closes in 150 ms. Toolbar Preferences waits for dismissal
-  before asking the host to construct its native window (D-031.1).
+- Soft menus open linearly in 250.5 ms and close linearly in 150 ms. Fluent and Snappy retain their original curves.
+  Every speed uses the frost key and releases toolbar Preferences after dismissal or on hide (D-031.2).
 - The Look form's Shadows setting reaches the colour picker, field edit menus,
   command palette and tips. The picker skips shadow work under its fill.
   Field menus and the palette draw the legacy shadow only on the visible strips

@@ -3719,7 +3719,7 @@ fn render_every_shot() {
     a.key_down(0x1B, Mods::NONE);
     hover_at(&mut a, 0.0, 601.0);
     a.paint();
-    frames_for(&mut a, 65);
+    frames_for(&mut a, 130);
     shot("motion-closing", &mut a);
     // The owner's Soft drop and dismissal over acrylic, at half opacity in each direction.
     for (name, opening) in [

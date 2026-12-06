@@ -4951,3 +4951,37 @@ PCM allocation was 9.81 MiB. Warm paint and blit p95 stayed below 1 ms in
 the matched playback spans. The shim checks cover deep batching, real clock
 drift, draining between writer calls, and keeping the tap live on an empty
 poll. The new assertions failed against their respective reverted code.
+
+## D-031.2. Preserve Fluent and Snappy menu motion and reserve the linear fade for Soft
+
+The owner revised D-031.1 after reviewing the motion shots. Fluent retains D-031's
+167 ms decelerating entry and 167 ms accelerating exit. Snappy uses the same curves
+over 110.22 ms. Each menu's displacement and opacity use the same entry progress.
+Soft opens linearly over 250.5 ms and closes linearly over 150 ms. Off remains immediate.
+Every speed uses D-031.1's frost compositing and native Preferences handoff.
+
+Five Fluent shots return to the corresponding frames on main at `cdfde59`:
+
+- `motion-unfold` shows the order dropdown unfolding below its field at 60 ms.
+- `motion-drop` shows the full-height order dropdown fading and dropping into place at 60 ms.
+- `motion-closing` shows the dismissed order dropdown fading over the seek bar at 130 ms.
+- `motion-bar-unfold` shows Edit unfolding beneath its menu-bar title at 60 ms.
+- `motion-submenu` shows the playlist's Sort submenu sliding in beside its parent at 60 ms.
+
+Two shots show the Soft states on acrylic with Cards and 35% pane frost:
+
+- `backdrop-soft-drop` shows the order dropdown halfway through entry at 125 ms.
+- `backdrop-soft-closing` shows the same dropdown halfway through dismissal at 75 ms.
+
+The Windows dispatch tests count Preferences calls at the fake host. The completed
+paint releases the command through `sync_window`. Hiding during the fade releases it
+through `WM_SHOWWINDOW`. Repeating either notification dispatches the command only once.
+
+The reviewed build reproduced all 317 existing PNGs byte-for-byte against cdfde59.
+The 1100 by 700, 60 Hz Side-reach acrylic trace measured Fluent entry/exit at
+169.3/169.6 ms on main and 168.9/169.2 ms here. Soft measured 253.7/253.5 ms
+on main and 254.5/152.7 ms here. The first four Soft entering pixel alphas
+were 150, 152, 255, 255 on main and 150, 157, 164, 171 here. The largest
+paint across both reaches and all three speeds was 3.87 ms on main and
+4.34 ms here, under the 8 ms budget. Three 10-second stopped CPU samples
+on the merged DLL were all zero.
