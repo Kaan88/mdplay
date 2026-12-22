@@ -12,13 +12,13 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7d4b9d4dfcc829d92a81543858d4cbd1dde719e5" }
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7d4b9d4dfcc829d92a81543858d4cbd1dde719e5" }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "0c39faaa06efab1d620fba6bc70399148600c7bd" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "0c39faaa06efab1d620fba6bc70399148600c7bd" }
 # The backdrop setting's type (L7); already in the lock as mdshared-ui's own dependency.
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "7d4b9d4dfcc829d92a81543858d4cbd1dde719e5" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "0c39faaa06efab1d620fba6bc70399148600c7bd" }
 # Album art: JPEG only (D-021). PNG is the pinned mdshared_text's own decoder. The same pin as
 # mdview uses; see docs/DECISIONS.md.
-zune-jpeg = "=0.5.15"
+zune-jpeg = "=0.5.17"
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

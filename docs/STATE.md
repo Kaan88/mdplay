@@ -3,7 +3,7 @@
 `mdplay-wine` merges main at `c569db8`.
 The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playlists, library,
 title formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces
-pin `7d4b9d4d`. See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
+pin `0c39faaa`. See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
 ## Interface
 

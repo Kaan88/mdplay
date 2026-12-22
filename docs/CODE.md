@@ -33,7 +33,7 @@ The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
 |---|---|
 | Rust | 1.99.1, `x86_64-pc-windows-msvc` (`README.md`, and `RUST_TOOLCHAIN` in `.github/workflows/ci.yml`). There is no `rust-toolchain` file: the installed toolchain is used, and this checkout has 1.99.1. |
 | Rust edition | 2024 (`ui-rs/Cargo.toml`). |
-| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app` at `7d4b9d4dfcc829d92a81543858d4cbd1dde719e5` in both workspaces. mdplay opts out of the default DirectWrite glyph rasteriser (D-151). The tray and Look form opt-ins are in D-152, D-153 and D-255. |
+| markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app` at `0c39faaa06efab1d620fba6bc70399148600c7bd` in both workspaces. mdplay opts out of the default DirectWrite glyph rasteriser (D-151). The tray and Look form opt-ins are in D-152, D-153 and D-255. |
 | windows-sys | `ui-rs` uses `0.61.2` (D-154). The OLE file-drop bridge enables `Win32_System_Com_StructuredStorage` for its existing medium type and release function. `mockup/` and the toolkit still use `0.59`. |
 | Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
 | Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |
