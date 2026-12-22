@@ -475,7 +475,7 @@ has no covers and no pads. The shim fetches one cover at a time on a below-norma
 (newest request first, at most 16 waiting, the oldest dropped), calls the Rust export
 `mdp_ui_art_decode` on that worker to decode and fit it, and installs the thumbnail on the main
 thread, announced by `MDP_EV_ART` (latched like the other playlist events). JPEG is decoded by
-`zune-jpeg` (=0.5.15, the owner's choice over WIC in the shim; adds zune-jpeg and zune-core, and
+`zune-jpeg` (=0.5.17, first =0.5.15, the owner's choice over WIC in the shim; adds zune-jpeg and zune-core, and
 328 KB to the DLL), PNG by the shared `decode_png_rgba`; anything else, over 4096x4096 pixels or
 over 16 MiB, is no art. The UI keeps the thumbnails in a 4 MiB cache keyed by the album's header
 text, for the session, and requests only for albums on screen, at most 8 per load. A cover is drawn
