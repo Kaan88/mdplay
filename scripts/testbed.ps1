@@ -45,6 +45,8 @@ Write-Host "Copying program files from $Source -> $Dest (no profile)"
 # testbed starts without it and mdplay does not use it.
 & robocopy $Source $Dest /E /XD profile /XF foo_out_upnp.dll /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+# robocopy returns 1 to 7 for success, which a CI step would report as its own failure.
+$global:LASTEXITCODE = 0
 
 $profile = Join-Path $Dest "profile"
 New-Item -ItemType Directory -Force $profile | Out-Null
