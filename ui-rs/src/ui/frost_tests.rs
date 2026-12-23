@@ -1570,4 +1570,16 @@ fn an_element_whose_window_takes_no_alpha_stays_on_an_opaque_pane() {
     assert!(window_alphas().is_empty());
     let item = backdrop_item(&a, &dui::slot_id(MINIBAR));
     assert_eq!(item, Some((false, true)), "greyed: it can do nothing");
+    // The backdrop off and on again: asked anew.
+    let mut sys = Sys::new();
+    fake::with(|h| h.dui_alpha_refused = false);
+    for backdrop in [Backdrop::Off, Backdrop::Acrylic] {
+        a.look.backdrop = backdrop;
+        a.apply_look();
+        a.sync_frost(&mut sys);
+        settle(&mut a);
+    }
+    assert_eq!(a.glass.len(), 1);
+    let item = backdrop_item(&a, &dui::slot_id(MINIBAR));
+    assert_eq!(item, Some((true, true)));
 }

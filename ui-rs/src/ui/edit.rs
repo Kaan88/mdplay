@@ -405,11 +405,7 @@ impl App {
                     self.apply_edit(|l| l.set_tab_name_at(&path, i, None));
                 }
             }
-            CMD_BACKDROP => {
-                let on = !dui::takes_glass(&self.lay, element);
-                let choice = (!on).then_some(false);
-                self.apply_edit(|l| l.set_backdrop(element, choice));
-            }
+            CMD_BACKDROP => self.toggle_backdrop(element),
             CMD_PASTE_LEFT | CMD_PASTE_RIGHT | CMD_PASTE_ABOVE | CMD_PASTE_BELOW
             | CMD_PASTE_TAB => {
                 let Some(clip) = self.clipboard.clone() else {
@@ -630,18 +626,13 @@ impl App {
         // The pane's own settings (D-076): before the history.
         let at = nodes.len() - 4;
         nodes.splice(at..at, self.pane_menu_nodes(element));
-        // A hosted element's: only the backdrop over the whole window reaches the panes, and not
-        // one the Look makes solid (D-268) or an element whose window stays opaque (D-269).
-        if dui::guid_of(element).is_some() {
-            let reaches = self.look.reach == Reach::Window
-                && self.look.backdrop != mdshared_app::backdrop::Backdrop::Off
-                && self.hosted_veil(element) != 255
-                && !self.dui.is_solid(element);
+        // A hosted element's own (D-268).
+        if let Some((enabled, checked)) = self.backdrop_choice(element) {
             nodes.insert(
                 at,
                 MenuNode {
-                    checked: dui::takes_glass(&self.lay, element),
-                    ..cmd("Show backdrop", "", reaches, CMD_BACKDROP, true)
+                    checked,
+                    ..cmd("Show backdrop", "", enabled, CMD_BACKDROP, true)
                 },
             );
         }

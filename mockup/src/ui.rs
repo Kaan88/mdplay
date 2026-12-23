@@ -68,6 +68,13 @@ mod panes {
 }
 
 impl App {
+    /// No hosted elements, so none that shows the backdrop or not (D-268).
+    fn backdrop_choice(&self, _: &str) -> Option<(bool, bool)> {
+        None
+    }
+
+    fn toggle_backdrop(&mut self, _: &str) {}
+
     fn pane_command(&mut self, _: u32) {}
 
     fn pane_menu_nodes(&self, _: &str) -> Vec<crate::ctxmenu::Node> {
@@ -471,6 +478,7 @@ pub struct App {
     history: History,
     /// An element cut from the tree, waiting for a Paste.
     clipboard: Option<String>,
+    clip_backdrop: Option<bool>,
     /// MOCKUP: no hosted elements (`dui` above).
     dui: dui::Hosted,
     /// The layout menu and the element it was opened on, apart from the playlist's `ctx`.
@@ -557,6 +565,7 @@ impl App {
             last_pointer: edit::NO_POINTER,
             history: History::new(),
             clipboard: None,
+            clip_backdrop: None,
             dui: dui::Hosted,
             edit_menu: None,
             edit_tab: None,

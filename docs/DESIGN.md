@@ -1742,7 +1742,7 @@ follows pure.h's `opaque_decide` (tested in `pure_test`): it keeps the HWND it m
 `SetLayeredWindowAttributes(0, 255, LWA_ALPHA)` unless it is layered of its own accord, makes it
 layered again when the element replaced its extended style (checked with one
 `GetWindowLongPtr` at each `mdp_host_dui_place` while opaque), and on Off clears the style only on
-the window it marked and only while `GetLayeredWindowAttributes` still shows 255 and `LWA_ALPHA`
+the window it marked and only while `GetLayeredWindowAttributes` still shows the alpha it gave and `LWA_ALPHA`
 alone. Either change redraws a shown window and its children with `RDW_UPDATENOW`, and while opaque
 every place that shows a window draws it the same way, so a resize never shows an unpainted
 surface.
@@ -1767,7 +1767,8 @@ cuts. Where the shim refuses (Wine, a failed call) `Shade::works` is false for t
 **Elements the backdrop shows through** (D-265, D-268, D-269). `takes_glass` answers for a slot: on,
 unless the layout holds `off` for it (`Layout::backdrop_of`, set by the layout menu's "Show
 backdrop"). An element whose window refuses the alpha (`mdp_host_dui_alpha` answers 0) is `is_solid`
-while it lives: its pane is opaque and the item greyed. The choices are kept in
+until the backdrop goes off and on: its pane is opaque and the item greyed. A window made anew by its
+component is layered again before it is given the alpha. The choices are kept in
 the tree's order, and Cut and Paste carry one (`clip_backdrop`). The item is greyed as the Look has it:
 no whole-window backdrop, or a solid pane (`hosted_veil`). With the whole window frosted, `App::chrome` asks `glass_of` for each such
 element that is made and showing, and keys its pane as any other pane instead of keeping the

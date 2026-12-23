@@ -432,6 +432,10 @@ impl Hosted {
         if self.opaque != Some(on) {
             self.opaque = Some(on);
             host::dui_opaque(on);
+            // Each window is layered anew: one that took no alpha is asked again (D-269).
+            for c in &mut self.live {
+                c.solid = false;
+            }
         }
     }
 
@@ -644,6 +648,25 @@ impl super::App {
             at: [x, y, right - x, bottom - y],
             alpha: veil.max(GLASS_FLOOR),
         })
+    }
+
+    /// The layout menu's "Show backdrop" for `element`: whether it can do anything, and whether it
+    /// is on. None for a pane of mdplay's own. Only the backdrop over the whole window reaches the
+    /// panes, and not one the Look makes solid (D-268) or an element whose window stays opaque
+    /// (D-269).
+    pub(super) fn backdrop_choice(&self, element: &str) -> Option<(bool, bool)> {
+        guid_of(element)?;
+        let reaches = self.look.reach == Reach::Window
+            && self.look.backdrop != mdshared_app::backdrop::Backdrop::Off
+            && self.hosted_veil(element) != 255
+            && !self.dui.is_solid(element);
+        Some((reaches, takes_glass(&self.lay, element)))
+    }
+
+    /// Turns it off, or on again: one step of the layout's history.
+    pub(super) fn toggle_backdrop(&mut self, element: &str) {
+        let choice = takes_glass(&self.lay, element).then_some(false);
+        self.apply_edit(|l| l.set_backdrop(element, choice));
     }
 
     /// The popups cut out of the elements the backdrop shows through, device px: there the frame is

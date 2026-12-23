@@ -675,6 +675,8 @@ int32_t mdp_host_dui_alpha(uint32_t handle, int32_t alpha) { MDP_TRY
 	auto it = g_children.find(handle);
 	if (it == g_children.end()) return 1;
 	dui_child& c = *it->second;
+	// A component that made its window or its style anew since: layered again first, at the alpha it had.
+	if (g_opaque) opaque_apply(c, true);
 	const uint8_t want = layer_alpha(alpha);
 	const uint8_t had = c.alpha;
 	c.alpha = want;
