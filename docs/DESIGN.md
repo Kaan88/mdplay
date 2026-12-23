@@ -1766,7 +1766,9 @@ cuts. Where the shim refuses (Wine, a failed call) `Shade::works` is false for t
 
 **Elements the backdrop shows through** (D-265, D-268). `takes_glass` answers for a slot: the choice
 the layout holds (`Layout::backdrop_of`, set by the layout menu's "Show backdrop"), else the default,
-which is on for the GUIDs in `ui/dui.rs`'s `GLASS`: the waveform minibar alone. With the whole window frosted, `App::chrome` asks `glass_of` for each such
+which is on for the GUIDs in `ui/dui.rs`'s `GLASS`: the waveform minibar alone. The choices are kept in
+the tree's order, and Cut and Paste carry one (`clip_backdrop`). The item is greyed as the Look has it:
+no whole-window backdrop, or a solid pane (`hosted_veil`). With the whole window frosted, `App::chrome` asks `glass_of` for each such
 element that is made and showing, and keys its pane as any other pane instead of keeping the
 surround opaque. The element's window gets a constant alpha equal to that pane's veil (`pane_veil`
 of the pane frost, the playlist's when it shares its pane, the bars' beside the album art), 128 at

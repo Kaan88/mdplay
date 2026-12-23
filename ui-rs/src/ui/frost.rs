@@ -465,6 +465,27 @@ impl App {
         ))
     }
 
+    /// The veil of the pane `element` is in when the backdrop is on the whole window, as `chrome`
+    /// has it: the album art's pane is the bars'.
+    pub(super) fn hosted_veil(&self, element: &str) -> u8 {
+        let main = self.main_rect();
+        let mut panes = Vec::new();
+        leaves(&self.lay.solve(main), &mut panes);
+        let pane_of = |e: &str| {
+            let r = self.lay.element_rect(main, e)?;
+            panes.iter().position(|p| centre_in(p, &r))
+        };
+        let pane = pane_of(element);
+        let percent = if pane.is_some() && pane == pane_of("album-art") {
+            100
+        } else if pane.is_some() && pane == pane_of(crate::playlist::ELEMENT) {
+            self.skin.playlist_frost
+        } else {
+            self.skin.pane_frost
+        };
+        pane_veil(self.skin.backdrop, percent)
+    }
+
     /// What the backdrop needs of the frame about to be drawn in `lay`.
     pub(super) fn chrome(&self, lay: &Lay) -> Chrome {
         let on = self.frost.key().is_some();

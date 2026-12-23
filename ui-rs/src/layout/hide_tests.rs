@@ -324,3 +324,17 @@ fn a_backdrop_option_that_is_never_written_is_refused() {
         assert!(Layout::parse(&text).is_none(), "{text} must be refused");
     }
 }
+
+#[test]
+fn the_same_backdrop_choices_are_the_same_text_whichever_came_first() {
+    let mut l = layout(THREE);
+    assert!(l.set_backdrop("a", Some(true)));
+    assert!(l.set_backdrop("c", Some(true)));
+    let saved = l.to_text();
+    assert!(l.set_backdrop("a", None));
+    assert!(l.set_backdrop("a", Some(true)));
+    assert_eq!(l.to_text(), saved);
+    let other = saved.replace("a on c on", "c on a on");
+    assert_ne!(other, saved);
+    assert_eq!(layout(&other), l, "read in any order");
+}

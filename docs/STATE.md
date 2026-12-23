@@ -92,7 +92,7 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
 
 ## Verification and budgets
 
-On `vis-smooth`, 1,620 UI tests, the shim suites, 334 shots, fmt and release Clippy pass locally. CI
+On `vis-smooth`, 1,623 UI tests, the shim suites, 334 shots, fmt and release Clippy pass locally. CI
 has not run on it. CI is green on `main`: 1,555 UI tests, 395 mockup tests, the shim suites, 329
 shots, the album art testbed, fmt and release Clippy. The toolkit and bindings moves after 1.0.0
 have not been measured against the budgets or looked at in foobar2000 by a person. The portable

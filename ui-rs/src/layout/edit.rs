@@ -340,7 +340,8 @@ impl Layout {
     /// Swaps `root` in if it reads back identically (this also holds it to the parser's limits).
     fn commit(&mut self, root: Node) -> bool {
         let mut cand = Layout::new(root);
-        // The lock and the hidden panes still in the tree go with it (D-071, D-072).
+        // The lock, and the hidden panes and backdrop choices still in the tree, go with it
+        // (D-071, D-072, D-268).
         cand.keep_options(self);
         if Layout::parse(&cand.to_text()).as_ref() != Some(&cand) {
             return false;

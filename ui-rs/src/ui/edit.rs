@@ -368,8 +368,10 @@ impl App {
         match id {
             CMD_CUT => {
                 let el = element.to_string();
+                let backdrop = self.lay.backdrop_of(&el);
                 if self.apply_edit(|l| l.remove(&el)) {
                     self.clipboard = Some(el);
+                    self.clip_backdrop = backdrop;
                 }
             }
             CMD_REMOVE => {
@@ -420,7 +422,15 @@ impl App {
                     CMD_PASTE_BELOW => place(Side::Bottom),
                     _ => Place::Tab,
                 };
-                if self.apply_edit(|l| l.insert(element, &clip, at)) {
+                let backdrop = self.clip_backdrop;
+                let paste = |l: &mut Layout| {
+                    let pasted = l.insert(element, &clip, at);
+                    if pasted {
+                        l.set_backdrop(&clip, backdrop);
+                    }
+                    pasted
+                };
+                if self.apply_edit(paste) {
                     self.clipboard = None;
                 }
             }
@@ -620,10 +630,12 @@ impl App {
         // The pane's own settings (D-076): before the history.
         let at = nodes.len() - 4;
         nodes.splice(at..at, self.pane_menu_nodes(element));
-        // A hosted element's: only the backdrop over the whole window reaches the panes (D-268).
+        // A hosted element's: only the backdrop over the whole window reaches the panes, and not
+        // one the Look makes solid (D-268).
         if dui::guid_of(element).is_some() {
             let reaches = self.look.reach == Reach::Window
-                && self.look.backdrop != mdshared_app::backdrop::Backdrop::Off;
+                && self.look.backdrop != mdshared_app::backdrop::Backdrop::Off
+                && self.hosted_veil(element) != 255;
             nodes.insert(
                 at,
                 MenuNode {

@@ -760,6 +760,8 @@ pub struct App {
     history: History,
     /// An element cut from the tree, waiting for a Paste.
     clipboard: Option<String>,
+    /// Whether the backdrop was chosen to show through it (D-268).
+    clip_backdrop: Option<bool>,
     /// The layout menu and the element it was opened on, apart from the playlist's `ctx`.
     edit_menu: Option<(ctxmenu::Cascade, String)>,
     /// The tab the layout menu was opened on (D-103): its stack's path in the whole tree and its
@@ -965,6 +967,7 @@ impl App {
             editing: false,
             history: History::new(),
             clipboard: None,
+            clip_backdrop: None,
             edit_menu: None,
             edit_tab: None,
             edit_drag: None,

@@ -384,6 +384,7 @@ impl Layout {
         if let Some(on) = on {
             self.backdrop.push((element.to_string(), on));
         }
+        self.refresh();
         if self.to_text().len() > MAX_TEXT {
             self.backdrop = before;
             return false;
@@ -437,6 +438,9 @@ impl Layout {
         every_element(&self.root, &mut all);
         self.hidden.retain(|h| all.contains(h));
         self.backdrop.retain(|(e, _)| all.contains(e));
+        // In the tree's order: the same choices are the same text, whichever was made first.
+        self.backdrop
+            .sort_by_key(|(e, _)| all.iter().position(|a| a == e));
         self.shown = if self.hidden.is_empty() {
             None
         } else {

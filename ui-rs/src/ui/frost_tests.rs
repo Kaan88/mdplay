@@ -382,10 +382,29 @@ fn all_keyed(a: &App) -> Vec<u32> {
 
 #[test]
 fn what_the_window_was_sent_is_the_whole_frame_as_menus_come_and_go_over_the_minibar() {
+    use crate::theme::Entrance;
+    // With the shadow's window (cuts of a card's rows) and where it is refused (one large cut).
+    for works in [false, true] {
+        for entrance in [Entrance::Unfold, Entrance::Drop] {
+            sent_as_menus_come_and_go(works, entrance);
+        }
+    }
+}
+
+fn sent_as_menus_come_and_go(works: bool, entrance: crate::theme::Entrance) {
     let mut a = with_minibar(|l| {
         l.backdrop = Backdrop::Acrylic;
         l.reach = Reach::Window;
+        l.entrance = entrance;
     });
+    fake::fake_menu();
+    fake::with(|h| h.dui_shade_works = works);
+    // Two see-through elements side by side, over the playlist.
+    let text = format!(
+        "(mdplay-layout 2 (backdrop dui.{PEAK_METER} on) (split v 0.6 300 0.4 200 \
+         (split h 0.3 150 0.7 240 (slot dui.{MINIBAR}) (slot dui.{PEAK_METER})) (slot playlist)))"
+    );
+    a.set_layout(Layout::parse(&text).expect("the layout reads"));
     a.moving.in_tests = true;
     a.apply_look();
     let mut sys = Sys::new();
@@ -419,7 +438,7 @@ fn what_the_window_was_sent_is_the_whole_frame_as_menus_come_and_go_over_the_min
         panic!("{what}: never at rest");
     };
     run(&mut a, "at first");
-    assert!(!a.glass.is_empty());
+    assert_eq!(a.glass.len(), 2);
     for _ in 0..2 {
         let order = a.geom().order;
         let (x, y) = (order.cx() as i32, order.cy() as i32);
@@ -428,10 +447,31 @@ fn what_the_window_was_sent_is_the_whole_frame_as_menus_come_and_go_over_the_min
         a.mouse_move(0, 690, false);
         run(&mut a, "a menu opened");
         assert!(!a.glass_covers().is_empty(), "over the minibar");
+        assert_eq!(a.shade.works(), works);
         a.key_down(0x1b, Mods::NONE);
         run(&mut a, "closed");
         assert!(a.glass_covers().is_empty());
     }
+    // A menu and its submenu, up from the playlist.
+    let r = a.playlist_rect().expect("a playlist");
+    let row = a.playlist.item_rect(r, 1).expect("a row");
+    a.right_down(row.cx() as i32, row.cy() as i32);
+    a.right_up(row.cx() as i32, row.cy() as i32, false);
+    a.apply_actions();
+    run(&mut a, "the playlist's menu");
+    assert!(!a.glass_covers().is_empty());
+    let top = a.ctx.as_ref().expect("the menu").menu(0).expect("a level");
+    let sub = top.row_rect(pledit::OWN_ROWS + 4);
+    a.mouse_down(sub.cx() as i32, sub.cy() as i32);
+    a.mouse_up(sub.cx() as i32, sub.cy() as i32);
+    a.apply_actions();
+    run(&mut a, "its submenu");
+    assert_eq!(a.ctx.as_ref().unwrap().levels(), 2);
+    for _ in 0..2 {
+        a.key_down(0x1b, Mods::NONE);
+        run(&mut a, "a level closed");
+    }
+    assert!(a.ctx.is_none() && a.glass_covers().is_empty());
     for on in [false, true] {
         a.set_focused(on);
         a.sync_frost(&mut sys);
@@ -1421,6 +1461,65 @@ fn show_backdrop_is_greyed_where_no_backdrop_reaches_the_panes() {
             backdrop_item(&a, &dui::slot_id(MINIBAR)),
             Some((enabled, true)),
             "{backdrop:?} {reach:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cut_pane_is_pasted_with_its_backdrop_choice_and_the_choice_shows_on_leaving_the_mode() {
+    let mut a = with_minibar(|l| {
+        l.backdrop = Backdrop::Acrylic;
+        l.reach = Reach::Window;
+    });
+    let (bar, peak) = (dui::slot_id(MINIBAR), dui::slot_id(PEAK_METER));
+    a.enter_edit();
+    a.edit_command(&peak, edit::CMD_BACKDROP);
+    a.edit_command(&bar, edit::CMD_BACKDROP);
+    settle(&mut a);
+    assert!(a.glass.is_empty(), "the elements are hidden in the mode");
+    a.edit_command(&peak, edit::CMD_CUT);
+    a.edit_command("playlist", edit::CMD_PASTE_RIGHT);
+    assert_eq!(a.lay.backdrop_of(&peak), Some(true));
+    a.edit_undo();
+    assert!(!a.lay.contains(&peak), "one step");
+    a.edit_redo();
+    a.edit_command(&bar, edit::CMD_CUT);
+    a.edit_command("playlist", edit::CMD_PASTE_ABOVE);
+    assert_eq!(a.lay.backdrop_of(&bar), Some(false));
+    a.leave_edit();
+    settle(&mut a);
+    let through: Vec<&str> = a.glass.iter().map(|g| g.element.as_str()).collect();
+    assert_eq!(through, [peak.as_str()]);
+}
+
+#[test]
+fn show_backdrop_is_greyed_in_a_pane_the_look_makes_solid() {
+    // The minibar alone, in the playlist's tabs and in the album art's.
+    let alone = format!("(split v 0.4 100 0.6 200 (slot dui.{MINIBAR}) (slot playlist))");
+    let listed = format!("(tabs 0 (slot dui.{MINIBAR}) (slot playlist))");
+    let art = format!(
+        "(split v 0.4 100 0.6 200 (tabs 0 (slot dui.{MINIBAR}) (slot album-art)) (slot playlist))"
+    );
+    for (tree, panes, playlist) in [
+        (&alone, 0, 35),
+        (&alone, 35, 0),
+        (&listed, 0, 35),
+        (&listed, 35, 0),
+        (&art, 0, 0),
+    ] {
+        let mut a = with_minibar(|l| {
+            l.backdrop = Backdrop::Acrylic;
+            l.reach = Reach::Window;
+            l.pane_frost = panes;
+            l.playlist_frost = playlist;
+        });
+        a.set_layout(Layout::parse(&format!("(mdplay-layout 1 {tree})")).unwrap());
+        settle(&mut a);
+        // Enabled exactly where the element shows the backdrop.
+        assert_eq!(
+            backdrop_item(&a, &dui::slot_id(MINIBAR)),
+            Some((!a.glass.is_empty(), true)),
+            "{tree} {panes} {playlist}"
         );
     }
 }
