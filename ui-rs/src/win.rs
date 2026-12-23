@@ -32,6 +32,7 @@ use crate::HookProc;
 
 mod drag_out;
 mod notify_icon;
+mod thumb_buttons;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_CHAR: u32 = 0x0102;
@@ -1765,6 +1766,7 @@ fn sync_window() {
         WINDOW_LOOK.set(look);
     }
     notify_icon::sync(hwnd as HWND);
+    thumb_buttons::sync(hwnd as HWND);
     // A host call above may have pumped another Windows change while the app was borrowed.
     deliver_window_changes(hwnd as HWND);
     // Borrowed (re-entrant call): leave the title and repaint to the next sync.
@@ -2058,6 +2060,7 @@ pub fn create(hook: Option<HookProc>) -> isize {
         // Who draws the title bar is known before the first WM_NCCALCSIZE (L6).
         let look = crate::look::Look::load();
         CUSTOM_FRAME.set(look.titlebar == TitleBar::Custom);
+        thumb_buttons::register();
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
@@ -2308,6 +2311,7 @@ pub fn destroy() {
             DWELL_ARMED.set(None);
             TIP_ARMED.set(None);
             stop_clock();
+            thumb_buttons::shutdown();
             // The file drag's target goes, and the OLE count mdplay raised with it (D-051):
             // one `OleUninitialize` for the one `OleInitialize` that answered S_OK or S_FALSE.
             RevokeDragDrop(hwnd as HWND);
@@ -2963,6 +2967,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            thumb_buttons::restyle(hwnd);
             sync_window();
             Some(0)
         }
@@ -2970,6 +2975,13 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         // handles the message as well.
         WM_SETTINGCHANGE => {
             latch_window_change(|p| p.settings = true);
+            thumb_buttons::restyle(hwnd);
+            sync_window();
+            None
+        }
+        // A contrast theme's colours are in place now, after its WM_SETTINGCHANGE (D-264).
+        WM_SYSCOLORCHANGE => {
+            thumb_buttons::restyle(hwnd);
             sync_window();
             None
         }
@@ -3428,6 +3440,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             None
         }
         WM_NCDESTROY => {
+            thumb_buttons::shutdown();
             SCROLLBAR_CANCEL_PENDING.set(false);
             unsafe {
                 KillTimer(hwnd, TIMER_ID);
@@ -3535,6 +3548,20 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 crate::tray::CloseRoute::Hide => notify_icon::hide_to_tray(hwnd),
                 crate::tray::CloseRoute::Exit => host::cmd(host::CMD_EXIT),
             }
+            Some(0)
+        }
+        // The buttons under the taskbar's preview (D-264).
+        WM_COMMAND
+            if ((wp >> 16) & 0xFFFF) as u32 == windows_sys::Win32::UI::Shell::THBN_CLICKED =>
+        {
+            thumb_buttons::clicked((wp & 0xFFFF) as u32).then_some(0)
+        }
+        thumb_buttons::WM_THUMBS => {
+            thumb_buttons::run(hwnd);
+            Some(0)
+        }
+        m if thumb_buttons::is_created(m) => {
+            thumb_buttons::created(hwnd);
             Some(0)
         }
         // Explorer started again: the icon is made anew (D-114).

@@ -5254,3 +5254,36 @@ CI passed on the merge with `main`: the tests, the shots, the component build, t
 the album art testbed. The DLL's size, startup time and memory were not compared.
 
 Would overturn it: a startup or memory cost found when the next release is measured.
+
+## D-264. mdplay adds the taskbar preview's buttons itself
+
+**2026-12-23.** foobar2000's core leaves these buttons to the user interface module. The SDK has no
+call for them: `ui.h` says only that the hook comes first, and `progress_meter` is the taskbar's
+progress bar. On foobar2000 2.26.4 in the testbed the hook answered FALSE to
+`TaskbarButtonCreated` and to a `THBN_CLICKED` command, and under mdplay 1.0.0, which passes the
+hook every message, the preview has no buttons. Columns UI's source adds its own. The 1.4 change
+log's "Playback controls in taskbar" is therefore taken to be Default UI's.
+
+Three buttons, Previous, Play or Pause, and Next, with the ids and commands of the notification
+area icon's menu (D-112). There is no Look key: a preview with buttons costs nothing while it is
+not open.
+
+- The buttons are added on each `TaskbarButtonCreated` and changed only with the play state, the
+  taskbar's colour mode or the DPI. There is no timer.
+- An add is followed by an update. In the testbed a second `ThumbBarAddButtons` on the same
+  taskbar button answered `S_OK`, so its result does not say whether it was taken.
+- The message filter is not opened for `TaskbarButtonCreated`. Only an elevated foobar2000 would
+  need it, and the clicks' `WM_COMMAND` would have to be let through too, which would let any
+  program send mdplay commands.
+- `windows-sys` gains the `Win32_System_Registry` feature, for `SystemUsesLightTheme`. The toolkit
+  reads only the applications' mode. No crate is added.
+- The generic half is `thumbbar.rs`. It belongs in the toolkit beside `taskbar::Overlay` and moves
+  there when a toolkit change is next made.
+
+Off-screen in the testbed, hiding the window to the notification area and showing it sent
+`TaskbarButtonCreated` again. A hundred posted repeats left the GDI, USER and handle counts where
+they were. Fifteen stopped seconds used 0 ms of CPU with and without the buttons, and private
+memory was 13.5 against 13.4 MiB (one start each). An add took 0.9 to 5.3 ms in the shell, after
+startup has returned to foobar2000.
+
+Would overturn it: an SDK call for the buttons, or a core that adds them to a module's window.
