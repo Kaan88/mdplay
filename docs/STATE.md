@@ -107,7 +107,6 @@ WebView2, dragging between programs, memory and idle CPU.
 
 ## Open items
 
-- Decide what replaces the owner's remaining foo_webview2 panels.
 - Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that
   claims them by file extension. The usual web schemes are blocked (D-021.6).
 - f32 rounding can hide the clamp warning for `24000.0001`.

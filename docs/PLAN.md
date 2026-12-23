@@ -6,7 +6,7 @@ What mdplay is, what it is not, the budgets, and the phases. The decisions behin
 ## What it is
 
 A foobar2000 **user interface component** (like Default UI, `foo_ui_std`) with the owner's own look,
-custom-drawn with markdown-shared-rs, hosting the owner's WebView panels through foo_webview2
+custom-drawn with markdown-shared-rs, hosting other components' panels, foo_webview2's included
 (D-041). foobar2000 keeps
 doing everything else, so its stock behaviour and every installed component come for free (D-001).
 
@@ -221,4 +221,5 @@ Kept as a record of what was dropped, not to be built:
 ### 9. After 1.0.0
 - [x] Version 1.0.0 released, 2026-12-07
 - [x] The repository made public (D-259)
-- [ ] What replaces the owner's remaining foo_webview2 panels
+- [x] The owner's layout has no foo_webview2 panel left: mdplay's own panes, OpenLyrics and the
+      hosted elements cover it. foo_webview2 can still be hosted (D-041)
