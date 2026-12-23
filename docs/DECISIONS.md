@@ -5255,6 +5255,66 @@ the album art testbed. The DLL's size, startup time and memory were not compared
 
 Would overturn it: a startup or memory cost found when the next release is measured.
 
+## D-261. A minimized window keeps the visualizer's stream
+
+**2026-12-23.** Refines D-167 and D-242. A minimized window told the shim that no pane wanted audio, so
+the core's visualisation stream was released. A stream made anew is given only what is decoded
+from then on, which is the whole output buffer behind what is heard: the pane stood still that
+long after a restore.
+
+Minimizing now closes only the reader. The stream stays, unread, while a pane is in the layout,
+and goes when the pane does or playback stops. Tap capture is not started while the window is away.
+
+Measured off-screen on a muted testbed at 144 Hz, minimized for 8 s: the spectrogram moved again
+0.17 to 0.23 s after the restore, against 1.6 to 2.3 s with 1.0.0 (eight restores each). The
+first capture came 0.15 s after the restore, so the real figure can be lower.
+
+Would overturn it: a cost for an unread stream, in CPU or memory, over a long minimized session.
+
+## D-262. The spectrogram moves by time, between columns
+
+**2026-12-23.** Refines D-146 and D-148. The picture moved when columns arrived, 60 a second by
+default, so on a 144 Hz display it moved on some frames and stood on others. Columns now wait in a
+queue 50 ms long, and each frame moves the picture by the part of a column its time is worth,
+drawn between neighbouring columns. The speed is trimmed by at most 25% to hold the queue at its
+length, and a queue 0.35 s too long is laid in at once.
+
+The cost is 50 ms more delay in the spectrogram and a slightly softer picture. Drawing at the
+nearest whole column was refused, because it is what looked uneven. The frame is aimed 2.5 ms before
+the blank instead of 1.5, since the pane's keying and copy did not always fit.
+
+Would overturn it: an analysis rate equal to the display's, which would need no in-between columns.
+
+## D-263. The window sends what a frame changed, and a motion repaints its own parts
+
+**2026-12-23.** Refines D-040, D-043 and D-044. Every hover, press and step of a menu's motion painted
+the window whole, keyed all of it for the backdrop and copied it. On a 2479x1271 window with
+Acrylic over all of it, keying alone took longer than a 144 Hz frame, so each action made the
+spectrogram stutter.
+
+- After a paint the frame is compared with the last one sent, by a 64-bit sum per tile of 128x32
+  pixels, and only the tiles that differ are keyed and copied. No second frame is kept. A changed
+  key or marked area sends the window whole.
+- The animator's motions are grouped by part of the window (bars, panes, menus, the tooltip). A
+  frame of motion alone paints those parts, clipped. The spectrum goes on by itself while a menu
+  is open elsewhere. Layout editing, a dialog, the palette, a drag and a name field still paint the
+  window whole.
+- Keyed colours are remembered per key, 4096 at a time.
+- `sync_window` marks one pixel (`ASK`) to ask for the paint, and what the frame changed is marked
+  once it is drawn. `RDW_INTERNALPAINT` was tried first: under foobar2000 it brought no `WM_PAINT`,
+  and a menu stopped at its first frame.
+- The test that adds the partial frames up and compares them with a whole paint found that a meter's
+  cap at full level stood 2 px outside what its column repainted. It is inside now.
+
+`frame_costs_at_a_large_frosted_window`, medians: sending after a whole paint fell from 7 to 11 ms
+to 0.6 ms of comparing and 0.2 ms (bars) or 1.3 ms (spectrogram) of keying. The testbed used 3.3%
+of a core while playing with the spectrogram at 1100x700, against 14.2% with 1.0.0 (one run each).
+
+A tile whose content changes to one with the same sum would stay stale until it next changes. With
+64 bits that is not expected to be seen.
+
+Would overturn it: such a tile, or a present path that keeps its own copy of the window.
+
 ## D-264. mdplay adds the taskbar preview's buttons itself
 
 **2026-12-23.** foobar2000's core leaves these buttons to the user interface module. The SDK has no
@@ -5287,3 +5347,19 @@ memory was 13.5 against 13.4 MiB (one start each). An add took 0.9 to 5.3 ms in 
 startup has returned to foobar2000.
 
 Would overturn it: an SDK call for the buttons, or a core that adds them to a module's window.
+
+## D-266. A popup over a hosted element redraws only what it uncovers
+
+**2026-12-23.** Refines D-039, D-057 and D-064. mdplay's popups are cut out of the hosted elements they
+cover. Each change of the cut erased and redrew the whole element, so a recording at 143 frames a
+second shows a tree half drawn for a frame at each menu, submenu and tooltip.
+
+While an element stays shown at its place, a change of the cuts alone now redraws the element only
+where it shows again, and mdplay's window only where it shows anew (`dui_cuts_only`,
+`rects_minus`). A move, a new size, showing and hiding redraw all of it, as before.
+
+The probe that captures the off-screen window cannot see an element half drawn, with 1.0.0 either.
+The rule and its rectangles are unit-tested, and the element's pixels are the same after a menu
+closes as before it opened.
+
+Would overturn it: an element that draws wrongly when only a part of it is asked for.

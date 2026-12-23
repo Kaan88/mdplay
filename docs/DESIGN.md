@@ -204,10 +204,12 @@ D-033, roadmap L6; `ui/caption.rs` (the row, its hit test and its buttons), `win
 ## Painting
 
 `App::paint` composes the whole frame, top to bottom, with mdshared's `Painter` into an mdshared
-`Bitmap` (BGRA, premultiplied alpha handled by the painter), then `WM_PAINT` blits it with a single
-`SetDIBitsToDevice` of the rows the paint covers (`paint_rows`: a step of the seek bar or the
-spectrum sends its band, not the whole frame clipped, D-043). `WM_ERASEBKGND` is swallowed.
-`dirty` says whether a repaint is needed; `sync_window` invalidates the window when it is set.
+`Bitmap` (BGRA, premultiplied alpha handled by the painter). `WM_PAINT` draws what waits
+(`wants_paint`), asks what of the frame differs from what the window has (`changed_px`, `ui/sent.rs`:
+a sum per tile of 128x32 px), marks that, and sends those rectangles alone with
+`SetDIBitsToDevice` (`paint_parts`, `blit`). When Windows uncovered something too (`uncovered`), all
+of the update rectangle is sent (D-263). `WM_ERASEBKGND` is swallowed. `sync_window` marks one pixel
+(`ASK`) when a paint is wanted; what else is to be sent is known only once the frame is drawn.
 The painter's font family list is fixed in the shared crate ("Segoe UI Variable Text, Segoe UI,
 Inter, ..."), so Segoe UI wins over Inter;
 changing that is a change in the shared repo. The component and mockup use Swash for glyph
@@ -419,12 +421,12 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
   (device px) are kept in `Frost::areas`.
 - **Over the art pane:** with `Reach::Side` the whole pane is marked, cover art included; only
   pixels near the key colour change much when keyed (shared `key_out`).
-- **Present** (`blit_frosted`): after the whole frame is blitted (`frost_sends` cut out of it),
-  each of `App::frost_sends` (the bars' areas and the panes outside them; an area inside another
+- **Present** (`blit_frosted`): after a part is blitted (`frost_sends` cut out of it), what it covers
+  of each of `App::frost_sends` (the bars' areas and the panes outside them; an area inside another
   goes with it) is copied into a thread-local buffer (`keyed_area`), keyed by `App::key_sent`
   and sent once with `SetDIBitsToDevice` at its place. `key_sent` keys each marked pixel once:
   inside a pane or the playlist with its key, elsewhere with the bars' (`key_outside`: bands cut
-  at the panes' edges). With Cards, each rounded edge blends its inner premultiplied pixel
+  at the panes' edges), through a cache of the colours already worked out (`KeyCache`). With Cards, each rounded edge blends its inner premultiplied pixel
   with the bars' keyed pixel by its coverage; the editing banner remains opaque (D-160).
   `frost::preview` keys the shots the same way.
   The buffer (`KEYED`) grows to the largest area, about 2.5 MB with Cards at 1100x700, and is
@@ -447,7 +449,10 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
   `frame_source`) gives a frame due within `CLOCK_WITHIN` (25 ms) to the frame clock and a later
   one to `ANIM_ID` (3), one-shot, clamped to 1..1000 ms; nothing moving, neither runs. A frame only
   marks what changed. A frame that painted nothing (`after_frame`: no update region) asks for the
-  app's next frame still to come, while the window shows. A name not asked for in a frame is
+  app's next frame still to come, while the window shows. A frame of motion alone
+  (`Moving::step`, `step_alone`) paints only the parts that move (`step_area`), clipped: motions are
+  grouped as `BARS`, `PANES`, `MENUS` and `TIP`, and one in no group paints the window (D-263).
+  A name not asked for in a frame is
   forgotten, so a part that stops being drawn leaves nothing behind.
 - **The frame clock** (D-043, `frameclock.rs`): a thread that sleeps (`thread::sleep`,
   high-resolution) to the one frame it is given (`set_due`) and posts `WM_FRAME` (`WM_APP+0x31`),
@@ -471,9 +476,8 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
   (`seek_pending`) when a frame comes within the slack of it. `seek_time` draws a step taken early
   for the time it was due. A pending step alone (`seek_alone`: nothing else dirty, moving or open)
   paints only `seek_row`, the time, bar and length in a band `BAND` (9 px) either side of the row's
-  middle (`paint_seek`: the bars' tone, `paint_seek_row`, the backdrop's marks), and win.rs
-  invalidates only its device rectangle (`seek_dirty_px`); otherwise the step makes the frame the
-  whole window's.
+  middle (`paint_seek`: the bars' tone, `paint_seek_row`, the backdrop's marks). With something
+  over the row, the row is drawn again with it (`step_or_whole`), or the window is.
 - **What moves.** Hover and press shades (buttons, ≡, the menu bar's titles, the order field's
   fill) fade in 83 ms. The toggle's two icons cross-fade; the order field's arrow cross-fades
   from down to up (no rotation in the painter); the volume glides after a wheel notch
@@ -1653,7 +1657,9 @@ makes a `dui_child` (the `ui_element_instance_callback_receiver`) and instantiat
 window `mdplay_dui_parent` was given, with the saved configuration (`cfg_find`) or, when there is
 none or the saved one throws, the default; it answers 1 made, 0 not installed, -1 failed.
 `mdp_host_dui_place` builds a region of the rectangle minus the cuts (at most 64; `SetWindowRgn`
-with NULL when there are none), moves and shows or hides the window with `SetWindowPos`, redraws it
+with NULL when there are none). When only the cuts changed (`dui_cuts_only`), the element is
+redrawn only where it shows again and mdplay's window where it shows anew (`rects_minus`, D-266).
+Otherwise it moves and shows or hides the window with `SetWindowPos`, redraws it
 and its children (`RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN`) when shown, and
 sends `ui_element_notify_visibility_changed`. `mdp_host_dui_destroy` and `_destroy_all` save the
 configuration first (`cfg_save`: `get_configuration`, `dui_cfgs_set`, `g_cfg_dui.set`; the blob
@@ -1831,7 +1837,8 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   that releases PCM in batches. The reader keeps draining queued PCM between writer calls.
 - **Fallback**: every empty tap read tries the core stream. Both reads use the same playhead
   snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
-  PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
+  PCM. Minimizing closes the reader and keeps the core stream, unread (D-261). Hiding the pane
+  releases the tap buffer and retains the core stream backlog through
   playback, so the pane can read after DSP until the tap has caught up. Both sources share the
   transport's analysis epoch. A paused pane whose reader has closed releases that retained
   stream when switched to After DSP; an open reader keeps it (D-242). If a contiguous tap
@@ -1873,19 +1880,21 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   range with the tilt; the column's two bars are M and S on -46 to -6 LUFS (`view::lufs_level`)
   or the L and R peaks; `step_with` moves them with the settings' motion (D-040's by default).
 - **The frames** (`App::vis_next`, `vis_frame`): due at the display's period or the cap's
-  (`capped_period`), aimed 1.5 ms before DWM's next vertical blank when the window's monitor runs
+  (`capped_period`), aimed 2.5 ms before DWM's next vertical blank when the window's monitor runs
   at DWM's rate and is the primary display (`on_grid`). Other monitors use their mode's refresh
   rate with no DWM phase. Window moves and display changes refresh the selected monitor. The
   primary's grid is first read when the visualizer is running and refreshed every 5 s. A frame
   earlier than half the display's period before is ignored. Each step
-  reads, takes the output, lays new columns into the spectrogram's picture (`vis_picture`: its
-  size follows the plot in device pixels and the analysis its rows), refreshes the figures shown
+  reads, takes the output, queues new columns for the spectrogram's picture and moves it on by the
+  frame's time, drawn between two columns (`vis_picture`, `Picture::feed`, `advance` and `shown`,
+  D-262; its size follows the plot in device pixels and the analysis its rows), refreshes the figures shown
   at most every 100 ms (`READOUT_EVERY`), and works out what changed (`view::changed`: the bars
   that moved between their lowest and highest tops and caps, the column, the plot when the
   picture changed, the pane when the note changed). With nothing changed it paints nothing and
   asks for the next frame itself. At rest the frames stop. Playback stop releases both sources.
 - **The pane alone** (`vis_alone`, `paint_vis`): as D-040's, but clipped to what changed, out to
-  whole device pixels (`vis_paint_rect`), and only that is sent (`vis_dirty_px`).
+  whole device pixels (`vis_paint_rect`). A menu that does not cover the pane leaves it its own
+  frames (`covered`, D-263).
 - **The drawing** (`view::paint_pane`): the page; the canvas 16 px in, 10 down (the prototype's);
   the main view (`MAIN_VIEWS`: `Bars`, `Spectrogram`) over the plot and the column (`COLUMNS`:
   `Loudness`, 118 px; `Peaks`, D-040's 40 px) at the right, 14 apart; the note over the plot; the
