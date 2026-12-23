@@ -1,10 +1,9 @@
 # State
 
-mdplay 1.0.0 was released on 2026-12-07. `main` adds a newer toolkit pin, JPEG decoder and Windows
-bindings, which are not released yet. Branch `vis-smooth` adds D-261 to D-269: even spectrogram
-scrolling, partial repaints and sends, the visualizer's stream kept over a minimize, taskbar preview
-buttons, the backdrop through hosted elements, and popups over them without flicker or a blank band.
-It is a pull request, and the owner's copy runs it.
+mdplay 1.1.0 was released on 2026-12-23. After 1.0.0 (2026-12-07) it adds D-261 to D-269: even
+spectrogram scrolling, partial repaints and sends, the visualizer's stream kept over a minimize,
+taskbar preview buttons, the backdrop through hosted elements, and popups over them without flicker
+or a blank band. It also has a newer toolkit pin, JPEG decoder and Windows bindings.
 
 The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playlists, library, title
 formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces pin
@@ -92,10 +91,11 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
 
 ## Verification and budgets
 
-On `vis-smooth`, 1,625 UI tests, the shim suites, 334 shots, fmt and release Clippy pass locally. CI
-runs on its pull request. CI is green on `main`: 1,555 UI tests, 395 mockup tests, the shim suites, 329
-shots, the album art testbed, fmt and release Clippy. The toolkit and bindings moves after 1.0.0
-have not been measured against the budgets or looked at in foobar2000 by a person. The portable
+1,625 UI tests, 398 mockup tests, the shim suites, 334 shots, fmt and release Clippy pass on 1.1.0;
+CI also runs the album art testbed. Against Default UI with 24 items, 1.1.0's first frame took 25 to
+38 ms over six starts, it added 5.5 MiB of private memory stopped and 8.4 to 11.2 MiB playing, and
+it used no CPU stopped (D-046's method, a busy machine).
+The portable
 fixture covers remote private sources, overlapping filesystem claims, pre-init requests, slow
 covers, blocked workers, live playback, lost replies and shutdown.
 
@@ -115,8 +115,7 @@ WebView2, dragging between programs, memory and idle CPU.
 
 - The layout menu opened on a tab that is not in front can grey or offer "Show backdrop" wrongly when
   the tab shares its pane with the album art or the playlist (`hosted_veil`, D-268).
-- `vis-smooth`: look at see-through panels at 150% DPI, run it under Wine, and
-  measure its startup and memory before release.
+- Look at see-through panels at 150% DPI, and run 1.1.0 under Wine.
 - Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that
   claims them by file extension. The usual web schemes are blocked (D-021.6).
 - f32 rounding can hide the clamp warning for `24000.0001`. A preset over 4 KiB cannot be saved.

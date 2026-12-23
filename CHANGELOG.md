@@ -11,16 +11,20 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ## Unreleased
 
+## 1.1.0 - 2026-12-23
+
 ### Added
 
 - Previous, Play/Pause and Next buttons under the window's preview on the Windows taskbar.
 - Show backdrop, in the layout menu of another component's panel (Layout Editing Mode, right click):
-  turn it off to keep that panel opaque. It is saved with the layout.
+  whether the backdrop shows through that panel. It is saved with the layout. Not yet checked under
+  Wine or at 150% scaling.
 
 ### Changed
 
-- With the backdrop on the whole window, other components' panels show it through their background,
-  as mdplay's own panes do. They were opaque.
+- With the Look's Glass on the whole window, other components' panels show the backdrop through their
+  background, as mdplay's own panes do; what they draw fades a little with it. They were opaque. To
+  keep one opaque, turn off its Show backdrop.
 - JPEG covers are decoded by a newer version of the decoder. Pixels can differ very slightly, and an
   accent taken from a cover can come out as a different colour.
 - The shared toolkit and the Windows bindings were updated.
