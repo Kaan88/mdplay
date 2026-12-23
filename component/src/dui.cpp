@@ -137,6 +137,9 @@ public:
 	uint32_t instance = 1;
 	ui_element_instance::ptr inst;
 	bool shown = false;
+	// Where `placed_wnd`, the element's window then, was last put (D-266).
+	HWND placed_wnd = nullptr;
+	dui_placed placed;
 	// The window mdplay made a layered child (D-057): only that window, and only while it is still
 	// the element's, is ever changed back. Null when mdplay set nothing.
 	HWND layered = nullptr;
@@ -475,19 +478,48 @@ void mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_
 	HWND wnd = c.inst->get_wnd();
 	if (!wnd || !IsWindow(wnd)) return;
 	const bool show = shown != 0 && w > 0 && h > 0;
+	dui_placed now{{x, y, w, h}, show, {}};
+	for (int32_t k = 0; cuts && show && k < count && k < 64; ++k) {
+		const int32_t* r = cuts + (size_t)k * 4;
+		now.cuts.push_back({r[0], r[1], r[2], r[3]});
+	}
+	// A popup came, went or moved over an element that stays put: it keeps what it has drawn (D-266).
+	const bool cuts_only = c.placed_wnd == wnd && dui_cuts_only(c.placed, now);
+	const std::vector<px_rect> before = std::exchange(c.placed, now).cuts;
+	c.placed_wnd = wnd;
 	// The cut first, so a window shown at its new place never shows over a popup for a frame.
-	if (count > 0 && cuts && show) {
+	if (!now.cuts.empty()) {
 		HRGN rgn = CreateRectRgn(0, 0, w, h);
-		for (int32_t k = 0; k < count && k < 64; ++k) {
-			const int32_t* r = cuts + (size_t)k * 4;
-			HRGN cut = CreateRectRgn(r[0] - x, r[1] - y, r[0] - x + r[2], r[1] - y + r[3]);
+		for (const px_rect& r : now.cuts) {
+			HRGN cut = CreateRectRgn(r.x - x, r.y - y, r.x - x + r.w, r.y - y + r.h);
 			if (rgn && cut) CombineRgn(rgn, rgn, cut, RGN_DIFF);
 			if (cut) DeleteObject(cut);
 		}
 		// The system owns the region from here, also when it fails.
-		if (rgn && !SetWindowRgn(wnd, rgn, TRUE)) DeleteObject(rgn);
+		if (rgn && !SetWindowRgn(wnd, rgn, !cuts_only)) DeleteObject(rgn);
 	} else {
-		SetWindowRgn(wnd, nullptr, TRUE);
+		SetWindowRgn(wnd, nullptr, !cuts_only);
+	}
+	if (cuts_only) {
+		if (g_opaque && opaque_apply(c, false)) {
+			redraw_now(wnd);
+			return;
+		}
+		// mdplay's window shows where the element no longer does, and the element where it does again.
+		for (const px_rect& r : rects_minus(now.cuts, before)) {
+			const RECT q{r.x, r.y, r.x + r.w, r.y + r.h};
+			if (g_parent && IsWindow(g_parent)) InvalidateRect(g_parent, &q, FALSE);
+		}
+		const std::vector<px_rect> back = rects_minus(before, now.cuts);
+		POINT o{0, 0};
+		if (g_parent && IsWindow(g_parent)) MapWindowPoints(g_parent, wnd, &o, 1);
+		for (const px_rect& r : back) {
+			const RECT q{r.x + o.x, r.y + o.y, r.x + r.w + o.x, r.y + r.h + o.y};
+			RedrawWindow(wnd, &q, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+		}
+		// Now, as `redraw_now` does: what a popup covered is not seen stale.
+		if (g_opaque && !back.empty()) RedrawWindow(wnd, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
+		return;
 	}
 	if (!show) focus_back(wnd);
 	// An element may have replaced its extended style since: made opaque again (one read).

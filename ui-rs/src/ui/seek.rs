@@ -99,12 +99,21 @@ impl App {
     /// Whether the step waiting is the frame's only change: then its row alone is painted and
     /// sent. Anything else moving, open or changed makes the frame the whole window's.
     pub(super) fn seek_alone(&self) -> bool {
-        self.seek_pending
-            && !self.dirty
-            && !self.moving.anim_busy
-            && self.moving.ghost.is_none()
-            && !self.seek_over_whole()
-            && self.seek_row().is_some()
+        self.seek_pending && !self.dirty && self.seek_clear()
+    }
+
+    /// Whether the row can be painted on its own: it shows, and nothing moves in it or lies over it.
+    pub(super) fn seek_clear(&self) -> bool {
+        use super::motion::{BARS, LOOSE};
+        let busy = self.moving.anim_busy
+            && (self.moving.parts == 0 || self.moving.parts & (BARS | LOOSE) != 0);
+        !busy
+            && !self.modal_form_open()
+            && self.palette.is_none()
+            && !self.editing
+            && self
+                .seek_row()
+                .is_some_and(|row| !self.covered(row) && !self.tip_over_pane(Some(row)))
     }
 
     /// Whether something open or held (a popup, Layout Editing Mode, a drag, a rename) makes each
@@ -176,9 +185,11 @@ impl App {
         let within = p.dev_rect(r);
         frost::mark_chrome_within(&mut p, &chrome, within);
         p.restore(clip);
+        self.sent.painted_part(super::device_area(within));
     }
 
     /// The device pixels a step of the bar alone changes (x, y, w, h); None when none waits.
+    #[cfg(test)]
     pub fn seek_dirty_px(&self) -> Option<[i32; 4]> {
         if !self.seek_alone() {
             return None;

@@ -159,3 +159,94 @@ fn a_rising_sweep_draws_a_line_that_climbs() {
         "{steps:?}"
     );
 }
+
+/// Moves a picture for `secs` at `hz` frames a second, the columns coming as `arrive` says for
+/// each frame; what each frame moved it, in columns.
+fn roll(p: &mut Picture, hz: f32, secs: f32, mut arrive: impl FnMut(usize) -> usize) -> Vec<f32> {
+    let s = VisSettings::default();
+    let sk = skin();
+    let mut at = 0.0;
+    (0..(hz * secs) as usize)
+        .map(|k| {
+            let n = arrive(k);
+            p.feed(&vec![120; n * p.size().0], p.size().0);
+            let queued = p.ahead.len() / p.size().0;
+            p.advance(1.0 / hz, 60, &s, &sk);
+            let laid = queued - p.ahead.len() / p.size().0;
+            let now = laid as f32 + p.part;
+            let moved = now - at;
+            at = p.part;
+            moved
+        })
+        .collect()
+}
+
+#[test]
+fn it_moves_the_same_each_frame_at_any_display_rate_however_unevenly_the_columns_come() {
+    for hz in [60.0_f32, 75.0, 143.0, 240.0] {
+        for burst in [1usize, 2] {
+            let mut p = Picture::default();
+            p.resize(4, 400);
+            // 60 columns a second, `burst` at a time.
+            let mut made = 0;
+            let moved = roll(&mut p, hz, 6.0, |k| {
+                let due = (k as f32 / hz * 60.0) as usize / burst * burst;
+                let n = due - made;
+                made = due;
+                n
+            });
+            let want = 60.0 / hz;
+            // After it has started: never standing, never two steps at once.
+            for m in &moved[(hz * 1.0) as usize..] {
+                assert!(
+                    (m - want).abs() <= want * 0.08,
+                    "{hz} Hz, {burst} at a time: moved {m}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn it_stands_when_the_columns_stop_and_catches_up_at_once_after_a_long_gap() {
+    let mut p = Picture::default();
+    p.resize(4, 400);
+    roll(&mut p, 120.0, 2.0, |k| usize::from(k % 2 == 0));
+    let stopped = roll(&mut p, 120.0, 1.0, |_| 0);
+    assert_eq!(
+        *stopped.last().unwrap(),
+        0.0,
+        "nothing more comes: it stands"
+    );
+    assert!(p.ahead.is_empty() && p.part == 0.0, "on a whole column");
+    // A second of columns in one read, as after a restore.
+    let moved = roll(&mut p, 120.0, 1.0, |k| {
+        if k == 0 { 60 } else { usize::from(k % 2 == 0) }
+    });
+    assert!(moved[0] > 50.0, "laid in at once: {}", moved[0]);
+    assert!(moved[20..].iter().all(|m| *m < 0.7), "then evenly");
+}
+
+#[test]
+fn between_two_columns_each_pixel_is_the_share_of_both() {
+    let s = VisSettings::default();
+    let sk = skin();
+    let loud = crate::vispro::engine::db_byte(s.spec_top_db);
+    let mut p = Picture::default();
+    p.resize(1, 2);
+    p.add(&[0, loud], 1, &s, &sk);
+    p.feed(&[0], 1);
+    p.part = 0.5;
+    p.draw_between();
+    let page = f32::from(sk.pal.page[2]);
+    let half = (page + 255.0) / 2.0;
+    let px = &p.shown().unwrap().pixels;
+    assert!((f32::from(px[0]) - half).abs() <= 1.0, "page to white");
+    assert!(
+        (f32::from(px[4]) - half).abs() <= 1.0,
+        "white to the column coming in"
+    );
+    assert_eq!((px[3], px[7]), (255, 255));
+    p.part = 0.0;
+    assert_eq!(p.shown().unwrap().pixels, p.image.as_ref().unwrap().pixels);
+}

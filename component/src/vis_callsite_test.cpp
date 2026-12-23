@@ -43,7 +43,7 @@ static int test_tap_place = 0;
 static uint64_t GetTickCount64() { return test_tick; }
 
 static int32_t g_requested = -1;
-static bool g_keep_stream = false, g_vis_reader_open = false, test_paused = true;
+static bool g_keep_stream = false, g_vis_reader_open = false, g_vis_away = false, test_paused = true;
 static struct {
     bool valid = false;
     int releases = 0;
@@ -136,6 +136,31 @@ static void paused_before_dsp_to_after_releases_the_retained_stream() {
     CHECK(g_vis.valid && g_vis.releases == 0 && !g_keep_stream);
 }
 
+static void a_pane_only_away_keeps_the_stream_and_one_gone_lets_it_go() {
+    for (int32_t source : {MDP_VIS_AFTER_DSP, MDP_VIS_BEFORE_DSP}) {
+        g_requested = source;
+        g_keep_stream = false;
+        g_vis_reader_open = true;
+        g_vis.valid = true;
+        g_vis.releases = 0;
+        test_paused = false;
+        mdp_host_vis_close(); // minimized
+        CHECK(g_vis.valid && g_vis.releases == 0 && g_vis_away);
+        mdp_host_vis_prepare(-1); // then its tab went behind another, with no close to follow
+        CHECK(!g_vis.valid && g_vis.releases == 1);
+
+        g_requested = source;
+        g_vis_reader_open = true;
+        g_vis.valid = true;
+        g_vis.releases = 0;
+        mdp_host_vis_prepare(-1); // a shown pane goes: its reader is closed next
+        CHECK(g_vis.valid);
+        mdp_host_vis_close();
+        CHECK(!g_vis.valid && g_vis.releases == 1);
+    }
+    test_paused = true;
+}
+
 static void seek_snapshots_the_current_flush_generation() {
     g_tap_seeks = {};
     g_tap_flush.store(42);
@@ -218,6 +243,7 @@ static void pcm_drains_an_already_queued_chunk_between_writer_batches() {
 int main() {
     burst_cannot_adopt_a_flush_already_seen_at_the_latest_seek();
     paused_before_dsp_to_after_releases_the_retained_stream();
+    a_pane_only_away_keeps_the_stream_and_one_gone_lets_it_go();
     seek_snapshots_the_current_flush_generation();
     pcm_marks_an_open_reader_before_switching_source();
     batched_output_does_not_retire_tap_pcm_on_the_playing_clock();

@@ -181,6 +181,8 @@ thread_local! {
     /// A paint came while the app was borrowed (a hosted element's code pumping inside a host
     /// call): asked for again once it is free, by `sync_window`.
     static PAINT_MISSED: Cell<bool> = const { Cell::new(false) };
+    /// A paint was asked for by marking the pixel `ASK` since the last one (D-263).
+    static ASKED: Cell<bool> = const { Cell::new(false) };
     /// The last key pressed and not swallowed, which decides whether `WM_CONTEXTMENU` came from
     /// the Menu key with Shift (the full menu) or from Shift+F10 (the reduced one).
     static LAST_KEY: Cell<u32> = const { Cell::new(0) };
@@ -1768,7 +1770,7 @@ fn sync_window() {
     // A host call above may have pumped another Windows change while the app was borrowed.
     deliver_window_changes(hwnd as HWND);
     // Borrowed (re-entrant call): leave the title and repaint to the next sync.
-    let Some((dirty, title)) = with_app(|a| (a.dirty, a.title.clone())) else {
+    let Some((wants, title)) = with_app(|a| (a.wants_paint(), a.title.clone())) else {
         return;
     };
     if PAINT_MISSED.take() {
@@ -1787,21 +1789,11 @@ fn sync_window() {
         let w = wide(&title);
         unsafe { SetWindowTextW(hwnd as HWND, w.as_ptr()) };
     }
-    if dirty {
-        unsafe { InvalidateRect(hwnd as HWND, std::ptr::null(), 0) };
-    } else {
-        // A frame of the spectrum alone (D-040) or of the seek bar's step (D-043): their own
-        // areas are all that is sent.
-        let parts = with_app(|a| [a.vis_dirty_px(), a.seek_dirty_px()]).unwrap_or_default();
-        for [x, y, w, h] in parts.into_iter().flatten() {
-            let r = RECT {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            };
-            unsafe { InvalidateRect(hwnd as HWND, &r, 0) };
-        }
+    if wants {
+        // What the frame changed is known once it is drawn (D-263): one pixel asks for the paint.
+        // RDW_INTERNALPAINT, which marks none, brought no WM_PAINT in foobar2000.
+        ASKED.set(true);
+        unsafe { InvalidateRect(hwnd as HWND, &ASK, 0) };
     }
     sync_dwell();
     sync_tip();
@@ -2830,14 +2822,32 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             deliver_window_changes(hwnd);
             unsafe {
                 let paint_start = STARTUP.get().map(|_| Instant::now());
+                // Drawn before BeginPaint, so that what the frame changed joins what Windows
+                // uncovered (D-263). BeginPaint can send messages: the app is not borrowed then.
+                let changed = with_app(|app| {
+                    app.paint_if_needed();
+                    app.changed_px()
+                });
+                let drawn = paint_start.map(|_| Instant::now());
+                let mut marked: RECT = std::mem::zeroed();
+                GetUpdateRect(hwnd, &mut marked, 0);
+                let exposed = uncovered(ASKED.take(), &marked);
+                for [x, y, w, h] in changed.iter().flatten().copied() {
+                    let r = RECT {
+                        left: x,
+                        top: y,
+                        right: x + w,
+                        bottom: y + h,
+                    };
+                    InvalidateRect(hwnd, &r, 0);
+                }
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let painted = APP.with(|a| {
-                    if let Ok(mut g) = a.try_borrow_mut()
+                    if let Some(changed) = &changed
+                        && let Ok(mut g) = a.try_borrow_mut()
                         && let Some(app) = g.as_mut()
                     {
-                        app.paint_if_needed();
-                        let drawn = paint_start.map(|_| Instant::now());
                         // The frosted areas are left out of the opaque blit and sent once, keyed:
                         // sent twice, a frame DWM composed between the two showed them opaque, a
                         // flicker on every hover the pointer changed.
@@ -2847,8 +2857,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                         });
                         let r = ps.rcPaint;
                         let paint = [r.left, r.top, r.right, r.bottom];
-                        blit(hdc, app.bitmap(), cuts.as_deref().unwrap_or(&[]), paint);
-                        blit_frosted(hdc, app, paint);
+                        for part in paint_parts(exposed, changed, paint) {
+                            blit(hdc, app.bitmap(), cuts.as_deref().unwrap_or(&[]), part);
+                            blit_frosted(hdc, app, part);
+                        }
                         if r.right > r.left && r.bottom > r.top && !hdc.is_null()
                             && let (Some(start), Some(draw)) = (paint_start, drawn)
                             && let Some(entry) = STARTUP.take()
@@ -2920,7 +2932,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             if wp as u32 == SIZE_MINIMIZED {
                 with_app(|a| a.cancel_scrollbar());
-                host::vis_prepare(None);
+                // Still the pane's: only its reader closes, the audio queued stays (D-261).
                 host::vis_close();
                 with_app(|a| a.vis_clear_fallback_note());
                 sync_frame(hwnd, None);
@@ -3666,6 +3678,46 @@ unsafe fn blit_frosted(hdc: HDC, app: &App, paint: [i32; 4]) {
     });
 }
 
+/// The pixel `sync_window` marks to ask for a paint.
+const ASK: RECT = RECT {
+    left: 0,
+    top: 0,
+    right: 1,
+    bottom: 1,
+};
+
+/// Whether something of the window `marked` for this paint was uncovered by Windows, and is not
+/// only the pixel the paint was `asked` for with (D-263).
+fn uncovered(asked: bool, marked: &RECT) -> bool {
+    let r = |r: &RECT| [r.left, r.top, r.right, r.bottom];
+    marked.left < marked.right && marked.top < marked.bottom && !(asked && r(marked) == r(&ASK))
+}
+
+/// The parts (left, top, right, bottom) a paint sends: what the frame changed (x, y, w, h), each
+/// on its own, or all of the update rectangle `paint` when Windows uncovered something too (D-263).
+fn paint_parts(exposed: bool, changed: &[[i32; 4]], paint: [i32; 4]) -> Vec<[i32; 4]> {
+    if paint[0] >= paint[2] || paint[1] >= paint[3] {
+        return Vec::new();
+    }
+    let parts: Vec<_> = changed
+        .iter()
+        .map(|[x, y, w, h]| [*x, *y, x + w, y + h])
+        .collect();
+    // Uncovered between the two looks at it: outside what the frame changed.
+    let within = |i: usize, low: bool| {
+        let edge = parts.iter().map(|p| p[i]);
+        if low {
+            edge.min().is_some_and(|v| v <= paint[i])
+        } else {
+            edge.max().is_some_and(|v| v >= paint[i])
+        }
+    };
+    if exposed || !(within(0, true) && within(1, true) && within(2, false) && within(3, false)) {
+        return vec![paint];
+    }
+    parts
+}
+
 /// The rows of the frame a paint covers (`paint`: left, top, right, bottom): the first and how
 /// many, clamped to the frame. A step of the seek bar or the spectrum sends its band alone, not
 /// the whole frame clipped (D-043).
@@ -3680,7 +3732,9 @@ fn paint_rows(height: u32, paint: [i32; 4]) -> (u32, u32) {
 /// sends keyed.
 unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap, cuts: &[[i32; 4]], paint: [i32; 4]) {
     let (top, rows) = paint_rows(bmp.height, paint);
-    if rows == 0 || bmp.width == 0 {
+    // Its columns, the same way.
+    let (left, cols) = paint_rows(bmp.width, [paint[1], paint[0], paint[3], paint[2]]);
+    if rows == 0 || cols == 0 {
         return;
     }
     let saved = if cuts.is_empty() {
@@ -3708,11 +3762,11 @@ unsafe fn blit(hdc: HDC, bmp: &mdshared_text::Bitmap, cuts: &[[i32; 4]], paint: 
     unsafe {
         SetDIBitsToDevice(
             hdc,
-            0,
+            left as i32,
             top as i32,
-            bmp.width,
+            cols,
             rows,
-            0,
+            left as i32,
             0,
             0,
             rows,
@@ -4480,6 +4534,41 @@ mod tests {
             None,
             "minimized or hidden: no frames, as no paints"
         );
+    }
+
+    #[test]
+    fn the_pixel_a_paint_is_asked_for_with_is_not_taken_for_an_uncovered_window() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        assert!(!uncovered(true, &ASK), "asked for, nothing uncovered");
+        assert!(uncovered(false, &ASK), "uncovered, not asked for");
+        assert!(uncovered(true, &rect(0, 0, 300, 200)), "both");
+        assert!(!uncovered(true, &rect(0, 0, 0, 0)), "nothing marked");
+    }
+
+    #[test]
+    fn a_paint_sends_what_changed_and_all_of_what_windows_uncovered() {
+        let changed = [[0, 0, 128, 32], [900, 600, 100, 64]];
+        let hull = [0, 0, 1000, 664];
+        let each = vec![[0, 0, 128, 32], [900, 600, 1000, 664]];
+        assert_eq!(paint_parts(false, &changed, hull), each, "each on its own");
+        assert_eq!(
+            paint_parts(false, &changed, [0, 0, 900, 664]),
+            each,
+            "an element's window over a part of it"
+        );
+        assert_eq!(paint_parts(true, &changed, hull), [hull], "uncovered too");
+        assert_eq!(
+            paint_parts(false, &changed, [0, 0, 1100, 664]),
+            [[0, 0, 1100, 664]],
+            "uncovered since it was asked"
+        );
+        assert_eq!(paint_parts(false, &[], hull), [hull], "nothing drawn");
+        assert!(paint_parts(false, &[], [0; 4]).is_empty(), "nothing at all");
     }
 
     #[test]

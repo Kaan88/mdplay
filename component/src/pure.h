@@ -1932,6 +1932,48 @@ inline uint32_t tap_heard(const tap_clock& c, const tap_head& h, uint32_t from, 
     return n >= left ? left : static_cast<uint32_t>(n);
 }
 
+// Where a hosted element was last put, in the main window's pixels, and what of mdplay's popups was
+// cut out of it (D-266).
+struct px_rect {
+    int32_t x = 0, y = 0, w = 0, h = 0;
+    bool operator==(const px_rect& o) const { return x == o.x && y == o.y && w == o.w && h == o.h; }
+};
+struct dui_placed {
+    px_rect at;
+    bool shown = false;
+    std::vector<px_rect> cuts;
+};
+
+// Whether only the cuts changed: the element stays shown where it is, so what it has drawn is still
+// right and only what the cuts leave is drawn again. Drawing all of it showed it half made for a
+// frame at each menu and tooltip.
+inline bool dui_cuts_only(const dui_placed& was, const dui_placed& now) {
+    return was.shown && now.shown && was.at == now.at;
+}
+
+// `from` less every one of `cut`, as rectangles; those of `from` may overlap.
+inline std::vector<px_rect> rects_minus(std::vector<px_rect> from, const std::vector<px_rect>& cut) {
+    for (const px_rect& c : cut) {
+        std::vector<px_rect> left;
+        for (const px_rect& r : from) {
+            const int32_t x0 = std::max(r.x, c.x), y0 = std::max(r.y, c.y);
+            const int32_t x1 = std::min(r.x + r.w, c.x + c.w), y1 = std::min(r.y + r.h, c.y + c.h);
+            if (x0 >= x1 || y0 >= y1) {
+                left.push_back(r);
+                continue;
+            }
+            const px_rect parts[] = {{r.x, r.y, r.w, y0 - r.y},
+                                     {r.x, y1, r.w, r.y + r.h - y1},
+                                     {r.x, y0, x0 - r.x, y1 - y0},
+                                     {x1, y0, r.x + r.w - x1, y1 - y0}};
+            for (const px_rect& p : parts)
+                if (p.w > 0 && p.h > 0) left.push_back(p);
+        }
+        from = std::move(left);
+    }
+    return from;
+}
+
 // What to do with a hosted element's window for the compositor (D-057), from what is known now:
 // `want` the backdrop is on; `marked` mdplay recorded a window it made layered; `same` that window
 // is the element's window now; `layered` the window has WS_EX_LAYERED now; `mine` its layered

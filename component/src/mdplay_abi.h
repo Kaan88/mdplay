@@ -488,7 +488,8 @@ typedef struct mdp_vis_pcm {
 int32_t mdp_host_vis_pcm(float* out, int32_t cap, int32_t source, mdp_vis_pcm* info);
 // Main thread. Remember the visible pane's source before playback starts; -1 means hidden.
 void    mdp_host_vis_prepare(int32_t source);
-// Main thread. Close the pane's reader. A before-DSP pane can retain queued audio for resume.
+// Main thread. Close the pane's reader (minimized, paused). The stream stays, unread, while a
+// source is prepared, so a resume has the audio already queued; with -1 prepared it goes.
 void    mdp_host_vis_close(void);
 
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------

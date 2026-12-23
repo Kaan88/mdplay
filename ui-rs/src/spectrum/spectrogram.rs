@@ -5,6 +5,11 @@
 //! made again when the palette, the range, the gamma or the scheme changes: the whole picture is
 //! recoloured from the bytes it keeps, nothing is analysed again. Pause freezes it, stop leaves
 //! it; a new size of plot starts it empty.
+//!
+//! It moves by time, not by the columns' arrival (D-262): 60 columns a second on a 144 Hz display
+//! would step on some frames and stand on others. The columns made wait in [`Picture::feed`]'s
+//! short queue, and [`Picture::advance`] moves the picture by the part of a column each frame is
+//! worth, drawn between its two neighbours. The queue takes up the unevenness of the reads.
 
 use super::settings::{Palette, VisSettings};
 use super::view::{Geom, Scene};
@@ -16,6 +21,17 @@ use mdshared_ui::gfx::{Face, Painter, Rect, Rgb};
 /// The most device rows and columns a picture holds.
 pub const MAX_ROWS: usize = 2000;
 pub const MAX_COLS: usize = 4000;
+
+/// The columns held back, in seconds of them: what the reads' and the worker's unevenness needs.
+const LEAD_S: f32 = 0.05;
+/// The fewest columns held back, whatever the speed.
+const LEAD_MIN: f32 = 2.0;
+/// A queue this many seconds over its lead (a restore, a stall) is laid in at once.
+const SNAP_S: f32 = 0.35;
+/// How fast the queue is brought back to its lead: the time a difference would take to go, and
+/// the most the speed changes for it.
+const SETTLE_S: f32 = 1.0;
+const TRIM: f32 = 0.25;
 
 /// What the colour table was made from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +58,14 @@ pub struct Picture {
     pub image: Option<Bitmap>,
     table: Vec<[u8; 4]>,
     key: Option<TableKey>,
+    /// Columns made and not laid in yet, oldest first, `rows` bytes each (D-262).
+    ahead: Vec<u8>,
+    /// How much of the first of them shows at the right edge, 0 up to 1.
+    part: f32,
+    /// The picture moves: the queue reached its lead and has not run out since.
+    rolling: bool,
+    /// The picture as it is drawn between two columns; not kept while it stands on one.
+    between: Option<Bitmap>,
 }
 
 /// The spectrogram's colours at `t` (0 to 1) in `palette`, the page's and accent's for Accent
@@ -108,7 +132,110 @@ impl Picture {
         self.filled = 0;
         self.image = (rows > 0 && cols > 0).then(|| Bitmap::new(cols as u32, rows as u32));
         self.key = None;
+        self.ahead = Vec::new();
+        self.part = 0.0;
+        self.rolling = false;
+        self.between = None;
         true
+    }
+
+    /// Queues `columns` (`rows` bytes each, oldest first) for [`advance`](Self::advance).
+    /// Columns of another height (the analysis has not followed a resize yet) are left out.
+    pub fn feed(&mut self, columns: &[u8], rows: usize) {
+        if rows == self.rows && rows > 0 {
+            let whole = columns.len() / rows * rows;
+            self.ahead.extend_from_slice(&columns[..whole]);
+        }
+    }
+
+    /// Moves the picture on by `dt` seconds at `speed` columns a second, a little faster or
+    /// slower while the queue is longer or shorter than its lead. Whether anything is to be
+    /// drawn again.
+    pub fn advance(&mut self, dt: f32, speed: u32, s: &VisSettings, skin: &Skin) -> bool {
+        let h = self.rows;
+        if h == 0 || self.image.is_none() {
+            return false;
+        }
+        let speed = speed.max(1) as f32;
+        let lead = (LEAD_S * speed).max(LEAD_MIN);
+        let queued = self.ahead.len() / h;
+        let over = queued as f32 - self.part - lead;
+        if !self.rolling {
+            // Started once the lead is there, so the first uneven read does not stop it again.
+            self.rolling = over >= 0.0;
+        }
+        let mut whole = 0;
+        let was = self.part;
+        if self.rolling {
+            if over > SNAP_S * speed {
+                whole = over as usize;
+            }
+            let trim = (over / (SETTLE_S * speed)).clamp(-TRIM, TRIM);
+            let dt = if dt.is_finite() {
+                dt.clamp(0.0, 0.1)
+            } else {
+                0.0
+            };
+            self.part += dt * speed * (1.0 + trim);
+            whole += self.part as usize;
+            self.part = self.part.fract();
+            if whole >= queued {
+                // Run out: it stands on the last column until there is a lead again.
+                whole = queued;
+                self.part = 0.0;
+                self.rolling = false;
+            }
+        }
+        let mut redraw = false;
+        if whole > 0 {
+            let laid: Vec<u8> = self.ahead.drain(..whole * h).collect();
+            redraw = self.lay(&laid, h, s, skin);
+        }
+        redraw |= self.part != was;
+        if redraw {
+            self.draw_between();
+        }
+        redraw
+    }
+
+    /// The picture as it shows now, the plot's size.
+    pub fn shown(&self) -> Option<&Bitmap> {
+        self.between
+            .as_ref()
+            .filter(|_| self.part > 0.0)
+            .or(self.image.as_ref())
+    }
+
+    /// Draws `between`: each pixel `part` of the way to its right neighbour, the queue's first
+    /// column coming in at the right edge.
+    fn draw_between(&mut self) {
+        let (h, w) = (self.rows, self.cols);
+        let share = (self.part * 256.0) as u32;
+        let Some(img) = self.image.as_ref().filter(|_| share > 0) else {
+            return;
+        };
+        if self.ahead.len() < h || self.table.len() != 256 || w == 0 {
+            return;
+        }
+        let out = self
+            .between
+            .get_or_insert_with(|| Bitmap::new(w as u32, h as u32));
+        let mix = |a: u8, b: u8| ((u32::from(a) * (256 - share) + u32::from(b) * share) >> 8) as u8;
+        for (r, (to, from)) in out
+            .pixels
+            .chunks_exact_mut(w * 4)
+            .zip(img.pixels.chunks_exact(w * 4))
+            .enumerate()
+        {
+            let (inner, edge) = to.split_at_mut((w - 1) * 4);
+            for ((o, a), b) in inner.iter_mut().zip(from).zip(&from[4..]) {
+                *o = mix(*a, *b);
+            }
+            let next = self.table[self.ahead[r] as usize];
+            for ((o, a), b) in edge.iter_mut().zip(&from[(w - 1) * 4..]).zip(next) {
+                *o = mix(*a, b);
+            }
+        }
     }
 
     /// The colour table for the settings and the skin, made again when either changed: whether
@@ -152,6 +279,14 @@ impl Picture {
     /// Lays in `columns` (`rows` bytes each, oldest first), keeping the newest; recolours the
     /// picture if the table changed. Whether anything is to be drawn again.
     pub fn add(&mut self, columns: &[u8], rows: usize, s: &VisSettings, skin: &Skin) -> bool {
+        let redraw = self.lay(columns, rows, s, skin);
+        if redraw {
+            self.draw_between();
+        }
+        redraw
+    }
+
+    fn lay(&mut self, columns: &[u8], rows: usize, s: &VisSettings, skin: &Skin) -> bool {
         let recolour = self.table(s, skin);
         let Some(img) = self.image.as_mut() else {
             return false;
@@ -208,7 +343,7 @@ impl Picture {
 /// scale at the left.
 pub fn paint(p: &mut Painter, g: &Geom, s: &Scene, skin: &Skin) {
     let Some(pic) = s.spectrogram else { return };
-    if let Some(img) = &pic.image {
+    if let Some(img) = pic.shown() {
         let (x0, y0, x1, y1) = p.dev_rect(g.plot);
         // The picture is the plot's size in device pixels; a stale size (a resize not yet
         // followed by a frame) is drawn at the plot's top right, cut by its clip.

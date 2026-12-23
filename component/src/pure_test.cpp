@@ -1250,6 +1250,35 @@ static void check_status_script_cache_and_flags() {
     CHECK(status_flags(true, &pb) == 3);
 }
 
+static void check_dui_cuts() {
+    using list = std::vector<px_rect>;
+    const px_rect at{100, 100, 300, 400};
+    // A popup over a panel that stays put: the cuts alone. Moved, sized, shown or hidden: all of it.
+    CHECK(dui_cuts_only({at, true, {}}, {at, true, {{120, 90, 50, 80}}}));
+    CHECK(dui_cuts_only({at, true, {{120, 90, 50, 80}}}, {at, true, {}}));
+    CHECK(!dui_cuts_only({at, true, {}}, {{101, 100, 300, 400}, true, {}}));
+    CHECK(!dui_cuts_only({at, true, {}}, {{100, 100, 300, 401}, true, {}}));
+    CHECK(!dui_cuts_only({at, false, {}}, {at, true, {}}));
+    CHECK(!dui_cuts_only({at, true, {}}, {at, false, {}}));
+
+    CHECK(rects_minus({{0, 0, 10, 10}}, {}) == (list{{0, 0, 10, 10}}));
+    CHECK(rects_minus({{0, 0, 10, 10}}, {{10, 0, 5, 10}}) == (list{{0, 0, 10, 10}}));
+    CHECK(rects_minus({{0, 0, 10, 10}}, {{-5, -5, 30, 30}}).empty());
+    // One menu taking another's place: each pixel of the old one outside the new one, once.
+    const list old_cuts{{0, 0, 20, 30}}, new_cuts{{5, 10, 10, 40}, {12, 5, 20, 8}};
+    const list left = rects_minus(old_cuts, new_cuts);
+    const auto in = [](const list& l, int32_t x, int32_t y) {
+        int n = 0;
+        for (const px_rect& r : l) n += x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+        return n;
+    };
+    bool right = true;
+    for (int32_t y = -2; y < 55; ++y)
+        for (int32_t x = -2; x < 40; ++x)
+            right &= in(left, x, y) == (in(old_cuts, x, y) > 0 && in(new_cuts, x, y) == 0 ? 1 : 0);
+    CHECK(right);
+}
+
 static void check_opaque_decide() {
     using op = opaque_op;
     // Backdrop on: a plain window is made layered; one mdplay made stays; one the element made
@@ -2448,6 +2477,7 @@ int main() {
     check_mm_order();
     check_art();
     check_art_kinds();
+    check_dui_cuts();
     check_opaque_decide();
     check_cfg_listeners();
     check_theme_cycle();

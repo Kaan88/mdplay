@@ -49,6 +49,8 @@ bool g_tap_gap = false;
 bool g_tap_has_suffix = false;
 bool g_keep_stream = false;
 bool g_vis_reader_open = false;
+// The window is minimized or hidden with the pane in it (D-261): the stream stays, unread.
+bool g_vis_away = false;
 int g_tap_place = -1;
 size_t g_tap_last_capacity = 0;
 double g_tap_end = -1.0, g_stream_end = -1.0;
@@ -315,7 +317,7 @@ void mdplay_vis_starting() {
         g_tap_seeks = {};
         g_tap_end = g_stream_end = -1;
         if (g_requested < 0) return;
-        if (g_requested == MDP_VIS_BEFORE_DSP && tap_place() == 1) start_capture();
+        if (g_requested == MDP_VIS_BEFORE_DSP && !g_vis_away && tap_place() == 1) start_capture();
         open_stream();
     } catch (...) {
     }
@@ -367,6 +369,8 @@ void mdp_host_vis_prepare(int32_t source) { MDP_TRY
     const auto previous = g_requested;
     g_requested = source;
     if (source != MDP_VIS_BEFORE_DSP) stop_capture();
+    // The pane went while its reader was closed: no close follows to let the stream go.
+    if (source < 0 && !g_vis_reader_open && !g_keep_stream) g_vis.release();
     if (source == MDP_VIS_AFTER_DSP)
         tap_select_after(g_vis_reader_open ? previous : -1, g_keep_stream, [] { g_vis.release(); });
 MDP_CATCH_VOID
@@ -380,6 +384,7 @@ int32_t mdp_host_vis_pcm(float* out, int32_t cap, int32_t source, mdp_vis_pcm* i
     if (!out || cap <= 0) return -1;
     open_stream();
     g_vis_reader_open = g_vis.is_valid();
+    g_vis_away = false;
     double now = -1.0;
     const bool have_clock = g_vis.is_valid() && g_vis->get_absolute_time(now);
     // Both readers use the same playhead. Sampling it again on fallback could cross a
@@ -489,9 +494,12 @@ MDP_CATCH(0)
 
 void mdp_host_vis_close(void) { MDP_TRY
     g_vis_reader_open = false;
-    // Keep the core backlog while a before-DSP pane is away. When it returns, the tap may
-    // only have newly decoded audio at the far end of the output queue.
-    if (!g_keep_stream) {
+    g_vis_away = true;
+    // Keep the core's backlog while the pane is only away (minimized, paused). A new stream is
+    // given nothing but newly decoded audio, which is the whole output buffer behind what plays:
+    // the pane stood still that long after a restore (D-261). Unread, a stream costs no CPU. A
+    // pane out of the layout lets it go, and so does a stop.
+    if (!g_keep_stream && g_requested < 0) {
         if (g_vis.is_valid()) mdplay_timing("mdplay: visualizer stream let go");
         g_vis.release();
     }

@@ -61,6 +61,68 @@ pub(super) struct Chrome {
     pub radius: f32,
 }
 
+/// The keyed colours already worked out, for each key in use (D-263): a frame has few colours, and
+/// taking one off its key is three divisions. Direct-mapped, by the colour.
+#[derive(Default)]
+pub(super) struct KeyCache(Vec<(Key, Slots)>);
+
+/// A drawn colour and the one it is sent as, by slot.
+type Slots = Box<[(u32, u32)]>;
+
+const KEY_SLOTS_LOG2: u32 = 12;
+
+impl KeyCache {
+    fn slots(&mut self, key: &Key) -> &mut [(u32, u32)] {
+        let at = self
+            .0
+            .iter()
+            .position(|(k, _)| k == key)
+            .unwrap_or_else(|| {
+                // The bars', the panes' and the playlist's; an old look's go.
+                if self.0.len() >= 3 {
+                    self.0.remove(0);
+                }
+                self.0
+                    .push((*key, vec![(0, 0); 1 << KEY_SLOTS_LOG2].into_boxed_slice()));
+                self.0.len() - 1
+            });
+        &mut self.0[at].1
+    }
+
+    /// The shared `frost::key_out`, pixel for pixel.
+    fn key_out(&mut self, key: &Key, pixels: &mut [u32], stride: usize, rect: Area) {
+        if stride == 0 {
+            return;
+        }
+        let rows = pixels.len() / stride;
+        let (x0, x1) = (rect.0.min(stride), rect.2.min(stride));
+        let (y0, y1) = (rect.1.min(rows), rect.3.min(rows));
+        if x0 >= x1 {
+            return;
+        }
+        let slots = self.slots(key);
+        let mark = u32::from(frost::MARK) << 24;
+        // A marked pixel is never 0, so an empty slot is no colour's.
+        let mut last = (0, 0);
+        for y in y0..y1 {
+            for px in &mut pixels[y * stride + x0..y * stride + x1] {
+                if *px & 0xff00_0000 != mark {
+                    continue;
+                }
+                if *px != last.0 {
+                    let slot = &mut slots
+                        [(px.wrapping_mul(0x9E37_79B1) >> (32 - KEY_SLOTS_LOG2)) as usize];
+                    if slot.0 != *px {
+                        *slot = (*px, key.apply(*px));
+                    }
+                    last = *slot;
+                }
+                *px = last.1;
+            }
+        }
+    }
+}
+
 impl App {
     /// The window gained or lost the keyboard: the backdrop shows only while it has it, as
     /// Windows' own does.
@@ -181,10 +243,11 @@ impl App {
             .iter()
             .flat_map(|(_, rs)| rs.iter().filter_map(local))
             .collect();
-        key_outside(bars, buf, w, h, &holes);
+        let cache = &mut *self.key_cache.borrow_mut();
+        key_outside(cache, bars, buf, w, h, &holes);
         for (key, rs) in &layers {
             for r in rs.iter().filter_map(local) {
-                frost::key_out(key, buf, w, r);
+                cache.key_out(key, buf, w, r);
             }
         }
         let c = self.frost_corner;
@@ -432,7 +495,14 @@ fn centre_in(r: &Rect, inner: &Rect) -> bool {
 /// Keys with `key` the marked pixels of `buf` (rows of `w`, `h` of them) outside every one of
 /// `holes` (rectangles of `buf`): the rest of the area is cut into bands at the holes' edges, and
 /// each band's spans between them keyed.
-fn key_outside(key: &Key, buf: &mut [u32], w: usize, h: usize, holes: &[Area]) {
+fn key_outside(
+    cache: &mut KeyCache,
+    key: &Key,
+    buf: &mut [u32],
+    w: usize,
+    h: usize,
+    holes: &[Area],
+) {
     let mut ys: Vec<usize> = vec![0, h];
     for r in holes {
         ys.extend([r.1.min(h), r.3.min(h)]);
@@ -450,12 +520,12 @@ fn key_outside(key: &Key, buf: &mut [u32], w: usize, h: usize, holes: &[Area]) {
         let mut x = 0;
         for (a, b) in spans {
             if a > x {
-                frost::key_out(key, buf, w, (x, y0, a, y1));
+                cache.key_out(key, buf, w, (x, y0, a, y1));
             }
             x = x.max(b);
         }
         if x < w {
-            frost::key_out(key, buf, w, (x, y0, w, y1));
+            cache.key_out(key, buf, w, (x, y0, w, y1));
         }
     }
 }

@@ -631,13 +631,22 @@ fn a_frame_of_the_spectrum_alone_paints_its_pane_and_nothing_else() {
     assert_ne!(a.bmp.pixels, inside_before, "the bars were drawn");
     assert!(a.next_frame().is_some(), "and the next one asked for");
 
-    // With a menu open the frame is the whole window's.
+    // With a menu open away from the pane the frame is still the pane's (D-263).
     let l = a.geom();
     a.mouse_down(l.menu.cx() as i32, l.menu.cy() as i32);
     a.mouse_up(l.menu.cx() as i32, l.menu.cy() as i32);
     a.paint();
+    let r = a.vis_rect().expect("still shown");
+    let menu = a.popup_cuts();
+    assert!(!menu.is_empty(), "the menu is open");
+    let over = menu.iter().any(|c| c.bottom() > r.y && c.right() > r.x);
+    assert!(!over, "and hangs clear of the pane");
     frame(&mut a, spectrum::FRAME_MS);
-    assert!(a.dirty, "a popup is open: everything is drawn");
+    assert!(!a.dirty, "a popup elsewhere: only the pane is asked for");
+    assert!(a.vis_dirty_px().is_some());
+    // One over it is drawn over it again, and not the window.
+    a.moving.drawn = None;
+    assert!(a.covered(r), "a popup with no place yet may be anywhere");
     assert_eq!(a.vis_dirty_px(), None);
 }
 
@@ -775,8 +784,146 @@ fn anything_else_moving_or_over_the_pane_makes_the_frame_the_whole_windows() {
         set(&mut a);
         a.dirty = false;
         frame(&mut a, spectrum::FRAME_MS);
-        assert!(a.dirty, "{what}: the whole window is painted");
+        assert!(a.dirty || a.moving.step, "{what}: not the pane alone");
+        assert_eq!(a.vis_dirty_px(), None, "{what}");
+        if what != "a divider under the pointer" {
+            assert!(a.dirty, "{what}: the whole window is painted");
+        }
     }
+}
+
+/// What the window shows: the parts sent, laid over each other as they come (D-263).
+struct Screen(Vec<u8>);
+
+impl Screen {
+    fn send(&mut self, a: &mut App) -> usize {
+        let parts = a.changed_px();
+        let w = a.bmp.width as usize;
+        self.0.resize(a.bmp.pixels.len(), 0);
+        for [x, y, pw, ph] in &parts {
+            for r in *y as usize..(y + ph) as usize {
+                let at = (r * w + *x as usize) * 4..(r * w + (x + pw) as usize) * 4;
+                self.0[at.clone()].copy_from_slice(&a.bmp.pixels[at]);
+            }
+        }
+        parts.iter().map(|p| (p[2] * p[3]) as usize).sum()
+    }
+}
+
+#[test]
+fn frames_of_the_moving_parts_alone_add_up_to_the_whole_window_painted() {
+    use crate::spectrum::settings::Mode;
+    use mdshared_ui::appearance::Scheme;
+    fn press(a: &mut App, r: Rect) {
+        let (x, y) = (r.cx() as i32, r.cy() as i32);
+        a.mouse_move(x, y, false);
+        a.mouse_down(x, y);
+        a.mouse_up(x, y);
+    }
+    let acts: [(&str, Setup); 7] = [
+        ("nothing", |_| {}),
+        ("a button under the pointer", |a| {
+            let b = a.geom().buttons[1];
+            a.mouse_move(b.cx() as i32, b.cy() as i32, false);
+        }),
+        ("another one", |a| {
+            let b = a.geom().buttons[3];
+            a.mouse_move(b.cx() as i32, b.cy() as i32, false);
+        }),
+        ("the playlist under it", |a| {
+            let r = a.playlist_rect().expect("a playlist");
+            a.mouse_move(r.cx() as i32, r.cy() as i32, false);
+        }),
+        ("a menu opened", |a| {
+            let r = a.geom().order;
+            press(a, r);
+        }),
+        ("closed", |a| {
+            a.key_down(0x1B, Mods::default());
+        }),
+        ("a divider under it", |a| {
+            let area = a.main_rect();
+            let s = a.lay.solve(area).splitters().into_iter().next();
+            let r = s.expect("a divider").rect;
+            a.mouse_move(r.cx() as i32, r.cy() as i32, false);
+        }),
+    ];
+    let mut steps = 0;
+    // A whole paint has the seek bar and its times on by up to their next step (D-043): on a track
+    // this long the bar stands still and the times alone are left out, on a short one its row.
+    const STILL: f64 = 1.0e7;
+    for (depth, frosted, mode, every, length) in [
+        (Depth::Tones, false, Mode::Bars, 1, STILL),
+        (Depth::Tones, false, Mode::Bars, 1, 180.0),
+        (Depth::TonesShadows, false, Mode::Spectrogram, 4, STILL),
+        (Depth::Cards, true, Mode::Bars, 1, STILL),
+        (Depth::Cards, true, Mode::Bars, 1, 180.0),
+        (Depth::Cards, true, Mode::Spectrogram, 4, STILL),
+    ] {
+        let mut a = styled(depth, Scheme::Dark, 1.25, frosted);
+        fake::play(10.0, length, false);
+        a.refresh();
+        a.moving.in_tests = true;
+        a.apply_look();
+        a.look.vis.mode = mode;
+        a.apply_vis_look();
+        a.set_frame_period(std::time::Duration::from_secs_f64(1.0 / 144.0));
+        a.paint();
+        let mut screen = Screen(Vec::new());
+        screen.send(&mut a);
+        for (what, act) in &acts {
+            act(&mut a);
+            for n in 0..60 {
+                if n > 0 {
+                    frame(&mut a, 7);
+                }
+                let step = !a.dirty && a.moving.step;
+                steps += usize::from(step);
+                a.paint_if_needed();
+                screen.send(&mut a);
+                let at = format!("{depth:?} {mode:?} frosted {frosted}, {what}, frame {n}, {step}");
+                assert!(
+                    screen.0 == a.bmp.pixels,
+                    "{at}: not all that changed was sent"
+                );
+                if n % every == 0 {
+                    let areas = (a.frost.areas.clone(), a.frost_panes.clone());
+                    a.dirty = true;
+                    a.paint();
+                    assert!(
+                        areas == (a.frost.areas.clone(), a.frost_panes.clone()),
+                        "{at}"
+                    );
+                    let w = a.bmp.width as usize;
+                    let lay = a.geom();
+                    let ahead = if length == STILL {
+                        vec![lay.time_l, lay.time_r]
+                    } else {
+                        vec![a.seek_row().expect("the seek row")]
+                    };
+                    let differ: Vec<_> = (0..screen.0.len() / 4)
+                        .filter(|i| screen.0[i * 4..i * 4 + 4] != a.bmp.pixels[i * 4..i * 4 + 4])
+                        .map(|i| (i % w, i / w))
+                        .filter(|(x, y)| {
+                            let (x, y) = (*x as f32 / 1.25, *y as f32 / 1.25);
+                            !ahead.iter().any(|r| r.inset(-1.0).contains(x, y))
+                        })
+                        .collect();
+                    assert!(
+                        differ.is_empty(),
+                        "{at}: {} pixels differ, x {:?} to {:?}, y {:?} to {:?}",
+                        differ.len(),
+                        differ.iter().map(|p| p.0).min(),
+                        differ.iter().map(|p| p.0).max(),
+                        differ.first(),
+                        differ.last()
+                    );
+                    screen.send(&mut a);
+                }
+            }
+        }
+    }
+    assert!(steps > 100, "the frames were of the parts alone: {steps}");
 }
 
 #[test]
@@ -954,7 +1101,12 @@ fn one_bar_moving_repaints_its_own_column_between_its_old_and_new_top() {
     );
     // The loudness figures refreshed: the column too.
     let col = view::changed(r, &s, &before, &before, true).expect("the column");
-    assert_eq!(col, g.col);
+    // A cap at full level stands 2 px above the column's area.
+    assert!(col.y <= g.col.y - 2.0 && col.y >= r.y, "{col:?}");
+    assert_eq!(
+        (col.x, col.w, col.bottom()),
+        (g.col.x, g.col.w, g.col.bottom())
+    );
 }
 
 #[test]
@@ -1213,4 +1365,141 @@ fn partial_visualizer_paint_uses_neutral_shadow_scale() {
     shadow.set(0.0);
     a.paint_with_shadows(&shadow);
     assert_eq!(mdshared_ui::gfx::shadow_scale(), 1.0);
+}
+
+/// What a frame costs at the owner's window (2479x1271, Acrylic over the whole window): the
+/// spectrum's pane alone against the whole window, each with its keying and its copy.
+///
+/// `cargo test --release frame_costs -- --ignored --nocapture --test-threads=1`
+#[test]
+#[ignore = "a timing benchmark; run it alone, in release"]
+fn frame_costs_at_a_large_frosted_window() {
+    use crate::spectrum::settings::Mode;
+    use std::time::Instant;
+    struct Yes;
+    impl mdshared_ui::frost::System for Yes {
+        fn available(&mut self) -> bool {
+            true
+        }
+        fn set(&mut self, _: mdshared_app::backdrop::Backdrop) -> bool {
+            true
+        }
+    }
+    for mode in [Mode::Bars, Mode::Spectrogram] {
+        let mut lay = playing(spectrum_layout()).lay.clone();
+        if let Some(l) = Layout::parse(
+            "(mdplay-layout 1 (split h 0.1984 150 0.8016 240 (split v 0.729 100 0.271 100 \
+             (slot now-playing) (slot album-art)) (split v 0.82 120 0.18 60 (slot playlist) \
+             (slot spectrum))))",
+        ) {
+            lay = l;
+        }
+        fake::with(|h| {
+            h.pl = (1..=300)
+                .map(|i| format!("{i}. Artist - Track {i}"))
+                .collect();
+            h.pl_selected = vec![false; 300];
+        });
+        let mut a = App::new(1.0, 2479, 1271);
+        a.set_layout(lay);
+        a.look.backdrop = mdshared_app::backdrop::Backdrop::Acrylic;
+        a.look.reach = Reach::Window;
+        a.look.pane_frost = 35;
+        a.look.playlist_frost = 35;
+        a.look.vis.mode = mode;
+        a.apply_look();
+        a.apply_vis_look();
+        a.set_focused(true);
+        a.sync_frost(&mut Yes);
+        a.refresh();
+        a.set_frame_period(std::time::Duration::from_secs_f64(1.0 / 144.0));
+        loud();
+        a.paint();
+        for _ in 0..1500 {
+            frame(&mut a, 7);
+            a.paint_if_needed();
+        }
+        let sent = |a: &App, paint: [usize; 4]| {
+            let mut n = 0u64;
+            for s in a.frost_sends() {
+                let c = (
+                    s.0.max(paint[0]),
+                    s.1.max(paint[1]),
+                    s.2.min(paint[2]),
+                    s.3.min(paint[3]),
+                );
+                if c.0 >= c.2 || c.1 >= c.3 {
+                    continue;
+                }
+                let w = a.bitmap().width as usize;
+                let mut buf: Vec<u32> = (c.1..c.3)
+                    .flat_map(|y| {
+                        a.bitmap().pixels[(y * w + c.0) * 4..(y * w + c.2) * 4]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|p| u32::from_le_bytes(*p))
+                    })
+                    .collect();
+                a.key_sent(c, &mut buf);
+                n += buf.len() as u64;
+            }
+            n
+        };
+        let mut rows: [Vec<f64>; 7] = Default::default();
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for _ in 0..200 {
+            let t = Instant::now();
+            frame(&mut a, 7);
+            rows[0].push(ms(t));
+            let d = a.vis_dirty_px();
+            let t = Instant::now();
+            a.paint_if_needed();
+            rows[1].push(ms(t));
+            if let Some([x, y, w, h]) = d {
+                let t = Instant::now();
+                sent(&a, [x, y, x + w, y + h].map(|v| v as usize));
+                rows[2].push(ms(t));
+            }
+            let t = Instant::now();
+            a.paint();
+            rows[3].push(ms(t));
+            // What goes to the window after it (D-263): the tiles compared, those that differ keyed.
+            let t = Instant::now();
+            let parts = a.changed_px();
+            rows[5].push(ms(t));
+            let t = Instant::now();
+            for [x, y, w, h] in parts {
+                sent(&a, [x, y, x + w, y + h].map(|v| v as usize));
+            }
+            rows[6].push(ms(t));
+        }
+        for _ in 0..30 {
+            let t = Instant::now();
+            sent(&a, [0, 0, 2479, 1271]);
+            rows[4].push(ms(t));
+        }
+        for (name, v) in [
+            "step",
+            "pane paint",
+            "pane key",
+            "whole paint",
+            "whole key",
+            "whole compared",
+            "what differs keyed",
+        ]
+        .iter()
+        .zip(&mut rows)
+        {
+            v.sort_by(f64::total_cmp);
+            if !v.is_empty() {
+                println!(
+                    "{mode:?} {name}: median {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+                    v[v.len() / 2],
+                    v[v.len() * 95 / 100],
+                    v[v.len() - 1]
+                );
+            }
+        }
+    }
 }
