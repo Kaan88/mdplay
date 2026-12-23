@@ -241,7 +241,7 @@ Kept as a record of what was dropped, not to be built:
 
 ### 12. 1.3.0: ListenBrainz, ratings, columns
 - [ ] ListenBrainz pane (D-271.2): profile (recent, top artists, albums and tracks, stats) and info on
-      the playing artist, album or track, whose source for biographies is still to be chosen; a love button through foo_scrobbler's commands when it is installed
+      the playing artist, album or track, with the artist's biography from Wikipedia (D-271.3); a love button through foo_scrobbler's commands when it is installed
 - [ ] The rating column of Phase 3, through the Playback Statistics component
 - [ ] A column editor
 

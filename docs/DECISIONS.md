@@ -5534,3 +5534,14 @@ whose API has recent listens, top artists, releases and recordings, statistics a
 - **Biographies are open**: none were found in the parts of ListenBrainz's API that were read.
 
 Would overturn it: Last.fm opening its API again, or the owner taking a Pro account.
+
+## D-271.3. Artist biographies come from Wikipedia
+
+**2026-12-24.** Settles what D-271.2 left open: the owner wants biographies kept. They come from
+Wikipedia, with a switch of its own, off by default (D-270). The article is to be found through the
+artist's MusicBrainz entry rather than by a name search, so that a band is not mistaken for something
+else of the same name; with no such link, no biography is shown. The text names its source and links to it.
+
+Not verified: how many artists have that link. To be checked before it is built.
+
+Would overturn it: too few artists having one.
