@@ -23,7 +23,8 @@ doing everything else, so its stock behaviour and every installed component come
 
 - Not a player: no audio engine, decoder, library database or playlist storage (D-001, D-008).
   The first mdplay was one; it is in `archive/standalone/`.
-- Not networked: nothing leaves the machine from mdplay itself.
+- Not online unless asked: lyrics, artwork and Last.fm lookups each have a switch, off by default
+  (D-270). Scrobbling is a separate component's (D-271).
 - Not a place for code another app could use: that goes to markdown-shared-rs first (D-012).
 - Not a copy of foobar2000's stock elements: they are hosted, not rewritten (Phase 4).
 
@@ -223,3 +224,29 @@ Kept as a record of what was dropped, not to be built:
 - [x] The repository made public (D-259)
 - [x] The owner's layout has no foo_webview2 panel left: mdplay's own panes, OpenLyrics and the
       hosted elements cover it. foo_webview2 can still be hosted (D-041)
+
+### 10. 1.2.0: lyrics and artwork (D-270)
+- [ ] Online access: one switch per service, all off by default; lookups off the main thread, cancelled
+      on a track change, never on the launch path
+- [ ] Lyrics element: foobar2000's lyrics folder first, then tags, then LRCLIB matched on artist, title
+      and length. Synced lines scroll over the dimmed cover with the current one marked; plain text;
+      an offset; a search for another version; "Save to lyrics folder"
+- [ ] Artwork: the track's own covers first, then Deezer, iTunes, MusicBrainz, TheAudioDB and Last.fm.
+      Artist and album must both match, in any script; the largest size; duplicates dropped; a
+      slideshow with artist pictures
+- [ ] Downloads in a size-capped folder under Windows' temp folder; "Save to album folder"
+- [ ] The "Show backdrop" fix held for 1.1.1 goes out here
+
+### 11. The scrobbler, a component of its own (D-271)
+- [ ] Last.fm, Libre.fm and ListenBrainz: now playing, scrobbles, love, filters, a queue per service
+      that survives a restart
+
+### 12. 1.3.0: Last.fm, ratings, columns
+- [ ] Last.fm pane: profile (recent, top artists, albums and tracks, stats) and info on the playing
+      artist, album or track; the scrobbler's status and a love button when it is installed
+- [ ] The rating column of Phase 3, through the Playback Statistics component
+- [ ] A column editor
+
+### 13. 1.3.1: what is left
+- [ ] The F2, grouping and drag edge cases in `docs/STATE.md`
+- [ ] One Wine check of everything since 1.0.0, last

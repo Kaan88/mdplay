@@ -113,8 +113,9 @@ WebView2, dragging between programs, memory and idle CPU.
 
 ## Open items
 
-- Run 1.1.0 under Wine. See-through ReFacets, Console and the waveform minibar kept their place, veil and
-  menu shadow in the off-screen testbed at a simulated 150% and back at 100%; a real 150% screen is open.
+- Next: lyrics and artwork for 1.2.0, and the scrobbler beside it (PLAN phases 10 to 13, D-270, D-271).
+  The "Show backdrop" fix after 1.1.0 goes out with 1.2.0. Wine is checked once, after phase 13.
+- See-through panels held at a simulated 150% and back; a real 150% screen is open.
 - Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that
   claims them by file extension. The usual web schemes are blocked (D-021.6).
 - f32 rounding can hide the clamp warning for `24000.0001`. A preset over 4 KiB cannot be saved.

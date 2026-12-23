@@ -38,8 +38,9 @@ with its own audio engine, replaced by the component.
   playlists, title formatting, Preferences, keyboard shortcuts and every other component.
   mdplay asks it through the shim's C ABI and draws the answer.
 - **No audio engine of its own**, no decoder, no library database, no playlist storage.
-- **No network use of its own.** Nothing leaves the machine from mdplay. (Components it will host
-  later, such as a WebView panel, bring their own; that is theirs.)
+- **Online only where the owner turns it on** (D-270). Lyrics, artwork and Last.fm lookups each have a
+  switch, off by default; with them off nothing leaves the machine from mdplay. No key, token or
+  account name goes into the repository, a log or a test. (Hosted components bring their own.)
 - Light, before anything else. It lives inside foobar2000's process and its main thread, so what
   it costs at rest is paid by every foobar2000 start and every minute it is open: no CPU at idle.
 - Wine-friendly: plain Win32 and GDI blits of a software-painted bitmap. No Direct2D,

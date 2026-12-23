@@ -5483,3 +5483,31 @@ Not verified: an element that is layered in its own way, live; Wine; 150% scalin
 
 Would overturn it: panels that are hard to read on common backdrops, or a component that draws wrongly
 in a window with a constant alpha.
+
+## D-270. mdplay may go online, one switch per service, off by default
+
+**2026-12-24.** Replaces the "no network use of its own" part of the first decisions and of
+`docs/PLAN.md`. The owner wants lyrics, artwork and Last.fm in mdplay in place of the pages they ran
+in foo_webview2, and those need lookups.
+
+- **Off by default, a switch for each service.** With all of them off, nothing leaves the machine.
+- **What is sent** is the artist, album, title and length being looked up, and for Last.fm the user name.
+- **Never on the launch path, never on the main thread.** A lookup is cancelled when its track is gone.
+- **Local first**: the lyrics folder, tags and the track's own art are read before anything is asked.
+- **Downloads live under Windows' temp folder**, with a size cap (the owner's choice). Windows may
+  clear it, and then they are fetched again. Music folders are written only by an explicit command.
+- **Keys and tokens** are entered in the settings and never reach the repository, a log or a test.
+  Tests talk to a local server.
+- **New dependency: `serde_json`**, at the toolkit's version, for the replies. It adds `itoa` and
+  `zmij` to the lock. Its cost in the DLL is to be measured before it is kept.
+
+Would overturn it: a cost at idle or at startup that the switches do not remove.
+
+## D-271. Scrobbling is a separate component
+
+**2026-12-24.** The owner finds foo_scrobble (last released in September 2022) unreliable and wants
+Last.fm, Libre.fm and ListenBrainz. It is a component of its own rather than part of mdplay, so that
+it works under any user interface and mdplay stays a user interface. mdplay shows its status and a love
+button when it is installed.
+
+Would overturn it: the two needing so much of each other that a separate build only gets in the way.
