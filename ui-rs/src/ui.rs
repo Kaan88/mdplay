@@ -4456,7 +4456,7 @@ fn paint_np(
     }
 }
 
-fn transport_icon(p: &mut Painter, i: usize, cx: f32, cy: f32, c: Rgb) {
+pub(crate) fn transport_icon(p: &mut Painter, i: usize, cx: f32, cy: f32, c: Rgb) {
     match i {
         0 => p.rbox(Rect::new(cx - 5.0, cy - 5.0, 10.0, 10.0), 1.5, c),
         1 => p.polygon(

@@ -1980,6 +1980,27 @@ foobar2000's `hide` and `activate` go through the same window routing.
 Windows 11 may keep an icon it accepted in the taskbar's overflow (`^`), out of sight. The window
 is still never lost: starting foobar2000 again calls `activate`, which brings it back.
 
+## The taskbar preview's buttons
+
+Previous, Play or Pause, and Next under the window's taskbar preview (D-264). `thumbbar.rs` is the
+generic part: `ITaskbarList3` by hand, the icons, and `ThumbBar`, which gives the shell only a
+change. It names nothing of mdplay's and is meant for the toolkit. `win/thumb_buttons.rs` is
+mdplay's part: the ids and commands of the notification area icon's menu, and the toolbar's glyphs
+(`transport_icon`) drawn white for a dark taskbar and near black for a light one
+(`SystemUsesLightTheme`), or in the contrast theme's text colour, at the small icon's size for the
+window's DPI.
+
+Nothing is made until Explorer sends the registered `TaskbarButtonCreated`. It does so for each
+taskbar button it makes, so the buttons are added again each time it comes. The add is always
+followed by an update, because Windows answers `S_OK` to an add it ignores. After that
+`sync_window` compares the play state and the pictures' size and colour with what was last asked,
+and posts `WM_THUMBS` on a difference. The shell's calls let sent messages in while they wait, so
+they run from that posted message with the app not borrowed, one at a time; a change that arrives
+during one is given after it.
+
+A click is `WM_COMMAND` with `THBN_CLICKED`, and reads the play state when it comes. Where COM or
+the taskbar refuses, nothing more is tried until another `TaskbarButtonCreated`.
+
 ## Placement
 
 Saved to a `cfg_string` as `left,top,right,bottom,maximized` in **screen** coordinates (converted

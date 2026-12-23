@@ -11,6 +11,10 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ## Unreleased
 
+### Added
+
+- Previous, Play/Pause and Next buttons under the window's preview on the Windows taskbar.
+
 ### Changed
 
 - JPEG covers are decoded by a newer version of the decoder. Pixels can differ very slightly, and an
