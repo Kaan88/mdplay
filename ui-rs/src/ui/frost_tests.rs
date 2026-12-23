@@ -1352,3 +1352,75 @@ fn dropdown_opacity_progresses_on_each_display_frame_over_acrylic() {
     }
     assert!(mismatches.is_empty(), "{mismatches:?}");
 }
+
+/// The layout menu's "Show backdrop" for a pane: whether it is there, enabled and checked.
+fn backdrop_item(a: &App, element: &str) -> Option<(bool, bool)> {
+    a.build_edit_menu(element)
+        .nodes
+        .iter()
+        .find(|n| n.label == "Show backdrop")
+        .map(|n| (n.enabled, n.checked))
+}
+
+#[test]
+fn each_hosted_pane_shows_the_backdrop_or_not_as_its_menu_says() {
+    let mut a = with_minibar(|l| {
+        l.backdrop = Backdrop::Acrylic;
+        l.reach = Reach::Window;
+    });
+    let (bar, peak) = (dui::slot_id(MINIBAR), dui::slot_id(PEAK_METER));
+    assert_eq!(window_alphas(), [219], "the minibar alone by itself");
+    assert_eq!(backdrop_item(&a, &bar), Some((true, true)));
+    assert_eq!(backdrop_item(&a, &peak), Some((true, false)));
+    assert_eq!(backdrop_item(&a, "playlist"), None, "mdplay's own panes");
+    let first = a.lay.to_text();
+
+    a.edit_command(&peak, edit::CMD_BACKDROP);
+    settle(&mut a);
+    assert_eq!(window_alphas(), [219]);
+    assert_eq!(a.glass.len(), 2);
+    assert_eq!(backdrop_item(&a, &peak), Some((true, true)));
+    let r = a.lay.element_rect(a.main_rect(), &peak).unwrap();
+    let [x, y, w, h] = dui::to_px(r, a.scale);
+    let mid = ((x + w / 2) as usize, (y + h / 2) as usize);
+    assert_eq!(sent_at(&a, mid.0, mid.1), 0, "no second veil under it");
+
+    a.edit_command(&bar, edit::CMD_BACKDROP);
+    settle(&mut a);
+    assert_eq!(window_alphas(), [255]);
+    assert_eq!(backdrop_item(&a, &bar), Some((true, false)));
+    let (at, _) = minibar_px(&a);
+    assert_eq!(sent_at(&a, at.0, at.1) >> 24, 255);
+    // Kept with the layout.
+    let kept = Layout::parse(&a.lay.to_text()).unwrap();
+    assert_eq!(kept.backdrop_of(&bar), Some(false));
+    assert_eq!(kept.backdrop_of(&peak), Some(true));
+
+    // Undone, and chosen back to the default: nothing of it is left in the layout.
+    a.edit_undo();
+    settle(&mut a);
+    assert_eq!(window_alphas(), [219]);
+    a.edit_command(&peak, edit::CMD_BACKDROP);
+    settle(&mut a);
+    assert_eq!(window_alphas(), [255]);
+    assert_eq!(a.lay.to_text(), first);
+}
+
+#[test]
+fn show_backdrop_is_greyed_where_no_backdrop_reaches_the_panes() {
+    for (backdrop, reach, enabled) in [
+        (Backdrop::Acrylic, Reach::Window, true),
+        (Backdrop::Acrylic, Reach::Bars, false),
+        (Backdrop::Off, Reach::Window, false),
+    ] {
+        let a = with_minibar(|l| {
+            l.backdrop = backdrop;
+            l.reach = reach;
+        });
+        assert_eq!(
+            backdrop_item(&a, &dui::slot_id(MINIBAR)),
+            Some((enabled, true)),
+            "{backdrop:?} {reach:?}"
+        );
+    }
+}

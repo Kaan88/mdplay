@@ -105,3 +105,33 @@ fn another_key_for_the_backdrop_sends_everything() {
     assert_eq!(s.changed(&frame(), keyed.clone()), [[0, 0, 300, 100]]);
     assert!(s.changed(&frame(), keyed).is_empty());
 }
+
+#[test]
+fn a_popups_cut_that_moves_sends_only_the_cuts() {
+    let mut s = Sent::default();
+    let with = |cuts: &[PxRect]| Keying {
+        cuts: cuts.to_vec(),
+        ..Default::default()
+    };
+    s.painted();
+    s.changed(&frame(), with(&[]));
+    // Unfolding: what it covered and what it covers now, and nothing else of the window.
+    s.painted();
+    assert_eq!(
+        s.changed(&frame(), with(&[[10, 10, 50, 20]])),
+        [[10, 10, 50, 20]]
+    );
+    s.painted();
+    assert_eq!(
+        s.changed(&frame(), with(&[[10, 10, 50, 40]])),
+        [[10, 10, 50, 20], [10, 10, 50, 40]]
+    );
+    s.painted();
+    assert!(s.changed(&frame(), with(&[[10, 10, 50, 40]])).is_empty());
+    // Gone, and one that reaches past the window's edges.
+    s.painted();
+    assert_eq!(
+        s.changed(&frame(), with(&[[-5, 90, 20, 30], [400, 0, 9, 9]])),
+        [[10, 10, 50, 40], [0, 90, 15, 10]]
+    );
+}

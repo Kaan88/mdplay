@@ -5390,6 +5390,8 @@ on the owner's screen), 150% scaling with the element live, Wine.
 Would overturn it: a wish for the same in other elements (an opt-in in the element's menu instead of
 the list), or a way to key a colour that keeps the mouse.
 
+Replaced by D-268 (the fixed list alone; how it is drawn stands).
+
 ## D-266. A popup over a hosted element redraws only what it uncovers
 
 **2026-12-23.** Refines D-039, D-057 and D-064. mdplay's popups are cut out of the hosted elements they
@@ -5435,3 +5437,27 @@ them a step apart. Not verified: by eye on a real desktop, a real pointer, 150% 
 Wine.
 
 Would overturn it: a visible step between the two, or an element that keeps itself on top.
+
+## D-268. "Show backdrop" in the layout menu, for each hosted element
+
+**2026-12-23.** Replaces D-265's fixed list. The owner asked whether every native panel could show the
+whole-window backdrop as the waveform minibar does, and chose a choice per panel over all of them at
+once.
+
+- **Where.** The layout menu of a hosted element's pane (Layout Editing Mode, right click) has "Show
+  backdrop", checked while it is on. It is greyed, keeping its check, where no backdrop reaches the
+  panes (Backdrop Off, or on the bars or the side). mdplay's own panes do not have it: the Look sets
+  them.
+- **The default is as before**: on for the waveform minibar, off for everything else. Text fades with
+  its background, so an element made of text is the owner's to choose.
+- **Saved in the layout**, as `(backdrop id on|off ...)`, only where the choice is not the default. So
+  it is undone by Undo, goes with a saved layout or a layout file, and goes when its pane is removed.
+  1.0.0 passes over an option it does not know (D-080) and draws the element opaque; when it writes
+  the layout again the choice is lost, nothing else.
+- **Not in the Look**: a preset is an appearance for any layout, and would name elements the layout does
+  not hold.
+
+Not verified: elements other than the minibar with a real backdrop, by eye.
+
+Would overturn it: an element that draws wrongly at a constant alpha under 255, or a wish to set it
+without entering Layout Editing Mode.

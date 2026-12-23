@@ -39,6 +39,8 @@ pub const CMD_PASTE_TAB: u32 = 0x14;
 /// Names the tab holding the pane (D-103), or gives it mdplay's name back.
 pub const CMD_RENAME_TAB: u32 = 0x15;
 pub const CMD_TAB_DEFAULT_NAME: u32 = 0x16;
+/// Lets the window's backdrop through a hosted element, or not (D-268).
+pub const CMD_BACKDROP: u32 = 0x17;
 /// The playlist's "Group by" item `k` of `Grouping::ALL` is `CMD_GROUP + k` (D-058).
 pub const CMD_GROUP: u32 = 0x40;
 /// The playlist's "Hide tabs with one playlist" (D-132).
@@ -401,6 +403,11 @@ impl App {
                     self.apply_edit(|l| l.set_tab_name_at(&path, i, None));
                 }
             }
+            CMD_BACKDROP => {
+                let on = !dui::takes_glass(&self.lay, element);
+                let choice = (on != dui::glass_default(element)).then_some(on);
+                self.apply_edit(|l| l.set_backdrop(element, choice));
+            }
             CMD_PASTE_LEFT | CMD_PASTE_RIGHT | CMD_PASTE_ABOVE | CMD_PASTE_BELOW
             | CMD_PASTE_TAB => {
                 let Some(clip) = self.clipboard.clone() else {
@@ -613,6 +620,18 @@ impl App {
         // The pane's own settings (D-076): before the history.
         let at = nodes.len() - 4;
         nodes.splice(at..at, self.pane_menu_nodes(element));
+        // A hosted element's: only the backdrop over the whole window reaches the panes (D-268).
+        if dui::guid_of(element).is_some() {
+            let reaches = self.look.reach == Reach::Window
+                && self.look.backdrop != mdshared_app::backdrop::Backdrop::Off;
+            nodes.insert(
+                at,
+                MenuNode {
+                    checked: dui::takes_glass(&self.lay, element),
+                    ..cmd("Show backdrop", "", reaches, CMD_BACKDROP, true)
+                },
+            );
+        }
         // A pane that is a tab's whole content can be split inside the tab (D-100), and a pane
         // in a tab names the tab (D-103).
         let mut tab_rows = Vec::new();

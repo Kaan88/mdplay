@@ -29,6 +29,24 @@ struct Keying {
     cuts: Vec<PxRect>,
 }
 
+impl Keying {
+    /// Moves on to `to`. None when it keys the whole window anew; else the rectangles that alone
+    /// are keyed another way: a popup's cut that came, went or grew, as a menu unfolding over the
+    /// glass does at each frame.
+    fn step(&mut self, mut to: Keying) -> Option<Vec<PxRect>> {
+        let cuts = std::mem::take(&mut self.cuts);
+        let now = std::mem::take(&mut to.cuts);
+        let same = *self == to;
+        *self = to;
+        let moved = (cuts.iter().filter(|c| !now.contains(c)))
+            .chain(now.iter().filter(|c| !cuts.contains(c)))
+            .copied()
+            .collect();
+        self.cuts = now;
+        same.then_some(moved)
+    }
+}
+
 /// The last frame sent, as its tiles' sums, and what was painted since.
 #[derive(Default)]
 pub(super) struct Sent {
@@ -61,11 +79,11 @@ impl Sent {
             return Vec::new();
         }
         let (cols, rows) = (w.div_ceil(TILE_W), h.div_ceil(TILE_H));
-        let all = self.size != (w, h) || self.keying != keying;
+        let moved = self.keying.step(keying);
+        let all = self.size != (w, h) || moved.is_none();
         if all {
             self.size = (w, h);
             self.sums = vec![0; cols * rows];
-            self.keying = keying;
         }
         let mut out = Vec::new();
         // Two parts can lie in one tile: each is compared with what was sent before them all.
@@ -84,6 +102,13 @@ impl Sent {
         }
         if all {
             return vec![[0, 0, w as i32, h as i32]];
+        }
+        for [x, y, cw, ch] in moved.into_iter().flatten() {
+            let (x0, y0) = (x.max(0), y.max(0));
+            let (x1, y1) = ((x + cw).min(w as i32), (y + ch).min(h as i32));
+            if x0 < x1 && y0 < y1 {
+                out.push([x0, y0, x1 - x0, y1 - y0]);
+            }
         }
         if out.len() > MOST {
             let x0 = out.iter().map(|r| r[0]).min().unwrap_or(0);

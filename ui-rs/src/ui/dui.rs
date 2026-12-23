@@ -9,7 +9,7 @@
 //! changed, so a frame that moves nothing costs no call.
 
 use crate::host::{self, DuiElement, DuiMade, DuiTheme, PxRect};
-use crate::layout::{Node, Solved, SolvedKind, Tab, edit::instance_of};
+use crate::layout::{Layout, Node, Solved, SolvedKind, Tab, edit::instance_of};
 use mdshared_ui::gfx::{Rect, Rgb};
 
 /// What a hosted slot's id starts with; the rest is the element's GUID text.
@@ -34,8 +34,9 @@ pub fn hosted(element: &str) -> Option<(&str, u32)> {
         .map(|g| (g, n))
 }
 
-/// The elements that show the whole-window backdrop through them (D-265), by GUID: ones that are a
-/// picture on a plain background, not text. Every other element stays opaque (D-057).
+/// The elements that show the whole-window backdrop through them unless the owner says otherwise
+/// (D-265), by GUID: ones that are a picture on a plain background, not text. Every other element
+/// is opaque (D-057) until its menu's "Show backdrop" is chosen (D-268).
 const GLASS: [&str; 1] = [
     // foo_wave_minibar_mod, "Waveform minibar (mod)".
     "22163e17-cef9-40fb-a546-149473f649d0",
@@ -45,9 +46,18 @@ const GLASS: [&str; 1] = [
 /// and stays at half its contrast or more whatever the Look says.
 const GLASS_FLOOR: u8 = 128;
 
-/// Whether a hosted slot's element is one that shows the whole-window backdrop.
-pub fn takes_glass(element: &str) -> bool {
+/// Whether a hosted slot's element shows the whole-window backdrop when nothing was chosen for it.
+pub fn glass_default(element: &str) -> bool {
     guid_of(element).is_some_and(|g| GLASS.contains(&g))
+}
+
+/// Whether a hosted slot of `lay` shows the whole-window backdrop: as chosen (D-268), else its
+/// default.
+pub fn takes_glass(lay: &Layout, element: &str) -> bool {
+    guid_of(element).is_some()
+        && lay
+            .backdrop_of(element)
+            .unwrap_or_else(|| glass_default(element))
 }
 
 /// A hosted element the backdrop shows through in the frame last drawn (D-265).
@@ -446,10 +456,10 @@ impl Hosted {
     }
 
     /// Where the windows of the see-through elements stand that are showing.
-    fn glass_places(&self) -> Vec<(String, PxRect)> {
+    fn glass_places(&self, lay: &Layout) -> Vec<(String, PxRect)> {
         self.live
             .iter()
-            .filter(|c| takes_glass(&c.element))
+            .filter(|c| takes_glass(lay, &c.element))
             .filter_map(|c| Some((c.element.clone(), self.shown_at(&c.element)?)))
             .collect()
     }
@@ -559,7 +569,8 @@ impl super::App {
         let scale = self.scale;
         let inset_px = self.hosted_inset_px();
         let failed_before = self.dui.failed_count();
-        let glass_before = self.dui.glass_places();
+        let glass_before = self.dui.glass_places(&self.lay);
+        let made_before = self.dui.next;
         let cut = self.element_cuts();
         self.dui.sync(&want, hide, &cut, scale, inset_px);
         self.dui.set_glass(&self.glass);
@@ -574,8 +585,12 @@ impl super::App {
         // the backdrop through it where it is.
         if self.frost.key().is_some()
             && self.skin.reach == Reach::Window
-            && self.dui.glass_places() != glass_before
+            && self.dui.glass_places(&self.lay) != glass_before
         {
+            self.dirty = true;
+        }
+        // One just made under an open popup: the shadow over it is drawn at the next frame.
+        if self.dui.next != made_before && !cuts.is_empty() {
             self.dirty = true;
         }
         // A slot that just failed draws its notice.
@@ -607,11 +622,11 @@ impl super::App {
     }
 
     /// How the element of `w` lets the backdrop through in a pane of veil `veil` (D-265); None
-    /// for one that stays opaque: not of the kind, not showing, a solid pane. The frame goes to
+    /// for one that stays opaque: not chosen to, not showing, a solid pane. The frame goes to
     /// the window before the element's window follows it: only where that already stands may the
     /// frame count on it, or the backdrop shows bare for a moment.
     pub(super) fn glass_of(&self, w: &Want, veil: u8) -> Option<Glass> {
-        if veil == 255 || !w.shown || !takes_glass(&w.element) {
+        if veil == 255 || !w.shown || !takes_glass(&self.lay, &w.element) {
             return None;
         }
         let now = self.dui.shown_at(&w.element)?;

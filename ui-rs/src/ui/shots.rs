@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 333] = [
+const NAMES: [&str; 334] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -270,6 +270,7 @@ const NAMES: [&str; 333] = [
     "dui-editing",
     "dui-missing",
     "dui-edit-menu",
+    "dui-backdrop-menu",
     "tab-sub-layout",
     "tab-sub-layout-edit",
     "tab-rename",
@@ -4374,6 +4375,33 @@ fn render_every_shot() {
     let spectrum = a.edit_cascade().menu(2).expect("the group").row_rect(1);
     hover_at(&mut a, spectrum.cx(), spectrum.cy());
     shot("dui-edit-menu", &mut a);
+
+    // The layout menu of a hosted element's pane, "Show backdrop" chosen, with the whole window
+    // frosted (D-268).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    offer();
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.backdrop = mdshared_app::backdrop::Backdrop::Mica;
+        l.reach = Reach::Window;
+    });
+    let text = format!(
+        "(mdplay-layout 2 (backdrop dui.{CONSOLE} on) \
+         (split v 0.6 300 0.4 200 (slot dui.{CONSOLE}) (slot playlist)))"
+    );
+    a.set_layout(Layout::parse(&text).expect("the layout reads"));
+    a.set_focused(true);
+    a.sync_frost(&mut Shows);
+    a.enter_edit();
+    a.paint();
+    let main = a.main_rect();
+    let slot = format!("dui.{CONSOLE}");
+    let r = a.lay.element_rect(main, &slot).expect("the console's pane");
+    right_click_at(&mut a, r.x + 140.0, r.y + 60.0, false);
+    a.paint();
+    assert_eq!(a.edit_cascade().levels(), 1, "the layout menu opened");
+    shot("dui-backdrop-menu", &mut a);
 
     // A tab holding a sub-layout (D-100), tabs with the owner's names (D-103) and an empty pane
     // (D-104): the right-hand stack's first tab, "Track", is Now playing over Album art; its

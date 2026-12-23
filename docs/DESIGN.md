@@ -668,7 +668,8 @@ layout. The format is mdplay's own, not Default UI's `.fth`.
 A tree with options is written as **version 2** (D-070): the same, with `(locked)` and
 `(hidden id ...)` lines before the tree, at least one, each once, every hidden id one the tree
 holds. A tree without options is written as version 1, byte for byte as before; version 1 refuses
-the options and version 2 refuses a text without one.
+the options and version 2 refuses a text without one. `(backdrop id on|off ...)` is one more, for a
+hosted element whose "Show backdrop" is not its default (D-268); 1.0.0 passes over it.
 
 **Version 3** (D-100 to D-103) is written only when a tree needs it: a tab holding a sub-layout, a
 tab with a name of its own, or (in a layout file) an element's settings. Otherwise the text is
@@ -1693,7 +1694,7 @@ meanwhile is asked for again) returns at once, before any solve, when the tree h
 (`has_slot`) and nothing is live or failed. A square hosted pane reserves two device pixels at
 each snapped edge for the hairline and the page colour the element is offered (D-210).
 The Cards clearance fits inside the antialiased border. Whole-window Mica and Acrylic keep the
-surround of a visible hosted child opaque (D-212; not of the waveform minibar, D-265). The Look
+surround of a visible hosted child opaque (D-212; not of one that shows the backdrop, D-265). The Look
 toggle restores the previous square-pane surround and reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
 window, and each component paints its own client area and controls. Failed and hidden elements
 use the normal placeholder. `dui_sync` hides the children in Layout Editing Mode and under modal
@@ -1763,8 +1764,9 @@ Under an element the backdrop shows through, `key_sent` clears the frame everywh
 cuts. Where the shim refuses (Wine, a failed call) `Shade::works` is false for the rest of the run and
 `element_cuts` is `popup_cuts`: a popup is cut out with its shadow, which lies on the pane's tone.
 
-**Elements the backdrop shows through** (D-265). `ui/dui.rs`'s `GLASS` lists them by GUID: today the
-waveform minibar alone. With the whole window frosted, `App::chrome` asks `glass_of` for each such
+**Elements the backdrop shows through** (D-265, D-268). `takes_glass` answers for a slot: the choice
+the layout holds (`Layout::backdrop_of`, set by the layout menu's "Show backdrop"), else the default,
+which is on for the GUIDs in `ui/dui.rs`'s `GLASS`: the waveform minibar alone. With the whole window frosted, `App::chrome` asks `glass_of` for each such
 element that is made and showing, and keys its pane as any other pane instead of keeping the
 surround opaque. The element's window gets a constant alpha equal to that pane's veil (`pane_veil`
 of the pane frost, the playlist's when it shares its pane, the bars' beside the album art), 128 at
@@ -1775,7 +1777,9 @@ shim (`mdp_host_dui_alpha`, only on a change); while the two disagree a showing 
 too opaque. The frame is cleared only where the element's window already stands (`shown_at`): one
 just made, shown by its tab or moved is drawn for once more after it. A menu's footprint is decoded
 into the frame while it is painted, with the cuts known then; when those were not the final ones
-(`glass_cuts`, the menu's last fading frame), one more frame is drawn. Without the keyboard, in Layout Editing Mode, under a modal form, and with any other reach
+(`glass_cuts`, the menu's last fading frame), one more frame is drawn. A cut that changes sends only
+the old and the new cut, not the window (`Keying::step`), so a menu unfolding over the element costs
+what it does elsewhere. Without the keyboard, in Layout Editing Mode, under a modal form, and with any other reach
 the element has alpha 255 or is hidden, as D-057 and D-212 have it.
 
 `win.rs` keeps the keyboard's window in `CHILD_FOCUS`, a `KeptFocus` that `WM_ACTIVATE` and

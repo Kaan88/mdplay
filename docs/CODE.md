@@ -313,7 +313,8 @@ Hosted elements (D-039; the shots have no foobar2000, so a pane shows what stand
 element): `dui-editing` Layout Editing Mode over a layout with a Peak meter and a Console, each pane
 named while its element is hidden; `dui-missing` a slot whose element is not installed and one
 that could not be made; `dui-edit-menu` the layout menu's Replace with open on Playback
-visualisation, foobar2000's elements grouped as foobar2000 groups them.
+visualisation, foobar2000's elements grouped as foobar2000 groups them; `dui-backdrop-menu` the
+layout menu of a hosted element's pane, "Show backdrop" checked (D-268).
 `backdrop-window-hosted-glass` and `-light-150` the waveform minibar's background over the playlist
 with Mica on the whole window, as see-through as the playlist, and an opaque element below (D-265).
 Menus, tooltips and the tabs by keyboard (D-063 to D-065), ten states: `menubar-radio`
