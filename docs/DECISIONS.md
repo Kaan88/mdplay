@@ -5511,3 +5511,13 @@ it works under any user interface and mdplay stays a user interface. mdplay show
 button when it is installed.
 
 Would overturn it: the two needing so much of each other that a separate build only gets in the way.
+
+## D-271.1. No scrobbler of our own; foo_scrobbler is used instead
+
+**2026-12-24.** Replaces D-271. foo_scrobbler 2.1.8 (2026-12-07, in foobar2000's component repository)
+lists what was planned: Last.fm and ListenBrainz with a queue each, now playing, love, mappings and
+filters, on x64. It has no Libre.fm, which the owner does without. mdplay's Last.fm pane can use its love
+commands and `%lfm_love%`. Its page says Last.fm takes love and unlove only with a Pro account's API
+key since 2026-12-01.
+
+Would overturn it: foo_scrobbler failing in use, or no longer being maintained.
