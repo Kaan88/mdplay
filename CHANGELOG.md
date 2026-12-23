@@ -11,11 +11,39 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ## Unreleased
 
+## 1.1.0 - 2026-12-23
+
+### Added
+
+- Previous, Play/Pause and Next buttons under the window's preview on the Windows taskbar.
+- Show backdrop, in the layout menu of another component's panel (Layout Editing Mode, right click):
+  whether the backdrop shows through that panel. It is saved with the layout. Not yet checked under
+  Wine or at 150% scaling.
+
 ### Changed
 
+- With the Look's Glass on the whole window, other components' panels show the backdrop through their
+  background, as mdplay's own panes do; what they draw fades a little with it. They were opaque. To
+  keep one opaque, turn off its Show backdrop.
 - JPEG covers are decoded by a newer version of the decoder. Pixels can differ very slightly, and an
   accent taken from a cover can come out as a different colour.
 - The shared toolkit and the Windows bindings were updated.
+- The window sends Windows only what a repaint changed. A hover, a click or a menu costs a fraction of
+  what it did with the backdrop over the whole window, and playing with the spectrogram uses less CPU.
+
+### Fixed
+
+- The spectrogram scrolls evenly at every refresh rate. It moved by whole columns, 60 a second, so
+  it stood still on some frames of a faster display.
+- The spectrum and spectrogram no longer stand still for a second or two after the window comes back
+  from minimized.
+- Panels of other components no longer flicker when a menu or a tooltip opens, moves or closes over
+  them.
+- A menu, a tooltip or the command palette over another component's panel no longer has a blank
+  band round it: the panel shows up to its edge, under its shadow.
+- The menu of a playlist name or a tag being typed is no longer hidden behind such a panel.
+- A full meter's peak mark no longer leaves a line above the loudness or peak column, nor a loudness
+  figure a dot beside it.
 
 ## 1.0.0 - 2026-12-07
 

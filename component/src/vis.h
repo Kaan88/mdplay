@@ -6,5 +6,6 @@ void mdplay_vis_shutdown();
 void mdplay_vis_starting();
 void mdplay_vis_order(const char* name);
 void mdplay_vis_new_track(const metadb_handle_ptr& track);
+void mdplay_vis_resumed();
 void mdplay_vis_seek(double to);
 void mdplay_vis_stop();

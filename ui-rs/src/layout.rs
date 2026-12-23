@@ -283,6 +283,9 @@ pub struct Layout {
     /// Elements in the tree that are not drawn (D-071): hidden from a menu, the tree kept. Only
     /// ids the tree holds, in the order they were hidden.
     hidden: Vec<String>,
+    /// Whether the window's backdrop shows through a hosted element, where the owner chose (D-268);
+    /// today only "off" is written, "on" being the default (D-269). Only ids the tree holds.
+    backdrop: Vec<(String, bool)>,
     /// The dividers do not move outside Layout Editing Mode (D-072).
     locked: bool,
     /// The tree as drawn: `root` without its hidden elements. `None` when nothing is hidden (the
@@ -296,6 +299,7 @@ impl Layout {
             root,
             gap: SPLIT_W,
             hidden: Vec::new(),
+            backdrop: Vec::new(),
             locked: false,
             shown: None,
         }
@@ -361,6 +365,33 @@ impl Layout {
         true
     }
 
+    /// The owner's choice of whether the backdrop shows through `element` (D-268); `None` for its
+    /// default.
+    pub fn backdrop_of(&self, element: &str) -> Option<bool> {
+        self.backdrop
+            .iter()
+            .find(|(e, _)| e == element)
+            .map(|(_, on)| *on)
+    }
+
+    /// Sets that choice, `None` for the default again. False when nothing changed.
+    pub fn set_backdrop(&mut self, element: &str, on: Option<bool>) -> bool {
+        if on == self.backdrop_of(element) || !self.holds(element) {
+            return false;
+        }
+        let before = self.backdrop.clone();
+        self.backdrop.retain(|(e, _)| e != element);
+        if let Some(on) = on {
+            self.backdrop.push((element.to_string(), on));
+        }
+        self.refresh();
+        if self.to_text().len() > MAX_TEXT {
+            self.backdrop = before;
+            return false;
+        }
+        true
+    }
+
     /// The elements drawn, depth-first.
     pub fn shown_elements(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -392,19 +423,24 @@ impl Layout {
         true
     }
 
-    /// Takes the options (hidden elements, the lock) of `from` onto this tree, keeping only the
-    /// hidden elements it still holds: what an edit of the tree does with them.
+    /// Takes the options (hidden elements, the backdrop's choices, the lock) of `from` onto this
+    /// tree, keeping only those of elements it still holds: what an edit of the tree does with them.
     pub(crate) fn keep_options(&mut self, from: &Layout) {
         self.locked = from.locked;
         self.hidden = from.hidden.clone();
+        self.backdrop = from.backdrop.clone();
         self.refresh();
     }
 
-    /// Drops hidden ids the tree no longer holds and prunes `shown` again.
+    /// Drops the options of ids the tree no longer holds and prunes `shown` again.
     fn refresh(&mut self) {
         let mut all = Vec::new();
         every_element(&self.root, &mut all);
         self.hidden.retain(|h| all.contains(h));
+        self.backdrop.retain(|(e, _)| all.contains(e));
+        // In the tree's order: the same choices are the same text, whichever was made first.
+        self.backdrop
+            .sort_by_key(|(e, _)| all.iter().position(|a| a == e));
         self.shown = if self.hidden.is_empty() {
             None
         } else {
@@ -629,7 +665,7 @@ impl Layout {
 
     fn text_with(&self, settings: &[(String, Vec<u8>)]) -> String {
         let mut out = String::new();
-        let options = self.locked || !self.hidden.is_empty();
+        let options = self.locked || !self.hidden.is_empty() || !self.backdrop.is_empty();
         let version = if self.needs_tabs_version() || !settings.is_empty() {
             VERSION_TABS
         } else if options {
@@ -643,6 +679,13 @@ impl Layout {
         }
         if !self.hidden.is_empty() {
             let _ = writeln!(&mut out, "  (hidden {})", self.hidden.join(" "));
+        }
+        if !self.backdrop.is_empty() {
+            out.push_str("  (backdrop");
+            for (id, on) in &self.backdrop {
+                let _ = write!(&mut out, " {id} {}", if *on { "on" } else { "off" });
+            }
+            out.push_str(")\n");
         }
         for (id, bytes) in settings {
             let _ = write!(&mut out, "  (settings {id}");
@@ -703,6 +746,7 @@ impl Layout {
         // the layout, and every saved layout with it, unreadable here.
         let mut locked = false;
         let mut hidden: Vec<&str> = Vec::new();
+        let mut backdrop: Vec<(&str, bool)> = Vec::new();
         let mut settings: Vec<(&str, Vec<u8>)> = Vec::new();
         let mut setting_bytes = 0usize;
         if version != VERSION {
@@ -751,7 +795,29 @@ impl Layout {
                             return None;
                         }
                     }
-                    Some(Tok::Atom("locked" | "hidden" | "settings")) => return None,
+                    Some(Tok::Atom("backdrop")) if backdrop.is_empty() => {
+                        p.at += 2;
+                        while let Some(Tok::Atom(id)) = p.peek() {
+                            p.at += 1;
+                            let on = match p.atom()? {
+                                "on" => true,
+                                "off" => false,
+                                _ => return None,
+                            };
+                            if !valid_id(id)
+                                || backdrop.iter().any(|(k, _)| *k == id)
+                                || backdrop.len() >= MAX_NODES
+                            {
+                                return None;
+                            }
+                            backdrop.push((id, on));
+                        }
+                        p.close()?;
+                        if backdrop.is_empty() {
+                            return None;
+                        }
+                    }
+                    Some(Tok::Atom("locked" | "hidden" | "backdrop" | "settings")) => return None,
                     Some(Tok::Atom("slot" | "tabs" | "split")) => break,
                     Some(Tok::Atom(name)) if valid_id(name) => {
                         p.at += 2;
@@ -773,6 +839,7 @@ impl Layout {
         // A hidden id, or one with settings, that the tree does not hold is never written: such a
         // text is not this format.
         if hidden.iter().any(|h| !p.ids.contains(h))
+            || backdrop.iter().any(|(k, _)| !p.ids.contains(k))
             || settings.iter().any(|(k, _)| !p.ids.contains(k))
         {
             return None;
@@ -780,6 +847,10 @@ impl Layout {
         let mut l = Layout::new(root);
         l.locked = locked;
         l.hidden = hidden.iter().map(|h| h.to_string()).collect();
+        l.backdrop = backdrop
+            .iter()
+            .map(|(e, on)| (e.to_string(), *on))
+            .collect();
         l.refresh();
         Some((
             l,

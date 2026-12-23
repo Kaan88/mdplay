@@ -45,6 +45,9 @@ function Extract-VisFunction([string]$signature, [string]$destination) {
 }
 Extract-VisFunction 'bool tap_clock_drifting(' 'vis_tap_clock_drifting.inc'
 Extract-VisFunction 'int32_t read_tap(' 'vis_read_tap.inc'
+Extract-VisFunction 'void on_core_settings_change(' 'vis_chain.inc'
+Extract-VisFunction 'void mdplay_vis_starting(' 'vis_starting.inc'
+Extract-VisFunction 'void mdplay_vis_resumed(' 'vis_resumed.inc'
 Extract-VisFunction 'void mdplay_vis_seek(' 'vis_seek.inc'
 Extract-VisFunction 'void mdp_host_vis_prepare(' 'vis_prepare.inc'
 Extract-VisFunction 'int32_t mdp_host_vis_pcm(' 'vis_pcm.inc'

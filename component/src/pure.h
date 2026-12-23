@@ -1932,6 +1932,55 @@ inline uint32_t tap_heard(const tap_clock& c, const tap_head& h, uint32_t from, 
     return n >= left ? left : static_cast<uint32_t>(n);
 }
 
+// Where a hosted element was last put, in the main window's pixels, and what of mdplay's popups was
+// cut out of it (D-266).
+struct px_rect {
+    int32_t x = 0, y = 0, w = 0, h = 0;
+    bool operator==(const px_rect& o) const { return x == o.x && y == o.y && w == o.w && h == o.h; }
+};
+struct dui_placed {
+    px_rect at;
+    bool shown = false;
+    std::vector<px_rect> cuts;
+};
+
+// Whether only the cuts changed: the element stays shown where it is, so what it has drawn is still
+// right and only what the cuts leave is drawn again. Drawing all of it showed it half made for a
+// frame at each menu and tooltip.
+inline bool dui_cuts_only(const dui_placed& was, const dui_placed& now) {
+    return was.shown && now.shown && was.at == now.at;
+}
+
+// The most rectangles cut out of an element at once: a rounded card is a dozen or two.
+inline constexpr int32_t k_dui_cuts_max = 512;
+
+// Whether a picture of w x h can lie over the elements (D-267): not empty, and no larger than any
+// window is.
+inline bool shade_fits(int32_t w, int32_t h) { return w > 0 && h > 0 && w <= 32767 && h <= 32767; }
+
+// `from` less every one of `cut`, as rectangles; those of `from` may overlap.
+inline std::vector<px_rect> rects_minus(std::vector<px_rect> from, const std::vector<px_rect>& cut) {
+    for (const px_rect& c : cut) {
+        std::vector<px_rect> left;
+        for (const px_rect& r : from) {
+            const int32_t x0 = std::max(r.x, c.x), y0 = std::max(r.y, c.y);
+            const int32_t x1 = std::min(r.x + r.w, c.x + c.w), y1 = std::min(r.y + r.h, c.y + c.h);
+            if (x0 >= x1 || y0 >= y1) {
+                left.push_back(r);
+                continue;
+            }
+            const px_rect parts[] = {{r.x, r.y, r.w, y0 - r.y},
+                                     {r.x, y1, r.w, r.y + r.h - y1},
+                                     {r.x, y0, x0 - r.x, y1 - y0},
+                                     {x1, y0, r.x + r.w - x1, y1 - y0}};
+            for (const px_rect& p : parts)
+                if (p.w > 0 && p.h > 0) left.push_back(p);
+        }
+        from = std::move(left);
+    }
+    return from;
+}
+
 // What to do with a hosted element's window for the compositor (D-057), from what is known now:
 // `want` the backdrop is on; `marked` mdplay recorded a window it made layered; `same` that window
 // is the element's window now; `layered` the window has WS_EX_LAYERED now; `mine` its layered
@@ -1949,6 +1998,25 @@ inline opaque_op opaque_decide(bool want, bool marked, bool same, bool layered, 
     if (!marked) return opaque_op::none;
     if (same && layered && mine) return opaque_op::clear;
     return opaque_op::forget;
+}
+
+// The constant alpha mdplay gives an element's layered window (D-265), kept to 1..255: at 0 Windows
+// gives the window no mouse input at all, so an element could be seen through and not clicked.
+inline uint8_t layer_alpha(int32_t asked) {
+    return static_cast<uint8_t>(std::clamp(asked, 1, 255));
+}
+
+// Whether a layered window's attributes are still the ones mdplay set: constant alpha alone
+// (`flags` LWA_ALPHA, 2; a colour key is the element's own) at the alpha last given it.
+inline bool layer_mine(uint8_t alpha, uint32_t flags, uint8_t given) {
+    return flags == 2u && alpha == given;
+}
+
+// The answer to an alpha asked for an element's window (D-269): 0 when a backdrop is on (`opaque`)
+// and the window did not get it (`set`), so what is under it must not count on it. With none on, the
+// window gets it when it is made layered.
+inline int32_t alpha_taken(bool opaque, bool set) {
+    return !opaque || set ? 1 : 0;
 }
 
 // The listeners of foobar2000's UI configuration that mdplay answers (D-057): each registered once,

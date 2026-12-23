@@ -35,6 +35,8 @@ mod pltabs;
 mod popup_shadow;
 mod rowdrag;
 mod seek;
+mod sent;
+mod shade;
 mod status;
 mod tabkeys;
 mod tag_edit;
@@ -758,6 +760,8 @@ pub struct App {
     history: History,
     /// An element cut from the tree, waiting for a Paste.
     clipboard: Option<String>,
+    /// Whether the backdrop was chosen to show through it (D-268).
+    clip_backdrop: Option<bool>,
     /// The layout menu and the element it was opened on, apart from the playlist's `ctx`.
     edit_menu: Option<(ctxmenu::Cascade, String)>,
     /// The tab the layout menu was opened on (D-103): its stack's path in the whole tree and its
@@ -795,6 +799,13 @@ pub struct App {
     /// With Cards and the whole window frosted: the side of a card's corner square, device px.
     frost_corner: usize,
     frost_cards: Vec<frost::Area>,
+    /// The keyed colours, and what of the frame the window has (D-263).
+    key_cache: std::cell::RefCell<frost::KeyCache>,
+    sent: sent::Sent,
+    /// The hosted elements the backdrop shows through in the last frame (D-265).
+    glass: Vec<dui::Glass>,
+    /// The popups' places a menu's footprint was decoded with over them in that frame, if it was.
+    glass_cuts: Option<Vec<Rect>>,
     /// Type-to-find's letters so far (Phase 3's inline search).
     find: find::Find,
     /// A press on a playlist row, and the drag it may become (D-036).
@@ -870,9 +881,11 @@ pub struct App {
     /// A popup was open when the key `key_down` saw last came: a key that closed one does nothing
     /// else of mdplay's own (`key_unclaimed`, D-065).
     popup_at_key: bool,
-    /// What the tooltip shown at the last full paint covers, its shadow included: a hosted
-    /// element's window is cut there as under a menu (D-064).
+    /// What the tooltip shown at the last full paint covers, its shadow included: it goes over a
+    /// hosted element there (D-267), or the element's window is cut (D-064).
     tip_drawn: Option<Rect>,
+    /// What of the popups lies over the hosted elements (D-267).
+    shade: shade::Shade,
     /// The bubble drawn, fading in and out by the look's motion (D-130): a control's tip or the
     /// seek bar's time under the pointer.
     tip_fade: mdshared_ui::anim::Transient<tip::TipDrawn>,
@@ -933,6 +946,7 @@ impl App {
             focus: mdshared_ui::focus::Focus::new(),
             popup_at_key: false,
             tip_drawn: None,
+            shade: shade::Shade::default(),
             tip_fade: mdshared_ui::anim::Transient::new(),
             seek_tip_quiet: false,
             playlist: Playlist::default(),
@@ -953,6 +967,7 @@ impl App {
             editing: false,
             history: History::new(),
             clipboard: None,
+            clip_backdrop: None,
             edit_menu: None,
             edit_tab: None,
             edit_drag: None,
@@ -977,6 +992,10 @@ impl App {
             frost_playlist: Vec::new(),
             frost_corner: 0,
             frost_cards: Vec::new(),
+            key_cache: Default::default(),
+            sent: Default::default(),
+            glass: Vec::new(),
+            glass_cuts: None,
             find: Default::default(),
             row_drag: None,
             row_drop_pls: None,
@@ -1691,12 +1710,17 @@ impl App {
 
     /// An exposure can blit the retained bitmap. Rasterize only a changed frame or band.
     pub fn paint_if_needed(&mut self) -> bool {
-        if self.dirty || self.vis.pending || self.seek_pending {
+        if self.wants_paint() {
             self.paint();
             true
         } else {
             false
         }
+    }
+
+    /// Whether anything waits to be painted.
+    pub fn wants_paint(&self) -> bool {
+        self.dirty || self.moving.step || self.vis.pending || self.seek_pending
     }
 
     pub fn paint(&mut self) {
@@ -1708,14 +1732,27 @@ impl App {
         shadow.set(1.0);
         // The bar's step is drawn for the time it was due, which a frame may come a little before.
         let seek_at = self.seek_time(mdshared_ui::anim::Clock::now(&self.moving.clock));
-        // A frame of the spectrum alone (D-040): its pane, and nothing else, drawn again.
-        if self.vis_alone() || self.seek_alone() {
+        // A frame of the spectrum alone (D-040): its pane, and nothing else, drawn again. One of
+        // the moving parts alone (D-263) draws them after it.
+        let step = !self.dirty && std::mem::take(&mut self.moving.step);
+        if self.vis_alone() || self.seek_alone() || step {
             if self.vis_alone() {
                 self.paint_vis();
             }
-            if self.seek_alone() {
+            // With the parts, the bar is as far as its next step is counted from.
+            if self.seek_alone() || (step && self.seek_clear()) {
                 self.paint_seek(seek_at);
+            } else if step && self.seek_row().is_some() {
+                self.seek_pending = true;
             }
+            if !step {
+                self.seek_schedule(seek_at);
+                self.update_frame_deadline(self.vis_next());
+                return;
+            }
+        }
+        let part = if step { self.step_area() } else { None };
+        if step && part.is_none() {
             self.seek_schedule(seek_at);
             self.update_frame_deadline(self.vis_next());
             return;
@@ -1731,6 +1768,7 @@ impl App {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         let caret_on = self.caret_phase(now);
         self.moving.anim.begin_frame(now);
+        self.moving.anim.group(motion::MENUS);
         let mo = self.motions();
         // What is open now against what was drawn last frame: a menu opening gets a new name for
         // its entrance, one closing leaves its pixels to fade (`.menu.leaving`), and moving
@@ -1801,11 +1839,11 @@ impl App {
             .map(|_| self.scaled_form_style());
         let form_open = self.modal_form_open();
         // The closed menu's last pixels, taken before anything is drawn over them.
-        let top_only = self.moving.top_only.take();
+        let mut last_top = self.moving.top_only.take();
         if let Some(r) = leaving.filter(|r| r.w > 0.0 && r.h > 0.0)
             && self.moving.anim.animates()
         {
-            let under = top_only.unwrap_or_else(|| {
+            let under = last_top.take().unwrap_or_else(|| {
                 self.resolve_menu_layers(r);
                 Painter::new(&mut self.bmp, &mut self.gfx, self.scale).snapshot(r)
             });
@@ -1813,6 +1851,9 @@ impl App {
             self.moving.ghost_at = Some(r);
         }
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+        if let Some(r) = part {
+            p.clip(r);
+        }
         let mut top_only = None;
         let anim = &mut self.moving.anim;
         let menu_t = if open_key.is_some() {
@@ -1820,6 +1861,7 @@ impl App {
         } else {
             1.0
         };
+        anim.group(motion::BARS);
         // A menu hanging from its control unfolds (the look's default) or drops; one opened at
         // the pointer always drops.
         let hanging = if skin.entrance == Entrance::Unfold {
@@ -2055,6 +2097,7 @@ impl App {
         // The layout area: splits, tab stacks and element slots, then the divider a pointer is
         // over (or dragging) drawn brighter on top (D-014).
         let solved = self.lay.solve(main);
+        anim.group(motion::PANES);
         let mut moved = Moved { anim, mo };
         let elems = Elems {
             pl: &self.playlist,
@@ -2140,16 +2183,31 @@ impl App {
         status::paint(&mut p, lay.status, &pal, &status, &status_right);
 
         // The chrome is drawn and nothing is over it yet: it is marked for the backdrop (L7).
-        let marked = frost::mark_chrome(&mut p, &chrome);
-        self.frost.areas = marked.bars;
-        self.frost_panes = marked.panes;
-        self.frost_playlist = marked.playlist;
-        self.frost_corner = marked.corner;
-        self.frost_cards = marked.cards;
+        if let Some(r) = part {
+            // Where the chrome lies is the last whole paint's.
+            let within = p.dev_rect(r);
+            frost::mark_chrome_within(&mut p, &chrome, within);
+            self.sent.painted_part(device_area(within));
+        } else {
+            let marked = frost::mark_chrome(&mut p, &chrome);
+            self.frost.areas = marked.bars;
+            self.frost_panes = marked.panes;
+            self.frost_playlist = marked.playlist;
+            self.frost_corner = marked.corner;
+            self.frost_cards = marked.cards;
+            self.glass = chrome.glass;
+            self.glass_cuts = None;
+            self.sent.painted();
+        }
         self.prepare_menu_layers(menu_t);
+        self.shade_under(popup || tip_want.is_some(), part);
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
+        if let Some(r) = part {
+            p.clip(r);
+        }
         p.set_frost_key(self.frost.key().copied());
         let anim = &mut self.moving.anim;
+        anim.group(motion::MENUS);
         // A closed menu's pixels fade out over what is there now (a menu opening drops them).
         if let Some((ghost, n)) = &self.moving.ghost {
             let g = anim.value_from(("menu-out", *n), 1.0_f32, 0.0, mo.exit);
@@ -2233,7 +2291,7 @@ impl App {
                 && animates
                 && let Some((_, r)) = drawn
             {
-                top_only = Some(p.snapshot(r));
+                top_only = whole_or(last_top.take(), part, r).or_else(|| Some(p.snapshot(r)));
             }
             ctx.draw_levels(&mut p, &mpal, area, 1..levels, &mut how);
         }
@@ -2259,7 +2317,7 @@ impl App {
                 && animates
                 && let Some((_, r)) = drawn
             {
-                top_only = Some(p.snapshot(r));
+                top_only = whole_or(last_top.take(), part, r).or_else(|| Some(p.snapshot(r)));
             }
             menu.draw_levels(&mut p, &skin.menu_pal, area, 1..levels, &mut how);
         }
@@ -2350,6 +2408,7 @@ impl App {
         if popup {
             self.tip_fade.clear();
         }
+        anim.group(motion::TIP);
         self.tip_drawn = tip::paint_tip(
             &mut p,
             anim,
@@ -2372,6 +2431,9 @@ impl App {
         // A row drag held at an edge scrolls on the same one-shot frame timer (D-036).
         self.moving.anim_next = self.moving.anim.end_frame();
         self.moving.anim_busy = self.moving.anim_next.is_some();
+        self.moving.parts = self.moving_parts();
+        self.moving.step = false;
+        self.shade_over();
         // The spectrum's frames ride the same timer (D-040); its stream goes when it is not shown.
         self.vis_prepare(&solved);
         let vis_next = self.vis_next();
@@ -4343,6 +4405,22 @@ struct Moved<'a> {
     mo: motion::Motions,
 }
 
+/// A painter's device rectangle as an area of the frame.
+fn device_area(d: (i32, i32, i32, i32)) -> frost::Area {
+    let u = |v: i32| v.max(0) as usize;
+    (u(d.0), u(d.1), u(d.2), u(d.3))
+}
+
+/// The last picture of a menu at `r`, kept when a frame of `part` alone does not draw all of it:
+/// taken again there, only the strip inside the part would be left of it to fade (D-263).
+fn whole_or(
+    last: Option<mdshared_ui::anim::Snapshot>,
+    part: Option<Rect>,
+    r: Rect,
+) -> Option<mdshared_ui::anim::Snapshot> {
+    last.filter(|_| part.is_some_and(|p| hull(p, r) != p))
+}
+
 /// The smallest rectangle holding both; an empty one adds nothing.
 fn hull(a: Rect, b: Rect) -> Rect {
     if b.w <= 0.0 || b.h <= 0.0 {
@@ -4405,7 +4483,7 @@ fn paint_np(
     }
 }
 
-fn transport_icon(p: &mut Painter, i: usize, cx: f32, cy: f32, c: Rgb) {
+pub(crate) fn transport_icon(p: &mut Painter, i: usize, cx: f32, cy: f32, c: Rgb) {
     match i {
         0 => p.rbox(Rect::new(cx - 5.0, cy - 5.0, 10.0, 10.0), 1.5, c),
         1 => p.polygon(

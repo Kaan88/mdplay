@@ -54,11 +54,75 @@ pub(super) struct Chrome {
     pub playlist: Vec<Rect>,
     /// Styled, visible hosted pane bodies and their card bounds, kept opaque to match the SDK.
     pub opaque_hosts: Vec<(Rect, Rect)>,
+    /// Hosted elements the backdrop shows through (D-265): their panes are keyed as any other.
+    pub glass: Vec<dui::Glass>,
     /// The bars' tone, what a card's rounded-off corner is filled with.
     pub bar: Rgb,
     /// A card's corner radius (logical px): only within that of each corner is the bars' tone
     /// the rounding's.
     pub radius: f32,
+}
+
+/// The keyed colours already worked out, for each key in use (D-263): a frame has few colours, and
+/// taking one off its key is three divisions. Direct-mapped, by the colour.
+#[derive(Default)]
+pub(super) struct KeyCache(Vec<(Key, Slots)>);
+
+/// A drawn colour and the one it is sent as, by slot.
+type Slots = Box<[(u32, u32)]>;
+
+const KEY_SLOTS_LOG2: u32 = 12;
+
+impl KeyCache {
+    fn slots(&mut self, key: &Key) -> &mut [(u32, u32)] {
+        let at = self
+            .0
+            .iter()
+            .position(|(k, _)| k == key)
+            .unwrap_or_else(|| {
+                // The bars', the panes' and the playlist's; an old look's go.
+                if self.0.len() >= 3 {
+                    self.0.remove(0);
+                }
+                self.0
+                    .push((*key, vec![(0, 0); 1 << KEY_SLOTS_LOG2].into_boxed_slice()));
+                self.0.len() - 1
+            });
+        &mut self.0[at].1
+    }
+
+    /// The shared `frost::key_out`, pixel for pixel.
+    fn key_out(&mut self, key: &Key, pixels: &mut [u32], stride: usize, rect: Area) {
+        if stride == 0 {
+            return;
+        }
+        let rows = pixels.len() / stride;
+        let (x0, x1) = (rect.0.min(stride), rect.2.min(stride));
+        let (y0, y1) = (rect.1.min(rows), rect.3.min(rows));
+        if x0 >= x1 {
+            return;
+        }
+        let slots = self.slots(key);
+        let mark = u32::from(frost::MARK) << 24;
+        // A marked pixel is never 0, so an empty slot is no colour's.
+        let mut last = (0, 0);
+        for y in y0..y1 {
+            for px in &mut pixels[y * stride + x0..y * stride + x1] {
+                if *px & 0xff00_0000 != mark {
+                    continue;
+                }
+                if *px != last.0 {
+                    let slot = &mut slots
+                        [(px.wrapping_mul(0x9E37_79B1) >> (32 - KEY_SLOTS_LOG2)) as usize];
+                    if slot.0 != *px {
+                        *slot = (*px, key.apply(*px));
+                    }
+                    last = *slot;
+                }
+                *px = last.1;
+            }
+        }
+    }
 }
 
 impl App {
@@ -165,6 +229,12 @@ impl App {
     /// the playlist's pixels take theirs, but for the bars' tone the rounding left in a card's
     /// corners, which is the bars' as are the rest.
     pub fn key_sent(&self, area: Area, buf: &mut [u32]) {
+        self.key_layers(area, buf);
+        self.clear_under_glass(area, buf);
+    }
+
+    /// `key_sent` as if no element let the backdrop through.
+    pub(super) fn key_layers(&self, area: Area, buf: &mut [u32]) {
         let Some((bars, _)) = self.frosted() else {
             return;
         };
@@ -181,10 +251,11 @@ impl App {
             .iter()
             .flat_map(|(_, rs)| rs.iter().filter_map(local))
             .collect();
-        key_outside(bars, buf, w, h, &holes);
+        let cache = &mut *self.key_cache.borrow_mut();
+        key_outside(cache, bars, buf, w, h, &holes);
         for (key, rs) in &layers {
             for r in rs.iter().filter_map(local) {
-                frost::key_out(key, buf, w, r);
+                cache.key_out(key, buf, w, r);
             }
         }
         let c = self.frost_corner;
@@ -245,6 +316,46 @@ impl App {
                         } else if pane.is_some() && v & 0xffffff == bar {
                             buf[(y - area.1) * w + (x - area.0)] = bars.apply(v);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Under an element the backdrop shows through (D-265) the frame is clear, whatever was drawn
+    /// there (a bar's shadow): the element's window, its background the page colour at the pane's
+    /// veil, is the veil. Not where a popup is cut out of that window, which shows the frame.
+    /// The popups' shadows drawn there go too where they lie over the element (D-267).
+    fn clear_under_glass(&self, area: Area, buf: &mut [u32]) {
+        if self.glass.is_empty() {
+            return;
+        }
+        let of = |[x, y, w, h]: [i32; 4]| {
+            let u = |v: i32| v.max(0) as usize;
+            (u(x), u(y), u(x + w), u(y + h))
+        };
+        let mark = u32::from(frost::MARK) << 24;
+        let stride = self.bmp.width as usize;
+        for g in &self.glass {
+            let Some(s) = frost::overlap(of(g.at), area) else {
+                continue;
+            };
+            let cuts: Vec<Area> = self
+                .glass_covers()
+                .into_iter()
+                .filter_map(|r| frost::overlap(of(r), s))
+                .collect();
+            for y in s.1..s.3 {
+                for x in s.0..s.2 {
+                    let o = (y * stride + x) * 4;
+                    let v =
+                        u32::from_le_bytes(self.bmp.pixels[o..o + 4].try_into().expect("pixel"));
+                    if (self.shade.works() || v & 0xff00_0000 == mark)
+                        && !cuts
+                            .iter()
+                            .any(|c| x >= c.0 && x < c.2 && y >= c.1 && y < c.3)
+                    {
+                        buf[(y - area.1) * (area.2 - area.0) + (x - area.0)] = 0;
                     }
                 }
             }
@@ -318,7 +429,14 @@ impl App {
                     .map(u32::from_le_bytes)
             })
             .collect();
-        self.key_sent(area, &mut pixels);
+        self.key_layers(area, &mut pixels);
+        // What lies over an element is taken off the pane's tone, which stays (D-267).
+        if !self.shade.works() {
+            self.clear_under_glass(area, &mut pixels);
+        }
+        if !self.glass.is_empty() {
+            self.glass_cuts = Some(self.popup_cuts());
+        }
         for (row, decoded) in (y..bottom).zip(pixels.chunks_exact(right - x)) {
             for (dst, pixel) in self.bmp.pixels[range(row)]
                 .as_chunks_mut::<4>()
@@ -347,6 +465,27 @@ impl App {
         ))
     }
 
+    /// The veil of the pane `element` is in when the backdrop is on the whole window, as `chrome`
+    /// has it: the album art's pane is the bars'.
+    pub(super) fn hosted_veil(&self, element: &str) -> u8 {
+        let main = self.main_rect();
+        let mut panes = Vec::new();
+        leaves(&self.lay.solve(main), &mut panes);
+        let pane_of = |e: &str| {
+            let r = self.lay.element_rect(main, e)?;
+            panes.iter().position(|p| centre_in(p, &r))
+        };
+        let pane = pane_of(element);
+        let percent = if pane.is_some() && pane == pane_of("album-art") {
+            100
+        } else if pane.is_some() && pane == pane_of(crate::playlist::ELEMENT) {
+            self.skin.playlist_frost
+        } else {
+            self.skin.pane_frost
+        };
+        pane_veil(self.skin.backdrop, percent)
+    }
+
     /// What the backdrop needs of the frame about to be drawn in `lay`.
     pub(super) fn chrome(&self, lay: &Lay) -> Chrome {
         let on = self.frost.key().is_some();
@@ -355,6 +494,7 @@ impl App {
         let mut panes = Vec::new();
         let mut playlist = Vec::new();
         let mut opaque_hosts = Vec::new();
+        let mut glass = Vec::new();
         if on {
             rects.push(Rect::new(0.0, 0.0, self.w, lay.bars_end));
             rects.push(Rect::new(0.0, lay.status.y, self.w, self.h - lay.status.y));
@@ -371,19 +511,6 @@ impl App {
             if whole {
                 let solved = self.lay.solve(main);
                 leaves(&solved, &mut panes);
-                if self.look.hosted_panel_style
-                    && !self.modal_form_open()
-                    && dui::has_slot(self.lay.root())
-                {
-                    let mut hosted = Vec::new();
-                    dui::wants(self.lay.root(), &solved, &mut hosted);
-                    opaque_hosts.extend(
-                        hosted
-                            .into_iter()
-                            .filter(|w| w.shown && !self.dui.has_failed(&w.element))
-                            .map(|w| (w.rect, w.card)),
-                    );
-                }
                 if let Some(a) = art
                     && let Some(i) = panes.iter().position(|r| centre_in(r, &a))
                 {
@@ -394,6 +521,28 @@ impl App {
                     && let Some(i) = panes.iter().position(|r| centre_in(r, &pl))
                 {
                     playlist.push(panes.remove(i));
+                }
+                if !self.modal_form_open() && dui::has_slot(self.lay.root()) {
+                    let mut hosted = Vec::new();
+                    dui::wants(self.lay.root(), &solved, &mut hosted);
+                    for w in &hosted {
+                        // As see-through as the pane it is in: the art's is the bars'.
+                        let percent = if playlist.iter().any(|r| centre_in(r, &w.rect)) {
+                            self.skin.playlist_frost
+                        } else if panes.iter().any(|r| centre_in(r, &w.rect)) {
+                            self.skin.pane_frost
+                        } else {
+                            100
+                        };
+                        if let Some(g) = self.glass_of(w, pane_veil(self.skin.backdrop, percent)) {
+                            glass.push(g);
+                        } else if self.look.hosted_panel_style
+                            && w.shown
+                            && !self.dui.has_failed(&w.element)
+                        {
+                            opaque_hosts.push((w.rect, w.card));
+                        }
+                    }
                 }
             }
             if let Some(r) = art {
@@ -417,6 +566,7 @@ impl App {
             panes,
             playlist,
             opaque_hosts,
+            glass,
             bar: self.skin.pal.bar,
             radius: card_radius(&self.skin),
         }
@@ -432,7 +582,14 @@ fn centre_in(r: &Rect, inner: &Rect) -> bool {
 /// Keys with `key` the marked pixels of `buf` (rows of `w`, `h` of them) outside every one of
 /// `holes` (rectangles of `buf`): the rest of the area is cut into bands at the holes' edges, and
 /// each band's spans between them keyed.
-fn key_outside(key: &Key, buf: &mut [u32], w: usize, h: usize, holes: &[Area]) {
+fn key_outside(
+    cache: &mut KeyCache,
+    key: &Key,
+    buf: &mut [u32],
+    w: usize,
+    h: usize,
+    holes: &[Area],
+) {
     let mut ys: Vec<usize> = vec![0, h];
     for r in holes {
         ys.extend([r.1.min(h), r.3.min(h)]);
@@ -450,12 +607,12 @@ fn key_outside(key: &Key, buf: &mut [u32], w: usize, h: usize, holes: &[Area]) {
         let mut x = 0;
         for (a, b) in spans {
             if a > x {
-                frost::key_out(key, buf, w, (x, y0, a, y1));
+                cache.key_out(key, buf, w, (x, y0, a, y1));
             }
             x = x.max(b);
         }
         if x < w {
-            frost::key_out(key, buf, w, (x, y0, w, y1));
+            cache.key_out(key, buf, w, (x, y0, w, y1));
         }
     }
 }
@@ -586,7 +743,7 @@ fn mix_premultiplied(inner: u32, outer: u32, outside: f32) -> u32 {
 }
 
 /// Whether a device pixel is partially or wholly outside the card's rounded shape.
-fn card_coverage(d: (i32, i32, i32, i32), radius: f32, x: i32, y: i32) -> f32 {
+pub(super) fn card_coverage(d: (i32, i32, i32, i32), radius: f32, x: i32, y: i32) -> f32 {
     let radius = radius
         .max(0.0)
         .min((d.2 - d.0) as f32 / 2.0)
@@ -692,6 +849,21 @@ pub(super) fn preview(app: &mut App) {
             bmp.pixels[o + 1] = ch(8, 1) as u8;
             bmp.pixels[o] = ch(0, 2) as u8;
             bmp.pixels[o + 3] = 255;
+        }
+    }
+    // The background of an element the backdrop shows through, as its window lies over that.
+    let page = app.skin.pal.page;
+    for g in &app.glass {
+        let [x, y, gw, gh] = g.at.map(|v| v.max(0) as usize);
+        for y in y..(y + gh).min(h) {
+            for x in x..(x + gw).min(w) {
+                let o = (y * w + x) * 4;
+                for (i, c) in [page[2], page[1], page[0]].into_iter().enumerate() {
+                    let (c, a) = (u32::from(c), u32::from(g.alpha));
+                    let under = u32::from(app.bmp.pixels[o + i]);
+                    app.bmp.pixels[o + i] = ((c * a + under * (255 - a) + 127) / 255) as u8;
+                }
+            }
         }
     }
 }

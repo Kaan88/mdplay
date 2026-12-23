@@ -2275,7 +2275,7 @@ namespace {
 		void on_playback_new_track(metadb_handle_ptr t) override { mdplay_vis_new_track(t); mdp_ui_event(MDP_EV_NEW_TRACK, 0); }
 		void on_playback_stop(play_control::t_stop_reason r) override { mdplay_vis_stop(); mdp_ui_event(MDP_EV_STOP, (double)r); }
 		void on_playback_seek(double t) override { mdplay_vis_seek(t); mdp_ui_event(MDP_EV_SEEK, t); }
-		void on_playback_pause(bool p) override { mdp_ui_event(MDP_EV_PAUSE, p ? 1 : 0); }
+		void on_playback_pause(bool p) override { if (!p) mdplay_vis_resumed(); mdp_ui_event(MDP_EV_PAUSE, p ? 1 : 0); }
 		// The same item, its info or its stream title changed (a tag write, the play count, a
 		// radio stream's title): the rows are re-read, and nothing treats it as a new track (D-050).
 		void on_playback_edited(metadb_handle_ptr) override { mdp_ui_event(MDP_EV_TRACK_INFO, 0); }

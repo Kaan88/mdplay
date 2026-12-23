@@ -258,7 +258,7 @@ impl Vis {
 }
 
 /// How long before a vertical blank a frame is aimed: time to read, paint the pane and send it.
-pub const GRID_LEAD: Duration = Duration::from_micros(1500);
+pub const GRID_LEAD: Duration = Duration::from_micros(2500);
 
 /// The visualizer's frame period for a display period and a cap (D-148): the display's own, half
 /// its rate, or at most 60 a second.
@@ -432,7 +432,7 @@ impl App {
                 meters = Some(self.vis.targets());
             }
         }
-        let picture = self.vis_picture(pane);
+        let picture = self.vis_picture(pane, dt);
         self.vis.drawn.clone_from(&self.vis.levels);
         let target = &self.vis.target[..];
         let mo = self.vis.settings.motion;
@@ -481,9 +481,9 @@ impl App {
     }
 
     /// The spectrogram (D-146): its picture follows the plot's size in device pixels (and the
-    /// analysis its rows), and takes the columns the analysis made. The plot when anything in it
-    /// is to be drawn again.
-    fn vis_picture(&mut self, pane: Rect) -> Option<Rect> {
+    /// analysis its rows), takes the columns the analysis made and moves on by the frame's time
+    /// (D-262). The plot when anything in it is to be drawn again.
+    fn vis_picture(&mut self, pane: Rect, dt: f32) -> Option<Rect> {
         use crate::spectrum::settings::Mode;
         if self.vis.settings.mode != Mode::Spectrogram {
             self.vis.columns.clear();
@@ -501,13 +501,14 @@ impl App {
             redraw = true;
         }
         let skin = self.skin;
-        let cols = std::mem::take(&mut self.vis.columns);
-        redraw |= self
-            .vis
+        let vis = &mut self.vis;
+        vis.picture.feed(&vis.columns, vis.out.rows);
+        vis.columns.clear();
+        // A new palette, range or scheme recolours it, moving or not.
+        redraw |= vis.picture.add(&[], rows, &vis.settings, &skin);
+        redraw |= vis
             .picture
-            .add(&cols, self.vis.out.rows, &self.vis.settings, &skin);
-        self.vis.columns = cols;
-        self.vis.columns.clear();
+            .advance(dt, vis.settings.px_per_s, &vis.settings, &skin);
         redraw.then_some(g.plot)
     }
 
@@ -613,16 +614,35 @@ impl App {
         }
     }
 
-    /// Whether this paint can be the spectrum's pane alone: only its frame waits, and nothing else
-    /// on the window moves or lies over the pane (a popup is a menu, the palette or the Look
-    /// dialog).
+    /// Whether a motion may be drawn in the pane: a tab stack's page coming in, or one whose place
+    /// is not known.
+    fn vis_moved(&self) -> bool {
+        use super::motion::{LOOSE, PANES};
+        self.moving.parts == 0 || self.moving.parts & (PANES | LOOSE) != 0
+    }
+
+    /// Whether one of mdplay's popups, or one fading out, lies over `r` (D-263).
+    pub(super) fn covered(&self, r: Rect) -> bool {
+        // A popup just opened has no place yet.
+        let unplaced = self.popup_open() && self.moving.drawn.is_none();
+        unplaced
+            || self.popup_cuts().iter().any(|c| {
+                let c = c.inset(-mdshared_ui::menu::MENU_DROP - 4.0);
+                c.x < r.right() && r.x < c.right() && c.y < r.bottom() && r.y < c.bottom()
+            })
+    }
+
+    /// Whether this paint can be the spectrum's pane alone: nothing waits for a whole paint, and
+    /// nothing moves in the pane or lies over it. A menu open elsewhere leaves its frames its own
+    /// (D-263).
     pub(super) fn vis_alone(&self) -> bool {
         self.vis.pending
             && !self.dirty
-            && !self.moving.anim_busy
-            && self.moving.ghost.is_none()
+            && !(self.moving.anim_busy && self.vis_moved())
             && self.row_drag.is_none()
-            && !self.popup_open()
+            && !self.modal_form_open()
+            && self.palette.is_none()
+            && !self.vis_rect().is_some_and(|r| self.covered(r))
             && !self.editing
             && self.hover_split.is_none()
             && self.rename.is_none()
@@ -671,10 +691,12 @@ impl App {
         let within = p.dev_rect(d);
         frost::mark_chrome_within(&mut p, &chrome, within);
         p.restore(clip);
+        self.sent.painted_part(super::device_area(within));
     }
 
     /// The device pixels a frame of the spectrum alone changes (x, y, w, h), for the window to
     /// send; None when no such frame waits.
+    #[cfg(test)]
     pub fn vis_dirty_px(&self) -> Option<[i32; 4]> {
         if !self.vis_alone() {
             return None;

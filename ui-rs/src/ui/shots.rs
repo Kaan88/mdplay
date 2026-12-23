@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 329] = [
+const NAMES: [&str; 334] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -263,9 +263,14 @@ const NAMES: [&str; 329] = [
     "dui-panel-style-off",
     "backdrop-window-hosted",
     "backdrop-window-hosted-grouping",
+    "backdrop-window-hosted-glass",
+    "backdrop-window-hosted-glass-light-150",
+    "hosted-menu-shadow",
+    "hosted-menu-shadow-dark-150",
     "dui-editing",
     "dui-missing",
     "dui-edit-menu",
+    "dui-backdrop-menu",
     "tab-sub-layout",
     "tab-sub-layout-edit",
     "tab-rename",
@@ -1604,6 +1609,10 @@ fn render_every_shot() {
         // compositor would show it (the frame itself is drawn as for the window).
         if name.starts_with("backdrop-") && a.frosted().is_some() {
             frost::preview(a);
+        }
+        // A menu over a hosted element: a made-up element, cut and shaded as its window is.
+        if name.starts_with("hosted-menu-") {
+            shade::preview(a);
         }
         if let Some(dir) = &out {
             a.bitmap()
@@ -4261,6 +4270,68 @@ fn render_every_shot() {
     a.dui_sync();
     shot("backdrop-window-hosted-grouping", &mut a);
 
+    // The waveform minibar over the playlist (its background; the shots have no element) with the
+    // whole window frosted: as see-through as the pane it is in (D-265). The element under the
+    // playlist has its backdrop turned off.
+    for (name, scheme, scale) in [
+        ("backdrop-window-hosted-glass", Scheme::Dark, 1.0),
+        ("backdrop-window-hosted-glass-light-150", Scheme::Light, 1.5),
+    ] {
+        const MINIBAR: &str = "22163e17-cef9-40fb-a546-149473f649d0";
+        host(None);
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        offer();
+        fake::with(|h| {
+            h.dui.push((
+                MINIBAR.into(),
+                "Waveform minibar (mod)".into(),
+                "Playback Information".into(),
+            ))
+        });
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        set_look(&mut a, |l| {
+            l.base.scheme = scheme;
+            l.backdrop = mdshared_app::backdrop::Backdrop::Mica;
+            l.reach = Reach::Window;
+        });
+        let text = format!(
+            "(mdplay-layout 2 (backdrop dui.{SPECTRUM} off) \
+             (split v 0.2 60 0.5 200 0.3 100 (slot dui.{MINIBAR}) \
+             (slot playlist) (slot dui.{SPECTRUM})))"
+        );
+        a.set_layout(Layout::parse(&text).expect("the layout reads"));
+        a.set_focused(true);
+        a.sync_frost(&mut Shows);
+        a.paint();
+        a.dui_sync();
+        shot(name, &mut a);
+    }
+
+    // The playback order's menu over a hosted element: its shadow lies on the element's own
+    // picture, up to the card's edge (D-267).
+    for (name, scheme, scale) in [
+        ("hosted-menu-shadow", Scheme::Light, 1.0),
+        ("hosted-menu-shadow-dark-150", Scheme::Dark, 1.5),
+    ] {
+        host(None);
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        offer();
+        fake::with(|h| h.dui_shade_works = true);
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        set_look(&mut a, |l| l.base.scheme = scheme);
+        let text = format!(
+            "(mdplay-layout 1 (split v 0.6 300 0.4 200 (slot dui.{CONSOLE}) (slot playlist)))"
+        );
+        a.set_layout(Layout::parse(&text).expect("the layout reads"));
+        a.paint();
+        a.dui_sync();
+        let order = a.geom().order;
+        click_at(&mut a, order.cx(), order.cy());
+        a.paint();
+        a.dui_sync();
+        shot(name, &mut a);
+    }
+
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);
     offer();
@@ -4305,6 +4376,31 @@ fn render_every_shot() {
     let spectrum = a.edit_cascade().menu(2).expect("the group").row_rect(1);
     hover_at(&mut a, spectrum.cx(), spectrum.cy());
     shot("dui-edit-menu", &mut a);
+
+    // The layout menu of a hosted element's pane, "Show backdrop" chosen, with the whole window
+    // frosted (D-268).
+    host(Some((61.0, 245.0, false)));
+    grouped_playlist(&[14, 15, 16], 15, 12);
+    offer();
+    let mut a = new_app(1100, 700, 1.0);
+    set_look(&mut a, |l| {
+        l.backdrop = mdshared_app::backdrop::Backdrop::Mica;
+        l.reach = Reach::Window;
+    });
+    let text =
+        format!("(mdplay-layout 1 (split v 0.6 300 0.4 200 (slot dui.{CONSOLE}) (slot playlist)))");
+    a.set_layout(Layout::parse(&text).expect("the layout reads"));
+    a.set_focused(true);
+    a.sync_frost(&mut Shows);
+    a.enter_edit();
+    a.paint();
+    let main = a.main_rect();
+    let slot = format!("dui.{CONSOLE}");
+    let r = a.lay.element_rect(main, &slot).expect("the console's pane");
+    right_click_at(&mut a, r.x + 140.0, r.y + 60.0, false);
+    a.paint();
+    assert_eq!(a.edit_cascade().levels(), 1, "the layout menu opened");
+    shot("dui-backdrop-menu", &mut a);
 
     // A tab holding a sub-layout (D-100), tabs with the owner's names (D-103) and an empty pane
     // (D-104): the right-hand stack's first tab, "Track", is Now playing over Album art; its

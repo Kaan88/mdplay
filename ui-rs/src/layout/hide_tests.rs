@@ -281,3 +281,60 @@ fn an_option_this_version_does_not_know_is_passed_over_not_refused() {
         assert!(Layout::parse(bad).is_none(), "{bad}");
     }
 }
+
+#[test]
+fn a_chosen_backdrop_is_written_read_back_and_goes_with_its_pane() {
+    let mut l = layout(THREE);
+    assert_eq!(l.backdrop_of("a"), None);
+    assert!(!l.set_backdrop("a", None), "nothing to change");
+    assert!(!l.set_backdrop("zz", Some(true)), "not in the tree");
+    assert!(l.set_backdrop("a", Some(true)));
+    assert!(!l.set_backdrop("a", Some(true)));
+    assert!(l.set_backdrop("b", Some(false)));
+    let text = l.to_text();
+    assert!(
+        text.starts_with("(mdplay-layout 2\n  (backdrop a on b off)\n"),
+        "{text}"
+    );
+    let mut back = layout(&text);
+    assert_eq!(back, l);
+    assert_eq!(back.to_text(), text);
+    // An edit of the tree keeps the choices of the panes it still holds.
+    assert!(back.replace("a", "d"));
+    assert_eq!(back.backdrop_of("a"), None);
+    assert_eq!(back.backdrop_of("b"), Some(false));
+    // The default again: the text as before there was a choice.
+    assert!(l.set_backdrop("a", None));
+    assert!(l.set_backdrop("b", None));
+    assert_eq!(l.to_text(), layout(THREE).to_text());
+}
+
+#[test]
+fn a_backdrop_option_that_is_never_written_is_refused() {
+    for option in [
+        "(backdrop)",
+        "(backdrop a)",
+        "(backdrop a yes)",
+        "(backdrop a on a off)",
+        "(backdrop c on)",
+        "(backdrop a on) (backdrop b on)",
+        "(backdrop (a on))",
+    ] {
+        let text = format!("(mdplay-layout 2 {option} (split h 1 0 1 0 (slot a) (slot b)))");
+        assert!(Layout::parse(&text).is_none(), "{text} must be refused");
+    }
+}
+
+#[test]
+fn the_same_backdrop_choices_are_the_same_text_whichever_came_first() {
+    let mut l = layout(THREE);
+    assert!(l.set_backdrop("a", Some(true)));
+    assert!(l.set_backdrop("c", Some(true)));
+    let saved = l.to_text();
+    assert!(l.set_backdrop("a", None));
+    assert!(l.set_backdrop("a", Some(true)));
+    assert_eq!(l.to_text(), saved);
+    let other = saved.replace("a on c on", "c on a on");
+    assert_ne!(other, saved);
+    assert_eq!(layout(&other), l, "read in any order");
+}

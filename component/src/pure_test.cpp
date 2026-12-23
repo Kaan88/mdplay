@@ -1250,6 +1250,62 @@ static void check_status_script_cache_and_flags() {
     CHECK(status_flags(true, &pb) == 3);
 }
 
+static void check_dui_cuts() {
+    using list = std::vector<px_rect>;
+    const px_rect at{100, 100, 300, 400};
+    // A popup over a panel that stays put: the cuts alone. Moved, sized, shown or hidden: all of it.
+    CHECK(dui_cuts_only({at, true, {}}, {at, true, {{120, 90, 50, 80}}}));
+    CHECK(dui_cuts_only({at, true, {{120, 90, 50, 80}}}, {at, true, {}}));
+    CHECK(!dui_cuts_only({at, true, {}}, {{101, 100, 300, 400}, true, {}}));
+    CHECK(!dui_cuts_only({at, true, {}}, {{100, 100, 300, 401}, true, {}}));
+    CHECK(!dui_cuts_only({at, false, {}}, {at, true, {}}));
+    CHECK(!dui_cuts_only({at, true, {}}, {at, false, {}}));
+
+    CHECK(rects_minus({{0, 0, 10, 10}}, {}) == (list{{0, 0, 10, 10}}));
+    CHECK(rects_minus({{0, 0, 10, 10}}, {{10, 0, 5, 10}}) == (list{{0, 0, 10, 10}}));
+    CHECK(rects_minus({{0, 0, 10, 10}}, {{-5, -5, 30, 30}}).empty());
+    // One menu taking another's place: each pixel of the old one outside the new one, once.
+    const list old_cuts{{0, 0, 20, 30}}, new_cuts{{5, 10, 10, 40}, {12, 5, 20, 8}};
+    const list left = rects_minus(old_cuts, new_cuts);
+    const auto in = [](const list& l, int32_t x, int32_t y) {
+        int n = 0;
+        for (const px_rect& r : l) n += x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+        return n;
+    };
+    bool right = true;
+    for (int32_t y = -2; y < 55; ++y)
+        for (int32_t x = -2; x < 40; ++x)
+            right &= in(left, x, y) == (in(old_cuts, x, y) > 0 && in(new_cuts, x, y) == 0 ? 1 : 0);
+    CHECK(right);
+}
+
+static void check_shade_fits() {
+    CHECK(shade_fits(1, 1));
+    CHECK(shade_fits(3840, 2160));
+    CHECK(!shade_fits(0, 10));
+    CHECK(!shade_fits(10, -1));
+    CHECK(!shade_fits(32768, 1));
+}
+
+static void check_layer_alpha() {
+    CHECK(layer_alpha(255) == 255);
+    CHECK(layer_alpha(219) == 219);
+    CHECK(layer_alpha(300) == 255);
+    // Never 0: Windows would send the window's mouse input to what is under it.
+    CHECK(layer_alpha(0) == 1);
+    CHECK(layer_alpha(-5) == 1);
+    // Mdplay's own setting at whatever alpha it gave; another alpha or a colour key is not.
+    CHECK(layer_mine(255, 2, 255));
+    CHECK(layer_mine(219, 2, 219));
+    CHECK(!layer_mine(255, 2, 219));
+    CHECK(!layer_mine(219, 1, 219));
+    CHECK(!layer_mine(219, 3, 219));
+    // Only a window that was to get it now and did not is said not to take it.
+    CHECK(alpha_taken(true, true) == 1);
+    CHECK(alpha_taken(true, false) == 0);
+    CHECK(alpha_taken(false, false) == 1);
+}
+
 static void check_opaque_decide() {
     using op = opaque_op;
     // Backdrop on: a plain window is made layered; one mdplay made stays; one the element made
@@ -2448,7 +2504,10 @@ int main() {
     check_mm_order();
     check_art();
     check_art_kinds();
+    check_dui_cuts();
     check_opaque_decide();
+    check_shade_fits();
+    check_layer_alpha();
     check_cfg_listeners();
     check_theme_cycle();
     check_select_playlist_mode();

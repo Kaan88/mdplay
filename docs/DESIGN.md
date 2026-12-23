@@ -204,10 +204,12 @@ D-033, roadmap L6; `ui/caption.rs` (the row, its hit test and its buttons), `win
 ## Painting
 
 `App::paint` composes the whole frame, top to bottom, with mdshared's `Painter` into an mdshared
-`Bitmap` (BGRA, premultiplied alpha handled by the painter), then `WM_PAINT` blits it with a single
-`SetDIBitsToDevice` of the rows the paint covers (`paint_rows`: a step of the seek bar or the
-spectrum sends its band, not the whole frame clipped, D-043). `WM_ERASEBKGND` is swallowed.
-`dirty` says whether a repaint is needed; `sync_window` invalidates the window when it is set.
+`Bitmap` (BGRA, premultiplied alpha handled by the painter). `WM_PAINT` draws what waits
+(`wants_paint`), asks what of the frame differs from what the window has (`changed_px`, `ui/sent.rs`:
+a sum per tile of 128x32 px), marks that, and sends those rectangles alone with
+`SetDIBitsToDevice` (`paint_parts`, `blit`). When Windows uncovered something too (`uncovered`), all
+of the update rectangle is sent (D-263). `WM_ERASEBKGND` is swallowed. `sync_window` marks one pixel
+(`ASK`) when a paint is wanted; what else is to be sent is known only once the frame is drawn.
 The painter's font family list is fixed in the shared crate ("Segoe UI Variable Text, Segoe UI,
 Inter, ..."), so Segoe UI wins over Inter;
 changing that is a change in the shared repo. The component and mockup use Swash for glyph
@@ -419,12 +421,12 @@ D-034, roadmap L7; `ui/frost.rs` (what is chrome, the marks), `win.rs` (the keye
   (device px) are kept in `Frost::areas`.
 - **Over the art pane:** with `Reach::Side` the whole pane is marked, cover art included; only
   pixels near the key colour change much when keyed (shared `key_out`).
-- **Present** (`blit_frosted`): after the whole frame is blitted (`frost_sends` cut out of it),
-  each of `App::frost_sends` (the bars' areas and the panes outside them; an area inside another
+- **Present** (`blit_frosted`): after a part is blitted (`frost_sends` cut out of it), what it covers
+  of each of `App::frost_sends` (the bars' areas and the panes outside them; an area inside another
   goes with it) is copied into a thread-local buffer (`keyed_area`), keyed by `App::key_sent`
   and sent once with `SetDIBitsToDevice` at its place. `key_sent` keys each marked pixel once:
   inside a pane or the playlist with its key, elsewhere with the bars' (`key_outside`: bands cut
-  at the panes' edges). With Cards, each rounded edge blends its inner premultiplied pixel
+  at the panes' edges), through a cache of the colours already worked out (`KeyCache`). With Cards, each rounded edge blends its inner premultiplied pixel
   with the bars' keyed pixel by its coverage; the editing banner remains opaque (D-160).
   `frost::preview` keys the shots the same way.
   The buffer (`KEYED`) grows to the largest area, about 2.5 MB with Cards at 1100x700, and is
@@ -447,7 +449,10 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
   `frame_source`) gives a frame due within `CLOCK_WITHIN` (25 ms) to the frame clock and a later
   one to `ANIM_ID` (3), one-shot, clamped to 1..1000 ms; nothing moving, neither runs. A frame only
   marks what changed. A frame that painted nothing (`after_frame`: no update region) asks for the
-  app's next frame still to come, while the window shows. A name not asked for in a frame is
+  app's next frame still to come, while the window shows. A frame of motion alone
+  (`Moving::step`, `step_alone`) paints only the parts that move (`step_area`), clipped: motions are
+  grouped as `BARS`, `PANES`, `MENUS` and `TIP`, and one in no group paints the window (D-263).
+  A name not asked for in a frame is
   forgotten, so a part that stops being drawn leaves nothing behind.
 - **The frame clock** (D-043, `frameclock.rs`): a thread that sleeps (`thread::sleep`,
   high-resolution) to the one frame it is given (`set_due`) and posts `WM_FRAME` (`WM_APP+0x31`),
@@ -471,9 +476,8 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
   (`seek_pending`) when a frame comes within the slack of it. `seek_time` draws a step taken early
   for the time it was due. A pending step alone (`seek_alone`: nothing else dirty, moving or open)
   paints only `seek_row`, the time, bar and length in a band `BAND` (9 px) either side of the row's
-  middle (`paint_seek`: the bars' tone, `paint_seek_row`, the backdrop's marks), and win.rs
-  invalidates only its device rectangle (`seek_dirty_px`); otherwise the step makes the frame the
-  whole window's.
+  middle (`paint_seek`: the bars' tone, `paint_seek_row`, the backdrop's marks). With something
+  over the row, the row is drawn again with it (`step_or_whole`), or the window is.
 - **What moves.** Hover and press shades (buttons, ≡, the menu bar's titles, the order field's
   fill) fade in 83 ms. The toggle's two icons cross-fade; the order field's arrow cross-fades
   from down to up (no rotation in the painter); the volume glides after a wheel notch
@@ -493,7 +497,7 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
   the open menu covered (`Moving::drawn`, its joined control included); when it closes, the next
   paint fades those pixels from the previous frame over the new one (`Moving::ghost`). A cascade is drawn in two steps (`Cascade::draw_levels`): while a submenu is open the
   top level alone is kept between them (`Moving::top_only`), and that is what a closing cascade
-  fades. A menu opening drops a ghost still fading; a resize keeps which menu is open (so it does
+  fades. A frame of a part that does not hold the whole menu keeps the picture it had. A menu opening drops a ghost still fading; a resize keeps which menu is open (so it does
   not enter again) and drops the pixels. Opacity and displacement share the entrance
   curve. Fluent decelerates on entry and accelerates on dismissal, each over 167 ms.
   Snappy scales both to 110.22 ms. Soft uses linear entry over 250.5 ms and linear
@@ -664,7 +668,8 @@ layout. The format is mdplay's own, not Default UI's `.fth`.
 A tree with options is written as **version 2** (D-070): the same, with `(locked)` and
 `(hidden id ...)` lines before the tree, at least one, each once, every hidden id one the tree
 holds. A tree without options is written as version 1, byte for byte as before; version 1 refuses
-the options and version 2 refuses a text without one.
+the options and version 2 refuses a text without one. `(backdrop id on|off ...)` is one more, for a
+hosted element whose "Show backdrop" was chosen, today only `off` (D-268, D-269); 1.0.0 passes over it.
 
 **Version 3** (D-100 to D-103) is written only when a tree needs it: a tab holding a sub-layout, a
 tab with a name of its own, or (in a layout file) an element's settings. Otherwise the text is
@@ -1653,7 +1658,9 @@ makes a `dui_child` (the `ui_element_instance_callback_receiver`) and instantiat
 window `mdplay_dui_parent` was given, with the saved configuration (`cfg_find`) or, when there is
 none or the saved one throws, the default; it answers 1 made, 0 not installed, -1 failed.
 `mdp_host_dui_place` builds a region of the rectangle minus the cuts (at most 64; `SetWindowRgn`
-with NULL when there are none), moves and shows or hides the window with `SetWindowPos`, redraws it
+with NULL when there are none). When only the cuts changed (`dui_cuts_only`), the element is
+redrawn only where it shows again and mdplay's window where it shows anew (`rects_minus`, D-266).
+Otherwise it moves and shows or hides the window with `SetWindowPos`, redraws it
 and its children (`RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN`) when shown, and
 sends `ui_element_notify_visibility_changed`. `mdp_host_dui_destroy` and `_destroy_all` save the
 configuration first (`cfg_save`: `get_configuration`, `dui_cfgs_set`, `g_cfg_dui.set`; the blob
@@ -1687,14 +1694,16 @@ meanwhile is asked for again) returns at once, before any solve, when the tree h
 (`has_slot`) and nothing is live or failed. A square hosted pane reserves two device pixels at
 each snapped edge for the hairline and the page colour the element is offered (D-210).
 The Cards clearance fits inside the antialiased border. Whole-window Mica and Acrylic keep the
-surround of a visible hosted child opaque (D-212). The Look toggle restores the previous
-square-pane surround and reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
+surround of a visible hosted child opaque (D-212; not of one that shows the backdrop, D-265). The Look
+toggle restores the previous square-pane surround and reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
 window, and each component paints its own client area and controls. Failed and hidden elements
 use the normal placeholder. `dui_sync` hides the children in Layout Editing Mode and under modal
 forms such as Look and Custom grouping. The backdrop uses the same modal-form check and keys
 the hidden child's pane normally. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
-layout menu's levels, the open menu's outline around its control (`moving.drawn`), a menu still
-fading out (`ghost_at`) and the palette with its shadow. `child_pressed` (`WM_PARENTNOTIFY` for a button press) closes the
+layout menu's levels, the menu of a name or tag being typed, the open menu's outline around its
+control (`moving.drawn`), a menu still fading out (`ghost_at`) and the palette with its shadow.
+`element_cuts` is what is cut out of the elements: the cards of the open ones alone (D-267, below).
+`child_pressed` (`WM_PARENTNOTIFY` for a button press) closes the
 popups as a press outside them does. `dui_activate` brings the element's tab to the front
 (`Layout::stack_of`) and saves the layout. A pane with a hosted slot is drawn as a plain panel with
 `pane_title`: nothing over a live element, its name while it is hidden, "<name> could not be
@@ -1733,10 +1742,49 @@ follows pure.h's `opaque_decide` (tested in `pure_test`): it keeps the HWND it m
 `SetLayeredWindowAttributes(0, 255, LWA_ALPHA)` unless it is layered of its own accord, makes it
 layered again when the element replaced its extended style (checked with one
 `GetWindowLongPtr` at each `mdp_host_dui_place` while opaque), and on Off clears the style only on
-the window it marked and only while `GetLayeredWindowAttributes` still shows 255 and `LWA_ALPHA`
+the window it marked and only while `GetLayeredWindowAttributes` still shows the alpha it gave and `LWA_ALPHA`
 alone. Either change redraws a shown window and its children with `RDW_UPDATENOW`, and while opaque
 every place that shows a window draws it the same way, so a resize never shows an unpainted
 surface.
+
+**A popup over an element** (D-267, `ui/shade.rs`). Only the card of a popup that takes the mouse is
+cut out of the element: `card_rows` gives the rounded card as rectangles, every pixel it covers by
+half or more. Its shadow and the soft pixels of its corners, a tooltip, and a closed menu fading out
+go over the element in one child window of the shim's (`mdp_host_dui_shade`): layered with an alpha
+per pixel (`UpdateLayeredWindow`), transparent to the mouse, never activated. A layered child clips
+neither its siblings nor its parent, so the element and mdplay's window go on painting under it.
+The picture comes from the frame. `shade_under`, once the chrome is drawn, fills the frame under
+each showing element with one tone: the page colour, or for an element the backdrop shows through the
+pane's own state (marked, or decoded while a menu enters or leaves). `shade_over`, after the popups,
+turns each pixel that is not the tone into the least alpha and the colour that make it (`unblend`);
+a shadow comes out black. A soft corner pixel gets at least the card's coverage as its alpha
+(`card_coverage`), a floating card at least its presence. `shade_send` gives the shim the picture
+only when it changed, before `dui_sync` cuts the elements, and an empty one destroys the window.
+Under an element the backdrop shows through, `key_sent` clears the frame everywhere but in the
+cuts. Where the shim refuses (Wine, a failed call) `Shade::works` is false for the rest of the run and
+`element_cuts` is `popup_cuts`: a popup is cut out with its shadow, which lies on the pane's tone.
+
+**Elements the backdrop shows through** (D-265, D-268, D-269). `takes_glass` answers for a slot: on,
+unless the layout holds `off` for it (`Layout::backdrop_of`, set by the layout menu's "Show
+backdrop"). An element whose window refuses the alpha (`mdp_host_dui_alpha` answers 0) is `is_solid`
+until the backdrop goes off and on: its pane is opaque and the item greyed. A window made anew by its
+component is layered again before it is given the alpha. The choices are kept in
+the tree's order, and Cut and Paste carry one (`clip_backdrop`). The item is greyed as the Look has it:
+no whole-window backdrop, or a solid pane (`hosted_veil`). With the whole window frosted, `App::chrome` asks `glass_of` for each such
+element that is made and showing, and keys its pane as any other pane instead of keeping the
+surround opaque. The element's window gets a constant alpha equal to that pane's veil (`pane_veil`
+of the pane frost, the playlist's when it shares its pane, the bars' beside the album art), 128 at
+the least. `clear_under_glass` sends the frame clear under that window, so the page colour at the
+veil over the backdrop is the same mix as the pane around it. A popup's cut keeps the pane's own
+veil, since the frame itself shows there. The frame is sent first and `dui_sync` then tells the
+shim (`mdp_host_dui_alpha`, only on a change); while the two disagree a showing element is at most
+too opaque. The frame is cleared only where the element's window already stands (`shown_at`): one
+just made, shown by its tab or moved is drawn for once more after it. A menu's footprint is decoded
+into the frame while it is painted, with the cuts known then; when those were not the final ones
+(`glass_cuts`, the menu's last fading frame), one more frame is drawn. A cut that changes sends only
+the old and the new cut, not the window (`Keying::step`), so a menu unfolding over the element costs
+what it does elsewhere. Without the keyboard, in Layout Editing Mode, under a modal form, and with any other reach
+the element has alpha 255 or is hidden, as D-057 and D-212 have it.
 
 `win.rs` keeps the keyboard's window in `CHILD_FOCUS`, a `KeptFocus` that `WM_ACTIVATE` and
 `WM_SIZE` only feed: `deactivated` keeps the focus window when it is one of mdplay's children;
@@ -1831,7 +1879,8 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   that releases PCM in batches. The reader keeps draining queued PCM between writer calls.
 - **Fallback**: every empty tap read tries the core stream. Both reads use the same playhead
   snapshot and skip audio the other source has delivered. On pause the tap keeps its queued
-  PCM. Hiding the pane releases the tap buffer and retains the core stream backlog through
+  PCM. Minimizing closes the reader and keeps the core stream, unread (D-261). Hiding the pane
+  releases the tap buffer and retains the core stream backlog through
   playback, so the pane can read after DSP until the tap has caught up. Both sources share the
   transport's analysis epoch. A paused pane whose reader has closed releases that retained
   stream when switched to After DSP; an open reader keeps it (D-242). If a contiguous tap
@@ -1873,19 +1922,21 @@ shim's is `component/src/vis.cpp` (the reads) and `component/src/tap.cpp` (the t
   range with the tilt; the column's two bars are M and S on -46 to -6 LUFS (`view::lufs_level`)
   or the L and R peaks; `step_with` moves them with the settings' motion (D-040's by default).
 - **The frames** (`App::vis_next`, `vis_frame`): due at the display's period or the cap's
-  (`capped_period`), aimed 1.5 ms before DWM's next vertical blank when the window's monitor runs
+  (`capped_period`), aimed 2.5 ms before DWM's next vertical blank when the window's monitor runs
   at DWM's rate and is the primary display (`on_grid`). Other monitors use their mode's refresh
   rate with no DWM phase. Window moves and display changes refresh the selected monitor. The
   primary's grid is first read when the visualizer is running and refreshed every 5 s. A frame
   earlier than half the display's period before is ignored. Each step
-  reads, takes the output, lays new columns into the spectrogram's picture (`vis_picture`: its
-  size follows the plot in device pixels and the analysis its rows), refreshes the figures shown
+  reads, takes the output, queues new columns for the spectrogram's picture and moves it on by the
+  frame's time, drawn between two columns (`vis_picture`, `Picture::feed`, `advance` and `shown`,
+  D-262; its size follows the plot in device pixels and the analysis its rows), refreshes the figures shown
   at most every 100 ms (`READOUT_EVERY`), and works out what changed (`view::changed`: the bars
   that moved between their lowest and highest tops and caps, the column, the plot when the
   picture changed, the pane when the note changed). With nothing changed it paints nothing and
   asks for the next frame itself. At rest the frames stop. Playback stop releases both sources.
 - **The pane alone** (`vis_alone`, `paint_vis`): as D-040's, but clipped to what changed, out to
-  whole device pixels (`vis_paint_rect`), and only that is sent (`vis_dirty_px`).
+  whole device pixels (`vis_paint_rect`). A menu that does not cover the pane leaves it its own
+  frames (`covered`, D-263).
 - **The drawing** (`view::paint_pane`): the page; the canvas 16 px in, 10 down (the prototype's);
   the main view (`MAIN_VIEWS`: `Bars`, `Spectrogram`) over the plot and the column (`COLUMNS`:
   `Loudness`, 118 px; `Peaks`, D-040's 40 px) at the right, 14 apart; the note over the plot; the
@@ -1980,6 +2031,27 @@ foobar2000's `hide` and `activate` go through the same window routing.
 Windows 11 may keep an icon it accepted in the taskbar's overflow (`^`), out of sight. The window
 is still never lost: starting foobar2000 again calls `activate`, which brings it back.
 
+## The taskbar preview's buttons
+
+Previous, Play or Pause, and Next under the window's taskbar preview (D-264). `thumbbar.rs` is the
+generic part: `ITaskbarList3` by hand, the icons, and `ThumbBar`, which gives the shell only a
+change. It names nothing of mdplay's and is meant for the toolkit. `win/thumb_buttons.rs` is
+mdplay's part: the ids and commands of the notification area icon's menu, and the toolbar's glyphs
+(`transport_icon`) drawn white for a dark taskbar and near black for a light one
+(`SystemUsesLightTheme`), or in the contrast theme's text colour, at the small icon's size for the
+window's DPI.
+
+Nothing is made until Explorer sends the registered `TaskbarButtonCreated`. It does so for each
+taskbar button it makes, so the buttons are added again each time it comes. The add is always
+followed by an update, because Windows answers `S_OK` to an add it ignores. After that
+`sync_window` compares the play state and the pictures' size and colour with what was last asked,
+and posts `WM_THUMBS` on a difference. The shell's calls let sent messages in while they wait, so
+they run from that posted message with the app not borrowed, one at a time; a change that arrives
+during one is given after it.
+
+A click is `WM_COMMAND` with `THBN_CLICKED`, and reads the play state when it comes. Where COM or
+the taskbar refuses, nothing more is tried until another `TaskbarButtonCreated`.
+
 ## Placement
 
 Saved to a `cfg_string` as `left,top,right,bottom,maximized` in **screen** coordinates (converted
@@ -2052,7 +2124,7 @@ wants (`tip_want`: the seek bar's time, D-131, else the tip that shows) goes int
 `anim::Transient` (`tip_fade`) that fades it in and out by the look's `fade` motion (83 ms linear
 at Fluent, scaled by the speed; Off shows and hides it in one paint), D-130. Its frames are the
 animator's, so a timer runs only while it fades. It keeps the bounds drawn (`tip_drawn`, the
-presence bounds), which `popup_cuts` cuts out of the hosted elements while the bubble is alive;
+presence bounds), over which `shade.rs` lays the bubble on a hosted element while it is alive;
 `seek_alone` is false while one is drawn or shows (`tip_over_window`), `vis_alone` only while one
 lies over the spectrum's pane (`tip_over_pane`), D-133. With a popup or the Look dialog open a
 bubble still fading out is dropped (`Transient::clear`). `tip_hide` also quiets the seek bar's time

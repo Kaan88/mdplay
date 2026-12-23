@@ -5,7 +5,7 @@
 //! them; the tests and the shot runner draw at rest unless a test asks for motion.
 
 use super::App;
-use mdshared_ui::anim::{Animator, Easing, Motion, Policy, Snapshot, fluent};
+use mdshared_ui::anim::{Animator, AsId, Easing, Motion, Policy, Snapshot, fluent};
 use mdshared_ui::appearance::Speed;
 use mdshared_ui::gfx::Rect;
 use std::time::Instant;
@@ -75,6 +75,10 @@ pub(crate) struct Moving {
     /// The animator asked for a frame at the last full paint: a frame of the spectrum alone
     /// would leave its motion behind (D-040).
     pub anim_busy: bool,
+    /// Which parts of the window it moves (`BARS`, ...), as of the last full paint (D-263).
+    pub parts: u8,
+    /// A frame of those parts alone waits to be painted.
+    pub step: bool,
     /// The tests' switch: motion is off in a test (every value at its target) unless it is set.
     pub in_tests: bool,
     /// The menu drawn last frame: what is open (`MenuKey`) and everything it covered, its tab
@@ -102,6 +106,8 @@ impl Moving {
             anim_next: None,
             slack: std::time::Duration::from_secs_f64(0.5 / crate::frameclock::MIN_HZ),
             anim_busy: false,
+            parts: 0,
+            step: false,
             in_tests: false,
             drawn: None,
             ghost: None,
@@ -112,6 +118,15 @@ impl Moving {
         }
     }
 }
+
+/// The parts of the window motions are grouped by, the animator's group names (D-263): a frame of
+/// motion alone draws the parts that move, not the window.
+pub(super) const BARS: u8 = 1;
+pub(super) const PANES: u8 = 2;
+pub(super) const MENUS: u8 = 4;
+pub(super) const TIP: u8 = 8;
+/// A motion in no group: anywhere.
+pub(super) const LOOSE: u8 = 16;
 
 /// Which menu is open: which of the toolbar's, the playlist's or a main menu (by its title), or
 /// the layout menu. A change of it between two frames is a menu closing or opening.
@@ -186,6 +201,72 @@ impl App {
         self.moving.slack = period / 2;
     }
 
+    /// The parts with something on its way, once the animator's frame has ended.
+    pub(super) fn moving_parts(&self) -> u8 {
+        let anim = &self.moving.anim;
+        let mut parts = [BARS, PANES, MENUS, TIP]
+            .into_iter()
+            .filter(|p| anim.group_deadlines().iter().any(|(g, _)| *g == p.as_id()))
+            .fold(0, |a, p| a | p);
+        if anim.ungrouped_deadline().is_some() {
+            parts |= LOOSE;
+        }
+        parts
+    }
+
+    /// Whether a frame may be of the moving parts alone: what moves is known, and nothing is open
+    /// that is drawn over the whole window or follows the pointer across it.
+    fn step_alone(&self) -> bool {
+        !self.dirty
+            && (!self.moving.anim_busy || self.moving.parts & !LOOSE == self.moving.parts)
+            && (!self.moving.anim_busy || self.moving.parts != 0)
+            && !self.editing
+            && !self.modal_form_open()
+            && self.palette.is_none()
+            && self.row_drag.is_none()
+            && self.rename.is_none()
+            && self.tag_edit.is_none()
+            && self.head_drag.is_none()
+    }
+
+    /// What a frame of the moving parts alone draws (logical px): they, and the spectrum's or the
+    /// seek bar's change when that cannot be painted on its own.
+    pub(super) fn step_area(&self) -> Option<Rect> {
+        let mut area: Option<Rect> = None;
+        let mut add = |r: Rect| area = Some(area.map_or(r, |a| super::hull(a, r)));
+        if self.moving.anim_busy {
+            let parts = self.moving.parts;
+            if parts & BARS != 0 {
+                add(Rect::new(0.0, 0.0, self.w, self.geom().bars_end));
+            }
+            if parts & PANES != 0 {
+                add(self.main_rect());
+            }
+            if parts & MENUS != 0 {
+                for r in self.popup_cuts() {
+                    // An entrance is drawn as far off its place as this.
+                    add(r.inset(-mdshared_ui::menu::MENU_DROP - 4.0));
+                }
+            }
+            if parts & TIP != 0
+                && let Some(r) = self.tip_drawn
+            {
+                add(r.inset(-4.0));
+            }
+        }
+        if self.vis.pending
+            && let Some(r) = self.vis.dirty.or_else(|| self.vis_rect())
+        {
+            add(r);
+        }
+        if self.seek_pending
+            && let Some(r) = self.seek_row()
+        {
+            add(r);
+        }
+        area
+    }
+
     /// The frame the animator asked for is due: the window is painted again.
     pub fn frame_due(&mut self) {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
@@ -198,16 +279,30 @@ impl App {
         self.look_frame(now);
         self.caret_frame(now);
         if self.moving.anim_busy || self.row_drag.is_some() {
-            self.dirty = true;
+            if self.step_alone() {
+                self.moving.step = true;
+            } else {
+                self.dirty = true;
+            }
         }
         // The spectrum's frame (D-040): its pane alone when nothing else needs drawing, else the
         // whole window.
         self.vis_frame();
         if self.vis.pending && !self.vis_alone() {
-            self.dirty = true;
+            self.step_or_whole();
         }
         // The bar's step likewise (D-043).
         if self.seek_pending && !self.seek_alone() {
+            self.step_or_whole();
+        }
+    }
+
+    /// Something changed whose place is known but which other things may lie over: its place is
+    /// drawn again with all that is there, or the window when that is not possible.
+    fn step_or_whole(&mut self) {
+        if self.step_alone() {
+            self.moving.step = true;
+        } else {
             self.dirty = true;
         }
     }

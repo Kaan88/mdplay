@@ -1067,3 +1067,33 @@ fn custom_grouping_hides_hosted_panes_until_the_form_closes() {
             .any(|c| c.starts_with("dui_place 1") && c.contains(" 1 []"))
     );
 }
+
+#[test]
+fn an_element_made_under_an_open_popup_asks_for_the_frame_with_the_shadow_over_it() {
+    let mut a = hosting(console_layout());
+    fake::fake_main_menus();
+    a.paint();
+    a.dui_sync();
+    let ctrl_shift = Mods {
+        shift: true,
+        ctrl: true,
+        alt: false,
+    };
+    assert!(a.key_unclaimed(0x50, ctrl_shift));
+    a.apply_actions();
+    assert!(a.palette_open());
+    a.paint();
+    a.dui_sync();
+    a.paint_if_needed();
+    a.dui_sync();
+    assert!(!a.dirty, "at rest");
+    let mut l = a.lay.clone();
+    assert!(l.replace("album-art", &slot(PEAK)));
+    a.lay = l;
+    a.paint();
+    a.dui_sync();
+    assert!(a.palette_open() && a.dirty, "one more frame");
+    a.paint();
+    a.dui_sync();
+    assert!(!a.dirty, "and no more");
+}

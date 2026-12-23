@@ -74,6 +74,15 @@ pub fn geom(r: Rect, _count: usize, col: Column) -> Option<Geom> {
     })
 }
 
+impl Geom {
+    /// What the column draws in: a cap at full level stands 2 px above its area, and a figure's
+    /// smoothed edge can fall 1 px beside it.
+    fn col_drawn(&self) -> Rect {
+        let y = self.canvas.y;
+        Rect::new(self.col.x - 1.0, y, self.col.w + 2.0, self.base - y)
+    }
+}
+
 /// A view of the pane.
 pub trait View: Sync {
     /// Draws into `g`'s area for it.
@@ -360,7 +369,7 @@ impl View for Loudness {
     }
 
     fn changed(&self, g: &Geom, _: &Levels, _: &Levels, _: f32) -> Option<Rect> {
-        Some(g.col)
+        Some(g.col_drawn())
     }
 }
 
@@ -405,7 +414,8 @@ impl View for Peaks {
     }
 
     fn changed(&self, g: &Geom, before: &Levels, after: &Levels, _: f32) -> Option<Rect> {
-        (before.meters != after.meters || before.meter_caps != after.meter_caps).then_some(g.col)
+        (before.meters != after.meters || before.meter_caps != after.meter_caps)
+            .then_some(g.col_drawn())
     }
 }
 
@@ -466,7 +476,7 @@ pub fn changed_scaled(
             // Its M and S bars move with the levels' meters; its figures with the readout.
             Column::Loudness => {
                 (readout || before.meters != after.meters || before.meter_caps != after.meter_caps)
-                    .then_some(g.col)
+                    .then_some(g.col_drawn())
             }
             _ => c.changed(&g, before, after, scale),
         };

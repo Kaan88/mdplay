@@ -137,9 +137,15 @@ public:
 	uint32_t instance = 1;
 	ui_element_instance::ptr inst;
 	bool shown = false;
+	// Where `placed_wnd`, the element's window then, was last put (D-266).
+	HWND placed_wnd = nullptr;
+	dui_placed placed;
 	// The window mdplay made a layered child (D-057): only that window, and only while it is still
 	// the element's, is ever changed back. Null when mdplay set nothing.
 	HWND layered = nullptr;
+	// The constant alpha that window has or is to be given (D-265): 255 but for an element that
+	// shows the whole-window backdrop through it.
+	uint8_t alpha = 255;
 
 	bool query_color(const GUID& what, t_ui_color& out) override { return g_appearance.query_color(what, out); }
 	bool request_activation(ui_element_instance::ptr) override {
@@ -258,8 +264,8 @@ static bool opaque_apply(dui_child& c, bool redraw) {
 			COLORREF key = 0;
 			BYTE alpha = 0;
 			DWORD flags = 0;
-			mine = GetLayeredWindowAttributes(w, &key, &alpha, &flags) && alpha == 255 &&
-				flags == LWA_ALPHA;
+			mine = GetLayeredWindowAttributes(w, &key, &alpha, &flags) &&
+				layer_mine(alpha, flags, c.alpha);
 		}
 		switch (opaque_decide(g_opaque, c.layered != nullptr, c.layered == w, layered, mine)) {
 		case opaque_op::none:
@@ -270,7 +276,7 @@ static bool opaque_apply(dui_child& c, bool redraw) {
 		case opaque_op::set:
 			c.layered = nullptr;
 			SetWindowLongPtrW(w, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-			if (SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA)) {
+			if (SetLayeredWindowAttributes(w, 0, c.alpha, LWA_ALPHA)) {
 				c.layered = w;
 			} else {
 				// Refused (a system without layered children): left as it was.
@@ -290,6 +296,69 @@ static bool opaque_apply(dui_child& c, bool redraw) {
 	} catch (...) {
 		return false;
 	}
+}
+
+// ---- the popups' shadows over the elements (D-267) ----------------------------------------------
+// One child window above the elements, made when a popup of mdplay's first lies over one and
+// destroyed when none does: layered with an alpha per pixel, so the elements and mdplay's window go
+// on painting under it, and transparent to the mouse, which goes to what is under it.
+static HWND g_shade = nullptr;
+
+static void shade_drop() {
+	HWND w = std::exchange(g_shade, nullptr);
+	if (w && IsWindow(w)) DestroyWindow(w);
+}
+
+// Over every element: one just made, or one that raised itself, is put above it by Windows.
+static void shade_top() {
+	if (g_shade && GetWindow(g_parent, GW_CHILD) != g_shade)
+		SetWindowPos(g_shade, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+// Wine takes the call for a child window and does not draw it as Windows does.
+static bool shade_supported() {
+	static const bool ok = [] {
+		HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+		return !(nt && GetProcAddress(nt, "wine_get_version"));
+	}();
+	return ok && g_parent && IsWindow(g_parent);
+}
+
+static bool shade_show(int32_t x, int32_t y, int32_t w, int32_t h, const uint32_t* px) {
+	if (g_shade && !IsWindow(g_shade)) g_shade = nullptr;
+	const bool made = !g_shade;
+	if (made) {
+		// The system's own class, which nothing needs to register: a layered window is never asked
+		// to paint.
+		g_shade = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
+		                          L"Static", nullptr, WS_CHILD, x, y, w, h, g_parent, nullptr, nullptr, nullptr);
+		if (!g_shade) return false;
+	}
+	BITMAPINFO bi{};
+	bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+	bi.bmiHeader.biWidth = w;
+	bi.bmiHeader.biHeight = -h;
+	bi.bmiHeader.biPlanes = 1;
+	bi.bmiHeader.biBitCount = 32;
+	void* bits = nullptr;
+	HDC dc = CreateCompatibleDC(nullptr);
+	HBITMAP bmp = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+	bool ok = false;
+	if (bmp && bits) {
+		memcpy(bits, px, (size_t)w * (size_t)h * 4);
+		HGDIOBJ old = SelectObject(dc, bmp);
+		POINT to{x, y}, from{0, 0};
+		SIZE size{w, h};
+		BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+		ok = UpdateLayeredWindow(g_shade, nullptr, &to, &size, dc, &from, 0, &blend, ULW_ALPHA) != 0;
+		SelectObject(dc, old);
+	}
+	if (bmp) DeleteObject(bmp);
+	if (dc) DeleteDC(dc);
+	if (!ok) return false;
+	shade_top();
+	if (made) ShowWindow(g_shade, SW_SHOWNA);
+	return true;
 }
 
 static void child_destroy(std::unique_ptr<dui_child>& c) {
@@ -475,19 +544,48 @@ void mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_
 	HWND wnd = c.inst->get_wnd();
 	if (!wnd || !IsWindow(wnd)) return;
 	const bool show = shown != 0 && w > 0 && h > 0;
+	dui_placed now{{x, y, w, h}, show, {}};
+	for (int32_t k = 0; cuts && show && k < count && k < k_dui_cuts_max; ++k) {
+		const int32_t* r = cuts + (size_t)k * 4;
+		now.cuts.push_back({r[0], r[1], r[2], r[3]});
+	}
+	// A popup came, went or moved over an element that stays put: it keeps what it has drawn (D-266).
+	const bool cuts_only = c.placed_wnd == wnd && dui_cuts_only(c.placed, now);
+	const std::vector<px_rect> before = std::exchange(c.placed, now).cuts;
+	c.placed_wnd = wnd;
 	// The cut first, so a window shown at its new place never shows over a popup for a frame.
-	if (count > 0 && cuts && show) {
+	if (!now.cuts.empty()) {
 		HRGN rgn = CreateRectRgn(0, 0, w, h);
-		for (int32_t k = 0; k < count && k < 64; ++k) {
-			const int32_t* r = cuts + (size_t)k * 4;
-			HRGN cut = CreateRectRgn(r[0] - x, r[1] - y, r[0] - x + r[2], r[1] - y + r[3]);
+		for (const px_rect& r : now.cuts) {
+			HRGN cut = CreateRectRgn(r.x - x, r.y - y, r.x - x + r.w, r.y - y + r.h);
 			if (rgn && cut) CombineRgn(rgn, rgn, cut, RGN_DIFF);
 			if (cut) DeleteObject(cut);
 		}
 		// The system owns the region from here, also when it fails.
-		if (rgn && !SetWindowRgn(wnd, rgn, TRUE)) DeleteObject(rgn);
+		if (rgn && !SetWindowRgn(wnd, rgn, !cuts_only)) DeleteObject(rgn);
 	} else {
-		SetWindowRgn(wnd, nullptr, TRUE);
+		SetWindowRgn(wnd, nullptr, !cuts_only);
+	}
+	if (cuts_only) {
+		// mdplay's window shows where the element no longer does, and the element where it does again.
+		for (const px_rect& r : rects_minus(now.cuts, before)) {
+			const RECT q{r.x, r.y, r.x + r.w, r.y + r.h};
+			if (g_parent && IsWindow(g_parent)) InvalidateRect(g_parent, &q, FALSE);
+		}
+		if (g_opaque && opaque_apply(c, false)) {
+			redraw_now(wnd);
+			return;
+		}
+		const std::vector<px_rect> back = rects_minus(before, now.cuts);
+		POINT o{0, 0};
+		if (g_parent && IsWindow(g_parent)) MapWindowPoints(g_parent, wnd, &o, 1);
+		for (const px_rect& r : back) {
+			const RECT q{r.x + o.x, r.y + o.y, r.x + r.w + o.x, r.y + r.h + o.y};
+			RedrawWindow(wnd, &q, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+		}
+		// Now, as `redraw_now` does: what a popup covered is not seen stale.
+		if (g_opaque && !back.empty()) RedrawWindow(wnd, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
+		return;
 	}
 	if (!show) focus_back(wnd);
 	// An element may have replaced its extended style since: made opaque again (one read).
@@ -503,6 +601,7 @@ void mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_
 		if (g_opaque) redraw_now(wnd);
 		else RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 	}
+	shade_top();
 	if (show != c.shown) {
 		c.shown = show;
 		try {
@@ -523,6 +622,7 @@ MDP_CATCH_VOID
 }
 
 void mdp_host_dui_destroy_all(void) { MDP_TRY
+	shade_drop();
 	std::map<uint32_t, std::unique_ptr<dui_child>> all;
 	all.swap(g_children);
 	for (auto& [h, c] : all) child_destroy(c);
@@ -568,6 +668,40 @@ void mdp_host_dui_opaque(int32_t on) { MDP_TRY
 	g_opaque = v;
 	for (auto& [h, c] : g_children) opaque_apply(*c, true);
 MDP_CATCH_VOID
+}
+
+int32_t mdp_host_dui_alpha(uint32_t handle, int32_t alpha) { MDP_TRY
+	static_assert(LWA_ALPHA == 2);
+	auto it = g_children.find(handle);
+	if (it == g_children.end()) return 1;
+	dui_child& c = *it->second;
+	// A component that made its window or its style anew since: layered again first, at the alpha it had.
+	if (g_opaque) opaque_apply(c, true);
+	const uint8_t want = layer_alpha(alpha);
+	const uint8_t had = c.alpha;
+	c.alpha = want;
+	// Not layered by mdplay now: opaque_apply gives it this alpha when it makes it so.
+	if (!c.layered || !c.inst.is_valid() || c.inst->get_wnd() != c.layered) return alpha_taken(g_opaque, false);
+	COLORREF key = 0;
+	BYTE now = 0;
+	DWORD flags = 0;
+	// The compositor blends the surface the window already has: nothing is drawn again.
+	const bool set = GetLayeredWindowAttributes(c.layered, &key, &now, &flags) && layer_mine(now, flags, had) &&
+		(want == had || SetLayeredWindowAttributes(c.layered, 0, want, LWA_ALPHA));
+	return alpha_taken(g_opaque, set);
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_dui_shade(int32_t x, int32_t y, int32_t w, int32_t h, const uint32_t* px) { MDP_TRY
+	if (!shade_supported()) return 0;
+	if (px && shade_fits(w, h)) {
+		if (shade_show(x, y, w, h, px)) return 1;
+		shade_drop();
+		return 0;
+	}
+	shade_drop();
+	return 1;
+MDP_CATCH(0)
 }
 
 } // extern "C"

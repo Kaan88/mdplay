@@ -454,6 +454,17 @@ int32_t mdp_host_dui_edit_mode(int32_t on);
 // each element's own window is made a layered child at full opacity (live ones now, new ones as
 // they are made); off, the style mdplay added is taken away again.
 void    mdp_host_dui_opaque(int32_t on);
+// The constant alpha of handle's window while mdp_host_dui_opaque is on (D-265): 255, as it starts,
+// is opaque; less lets mdplay's window under it show, evenly. Kept to 1..255, so the element never
+// loses its mouse input. 0 when the window does not take it while that is on: it is layered in its own
+// way, which mdplay leaves alone, or the system refused. Otherwise 1, an unknown handle's too.
+int32_t mdp_host_dui_alpha(uint32_t handle, int32_t alpha);
+// A picture over the hosted elements (D-267), what mdplay's popups draw round their cards: w x h
+// premultiplied BGRA pixels, rows from the top, at x, y of mdplay's client area (physical pixels).
+// The elements go on drawing under it and get the mouse. An empty one (w or h 0, or NULL `px`)
+// takes it away and frees it. 1 done; 0 when the system does not show such a window (Wine), and then
+// none is there.
+int32_t mdp_host_dui_shade(int32_t x, int32_t y, int32_t w, int32_t h, const uint32_t* px);
 // 1 when `wnd` is a hosted element's window or one of its descendants, enabled; else 0. What a
 // window kept to give the keyboard back to must still be (D-057).
 int32_t mdp_host_dui_owns(void* wnd);
@@ -488,7 +499,8 @@ typedef struct mdp_vis_pcm {
 int32_t mdp_host_vis_pcm(float* out, int32_t cap, int32_t source, mdp_vis_pcm* info);
 // Main thread. Remember the visible pane's source before playback starts; -1 means hidden.
 void    mdp_host_vis_prepare(int32_t source);
-// Main thread. Close the pane's reader. A before-DSP pane can retain queued audio for resume.
+// Main thread. Close the pane's reader (minimized, paused). The stream stays, unread, while a
+// source is prepared, so a resume has the audio already queued; with -1 prepared it goes.
 void    mdp_host_vis_close(void);
 
 // ---- album art (Phase 3 slice 2c, D-021) ---------------------------------------------------

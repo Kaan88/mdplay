@@ -5254,3 +5254,232 @@ CI passed on the merge with `main`: the tests, the shots, the component build, t
 the album art testbed. The DLL's size, startup time and memory were not compared.
 
 Would overturn it: a startup or memory cost found when the next release is measured.
+
+## D-261. A minimized window keeps the visualizer's stream
+
+**2026-12-23.** Refines D-167 and D-242. A minimized window told the shim that no pane wanted audio, so
+the core's visualisation stream was released. A stream made anew is given only what is decoded
+from then on, which is the whole output buffer behind what is heard: the pane stood still that
+long after a restore.
+
+Minimizing now closes only the reader. The stream stays, unread, while a pane is in the layout,
+and goes when the pane does or playback stops. Tap capture is not started while the window is
+minimized, and stops when playback resumes there after a pause. Whether it is minimized is asked of
+Windows each time, since a pane that came to rest in a visible window closes its reader too.
+
+Measured off-screen on a muted testbed at 144 Hz, minimized for 8 s: the spectrogram moved again
+0.17 to 0.23 s after the restore, against 1.6 to 2.3 s with 1.0.0 (eight restores each). The
+first capture came 0.15 s after the restore, so the real figure can be lower.
+
+Would overturn it: a cost for an unread stream, in CPU or memory, over a long minimized session.
+
+## D-262. The spectrogram moves by time, between columns
+
+**2026-12-23.** Refines D-146 and D-148. The picture moved when columns arrived, 60 a second by
+default, so on a 144 Hz display it moved on some frames and stood on others. Columns now wait in a
+queue 50 ms long, never under two columns, and each frame moves the picture by the part of a column its time is worth,
+drawn between neighbouring columns. The speed is trimmed by at most 25% to hold the queue at its
+length, and a queue 0.35 s too long is laid in at once.
+
+The cost is 50 ms more delay in the spectrogram, more below 40 px/s where the queue is two columns
+(133 ms at 15 px/s, 400 ms at 5), and a slightly softer picture. Drawing at the
+nearest whole column was refused, because it is what looked uneven. The frame is aimed 2.5 ms before
+the blank instead of 1.5, since the pane's keying and copy did not always fit.
+
+Would overturn it: an analysis rate equal to the display's, which would need no in-between columns.
+
+## D-263. The window sends what a frame changed, and a motion repaints its own parts
+
+**2026-12-23.** Refines D-040, D-043 and D-044. Every hover, press and step of a menu's motion painted
+the window whole, keyed all of it for the backdrop and copied it. On a 2479x1271 window with
+Acrylic over all of it, keying alone took longer than a 144 Hz frame, so each action made the
+spectrogram stutter.
+
+- After a paint the frame is compared with the last one sent, by a 64-bit sum per tile of 128x32
+  pixels, and only the tiles that differ are keyed and copied. No second frame is kept. A changed
+  key or marked area sends the window whole. Parts painted in one frame can share a tile, so each is
+  compared with the sums from before that frame.
+- The animator's motions are grouped by part of the window (bars, panes, menus, the tooltip). A
+  frame of motion alone paints those parts, clipped. The spectrum goes on by itself while a menu
+  is open elsewhere. Layout editing, a dialog, the palette, a drag and a name field still paint the
+  window whole.
+- Keyed colours are remembered per key, 4096 at a time.
+- `sync_window` marks one pixel (`ASK`) to ask for the paint, and what the frame changed is marked
+  once it is drawn. `RDW_INTERNALPAINT` was tried first: under foobar2000 it brought no `WM_PAINT`,
+  and a menu stopped at its first frame.
+- The test that adds the partial frames up and compares them with a whole paint found that a meter's
+  cap at full level stood 2 px outside what its column repainted. It is inside now, and so is the
+  1 px a loudness figure's smoothed edge falls beside the column.
+
+`frame_costs_at_a_large_frosted_window`, medians: sending after a whole paint fell from 7 to 11 ms
+to 0.6 ms of comparing and 0.2 ms (bars) or 1.3 ms (spectrogram) of keying. The testbed used 3.3%
+of a core while playing with the spectrogram at 1100x700, against 14.2% with 1.0.0 (one run each).
+
+A tile whose content changes to one with the same sum would stay stale until it next changes. With
+64 bits that is not expected to be seen.
+
+Would overturn it: such a tile, or a present path that keeps its own copy of the window.
+
+## D-264. mdplay adds the taskbar preview's buttons itself
+
+**2026-12-23.** foobar2000's core leaves these buttons to the user interface module. The SDK has no
+call for them: `ui.h` says only that the hook comes first, and `progress_meter` is the taskbar's
+progress bar. On foobar2000 2.26.4 in the testbed the hook answered FALSE to
+`TaskbarButtonCreated` and to a `THBN_CLICKED` command, and under mdplay 1.0.0, which passes the
+hook every message, the preview has no buttons. Columns UI's source adds its own. The 1.4 change
+log's "Playback controls in taskbar" is therefore taken to be Default UI's.
+
+Three buttons, Previous, Play or Pause, and Next, with the ids and commands of the notification
+area icon's menu (D-112). There is no Look key: a preview with buttons costs nothing while it is
+not open.
+
+- The buttons are added on each `TaskbarButtonCreated` and changed only with the play state, the
+  taskbar's colour mode or the DPI. There is no timer.
+- An add is followed by an update. In the testbed a second `ThumbBarAddButtons` on the same
+  taskbar button answered `S_OK`, so its result does not say whether it was taken.
+- The message filter is not opened for `TaskbarButtonCreated`. Only an elevated foobar2000 would
+  need it, and the clicks' `WM_COMMAND` would have to be let through too, which would let any
+  program send mdplay commands.
+- `windows-sys` gains the `Win32_System_Registry` feature, for `SystemUsesLightTheme`. The toolkit
+  reads only the applications' mode. No crate is added.
+- The generic half is `thumbbar.rs`. It belongs in the toolkit beside `taskbar::Overlay` and moves
+  there when a toolkit change is next made.
+
+Off-screen in the testbed, hiding the window to the notification area and showing it sent
+`TaskbarButtonCreated` again. A hundred posted repeats left the GDI, USER and handle counts where
+they were. Fifteen stopped seconds used 0 ms of CPU with and without the buttons, and private
+memory was 13.5 against 13.4 MiB (one start each). An add took 0.9 to 5.3 ms in the shell, after
+startup has returned to foobar2000.
+
+Would overturn it: an SDK call for the buttons, or a core that adds them to a module's window.
+
+## D-265. The whole-window backdrop shows through the waveform minibar, by its window's alpha
+
+**2026-12-23.** The owner's report: the hosted waveform minibar (foo_wave_minibar_mod) looks opaque
+when the backdrop covers the whole window. For the elements listed in `ui/dui.rs`'s `GLASS`, today
+the minibar alone, this replaces two rules: D-057's constant alpha of 255 and D-212's opaque
+surround. Every other hosted element keeps both, and nothing changes with the backdrop on the bars
+or the side, Off, or while the window does not have the keyboard.
+
+- **How.** The element's layered window gets the pane's own veil as its constant alpha (219 with
+  Acrylic and 166 with Mica at the default 35%), its surround is keyed as any pane, and mdplay sends
+  its frame clear under that window. Page colour at the veil over the backdrop is what a pane is,
+  so the element's background matches its pane.
+- **Why not a colour key.** The minibar does fill its background with exactly the colour it is given,
+  and does not antialias, so a key would look right. But Windows sends the mouse to the window below
+  wherever a pixel has the key colour: in the testbed `WindowFromPoint` answered mdplay's window for
+  the minibar's background, so a click there would not seek. Passing the messages on by hand would
+  not give the element its hover, leave, cursor and wheel as Windows does. With a constant alpha
+  above 0 every point of the element still answers as the element.
+- **The cost of it.** The waveform fades with its background: it keeps 86% of its contrast with
+  Acrylic and 65% with Mica at the defaults. The alpha is never under 128, so a pane made
+  clearer than that in the Look leaves the element more solid than the pane around it.
+- **Why a list.** Text would lose the same contrast, and an element cannot be asked whether it is a
+  picture. A GUID in a list is the smallest rule that changes nothing else.
+- **Frames.** The frame reaches the window before the element's window follows it, so it is cleared
+  only where that window already stands; an element just made, shown by its tab or moved is drawn for
+  once more. Without that, a tab brought back showed the bare backdrop for a frame.
+
+Measured in the testbed (1100x700, dark, Acrylic, the minibar over the playlist and the Console,
+30 s each, three runs before and after): stopped 0 ms of CPU in all; playing 719, 891 and 844 ms
+before, 750, 750 and 609 ms after (the first two before the extra frame was added).
+
+Not verified: by eye on a real desktop, a real pointer, the minibar's right-click menu (it would open
+on the owner's screen), 150% scaling with the element live, Wine.
+
+Would overturn it: a wish for the same in other elements (an opt-in in the element's menu instead of
+the list), or a way to key a colour that keeps the mouse.
+
+Replaced by D-268 (the fixed list alone; how it is drawn stands).
+
+## D-266. A popup over a hosted element redraws only what it uncovers
+
+**2026-12-23.** Refines D-039, D-057 and D-064. mdplay's popups are cut out of the hosted elements they
+cover. Each change of the cut erased and redrew the whole element, so a recording at 143 frames a
+second shows a tree half drawn for a frame at each menu, submenu and tooltip.
+
+While an element stays shown at its place, a change of the cuts alone now redraws the element only
+where it shows again, and mdplay's window only where it shows anew (`dui_cuts_only`,
+`rects_minus`). A move, a new size, showing and hiding redraw all of it, as before.
+
+The probe that captures the off-screen window cannot see an element half drawn, with 1.0.0 either.
+The rule and its rectangles are unit-tested, and the element's pixels are the same after a menu
+closes as before it opened.
+
+Would overturn it: an element that draws wrongly when only a part of it is asked for.
+
+## D-267. A popup's shadow lies on the hosted element, in a small window above it
+
+**2026-12-23.** Replaces the limit D-057 recorded (a popup's cut showed mdplay's pane tone round it)
+and, for tooltips, D-064's cut. The owner's report: a menu over a hosted panel has a blank rectangle
+round it, on which its shadow lies.
+
+- **What is cut.** Only the card of an open popup that takes the mouse, with its rounded corners.
+- **What goes over.** The shadow, the soft pixels of the corners, tooltips and the ghost of a closed
+  menu go into one child window of mdplay's above the elements, layered with an alpha per pixel and
+  transparent to the mouse. The element goes on drawing under it, and a press beside the card reaches
+  the element, which closes the popup as before.
+- **Its picture comes from the frame**, taken off a single tone set under each element, so it is what
+  mdplay draws over its own panes at any look, scale and step of a motion.
+- **At rest it costs nothing.** The window exists only while a popup lies over an element, and its
+  picture is sent only when it changed.
+- **Refused, or under Wine**, a popup is cut out with its shadow as before.
+- Copying the element's pixels into the frame was not chosen: the copy goes stale under a playing
+  waveform or a scrolling list.
+- The menu of a playlist name or tag being typed was not cut out of an element at all. It is now.
+
+Measured in the testbed (1100x700, light, Acrylic, a menu over the minibar): 0 ms of CPU in 15 s at
+rest and in 10 s with the menu open. Opening and closing one took 118 to 159 ms of CPU against 64 to
+105 ms without this (two runs of 80 menus each). No GDI or USER object was left after 40 menus.
+
+The element's cut and the window above it are two updates, so one frame of a menu's entrance can show
+them a step apart. Not verified: by eye on a real desktop, a real pointer, 150% with a live element,
+Wine.
+
+Would overturn it: a visible step between the two, or an element that keeps itself on top.
+
+## D-268. "Show backdrop" in the layout menu, for each hosted element
+
+**2026-12-23.** Replaces D-265's fixed list. The owner asked whether every native panel could show the
+whole-window backdrop as the waveform minibar does, and chose a choice per panel over all of them at
+once.
+
+- **Where.** The layout menu of a hosted element's pane (Layout Editing Mode, right click) has "Show
+  backdrop", checked while it is on. It is greyed, keeping its check, where no backdrop reaches the
+  panes (Backdrop Off, or on the bars or the side). mdplay's own panes do not have it: the Look sets
+  them.
+- **The default is as before**: on for the waveform minibar, off for everything else. Text fades with
+  its background, so an element made of text is the owner's to choose.
+- **Saved in the layout**, as `(backdrop id on|off ...)`, only where the choice is not the default. So
+  it is undone by Undo, goes with a saved layout or a layout file, and goes when its pane is removed.
+  1.0.0 passes over an option it does not know (D-080) and draws the element opaque; when it writes
+  the layout again the choice is lost, nothing else.
+- **Not in the Look**: a preset is an appearance for any layout, and would name elements the layout does
+  not hold.
+
+Not verified: elements other than the minibar with a real backdrop, by eye.
+
+Would overturn it: an element that draws wrongly at a constant alpha under 255, or a wish to set it
+without entering Layout Editing Mode.
+
+Replaced by D-269 (the default alone).
+
+## D-269. Every hosted element shows the whole-window backdrop unless turned off
+
+**2026-12-23.** Replaces D-268's default (on for the waveform minibar alone). The owner tried "Show
+backdrop" on panels of text, a tree and lyrics among them, found the text fine, and asked for it as the
+default.
+
+- **All of them**, those already in a layout too: a layout holds only what was chosen, so there is no
+  telling an old panel from a new one, and one rule is easier to know. "Show backdrop" turns one off,
+  which is saved as `off`. An `on`, which only
+  development builds wrote, is still read.
+- **An element whose window takes no alpha stays opaque.** One that is layered in its own way is left
+  alone (D-057), but its pane was sent clear all the same, so the bare backdrop could show with no
+  veil. Now the shim answers whether the window took the alpha; when it did not, the pane is drawn
+  opaque from the next frame, as D-212 has it, and the menu item is greyed.
+
+Not verified: an element that is layered in its own way, live; Wine; 150% scaling with one live.
+
+Would overturn it: panels that are hard to read on common backdrops, or a component that draws wrongly
+in a window with a constant alpha.
