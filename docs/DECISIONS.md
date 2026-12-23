@@ -5521,3 +5521,16 @@ commands and `%lfm_love%`. Its page says Last.fm takes love and unlove only with
 key since 2026-12-01.
 
 Would overturn it: foo_scrobbler failing in use, or no longer being maintained.
+
+## D-271.2. The listening pane uses ListenBrainz, not Last.fm
+
+**2026-12-24.** Changes D-270's Last.fm lookups and D-271.1's Last.fm pane. Since 2026-12-01 Last.fm
+gives new API keys, and full access to its API, only to Pro accounts. Its documentation lists the error
+"Non Pro API Key" for recent tracks too. The owner keeps both accounts in step and chose ListenBrainz,
+whose API has recent listens, top artists, releases and recordings, statistics and love or hate feedback.
+
+- **Last.fm is no artwork source either.** Deezer, iTunes, MusicBrainz and TheAudioDB remain.
+- **Scrobbling to both** stays foo_scrobbler's work (D-271.1).
+- **Biographies are open**: none were found in the parts of ListenBrainz's API that were read.
+
+Would overturn it: Last.fm opening its API again, or the owner taking a Pro account.
