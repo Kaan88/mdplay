@@ -1,7 +1,9 @@
 # Phase 1: skeleton (as built)
 
+> History: mdplay as it was on 2026-11-23. For what is true now, read [STATE.md](STATE.md).
+
 mdplay as a foobar2000 **user interface module** (`foo_ui_mdplay.dll`, x64). Window, toolbar, status bar;
-everything else is still foobar2000's. Spec: `docs/ROADMAP.md` (Architecture, Phases > 1).
+everything else is still foobar2000's. Spec: `docs/PLAN.md` (Architecture, Phases > 1).
 
 ![stopped](screenshots/phase1.png)
 ![playing](screenshots/phase1-playing.png)
@@ -73,7 +75,7 @@ $id = [int](.\scripts\start-testbed.ps1)             # MDPLAY_TEST_OFFSCREEN=1
 Client coordinates (100 %): buttons stop/play/pause/prev/next/random centred at x = 27, 63, 99, 135, 171, 207 and y = 23; order dropdown x 240..390; volume x 416..520; seekbar y 46..76; menu button x = client width - 27.
 
 ## Switching the real foobar2000 to mdplay and back
-1. Close foobar2000. Run `.\scripts\build.ps1`, then `.\scripts\install.ps1 -Target C:\Users\user\Desktop\foobar2000` (or install `dist\foo_ui_mdplay.fb2k-component` via Preferences > Components).
+1. Close foobar2000. Run `.\scripts\build.ps1`, then `.\scripts\install.ps1 -Target <install>` (or install `dist\foo_ui_mdplay.fb2k-component` via Preferences > Components).
 2. Start foobar2000: it shows "New user interface module(s) found"; pick **mdplay**. (Otherwise Preferences > Display > User interface module > mdplay > OK; it restarts.)
 3. **Back**: mdplay's ≡ menu > "Switch to Default UI..." opens Preferences > Display (the core has no API to set the module); choose "Default User Interface", OK, confirm the restart. If mdplay's window is unusable: start foobar2000 in safe mode, or delete `profile\user-components-x64\foo_ui_mdplay\`, then pick the Default UI in the dialog.
 

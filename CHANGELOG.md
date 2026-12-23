@@ -11,6 +11,12 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ## Unreleased
 
+### Changed
+
+- JPEG covers are decoded by a newer version of the decoder. Pixels can differ very slightly, and an
+  accent taken from a cover can come out as a different colour.
+- The shared toolkit and the Windows bindings were updated.
+
 ## 1.0.0 - 2026-12-07
 
 The first release. Checked under Wine 10 at 96 DPI; at 150% scaling Wine clips the window on

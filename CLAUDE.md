@@ -5,11 +5,13 @@ Display > User interface module, with the owner's own look drawn by hand. A smal
 the foobar2000 SDK; a Rust staticlib holds the window and everything drawn in it, built on the
 shared crates the owner's other apps use. Windows first; Linux through Wine is in scope.
 
-Its sisters are `Kaan88/markdown-shared-rs` (the shared crates, pinned here by commit; on this PC
-`C:\Users\user\Desktop\markdown-shared-rs`), mdedit (`..\markdown-editor-ai`), mdview (`..\mv`)
-and Hub (`..\hub`), whose conventions this repository follows. `..\foobar_plugin` is
-foo_librespot, another foobar2000 component of the owner's; its SDK copy and its scripts are
-where mdplay's came from.
+Its sisters are `Kaan88/markdown-shared-rs` (the shared crates, pinned here by commit), mdedit, mdview
+and Hub, whose conventions this repository follows. foo_librespot is another foobar2000 component
+of the owner's; its SDK copy and its scripts are where mdplay's came from.
+
+**This repository is public.** Nothing private goes into a commit, an issue or a pull request: no
+screenshots of the owner's library, no personal paths, no logs from their profile, and no
+decompiled code (D-259).
 
 ## Read in this order
 
@@ -26,8 +28,8 @@ where mdplay's came from.
    - `docs/DESIGN.md`: how each part is built, one section per part.
    - `docs/CI.md`: what the workflow runs.
 
-`archive/`, `research/` and `docs/reverse-engineering/` are history. Nothing in them is current.
-Do not start there, and do not act on them. `archive/standalone/` is the first mdplay, a player
+`archive/` and `docs/PHASE1.md` are history. Nothing in them is current. Do not start there, and do
+not act on them. `archive/standalone/` is the first mdplay, a player
 with its own audio engine, replaced by the component.
 
 ## What it is, and what it refuses to be
@@ -60,11 +62,10 @@ with its own audio engine, replaced by the component.
    mdplay needs (the toolbar, the foobar2000 bridge, its layout) stays here. A change there must
    not change what an existing caller draws or does unless that caller opts in. Move the `rev` in
    `ui-rs/Cargo.toml` on purpose, after both sides pass.
-6. **Never test on the owner's real foobar2000** (`C:\Users\user\Desktop\foobar2000`; it is
-   usually running, with the owner's library and playlists). Only the testbed
-   (`scripts/testbed.ps1`, the folder `testbed/`, a copy of the program files with a fresh
-   profile). Never install into the owner's copy, never start it, never read or write its
-   profile. Moving the owner to mdplay is done by the owner, with `docs/CODE.md`.
+6. **Never test on the owner's real foobar2000.** It holds the owner's library and playlists. Only
+   the testbed (`scripts/testbed.ps1`, the folder `testbed/`, a copy of the program files with a
+   fresh profile). Install a build into the owner's copy only when the owner asks, and only while it
+   is closed. Never start it, and do not touch its profile unless the owner asks for that change.
 7. **Tests run off-screen, silent, and never take focus.** `MDPLAY_TEST_OFFSCREEN=1` puts the
    window at -32000,-32000 without activation; the test file is digital silence; input is
    *posted* window messages (`scripts/post.ps1`), never synthetic input, never the real cursor.
@@ -84,8 +85,8 @@ with its own audio engine, replaced by the component.
     plain words. The message ends with a `Co-Authored-By` line naming the model. Never push, tag
     or publish without the owner.
 13. **Report plainly**: what was run, what was not, what was not verified. Nothing counts as
-    working until it has run on Windows. Wine is checked once, as the roadmap's last goal, before
-    the first release (D-019).
+    working until it has run on Windows. Wine was checked for 1.0.0 (D-258); say so when a change
+    could behave differently there.
 
 ## Using the shared toolkit (`Kaan88/markdown-shared-rs`)
 

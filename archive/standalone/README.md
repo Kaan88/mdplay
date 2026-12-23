@@ -11,6 +11,4 @@ It is kept for reference and is not built or tested any more. To build it, run `
 |---|---|
 | `src/` | `main.rs` UI wiring, `core.rs` player and playlists, `dsp.rs` equalizer and analysis, `tools.rs` library and file tools, `opusfile.rs` |
 | `ui/app.slint` | the Slint UI |
-| `screenshots/` | pictures of it |
 
-The playback rules it implemented were taken from `docs/MECHANICS.md` (kept in `docs/`).

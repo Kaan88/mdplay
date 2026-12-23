@@ -38,7 +38,7 @@ foobar2000 ──user_interface──▶ ui.cpp ──mdp_ui_*──▶ lib.rs �
 | `ui-rs/src/playlist/rows.rs` | `RowMap`: which row is a header and which an item, pure |
 | `ui-rs/src/playlist/tests.rs` | tests of the element's rows, columns, groups, geometry, selection and drawing |
 | `ui-rs/src/ui/tests.rs` | the unit tests, over the fake host |
-| `ui-rs/src/ui/shots.rs` | the shot runner: twenty-eight states to PNG, no window |
+| `ui-rs/src/ui/shots.rs` | the shot runner: every named state to PNG, no window |
 | `ui-rs/src/host.rs` | safe wrappers of the shim's functions; a fake of the host under test |
 | `ui-rs/src/theme.rs` | the colours, as constants and as an mdshared `Palette` |
 

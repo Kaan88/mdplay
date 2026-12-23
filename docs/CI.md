@@ -4,12 +4,7 @@ What `.github/workflows/ci.yml` and `.github/workflows/release.yml` run, step by
 are. Everything is on `windows-latest` except the release's changelog job, which needs only
 PowerShell: there is no Wine job.
 
-**State of the files:** both are committed and pushed to GitHub, and neither has ever run: GitHub refuses to
-start the jobs because the account's Actions budget is used up. The action versions below match the sister
-repositories (`../hub`, `../markdown-editor-ai`, the two most recently updated) and the releases they
-name exist: `actions/checkout` v7.0.1 and `actions/upload-artifact` v7.0.2 are published; `../mv` and
-`../markdown-shared-rs` are still on `@v4` and are the ones behind. `docs/STATE.md` records that
-neither workflow has run.
+Both have run on GitHub: `ci.yml` is green on `main`, and `release.yml` published 1.0.0.
 
 ## When it runs
 
@@ -45,8 +40,8 @@ otherwise.
    own workspace and compiles `ui-rs/src` files directly, so a change there can break it. It has no
    `.cargo/config.toml`: the runner's own MSVC target, without `ui-rs`'s rustflags.
 8. **Shot runner (smoke test)** — `if: ${{ !cancelled() }}`, `working-directory: .` (the repository
-   root, overriding the job default), `shell: pwsh`, `./tests/shots.ps1`. It renders the twenty-eight
-   states into `ui-rs/target/shots`, checks every named PNG exists and is a PNG, and prints each
+   root, overriding the job default), `shell: pwsh`, `./tests/shots.ps1`. It renders every
+   state into `ui-rs/target/shots`, checks every named PNG exists and is a PNG, and prints each
    state's warm paint time. Because of the `!cancelled()` condition it runs even after fmt, clippy
    or the tests failed, so a broken check still produces pictures to look at.
 9. `actions/upload-artifact@v7`, `if: ${{ !cancelled() }}`, artifact `shots-windows`, path
@@ -97,8 +92,7 @@ otherwise.
 
 ## What `ci.yml` does not do
 
-- **No Wine check.** D-004 requires every phase to be checked under Wine before it is merged; that
-  is done by hand on a Linux machine or WSL2 with a Wine prefix, not here.
+- **No Wine check.** Wine was checked by hand before 1.0.0 (D-019, D-258).
 - **No x86 and no Debug.** The component is x64 Release only.
 - **No measurements.** `scripts/measure.ps1`, startup time and private memory are not part of any
   job; the budgets are checked by hand.
@@ -109,13 +103,13 @@ otherwise.
 
 ## Release (`.github/workflows/release.yml`)
 
-A release is a version heading in `CHANGELOG.md`, not a tag typed by hand (D-013). This workflow has
-never run.
+A release is a version heading in `CHANGELOG.md`, not a tag typed by hand (D-013).
 
 **Making a release.**
 
 1. In `CHANGELOG.md`, rename `## Unreleased` to `## 0.1.0 - 2026-11-23` — `X.Y.Z`, optionally with a
    suffix such as `-beta.1`, and a date. Start a new empty `## Unreleased` above it.
+   Set the same version in `ui-rs/Cargo.toml`, `ui-rs/Cargo.lock` and `component/src/main.cpp`.
 2. Commit and push to `main`. A push to `main` that touches `CHANGELOG.md` is what releases; nothing
    else in the repository triggers one.
 3. **Job `changelog`** (`ubuntu-latest`, `pwsh`) runs `tools/test-changelog-notes.ps1`, reads the
@@ -150,8 +144,8 @@ never run.
 - **`workflow_dispatch` runs on the branch it is started on** and tags that commit: run it on `main`.
 - **Nothing is signed, and there is no updater.** The assets are the component and `SHA256SUMS`; no
   installer, no manifest, no signature.
-- **It does not check the DLL's version** (it has none: `component/` has no version resource) and it
-  does not touch `ui-rs/Cargo.toml`. The version exists in `CHANGELOG.md` and in the tag.
+- **It does not check that the versions agree.** `component/src/main.cpp` holds the one foobar2000
+  shows, and `ui-rs/Cargo.toml` the crate's; both are set by hand (step 1).
 - **It must run on Windows for the build**: the changelog job takes seconds and fails before the
   build, which is the point of splitting them.
 

@@ -1,0 +1,45 @@
+name: Something is wrong
+description: mdplay crashes, draws wrongly or does the wrong thing
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect?
+      description: Steps that make it happen help most. A screenshot helps with drawing problems.
+    validations:
+      required: true
+  - type: input
+    id: mdplay
+    attributes:
+      label: mdplay version
+      description: Preferences > Components
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: foobar2000
+    attributes:
+      label: foobar2000 version
+      placeholder: "2.26.3 x64"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows version (or Wine version) and display scaling
+      placeholder: "Windows 11, 150%"
+    validations:
+      required: true
+  - type: checkboxes
+    id: default-ui
+    attributes:
+      label: Default UI
+      options:
+        - label: The same thing happens in Default UI
+  - type: textarea
+    id: console
+    attributes:
+      label: Console output
+      description: View > Console. Remove anything private, such as file paths.
+      render: text

@@ -17,10 +17,9 @@ are the ones in `scripts/` and `tests/`; the names and arguments below are their
 | `ui-rs/tests/fixtures/art/` | Six small cover pictures (JPEG colour, wide and greyscale, an RGBA PNG, a truncated JPEG, a WebP) embedded by the art tests, the fake host and the shots; its `README.md` says how they were made. |
 | `tools/` | The release's scripts: `changelog-notes.ps1` reads `CHANGELOG.md` for the version, the notes and whether anything is due; `test-changelog-notes.ps1` is its self-test. |
 | `mockup/` | Not the component: its own workspace, `cargo run --release`. Compiles mdplay's modules from `ui-rs/src` against the shared crates at the same pin as `ui-rs`, with a fake shim (`shim.rs`), forks of `ui.rs`, `win.rs` and `ctxmenu.rs` (changes marked `MOCKUP:`), the new shared pieces in `extras.rs` and the styles in `style.rs`. `mockup/html` is the look's HTML prototype (D-024): plain HTML and script, no build, served with `python -m http.server`. See its `README.md`. |
-| `docs/` | `STATE.md`, `PLAN.md`, `DECISIONS.md`, `DESIGN.md`, `CODE.md`, `CI.md`, `PHASE1.md`, `screenshots/`; `MECHANICS.md`, `mechanics.json` and `reverse-engineering/` are reference for the old standalone player. |
+| `docs/` | `STATE.md`, `PLAN.md`, `DECISIONS.md`, `DESIGN.md`, `CODE.md`, `CI.md`, `PHASE1.md` (the first phase as it was built, history), `COMMITS.md` (old commit IDs), `screenshots/`. |
 | `CHANGELOG.md` | The versions, newest first, and the release notes: the first `## <x.y.z>` heading is the release. See `docs/CI.md`. |
 | `archive/standalone/` | The first mdplay, a player with its own audio engine and Slint UI. History; it does not build the component. |
-| `research/` | Notes from before the component. History. |
 | `dist/` | Build output: `foo_ui_mdplay.fb2k-component`. Ignored. |
 | `testbed/` | The throw-away foobar2000 the scripts make. Ignored. |
 | `component/third_party/`, `component/build/`, `ui-rs/target/` | The SDK, MSVC output, Cargo output. Ignored. |
@@ -34,7 +33,7 @@ The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
 | Rust | 1.99.1, `x86_64-pc-windows-msvc` (`README.md`, and `RUST_TOOLCHAIN` in `.github/workflows/ci.yml`). There is no `rust-toolchain` file: the installed toolchain is used, and this checkout has 1.99.1. |
 | Rust edition | 2024 (`ui-rs/Cargo.toml`). |
 | markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app` at `0c39faaa06efab1d620fba6bc70399148600c7bd` in both workspaces. mdplay opts out of the default DirectWrite glyph rasteriser (D-151). The tray and Look form opt-ins are in D-152, D-153 and D-255. |
-| windows-sys | `ui-rs` uses `0.61.2` (D-154). The OLE file-drop bridge enables `Win32_System_Com_StructuredStorage` for its existing medium type and release function. `mockup/` and the toolkit still use `0.59`. |
+| windows-sys | `ui-rs` uses `0.101.0` (D-260). The OLE file-drop bridge enables `Win32_System_Com_StructuredStorage` for its existing medium type and release function. `mockup/` and the toolkit still use `0.59`. |
 | Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
 | Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |
 | C++ | MSVC, Release x64 only. `build.ps1` picks the toolset: `v145` for MSVC 14.5x, else `v143`; `-PlatformToolset` overrides it. |
@@ -77,9 +76,9 @@ cargo test --release --workspace --no-fail-fast
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
 calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs`, `ctxmenu.rs`, `art.rs` and `layout/edit.rs`, `dock.rs` and `history.rs`
-are pure. There are 365.
+are pure. There are 1,555. The lists below say what the main files cover; they are not complete.
 
-There are 162 in `ui-rs/src/ui/tests.rs`, covering the volume curve and its wheel, seek math and
+`ui-rs/src/ui/tests.rs` covers the volume curve and its wheel, seek math and
 drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag` (a cancelled
 drag keeps and saves what it moved to), status override and title, layout at several sizes and at
 150%, the timer rules, the layout area (divider hover and cursor, drag from the centre and off it,
@@ -117,33 +116,33 @@ of it, the active tab kept whole on entering and on a resize, the tabs on the ch
 lighting nothing while a pane, divider, volume, seek or scrollbar
 drag is held or Look or the palette is open, nor after the pointer left) and painting every state.
 
-There are 33 in `ui-rs/src/layout/edit/tests.rs`: replace, insert on every side and as a tab
+In `ui-rs/src/layout/edit/tests.rs`: replace, insert on every side and as a tab
 (halving inside a split of the same direction, wrapping otherwise, a pane in a stack meaning the
 stack), remove (collapsing, merging, the active tab following its slot, the last refused, a
 zero sum reset), move (each side, as a tab onto a slot and onto another stack, out of a stack,
 no-ops refused), saved trees that are valid but not normalised, the depth and node limits, and a
 seeded sequence of edits from five starting trees checking every invariant.
 
-There are 18 in `ui-rs/src/layout/dock/tests.rs`: the chips and tab handles of the default
+In `ui-rs/src/layout/dock/tests.rs`: the chips and tab handles of the default
 layout, a chip's width and minimum, the five zones with their previews, the 25% boundary, the
 tie order, distance relative to the pane, a divider and points outside, a pane dropped on
 itself, stacks holding the dragged element (the active one included), and a stack of one.
 
-There are 11 in `ui-rs/src/layout/history/tests.rs`: order, record clearing redo, empty sides,
+In `ui-rs/src/layout/history/tests.rs`: order, record clearing redo, empty sides,
 clear, the depth cap, and the byte cap on both sides, at exactly 1 MiB and for one oversized
 newest entry.
 
-There are 33 in `ui-rs/src/layout/tests.rs`: fractions, minimums, dividers, tab strips and their
+In `ui-rs/src/layout/tests.rs`: fractions, minimums, dividers, tab strips and their
 hit test, the active tab, an element finding its own area, the default layout, drag clamping, the
 text format's round trip, and its refusal of malformed input, of a repeated element id, of trees
 too deep, of trees with too many nodes, and of oversized text.
 
-There are 23 in `ui-rs/src/ctxmenu/tests.rs`: rows becoming a tree and malformed lists refused,
+In `ui-rs/src/ctxmenu/tests.rs`: rows becoming a tree and malformed lists refused,
 separators folded, disabled, checked and empty popups, the tab shortcut hint, access keys and
 `&&`, the dwell and the lit parent, clicks, the keys, placement at the window edges and of
 submenus, a steady repaint, and leaving the window.
 
-There are 55 in `ui-rs/src/playlist/tests.rs`: the visible-row window, row hit testing through the
+In `ui-rs/src/playlist/tests.rs`: the visible-row window, row hit testing through the
 scroll, clamping, that only on-screen rows are formatted and kept (and that a long scroll past the
 cache limit leaves the visible rows titled), the selection window, a failed selection read that is
 not an empty playlist, the click's own selection, the scrollbar and its drag, an item index outside
@@ -162,7 +161,7 @@ nothing, the column only in a grouped view wide enough for it, a cover drawn bel
 cut at the list's top, requests only for albums on screen and at most eight a load, an album
 without art asked once, and a scale change asking at the new size.
 
-There are 5 in `ui-rs/src/ui/rowdrag_tests.rs` for a file drag (D-051): files over a row, a header
+In `ui-rs/src/ui/rowdrag_tests.rs` for a file drag (D-051): files over a row, a header
 (and below the rows), and over an empty playlist each showing the marker where the drop would insert
 them, the marker taken away on a leave or a drop, and a drop landing where its marker showed. And 8
 more of the drop target alone in `win.rs` over a fake `IDataObject`: what it answers
@@ -172,14 +171,14 @@ carrying no names, a refusal leaving no marker, the reference count freeing the 
 `RegisterDragDrop`'s own reference given back, and an `OleInitialize` that answered `S_FALSE` undone
 at destroy.
 
-There are 17 in `ui-rs/src/art/tests.rs`: a colour, a wide and a one-channel JPEG and an RGBA PNG
+In `ui-rs/src/art/tests.rs`: a colour, a wide and a one-channel JPEG and an RGBA PNG
 decoded and fitted, a truncated JPEG and a WebP refused, a JPEG over the pixel bound refused from
 its header, a panicking decoder being no art, `fit` keeping the aspect and never enlarging, the box
 filter's averages and its refusals, transparent pixels adding no colour, and the cache: eviction by
 bytes and recency, missing entries, asking once per size, installing what is finished, and
 forgetting every job.
 
-There are 9 in `ui-rs/src/win.rs`: an event the borrowed app could not take is latched and
+In `ui-rs/src/win.rs`: an event the borrowed app could not take is latched and
 delivered once it is free, the dwell timer, `WM_CONTEXTMENU` read in client pixels, Shift with the
 menu key, only two timers ever started, a key that closed a menu not repeating into the list, and
 the menu released when an event arrives outside a handler. One is in `host.rs`: a failed row read or
@@ -224,7 +223,7 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-The 235 states, in the order they are rendered (the first of them here, the rest by group below):
+There are 329 states. `NAMES` is the full list; the main ones are described here, the first of them:
 `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,
@@ -577,6 +576,16 @@ every 2 s, which is not what playing costs. The first `pl_count` of a start load
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
 
+### The Look redesign against main at 28eacc9
+
+The earlier Look run measured 4.8 and 4.6 MiB above Default UI and 0 ms stopped CPU over 15 s on both
+builds. Opening medians were 2.98/2.69 ms at 100% and 6.80/6.02 ms at 150%. Navigation medians were
+2.77/2.74 ms at 100% and 6.09/5.99 ms at 150%.
+
+The quiet startup comparison with `28eacc9` reached its 30-minute limit with zero samples
+because Cargo, Rustc or another foobar2000 process kept running. Startup still reads the
+stored Look settings. Preset directory enumeration starts when Look or its dropdown opens.
+
 ### Private art sources and early requests (D-021.6)
 
 The CI art fixture registers both a remote filesystem and a cover extractor for
@@ -750,7 +759,8 @@ Into the testbed, which is the default target:
 an unreadable path (an elevated one) and it therefore cannot tell.
 
 **Never install into a foobar2000 that is in use, and never test against one** (CLAUDE.md rule 6).
-Moving a real install to mdplay is the owner's own act:
+An agent installs into the owner's copy only when the owner asks, and only while it is closed.
+By hand:
 
 1. Close foobar2000. `.\scripts\build.ps1`, then `.\scripts\install.ps1 -Target <install>`, or
    install `dist\foo_ui_mdplay.fb2k-component` through Preferences > Components.

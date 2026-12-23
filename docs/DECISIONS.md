@@ -5226,3 +5226,31 @@ Phase 8 remains open for a working high-DPI resize/maximize run. Live
 per-monitor DPI changes, font fallback across additional scripts, tray,
 WebView2, cross-application OLE drag and Wine memory and idle CPU budgets
 remain unverified.
+
+## D-259. 1.0.0 is released with Wine's 150% limit, and the repository goes public without the old analysis
+
+**2026-12-23.** Closes the item D-258 left open and follows D-019. The owner accepted the clipped window
+at 150% scaling under Wine, since Default UI clips the same way, and 1.0.0 was released on 2026-12-07.
+
+The owner then made the repository public under the MIT licence, the same as markdown-shared-rs.
+The static analysis of `foobar2000.exe` that D-001 mentions (`docs/MECHANICS.md`,
+`docs/mechanics.json`, `docs/reverse-engineering/`, `research/`) and the old standalone player's
+screenshots were removed from every commit first. They held decompiled code and pictures
+of the owner's own library, and the component uses none of it.
+
+Removing them changed every commit ID. IDs quoted in entries up to here are the old ones;
+`docs/COMMITS.md` gives the new ones. Pull request numbers up to here belong to the private
+repository this one was made from.
+
+Would overturn it: for Wine, a Wine version where Default UI resizes correctly at 150% and mdplay does not.
+
+## D-260. Move the component's direct Windows bindings to 0.101.0
+
+**2026-12-23.** Replaces D-154's version. Dependabot proposed `windows-sys` 0.101.0, and it needed no
+source change. `windows-sys` 0.101.0 and `windows-link` 0.101.0 are new in the lock file. Some indirect
+dependencies moved from 0.61.2 to the 0.59.0 that was already there.
+
+CI passed on the merge with `main`: the tests, the shots, the component build, the import check and
+the album art testbed. The DLL's size, startup time and memory were not compared.
+
+Would overturn it: a startup or memory cost found when the next release is measured.

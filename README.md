@@ -1,32 +1,91 @@
 # mdplay
 
-A user interface component for [foobar2000](https://www.foobar2000.org/) (x64): the toolbar, seekbar
-and status bar so far, drawn by hand with
-[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs), with a layout engine and
-playlist views to come. foobar2000 keeps doing playback, the library and every other component;
-mdplay only draws the interface. It is chosen in Preferences > Display > User interface module, and
-Default UI stays installed as the way back. Windows first; Linux through Wine is in scope.
+[![ci](https://github.com/Kaan88/mdplay/actions/workflows/ci.yml/badge.svg)](https://github.com/Kaan88/mdplay/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/Kaan88/mdplay)](https://github.com/Kaan88/mdplay/releases/latest)
+[![licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
-- `component/`: the C++ shim (MSVC, foobar2000 SDK), the `user_interface` service and the C ABI.
-- `ui-rs/`: the Rust staticlib with the window and everything drawn in it.
-- `docs/`: start with [`docs/STATE.md`](docs/STATE.md); the plan is [`docs/PLAN.md`](docs/PLAN.md).
-- `archive/standalone/`: the first mdplay, a player with its own audio engine, replaced by this.
-  `docs/MECHANICS.md` (how foobar2000 plays) stays as reference.
+A light, hand-drawn user interface for [foobar2000](https://www.foobar2000.org/) (x64).
 
-![stopped](docs/screenshots/phase1.png)
+foobar2000 keeps doing playback, output, DSP, the library, playlists and every other component.
+mdplay replaces only the window, the way Default UI and Columns UI do. Default UI stays installed,
+so you can always switch back.
 
-## Build and try it
+![mdplay with album art, a grouped playlist and the Now playing pane](docs/screenshots/main.png)
 
-You need Rust (1.99.1, MSVC), Visual Studio with the C++ tools, and a foobar2000 2.26+ x64 to copy.
+## What you get
+
+- **Playlist:** album groups on up to two levels that fold, covers beside them, sorting, movable
+  columns, tag editing with F2, type-to-find, drag and drop, and playlist tabs.
+- **Layout:** splits and tabs you arrange by dragging, saved layouts, import and export, undo.
+- **Other components' panels:** Default UI elements, both foobar2000's own and those of installed
+  components, can sit in any pane.
+- **Visualizer:** spectrum bars or a spectrogram, with a loudness meter (EBU R 128).
+- **Look:** dark, light, warm and cool themes, an accent taken from the album art, presets,
+  Mica and Acrylic, and animations you can turn off.
+- **Keyboard:** foobar2000's own shortcuts, plus a command palette over the whole main menu.
+
+mdplay makes no network connections of its own. It is built to use no CPU while playback is stopped.
+
+| | |
+|---|---|
+| ![Spectrum and loudness meter](docs/screenshots/spectrum.png) | ![Spectrogram](docs/screenshots/spectrogram.png) |
+| ![The Look dialog](docs/screenshots/look.png) | ![Layout Editing Mode](docs/screenshots/layout-editing.png) |
+
+The pictures are drawn by the test suite with made-up tracks.
+
+## Install
+
+You need foobar2000 **2.26 or newer, x64**, on Windows.
+
+1. Download `foo_ui_mdplay-<version>.fb2k-component` from the
+   [latest release](https://github.com/Kaan88/mdplay/releases/latest).
+2. In foobar2000, open Preferences > Components, choose Install, pick the file, and restart.
+3. When foobar2000 says it found a new user interface module, pick **mdplay**. If it doesn't ask,
+   choose it in Preferences > Display > User interface module.
+
+**To go back:** mdplay's ☰ menu > Switch to Default UI, then choose Default User Interface.
+
+The component is not signed. Each release has a `SHA256SUMS` file to check the download against.
+
+### Linux
+
+mdplay 1.0.0 was checked under Wine 10 at normal scaling (96 DPI). At 150% scaling, resizing or
+maximizing cuts off part of the window. foobar2000's own Default UI does the same there.
+
+## Build it
+
+You need Rust 1.99.1 (MSVC), Visual Studio with the C++ x64 tools, and a foobar2000 x64 to copy for
+testing. The foobar2000 SDK is downloaded on the first build.
 
 ```powershell
-.\scripts\build.ps1          # ui-rs, then the C++ shim; the foobar2000 SDK is fetched once
-.\scripts\testbed.ps1        # testbed\: a copy of a foobar2000 install with a fresh profile
-.\scripts\install.ps1        # into the testbed
+.\scripts\build.ps1                       # writes dist\foo_ui_mdplay.fb2k-component
+.\scripts\testbed.ps1 -Source <install>   # a separate copy of foobar2000 with a fresh profile
+.\scripts\install.ps1                     # installs the build into that copy
 ```
 
-Tests run in `ui-rs/` (`cargo test --release`); `tests\shots.ps1` renders the interface states to
-PNG without a window. Never try a build on a foobar2000 you use: use the testbed. How to move a real
-install to mdplay, and back, is in [`docs/CODE.md`](docs/CODE.md).
+Run the tests with `cargo test --release` in `ui-rs`. Always try a build in the test copy, not in
+the foobar2000 you use.
 
-Not affiliated with foobar2000.
+## How it is made
+
+A small C++ part (`component/`) talks to the foobar2000 SDK. A Rust library (`ui-rs/`) owns the
+window and draws everything in it with
+[markdown-shared-rs](https://github.com/Kaan88/markdown-shared-rs).
+
+| Read | For |
+|---|---|
+| [docs/STATE.md](docs/STATE.md) | what works now and what is open |
+| [docs/CODE.md](docs/CODE.md) | building, testing and measuring |
+| [docs/DESIGN.md](docs/DESIGN.md) | how each part works |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | why things are the way they are |
+| [CHANGELOG.md](CHANGELOG.md) | what changed in each version |
+
+## Problems and ideas
+
+Open an [issue](https://github.com/Kaan88/mdplay/issues). Report security problems privately, as
+[SECURITY.md](SECURITY.md) explains.
+
+## Licence
+
+[MIT](LICENSE). The foobar2000 SDK, which the build downloads, has its own licence.
+mdplay is not affiliated with foobar2000.

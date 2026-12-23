@@ -5,7 +5,7 @@ markdown-shared-rs `feat/anim` (e08f3dc) put where they would go, and the menus'
 branch `wk/menulook` made off it. It is a mockup for the owner to look at. Nothing here is part
 of `foo_ui_mdplay.dll`, and `ui-rs/` is not changed by it.
 
-It builds against `wk/menulook` at a335d1b, the same pin as `ui-rs`.
+It builds against the shared crates at the same pin as `ui-rs` (`Cargo.toml`).
 
 ```powershell
 cd mockup
@@ -30,8 +30,8 @@ and open `http://127.0.0.1:8765/`. From a console, `__set({theme: 'light'})` cha
 ## How it is made
 
 - **mdplay's own code, unchanged.** `src/main.rs` compiles `art`, `ctxmenu`, `host`, `layout`
-  and `playlist` (with their children), `theme` and `tray` straight from `../ui-rs/src`, against the
-  shared crates at e08f3dc. That is the same source mdplay builds today.
+  and `playlist` (with their children), `theme` and `tray` straight from `../ui-rs/src`. That is the same source
+  mdplay builds today.
 - **A fake foobar2000.** `src/shim.rs` answers every `mdp_host_*` function of the C ABI from a
   made-up library (`src/data.rs`, seven fictional albums with painted covers, `src/covers.rs`).
   Playback is a clock; it starts 13 minutes into a 58-minute mix that has chapters.

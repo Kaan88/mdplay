@@ -31,8 +31,7 @@ doing everything else, so its stock behaviour and every installed component come
 
 - **C++ shim** (`component/`, MSVC, foobar2000 SDK): registers the `user_interface` service and
   wraps the SDK services mdplay needs behind a small C ABI (D-003). Static CRT (D-007).
-- **Rust staticlib** (`ui-rs/`): the window, painting, toolbar and, later, the layout engine,
-  elements and theme, linked into the DLL. It talks to foobar2000 only through the shim's C ABI
+- **Rust staticlib** (`ui-rs/`): the window, painting, toolbar, layout engine, elements and theme, linked into the DLL. It talks to foobar2000 only through the shim's C ABI
   and its callbacks (playback, playlist, library, selection).
 - **markdown-shared-rs at a pinned commit** for the painter, text, menus, text field, scrollbar,
   tooltips, dialog frame, caption buttons/tabs, panes, settings form, palette/theme, keys and
@@ -215,5 +214,11 @@ Kept as a record of what was dropped, not to be built:
 - [ ] ~~Optional: import the current DUI layout (`profile\theme.fth`) as a starting layout~~ (dropped, D-230)
 
 ### 8. Wine (the last goal, D-019)
-- [ ] One check of everything built, under Wine with a real window manager, before the first release:
+- [x] One check of everything built, under Wine with a real window manager, before the first release
+      (D-258; clipping at 150% scaling accepted as Wine's limit, D-259):
       painting and fonts, input, resize and placement (open since the 2026-11-24 run), DPI, playback
+
+### 9. After 1.0.0
+- [x] Version 1.0.0 released, 2026-12-07
+- [x] The repository made public (D-259)
+- [ ] What replaces the owner's remaining foo_webview2 panels

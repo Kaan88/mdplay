@@ -1,6 +1,8 @@
 # State
 
-`mdplay-wine` merges main at `c569db8`.
+mdplay 1.0.0 was released on 2026-12-07. `main` adds a newer toolkit pin, JPEG decoder and
+Windows bindings, which are not released yet.
+
 The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playlists, library,
 title formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces
 pin `0c39faaa`. See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
@@ -83,33 +85,31 @@ pin `0c39faaa`. See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md
 
 ## Verification and budgets
 
-Windows passed 1,555 UI tests, 395 mockup tests, four shim suites, fmt and release Clippy.
+CI is green on `main`: 1,555 UI tests, 395 mockup tests, the shim suites, 329 shots, the album art
+testbed, fmt and release Clippy. The toolkit and bindings moves after 1.0.0 have not been measured
+against the budgets or looked at in foobar2000 by a person.
 The portable fixture covers remote private sources, overlapping filesystem claims,
 pre-init requests, slow covers, blocked workers, live playback, lost replies and shutdown.
 On main, `3582246` and `c569db8` each used 0 ms stopped CPU over 15 s, with 12.49
 and 12.22 MiB private memory and 329 matching shots. See [CODE.md](CODE.md) for first-frame samples.
 
-The earlier Look run measured 4.8 and 4.6 MiB above Default UI and 0 ms stopped CPU over 15 s on both
-builds. Opening medians were 2.98/2.69 ms at 100% and 6.80/6.02 ms at 150%. Navigation medians were
-2.77/2.74 ms at 100% and 6.09/5.99 ms at 150%.
-
-The quiet startup comparison with `28eacc9` reached its 30-minute limit with zero samples
-because Cargo, Rustc or another foobar2000 process kept running. Startup still reads the
-stored Look settings. Preset directory enumeration starts when Look or its dropdown opens.
-
 Earlier fade, Preferences, tap and startup comparisons are in [CODE.md](CODE.md).
 D-166 and D-170 document the visualizer memory exceptions. The seek ordering observation in D-245
 is specific to its probe. Phase 7 direct Default UI layout import was dropped (D-230).
 
-## Wine release check
+## Wine
 
-Wine 10 with Openbox passed the Phase 8 runtime checks at 96 DPI. At 144 DPI,
-first paint and Look worked, but resize/maximize clipped the client in mdplay
-and the stock Default UI. Phase 8 remains open for that high-DPI check.
-Screenshots, logs and host diagnostics are indexed in [D-258](DECISIONS.md#d-258-phase-8-runs-under-openbox-and-exposes-a-wine-high-dpi-resize-limit).
+1.0.0 passed the runtime checks on Wine 10 with Openbox at 96 DPI. At 150% scaling, resizing or
+maximizing clips the window, as it does Default UI; the owner accepted that as Wine's limit
+([D-258](DECISIONS.md#d-258-phase-8-runs-under-openbox-and-exposes-a-wine-high-dpi-resize-limit), D-259).
+Not checked there: scaling changes while running, fonts for other scripts, the tray icon,
+WebView2, dragging between programs, memory and idle CPU.
 
 ## Open items
 
+- Decide what replaces the owner's remaining foo_webview2 panels.
+- Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that
+  claims them by file extension. The usual web schemes are blocked (D-021.6).
 - f32 rounding can hide the clamp warning for `24000.0001`.
 - Saving a preset reports an error when its serialized text exceeds the 4 KiB file limit.
 - Grouping still has edge cases around worker failure notification and the 8 KiB
