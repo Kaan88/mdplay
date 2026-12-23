@@ -1832,11 +1832,11 @@ impl App {
             .map(|_| self.scaled_form_style());
         let form_open = self.modal_form_open();
         // The closed menu's last pixels, taken before anything is drawn over them.
-        let top_only = self.moving.top_only.take();
+        let mut last_top = self.moving.top_only.take();
         if let Some(r) = leaving.filter(|r| r.w > 0.0 && r.h > 0.0)
             && self.moving.anim.animates()
         {
-            let under = top_only.unwrap_or_else(|| {
+            let under = last_top.take().unwrap_or_else(|| {
                 self.resolve_menu_layers(r);
                 Painter::new(&mut self.bmp, &mut self.gfx, self.scale).snapshot(r)
             });
@@ -2283,7 +2283,7 @@ impl App {
                 && animates
                 && let Some((_, r)) = drawn
             {
-                top_only = Some(p.snapshot(r));
+                top_only = whole_or(last_top.take(), part, r).or_else(|| Some(p.snapshot(r)));
             }
             ctx.draw_levels(&mut p, &mpal, area, 1..levels, &mut how);
         }
@@ -2309,7 +2309,7 @@ impl App {
                 && animates
                 && let Some((_, r)) = drawn
             {
-                top_only = Some(p.snapshot(r));
+                top_only = whole_or(last_top.take(), part, r).or_else(|| Some(p.snapshot(r)));
             }
             menu.draw_levels(&mut p, &skin.menu_pal, area, 1..levels, &mut how);
         }
@@ -4400,6 +4400,16 @@ struct Moved<'a> {
 fn device_area(d: (i32, i32, i32, i32)) -> frost::Area {
     let u = |v: i32| v.max(0) as usize;
     (u(d.0), u(d.1), u(d.2), u(d.3))
+}
+
+/// The last picture of a menu at `r`, kept when a frame of `part` alone does not draw all of it:
+/// taken again there, only the strip inside the part would be left of it to fade (D-263).
+fn whole_or(
+    last: Option<mdshared_ui::anim::Snapshot>,
+    part: Option<Rect>,
+    r: Rect,
+) -> Option<mdshared_ui::anim::Snapshot> {
+    last.filter(|_| part.is_some_and(|p| hull(p, r) != p))
 }
 
 /// The smallest rectangle holding both; an empty one adds nothing.

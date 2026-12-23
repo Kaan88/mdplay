@@ -33,7 +33,8 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
   from minimized.
 - Panels of other components no longer flicker when a menu or a tooltip opens, moves or closes over
   them.
-- A full meter's peak mark no longer leaves a line above the loudness or peak column.
+- A full meter's peak mark no longer leaves a line above the loudness or peak column, nor a loudness
+  figure a dot beside it.
 
 ## 1.0.0 - 2026-12-07
 

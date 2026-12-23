@@ -497,7 +497,7 @@ a `ManualClock` in tests), the look's `Motions` (the prototype's timings at the 
   the open menu covered (`Moving::drawn`, its joined control included); when it closes, the next
   paint fades those pixels from the previous frame over the new one (`Moving::ghost`). A cascade is drawn in two steps (`Cascade::draw_levels`): while a submenu is open the
   top level alone is kept between them (`Moving::top_only`), and that is what a closing cascade
-  fades. A menu opening drops a ghost still fading; a resize keeps which menu is open (so it does
+  fades. A frame of a part that does not hold the whole menu keeps the picture it had. A menu opening drops a ghost still fading; a resize keeps which menu is open (so it does
   not enter again) and drops the pixels. Opacity and displacement share the entrance
   curve. Fluent decelerates on entry and accelerates on dismissal, each over 167 ms.
   Snappy scales both to 110.22 ms. Soft uses linear entry over 250.5 ms and linear

@@ -76,6 +76,24 @@ fn a_part_painted_is_all_that_is_looked_at_and_the_next_whole_paint_knows_it_was
 }
 
 #[test]
+fn two_parts_painted_in_one_tile_are_both_sent() {
+    let mut s = Sent::default();
+    let mut b = frame();
+    s.painted();
+    s.changed(&b, Keying::default());
+    set(&mut b, 10, 10, 9);
+    set(&mut b, 10, 20, 9);
+    s.painted_part((0, 8, 100, 12));
+    s.painted_part((0, 18, 100, 24));
+    assert_eq!(
+        s.changed(&b, Keying::default()),
+        [[0, 8, 100, 4], [0, 18, 100, 6]]
+    );
+    s.painted();
+    assert!(s.changed(&b, Keying::default()).is_empty());
+}
+
+#[test]
 fn another_key_for_the_backdrop_sends_everything() {
     let mut s = Sent::default();
     s.painted();

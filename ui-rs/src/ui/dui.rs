@@ -562,8 +562,9 @@ impl super::App {
         self.dui.sync(&want, hide, &cuts, scale, inset_px);
         self.dui.set_glass(&self.glass);
         // A menu decoded into the frame before its place was final (its last, faded out): what is
-        // under the element there is drawn once more. While it still moves its next frame does it.
-        let settled = self.moving.anim_next.is_none();
+        // under the element there is drawn once more. While a menu still moves its next frame does
+        // it; one of anything else that moves draws its own part alone (D-263).
+        let settled = self.moving.parts & super::motion::MENUS == 0;
         if self.glass_cuts.take().is_some_and(|c| settled && c != cuts) {
             self.dirty = true;
         }

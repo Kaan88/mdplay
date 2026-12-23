@@ -5719,6 +5719,9 @@ mod tests {
 
     #[test]
     fn a_character_whose_key_was_taken_is_not_a_letter_of_type_to_find() {
+        // Whoever runs the tests may be holding Ctrl: this thread sees no key held.
+        // SAFETY: the buffer is the 256 bytes the call reads.
+        unsafe { SetKeyboardState([0u8; 256].as_ptr()) };
         // A flat playlist, so the first row is item 0 and not a group's header.
         crate::host::fake::reset();
         crate::host::fake::with(|h| {

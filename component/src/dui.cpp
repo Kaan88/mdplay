@@ -504,14 +504,14 @@ void mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_
 		SetWindowRgn(wnd, nullptr, !cuts_only);
 	}
 	if (cuts_only) {
-		if (g_opaque && opaque_apply(c, false)) {
-			redraw_now(wnd);
-			return;
-		}
 		// mdplay's window shows where the element no longer does, and the element where it does again.
 		for (const px_rect& r : rects_minus(now.cuts, before)) {
 			const RECT q{r.x, r.y, r.x + r.w, r.y + r.h};
 			if (g_parent && IsWindow(g_parent)) InvalidateRect(g_parent, &q, FALSE);
+		}
+		if (g_opaque && opaque_apply(c, false)) {
+			redraw_now(wnd);
+			return;
 		}
 		const std::vector<px_rect> back = rects_minus(before, now.cuts);
 		POINT o{0, 0};

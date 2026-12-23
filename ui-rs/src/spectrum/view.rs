@@ -75,10 +75,11 @@ pub fn geom(r: Rect, _count: usize, col: Column) -> Option<Geom> {
 }
 
 impl Geom {
-    /// What the column draws in: a cap at full level stands 2 px above its area.
+    /// What the column draws in: a cap at full level stands 2 px above its area, and a figure's
+    /// smoothed edge can fall 1 px beside it.
     fn col_drawn(&self) -> Rect {
         let y = self.canvas.y;
-        Rect::new(self.col.x, y, self.col.w, self.base - y)
+        Rect::new(self.col.x - 1.0, y, self.col.w + 2.0, self.base - y)
     }
 }
 

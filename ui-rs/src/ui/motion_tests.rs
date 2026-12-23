@@ -548,6 +548,32 @@ fn a_cascade_closing_at_once_fades_only_its_top_level() {
 }
 
 #[test]
+fn a_cascade_over_a_part_painted_alone_still_fades_whole() {
+    let mut a = moving_app();
+    open_playlist_menu(&mut a);
+    settle(&mut a);
+    let row = a
+        .ctx
+        .as_ref()
+        .and_then(|c| c.menu(0))
+        .expect("top")
+        .row_rect(super::pledit::OWN_ROWS + 3);
+    a.mouse_move(row.cx() as i32, row.cy() as i32, false);
+    a.dwell_elapsed();
+    a.paint();
+    settle(&mut a);
+    let top = a.moving.top_only.clone().expect("a submenu is open");
+    // A frame of the bars alone, as while a button of theirs fades.
+    a.moving.anim_busy = true;
+    a.moving.parts = super::motion::BARS;
+    a.moving.step = true;
+    let bars = a.step_area().expect("the bars");
+    assert!(bars.bottom() < a.moving.drawn.expect("the menu").1.bottom());
+    a.paint_if_needed();
+    assert!(a.moving.top_only.as_ref() == Some(&top), "the whole of it");
+}
+
+#[test]
 fn windows_asking_for_less_motion_stops_it_at_any_speed() {
     let mut still = app_with(false, |_| {});
     let mut a = app_with(true, |l| l.base.motion = Speed::Soft);

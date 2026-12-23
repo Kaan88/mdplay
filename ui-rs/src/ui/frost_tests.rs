@@ -443,6 +443,59 @@ fn what_the_window_was_sent_is_the_whole_frame_as_menus_come_and_go_over_the_min
 }
 
 #[test]
+fn a_menu_gone_from_over_the_minibar_leaves_nothing_while_a_button_still_fades() {
+    for wait in [80, 96, 112, 128, 144, 160] {
+        let mut a = with_minibar(|l| {
+            l.backdrop = Backdrop::Acrylic;
+            l.reach = Reach::Window;
+        });
+        a.moving.in_tests = true;
+        a.apply_look();
+        let tick = |a: &mut App| {
+            a.moving.clock.advance_ms(4);
+            a.frame_due();
+            a.paint_if_needed();
+            a.dui_sync();
+        };
+        let rest = |a: &mut App| {
+            for _ in 0..500 {
+                if a.moving.anim_next.is_none() && !a.wants_paint() {
+                    return;
+                }
+                tick(a);
+            }
+            panic!("never at rest");
+        };
+        a.paint_if_needed();
+        a.dui_sync();
+        rest(&mut a);
+        let order = a.geom().order;
+        let (x, y) = (order.cx() as i32, order.cy() as i32);
+        a.mouse_down(x, y);
+        a.mouse_up(x, y);
+        a.mouse_move(0, 690, false);
+        a.paint_if_needed();
+        a.dui_sync();
+        rest(&mut a);
+        a.key_down(0x1b, Mods::NONE);
+        a.paint_if_needed();
+        a.dui_sync();
+        for _ in 0..wait / 4 {
+            tick(&mut a);
+        }
+        let b = a.geom().buttons[1];
+        a.mouse_move(b.cx() as i32, b.cy() as i32, false);
+        rest(&mut a);
+        let left = all_keyed(&a);
+        a.dirty = true;
+        a.paint();
+        let whole = all_keyed(&a);
+        let stale = left.iter().zip(&whole).filter(|(l, w)| l != w).count();
+        assert_eq!(stale, 0, "the pointer on a button {wait} ms after");
+    }
+}
+
+#[test]
 fn modal_forms_restore_mica_to_the_hidden_hosted_card() {
     use crate::playlist::view::Grouping;
 

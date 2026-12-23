@@ -49,8 +49,6 @@ bool g_tap_gap = false;
 bool g_tap_has_suffix = false;
 bool g_keep_stream = false;
 bool g_vis_reader_open = false;
-// The window is minimized or hidden with the pane in it (D-261): the stream stays, unread.
-bool g_vis_away = false;
 int g_tap_place = -1;
 size_t g_tap_last_capacity = 0;
 double g_tap_end = -1.0, g_stream_end = -1.0;
@@ -70,6 +68,13 @@ int tap_place() {
         g_tap_place = chain_tap_place(chain);
     }
     return g_tap_place;
+}
+
+// Minimized with the pane in it, nothing reads (D-261): the stream stays, and tap capture, which
+// copies every chunk, does not run. Asked each time: a pane at rest closes its reader too.
+bool window_away() {
+    const HWND wnd = core_api::get_main_window();
+    return wnd && IsIconic(wnd);
 }
 
 void stop_capture() {
@@ -106,7 +111,7 @@ public:
                 if (g_keep_stream && g_requested < 0) g_vis.release();
                 g_keep_stream = false;
             }
-            else if (g_requested == MDP_VIS_BEFORE_DSP && playback_control::get()->is_playing())
+            else if (g_requested == MDP_VIS_BEFORE_DSP && !window_away() && playback_control::get()->is_playing())
                 start_capture();
         } catch (...) {
         }
@@ -317,7 +322,7 @@ void mdplay_vis_starting() {
         g_tap_seeks = {};
         g_tap_end = g_stream_end = -1;
         if (g_requested < 0) return;
-        if (g_requested == MDP_VIS_BEFORE_DSP && !g_vis_away && tap_place() == 1) start_capture();
+        if (g_requested == MDP_VIS_BEFORE_DSP && !window_away() && tap_place() == 1) start_capture();
         open_stream();
     } catch (...) {
     }
@@ -339,6 +344,11 @@ void mdplay_vis_new_track(const metadb_handle_ptr& track) {
         g_gain.get(g_track, [&] { return track.is_valid() ? mdplay_rg_config().query_scale(track) : 1.0; });
     } catch (...) {
     }
+}
+
+// A pause keeps the tap's audio, also over a minimize; playing on with nobody reading does not.
+void mdplay_vis_resumed() {
+    if (window_away()) stop_capture();
 }
 
 void mdplay_vis_seek(double to) {
@@ -384,7 +394,6 @@ int32_t mdp_host_vis_pcm(float* out, int32_t cap, int32_t source, mdp_vis_pcm* i
     if (!out || cap <= 0) return -1;
     open_stream();
     g_vis_reader_open = g_vis.is_valid();
-    g_vis_away = false;
     double now = -1.0;
     const bool have_clock = g_vis.is_valid() && g_vis->get_absolute_time(now);
     // Both readers use the same playhead. Sampling it again on fallback could cross a
@@ -494,7 +503,6 @@ MDP_CATCH(0)
 
 void mdp_host_vis_close(void) { MDP_TRY
     g_vis_reader_open = false;
-    g_vis_away = true;
     // Keep the core's backlog while the pane is only away (minimized, paused). A new stream is
     // given nothing but newly decoded audio, which is the whole output buffer behind what plays:
     // the pane stood still that long after a restore (D-261). Unread, a stream costs no CPU. A

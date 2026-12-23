@@ -68,13 +68,16 @@ impl Sent {
             self.keying = keying;
         }
         let mut out = Vec::new();
+        // Two parts can lie in one tile: each is compared with what was sent before them all.
+        let was = self.sums.clone();
         if all || whole {
-            self.tiles(bmp, (0, 0, w, h), &mut out);
+            self.tiles(bmp, (0, 0, w, h), &was, &mut out);
         } else {
             for p in parts {
                 self.tiles(
                     bmp,
                     (p.0.min(w), p.1.min(h), p.2.min(w), p.3.min(h)),
+                    &was,
                     &mut out,
                 );
             }
@@ -92,8 +95,9 @@ impl Sent {
         out
     }
 
-    /// The tiles `part` touches summed again: those that changed, cut to it, runs of them joined.
-    fn tiles(&mut self, bmp: &Bitmap, part: Area, out: &mut Vec<[i32; 4]>) {
+    /// The tiles `part` touches summed again: those that differ from `was`, cut to it, runs of them
+    /// joined.
+    fn tiles(&mut self, bmp: &Bitmap, part: Area, was: &[u64], out: &mut Vec<[i32; 4]>) {
         let (w, h) = self.size;
         let cols = w.div_ceil(TILE_W);
         if part.0 >= part.2 || part.1 >= part.3 {
@@ -121,8 +125,8 @@ impl Sent {
             for c in part.0 / TILE_W..part.2.div_ceil(TILE_W) {
                 let (x0, x1) = (c * TILE_W, ((c + 1) * TILE_W).min(w));
                 let sum = sum(bmp, w, (x0, y0, x1, y1));
-                let was = std::mem::replace(&mut self.sums[r * cols + c], sum);
-                if was != sum {
+                self.sums[r * cols + c] = sum;
+                if was[r * cols + c] != sum {
                     run = Some(run.map_or((c, c + 1), |(a, _)| (a, c + 1)));
                 } else {
                     end(run.take());

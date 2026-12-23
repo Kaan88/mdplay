@@ -927,6 +927,83 @@ fn frames_of_the_moving_parts_alone_add_up_to_the_whole_window_painted() {
 }
 
 #[test]
+fn the_seek_bar_and_the_visualizer_under_it_are_both_sent_when_they_step_together() {
+    use crate::spectrum::settings::Mode;
+    let under = format!(
+        "(mdplay-layout 1 (split v 0.4 100 0.6 200 (slot {}) (slot playlist)))",
+        spectrum::ELEMENT
+    );
+    for mode in [Mode::Bars, Mode::Spectrogram] {
+        for scale in [1.0_f32, 1.25, 1.5] {
+            let mut a = styled(
+                Depth::Tones,
+                mdshared_ui::appearance::Scheme::Dark,
+                scale,
+                false,
+            );
+            a.set_layout(Layout::parse(&under).expect("the layout reads"));
+            a.look.vis.mode = mode;
+            a.apply_vis_look();
+            a.set_frame_period(std::time::Duration::from_secs_f64(1.0 / 144.0));
+            a.paint();
+            let mut screen = Screen(Vec::new());
+            screen.send(&mut a);
+            let mut both = 0;
+            for n in 0..400 {
+                frame(&mut a, 7);
+                both += usize::from(a.vis_alone() && a.seek_alone());
+                a.paint_if_needed();
+                screen.send(&mut a);
+                assert!(screen.0 == a.bmp.pixels, "{mode:?} at {scale}, frame {n}");
+            }
+            assert!(both > 0, "{mode:?} at {scale}: never in one frame");
+        }
+    }
+}
+
+#[test]
+fn the_loudness_columns_figures_leave_nothing_behind_as_they_change() {
+    use crate::spectrum::settings::Column;
+    for scale in [1.0_f32, 1.5] {
+        let mut a = styled(
+            Depth::Tones,
+            mdshared_ui::appearance::Scheme::Dark,
+            scale,
+            false,
+        );
+        a.look.vis.column = Column::Loudness;
+        a.apply_vis_look();
+        a.paint();
+        let pane = a.vis_rect().expect("the pane shows");
+        let mut alone = 0;
+        for n in 0..240_u32 {
+            // Another level each time the figures are read: every digit comes and goes.
+            if n % 7 == 0 {
+                let v = [0.9, 0.02, 0.4, 0.004, 0.7, 0.1, 0.25][(n / 7) as usize % 7];
+                fake::with(|h| h.vis = Some(fake::FakeVis::noise(v, v * 0.7)));
+            }
+            frame(&mut a, 16);
+            alone += usize::from(a.vis_alone());
+            a.paint_if_needed();
+            if n % 3 != 0 {
+                continue;
+            }
+            let part = a.bmp.pixels.clone();
+            a.dirty = true;
+            a.paint();
+            let w = a.bmp.width as usize;
+            let left: Vec<_> = (0..part.len() / 4)
+                .filter(|i| part[i * 4..i * 4 + 4] != a.bmp.pixels[i * 4..i * 4 + 4])
+                .map(|i| (i % w, i / w))
+                .filter(|(x, y)| pane.contains(*x as f32 / scale, *y as f32 / scale))
+                .collect();
+            assert!(left.is_empty(), "at {scale}, frame {n}: {left:?}");
+        }
+        assert!(alone > 100, "the pane alone was painted {alone} times");
+    }
+}
+
+#[test]
 fn a_frame_while_an_animation_runs_paints_the_window_whether_or_not_the_spectrum_shows() {
     // The default layout: the spectrum is a tab behind, so only the animation asks for frames.
     let mut a = playing(Layout::default_layout());
@@ -1103,9 +1180,10 @@ fn one_bar_moving_repaints_its_own_column_between_its_old_and_new_top() {
     let col = view::changed(r, &s, &before, &before, true).expect("the column");
     // A cap at full level stands 2 px above the column's area.
     assert!(col.y <= g.col.y - 2.0 && col.y >= r.y, "{col:?}");
+    // And a figure's smoothed edge falls 1 px beside it.
     assert_eq!(
         (col.x, col.w, col.bottom()),
-        (g.col.x, g.col.w, g.col.bottom())
+        (g.col.x - 1.0, g.col.w + 2.0, g.col.bottom())
     );
 }
 

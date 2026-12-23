@@ -9,6 +9,7 @@ static int playing_identity;
 struct fake_track {
     const int* get_ptr() const { return &playing_identity; }
     bool is_valid() const { return true; }
+    void release() {}
 };
 static fake_track g_playing;
 static tap_capture g_tap_ring;
@@ -43,7 +44,10 @@ static int test_tap_place = 0;
 static uint64_t GetTickCount64() { return test_tick; }
 
 static int32_t g_requested = -1;
-static bool g_keep_stream = false, g_vis_reader_open = false, g_vis_away = false, test_paused = true;
+static bool g_keep_stream = false, g_vis_reader_open = false, test_paused = true;
+// The window is minimized; the tap captures.
+static bool test_iconic = false, test_capturing = false;
+static int g_tap_place = -1;
 static struct {
     bool valid = false;
     int releases = 0;
@@ -63,19 +67,32 @@ static struct {
 struct playback_control {
     static playback_control* get() { static playback_control value; return &value; }
     bool is_paused() const { return test_paused; }
+    bool is_playing() const { return true; }
     double playback_get_position() const { return test_position; }
     void get_now_playing(fake_track&) const {}
 };
-static void stop_capture() {}
-static void start_capture() {}
+static bool window_away() { return test_iconic; }
+static void stop_capture() { test_capturing = false; }
+static void start_capture() { test_capturing = true; }
 static int tap_place() { return test_tap_place; }
 static void open_stream() {}
+struct dsp_chain_config {};
+static int chain_tap_place(const dsp_chain_config&) { return test_tap_place; }
+struct chain_events {
+    virtual ~chain_events() = default;
+    virtual void on_core_settings_change(const dsp_chain_config&) = 0;
+};
 #define MDP_TRY try {
 #define MDP_CATCH_VOID } catch (...) {}
 #define MDP_CATCH(value) } catch (...) { return value; }
 
 #include "vis_tap_clock_drifting.inc"
 #include "vis_read_tap.inc"
+struct tap_chain_events : chain_events {
+#include "vis_chain.inc"
+};
+#include "vis_starting.inc"
+#include "vis_resumed.inc"
 #include "vis_seek.inc"
 #include "vis_prepare.inc"
 #include "vis_pcm.inc"
@@ -145,7 +162,7 @@ static void a_pane_only_away_keeps_the_stream_and_one_gone_lets_it_go() {
         g_vis.releases = 0;
         test_paused = false;
         mdp_host_vis_close(); // minimized
-        CHECK(g_vis.valid && g_vis.releases == 0 && g_vis_away);
+        CHECK(g_vis.valid && g_vis.releases == 0);
         mdp_host_vis_prepare(-1); // then its tab went behind another, with no close to follow
         CHECK(!g_vis.valid && g_vis.releases == 1);
 
@@ -159,6 +176,46 @@ static void a_pane_only_away_keeps_the_stream_and_one_gone_lets_it_go() {
         CHECK(!g_vis.valid && g_vis.releases == 1);
     }
     test_paused = true;
+}
+
+static void the_tap_captures_from_a_plays_start_unless_the_window_is_minimized() {
+    g_requested = MDP_VIS_BEFORE_DSP;
+    test_tap_place = 1;
+    test_iconic = false;
+    test_capturing = false;
+    // Stopped, the levels settled and the reader closed, the window shown all along.
+    mdplay_vis_starting();
+    CHECK(test_capturing);
+    test_paused = false;
+    mdp_host_vis_close();
+    CHECK(!test_capturing);
+    mdplay_vis_starting();
+    CHECK(test_capturing);
+    // Minimized: not from a play's start, nor from a change of the DSP chain.
+    test_iconic = true;
+    mdp_host_vis_close();
+    mdplay_vis_starting();
+    CHECK(!test_capturing);
+    tap_chain_events chain;
+    chain.on_core_settings_change({});
+    CHECK(!test_capturing);
+    test_iconic = false;
+    chain.on_core_settings_change({});
+    CHECK(test_capturing);
+    // Paused, minimized: what was captured stays. Played on by a media key: nobody reads it.
+    test_paused = true;
+    test_iconic = true;
+    mdp_host_vis_close();
+    CHECK(test_capturing);
+    mdplay_vis_resumed();
+    CHECK(!test_capturing);
+    // Played on in a window that shows: it goes on.
+    test_iconic = false;
+    test_capturing = true;
+    mdplay_vis_resumed();
+    CHECK(test_capturing);
+    test_capturing = false;
+    test_tap_place = 0;
 }
 
 static void seek_snapshots_the_current_flush_generation() {
@@ -244,6 +301,7 @@ int main() {
     burst_cannot_adopt_a_flush_already_seen_at_the_latest_seek();
     paused_before_dsp_to_after_releases_the_retained_stream();
     a_pane_only_away_keeps_the_stream_and_one_gone_lets_it_go();
+    the_tap_captures_from_a_plays_start_unless_the_window_is_minimized();
     seek_snapshots_the_current_flush_generation();
     pcm_marks_an_open_reader_before_switching_source();
     batched_output_does_not_retire_tap_pcm_on_the_playing_clock();

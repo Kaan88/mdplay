@@ -5263,7 +5263,9 @@ from then on, which is the whole output buffer behind what is heard: the pane st
 long after a restore.
 
 Minimizing now closes only the reader. The stream stays, unread, while a pane is in the layout,
-and goes when the pane does or playback stops. Tap capture is not started while the window is away.
+and goes when the pane does or playback stops. Tap capture is not started while the window is
+minimized, and stops when playback resumes there after a pause. Whether it is minimized is asked of
+Windows each time, since a pane that came to rest in a visible window closes its reader too.
 
 Measured off-screen on a muted testbed at 144 Hz, minimized for 8 s: the spectrogram moved again
 0.17 to 0.23 s after the restore, against 1.6 to 2.3 s with 1.0.0 (eight restores each). The
@@ -5275,11 +5277,12 @@ Would overturn it: a cost for an unread stream, in CPU or memory, over a long mi
 
 **2026-12-23.** Refines D-146 and D-148. The picture moved when columns arrived, 60 a second by
 default, so on a 144 Hz display it moved on some frames and stood on others. Columns now wait in a
-queue 50 ms long, and each frame moves the picture by the part of a column its time is worth,
+queue 50 ms long, never under two columns, and each frame moves the picture by the part of a column its time is worth,
 drawn between neighbouring columns. The speed is trimmed by at most 25% to hold the queue at its
 length, and a queue 0.35 s too long is laid in at once.
 
-The cost is 50 ms more delay in the spectrogram and a slightly softer picture. Drawing at the
+The cost is 50 ms more delay in the spectrogram, more below 40 px/s where the queue is two columns
+(133 ms at 15 px/s, 400 ms at 5), and a slightly softer picture. Drawing at the
 nearest whole column was refused, because it is what looked uneven. The frame is aimed 2.5 ms before
 the blank instead of 1.5, since the pane's keying and copy did not always fit.
 
@@ -5294,7 +5297,8 @@ spectrogram stutter.
 
 - After a paint the frame is compared with the last one sent, by a 64-bit sum per tile of 128x32
   pixels, and only the tiles that differ are keyed and copied. No second frame is kept. A changed
-  key or marked area sends the window whole.
+  key or marked area sends the window whole. Parts painted in one frame can share a tile, so each is
+  compared with the sums from before that frame.
 - The animator's motions are grouped by part of the window (bars, panes, menus, the tooltip). A
   frame of motion alone paints those parts, clipped. The spectrum goes on by itself while a menu
   is open elsewhere. Layout editing, a dialog, the palette, a drag and a name field still paint the
@@ -5304,7 +5308,8 @@ spectrogram stutter.
   once it is drawn. `RDW_INTERNALPAINT` was tried first: under foobar2000 it brought no `WM_PAINT`,
   and a menu stopped at its first frame.
 - The test that adds the partial frames up and compares them with a whole paint found that a meter's
-  cap at full level stood 2 px outside what its column repainted. It is inside now.
+  cap at full level stood 2 px outside what its column repainted. It is inside now, and so is the
+  1 px a loudness figure's smoothed edge falls beside the column.
 
 `frame_costs_at_a_large_frosted_window`, medians: sending after a whole paint fell from 7 to 11 ms
 to 0.6 ms of comparing and 0.2 ms (bars) or 1.3 ms (spectrogram) of keying. The testbed used 3.3%
