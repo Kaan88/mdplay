@@ -795,6 +795,10 @@ pub struct App {
     /// With Cards and the whole window frosted: the side of a card's corner square, device px.
     frost_corner: usize,
     frost_cards: Vec<frost::Area>,
+    /// The hosted elements the backdrop shows through in the last frame (D-265).
+    glass: Vec<dui::Glass>,
+    /// The popups' places a menu's footprint was decoded with over them in that frame, if it was.
+    glass_cuts: Option<Vec<Rect>>,
     /// Type-to-find's letters so far (Phase 3's inline search).
     find: find::Find,
     /// A press on a playlist row, and the drag it may become (D-036).
@@ -977,6 +981,8 @@ impl App {
             frost_playlist: Vec::new(),
             frost_corner: 0,
             frost_cards: Vec::new(),
+            glass: Vec::new(),
+            glass_cuts: None,
             find: Default::default(),
             row_drag: None,
             row_drop_pls: None,
@@ -2146,6 +2152,8 @@ impl App {
         self.frost_playlist = marked.playlist;
         self.frost_corner = marked.corner;
         self.frost_cards = marked.cards;
+        self.glass = chrome.glass;
+        self.glass_cuts = None;
         self.prepare_menu_layers(menu_t);
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         p.set_frost_key(self.frost.key().copied());

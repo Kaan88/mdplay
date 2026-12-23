@@ -34,6 +34,32 @@ pub fn hosted(element: &str) -> Option<(&str, u32)> {
         .map(|g| (g, n))
 }
 
+/// The elements that show the whole-window backdrop through them (D-265), by GUID: ones that are a
+/// picture on a plain background, not text. Every other element stays opaque (D-057).
+const GLASS: [&str; 1] = [
+    // foo_wave_minibar_mod, "Waveform minibar (mod)".
+    "22163e17-cef9-40fb-a546-149473f649d0",
+];
+
+/// The least opaque a see-through element's window gets: its drawing fades with its background,
+/// and stays at half its contrast or more whatever the Look says.
+const GLASS_FLOOR: u8 = 128;
+
+/// Whether a hosted slot's element is one that shows the whole-window backdrop.
+pub fn takes_glass(element: &str) -> bool {
+    guid_of(element).is_some_and(|g| GLASS.contains(&g))
+}
+
+/// A hosted element the backdrop shows through in the frame last drawn (D-265).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Glass {
+    pub element: String,
+    /// Where its window stands and stays, device px: x, y, w, h.
+    pub at: PxRect,
+    /// Its window's constant alpha.
+    pub alpha: u8,
+}
+
 /// A hosted slot the layout shows: where its pane is (logical px) and whether it is the pane
 /// showing (a stack's other tabs are kept, hidden).
 #[derive(Clone, PartialEq, Debug)]
@@ -139,6 +165,17 @@ pub fn to_px(r: Rect, scale: f32) -> PxRect {
     [x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)]
 }
 
+/// Where an element's window goes in its pane `r`: `inset_px` device px in from each edge.
+fn child_px(r: Rect, scale: f32, inset_px: i32) -> PxRect {
+    let [x, y, w, h] = to_px(r, scale);
+    [
+        x + inset_px,
+        y + inset_px,
+        (w - 2 * inset_px).max(0),
+        (h - 2 * inset_px).max(0),
+    ]
+}
+
 /// Clearance from a rounded card's snapped edges to the child window, in device pixels.
 fn card_clearance(radius: f32) -> i32 {
     // The border's inner arc has one pixel less radius. Move half a pixel inside it
@@ -166,6 +203,8 @@ struct Child {
     element: String,
     handle: u32,
     placed: Option<Placed>,
+    /// The constant alpha the shim was last given for it (D-265).
+    alpha: u8,
 }
 
 /// The hosted elements, as mdplay sees them.
@@ -285,6 +324,7 @@ impl Hosted {
                         element: w.element.clone(),
                         handle,
                         placed: None,
+                        alpha: 255,
                     }),
                     DuiMade::Not | DuiMade::Failed => {
                         self.failed.push(w.element.clone());
@@ -297,13 +337,7 @@ impl Hosted {
             let Some(c) = self.live.iter_mut().find(|c| c.element == w.element) else {
                 continue;
             };
-            let [x, y, width, height] = to_px(w.rect, scale);
-            let r = [
-                x + inset_px,
-                y + inset_px,
-                (width - 2 * inset_px).max(0),
-                (height - 2 * inset_px).max(0),
-            ];
+            let r = child_px(w.rect, scale, inset_px);
             let shown = w.shown && !hide && r[2] > 0 && r[3] > 0;
             let mine: Vec<PxRect> = if shown {
                 cuts_px
@@ -404,6 +438,37 @@ impl Hosted {
         }
     }
 
+    /// Where the window of `element` stands, if it is showing (device px).
+    fn shown_at(&self, element: &str) -> Option<PxRect> {
+        let c = self.live.iter().find(|c| c.element == element)?;
+        let (at, shown, _) = c.placed.as_ref()?;
+        shown.then_some(*at)
+    }
+
+    /// Where the windows of the see-through elements stand that are showing.
+    fn glass_places(&self) -> Vec<(String, PxRect)> {
+        self.live
+            .iter()
+            .filter(|c| takes_glass(&c.element))
+            .filter_map(|c| Some((c.element.clone(), self.shown_at(&c.element)?)))
+            .collect()
+    }
+
+    /// Gives each element's window the alpha the frame just drawn was drawn for (D-265): 255 but
+    /// for the elements in `glass`. The shim is told only what changed.
+    fn set_glass(&mut self, glass: &[Glass]) {
+        for c in &mut self.live {
+            let alpha = glass
+                .iter()
+                .find(|g| g.element == c.element)
+                .map_or(255, |g| g.alpha);
+            if c.alpha != alpha {
+                c.alpha = alpha;
+                host::dui_alpha(c.handle, alpha);
+            }
+        }
+    }
+
     /// Tells the shim whether the layout is being edited, when that changed.
     pub fn set_edit_mode(&mut self, on: bool) {
         if self.edit != Some(on) && host::dui_edit_mode(on) {
@@ -476,10 +541,8 @@ impl super::App {
         let solved = self.lay.solve(self.main_rect());
         let mut want = Vec::new();
         wants(self.lay.root(), &solved, &mut want);
-        if self.skin.depth != Depth::Cards && !self.look.hosted_panel_style {
-            for w in &mut want {
-                w.rect = w.rect.inset(1.0);
-            }
+        for w in &mut want {
+            w.rect = self.hosted_rect(w.rect);
         }
         let hide = self.editing || self.modal_form_open();
         // The tabs and chips name the elements: the catalog is read once, the first time a hosted
@@ -493,21 +556,74 @@ impl super::App {
         self.dui.set_opaque(self.alpha_window);
         let cuts = self.popup_cuts();
         let scale = self.scale;
-        // Snap the pane's edges first, just as Painter::frame does. Leave one pixel for the
-        // outline and one for the page on each edge, regardless of fractional pane coordinates.
-        let inset_px = if self.skin.depth == Depth::Cards {
-            card_clearance(super::card_radius(&self.skin) * scale)
-        } else if self.look.hosted_panel_style {
-            2
-        } else {
-            0
-        };
+        let inset_px = self.hosted_inset_px();
         let failed_before = self.dui.failed_count();
+        let glass_before = self.dui.glass_places();
         self.dui.sync(&want, hide, &cuts, scale, inset_px);
+        self.dui.set_glass(&self.glass);
+        // A menu decoded into the frame before its place was final (its last, faded out): what is
+        // under the element there is drawn once more. While it still moves its next frame does it.
+        let settled = self.moving.anim_next.is_none();
+        if self.glass_cuts.take().is_some_and(|c| settled && c != cuts) {
+            self.dirty = true;
+        }
+        // One just made, shown or moved was drawn for where it stood before: the next frame lets
+        // the backdrop through it where it is.
+        if self.frost.key().is_some()
+            && self.skin.reach == Reach::Window
+            && self.dui.glass_places() != glass_before
+        {
+            self.dirty = true;
+        }
         // A slot that just failed draws its notice.
         if self.dui.failed_count() != failed_before {
             self.dirty = true;
         }
+    }
+
+    /// The part of a pane its element is placed in, before `hosted_inset_px` (logical px).
+    fn hosted_rect(&self, pane: Rect) -> Rect {
+        if self.skin.depth != Depth::Cards && !self.look.hosted_panel_style {
+            pane.inset(1.0)
+        } else {
+            pane
+        }
+    }
+
+    /// Device px between the pane's snapped edges and the element's window.
+    fn hosted_inset_px(&self) -> i32 {
+        // Snap the pane's edges first, just as Painter::frame does. Leave one pixel for the
+        // outline and one for the page on each edge, regardless of fractional pane coordinates.
+        if self.skin.depth == Depth::Cards {
+            card_clearance(super::card_radius(&self.skin) * self.scale)
+        } else if self.look.hosted_panel_style {
+            2
+        } else {
+            0
+        }
+    }
+
+    /// How the element of `w` lets the backdrop through in a pane of veil `veil` (D-265); None
+    /// for one that stays opaque: not of the kind, not showing, a solid pane. The frame goes to
+    /// the window before the element's window follows it: only where that already stands may the
+    /// frame count on it, or the backdrop shows bare for a moment.
+    pub(super) fn glass_of(&self, w: &Want, veil: u8) -> Option<Glass> {
+        if veil == 255 || !w.shown || !takes_glass(&w.element) {
+            return None;
+        }
+        let now = self.dui.shown_at(&w.element)?;
+        let next = child_px(self.hosted_rect(w.rect), self.scale, self.hosted_inset_px());
+        if !overlaps(now, next) {
+            return None;
+        }
+        let (x, y) = (now[0].max(next[0]), now[1].max(next[1]));
+        let right = (now[0] + now[2]).min(next[0] + next[2]);
+        let bottom = (now[1] + now[3]).min(next[1] + next[3]);
+        Some(Glass {
+            element: w.element.clone(),
+            at: [x, y, right - x, bottom - y],
+            alpha: veil.max(GLASS_FLOOR),
+        })
     }
 
     /// mdplay's own popups as they were last drawn: menus, the palette, a menu fading out.
@@ -606,4 +722,4 @@ impl super::App {
 /// How far the palette's shadow reaches past its card, logical px.
 const PALETTE_SHADOW: f32 = 16.0;
 
-use super::Depth;
+use super::{Depth, Reach};

@@ -140,6 +140,9 @@ public:
 	// The window mdplay made a layered child (D-057): only that window, and only while it is still
 	// the element's, is ever changed back. Null when mdplay set nothing.
 	HWND layered = nullptr;
+	// The constant alpha that window has or is to be given (D-265): 255 but for an element that
+	// shows the whole-window backdrop through it.
+	uint8_t alpha = 255;
 
 	bool query_color(const GUID& what, t_ui_color& out) override { return g_appearance.query_color(what, out); }
 	bool request_activation(ui_element_instance::ptr) override {
@@ -258,8 +261,8 @@ static bool opaque_apply(dui_child& c, bool redraw) {
 			COLORREF key = 0;
 			BYTE alpha = 0;
 			DWORD flags = 0;
-			mine = GetLayeredWindowAttributes(w, &key, &alpha, &flags) && alpha == 255 &&
-				flags == LWA_ALPHA;
+			mine = GetLayeredWindowAttributes(w, &key, &alpha, &flags) &&
+				layer_mine(alpha, flags, c.alpha);
 		}
 		switch (opaque_decide(g_opaque, c.layered != nullptr, c.layered == w, layered, mine)) {
 		case opaque_op::none:
@@ -270,7 +273,7 @@ static bool opaque_apply(dui_child& c, bool redraw) {
 		case opaque_op::set:
 			c.layered = nullptr;
 			SetWindowLongPtrW(w, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-			if (SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA)) {
+			if (SetLayeredWindowAttributes(w, 0, c.alpha, LWA_ALPHA)) {
 				c.layered = w;
 			} else {
 				// Refused (a system without layered children): left as it was.
@@ -567,6 +570,26 @@ void mdp_host_dui_opaque(int32_t on) { MDP_TRY
 	if (v == g_opaque) return;
 	g_opaque = v;
 	for (auto& [h, c] : g_children) opaque_apply(*c, true);
+MDP_CATCH_VOID
+}
+
+void mdp_host_dui_alpha(uint32_t handle, int32_t alpha) { MDP_TRY
+	static_assert(LWA_ALPHA == 2);
+	auto it = g_children.find(handle);
+	if (it == g_children.end()) return;
+	dui_child& c = *it->second;
+	const uint8_t want = layer_alpha(alpha);
+	if (want == c.alpha) return;
+	const uint8_t had = c.alpha;
+	c.alpha = want;
+	// Not layered by mdplay now: opaque_apply gives it this alpha when it makes it so.
+	if (!c.layered || !c.inst.is_valid() || c.inst->get_wnd() != c.layered) return;
+	COLORREF key = 0;
+	BYTE now = 0;
+	DWORD flags = 0;
+	// The compositor blends the surface the window already has: nothing is drawn again.
+	if (GetLayeredWindowAttributes(c.layered, &key, &now, &flags) && layer_mine(now, flags, had))
+		SetLayeredWindowAttributes(c.layered, 0, want, LWA_ALPHA);
 MDP_CATCH_VOID
 }
 

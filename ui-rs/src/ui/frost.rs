@@ -54,6 +54,8 @@ pub(super) struct Chrome {
     pub playlist: Vec<Rect>,
     /// Styled, visible hosted pane bodies and their card bounds, kept opaque to match the SDK.
     pub opaque_hosts: Vec<(Rect, Rect)>,
+    /// Hosted elements the backdrop shows through (D-265): their panes are keyed as any other.
+    pub glass: Vec<dui::Glass>,
     /// The bars' tone, what a card's rounded-off corner is filled with.
     pub bar: Rgb,
     /// A card's corner radius (logical px): only within that of each corner is the bars' tone
@@ -249,6 +251,46 @@ impl App {
                 }
             }
         }
+        self.clear_under_glass(area, buf);
+    }
+
+    /// Under an element the backdrop shows through (D-265) the frame is clear, whatever was drawn
+    /// there (a bar's shadow): the element's window, its background the page colour at the pane's
+    /// veil, is the veil. Not where a popup is cut out of that window, which shows the frame.
+    fn clear_under_glass(&self, area: Area, buf: &mut [u32]) {
+        if self.glass.is_empty() {
+            return;
+        }
+        let of = |[x, y, w, h]: [i32; 4]| {
+            let u = |v: i32| v.max(0) as usize;
+            (u(x), u(y), u(x + w), u(y + h))
+        };
+        let mark = u32::from(frost::MARK) << 24;
+        let stride = self.bmp.width as usize;
+        for g in &self.glass {
+            let Some(s) = frost::overlap(of(g.at), area) else {
+                continue;
+            };
+            let cuts: Vec<Area> = self
+                .popup_cuts()
+                .into_iter()
+                .filter_map(|r| frost::overlap(of(dui::to_px(r, self.scale)), s))
+                .collect();
+            for y in s.1..s.3 {
+                for x in s.0..s.2 {
+                    let o = (y * stride + x) * 4;
+                    let v =
+                        u32::from_le_bytes(self.bmp.pixels[o..o + 4].try_into().expect("pixel"));
+                    if v & 0xff00_0000 == mark
+                        && !cuts
+                            .iter()
+                            .any(|c| x >= c.0 && x < c.2 && y >= c.1 && y < c.3)
+                    {
+                        buf[(y - area.1) * (area.2 - area.0) + (x - area.0)] = 0;
+                    }
+                }
+            }
+        }
     }
 
     /// The toolkit painter accepts one key. Resolve the moving menu footprint where
@@ -319,6 +361,9 @@ impl App {
             })
             .collect();
         self.key_sent(area, &mut pixels);
+        if !self.glass.is_empty() {
+            self.glass_cuts = Some(self.popup_cuts());
+        }
         for (row, decoded) in (y..bottom).zip(pixels.chunks_exact(right - x)) {
             for (dst, pixel) in self.bmp.pixels[range(row)]
                 .as_chunks_mut::<4>()
@@ -355,6 +400,7 @@ impl App {
         let mut panes = Vec::new();
         let mut playlist = Vec::new();
         let mut opaque_hosts = Vec::new();
+        let mut glass = Vec::new();
         if on {
             rects.push(Rect::new(0.0, 0.0, self.w, lay.bars_end));
             rects.push(Rect::new(0.0, lay.status.y, self.w, self.h - lay.status.y));
@@ -371,19 +417,6 @@ impl App {
             if whole {
                 let solved = self.lay.solve(main);
                 leaves(&solved, &mut panes);
-                if self.look.hosted_panel_style
-                    && !self.modal_form_open()
-                    && dui::has_slot(self.lay.root())
-                {
-                    let mut hosted = Vec::new();
-                    dui::wants(self.lay.root(), &solved, &mut hosted);
-                    opaque_hosts.extend(
-                        hosted
-                            .into_iter()
-                            .filter(|w| w.shown && !self.dui.has_failed(&w.element))
-                            .map(|w| (w.rect, w.card)),
-                    );
-                }
                 if let Some(a) = art
                     && let Some(i) = panes.iter().position(|r| centre_in(r, &a))
                 {
@@ -394,6 +427,28 @@ impl App {
                     && let Some(i) = panes.iter().position(|r| centre_in(r, &pl))
                 {
                     playlist.push(panes.remove(i));
+                }
+                if !self.modal_form_open() && dui::has_slot(self.lay.root()) {
+                    let mut hosted = Vec::new();
+                    dui::wants(self.lay.root(), &solved, &mut hosted);
+                    for w in &hosted {
+                        // As see-through as the pane it is in: the art's is the bars'.
+                        let percent = if playlist.iter().any(|r| centre_in(r, &w.rect)) {
+                            self.skin.playlist_frost
+                        } else if panes.iter().any(|r| centre_in(r, &w.rect)) {
+                            self.skin.pane_frost
+                        } else {
+                            100
+                        };
+                        if let Some(g) = self.glass_of(w, pane_veil(self.skin.backdrop, percent)) {
+                            glass.push(g);
+                        } else if self.look.hosted_panel_style
+                            && w.shown
+                            && !self.dui.has_failed(&w.element)
+                        {
+                            opaque_hosts.push((w.rect, w.card));
+                        }
+                    }
                 }
             }
             if let Some(r) = art {
@@ -417,6 +472,7 @@ impl App {
             panes,
             playlist,
             opaque_hosts,
+            glass,
             bar: self.skin.pal.bar,
             radius: card_radius(&self.skin),
         }
@@ -692,6 +748,21 @@ pub(super) fn preview(app: &mut App) {
             bmp.pixels[o + 1] = ch(8, 1) as u8;
             bmp.pixels[o] = ch(0, 2) as u8;
             bmp.pixels[o + 3] = 255;
+        }
+    }
+    // The background of an element the backdrop shows through, as its window lies over that.
+    let page = app.skin.pal.page;
+    for g in &app.glass {
+        let [x, y, gw, gh] = g.at.map(|v| v.max(0) as usize);
+        for y in y..(y + gh).min(h) {
+            for x in x..(x + gw).min(w) {
+                let o = (y * w + x) * 4;
+                for (i, c) in [page[2], page[1], page[0]].into_iter().enumerate() {
+                    let (c, a) = (u32::from(c), u32::from(g.alpha));
+                    let under = u32::from(app.bmp.pixels[o + i]);
+                    app.bmp.pixels[o + i] = ((c * a + under * (255 - a) + 127) / 255) as u8;
+                }
+            }
         }
     }
 }

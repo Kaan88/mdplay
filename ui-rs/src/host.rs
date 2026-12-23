@@ -214,6 +214,7 @@ unsafe extern "C" {
     ) -> i32;
     fn mdp_host_dui_edit_mode(on: i32) -> i32;
     fn mdp_host_dui_opaque(on: i32);
+    fn mdp_host_dui_alpha(handle: u32, alpha: i32);
     fn mdp_host_dui_owns(wnd: usize) -> i32;
     fn mdp_host_vis_pcm(out: *mut f32, cap: i32, source: i32, info: *mut RawVisPcm) -> i32;
     fn mdp_host_vis_prepare(source: i32);
@@ -591,6 +592,11 @@ pub fn dui_edit_mode(on: bool) -> bool {
 /// Whether every hosted element's window is made opaque to the compositor (D-057).
 pub fn dui_opaque(on: bool) {
     unsafe { mdp_host_dui_opaque(on as i32) }
+}
+
+/// How opaque a hosted element's window is while a backdrop is on (D-265): 255 wholly.
+pub fn dui_alpha(handle: u32, alpha: u8) {
+    unsafe { mdp_host_dui_alpha(handle, i32::from(alpha)) }
 }
 
 /// Whether `wnd` is a hosted element's window or one of its descendants, and enabled (D-057).
@@ -3773,6 +3779,9 @@ pub mod fake {
     }
     pub unsafe fn mdp_host_dui_opaque(on: i32) {
         with(|h| h.calls.push(format!("dui_opaque {on}")));
+    }
+    pub unsafe fn mdp_host_dui_alpha(handle: u32, alpha: i32) {
+        with(|h| h.calls.push(format!("dui_alpha {handle} {alpha}")));
     }
     pub unsafe fn mdp_host_dui_owns(_wnd: usize) -> i32 {
         0

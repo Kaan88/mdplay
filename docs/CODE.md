@@ -76,7 +76,7 @@ cargo test --release --workspace --no-fail-fast
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
 calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs`, `ctxmenu.rs`, `art.rs` and `layout/edit.rs`, `dock.rs` and `history.rs`
-are pure. There are 1,555. The lists below say what the main files cover; they are not complete.
+are pure. There are 1,561. The lists below say what the main files cover; they are not complete.
 
 `ui-rs/src/ui/tests.rs` covers the volume curve and its wheel, seek math and
 drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag` (a cancelled
@@ -223,7 +223,7 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-There are 329 states. `NAMES` is the full list; the main ones are described here, the first of them:
+There are 331 states. `NAMES` is the full list; the main ones are described here, the first of them:
 `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,
@@ -314,6 +314,8 @@ element): `dui-editing` Layout Editing Mode over a layout with a Peak meter and 
 named while its element is hidden; `dui-missing` a slot whose element is not installed and one
 that could not be made; `dui-edit-menu` the layout menu's Replace with open on Playback
 visualisation, foobar2000's elements grouped as foobar2000 groups them.
+`backdrop-window-hosted-glass` and `-light-150` the waveform minibar's background over the playlist
+with Mica on the whole window, as see-through as the playlist, and an opaque element below (D-265).
 Menus, tooltips and the tabs by keyboard (D-063 to D-065), ten states: `menubar-radio`
 Playback's Order submenu, Shuffle (tracks) with the radio dot beside Stop after current's check;
 `menubar-radio-none` the same with no order chosen, its labels at the plain lead, no mark column

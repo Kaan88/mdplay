@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 329] = [
+const NAMES: [&str; 331] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -263,6 +263,8 @@ const NAMES: [&str; 329] = [
     "dui-panel-style-off",
     "backdrop-window-hosted",
     "backdrop-window-hosted-grouping",
+    "backdrop-window-hosted-glass",
+    "backdrop-window-hosted-glass-light-150",
     "dui-editing",
     "dui-missing",
     "dui-edit-menu",
@@ -4260,6 +4262,42 @@ fn render_every_shot() {
     assert!(a.group_form.is_some());
     a.dui_sync();
     shot("backdrop-window-hosted-grouping", &mut a);
+
+    // The waveform minibar over the playlist (its background; the shots have no element) with the
+    // whole window frosted: as see-through as the pane it is in (D-265). The console under the
+    // playlist stays opaque.
+    for (name, scheme, scale) in [
+        ("backdrop-window-hosted-glass", Scheme::Dark, 1.0),
+        ("backdrop-window-hosted-glass-light-150", Scheme::Light, 1.5),
+    ] {
+        const MINIBAR: &str = "22163e17-cef9-40fb-a546-149473f649d0";
+        host(None);
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        offer();
+        fake::with(|h| {
+            h.dui.push((
+                MINIBAR.into(),
+                "Waveform minibar (mod)".into(),
+                "Playback Information".into(),
+            ))
+        });
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        set_look(&mut a, |l| {
+            l.base.scheme = scheme;
+            l.backdrop = mdshared_app::backdrop::Backdrop::Mica;
+            l.reach = Reach::Window;
+        });
+        let text = format!(
+            "(mdplay-layout 1 (split v 0.2 60 0.5 200 0.3 100 (slot dui.{MINIBAR}) \
+             (slot playlist) (slot dui.{SPECTRUM})))"
+        );
+        a.set_layout(Layout::parse(&text).expect("the layout reads"));
+        a.set_focused(true);
+        a.sync_frost(&mut Shows);
+        a.paint();
+        a.dui_sync();
+        shot(name, &mut a);
+    }
 
     host(Some((61.0, 245.0, false)));
     grouped_playlist(&[14, 15, 16], 15, 12);

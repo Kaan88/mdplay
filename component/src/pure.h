@@ -1951,6 +1951,18 @@ inline opaque_op opaque_decide(bool want, bool marked, bool same, bool layered, 
     return opaque_op::forget;
 }
 
+// The constant alpha mdplay gives an element's layered window (D-265), kept to 1..255: at 0 Windows
+// gives the window no mouse input at all, so an element could be seen through and not clicked.
+inline uint8_t layer_alpha(int32_t asked) {
+    return static_cast<uint8_t>(std::clamp(asked, 1, 255));
+}
+
+// Whether a layered window's attributes are still the ones mdplay set: constant alpha alone
+// (`flags` LWA_ALPHA, 2; a colour key is the element's own) at the alpha last given it.
+inline bool layer_mine(uint8_t alpha, uint32_t flags, uint8_t given) {
+    return flags == 2u && alpha == given;
+}
+
 // The listeners of foobar2000's UI configuration that mdplay answers (D-057): each registered once,
 // in the order they came. `each` calls f on the listeners registered when a cycle starts, in that
 // order, skipping one removed meanwhile (by an earlier listener of the same cycle); one added during
