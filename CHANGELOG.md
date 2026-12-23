@@ -33,6 +33,9 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
   from minimized.
 - Panels of other components no longer flicker when a menu or a tooltip opens, moves or closes over
   them.
+- A menu, a tooltip or the command palette over another component's panel no longer has a blank
+  band round it: the panel shows up to its edge, under its shadow.
+- The menu of a playlist name or a tag being typed is no longer hidden behind such a panel.
 - A full meter's peak mark no longer leaves a line above the loudness or peak column, nor a loudness
   figure a dot beside it.
 

@@ -229,6 +229,12 @@ impl App {
     /// the playlist's pixels take theirs, but for the bars' tone the rounding left in a card's
     /// corners, which is the bars' as are the rest.
     pub fn key_sent(&self, area: Area, buf: &mut [u32]) {
+        self.key_layers(area, buf);
+        self.clear_under_glass(area, buf);
+    }
+
+    /// `key_sent` as if no element let the backdrop through.
+    pub(super) fn key_layers(&self, area: Area, buf: &mut [u32]) {
         let Some((bars, _)) = self.frosted() else {
             return;
         };
@@ -314,12 +320,12 @@ impl App {
                 }
             }
         }
-        self.clear_under_glass(area, buf);
     }
 
     /// Under an element the backdrop shows through (D-265) the frame is clear, whatever was drawn
     /// there (a bar's shadow): the element's window, its background the page colour at the pane's
     /// veil, is the veil. Not where a popup is cut out of that window, which shows the frame.
+    /// The popups' shadows drawn there go too where they lie over the element (D-267).
     fn clear_under_glass(&self, area: Area, buf: &mut [u32]) {
         if self.glass.is_empty() {
             return;
@@ -335,16 +341,16 @@ impl App {
                 continue;
             };
             let cuts: Vec<Area> = self
-                .popup_cuts()
+                .glass_covers()
                 .into_iter()
-                .filter_map(|r| frost::overlap(of(dui::to_px(r, self.scale)), s))
+                .filter_map(|r| frost::overlap(of(r), s))
                 .collect();
             for y in s.1..s.3 {
                 for x in s.0..s.2 {
                     let o = (y * stride + x) * 4;
                     let v =
                         u32::from_le_bytes(self.bmp.pixels[o..o + 4].try_into().expect("pixel"));
-                    if v & 0xff00_0000 == mark
+                    if (self.shade.works() || v & 0xff00_0000 == mark)
                         && !cuts
                             .iter()
                             .any(|c| x >= c.0 && x < c.2 && y >= c.1 && y < c.3)
@@ -423,7 +429,11 @@ impl App {
                     .map(u32::from_le_bytes)
             })
             .collect();
-        self.key_sent(area, &mut pixels);
+        self.key_layers(area, &mut pixels);
+        // What lies over an element is taken off the pane's tone, which stays (D-267).
+        if !self.shade.works() {
+            self.clear_under_glass(area, &mut pixels);
+        }
         if !self.glass.is_empty() {
             self.glass_cuts = Some(self.popup_cuts());
         }
@@ -712,7 +722,7 @@ fn mix_premultiplied(inner: u32, outer: u32, outside: f32) -> u32 {
 }
 
 /// Whether a device pixel is partially or wholly outside the card's rounded shape.
-fn card_coverage(d: (i32, i32, i32, i32), radius: f32, x: i32, y: i32) -> f32 {
+pub(super) fn card_coverage(d: (i32, i32, i32, i32), radius: f32, x: i32, y: i32) -> f32 {
     let radius = radius
         .max(0.0)
         .min((d.2 - d.0) as f32 / 2.0)

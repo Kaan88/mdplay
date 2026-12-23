@@ -1279,6 +1279,14 @@ static void check_dui_cuts() {
     CHECK(right);
 }
 
+static void check_shade_fits() {
+    CHECK(shade_fits(1, 1));
+    CHECK(shade_fits(3840, 2160));
+    CHECK(!shade_fits(0, 10));
+    CHECK(!shade_fits(10, -1));
+    CHECK(!shade_fits(32768, 1));
+}
+
 static void check_layer_alpha() {
     CHECK(layer_alpha(255) == 255);
     CHECK(layer_alpha(219) == 219);
@@ -2494,6 +2502,7 @@ int main() {
     check_art_kinds();
     check_dui_cuts();
     check_opaque_decide();
+    check_shade_fits();
     check_layer_alpha();
     check_cfg_listeners();
     check_theme_cycle();

@@ -298,6 +298,69 @@ static bool opaque_apply(dui_child& c, bool redraw) {
 	}
 }
 
+// ---- the popups' shadows over the elements (D-267) ----------------------------------------------
+// One child window above the elements, made when a popup of mdplay's first lies over one and
+// destroyed when none does: layered with an alpha per pixel, so the elements and mdplay's window go
+// on painting under it, and transparent to the mouse, which goes to what is under it.
+static HWND g_shade = nullptr;
+
+static void shade_drop() {
+	HWND w = std::exchange(g_shade, nullptr);
+	if (w && IsWindow(w)) DestroyWindow(w);
+}
+
+// Over every element: one just made, or one that raised itself, is put above it by Windows.
+static void shade_top() {
+	if (g_shade && GetWindow(g_parent, GW_CHILD) != g_shade)
+		SetWindowPos(g_shade, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+// Wine takes the call for a child window and does not draw it as Windows does.
+static bool shade_supported() {
+	static const bool ok = [] {
+		HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+		return !(nt && GetProcAddress(nt, "wine_get_version"));
+	}();
+	return ok && g_parent && IsWindow(g_parent);
+}
+
+static bool shade_show(int32_t x, int32_t y, int32_t w, int32_t h, const uint32_t* px) {
+	if (g_shade && !IsWindow(g_shade)) g_shade = nullptr;
+	const bool made = !g_shade;
+	if (made) {
+		// The system's own class, which nothing needs to register: a layered window is never asked
+		// to paint.
+		g_shade = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
+		                          L"Static", nullptr, WS_CHILD, x, y, w, h, g_parent, nullptr, nullptr, nullptr);
+		if (!g_shade) return false;
+	}
+	BITMAPINFO bi{};
+	bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+	bi.bmiHeader.biWidth = w;
+	bi.bmiHeader.biHeight = -h;
+	bi.bmiHeader.biPlanes = 1;
+	bi.bmiHeader.biBitCount = 32;
+	void* bits = nullptr;
+	HDC dc = CreateCompatibleDC(nullptr);
+	HBITMAP bmp = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+	bool ok = false;
+	if (bmp && bits) {
+		memcpy(bits, px, (size_t)w * (size_t)h * 4);
+		HGDIOBJ old = SelectObject(dc, bmp);
+		POINT to{x, y}, from{0, 0};
+		SIZE size{w, h};
+		BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+		ok = UpdateLayeredWindow(g_shade, nullptr, &to, &size, dc, &from, 0, &blend, ULW_ALPHA) != 0;
+		SelectObject(dc, old);
+	}
+	if (bmp) DeleteObject(bmp);
+	if (dc) DeleteDC(dc);
+	if (!ok) return false;
+	shade_top();
+	if (made) ShowWindow(g_shade, SW_SHOWNA);
+	return true;
+}
+
 static void child_destroy(std::unique_ptr<dui_child>& c) {
 	cfg_save(*c);
 	try {
@@ -482,7 +545,7 @@ void mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_
 	if (!wnd || !IsWindow(wnd)) return;
 	const bool show = shown != 0 && w > 0 && h > 0;
 	dui_placed now{{x, y, w, h}, show, {}};
-	for (int32_t k = 0; cuts && show && k < count && k < 64; ++k) {
+	for (int32_t k = 0; cuts && show && k < count && k < k_dui_cuts_max; ++k) {
 		const int32_t* r = cuts + (size_t)k * 4;
 		now.cuts.push_back({r[0], r[1], r[2], r[3]});
 	}
@@ -538,6 +601,7 @@ void mdp_host_dui_place(uint32_t handle, int32_t x, int32_t y, int32_t w, int32_
 		if (g_opaque) redraw_now(wnd);
 		else RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 	}
+	shade_top();
 	if (show != c.shown) {
 		c.shown = show;
 		try {
@@ -558,6 +622,7 @@ MDP_CATCH_VOID
 }
 
 void mdp_host_dui_destroy_all(void) { MDP_TRY
+	shade_drop();
 	std::map<uint32_t, std::unique_ptr<dui_child>> all;
 	all.swap(g_children);
 	for (auto& [h, c] : all) child_destroy(c);
@@ -623,6 +688,18 @@ void mdp_host_dui_alpha(uint32_t handle, int32_t alpha) { MDP_TRY
 	if (GetLayeredWindowAttributes(c.layered, &key, &now, &flags) && layer_mine(now, flags, had))
 		SetLayeredWindowAttributes(c.layered, 0, want, LWA_ALPHA);
 MDP_CATCH_VOID
+}
+
+int32_t mdp_host_dui_shade(int32_t x, int32_t y, int32_t w, int32_t h, const uint32_t* px) { MDP_TRY
+	if (!shade_supported()) return 0;
+	if (px && shade_fits(w, h)) {
+		if (shade_show(x, y, w, h, px)) return 1;
+		shade_drop();
+		return 0;
+	}
+	shade_drop();
+	return 1;
+MDP_CATCH(0)
 }
 
 } // extern "C"

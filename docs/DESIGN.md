@@ -1699,8 +1699,10 @@ window, and each component paints its own client area and controls. Failed and h
 use the normal placeholder. `dui_sync` hides the children in Layout Editing Mode and under modal
 forms such as Look and Custom grouping. The backdrop uses the same modal-form check and keys
 the hidden child's pane normally. `popup_cuts` gathers the menu bar's menu, the right-click cascade, the
-layout menu's levels, the open menu's outline around its control (`moving.drawn`), a menu still
-fading out (`ghost_at`) and the palette with its shadow. `child_pressed` (`WM_PARENTNOTIFY` for a button press) closes the
+layout menu's levels, the menu of a name or tag being typed, the open menu's outline around its
+control (`moving.drawn`), a menu still fading out (`ghost_at`) and the palette with its shadow.
+`element_cuts` is what is cut out of the elements: the cards of the open ones alone (D-267, below).
+`child_pressed` (`WM_PARENTNOTIFY` for a button press) closes the
 popups as a press outside them does. `dui_activate` brings the element's tab to the front
 (`Layout::stack_of`) and saves the layout. A pane with a hosted slot is drawn as a plain panel with
 `pane_title`: nothing over a live element, its name while it is hidden, "<name> could not be
@@ -1743,6 +1745,23 @@ the window it marked and only while `GetLayeredWindowAttributes` still shows 255
 alone. Either change redraws a shown window and its children with `RDW_UPDATENOW`, and while opaque
 every place that shows a window draws it the same way, so a resize never shows an unpainted
 surface.
+
+**A popup over an element** (D-267, `ui/shade.rs`). Only the card of a popup that takes the mouse is
+cut out of the element: `card_rows` gives the rounded card as rectangles, every pixel it covers by
+half or more. Its shadow and the soft pixels of its corners, a tooltip, and a closed menu fading out
+go over the element in one child window of the shim's (`mdp_host_dui_shade`): layered with an alpha
+per pixel (`UpdateLayeredWindow`), transparent to the mouse, never activated. A layered child clips
+neither its siblings nor its parent, so the element and mdplay's window go on painting under it.
+The picture comes from the frame. `shade_under`, once the chrome is drawn, fills the frame under
+each showing element with one tone: the page colour, or for an element the backdrop shows through the
+pane's own state (marked, or decoded while a menu enters or leaves). `shade_over`, after the popups,
+turns each pixel that is not the tone into the least alpha and the colour that make it (`unblend`);
+a shadow comes out black. A soft corner pixel gets at least the card's coverage as its alpha
+(`card_coverage`), a floating card at least its presence. `shade_send` gives the shim the picture
+only when it changed, before `dui_sync` cuts the elements, and an empty one destroys the window.
+Under an element the backdrop shows through, `key_sent` clears the frame everywhere but in the
+cuts. Where the shim refuses (Wine, a failed call) `Shade::works` is false for the rest of the run and
+`element_cuts` is `popup_cuts`: a popup is cut out with its shadow, which lies on the pane's tone.
 
 **Elements the backdrop shows through** (D-265). `ui/dui.rs`'s `GLASS` lists them by GUID: today the
 waveform minibar alone. With the whole window frosted, `App::chrome` asks `glass_of` for each such
@@ -2097,7 +2116,7 @@ wants (`tip_want`: the seek bar's time, D-131, else the tip that shows) goes int
 `anim::Transient` (`tip_fade`) that fades it in and out by the look's `fade` motion (83 ms linear
 at Fluent, scaled by the speed; Off shows and hides it in one paint), D-130. Its frames are the
 animator's, so a timer runs only while it fades. It keeps the bounds drawn (`tip_drawn`, the
-presence bounds), which `popup_cuts` cuts out of the hosted elements while the bubble is alive;
+presence bounds), over which `shade.rs` lays the bubble on a hosted element while it is alive;
 `seek_alone` is false while one is drawn or shows (`tip_over_window`), `vis_alone` only while one
 lies over the spectrum's pane (`tip_over_pane`), D-133. With a popup or the Look dialog open a
 bubble still fading out is dropped (`Transient::clear`). `tip_hide` also quiets the seek bar's time

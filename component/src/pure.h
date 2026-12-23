@@ -1951,6 +1951,13 @@ inline bool dui_cuts_only(const dui_placed& was, const dui_placed& now) {
     return was.shown && now.shown && was.at == now.at;
 }
 
+// The most rectangles cut out of an element at once: a rounded card is a dozen or two.
+inline constexpr int32_t k_dui_cuts_max = 512;
+
+// Whether a picture of w x h can lie over the elements (D-267): not empty, and no larger than any
+// window is.
+inline bool shade_fits(int32_t w, int32_t h) { return w > 0 && h > 0 && w <= 32767 && h <= 32767; }
+
 // `from` less every one of `cut`, as rectangles; those of `from` may overlap.
 inline std::vector<px_rect> rects_minus(std::vector<px_rect> from, const std::vector<px_rect>& cut) {
     for (const px_rect& c : cut) {

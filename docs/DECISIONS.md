@@ -5405,3 +5405,33 @@ The rule and its rectangles are unit-tested, and the element's pixels are the sa
 closes as before it opened.
 
 Would overturn it: an element that draws wrongly when only a part of it is asked for.
+
+## D-267. A popup's shadow lies on the hosted element, in a small window above it
+
+**2026-12-23.** Replaces the limit D-057 recorded (a popup's cut showed mdplay's pane tone round it)
+and, for tooltips, D-064's cut. The owner's report: a menu over a hosted panel has a blank rectangle
+round it, on which its shadow lies.
+
+- **What is cut.** Only the card of an open popup that takes the mouse, with its rounded corners.
+- **What goes over.** The shadow, the soft pixels of the corners, tooltips and the ghost of a closed
+  menu go into one child window of mdplay's above the elements, layered with an alpha per pixel and
+  transparent to the mouse. The element goes on drawing under it, and a press beside the card reaches
+  the element, which closes the popup as before.
+- **Its picture comes from the frame**, taken off a single tone set under each element, so it is what
+  mdplay draws over its own panes at any look, scale and step of a motion.
+- **At rest it costs nothing.** The window exists only while a popup lies over an element, and its
+  picture is sent only when it changed.
+- **Refused, or under Wine**, a popup is cut out with its shadow as before.
+- Copying the element's pixels into the frame was not chosen: the copy goes stale under a playing
+  waveform or a scrolling list.
+- The menu of a playlist name or tag being typed was not cut out of an element at all. It is now.
+
+Measured in the testbed (1100x700, light, Acrylic, a menu over the minibar): 0 ms of CPU in 15 s at
+rest and in 10 s with the menu open. Opening and closing one took 118 to 159 ms of CPU against 64 to
+105 ms without this (two runs of 80 menus each). No GDI or USER object was left after 40 menus.
+
+The element's cut and the window above it are two updates, so one frame of a menu's entrance can show
+them a step apart. Not verified: by eye on a real desktop, a real pointer, 150% with a live element,
+Wine.
+
+Would overturn it: a visible step between the two, or an element that keeps itself on top.

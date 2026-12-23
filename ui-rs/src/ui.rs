@@ -36,6 +36,7 @@ mod popup_shadow;
 mod rowdrag;
 mod seek;
 mod sent;
+mod shade;
 mod status;
 mod tabkeys;
 mod tag_edit;
@@ -878,9 +879,11 @@ pub struct App {
     /// A popup was open when the key `key_down` saw last came: a key that closed one does nothing
     /// else of mdplay's own (`key_unclaimed`, D-065).
     popup_at_key: bool,
-    /// What the tooltip shown at the last full paint covers, its shadow included: a hosted
-    /// element's window is cut there as under a menu (D-064).
+    /// What the tooltip shown at the last full paint covers, its shadow included: it goes over a
+    /// hosted element there (D-267), or the element's window is cut (D-064).
     tip_drawn: Option<Rect>,
+    /// What of the popups lies over the hosted elements (D-267).
+    shade: shade::Shade,
     /// The bubble drawn, fading in and out by the look's motion (D-130): a control's tip or the
     /// seek bar's time under the pointer.
     tip_fade: mdshared_ui::anim::Transient<tip::TipDrawn>,
@@ -941,6 +944,7 @@ impl App {
             focus: mdshared_ui::focus::Focus::new(),
             popup_at_key: false,
             tip_drawn: None,
+            shade: shade::Shade::default(),
             tip_fade: mdshared_ui::anim::Transient::new(),
             seek_tip_quiet: false,
             playlist: Playlist::default(),
@@ -2193,6 +2197,7 @@ impl App {
             self.sent.painted();
         }
         self.prepare_menu_layers(menu_t);
+        self.shade_under(popup || tip_want.is_some(), part);
         let mut p = Painter::new(&mut self.bmp, &mut self.gfx, self.scale);
         if let Some(r) = part {
             p.clip(r);
@@ -2425,6 +2430,7 @@ impl App {
         self.moving.anim_busy = self.moving.anim_next.is_some();
         self.moving.parts = self.moving_parts();
         self.moving.step = false;
+        self.shade_over();
         // The spectrum's frames ride the same timer (D-040); its stream goes when it is not shown.
         self.vis_prepare(&solved);
         let vis_next = self.vis_next();

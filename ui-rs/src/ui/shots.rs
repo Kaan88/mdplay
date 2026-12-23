@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 331] = [
+const NAMES: [&str; 333] = [
     "stopped",
     "playing",
     "seek-drag",
@@ -265,6 +265,8 @@ const NAMES: [&str; 331] = [
     "backdrop-window-hosted-grouping",
     "backdrop-window-hosted-glass",
     "backdrop-window-hosted-glass-light-150",
+    "hosted-menu-shadow",
+    "hosted-menu-shadow-dark-150",
     "dui-editing",
     "dui-missing",
     "dui-edit-menu",
@@ -1606,6 +1608,10 @@ fn render_every_shot() {
         // compositor would show it (the frame itself is drawn as for the window).
         if name.starts_with("backdrop-") && a.frosted().is_some() {
             frost::preview(a);
+        }
+        // A menu over a hosted element: a made-up element, cut and shaded as its window is.
+        if name.starts_with("hosted-menu-") {
+            shade::preview(a);
         }
         if let Some(dir) = &out {
             a.bitmap()
@@ -4294,6 +4300,31 @@ fn render_every_shot() {
         a.set_layout(Layout::parse(&text).expect("the layout reads"));
         a.set_focused(true);
         a.sync_frost(&mut Shows);
+        a.paint();
+        a.dui_sync();
+        shot(name, &mut a);
+    }
+
+    // The playback order's menu over a hosted element: its shadow lies on the element's own
+    // picture, up to the card's edge (D-267).
+    for (name, scheme, scale) in [
+        ("hosted-menu-shadow", Scheme::Light, 1.0),
+        ("hosted-menu-shadow-dark-150", Scheme::Dark, 1.5),
+    ] {
+        host(None);
+        grouped_playlist(&[14, 15, 16], 15, 12);
+        offer();
+        fake::with(|h| h.dui_shade_works = true);
+        let mut a = new_app((1100.0 * scale) as u32, (700.0 * scale) as u32, scale);
+        set_look(&mut a, |l| l.base.scheme = scheme);
+        let text = format!(
+            "(mdplay-layout 1 (split v 0.6 300 0.4 200 (slot dui.{CONSOLE}) (slot playlist)))"
+        );
+        a.set_layout(Layout::parse(&text).expect("the layout reads"));
+        a.paint();
+        a.dui_sync();
+        let order = a.geom().order;
+        click_at(&mut a, order.cx(), order.cy());
         a.paint();
         a.dui_sync();
         shot(name, &mut a);

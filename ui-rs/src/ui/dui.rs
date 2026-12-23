@@ -534,6 +534,7 @@ impl super::App {
         if self.dui.theme_pending {
             self.send_theme();
         }
+        self.shade_send();
         // No hosted slot and nothing held: nothing more to do, not even a solve.
         if !self.dui.any() && !has_slot(self.lay.root()) {
             return;
@@ -559,7 +560,8 @@ impl super::App {
         let inset_px = self.hosted_inset_px();
         let failed_before = self.dui.failed_count();
         let glass_before = self.dui.glass_places();
-        self.dui.sync(&want, hide, &cuts, scale, inset_px);
+        let cut = self.element_cuts();
+        self.dui.sync(&want, hide, &cut, scale, inset_px);
         self.dui.set_glass(&self.glass);
         // A menu decoded into the frame before its place was final (its last, faded out): what is
         // under the element there is drawn once more. While a menu still moves its next frame does
@@ -633,7 +635,7 @@ impl super::App {
         if self.glass.is_empty() {
             return Vec::new();
         }
-        self.popup_cuts()
+        self.element_cuts()
             .into_iter()
             .map(|r| to_px(r, self.scale))
             .filter(|c| self.glass.iter().any(|g| overlaps(*c, g.at)))
@@ -656,6 +658,7 @@ impl super::App {
                 }
             }
         }
+        v.extend(self.field_menu_bounds());
         if let Some((_, r)) = self.moving.drawn {
             v.push(r);
         }
@@ -673,6 +676,23 @@ impl super::App {
             v.push(r);
         }
         v
+    }
+
+    /// The elements showing in the layout as it is drawn now, and where the window of each goes.
+    pub(super) fn element_places(&self) -> Vec<(String, PxRect)> {
+        if self.editing || self.modal_form_open() || !has_slot(self.lay.root()) {
+            return Vec::new();
+        }
+        let mut want = Vec::new();
+        let solved = self.lay.solve(self.main_rect());
+        wants(self.lay.root(), &solved, &mut want);
+        want.into_iter()
+            .filter(|w| w.shown && self.dui.is_live(&w.element))
+            .map(|w| {
+                let at = child_px(self.hosted_rect(w.rect), self.scale, self.hosted_inset_px());
+                (w.element, at)
+            })
+            .collect()
     }
 
     /// Tells the shim the theme when it changed: one comparison otherwise. foobar2000 answers its

@@ -458,6 +458,12 @@ void    mdp_host_dui_opaque(int32_t on);
 // is opaque; less lets mdplay's window under it show, evenly. Kept to 1..255, so the element never
 // loses its mouse input. An unknown handle: nothing.
 void    mdp_host_dui_alpha(uint32_t handle, int32_t alpha);
+// A picture over the hosted elements (D-267), what mdplay's popups draw round their cards: w x h
+// premultiplied BGRA pixels, rows from the top, at x, y of mdplay's client area (physical pixels).
+// The elements go on drawing under it and get the mouse. An empty one (w or h 0, or NULL `px`)
+// takes it away and frees it. 1 done; 0 when the system does not show such a window (Wine), and then
+// none is there.
+int32_t mdp_host_dui_shade(int32_t x, int32_t y, int32_t w, int32_t h, const uint32_t* px);
 // 1 when `wnd` is a hosted element's window or one of its descendants, enabled; else 0. What a
 // window kept to give the keyboard back to must still be (D-057).
 int32_t mdp_host_dui_owns(void* wnd);
