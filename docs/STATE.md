@@ -113,8 +113,6 @@ WebView2, dragging between programs, memory and idle CPU.
 
 ## Open items
 
-- The layout menu opened on a tab that is not in front can grey or offer "Show backdrop" wrongly when
-  the tab shares its pane with the album art or the playlist (`hosted_veil`, D-268).
 - Look at see-through panels at 150% DPI, and run 1.1.0 under Wine.
 - Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that
   claims them by file extension. The usual web schemes are blocked (D-021.6).

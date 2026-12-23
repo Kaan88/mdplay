@@ -466,13 +466,18 @@ impl App {
     }
 
     /// The veil of the pane `element` is in when the backdrop is on the whole window, as `chrome`
-    /// has it: the album art's pane is the bars'.
+    /// has it: the album art's pane is the bars'. For one behind another tab, as with its tab in
+    /// front.
     pub(super) fn hosted_veil(&self, element: &str) -> u8 {
         let main = self.main_rect();
+        let mut lay = self.lay.clone();
+        for (path, i) in self.lay.tabs_holding(element) {
+            lay.set_active(&path, i);
+        }
         let mut panes = Vec::new();
-        leaves(&self.lay.solve(main), &mut panes);
+        leaves(&lay.solve(main), &mut panes);
         let pane_of = |e: &str| {
-            let r = self.lay.element_rect(main, e)?;
+            let r = lay.element_rect(main, e)?;
             panes.iter().position(|p| centre_in(p, &r))
         };
         let pane = pane_of(element);

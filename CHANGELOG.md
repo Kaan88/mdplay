@@ -11,6 +11,10 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ## Unreleased
 
+### Fixed
+
+- Show backdrop is no longer greyed, or offered in vain, on a tab that is not in front.
+
 ## 1.1.0 - 2026-12-23
 
 ### Added
