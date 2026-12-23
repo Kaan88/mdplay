@@ -4,7 +4,7 @@ mdplay 1.0.0 was released on 2026-12-07. `main` adds a newer toolkit pin, JPEG d
 bindings, which are not released yet. Branch `vis-smooth` adds D-261 to D-268: even spectrogram
 scrolling, partial repaints and sends, the visualizer's stream kept over a minimize, taskbar preview
 buttons, the backdrop through hosted elements, and popups over them without flicker or a blank band.
-It is not pushed. The owner's copy runs it up to D-267.
+It is a pull request, and the owner's copy runs it.
 
 The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playlists, library, title
 formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces pin
@@ -93,7 +93,7 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
 ## Verification and budgets
 
 On `vis-smooth`, 1,623 UI tests, the shim suites, 334 shots, fmt and release Clippy pass locally. CI
-has not run on it. CI is green on `main`: 1,555 UI tests, 395 mockup tests, the shim suites, 329
+runs on its pull request. CI is green on `main`: 1,555 UI tests, 395 mockup tests, the shim suites, 329
 shots, the album art testbed, fmt and release Clippy. The toolkit and bindings moves after 1.0.0
 have not been measured against the budgets or looked at in foobar2000 by a person. The portable
 fixture covers remote private sources, overlapping filesystem claims, pre-init requests, slow
@@ -113,12 +113,13 @@ WebView2, dragging between programs, memory and idle CPU.
 
 ## Open items
 
+- The layout menu opened on a tab that is not in front can grey or offer "Show backdrop" wrongly when
+  the tab shares its pane with the album art or the playlist (`hosted_veil`, D-268).
 - `vis-smooth`: look at "Show backdrop" on real panels and at 150% DPI, run it under Wine, and
   measure its startup and memory before release.
 - Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that
   claims them by file extension. The usual web schemes are blocked (D-021.6).
-- f32 rounding can hide the clamp warning for `24000.0001`.
-- Saving a preset reports an error when its serialized text exceeds the 4 KiB file limit.
+- f32 rounding can hide the clamp warning for `24000.0001`. A preset over 4 KiB cannot be saved.
 - Grouping still has edge cases around worker failure notification and the 8 KiB view read limit.
   Startup registers playlist listeners before its first snapshot.
 - For F2, reject remapped field names, release captures on quit, allow clearing a mixed selection to
@@ -133,8 +134,7 @@ WebView2, dragging between programs, memory and idle CPU.
 - Handle a seek during a chain-edit flush. Burst confirmation now rejects a flush already published
   when the latest seek was notified; if the matching flush arrived before that notification, capture
   can stay on the core stream until a later flush or track change.
-- Handle a spill-cap hit during format growth.
-- Bound the combined native-icon failure and fallback wait to one second.
+- Handle a spill-cap hit during format growth. Bound the native-icon failure and fallback to 1 s.
 - Latch other held presses when capture is lost during a re-entrant host call.
 - Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150% DPI, manual Windows
