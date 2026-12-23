@@ -17,6 +17,8 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ### Changed
 
+- With the backdrop on the whole window, Waveform minibar (mod) hosted in the layout shows it
+  through its background, as the panes do. Every other hosted element stays opaque.
 - JPEG covers are decoded by a newer version of the decoder. Pixels can differ very slightly, and an
   accent taken from a cover can come out as a different colour.
 - The shared toolkit and the Windows bindings were updated.

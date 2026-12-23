@@ -1693,8 +1693,8 @@ meanwhile is asked for again) returns at once, before any solve, when the tree h
 (`has_slot`) and nothing is live or failed. A square hosted pane reserves two device pixels at
 each snapped edge for the hairline and the page colour the element is offered (D-210).
 The Cards clearance fits inside the antialiased border. Whole-window Mica and Acrylic keep the
-surround of a visible hosted child opaque (D-212). The Look toggle restores the previous
-square-pane surround and reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
+surround of a visible hosted child opaque (D-212; not of the waveform minibar, D-265). The Look
+toggle restores the previous square-pane surround and reads `hosted-controls off` from a saved look. mdplay draws the surround in its own
 window, and each component paints its own client area and controls. Failed and hidden elements
 use the normal placeholder. `dui_sync` hides the children in Layout Editing Mode and under modal
 forms such as Look and Custom grouping. The backdrop uses the same modal-form check and keys
@@ -1743,6 +1743,21 @@ the window it marked and only while `GetLayeredWindowAttributes` still shows 255
 alone. Either change redraws a shown window and its children with `RDW_UPDATENOW`, and while opaque
 every place that shows a window draws it the same way, so a resize never shows an unpainted
 surface.
+
+**Elements the backdrop shows through** (D-265). `ui/dui.rs`'s `GLASS` lists them by GUID: today the
+waveform minibar alone. With the whole window frosted, `App::chrome` asks `glass_of` for each such
+element that is made and showing, and keys its pane as any other pane instead of keeping the
+surround opaque. The element's window gets a constant alpha equal to that pane's veil (`pane_veil`
+of the pane frost, the playlist's when it shares its pane, the bars' beside the album art), 128 at
+the least. `clear_under_glass` sends the frame clear under that window, so the page colour at the
+veil over the backdrop is the same mix as the pane around it. A popup's cut keeps the pane's own
+veil, since the frame itself shows there. The frame is sent first and `dui_sync` then tells the
+shim (`mdp_host_dui_alpha`, only on a change); while the two disagree a showing element is at most
+too opaque. The frame is cleared only where the element's window already stands (`shown_at`): one
+just made, shown by its tab or moved is drawn for once more after it. A menu's footprint is decoded
+into the frame while it is painted, with the cuts known then; when those were not the final ones
+(`glass_cuts`, the menu's last fading frame), one more frame is drawn. Without the keyboard, in Layout Editing Mode, under a modal form, and with any other reach
+the element has alpha 255 or is hidden, as D-057 and D-212 have it.
 
 `win.rs` keeps the keyboard's window in `CHILD_FOCUS`, a `KeptFocus` that `WM_ACTIVATE` and
 `WM_SIZE` only feed: `deactivated` keeps the focus window when it is one of mdplay's children;

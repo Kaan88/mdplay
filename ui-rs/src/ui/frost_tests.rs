@@ -119,6 +119,329 @@ fn whole_window_backdrops_keep_a_hosted_surround_at_the_sdk_page_colour() {
     }
 }
 
+const MINIBAR: &str = "22163e17-cef9-40fb-a546-149473f649d0";
+const PEAK_METER: &str = "0f1a7b3d-4c25-4e6b-9a8f-2d7c6e5b4a39";
+
+/// The frosted app with the minibar in a pane over the playlist and a peak meter in place of the
+/// album art, synced and painted until nothing is left to draw.
+fn with_minibar(look: impl FnOnce(&mut crate::look::Look)) -> App {
+    let (mut a, _) = frosted(look);
+    fake::with(|h| {
+        for (g, n) in [(MINIBAR, "Waveform minibar (mod)"), (PEAK_METER, "Peak")] {
+            h.dui.push((g.into(), n.into(), "Playback".into()));
+        }
+        h.calls.clear();
+    });
+    let text = format!(
+        "(mdplay-layout 1 (split v 0.4 100 0.6 200 (slot dui.{MINIBAR}) \
+         (split h 0.3 150 0.7 240 (slot dui.{PEAK_METER}) (slot playlist))))"
+    );
+    a.set_layout(Layout::parse(&text).expect("the layout reads"));
+    settle(&mut a);
+    a
+}
+
+/// Paints and syncs as the window does while a frame is asked for.
+fn settle(a: &mut App) {
+    for _ in 0..4 {
+        a.paint_if_needed();
+        a.dui_sync();
+    }
+    assert!(!a.dirty, "it comes to rest");
+}
+
+/// The alphas the elements' windows were given since the last ask, in order.
+fn window_alphas() -> Vec<u8> {
+    fake::with(|h| {
+        std::mem::take(&mut h.calls)
+            .iter()
+            .filter(|c| c.starts_with("dui_alpha "))
+            .map(|c| c.rsplit(' ').next().unwrap().parse().unwrap())
+            .collect()
+    })
+}
+
+/// The pixel the window sends at a device px.
+fn sent_at(a: &App, x: usize, y: usize) -> u32 {
+    let b = a.bitmap();
+    let i = (y * b.width as usize + x) * 4;
+    let mut px = [u32::from_le_bytes(b.pixels[i..i + 4].try_into().unwrap())];
+    a.key_sent((x, y, x + 1, y + 1), &mut px);
+    px[0]
+}
+
+/// The middle of the minibar's window, and a pixel of the page just left of it.
+fn minibar_px(a: &App) -> ((usize, usize), (usize, usize)) {
+    let pane = a
+        .lay
+        .element_rect(a.main_rect(), &dui::slot_id(MINIBAR))
+        .unwrap();
+    let [x, y, w, h] = dui::to_px(pane, a.scale);
+    let mid = (y + h / 2) as usize;
+    (((x + w / 2) as usize, mid), ((x + 1) as usize, mid))
+}
+
+#[test]
+fn the_whole_window_backdrop_shows_through_the_minibar_as_through_its_pane() {
+    for (backdrop, veil) in [(Backdrop::Acrylic, 219), (Backdrop::Mica, 166)] {
+        for depth in [Depth::Tones, Depth::Cards] {
+            for style in [true, false] {
+                let a = with_minibar(|l| {
+                    l.backdrop = backdrop;
+                    l.reach = Reach::Window;
+                    l.depth = depth;
+                    l.pane_frost = 35;
+                    l.hosted_panel_style = style;
+                });
+                let what = format!("{backdrop:?} {depth:?} {style}");
+                // Its window at the pane's veil, and nothing else's; under it no second veil, so
+                // page and backdrop mix as they do in the pane around it.
+                assert_eq!(window_alphas(), [veil], "{what}");
+                let (mid, edge) = minibar_px(&a);
+                if style {
+                    assert_eq!(sent_at(&a, mid.0, mid.1), 0, "{what}");
+                    let page = a.skin.pal.page;
+                    let pane = Key::new(page, veil).apply(0xfe00_0000 | dui::hex(page));
+                    assert_eq!(pane >> 24, u32::from(veil));
+                    assert_eq!(sent_at(&a, edge.0, edge.1), pane, "{what}");
+                    // The peak meter beside it keeps its opaque surround (D-212).
+                    let slot = dui::slot_id(PEAK_METER);
+                    let r = a.lay.element_rect(a.main_rect(), &slot).unwrap();
+                    let [x, y, _, h] = dui::to_px(r, a.scale);
+                    assert_eq!(
+                        sent_at(&a, (x + 1) as usize, (y + h / 2) as usize),
+                        0xff00_0000 | dui::hex(page),
+                        "{what}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_minibar_is_opaque_wherever_the_whole_window_is_not_frosted() {
+    for (backdrop, reach, frost) in [
+        (Backdrop::Acrylic, Reach::Bars, 35),
+        (Backdrop::Acrylic, Reach::Side, 35),
+        (Backdrop::Off, Reach::Window, 35),
+        // Panes the Look makes solid.
+        (Backdrop::Mica, Reach::Window, 0),
+    ] {
+        let mut a = with_minibar(|l| {
+            l.backdrop = backdrop;
+            l.reach = reach;
+            l.pane_frost = frost;
+        });
+        assert!(window_alphas().is_empty(), "{backdrop:?} {reach:?} {frost}");
+        assert!(a.glass.is_empty());
+        if backdrop == Backdrop::Off || reach != Reach::Window {
+            // Its window moved: no frame is asked for that nobody would see.
+            a.resize(1200, 760, 1.0);
+            a.paint_if_needed();
+            a.dui_sync();
+            assert!(!a.dirty, "{backdrop:?} {reach:?}");
+        }
+        let (mid, _) = minibar_px(&a);
+        assert_eq!(sent_at(&a, mid.0, mid.1) >> 24, 255);
+    }
+}
+
+#[test]
+fn a_clear_pane_still_leaves_the_minibar_half_solid() {
+    let _a = with_minibar(|l| {
+        l.backdrop = Backdrop::Mica;
+        l.reach = Reach::Window;
+        l.pane_frost = 100;
+    });
+    // The pane has no veil at all: the waveform would be gone, and its clicks with it.
+    assert_eq!(window_alphas(), [128]);
+}
+
+#[test]
+fn the_minibar_is_opaque_again_without_the_keyboard_and_hidden_under_a_form() {
+    let mut a = with_minibar(|l| {
+        l.backdrop = Backdrop::Acrylic;
+        l.reach = Reach::Window;
+    });
+    window_alphas();
+    let mut sys = Sys::new();
+    a.set_focused(false);
+    a.sync_frost(&mut sys);
+    settle(&mut a);
+    assert_eq!(window_alphas(), [255]);
+    let (mid, _) = minibar_px(&a);
+    let page = 0xff00_0000 | dui::hex(a.skin.pal.page);
+    assert_eq!(sent_at(&a, mid.0, mid.1), page, "as without a backdrop");
+    a.set_focused(true);
+    a.sync_frost(&mut sys);
+    settle(&mut a);
+    assert_eq!(window_alphas(), [219]);
+    // Hidden, its pane is a pane like any other: no hole in the veil where its window was.
+    a.choose(Choice::Look);
+    assert!(a.modal_form_open());
+    settle(&mut a);
+    assert!(a.glass.is_empty());
+    assert_ne!(sent_at(&a, mid.0, mid.1) >> 24, 0);
+}
+
+#[test]
+fn the_frame_is_clear_only_where_the_minibar_already_stands() {
+    let mut a = with_minibar(|l| {
+        l.backdrop = Backdrop::Acrylic;
+        l.reach = Reach::Window;
+    });
+    // Its window follows the frame: a larger pane is not bare glass until the window has grown.
+    let (mid, _) = minibar_px(&a);
+    let old = a.glass[0].at;
+    a.resize(1400, 900, 1.0);
+    a.paint_if_needed();
+    assert_eq!(sent_at(&a, mid.0, mid.1), 0);
+    let grown = ((old[0] + old[2] + 20) as usize, mid.1);
+    assert_ne!(sent_at(&a, grown.0, grown.1) >> 24, 0);
+    a.dui_sync();
+    assert!(a.dirty, "drawn again for where it is now");
+    settle(&mut a);
+    assert_eq!(sent_at(&a, grown.0, grown.1), 0);
+
+    // Behind another tab, then shown again: opaque for the frame before its window shows.
+    let text = format!(
+        "(mdplay-layout 1 (split v 0.4 100 0.6 200 \
+         (tabs 1 (slot dui.{MINIBAR}) (slot now-playing)) (slot playlist)))"
+    );
+    a.set_layout(Layout::parse(&text).unwrap());
+    settle(&mut a);
+    assert!(a.glass.is_empty());
+    let (path, _) = a.lay.tabs_holding(&dui::slot_id(MINIBAR))[0].clone();
+    assert!(a.lay.set_active(&path, 0));
+    a.dirty = true;
+    a.paint_if_needed();
+    assert_ne!(sent_at(&a, mid.0, mid.1) >> 24, 0);
+    a.dui_sync();
+    settle(&mut a);
+    assert_eq!(sent_at(&a, mid.0, mid.1), 0);
+}
+
+#[test]
+fn a_menu_over_the_minibar_shows_the_pane_around_it_and_leaves_no_veil_behind() {
+    let mut a = with_minibar(|l| {
+        l.backdrop = Backdrop::Acrylic;
+        l.reach = Reach::Window;
+    });
+    a.moving.in_tests = true;
+    a.apply_look();
+    settle(&mut a);
+    let order = a.geom().order;
+    let (x, y) = (order.cx() as i32, order.cy() as i32);
+    a.mouse_down(x, y);
+    a.mouse_up(x, y);
+    a.mouse_move(0, 690, false);
+    let run = |a: &mut App| {
+        for _ in 0..200 {
+            a.paint_if_needed();
+            a.dui_sync();
+            if a.moving.anim_next.is_none() && !a.dirty {
+                return;
+            }
+            a.moving.clock.advance_ms(16);
+            a.frame_due();
+        }
+        panic!("never at rest");
+    };
+    run(&mut a);
+    let glass = a.glass[0].at;
+    let menu = dui::to_px(a.menu.as_ref().expect("open").drawn_bounds(), a.scale);
+    // Just inside the corner of what is cut out of the element for the menu: the frame itself
+    // shows there, so it has the pane's veil (under the menu's shadow); beside it, none.
+    let (cx, cy) = (
+        (menu[0] + menu[2] / 2) as usize,
+        (menu[1] + menu[3]) as usize,
+    );
+    let cy = cy.min((glass[1] + glass[3]) as usize) - 1;
+    assert!(cy as i32 > glass[1], "the menu lies over the element");
+    assert!(sent_at(&a, cx, cy) >> 24 >= 219);
+    a.key_down(0x1b, Mods::NONE);
+    run(&mut a);
+    assert!(a.moving.ghost.is_none());
+    for x in (glass[0]..glass[0] + glass[2]).step_by(7) {
+        for y in (glass[1]..glass[1] + glass[3]).step_by(5) {
+            assert_eq!(sent_at(&a, x as usize, y as usize), 0, "{x},{y}");
+        }
+    }
+}
+
+/// Every pixel of the frame as it would be sent now.
+fn all_keyed(a: &App) -> Vec<u32> {
+    let (w, h) = (a.bmp.width as usize, a.bmp.height as usize);
+    let mut buf: Vec<u32> = (a.bmp.pixels.as_chunks::<4>().0.iter())
+        .map(|p| u32::from_le_bytes(*p))
+        .collect();
+    a.key_sent((0, 0, w, h), &mut buf);
+    buf
+}
+
+#[test]
+fn what_the_window_was_sent_is_the_whole_frame_as_menus_come_and_go_over_the_minibar() {
+    let mut a = with_minibar(|l| {
+        l.backdrop = Backdrop::Acrylic;
+        l.reach = Reach::Window;
+    });
+    a.moving.in_tests = true;
+    a.apply_look();
+    let mut sys = Sys::new();
+    let mut screen = Vec::new();
+    let mut run = |a: &mut App, what: &str| {
+        for n in 0..200 {
+            // As `WM_PAINT` does: drawn, sent, then the elements placed.
+            a.paint_if_needed();
+            let parts = a.changed_px();
+            let now = all_keyed(a);
+            screen.resize(now.len(), 0);
+            let w = a.bmp.width as i32;
+            for [x, y, pw, ph] in parts {
+                for r in y..y + ph {
+                    let at = (r * w + x) as usize..(r * w + x + pw) as usize;
+                    screen[at.clone()].copy_from_slice(&now[at]);
+                }
+            }
+            let stale = screen.iter().zip(&now).filter(|(s, n)| s != n).count();
+            assert_eq!(
+                stale, 0,
+                "{what}, frame {n}: pixels the window was not sent"
+            );
+            a.dui_sync();
+            if a.moving.anim_next.is_none() && !a.wants_paint() {
+                return;
+            }
+            a.moving.clock.advance_ms(16);
+            a.frame_due();
+        }
+        panic!("{what}: never at rest");
+    };
+    run(&mut a, "at first");
+    assert!(!a.glass.is_empty());
+    for _ in 0..2 {
+        let order = a.geom().order;
+        let (x, y) = (order.cx() as i32, order.cy() as i32);
+        a.mouse_down(x, y);
+        a.mouse_up(x, y);
+        a.mouse_move(0, 690, false);
+        run(&mut a, "a menu opened");
+        assert!(!a.glass_covers().is_empty(), "over the minibar");
+        a.key_down(0x1b, Mods::NONE);
+        run(&mut a, "closed");
+        assert!(a.glass_covers().is_empty());
+    }
+    for on in [false, true] {
+        a.set_focused(on);
+        a.sync_frost(&mut sys);
+        run(&mut a, "the keyboard");
+        assert_eq!(a.glass.is_empty(), !on);
+    }
+    a.resize(1300, 800, 1.0);
+    run(&mut a, "another size");
+}
+
 #[test]
 fn modal_forms_restore_mica_to_the_hidden_hosted_card() {
     use crate::playlist::view::Grouping;

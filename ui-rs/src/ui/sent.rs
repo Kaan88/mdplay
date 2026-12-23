@@ -5,7 +5,9 @@
 //! tile's pixels, and only the tiles that differ are sent. The sums are a few KB; no second frame is kept.
 
 use super::App;
+use super::dui::Glass;
 use super::frost::Area;
+use crate::host::PxRect;
 use mdshared_text::Bitmap;
 use mdshared_ui::frost::Key;
 
@@ -22,6 +24,9 @@ struct Keying {
     keys: [Option<Key>; 3],
     areas: [Vec<Area>; 4],
     corner: usize,
+    /// Where the frame is sent clear, and the popups over that (D-265).
+    glass: Vec<Glass>,
+    cuts: Vec<PxRect>,
 }
 
 /// The last frame sent, as its tiles' sums, and what was painted since.
@@ -172,6 +177,8 @@ impl App {
                 self.frost_cards.clone(),
             ],
             corner: self.frost_corner,
+            glass: self.glass.clone(),
+            cuts: self.glass_covers(),
         };
         self.sent.changed(&self.bmp, keying)
     }

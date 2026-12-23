@@ -1279,6 +1279,21 @@ static void check_dui_cuts() {
     CHECK(right);
 }
 
+static void check_layer_alpha() {
+    CHECK(layer_alpha(255) == 255);
+    CHECK(layer_alpha(219) == 219);
+    CHECK(layer_alpha(300) == 255);
+    // Never 0: Windows would send the window's mouse input to what is under it.
+    CHECK(layer_alpha(0) == 1);
+    CHECK(layer_alpha(-5) == 1);
+    // Mdplay's own setting at whatever alpha it gave; another alpha or a colour key is not.
+    CHECK(layer_mine(255, 2, 255));
+    CHECK(layer_mine(219, 2, 219));
+    CHECK(!layer_mine(255, 2, 219));
+    CHECK(!layer_mine(219, 1, 219));
+    CHECK(!layer_mine(219, 3, 219));
+}
+
 static void check_opaque_decide() {
     using op = opaque_op;
     // Backdrop on: a plain window is made layered; one mdplay made stays; one the element made
@@ -2479,6 +2494,7 @@ int main() {
     check_art_kinds();
     check_dui_cuts();
     check_opaque_decide();
+    check_layer_alpha();
     check_cfg_listeners();
     check_theme_cycle();
     check_select_playlist_mode();

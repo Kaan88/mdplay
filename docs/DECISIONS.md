@@ -5348,6 +5348,43 @@ startup has returned to foobar2000.
 
 Would overturn it: an SDK call for the buttons, or a core that adds them to a module's window.
 
+## D-265. The whole-window backdrop shows through the waveform minibar, by its window's alpha
+
+**2026-12-23.** The owner's report: the hosted waveform minibar (foo_wave_minibar_mod) looks opaque
+when the backdrop covers the whole window. For the elements listed in `ui/dui.rs`'s `GLASS`, today
+the minibar alone, this replaces two rules: D-057's constant alpha of 255 and D-212's opaque
+surround. Every other hosted element keeps both, and nothing changes with the backdrop on the bars
+or the side, Off, or while the window does not have the keyboard.
+
+- **How.** The element's layered window gets the pane's own veil as its constant alpha (219 with
+  Acrylic and 166 with Mica at the default 35%), its surround is keyed as any pane, and mdplay sends
+  its frame clear under that window. Page colour at the veil over the backdrop is what a pane is,
+  so the element's background matches its pane.
+- **Why not a colour key.** The minibar does fill its background with exactly the colour it is given,
+  and does not antialias, so a key would look right. But Windows sends the mouse to the window below
+  wherever a pixel has the key colour: in the testbed `WindowFromPoint` answered mdplay's window for
+  the minibar's background, so a click there would not seek. Passing the messages on by hand would
+  not give the element its hover, leave, cursor and wheel as Windows does. With a constant alpha
+  above 0 every point of the element still answers as the element.
+- **The cost of it.** The waveform fades with its background: it keeps 86% of its contrast with
+  Acrylic and 65% with Mica at the defaults. The alpha is never under 128, so a pane made
+  clearer than that in the Look leaves the element more solid than the pane around it.
+- **Why a list.** Text would lose the same contrast, and an element cannot be asked whether it is a
+  picture. A GUID in a list is the smallest rule that changes nothing else.
+- **Frames.** The frame reaches the window before the element's window follows it, so it is cleared
+  only where that window already stands; an element just made, shown by its tab or moved is drawn for
+  once more. Without that, a tab brought back showed the bare backdrop for a frame.
+
+Measured in the testbed (1100x700, dark, Acrylic, the minibar over the playlist and the Console,
+30 s each, three runs before and after): stopped 0 ms of CPU in all; playing 719, 891 and 844 ms
+before, 750, 750 and 609 ms after (the first two before the extra frame was added).
+
+Not verified: by eye on a real desktop, a real pointer, the minibar's right-click menu (it would open
+on the owner's screen), 150% scaling with the element live, Wine.
+
+Would overturn it: a wish for the same in other elements (an opt-in in the element's menu instead of
+the list), or a way to key a colour that keeps the mouse.
+
 ## D-266. A popup over a hosted element redraws only what it uncovers
 
 **2026-12-23.** Refines D-039, D-057 and D-064. mdplay's popups are cut out of the hosted elements they
