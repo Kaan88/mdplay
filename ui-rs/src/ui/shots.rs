@@ -4271,8 +4271,8 @@ fn render_every_shot() {
     shot("backdrop-window-hosted-grouping", &mut a);
 
     // The waveform minibar over the playlist (its background; the shots have no element) with the
-    // whole window frosted: as see-through as the pane it is in (D-265). The console under the
-    // playlist stays opaque.
+    // whole window frosted: as see-through as the pane it is in (D-265). The element under the
+    // playlist has its backdrop turned off.
     for (name, scheme, scale) in [
         ("backdrop-window-hosted-glass", Scheme::Dark, 1.0),
         ("backdrop-window-hosted-glass-light-150", Scheme::Light, 1.5),
@@ -4295,7 +4295,8 @@ fn render_every_shot() {
             l.reach = Reach::Window;
         });
         let text = format!(
-            "(mdplay-layout 1 (split v 0.2 60 0.5 200 0.3 100 (slot dui.{MINIBAR}) \
+            "(mdplay-layout 2 (backdrop dui.{SPECTRUM} off) \
+             (split v 0.2 60 0.5 200 0.3 100 (slot dui.{MINIBAR}) \
              (slot playlist) (slot dui.{SPECTRUM})))"
         );
         a.set_layout(Layout::parse(&text).expect("the layout reads"));
@@ -4386,10 +4387,8 @@ fn render_every_shot() {
         l.backdrop = mdshared_app::backdrop::Backdrop::Mica;
         l.reach = Reach::Window;
     });
-    let text = format!(
-        "(mdplay-layout 2 (backdrop dui.{CONSOLE} on) \
-         (split v 0.6 300 0.4 200 (slot dui.{CONSOLE}) (slot playlist)))"
-    );
+    let text =
+        format!("(mdplay-layout 1 (split v 0.6 300 0.4 200 (slot dui.{CONSOLE}) (slot playlist)))");
     a.set_layout(Layout::parse(&text).expect("the layout reads"));
     a.set_focused(true);
     a.sync_frost(&mut Shows);

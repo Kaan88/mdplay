@@ -5461,3 +5461,24 @@ Not verified: elements other than the minibar with a real backdrop, by eye.
 
 Would overturn it: an element that draws wrongly at a constant alpha under 255, or a wish to set it
 without entering Layout Editing Mode.
+
+Replaced by D-269 (the default alone).
+
+## D-269. Every hosted element shows the whole-window backdrop unless turned off
+
+**2026-12-23.** Replaces D-268's default (on for the waveform minibar alone). The owner tried "Show
+backdrop" on panels of text, a tree and lyrics among them, found the text fine, and asked for it as the
+default.
+
+- **All of them**, those already in a layout too: a layout holds only what was chosen, so there is no
+  telling an old panel from a new one, and one rule is easier to know. "Show backdrop" turns one off,
+  which is saved as `off`. An `on` is still read and is no longer written.
+- **An element whose window takes no alpha stays opaque.** One that is layered in its own way is left
+  alone (D-057), but its pane was sent clear all the same, so the bare backdrop could show with no
+  veil. Now the shim answers whether the window took the alpha; when it did not, the pane is drawn
+  opaque from the next frame, as D-212 has it, and the menu item is greyed.
+
+Not verified: an element that is layered in its own way, live; Wine; 150% scaling with one live.
+
+Would overturn it: panels that are hard to read on common backdrops, or a component that draws wrongly
+in a window with a constant alpha.

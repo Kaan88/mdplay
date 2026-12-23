@@ -456,8 +456,9 @@ int32_t mdp_host_dui_edit_mode(int32_t on);
 void    mdp_host_dui_opaque(int32_t on);
 // The constant alpha of handle's window while mdp_host_dui_opaque is on (D-265): 255, as it starts,
 // is opaque; less lets mdplay's window under it show, evenly. Kept to 1..255, so the element never
-// loses its mouse input. An unknown handle: nothing.
-void    mdp_host_dui_alpha(uint32_t handle, int32_t alpha);
+// loses its mouse input. 0 when the window does not take it while that is on: it is layered in its own
+// way, which mdplay leaves alone, or the system refused. Otherwise 1, an unknown handle's too.
+int32_t mdp_host_dui_alpha(uint32_t handle, int32_t alpha);
 // A picture over the hosted elements (D-267), what mdplay's popups draw round their cards: w x h
 // premultiplied BGRA pixels, rows from the top, at x, y of mdplay's client area (physical pixels).
 // The elements go on drawing under it and get the mouse. An empty one (w or h 0, or NULL `px`)

@@ -2012,6 +2012,13 @@ inline bool layer_mine(uint8_t alpha, uint32_t flags, uint8_t given) {
     return flags == 2u && alpha == given;
 }
 
+// The answer to an alpha asked for an element's window (D-269): 0 when a backdrop is on (`opaque`)
+// and the window did not get it (`set`), so what is under it must not count on it. With none on, the
+// window gets it when it is made layered.
+inline int32_t alpha_taken(bool opaque, bool set) {
+    return !opaque || set ? 1 : 0;
+}
+
 // The listeners of foobar2000's UI configuration that mdplay answers (D-057): each registered once,
 // in the order they came. `each` calls f on the listeners registered when a cycle starts, in that
 // order, skipping one removed meanwhile (by an earlier listener of the same cycle); one added during

@@ -670,24 +670,24 @@ void mdp_host_dui_opaque(int32_t on) { MDP_TRY
 MDP_CATCH_VOID
 }
 
-void mdp_host_dui_alpha(uint32_t handle, int32_t alpha) { MDP_TRY
+int32_t mdp_host_dui_alpha(uint32_t handle, int32_t alpha) { MDP_TRY
 	static_assert(LWA_ALPHA == 2);
 	auto it = g_children.find(handle);
-	if (it == g_children.end()) return;
+	if (it == g_children.end()) return 1;
 	dui_child& c = *it->second;
 	const uint8_t want = layer_alpha(alpha);
-	if (want == c.alpha) return;
 	const uint8_t had = c.alpha;
 	c.alpha = want;
 	// Not layered by mdplay now: opaque_apply gives it this alpha when it makes it so.
-	if (!c.layered || !c.inst.is_valid() || c.inst->get_wnd() != c.layered) return;
+	if (!c.layered || !c.inst.is_valid() || c.inst->get_wnd() != c.layered) return alpha_taken(g_opaque, false);
 	COLORREF key = 0;
 	BYTE now = 0;
 	DWORD flags = 0;
 	// The compositor blends the surface the window already has: nothing is drawn again.
-	if (GetLayeredWindowAttributes(c.layered, &key, &now, &flags) && layer_mine(now, flags, had))
-		SetLayeredWindowAttributes(c.layered, 0, want, LWA_ALPHA);
-MDP_CATCH_VOID
+	const bool set = GetLayeredWindowAttributes(c.layered, &key, &now, &flags) && layer_mine(now, flags, had) &&
+		(want == had || SetLayeredWindowAttributes(c.layered, 0, want, LWA_ALPHA));
+	return alpha_taken(g_opaque, set);
+MDP_CATCH(0)
 }
 
 int32_t mdp_host_dui_shade(int32_t x, int32_t y, int32_t w, int32_t h, const uint32_t* px) { MDP_TRY

@@ -214,7 +214,7 @@ unsafe extern "C" {
     ) -> i32;
     fn mdp_host_dui_edit_mode(on: i32) -> i32;
     fn mdp_host_dui_opaque(on: i32);
-    fn mdp_host_dui_alpha(handle: u32, alpha: i32);
+    fn mdp_host_dui_alpha(handle: u32, alpha: i32) -> i32;
     fn mdp_host_dui_shade(x: i32, y: i32, w: i32, h: i32, px: *const u32) -> i32;
     fn mdp_host_dui_owns(wnd: usize) -> i32;
     fn mdp_host_vis_pcm(out: *mut f32, cap: i32, source: i32, info: *mut RawVisPcm) -> i32;
@@ -595,9 +595,10 @@ pub fn dui_opaque(on: bool) {
     unsafe { mdp_host_dui_opaque(on as i32) }
 }
 
-/// How opaque a hosted element's window is while a backdrop is on (D-265): 255 wholly.
-pub fn dui_alpha(handle: u32, alpha: u8) {
-    unsafe { mdp_host_dui_alpha(handle, i32::from(alpha)) }
+/// How opaque a hosted element's window is while a backdrop is on (D-265): 255 wholly. False when
+/// the window does not take it (D-269).
+pub fn dui_alpha(handle: u32, alpha: u8) -> bool {
+    unsafe { mdp_host_dui_alpha(handle, i32::from(alpha)) != 0 }
 }
 
 /// A picture over the hosted elements (D-267): premultiplied pixels, rows of its width from the top.
@@ -1930,6 +1931,8 @@ pub mod fake {
         /// Whether a picture can lie over the elements (D-267), the one there, and how often it was
         /// given or taken away.
         pub dui_shade_works: bool,
+        /// The elements' windows do not take an alpha (D-269).
+        pub dui_alpha_refused: bool,
         pub dui_shade: Option<(super::PxRect, Vec<u32>)>,
         pub dui_shades: usize,
         /// The elements' saved settings: GUID, instance, bytes (D-102).
@@ -3794,8 +3797,11 @@ pub mod fake {
     pub unsafe fn mdp_host_dui_opaque(on: i32) {
         with(|h| h.calls.push(format!("dui_opaque {on}")));
     }
-    pub unsafe fn mdp_host_dui_alpha(handle: u32, alpha: i32) {
-        with(|h| h.calls.push(format!("dui_alpha {handle} {alpha}")));
+    pub unsafe fn mdp_host_dui_alpha(handle: u32, alpha: i32) -> i32 {
+        with(|h| {
+            h.calls.push(format!("dui_alpha {handle} {alpha}"));
+            i32::from(!h.dui_alpha_refused)
+        })
     }
     pub unsafe fn mdp_host_dui_shade(x: i32, y: i32, w: i32, hh: i32, px: *const u32) -> i32 {
         with(|h| {

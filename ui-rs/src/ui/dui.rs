@@ -34,30 +34,14 @@ pub fn hosted(element: &str) -> Option<(&str, u32)> {
         .map(|g| (g, n))
 }
 
-/// The elements that show the whole-window backdrop through them unless the owner says otherwise
-/// (D-265), by GUID: ones that are a picture on a plain background, not text. Every other element
-/// is opaque (D-057) until its menu's "Show backdrop" is chosen (D-268).
-const GLASS: [&str; 1] = [
-    // foo_wave_minibar_mod, "Waveform minibar (mod)".
-    "22163e17-cef9-40fb-a546-149473f649d0",
-];
-
 /// The least opaque a see-through element's window gets: its drawing fades with its background,
 /// and stays at half its contrast or more whatever the Look says.
 const GLASS_FLOOR: u8 = 128;
 
-/// Whether a hosted slot's element shows the whole-window backdrop when nothing was chosen for it.
-pub fn glass_default(element: &str) -> bool {
-    guid_of(element).is_some_and(|g| GLASS.contains(&g))
-}
-
-/// Whether a hosted slot of `lay` shows the whole-window backdrop: as chosen (D-268), else its
-/// default.
+/// Whether a hosted slot of `lay` shows the whole-window backdrop: every one does unless its menu's
+/// "Show backdrop" was turned off (D-268, D-269).
 pub fn takes_glass(lay: &Layout, element: &str) -> bool {
-    guid_of(element).is_some()
-        && lay
-            .backdrop_of(element)
-            .unwrap_or_else(|| glass_default(element))
+    guid_of(element).is_some() && lay.backdrop_of(element).unwrap_or(true)
 }
 
 /// A hosted element the backdrop shows through in the frame last drawn (D-265).
@@ -215,6 +199,8 @@ struct Child {
     placed: Option<Placed>,
     /// The constant alpha the shim was last given for it (D-265).
     alpha: u8,
+    /// Its window did not take one: it stays opaque (D-269).
+    solid: bool,
 }
 
 /// The hosted elements, as mdplay sees them.
@@ -335,6 +321,7 @@ impl Hosted {
                         handle,
                         placed: None,
                         alpha: 255,
+                        solid: false,
                     }),
                     DuiMade::Not | DuiMade::Failed => {
                         self.failed.push(w.element.clone());
@@ -465,8 +452,10 @@ impl Hosted {
     }
 
     /// Gives each element's window the alpha the frame just drawn was drawn for (D-265): 255 but
-    /// for the elements in `glass`. The shim is told only what changed.
-    fn set_glass(&mut self, glass: &[Glass]) {
+    /// for the elements in `glass`. The shim is told only what changed. True when a window did not
+    /// take it: the frame must be drawn again without counting on that one (D-269).
+    fn set_glass(&mut self, glass: &[Glass]) -> bool {
+        let mut refused = false;
         for c in &mut self.live {
             let alpha = glass
                 .iter()
@@ -474,9 +463,18 @@ impl Hosted {
                 .map_or(255, |g| g.alpha);
             if c.alpha != alpha {
                 c.alpha = alpha;
-                host::dui_alpha(c.handle, alpha);
+                if !host::dui_alpha(c.handle, alpha) && alpha != 255 {
+                    c.solid = true;
+                    refused = true;
+                }
             }
         }
+        refused
+    }
+
+    /// Whether the window of `element` is one that does not take an alpha.
+    pub fn is_solid(&self, element: &str) -> bool {
+        self.live.iter().any(|c| c.element == element && c.solid)
     }
 
     /// Tells the shim whether the layout is being edited, when that changed.
@@ -573,7 +571,7 @@ impl super::App {
         let made_before = self.dui.next;
         let cut = self.element_cuts();
         self.dui.sync(&want, hide, &cut, scale, inset_px);
-        self.dui.set_glass(&self.glass);
+        self.dirty |= self.dui.set_glass(&self.glass);
         // A menu decoded into the frame before its place was final (its last, faded out): what is
         // under the element there is drawn once more. While a menu still moves its next frame does
         // it; one of anything else that moves draws its own part alone (D-263).
@@ -622,11 +620,15 @@ impl super::App {
     }
 
     /// How the element of `w` lets the backdrop through in a pane of veil `veil` (D-265); None
-    /// for one that stays opaque: not chosen to, not showing, a solid pane. The frame goes to
+    /// for one that stays opaque: turned off, not showing, a solid pane, a window that takes no alpha. The frame goes to
     /// the window before the element's window follows it: only where that already stands may the
     /// frame count on it, or the backdrop shows bare for a moment.
     pub(super) fn glass_of(&self, w: &Want, veil: u8) -> Option<Glass> {
-        if veil == 255 || !w.shown || !takes_glass(&self.lay, &w.element) {
+        if veil == 255
+            || !w.shown
+            || !takes_glass(&self.lay, &w.element)
+            || self.dui.is_solid(&w.element)
+        {
             return None;
         }
         let now = self.dui.shown_at(&w.element)?;

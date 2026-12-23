@@ -407,7 +407,7 @@ impl App {
             }
             CMD_BACKDROP => {
                 let on = !dui::takes_glass(&self.lay, element);
-                let choice = (on != dui::glass_default(element)).then_some(on);
+                let choice = (!on).then_some(false);
                 self.apply_edit(|l| l.set_backdrop(element, choice));
             }
             CMD_PASTE_LEFT | CMD_PASTE_RIGHT | CMD_PASTE_ABOVE | CMD_PASTE_BELOW
@@ -631,11 +631,12 @@ impl App {
         let at = nodes.len() - 4;
         nodes.splice(at..at, self.pane_menu_nodes(element));
         // A hosted element's: only the backdrop over the whole window reaches the panes, and not
-        // one the Look makes solid (D-268).
+        // one the Look makes solid (D-268) or an element whose window stays opaque (D-269).
         if dui::guid_of(element).is_some() {
             let reaches = self.look.reach == Reach::Window
                 && self.look.backdrop != mdshared_app::backdrop::Backdrop::Off
-                && self.hosted_veil(element) != 255;
+                && self.hosted_veil(element) != 255
+                && !self.dui.is_solid(element);
             nodes.insert(
                 at,
                 MenuNode {

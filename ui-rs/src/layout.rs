@@ -283,8 +283,8 @@ pub struct Layout {
     /// Elements in the tree that are not drawn (D-071): hidden from a menu, the tree kept. Only
     /// ids the tree holds, in the order they were hidden.
     hidden: Vec<String>,
-    /// Whether the window's backdrop shows through a hosted element, where the owner chose other
-    /// than its default (D-268). Only ids the tree holds.
+    /// Whether the window's backdrop shows through a hosted element, where the owner chose (D-268);
+    /// today only "off" is written, "on" being the default (D-269). Only ids the tree holds.
     backdrop: Vec<(String, bool)>,
     /// The dividers do not move outside Layout Editing Mode (D-072).
     locked: bool,

@@ -1300,6 +1300,10 @@ static void check_layer_alpha() {
     CHECK(!layer_mine(255, 2, 219));
     CHECK(!layer_mine(219, 1, 219));
     CHECK(!layer_mine(219, 3, 219));
+    // Only a window that was to get it now and did not is said not to take it.
+    CHECK(alpha_taken(true, true) == 1);
+    CHECK(alpha_taken(true, false) == 0);
+    CHECK(alpha_taken(false, false) == 1);
 }
 
 static void check_opaque_decide() {

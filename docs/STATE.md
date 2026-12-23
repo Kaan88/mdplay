@@ -1,7 +1,7 @@
 # State
 
 mdplay 1.0.0 was released on 2026-12-07. `main` adds a newer toolkit pin, JPEG decoder and Windows
-bindings, which are not released yet. Branch `vis-smooth` adds D-261 to D-268: even spectrogram
+bindings, which are not released yet. Branch `vis-smooth` adds D-261 to D-269: even spectrogram
 scrolling, partial repaints and sends, the visualizer's stream kept over a minimize, taskbar preview
 buttons, the backdrop through hosted elements, and popups over them without flicker or a blank band.
 It is a pull request, and the owner's copy runs it.
@@ -44,8 +44,8 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
   teardown waits for its release. Deferred child creation applies queued DPI and theme changes
   first. Shutdown from the early paint cancels the window return. Failed theme and edit-mode
   publications can retry (D-215 to D-219). Modal forms hide the children and restore backdrop
-  through their panes (D-212). The whole-window backdrop shows through the waveform minibar, and any
-  element whose "Show backdrop" is chosen (D-265, D-268). An open popup cuts only its card out of
+  through their panes (D-212). The whole-window backdrop shows through every element whose "Show
+  backdrop" is not turned off (D-265, D-268, D-269). An open popup cuts only its card out of
   an element, its shadow lies over it in a small layered window, and only what a popup uncovers is
   redrawn (D-266, D-267).
 - A paint sends the tiles that changed, and a motion repaints its own part of the window (D-263).
@@ -92,7 +92,7 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
 
 ## Verification and budgets
 
-On `vis-smooth`, 1,623 UI tests, the shim suites, 334 shots, fmt and release Clippy pass locally. CI
+On `vis-smooth`, 1,625 UI tests, the shim suites, 334 shots, fmt and release Clippy pass locally. CI
 runs on its pull request. CI is green on `main`: 1,555 UI tests, 395 mockup tests, the shim suites, 329
 shots, the album art testbed, fmt and release Clippy. The toolkit and bindings moves after 1.0.0
 have not been measured against the budgets or looked at in foobar2000 by a person. The portable
@@ -115,7 +115,7 @@ WebView2, dragging between programs, memory and idle CPU.
 
 - The layout menu opened on a tab that is not in front can grey or offer "Show backdrop" wrongly when
   the tab shares its pane with the album art or the playlist (`hosted_veil`, D-268).
-- `vis-smooth`: look at "Show backdrop" on real panels and at 150% DPI, run it under Wine, and
+- `vis-smooth`: look at see-through panels at 150% DPI, run it under Wine, and
   measure its startup and memory before release.
 - Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that
   claims them by file extension. The usual web schemes are blocked (D-021.6).

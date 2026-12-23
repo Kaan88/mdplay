@@ -316,7 +316,8 @@ that could not be made; `dui-edit-menu` the layout menu's Replace with open on P
 visualisation, foobar2000's elements grouped as foobar2000 groups them; `dui-backdrop-menu` the
 layout menu of a hosted element's pane, "Show backdrop" checked (D-268).
 `backdrop-window-hosted-glass` and `-light-150` the waveform minibar's background over the playlist
-with Mica on the whole window, as see-through as the playlist, and an opaque element below (D-265).
+with Mica on the whole window, as see-through as the playlist, and below it an element with its
+backdrop turned off (D-265, D-269).
 Menus, tooltips and the tabs by keyboard (D-063 to D-065), ten states: `menubar-radio`
 Playback's Order submenu, Shuffle (tracks) with the radio dot beside Stop after current's check;
 `menubar-radio-none` the same with no order chosen, its labels at the plain lead, no mark column

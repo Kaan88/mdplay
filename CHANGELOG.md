@@ -15,13 +15,12 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 - Previous, Play/Pause and Next buttons under the window's preview on the Windows taskbar.
 - Show backdrop, in the layout menu of another component's panel (Layout Editing Mode, right click):
-  whether the whole-window backdrop shows through that panel. It is saved with the layout.
+  turn it off to keep that panel opaque. It is saved with the layout.
 
 ### Changed
 
-- With the backdrop on the whole window, Waveform minibar (mod) hosted in the layout shows it
-  through its background, as the panes do. Every other hosted element stays opaque unless its Show
-  backdrop is chosen.
+- With the backdrop on the whole window, other components' panels show it through their background,
+  as mdplay's own panes do. They were opaque.
 - JPEG covers are decoded by a newer version of the decoder. Pixels can differ very slightly, and an
   accent taken from a cover can come out as a different colour.
 - The shared toolkit and the Windows bindings were updated.

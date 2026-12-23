@@ -669,7 +669,7 @@ A tree with options is written as **version 2** (D-070): the same, with `(locked
 `(hidden id ...)` lines before the tree, at least one, each once, every hidden id one the tree
 holds. A tree without options is written as version 1, byte for byte as before; version 1 refuses
 the options and version 2 refuses a text without one. `(backdrop id on|off ...)` is one more, for a
-hosted element whose "Show backdrop" is not its default (D-268); 1.0.0 passes over it.
+hosted element whose "Show backdrop" was chosen, today only `off` (D-268, D-269); 1.0.0 passes over it.
 
 **Version 3** (D-100 to D-103) is written only when a tree needs it: a tab holding a sub-layout, a
 tab with a name of its own, or (in a layout file) an element's settings. Otherwise the text is
@@ -1764,9 +1764,10 @@ Under an element the backdrop shows through, `key_sent` clears the frame everywh
 cuts. Where the shim refuses (Wine, a failed call) `Shade::works` is false for the rest of the run and
 `element_cuts` is `popup_cuts`: a popup is cut out with its shadow, which lies on the pane's tone.
 
-**Elements the backdrop shows through** (D-265, D-268). `takes_glass` answers for a slot: the choice
-the layout holds (`Layout::backdrop_of`, set by the layout menu's "Show backdrop"), else the default,
-which is on for the GUIDs in `ui/dui.rs`'s `GLASS`: the waveform minibar alone. The choices are kept in
+**Elements the backdrop shows through** (D-265, D-268, D-269). `takes_glass` answers for a slot: on,
+unless the layout holds `off` for it (`Layout::backdrop_of`, set by the layout menu's "Show
+backdrop"). An element whose window refuses the alpha (`mdp_host_dui_alpha` answers 0) is `is_solid`
+while it lives: its pane is opaque and the item greyed. The choices are kept in
 the tree's order, and Cut and Paste carry one (`clip_backdrop`). The item is greyed as the Look has it:
 no whole-window backdrop, or a solid pane (`hosted_veil`). With the whole window frosted, `App::chrome` asks `glass_of` for each such
 element that is made and showing, and keys its pane as any other pane instead of keeping the

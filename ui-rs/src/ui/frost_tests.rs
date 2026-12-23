@@ -95,6 +95,7 @@ fn whole_window_backdrops_keep_a_hosted_surround_at_the_sdk_page_colour() {
             });
             let mut layout = Layout::default_layout();
             assert!(layout.replace("album-art", &slot));
+            assert!(layout.set_backdrop(&slot, Some(false)));
             a.set_layout(layout);
             a.dui_sync();
             a.paint();
@@ -123,7 +124,7 @@ const MINIBAR: &str = "22163e17-cef9-40fb-a546-149473f649d0";
 const PEAK_METER: &str = "0f1a7b3d-4c25-4e6b-9a8f-2d7c6e5b4a39";
 
 /// The frosted app with the minibar in a pane over the playlist and a peak meter in place of the
-/// album art, synced and painted until nothing is left to draw.
+/// album art, its backdrop turned off, synced and painted until nothing is left to draw.
 fn with_minibar(look: impl FnOnce(&mut crate::look::Look)) -> App {
     let (mut a, _) = frosted(look);
     fake::with(|h| {
@@ -133,7 +134,8 @@ fn with_minibar(look: impl FnOnce(&mut crate::look::Look)) -> App {
         h.calls.clear();
     });
     let text = format!(
-        "(mdplay-layout 1 (split v 0.4 100 0.6 200 (slot dui.{MINIBAR}) \
+        "(mdplay-layout 2 (backdrop dui.{PEAK_METER} off) \
+         (split v 0.4 100 0.6 200 (slot dui.{MINIBAR}) \
          (split h 0.3 150 0.7 240 (slot dui.{PEAK_METER}) (slot playlist))))"
     );
     a.set_layout(Layout::parse(&text).expect("the layout reads"));
@@ -1409,7 +1411,7 @@ fn each_hosted_pane_shows_the_backdrop_or_not_as_its_menu_says() {
         l.reach = Reach::Window;
     });
     let (bar, peak) = (dui::slot_id(MINIBAR), dui::slot_id(PEAK_METER));
-    assert_eq!(window_alphas(), [219], "the minibar alone by itself");
+    assert_eq!(window_alphas(), [219], "the peak meter's is off");
     assert_eq!(backdrop_item(&a, &bar), Some((true, true)));
     assert_eq!(backdrop_item(&a, &peak), Some((true, false)));
     assert_eq!(backdrop_item(&a, "playlist"), None, "mdplay's own panes");
@@ -1434,9 +1436,9 @@ fn each_hosted_pane_shows_the_backdrop_or_not_as_its_menu_says() {
     // Kept with the layout.
     let kept = Layout::parse(&a.lay.to_text()).unwrap();
     assert_eq!(kept.backdrop_of(&bar), Some(false));
-    assert_eq!(kept.backdrop_of(&peak), Some(true));
+    assert_eq!(kept.backdrop_of(&peak), None, "on, as any other");
 
-    // Undone, and chosen back to the default: nothing of it is left in the layout.
+    // Undone, and chosen back: the layout as it was.
     a.edit_undo();
     settle(&mut a);
     assert_eq!(window_alphas(), [219]);
@@ -1479,7 +1481,7 @@ fn a_cut_pane_is_pasted_with_its_backdrop_choice_and_the_choice_shows_on_leaving
     assert!(a.glass.is_empty(), "the elements are hidden in the mode");
     a.edit_command(&peak, edit::CMD_CUT);
     a.edit_command("playlist", edit::CMD_PASTE_RIGHT);
-    assert_eq!(a.lay.backdrop_of(&peak), Some(true));
+    assert_eq!(a.lay.backdrop_of(&peak), None);
     a.edit_undo();
     assert!(!a.lay.contains(&peak), "one step");
     a.edit_redo();
@@ -1522,4 +1524,50 @@ fn show_backdrop_is_greyed_in_a_pane_the_look_makes_solid() {
             "{tree} {panes} {playlist}"
         );
     }
+}
+
+#[test]
+fn a_panel_just_added_shows_the_backdrop() {
+    let mut a = with_minibar(|l| {
+        l.backdrop = Backdrop::Acrylic;
+        l.reach = Reach::Window;
+    });
+    let mut l = Layout::default_layout();
+    let peak = dui::slot_id(PEAK_METER);
+    assert!(l.replace("album-art", &peak));
+    a.set_layout(l);
+    settle(&mut a);
+    assert_eq!(a.glass.len(), 1);
+    assert_eq!(a.glass[0].element, peak);
+    assert_eq!(backdrop_item(&a, &peak), Some((true, true)));
+}
+
+#[test]
+fn an_element_whose_window_takes_no_alpha_stays_on_an_opaque_pane() {
+    let (mut a, _) = frosted(|l| {
+        l.backdrop = Backdrop::Acrylic;
+        l.reach = Reach::Window;
+    });
+    fake::with(|h| {
+        h.dui
+            .push((MINIBAR.into(), "Minibar".into(), "Playback".into()));
+        h.dui_alpha_refused = true;
+        h.calls.clear();
+    });
+    let text =
+        format!("(mdplay-layout 1 (split v 0.4 100 0.6 200 (slot dui.{MINIBAR}) (slot playlist)))");
+    a.set_layout(Layout::parse(&text).unwrap());
+    settle(&mut a);
+    assert!(a.glass.is_empty());
+    let (mid, edge) = minibar_px(&a);
+    for (x, y) in [mid, edge] {
+        assert_eq!(sent_at(&a, x, y) >> 24, 255, "no bare backdrop");
+    }
+    // Asked once, then left alone, whatever is drawn after.
+    assert_eq!(window_alphas(), [219, 255]);
+    a.dirty = true;
+    settle(&mut a);
+    assert!(window_alphas().is_empty());
+    let item = backdrop_item(&a, &dui::slot_id(MINIBAR));
+    assert_eq!(item, Some((false, true)), "greyed: it can do nothing");
 }
