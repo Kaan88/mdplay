@@ -111,8 +111,8 @@ WebView2, dragging between programs, memory and idle CPU.
 
 ## Open items
 
-- In the cloud: `cloud/1.2.0-artwork`, prepared on `4338681` (`TASK.md`): checks Lyrics, builds artwork.
-  Its draft PR gets an independent review and checks on the owner's PC, then the owner decides.
+- In the cloud: `cloud/1.2.0-artwork`, prepared on `4338681` (`TASK.md`): the rest of 1.2.0, the edge
+  cases, 1.3.0. Each of 3 draft PRs gets an independent review and checks on the owner's PC before merging.
 - Check live LRCLIB transport, tempo changes and real DPI with Lyrics.
 - Next: artwork for 1.2.0 (PLAN phases 10 to 13, D-270).
   The "Show backdrop" fix after 1.1.0 goes out with 1.2.0. Wine is checked once, after phase 13.
