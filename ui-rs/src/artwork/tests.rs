@@ -281,3 +281,28 @@ fn simultaneous_lyrics_and_artwork_requests_have_separate_lifetimes() {
     assert!(worker.join().unwrap().is_empty());
     fs::remove_dir_all(folder("overlap")).unwrap();
 }
+
+const RELEASE: &str = r#"{"releases":[{"title":"雨・空","artist-credit":[{"name":"лунный дом"}],"id":"00000000-0000-0000-0000-000000000001"}]}"#;
+#[test]
+fn archive_asks_for_1200_first() {
+    let choices = discover(Brainz, &album(), &|_, _| Some(RELEASE.as_bytes().to_vec())).unwrap();
+    assert!(choices[0][0].ends_with("/front-1200"));
+}
+#[test]
+fn only_complete_image_misses_are_remembered() {
+    for miss in [false, true] {
+        let root = folder(if miss { "all404" } else { "failed" });
+        let calls = std::cell::Cell::new(0);
+        for _ in 0..2 {
+            lookup(Brainz, &album(), &root, &|url, _| {
+                if url.starts_with("https://musicbrainz.org/") {
+                    return Some(RELEASE.as_bytes().to_vec());
+                }
+                calls.set(calls.get() + 1);
+                miss.then(Vec::new)
+            });
+        }
+        assert_eq!(calls.get(), if miss { 3 } else { 6 });
+        fs::remove_dir_all(root).unwrap();
+    }
+}

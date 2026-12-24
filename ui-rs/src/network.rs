@@ -16,6 +16,9 @@ impl Rate {
     pub const fn new() -> Self {
         Self(Mutex::new(None))
     }
+    pub fn musicbrainz(&self, live: &AtomicBool, url: &str, cap: usize) -> Option<Vec<u8>> {
+        self.get(live, url, cap, 1000)
+    }
     pub fn get(&self, live: &AtomicBool, url: &str, cap: usize, ms: u64) -> Option<Vec<u8>> {
         // Pace from completion, so a wait for an HTTP slot cannot bunch requests.
         let mut next = self.0.lock().ok()?;
@@ -72,12 +75,19 @@ pub fn read(path: &Path, cap: usize) -> Option<Vec<u8>> {
     (bytes.len() <= cap).then_some(bytes)
 }
 pub fn write(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<()> {
+    write_with(path, replace, |f| f.write_all(bytes))
+}
+fn write_with(
+    path: &Path,
+    replace: bool,
+    put: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     if !replace {
-        return File::create_new(path)?.write_all(bytes);
+        return put(&mut File::create_new(path)?);
     }
     let tmp = path.with_extension(format!("{}.part", std::process::id()));
     let mut f = File::create_new(&tmp)?;
-    let result = f.write_all(bytes).and_then(|_| f.flush());
+    let result = put(&mut f).and_then(|_| f.flush());
     drop(f);
     let result = result.and_then(|_| fs::rename(&tmp, path));
     if result.is_err() {
@@ -156,5 +166,88 @@ impl<T: Send + 'static> Work<T> {
 impl<T> Drop for Work<T> {
     fn drop(&mut self) {
         host::cancel_http(&self.live)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_exclusive_creation_cleans_its_own_file() {
+        let p = std::env::temp_dir().join(format!("mdplay-write-{}", std::process::id()));
+        assert!(
+            write_with(&p, false, |f| {
+                f.write_all(b"partial")?;
+                Err(std::io::Error::other("fixture"))
+            })
+            .is_err()
+        );
+        assert!(!p.exists());
+        fs::write(&p, b"before").unwrap();
+        assert!(write(&p, b"other", false).is_err());
+        assert!(
+            write_with(&p, true, |f| {
+                f.write_all(b"partial")?;
+                Err(std::io::Error::other("fixture"))
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&p).unwrap(), b"before");
+        assert!(
+            !p.with_extension(format!("{}.part", std::process::id()))
+                .exists()
+        );
+        fs::remove_file(p).unwrap();
+    }
+    #[test]
+    fn miss_files_are_counted() {
+        let p = std::env::temp_dir().join(format!("mdplay-miss-count-{}", std::process::id()));
+        fs::create_dir_all(&p).unwrap();
+        for i in 0..512 {
+            fs::write(p.join(format!("{i}.art")), b"miss").unwrap();
+        }
+        store(&p.join("next.art"), b"miss", 8 << 20).unwrap();
+        assert_eq!(fs::read_dir(&p).unwrap().count(), 512);
+        assert!(p.join("next.art").exists());
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn panic_completes_the_worker_slot() {
+        let w = Work::<bool>::start(|_| panic!("worker fixture")).unwrap();
+        assert_eq!(w.take(), Some(false));
+    }
+
+    #[test]
+    fn busy_musicbrainz_retries_once_then_cools_down() {
+        use std::{
+            io::{BufRead, BufReader},
+            net::TcpListener,
+        };
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/busy", server.local_addr().unwrap());
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = count.clone();
+        let worker = std::thread::spawn(move || {
+            for socket in server.incoming().take(2) {
+                let mut socket = socket.unwrap();
+                for line in BufReader::new(&socket).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                n.fetch_add(1, Ordering::Relaxed);
+                socket
+                    .write_all(b"HTTP/1.1 503 Busy\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n")
+                    .unwrap();
+            }
+        });
+        let r = Rate::new();
+        let start = Instant::now();
+        let live = AtomicBool::new(true);
+        assert!(r.musicbrainz(&live, &url, JSON).is_none());
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        worker.join().unwrap();
+        assert!(r.musicbrainz(&live, &url, JSON).is_none());
     }
 }

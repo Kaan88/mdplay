@@ -1995,6 +1995,8 @@ pub mod fake {
         /// active playlist answers from `art` when this is None).
         pub np_art: Option<Vec<u8>>,
         pub originals: Vec<i32>,
+        pub original_caps: Vec<i32>,
+        pub original_errors: Vec<i32>,
         pub playing_path: String,
         /// Every `art_request_track` made: (which, size, id).
         pub track_art_calls: Vec<(i32, i32, i32)>,
@@ -2277,6 +2279,10 @@ pub mod fake {
     }
     pub unsafe fn mdp_host_original_take(id: i32, data: *mut u8, cap: i32) -> i32 {
         with(|h| {
+            h.original_caps.push(cap);
+            if let Some(n) = h.original_errors.pop() {
+                return n;
+            }
             if h.art_pending {
                 return -2;
             }

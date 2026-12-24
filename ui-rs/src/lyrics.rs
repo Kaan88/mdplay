@@ -519,4 +519,26 @@ mod tests {
         assert!(index.local(&root, &track).is_none());
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn saved_windows_names_load_in_a_fresh_index() {
+        let dir = std::env::temp_dir().join(format!("mdplay-safe-name-{}", std::process::id()));
+        let req = Request {
+            dir: Some(dir.clone()),
+            track: Track {
+                artist: "AC/DC".into(),
+                title: "Why?".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!req.online);
+        let p = destination(&dir, &req.track, true).unwrap();
+        save(&p, "[00:01]invented", false).unwrap();
+        let answer = Sources::default()
+            .load(&req, &AtomicBool::new(true))
+            .unwrap();
+        assert_eq!(answer[0].song.local.as_ref(), Some(&p));
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

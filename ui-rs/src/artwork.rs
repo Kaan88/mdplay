@@ -50,6 +50,9 @@ impl Service {
         static AUDIODB: Rate = Rate::new();
         match self {
             Deezer => DEEZER.get(live, url, cap, 1000),
+            Brainz if url.starts_with("https://musicbrainz.org/") => {
+                network::BRAINZ.musicbrainz(live, url, cap)
+            }
             Brainz => network::BRAINZ.get(live, url, cap, 1000),
             Audio => AUDIODB.get(live, url, cap, 2100),
         }

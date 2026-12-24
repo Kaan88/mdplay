@@ -1095,4 +1095,30 @@ mod tests {
             )
         });
     }
+
+    #[test]
+    fn unrelated_info_keeps_lyrics_and_position() {
+        let mut a = app();
+        let resume = a.moving.clock.now() + RESUME;
+        a.panes.lyrics.resume = Some(resume);
+        let jobs = fake::with(|h| h.jobs);
+        a.event(host::EV_TRACK_INFO, 0.);
+        assert_eq!(a.panes.lyrics.song.source, "Track tags");
+        assert_eq!(a.panes.lyrics.resume, Some(resume));
+        assert_eq!(fake::with(|h| h.jobs), jobs);
+        fake::with(|h| {
+            h.np_texts
+                .insert("[$meta(title)]".into(), "A second song".into());
+        });
+        a.event(host::EV_TRACK_INFO, 0.);
+        assert_eq!(a.panes.lyrics.track.title, "A second song");
+        assert!(a.panes.lyrics.pending.is_some());
+        a.event(host::EV_LYRICS, 0.);
+        fake::with(|h| {
+            h.np_texts
+                .insert("[$meta(LYRICS)]".into(), "new tag".into());
+        });
+        a.event(host::EV_TRACK_INFO, 0.);
+        assert!(a.panes.lyrics.pending.is_some());
+    }
 }

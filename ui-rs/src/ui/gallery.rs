@@ -548,4 +548,41 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), fixtures::WIDE);
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn original_poll_has_no_pixel_buffer() {
+        fake::reset();
+        fake::with(|h| h.art_pending = true);
+        let mut r = host::Original::request(host::ArtKind::Front).unwrap();
+        assert!(r.take().is_none());
+        assert_eq!(fake::with(|h| h.original_caps.clone()), [0]);
+    }
+    #[test]
+    fn retry_eviction_and_failure_once_each() {
+        for code in [-1, -4] {
+            fake::reset();
+            fake::with(|h| h.original_errors = vec![code, code]);
+            let mut g = Gallery::default();
+            g.pump();
+            assert_eq!(fake::with(|h| h.originals.clone()), [0, 0, 1, 2, 3]);
+        }
+    }
+    #[test]
+    fn menu_saves_the_front_across_an_advance() {
+        let dir = std::env::temp_dir().join(format!("mdplay-frozen-front-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("track.flac");
+        std::fs::write(&file, []).unwrap();
+        let mut a = app();
+        let g = &mut a.panes.gallery;
+        g.file = Some(file);
+        g.decode(0);
+        g.pump();
+        assert!(g.nodes()[4].enabled);
+        a.gallery_command(NEXT);
+        a.gallery_command(SAVE);
+        assert_eq!(std::fs::read(dir.join("cover.jpg")).unwrap(), fixtures::RGB);
+        assert!(!a.panes.gallery.nodes()[4].enabled);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
