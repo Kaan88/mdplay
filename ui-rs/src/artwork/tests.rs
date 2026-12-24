@@ -1,0 +1,237 @@
+use super::*;
+use crate::art::fixtures;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+};
+
+fn album() -> Album {
+    Album {
+        artist: "Лунный  Дом".into(),
+        title: "雨・空".into(),
+    }
+}
+fn folder(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("mdplay-art-{name}-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+#[test]
+fn strict_image_authorities() {
+    assert!(Deezer.allows("https://cdn-images.dzcdn.net/p.jpg"));
+    for url in [
+        "http://dzcdn.net/x",
+        "https://dzcdn.net:443/x",
+        "https://dzcdn.net@else.org/x",
+        "https://other@dzcdn.net/x",
+        "https://baddzcdn.net/x",
+        "https://dzcdn.net.example/x",
+        "https://bad\\.dzcdn.net/x",
+        "https://%2e.dzcdn.net/x",
+        "https://dzcdn.net/x\r\n",
+        "https://theaudiodb.com/x",
+    ] {
+        assert!(!Deezer.allows(url));
+    }
+    assert!(!Audio.allows("https://dzcdn.net/x"));
+    assert!(!Brainz.allows("https://else.org/x"));
+    assert!(!uuid("../../../"));
+}
+
+#[test]
+fn copies_keep_the_larger_original_and_different_covers_survive() {
+    let mut gallery = vec![];
+    let make = |side| {
+        mdshared_text::image::encode_png(
+            &mdshared_text::image::Image::new(
+                side,
+                side,
+                [18, 44, 88, 255].repeat((side * side) as usize),
+            )
+            .unwrap(),
+        )
+    };
+    for side in [32, 32, 128, 64] {
+        Photo::new(make(side), "Track", false)
+            .unwrap()
+            .insert(&mut gallery)
+    }
+    assert_eq!(gallery.len(), 1);
+    assert_eq!(gallery[0].pixels, 128 * 128);
+    Photo::new(landscape(64), "Test", true)
+        .unwrap()
+        .insert(&mut gallery);
+    Photo::new(fixtures::WIDE.to_vec(), "Track", false)
+        .unwrap()
+        .insert(&mut gallery);
+    assert_eq!(gallery.len(), 3);
+    assert!(gallery[2].artist);
+    assert!(Photo::new(fixtures::UNSUPPORTED.to_vec(), "", false).is_none());
+    assert!(art::artwork(&landscape(1050), 1024).is_some_and(|(_, w, _, _)| w == 1024));
+}
+
+#[test]
+fn exclusive_and_confirmed_writes() {
+    for path in [
+        "http://invalid/t.mp3",
+        "unpack://zip|file://C:\\x.zip|t.mp3",
+        "webdav://host/x",
+        "custom://C:/x",
+        "file://server/a",
+        "\\\\share\\folder\\x",
+        "C:foo",
+        "C:/abc:stream",
+    ] {
+        assert!(local_file(path).is_none())
+    }
+    assert!(local_file("file://C:\\folder\\song.flac").is_some());
+    let root = folder("save");
+    let song = root.join("song.flac");
+    assert!(destination(&song, fixtures::RGB).is_none());
+    fs::write(&song, []).unwrap();
+    for (bytes, name) in [(fixtures::RGB, "cover.jpg"), (fixtures::ALPHA, "cover.png")] {
+        let target = destination(&song, bytes).unwrap();
+        assert_eq!(target, root.join(name));
+        network::write(&target, bytes, false).unwrap();
+        assert!(network::write(&target, b"other", false).is_err());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        network::write(&target, b"other", true).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"other");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn eviction_damage_failure_and_miss_expiry() {
+    let root = folder("cap");
+    let old = root.join("old.art");
+    let recent = root.join("recent.art");
+    let set_age = |p: &Path, age| {
+        fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - age)
+            .unwrap()
+    };
+    fs::File::create(&old).unwrap().set_len(BUDGET - 4).unwrap();
+    set_age(&old, DAY);
+    fs::write(&recent, b"bad").unwrap();
+    network::store(&root.join("fresh.art"), b"miss", BUDGET).unwrap();
+    assert!(!old.exists() && recent.exists());
+    assert!(cached(&recent, "", false).is_none());
+    let miss = root.join("fresh.art");
+    assert!(matches!(cached(&miss, "", false), Some(None)));
+    set_age(&miss, DAY + Duration::from_secs(10));
+    assert!(cached(&miss, "", false).is_none());
+    for service in Service::ALL {
+        let calls = std::cell::Cell::new(0);
+        for _ in 0..2 {
+            assert!(
+                lookup(service, &album(), &root, &|_, _| {
+                    calls.set(calls.get() + 1);
+                    None
+                })
+                .is_empty()
+            );
+        }
+        assert_eq!(calls.get(), 2);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+// Keep requests real all the way down to the fake GET ABI. Route a validated
+// HTTPS request to a fresh loopback connection without trusting any reply URL.
+fn local_reply(data: Vec<u8>, cap: usize) -> Option<Vec<u8>> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/art", listener.local_addr().unwrap());
+    let task = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let lines = BufReader::new(&s)
+            .lines()
+            .map_while(Result::ok)
+            .take_while(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        assert_eq!(lines[0], "GET /art HTTP/1.1");
+        write!(
+            s,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            data.len()
+        )
+        .unwrap();
+        s.write_all(&data).unwrap();
+    });
+    let result = crate::host::http_get(&AtomicBool::new(true), &url, cap);
+    task.join().unwrap();
+    result
+}
+#[test]
+fn services_over_loopback() {
+    for service in Service::ALL {
+        let root = folder(service.name());
+        let good = match service {
+            Deezer => {
+                r#"{"data":[{"title":"雨・空","artist":{"name":"лунный дом","picture_xl":"https://dzcdn.net/p"},"cover_xl":"https://dzcdn.net/c"}]}"#
+            }
+            Brainz => {
+                r#"{"releases":[{"title":"雨・空","artist-credit":[{"name":"лунный дом"}],"id":"00000000-0000-0000-0000-000000000001"}]}"#
+            }
+            Audio => {
+                r#"{"album":[{"idArtist":"7","strArtist":"лунный дом","strAlbum":"雨・空","strAlbumThumb":"https://www.theaudiodb.com/a"}],"artists":[{"idArtist":"7","strArtist":"лунный дом","strArtistThumb":"https://www.theaudiodb.com/p"}]}"#
+            }
+        };
+        for bad in [b"{".to_vec(), vec![b' '; JSON + 1]] {
+            assert!(discover(service, &album(), &|_, n| local_reply(bad.clone(), n)).is_err())
+        }
+        let empty = r#"{"data":[],"total":0,"releases":[],"album":null,"artists":null}"#;
+        for body in [
+            good.replace("дом", "дома"),
+            good.replace("雨・空", "雨空"),
+            empty.into(),
+        ] {
+            let choices = discover(service, &album(), &|url, n| {
+                let text = if url.contains("search/artist") || url.contains("/search.php?") {
+                    empty
+                } else {
+                    &body
+                };
+                local_reply(text.as_bytes().to_vec(), n)
+            })
+            .unwrap();
+            assert!(choices.iter().all(Vec::is_empty))
+        }
+        let hits = lookup(service, &album(), &root, &|url, n| {
+            assert!(url.starts_with("https://"));
+            local_reply(
+                if n == JSON {
+                    good.as_bytes().to_vec()
+                } else {
+                    fixtures::RGB.to_vec()
+                },
+                n,
+            )
+        });
+        assert_eq!(hits.len(), if service == Brainz { 1 } else { 2 });
+        assert_eq!(
+            lookup(service, &album(), &root, &|_, _| panic!("cache miss")).len(),
+            hits.len()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+#[test]
+fn random_replies_are_bounded() {
+    let mut seed = 0x719085d1_u32;
+    for n in 0..2000 {
+        let bytes: Vec<u8> = (0..n % 512)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let _ = discover(Service::ALL[n % 3], &album(), &|_, _| Some(bytes.clone()));
+        let _ = Photo::new(bytes, "", false);
+    }
+}

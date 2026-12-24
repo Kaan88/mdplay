@@ -5,6 +5,7 @@
 //! may unwind into C++, so each runs inside `guard`.
 
 mod art;
+mod artwork;
 mod ctxmenu;
 mod frameclock;
 mod host;
@@ -12,6 +13,7 @@ pub mod layout;
 mod look;
 mod lyrics;
 mod menubar;
+mod network;
 mod playlist;
 mod playlists;
 mod spectrum;

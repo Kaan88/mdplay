@@ -43,12 +43,21 @@ pub fn decode(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES || size == 0 || size > MAX_SIZE {
         return None;
     }
-    let inner = AssertUnwindSafe(|| decode_scaled(bytes, size));
+    let inner = AssertUnwindSafe(|| decode_scaled(bytes, size).map(|(b, w, h, _)| (b, w, h)));
     catch_unwind(inner).ok().flatten()
 }
 
+/// The large pane has a separate two-picture budget. No other caller
+/// (including the public thumbnail ABI) can request a 1024 px picture.
+pub fn artwork(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32, u64)> {
+    if bytes.len() > MAX_BYTES || !(1..=1024).contains(&size) {
+        return None;
+    }
+    catch_unwind(|| decode_scaled(bytes, size)).ok().flatten()
+}
+
 /// `decode` with the panic guard left to its caller.
-fn decode_scaled(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
+fn decode_scaled(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32, u64)> {
     // The magic bytes pick the decoder; anything else is no art, whatever it might be.
     let (px, channels, w, h) = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         jpeg(bytes)?
@@ -67,7 +76,12 @@ fn decode_scaled(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
     }
     let (dw, dh) = fit(w, h, size);
     let out = scale_area(&px, channels, w, h, dw, dh);
-    (out.len() == dw as usize * dh as usize * 4).then_some((out, dw, dh))
+    (out.len() == dw as usize * dh as usize * 4).then_some((
+        out,
+        dw,
+        dh,
+        u64::from(w) * u64::from(h),
+    ))
 }
 
 /// A JPEG: its header first, so a picture over `MAX_PIXELS` is refused before anything is decoded,

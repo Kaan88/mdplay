@@ -2926,7 +2926,7 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
     };
     assert_eq!(
         free("Split right"),
-        ["Properties", "Playlists", "Lyrics", "Empty"]
+        ["Properties", "Playlists", "Artwork and lyrics", "Empty"]
     );
     assert!(node("Split right").enabled && node("Cut").enabled && node("Remove").enabled);
     assert!(!node("Paste").enabled, "an empty clipboard");

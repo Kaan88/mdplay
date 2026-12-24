@@ -1621,6 +1621,7 @@ struct art_request {
 	uint64_t token = 0;
 	fb2k::objRef timer; // delivery watchdog while dispatched, or the delayed startup reread
 	std::weak_ptr<art_reply> delivery;
+	std::weak_ptr<abort_callback_impl> cancel;
 	bool abandoned() const { return token && !timer.is_valid() && delivery.expired(); }
 };
 
@@ -1735,6 +1736,7 @@ static void art_start() {
 	try {
 		auto reply = std::make_shared<art_reply>();
 		request.delivery = reply;
+		request.cancel = abort;
 		request.timer = art_timer(60.0, [id, token] {
 			auto it = g_art.requests.find(id);
 			if (it == g_art.requests.end() || it->second.token != token) return;
@@ -1817,6 +1819,7 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 				};
 				auto decode = [&]() -> bool {
 					if (abort->is_aborting()) return false;
+					if (size == 0) return true; // Artwork takes the original.
 					const auto td = std::chrono::steady_clock::now();
 					out.assign(static_cast<size_t>(size) * static_cast<size_t>(size) * 4, 0);
 					w = 0;
@@ -1841,7 +1844,7 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 		reply->bytes = found >= 0 ? bytes.size() : 0;
 		if (found >= 0 && !abort->is_aborting()) {
 			out.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
-			reply->rgba = std::move(out);
+			reply->rgba = size == 0 ? std::move(bytes) : std::move(out);
 			reply->w = w;
 			reply->h = h;
 			reply->kind = found;
@@ -1971,6 +1974,46 @@ static metadb_handle_ptr art_track(int32_t which) {
 	return h;
 }
 } // extern "C++"
+int32_t mdp_host_playing_path(char* buf, int32_t cap) { MDP_TRY
+    auto h = art_track(MDP_ART_PLAYING);
+    if (!h.is_valid()) return -1;
+    const char* path = h->get_path();
+    if (!path || cap <= 0 || strlen(path) >= size_t(cap)) return -1;
+    return copy_out(path, strlen(path), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_original_request(int32_t kind) { MDP_TRY
+    auto h = art_track(MDP_ART_PLAYING);
+    if (!h.is_valid() || kind < 0 || kind >= k_art_kinds) return 0;
+    return art_enqueue(h, 0, {kind});
+MDP_CATCH(0)
+}
+int32_t mdp_host_original_take(int32_t id, uint8_t* data, int32_t cap) { MDP_TRY
+    if (!data || cap <= 0) return -1;
+    art_check_delivery(id);
+    const auto it = g_art.results.m.find(id);
+    if (it == g_art.results.m.end()) return -1;
+    const auto n = it->second.rgba.size();
+    int32_t w = 0, h = 0;
+    const auto code = g_art.results.take(id, data, size_t(cap), &w, &h);
+    return code == 1 ? static_cast<int32_t>(n) : code;
+MDP_CATCH(-1)
+}
+void mdp_host_original_cancel(int32_t id) { MDP_TRY
+    auto it = g_art.requests.find(id);
+    if (it != g_art.requests.end() && it->second.size == 0) {
+        if (auto abort = it->second.cancel.lock()) abort->abort();
+        std::erase(g_art.queue.ids, id);
+        g_art.requests.erase(it);
+        if (g_art.active == id) {
+            g_art.active = 0;
+            g_art.handoff.release();
+        }
+    }
+    g_art.results.forget(id);
+    art_start();
+MDP_CATCH_VOID
+}
 int32_t mdp_host_art_request_track(int32_t which, int32_t size) { MDP_TRY
 	if (!art_size_ok(size)) return 0;
 	metadb_handle_ptr h = art_track(which);

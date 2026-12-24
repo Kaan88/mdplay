@@ -26,6 +26,7 @@ mod dui;
 mod edit;
 mod find;
 mod frost;
+mod gallery;
 mod layouts;
 mod lyrics;
 mod motion;
@@ -1505,6 +1506,7 @@ impl App {
             return;
         }
         if kind == host::EV_LYRICS {
+            self.gallery_answer();
             self.lyrics_answer();
             return;
         }
@@ -1638,6 +1640,7 @@ impl App {
             // Art jobs finished: install what is ready. Nothing is asked for here; a lost event
             // costs one load, not a thumbnail (D-021 §4.4).
             host::EV_ART => {
+                self.gallery_answer();
                 art_dirty = self.playlist.art_finished(self.playlist_rect());
                 art_dirty |= self.panes_art_finished();
                 if value == host::EV_ART_RETRYABLE {
@@ -2541,6 +2544,7 @@ impl App {
 
     /// Abandons any drag or press in progress (capture lost, button no longer down).
     pub fn cancel_drag(&mut self) {
+        self.dirty |= self.panes.gallery.armed.cancel();
         self.dirty |= self.panes.lyrics.cancel_bar();
         let had_drag = self.edit_drag.is_some()
             || self.split_drag.is_some()
@@ -2647,6 +2651,12 @@ impl App {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_pointer(x, y, left_down);
         self.vis_hover(x, y, left_down);
+        let over = self.gallery_hit(x, y);
+        self.dirty |= self.panes.gallery.hover != over;
+        self.panes.gallery.hover = over;
+        if !left_down {
+            self.dirty |= self.panes.gallery.armed.cancel()
+        }
     }
 
     fn pointer_moved(&mut self, px: i32, py: i32, left_down: bool, mods: Mods) {
@@ -2780,6 +2790,7 @@ impl App {
     }
 
     pub fn mouse_leave(&mut self) {
+        self.dirty |= std::mem::take(&mut self.panes.gallery.hover);
         self.dirty |= self.playlist.scrollbar_leave();
         self.tip_leave();
         self.vis_hover(f32::MIN, f32::MIN, false);
@@ -3188,6 +3199,20 @@ impl App {
 
     fn release(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.panes.gallery.armed.is_armed() {
+            let over = self.gallery_hit(x, y);
+            if self
+                .panes
+                .gallery
+                .armed
+                .release(over.then_some(&()))
+                .is_some()
+            {
+                self.gallery_toggle()
+            }
+            self.dirty = true;
+            return;
+        }
         if self
             .panes
             .lyrics

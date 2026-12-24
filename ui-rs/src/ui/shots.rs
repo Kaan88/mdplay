@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 345] = [
+const NAMES: [&str; 359] = [
     "lyrics-synced",
     "lyrics-synced-light-150",
     "lyrics-plain",
@@ -22,6 +22,20 @@ const NAMES: [&str; 345] = [
     "lyrics-menu",
     "lyrics-versions",
     "lyrics-look",
+    "artwork-bright",
+    "artwork-bright-light-150",
+    "artwork-dim",
+    "artwork-dim-light-150",
+    "artwork-missing",
+    "artwork-missing-light-150",
+    "artwork-hover",
+    "artwork-hover-light-150",
+    "artwork-menu",
+    "artwork-menu-light-150",
+    "artwork-replace",
+    "artwork-replace-light-150",
+    "artwork-switches",
+    "artwork-switches-light-150",
     "stopped",
     "playing",
     "seek-drag",
@@ -1715,6 +1729,89 @@ fn render_every_shot() {
             .focus_row(crate::look::ID_LRCLIB)
     );
     shot("lyrics-look", &mut settings);
+
+    // A generated paper landscape, also used for the exclusive Save question.
+    let dir = std::env::temp_dir().join(format!("mdplay-shot-cover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let track = dir.join("harbour.flac");
+    std::fs::write(&track, []).unwrap();
+    std::fs::write(dir.join("cover.png"), []).unwrap();
+    for (i, name) in NAMES[11..25].iter().enumerate() {
+        let scale = if i % 2 == 1 { 1.5 } else { 1. };
+        let state = i / 2;
+        host(Some((25., 128., false)));
+        fake::with(|h| {
+            h.title_text.clear();
+            h.playing_path = track.to_string_lossy().into_owned();
+            h.np_art = Some(crate::artwork::landscape(512));
+            h.np_art_kinds
+                .insert(1, crate::art::fixtures::WIDE.to_vec());
+            h.np_texts
+                .insert(panes::KEY_SCRIPT.into(), "Harbour".into());
+            h.np_texts.insert(
+                panes::NOW_SCRIPT.into(),
+                "Rooftop Atlas\tSignal Paper\tNorth".into(),
+            );
+            if state != 2 {
+                let lines = verse
+                    .lines()
+                    .enumerate()
+                    .map(|(j, s)| format!("[00:{:02}]{s}\n", j * 3))
+                    .collect();
+                h.np_texts.insert("[$meta(SYNCED LYRICS)]".into(), lines);
+            }
+        });
+        let mut a = new_app((1100. * scale) as u32, (760. * scale) as u32, scale);
+        set_look(&mut a, |l| {
+            l.show_lyrics = matches!(state, 1 | 2 | 4);
+            if scale > 1. {
+                l.base.scheme = mdshared_ui::appearance::Scheme::Light
+            }
+        });
+        let mut tree = a.lay.clone();
+        assert!(tree.replace("playlist", "lyrics"));
+        a.set_layout(tree);
+        a.event(host::EV_READY, 0.);
+        a.event(host::EV_LYRICS, 0.);
+        a.paint();
+        let r = a.pane_rect("lyrics").unwrap();
+        match state {
+            3 => hover_at(&mut a, r.right() - 46., r.y + 24.),
+            4 | 5 => {
+                a.open_lyrics_menu(r.x + 22., r.y + 16.);
+                a.paint();
+                frames_for(&mut a, 350);
+                if state == 5 {
+                    let menu = cascade(&a).menu(0).unwrap();
+                    let row = menu.row_rect(
+                        menu.items
+                            .iter()
+                            .position(|item| item.label.replace('&', "") == "Save to album folder")
+                            .unwrap(),
+                    );
+                    click_actions(&mut a, row.cx(), row.cy());
+                    a.paint();
+                    assert_eq!(cascade(&a).levels(), 2);
+                }
+            }
+            6 => {
+                a.open_look();
+                a.paint();
+                a.select_look_page(5);
+                a.paint();
+                assert!(
+                    a.look_form
+                        .as_mut()
+                        .unwrap()
+                        .focus_row(crate::look::ID_MUSICBRAINZ)
+                );
+            }
+            _ => {}
+        }
+        frames_for(&mut a, 350);
+        shot(name, &mut a);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 
     // Stopped.
     host(None);

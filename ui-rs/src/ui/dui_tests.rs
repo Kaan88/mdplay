@@ -485,7 +485,7 @@ fn the_layout_menu_offers_foobar2000s_elements_by_group_and_places_them() {
             "Console",
             "Properties",
             "Playlists",
-            "Lyrics",
+            "Artwork and lyrics",
             "Empty",
             "Playback visualisation",
             "Utility"

@@ -333,8 +333,9 @@ impl App {
         }
         let visible =
             !self.panes.window_hidden && self.st.play.playing && self.pane_rect(ELEMENT).is_some();
+        self.gallery_sync(visible);
         let l = &mut self.panes.lyrics;
-        if !visible {
+        if !visible || !self.look.show_lyrics {
             l.view.get_mut().bar.cancel();
             if l.pending.is_some() {
                 l.mode = None
@@ -417,7 +418,8 @@ impl App {
         l.menu_at = Some((x, y));
         l.menu_key = l.identity.clone().map(|id| (id, l.track.clone()));
         l.replace_target = l.path().filter(|p| p.is_file());
-        let nodes = l.nodes();
+        let mut nodes = l.nodes();
+        nodes.extend(self.panes.gallery.nodes());
         self.open_pane_nodes(x, y, nodes);
     }
     pub(super) fn lyrics_command(&mut self, id: u32) -> bool {
@@ -486,7 +488,8 @@ impl App {
         true
     }
     pub(super) fn lyrics_clock(&mut self, now: Instant) {
-        if !self.panes.lyrics.synced()
+        if !self.look.show_lyrics
+            || !self.panes.lyrics.synced()
             || self.panes.window_hidden
             || self.pane_rect(ELEMENT).is_none()
         {
@@ -571,7 +574,17 @@ impl Lyrics {
         let pal = &skin.pal;
         let clip = p.clip(r);
         p.fill(r, pal.page);
-        panes.now_art.paint_soft(p, r);
+        panes.gallery.paint(
+            p,
+            r,
+            pal,
+            m,
+            !panes.gallery.off && !self.song.lines.is_empty(),
+        );
+        if panes.gallery.off {
+            p.restore(clip);
+            return;
+        }
         let mut v = self.view.borrow_mut();
         if self.song.lines.is_empty() {
             let text = if self.note.is_empty() {
@@ -579,7 +592,7 @@ impl Lyrics {
             } else {
                 self.note
             };
-            p.text_center(Face::Ui, 15., r, text, pal.text);
+            super::gallery::note(p, r, pal, text);
             p.restore(clip);
             return;
         }
@@ -692,6 +705,9 @@ impl App {
         if !self.lyrics_at(x, y) {
             return false;
         }
+        if !self.look.show_lyrics {
+            return true;
+        }
         let l = &mut self.panes.lyrics;
         let v = l.view.get_mut();
         v.bar.cancel();
@@ -705,6 +721,14 @@ impl App {
     pub(super) fn lyric_press(&mut self, x: f32, y: f32) -> bool {
         if !self.lyrics_at(x, y) {
             return false;
+        }
+        if self.gallery_hit(x, y) {
+            self.panes.gallery.armed.press(());
+            self.dirty = true;
+            return true;
+        }
+        if !self.look.show_lyrics {
+            return true;
         }
         let l = &mut self.panes.lyrics;
         let now = self.moving.clock.now();

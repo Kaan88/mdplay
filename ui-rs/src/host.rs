@@ -120,6 +120,10 @@ unsafe extern "C" {
     fn mdp_host_mm_title(i: i32, buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_mm_build(menu: i32, view: i32, generation: *mut u32) -> i32;
     fn mdp_host_mm_build_all(view: i32, generation: *mut u32) -> i32;
+    fn mdp_host_original_request(kind: i32) -> i32;
+    fn mdp_host_original_take(id: i32, data: *mut u8, cap: i32) -> i32;
+    fn mdp_host_original_cancel(id: i32);
+    fn mdp_host_playing_path(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_art_request(item: i32, size: i32) -> i32;
     fn mdp_host_art_request_track(which: i32, size: i32) -> i32;
     fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
@@ -803,6 +807,37 @@ pub fn http_get(live: &AtomicBool, url: &str, limit: usize) -> Option<Vec<u8>> {
     };
     data.truncate(n.try_into().ok()?);
     Some(data)
+}
+pub fn playing_path() -> Option<String> {
+    read_cap(32768, |b, n| unsafe { mdp_host_playing_path(b, n) })
+}
+pub struct Original(i32);
+impl Original {
+    pub fn request(kind: ArtKind) -> Option<Self> {
+        let id = unsafe { mdp_host_original_request(kind as i32) };
+        if id > 0 { Some(Self(id)) } else { None }
+    }
+    pub fn take(&mut self) -> Option<Vec<u8>> {
+        let mut data = Vec::with_capacity(crate::art::MAX_BYTES);
+        // SAFETY: successful take initializes exactly n bytes within cap.
+        let n =
+            unsafe { mdp_host_original_take(self.0, data.as_mut_ptr(), data.capacity() as i32) };
+        if n == -2 {
+            return None;
+        }
+        if n > 0 && n as usize <= data.capacity() {
+            unsafe { data.set_len(n as usize) }
+        }
+        self.0 = 0;
+        Some(data)
+    }
+}
+impl Drop for Original {
+    fn drop(&mut self) {
+        if self.0 > 0 {
+            unsafe { mdp_host_original_cancel(self.0) }
+        }
+    }
 }
 pub fn offsets_get() -> String {
     read_cap(128 * 1024, |b, n| unsafe { mdp_host_offsets_get(b, n) }).unwrap_or_default()
@@ -1959,6 +1994,8 @@ pub mod fake {
         /// The playing track's picture bytes for `art_request_track` (the item playing in the
         /// active playlist answers from `art` when this is None).
         pub np_art: Option<Vec<u8>>,
+        pub originals: Vec<i32>,
+        pub playing_path: String,
         /// Every `art_request_track` made: (which, size, id).
         pub track_art_calls: Vec<(i32, i32, i32)>,
         /// The pictures of other kinds than the front (D-120), by kind: the playing track's,
@@ -2231,6 +2268,33 @@ pub mod fake {
     pub unsafe fn mdp_host_pb_state() -> i32 {
         with(|h| h.state)
     }
+    pub unsafe fn mdp_host_playing_path(buf: *mut c_char, cap: i32) -> i32 {
+        with(|h| put(&h.playing_path, buf, cap))
+    }
+    pub unsafe fn mdp_host_original_request(kind: i32) -> i32 {
+        with(|h| h.originals.push(kind));
+        kind + 1
+    }
+    pub unsafe fn mdp_host_original_take(id: i32, data: *mut u8, cap: i32) -> i32 {
+        with(|h| {
+            if h.art_pending {
+                return -2;
+            }
+            let Some(b) = (if id == 1 {
+                h.np_art.as_ref()
+            } else {
+                h.np_art_kinds.get(&(id - 1))
+            }) else {
+                return 0;
+            };
+            if b.len() > cap as usize {
+                return -4;
+            }
+            unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), data, b.len()) }
+            b.len() as i32
+        })
+    }
+    pub unsafe fn mdp_host_original_cancel(_: i32) {}
     pub unsafe fn mdp_host_offsets_get(buf: *mut c_char, cap: i32) -> i32 {
         with(|h| put(&h.offsets, buf, cap))
     }

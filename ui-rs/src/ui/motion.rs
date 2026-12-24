@@ -185,6 +185,7 @@ impl App {
             vis_next,
             self.seek_due,
             self.panes.lyrics.due,
+            self.panes.gallery.due,
             self.palette_next(),
             self.rename_next(),
             self.tag_next(),
@@ -272,6 +273,7 @@ impl App {
     pub fn frame_due(&mut self) {
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         self.seek_frame(now);
+        self.gallery_frame(now);
         if self
             .panes
             .lyrics

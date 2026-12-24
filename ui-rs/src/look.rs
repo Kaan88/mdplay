@@ -237,6 +237,8 @@ pub struct Look {
     /// offered through the SDK (D-210).
     pub hosted_panel_style: bool,
     pub lrclib: bool,
+    pub artwork: [bool; 3],
+    pub show_lyrics: bool,
     /// What minimize and close do, the icon, the title's script (D-110, D-113).
     pub window: WindowLook,
     /// The colour the Custom accent uses, kept while another accent is chosen.
@@ -285,6 +287,8 @@ impl Default for Look {
             status: StatusLook::default(),
             hosted_panel_style: true,
             lrclib: false,
+            artwork: [false; 3],
+            show_lyrics: true,
             window: WindowLook::default(),
             custom: theme::ACCENT,
             colours: Vec::new(),
@@ -395,6 +399,16 @@ impl Look {
             pairs.push(("status-format".into(), self.status.script.clone()));
         }
         // A preset must never opt another profile in.
+        if !file {
+            for (key, on) in ART_KEYS.iter().zip(self.artwork) {
+                if on {
+                    pairs.push(((*key).into(), "on".into()))
+                }
+            }
+            if !self.show_lyrics {
+                pairs.push(("show-lyrics".into(), "off".into()))
+            }
+        }
         if !file && self.lrclib {
             pairs.push(("lrclib".into(), "on".into()));
         }
@@ -491,6 +505,12 @@ impl Look {
                 }
             }
             "status-format" => self.status.set_script(value),
+            "show-lyrics" => self.show_lyrics = value != "off",
+            k if ART_KEYS.contains(&k) => {
+                if let Some(i) = ART_KEYS.iter().position(|&v| v == k) {
+                    self.artwork[i] = value == "on"
+                }
+            }
             "lrclib" => self.lrclib = value == "on",
             "hosted-controls" => match value {
                 "on" => self.hosted_panel_style = true,
@@ -556,6 +576,8 @@ impl Look {
         appearance::parse(&tidy, NAME)?;
         let mut look = Self::reset_for(current).read_text(&tidy);
         look.lrclib = current.lrclib;
+        look.artwork = current.artwork;
+        look.show_lyrics = current.show_lyrics;
         look.preset = presets::Reference::default();
         Some(look)
     }
@@ -565,6 +587,8 @@ impl Look {
             window: current.window.clone(),
             hosted_panel_style: current.hosted_panel_style,
             lrclib: current.lrclib,
+            artwork: current.artwork,
+            show_lyrics: current.show_lyrics,
             ..Self::default()
         };
         look.status.script.clone_from(&current.status.script);
@@ -780,6 +804,9 @@ impl Look {
             (ID_STATUS_SUMMARY, Value::Bool(b)) => self.status.show(STATUS_SUMMARY, *b),
             (ID_STATUS_MARKS, Value::Bool(b)) => self.status.show(STATUS_MARKS, *b),
             (ID_STATUS_FORMAT, Value::Text(t)) => self.status.set_script(t),
+            (ID_DEEZER..=ID_AUDIO_DB, Value::Bool(b)) => {
+                self.artwork[(id - ID_DEEZER) as usize] = *b
+            }
             (ID_LRCLIB, Value::Bool(b)) => self.lrclib = *b,
             (ID_HOSTED_PANEL_STYLE, Value::Bool(b)) => self.hosted_panel_style = *b,
             (ID_WINDOW_CLOSE, Value::Choice(i)) => {
@@ -1098,6 +1125,10 @@ pub(crate) const ID_VIS_FLOOR: u32 = 30;
 pub(crate) const ID_VIS_CEILING: u32 = 31;
 pub(crate) const ID_VIS_SPEC_FLOOR: u32 = 32;
 pub(crate) const ID_VIS_SPEC_CEILING: u32 = 33;
+const ART_KEYS: [&str; 3] = ["deezer", "musicbrainz", "theaudiodb"];
+pub(crate) const ID_DEEZER: u32 = 162;
+pub(crate) const ID_MUSICBRAINZ: u32 = 163;
+pub(crate) const ID_AUDIO_DB: u32 = 164;
 pub(crate) const ID_LRCLIB: u32 = 161;
 pub(crate) const ID_HOSTED_PANEL_STYLE: u32 = 160;
 // The Window section's (D-110, D-113): numbered apart, so other rows added meanwhile keep theirs.
@@ -1387,6 +1418,12 @@ pub(crate) fn form_rows(look: &Look) -> Vec<Row> {
         .help("Empty: the window title."),
         Row::toggle(ID_LRCLIB, "Look up lyrics online (LRCLIB)", look.lrclib)
             .help("Send artist, title, album and duration when local lyrics are missing."),
+        Row::toggle(ID_DEEZER, "Artwork from Deezer", look.artwork[0])
+            .help("Send artist and album for covers and artist pictures."),
+        Row::toggle(ID_MUSICBRAINZ, "Artwork from MusicBrainz", look.artwork[1])
+            .help("Send artist and album for the Cover Art Archive."),
+        Row::toggle(ID_AUDIO_DB, "Artwork from TheAudioDB", look.artwork[2])
+            .help("Send artist and album for covers and artist pictures."),
         Row::toggle(
             ID_HOSTED_PANEL_STYLE,
             "Match hosted panels",
