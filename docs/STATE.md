@@ -1,6 +1,6 @@
 # State
 
-The last release is 1.1.0. The optional Artwork and lyrics slot keeps its `lyrics`
+The last release is 1.2.0. The optional Artwork and lyrics slot keeps its `lyrics`
 layout id. Local art, the profile lyrics folder and tags work without online services.
 Look > Advanced has independent opt-ins for LRCLIB, Deezer, MusicBrainz and TheAudioDB.
 The pane remembers overlay visibility. It offers synchronized text, manual choices,
@@ -143,6 +143,6 @@ WebView2, dragging between programs, memory and idle CPU.
   open.
 - Check the returned effect for mdplay's object in Default UI and for Explorer on Shift-move. Also
   check actual OLE cursor feedback, handback and Escape.
-- Check public service replies, linked biographies and smaller pane widths.
-  Verify command paths, love flags and rating updates with the real components.
+- Check the token's top lists with a real token, and smaller pane widths. Service replies, linked
+  biographies, Love and Rating ran live with foo_scrobbler 2.1.8 and Playback Statistics.
 - Locked playlists and native playlist dialogs retain the gaps in D-080 to D-088.

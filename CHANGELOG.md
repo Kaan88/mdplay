@@ -11,42 +11,44 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ## Unreleased
 
+## 1.2.0 - 2026-12-24
+
+Lyrics, online artwork, ListenBrainz, ratings and a column editor. Every online source is off until
+you turn it on in Look > Advanced, and with all of them off mdplay sends nothing.
+
 ### Added
 
-- Add ListenBrainz in Edit layout for public listening history, rankings and the
-  playing track. Top tracks and albums in Playing require a
-  ListenBrainz token, stored encrypted for the Windows user.
-  Online access and linked Wikipedia biographies
-  each require opt-in. Playing can use foo_scrobbler's Love and Unlove commands.
-- Edit playlist columns from the header or layout menu. Add custom title formats,
-  reorder or hide columns, and choose fixed widths or shares of the remaining space.
-  Confirm changes on close. The optional Rating column uses Playback Statistics.
+- Artwork and lyrics, a pane for Edit layout. It shows the cover at full brightness, or dimmed behind
+  the lyrics, with a slideshow you can pause or step through. The front cover can be saved to the
+  album folder. Online pictures come from Deezer, MusicBrainz with the Cover Art Archive, and
+  TheAudioDB, each with its own switch.
+- Synced and plain lyrics from the profile's lyrics folder, the track's tags or LRCLIB. Click a line
+  to seek, adjust the timing per track, scroll by hand, choose another version and save it.
+- ListenBrainz, a pane for Edit layout: a public user's recent listens and rankings, and the playing
+  artist with an optional Wikipedia biography. The artist's top tracks and albums need your own
+  ListenBrainz token, which is stored encrypted for your Windows user.
+- Love and Unlove for the playing track with foo_scrobbler. Turn on its own "Love" and "Unlove"
+  option first.
+- A column editor, from the playlist's header or layout menu: custom title formats, order, visibility
+  and widths. The optional Rating column rates a track with a click and needs Playback Statistics.
 
-- Artwork and lyrics shares one pane. View full-brightness covers, dim them behind
-  lyrics, pause or step through the slideshow and explicitly save the original picture.
-  Deezer, MusicBrainz with the Cover Art Archive and TheAudioDB each require opt-in.
-- Synced and plain text from the profile's lyrics folder or track tags.
-  Click a line to seek, adjust timing per track or scroll by hand over the softened cover.
-- Optional LRCLIB lookup in Look > Advanced, off by default. Search for other versions
-  and save a chosen copy to the lyrics folder from the pane menu.
+### Changed
+
+- mdplay submits no listens itself. Use foo_scrobbler for that.
 
 ### Fixed
 
-- F2 skips remapped custom fields and releases tracks on quit. Delete followed by Enter
-  clears mixed values. Header drags respect the visible column limit.
-- Grouping failures reach the view. Larger playlist views and Look presets round-trip.
-  Visualizer range warnings include small overruns.
-- The tap can reuse space during format growth. Tray icon attempts share one timeout.
-  Art lookup excludes WebDAV and archives on remote transports.
-- Capture loss and rejected drops clear their markers. A row drag keeps one data object
-  across handbacks and honours accepted drops even if the window is closing.
-- Find saved lyrics with Windows filename substitutions and keep the view through
-  unrelated track updates. Save only the chosen front cover. Recover from busy
-  MusicBrainz replies, failed artwork requests and interrupted writes.
-
-- Focus rechecks preserve scrolling and manual lyrics choices. Lookups have independent
-  cancellation, stable timing keys and a separate failure message.
 - Show backdrop is no longer greyed, or offered in vain, on a tab that is not in front.
+- F2 skips remapped custom fields and releases tracks on quit. Delete followed by Enter clears mixed
+  values. Header drags respect the visible column limit.
+- Grouping failures reach the view. Larger playlist views and Look presets are kept whole. Visualizer
+  range warnings include small overruns.
+- The visualizer reuses its space when the audio format grows. Attempts to add the tray icon share one
+  timeout. Cover lookup leaves out WebDAV and archives on remote servers.
+- A lost mouse press or a rejected drop clears its marker. Dropping rows on another program is
+  honoured even if the window is closing.
+
+Not yet checked under Wine or on a screen at 150% scaling.
 
 ## 1.1.0 - 2026-12-23
 
