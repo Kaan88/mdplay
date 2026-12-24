@@ -1068,6 +1068,13 @@ impl Playlist {
                 .iter()
                 .map(|s| self.scripts.iter().position(|o| o == s))
                 .collect();
+            // Duplicate scripts are legal. A cached cell can only be moved once.
+            let from = from.filter(|indices| {
+                !indices
+                    .iter()
+                    .enumerate()
+                    .any(|(i, k)| indices[..i].contains(k))
+            });
             match from {
                 Some(from) => {
                     for cells in self.text.values_mut() {
@@ -1087,11 +1094,13 @@ impl Playlist {
             }
             self.scripts = scripts;
         }
-        let sorted_id = self
-            .sorted
-            .and_then(|(k, d)| self.cols.get(k).map(|c| (c.id.clone(), d)));
-        self.sorted =
-            sorted_id.and_then(|(id, d)| cols.iter().position(|c| c.id == id).map(|k| (k, d)));
+        // Reordering preserves the arrow, changing its sort expression does not.
+        self.sorted = self.sorted.and_then(|(k, d)| {
+            let old = self.cols.get(k)?;
+            cols.iter()
+                .position(|c| c.id == old.id && c.sort_script() == old.sort_script())
+                .map(|i| (i, d))
+        });
         self.cols = cols;
         // The cover column's room depends on the columns' least width.
         self.groups_stale = true;
@@ -2295,6 +2304,28 @@ impl Playlist {
         if let Some(cells) = self.text.get(&i) {
             let texts = self.cols.iter().zip(spans).filter(|(c, _)| c.has_script());
             for ((col, &(sx, sw)), cell) in texts.zip(cells) {
+                if col.is_rating() && sw > 0. {
+                    let value = cell.s.trim().parse::<u8>().unwrap_or(0).min(5);
+                    let step = sw / 5.;
+                    let d = (step - 3.).clamp(1., 10.);
+                    let old = p.clip(Rect::new(sx, row.y, sw, row.h));
+                    for k in 0..5 {
+                        let dot = Rect::new(
+                            sx + (k as f32 + 0.5) * step - d / 2.,
+                            row.cy() - d / 2.,
+                            d,
+                            d,
+                        );
+                        p.rbox_a(
+                            dot,
+                            d / 2.,
+                            if k < value { pal.accent } else { pal.muted },
+                            if k < value { 1. } else { 0.35 },
+                        );
+                    }
+                    p.restore(old);
+                    continue;
+                }
                 if sw <= 0.0 || cell.s.is_empty() {
                     continue;
                 }

@@ -1,6 +1,6 @@
 [package]
 name = "mdplay-ui"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 publish = false
 
@@ -12,6 +12,7 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
+serde_json = "=1.0.157"
 mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "0c39faaa06efab1d620fba6bc70399148600c7bd" }
 mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "0c39faaa06efab1d620fba6bc70399148600c7bd" }
 # The backdrop setting's type (L7); already in the lock as mdshared-ui's own dependency.
@@ -21,6 +22,7 @@ mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "0c
 zune-jpeg = "=0.5.17"
 windows-sys = { version = "=0.101.0", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     # The file drag's data object and its medium (D-051).

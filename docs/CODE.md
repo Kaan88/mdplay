@@ -33,6 +33,7 @@ The component's DLL goes to `component\build\Release\x64\foo_ui_mdplay.dll`.
 | Rust | 1.99.1, `x86_64-pc-windows-msvc` (`README.md`, and `RUST_TOOLCHAIN` in `.github/workflows/ci.yml`). There is no `rust-toolchain` file: the installed toolchain is used, and this checkout has 1.99.1. |
 | Rust edition | 2024 (`ui-rs/Cargo.toml`). |
 | markdown-shared-rs | `mdshared-text`, `mdshared-ui` and `mdshared-app` at `0c39faaa06efab1d620fba6bc70399148600c7bd` in both workspaces. mdplay opts out of the default DirectWrite glyph rasteriser (D-151). The tray and Look form opt-ins are in D-152, D-153 and D-255. |
+| serde_json | `ui-rs` pins `=1.0.157` for LRCLIB records. See D-272 for the cost and transport. |
 | windows-sys | `ui-rs` uses `0.101.0` (D-260). The OLE file-drop bridge enables `Win32_System_Com_StructuredStorage` for its existing medium type and release function. `mockup/` and the toolkit still use `0.59`. |
 | Rust target settings | `ui-rs/.cargo/config.toml`: target `x86_64-pc-windows-msvc`; `rustflags = ["-C", "target-feature=+crt-static", "--cfg", "windows_raw_dylib"]` — the static CRT to match `/MT` on the C++ side, and raw-dylib so the MSVC link needs no import library directory. |
 | Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (D-007: the component must not abort foobar2000). |
@@ -76,7 +77,21 @@ cargo test --release --workspace --no-fail-fast
 
 The tests need no foobar2000 and no window: `host.rs` has a fake of the shim, `ui.rs` has no Win32
 calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs`, `ctxmenu.rs`, `art.rs` and `layout/edit.rs`, `dock.rs` and `history.rs`
-are pure. There are 1,561. The lists below say what the main files cover; they are not complete.
+are pure. The Lyrics tests use invented text, temporary files and an HTTP fake restricted to
+IPv4 loopback. Run them with `cargo test --release lyrics`. The fake implements the GET ABI,
+so these tests exercise URL construction and reply handling independently of the SDK client.
+Use `cargo test --release artwork` for service, size, cache, matching and file
+tests and `cargo test --release gallery` for pane and deadline tests. The service tests
+route requests to a loopback server. The native admission and cancel checks live in
+`component/src/pure_test.cpp`. The lists below cover the main files.
+
+`cargo test --release listening` covers the profile, artist and biography workers,
+loopback HTTP, cancellation and consent. `ui/listening.rs` handles the pane and
+`listening.rs` handles the replies. Use `cargo test --release columnedit` for the
+form and `cargo test --release rating` for row input and persistence. The fake in
+`host.rs` supplies the extension bits, compiler and action recorder. The SDK-free
+shim tests exercise full command paths. Manually check installed and missing
+components, English menu paths and actual field updates in a Windows testbed.
 
 `ui-rs/src/ui/tests.rs` covers the volume curve and its wheel, seek math and
 drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag` (a cancelled
@@ -223,7 +238,26 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-There are 331 states. `NAMES` is the full list; the main ones are described here, the first of them:
+There are 431 states. The 66 `listening-*` shots pair normal and light 150%
+renderings. They cover disabled, missing user, unknown, offline, empty and loading
+notes, Profile rankings and recent listens, Playing with and without biographies,
+Love and Unlove, settings, all six rating values, both editor pages and validation
+errors, a changed draft on close, local playback details, rejected access
+and a refused Love.
+They use invented content and no live requests.
+
+`playlist-tag-clear` and its light 150% counterpart show the
+confirmation before clearing mixed values. `playlist-view-limit` and
+`look-dialog-preset-limit` show the two size warnings.
+The SDK-free checks exercise a format increase with under one packet left below the
+64 MiB PCM cap, archive wrappers, grouping notifications and drag index adjustment.
+The Rust window tests simulate lost capture and close during a target's drop.
+The 16 `artwork-*` pictures include the disabled save command
+on a back cover in both themes.
+Bright, dim, missing lyrics, button hover, menu, replace and switches each have a
+light 150% counterpart. The `lyrics-*` shots include timed and plain text, empty and
+searching panes, both themes, the commands, alternative versions and the Look switch.
+`NAMES` is the full list. The other shots include
 `stopped`, `playing`, `seek-drag`,
 `volume-drag`, `paused`, `order-open`, `menu-open`, `status-override`, `narrow`, `scale-150`,
 `long-title-hour`, `layout-default`, `layout-splitter-hover`, `layout-splitter-hover-h`,
@@ -579,6 +613,50 @@ on `test-wavs.ps1`): with 2 s ones the seek bar crosses its width every 2 s and 
 every 2 s, which is not what playing costs. The first `pl_count` of a start loads the playlist's
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
+
+### The 1.2.0 panes
+
+One silent track in a testbed on a never-shown desktop, 1100 by 700, every online source on, on a
+PC busy with other work. The base has only the playlist. The other two add the ListenBrainz pane
+and the Artwork and lyrics pane, with lyrics hidden or shown. CPU is process time over 30 seconds
+at `55fd4ce`, in two runs each with two playing samples.
+
+| | Playlist only | Artwork | Lyrics over artwork |
+|---|---|---|---|
+| CPU stopped, ms | 0-16 | 0-16 | 0-31 |
+| CPU playing, ms | 156-422 | 234-516 | 500-813 |
+| CPU paused, ms | 31-47 | 0-31 | 16-31 |
+| CPU playing minimized, ms | 63-359 | 109-125 | 63-78 |
+| Private MiB playing | 22-23 | 30-31 | 30-31, or 95 with new downloads |
+
+Each downloaded picture kept its 16 MiB receive buffer. With an empty picture cache, private memory
+after 80 seconds of playback was 94-111 MiB in three runs. With replies copied to their own size it
+was 31 MiB in two runs, as with a filled cache. A sample during a download can show 16 MiB more.
+Startup and first-frame time were not measured again.
+
+### Lyrics against eda0f62
+
+Windows x64, installed Rust 1.100, default layout, 24 silent items, one three-start
+`vs-dui.ps1` run per build with `-CheckFirstFrame` and 15 seconds per state.
+The host measurements predate the final changes to Save, clipping and caching a manual
+choice. The layout had no Lyrics slot. Paint times come from the final shots.
+
+| Measure | Before | With Lyrics available |
+|---|---:|---:|
+| First frame, full (ms) | 19.70 / 30.76 / 28.31 | 20.98 / 18.36 / 28.80 |
+| Window (ms) | 34 / 60 / 46 | 35 / 40 / 38 |
+| Default UI window (ms) | 128 / 74 / 90 | 156 / 83 / 63 |
+| Private MiB over Default UI, stopped / playing / paused | 4.9 / 8.3 / 8.1 | 4.9 / 7.7 / 7.5 |
+| Warm paint (ms), stopped / playing / scale-150 | 1.16 / 0.87 / 3.25 | 0.84 / 0.84 / 2.28 |
+
+`measure.ps1 -Seconds 60` in the five states above gave 0 / 469 / 31 / 438 / 0 ms
+before and 0 / 672 / 16 / 406 / 0 ms after. These are whole-process times, including
+playback. A separate paused minute with local synced lyrics visible used 15.6 ms and
+22.7 MiB private. These samples cannot isolate the UI's CPU or establish zero cost.
+A separate 25-second run per state in the Lyrics layout, with synced tags every
+five seconds, gave 0 / 703 / 0 / 172 / 0 ms. Its silent track was one minute long
+and the playlist had one item, so the playing cost is not directly comparable.
+Warm paints of the 11 Lyrics shots ranged from 0.92 to 7.13 ms.
 
 ### The Look redesign against main at 28eacc9
 

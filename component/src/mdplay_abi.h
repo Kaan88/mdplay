@@ -1,7 +1,7 @@
 #pragma once
 // The C ABI between the C++ shim (this component) and the Rust UI staticlib (ui-rs/).
 // Strings are UTF-8, NUL-terminated. Every function is called on foobar2000's main thread only,
-// except mdp_ui_art_decode, which the shim calls on its art worker (see its comment).
+// except the worker calls below and mdp_ui_art_decode, which the shim calls on its art worker (see its comment).
 // Functions that fill a buffer return the number of bytes written (excluding the NUL) or -1.
 #include <stddef.h>
 #include <stdint.h>
@@ -28,7 +28,32 @@ void    mdp_ui_show_now_playing(void);                      // the playing playl
 int32_t mdp_ui_art_decode(const uint8_t* bytes, size_t len, int32_t size,
                           uint8_t* out, size_t cap, int32_t* w, int32_t* h);
 
+// On success, invokes mdp_ui_work once on a core-managed worker, then posts EV_LYRICS.
+int32_t mdp_host_start_work(void* job);
+void mdp_ui_work(void* job);
+// Worker only. GET returns byte count or -1. The shim owns the 10 second deadline.
+int32_t mdp_host_http_get(const void* token, const char* url, const char* agent, uint8_t* data, int32_t cap, int32_t* status_rate);
+// Optional status_rate[4] receives HTTP status, remaining, reset-in and retry-after seconds.
+// Worker only. List 0 = recordings, 1 = release groups. No caller-supplied URL.
+int32_t mdp_host_popularity(const void* token, const char* agent, const char* artist, int32_t list,
+    const uint8_t* secret, int32_t length, uint8_t* data, int32_t cap, int32_t* status_rate);
+// Component bits 1 = Playback Statistics, 2 = Scrobbler. Commands 0..5 rate one row,
+// 6 and 7 love or unlove the playing handle. No selection changes.
+int32_t mdp_host_extensions(void);
+int32_t mdp_host_track_command(int32_t row, int32_t command);
+int32_t mdp_host_tf_valid(const char* script);
+int32_t mdp_ui_http_live(const void* token); // borrowed only during GET
+void mdp_host_http_cancel(const void* token); // main thread
+int32_t mdp_host_offsets_get(char* buf, int32_t cap);
+void mdp_host_offsets_set(const char* text);
+// The ListenBrainz token, kept encrypted for the Windows user. get: 0 when there is none or it
+// cannot be read here. set: "" forgets it; 0 when it could not be encrypted, and none is kept.
+int32_t mdp_host_token_get(char* buf, int32_t cap);
+int32_t mdp_host_token_set(const char* text);
+
 enum mdp_event {
+    MDP_EV_LYRICS = 19, // worker completed
+    MDP_EV_READY = 20, // main loop after init
     MDP_EV_NEW_TRACK = 1,
     MDP_EV_STOP      = 2,   // value: stop reason (0 user, 1 eof, 2 starting another)
     MDP_EV_PAUSE     = 3,   // value: 1 paused, 0 resumed
@@ -198,6 +223,8 @@ int32_t mdp_host_pl_copy(int32_t cut);
 // window offers Move only for an explicit Shift-drag (D-205). The items and their places are kept
 // for the move. 1 begun; 0 nothing selected (or no active playlist); -2 a foobar2000 error.
 int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects);
+// A Shift-held release before the target's Drop, while the captured rows are still held.
+void mdp_host_pl_drag_released(void);
 // The drag begun by mdp_host_pl_drag_begin ended; `moved` != 0 when its target moved the items
 // (DROPEFFECT_MOVE). If the source playlist still has the same rows at their original positions,
 // removes the entire captured selection with one undo step. Forgets the drag either way.
@@ -521,6 +548,13 @@ int32_t mdp_host_art_request(int32_t item, int32_t size);
 // of range.
 enum mdp_art_track { MDP_ART_PLAYING = 0, MDP_ART_FOCUS = 1 };
 int32_t mdp_host_art_request_track(int32_t which, int32_t size);
+// One exact kind for Artwork. Take returns original byte count, 0 missing,
+// -2 pending, or another negative code for a lost or failed request.
+int32_t mdp_host_original_request(int32_t kind);
+// A null buffer with cap zero consumes only terminal errors and misses. Positive size is retained for copying.
+int32_t mdp_host_original_take(int32_t id, uint8_t* data, int32_t cap);
+void mdp_host_original_cancel(int32_t id);
+int32_t mdp_host_playing_path(char* buf, int32_t cap);
 
 // ---- the kinds of picture, and foobar2000's own viewer (D-120) ----
 // A track's pictures by kind, in the order a click on the Album art pane cycles through them.

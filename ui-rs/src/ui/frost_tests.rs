@@ -1583,3 +1583,37 @@ fn an_element_whose_window_takes_no_alpha_stays_on_an_opaque_pane() {
     let item = backdrop_item(&a, &dui::slot_id(MINIBAR));
     assert_eq!(item, Some((true, true)));
 }
+
+#[test]
+fn show_backdrop_on_a_tab_behind_another_is_as_it_will_be_in_front() {
+    let slot = dui::slot_id(MINIBAR);
+    for (beside, panes, playlist, enabled) in [
+        ("album-art", 0, 0, true),
+        ("playlist", 0, 35, true),
+        ("playlist", 35, 0, false),
+        ("console", 35, 0, true),
+        ("console", 0, 35, false),
+    ] {
+        let mut a = with_minibar(|l| {
+            l.backdrop = Backdrop::Acrylic;
+            l.reach = Reach::Window;
+            l.pane_frost = panes;
+            l.playlist_frost = playlist;
+        });
+        // The element beside `beside` in the first tab, the second in front.
+        let text = format!(
+            "(mdplay-layout 3 (tabs 1 (split h 0.5 100 0.5 100 (slot {slot}) (slot {beside})) \
+             (slot spectrum)))"
+        );
+        a.set_layout(Layout::parse(&text).expect("the layout reads"));
+        settle(&mut a);
+        let what = format!("beside {beside}, {panes} {playlist}");
+        assert!(a.glass.is_empty(), "{what}: behind");
+        assert_eq!(backdrop_item(&a, &slot), Some((enabled, true)), "{what}");
+        assert!(a.lay.set_active(&[], 0));
+        a.dirty = true;
+        settle(&mut a);
+        assert_eq!(a.glass.len(), usize::from(enabled), "{what}: in front");
+        assert_eq!(backdrop_item(&a, &slot), Some((enabled, true)), "{what}");
+    }
+}

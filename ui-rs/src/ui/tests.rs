@@ -2910,6 +2910,7 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
             // The playlist's own choice (D-058).
             "Group by",
             "Hide tabs with one playlist",
+            "Edit columns…",
             "Album art column",
             "Undo",
             "Redo",
@@ -2924,7 +2925,16 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
         }
         _ => panic!("a submenu"),
     };
-    assert_eq!(free("Split right"), ["Properties", "Playlists", "Empty"]);
+    assert_eq!(
+        free("Split right"),
+        [
+            "Properties",
+            "Playlists",
+            "Artwork and lyrics",
+            "ListenBrainz",
+            "Empty"
+        ]
+    );
     assert!(node("Split right").enabled && node("Cut").enabled && node("Remove").enabled);
     assert!(!node("Paste").enabled, "an empty clipboard");
     assert!(
@@ -2941,6 +2951,8 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
     let mut all = Layout::default_layout();
     assert!(all.insert("playlist", "properties", Place::Tab));
     assert!(all.insert("playlist", "playlists", Place::Tab));
+    assert!(all.insert("playlist", "lyrics", Place::Tab));
+    assert!(all.insert("playlist", "listenbrainz", Place::Tab));
     assert_eq!(all.free_elements(), ["empty"]);
     b.set_layout(all);
     let level = b.build_edit_menu("playlist");
@@ -8296,4 +8308,43 @@ fn selection_events_tint_a_collapsed_header_and_delete_removes_its_hidden_track(
     apply(&mut a);
     assert!(!fake::with(|h| h.pl.contains(&removed)));
     assert_eq!(a.playlist.count(), 11);
+}
+
+#[test]
+fn stored_columns_round_trip_through_the_host_at_the_boundary() {
+    use crate::playlist::columns::{Columns, MAX_TEXT};
+    fake::reset();
+    let mut cols = Columns::default();
+    cols.set_width("track", 119.);
+    for size in MAX_TEXT - 4..=MAX_TEXT {
+        let mut text = cols.to_text();
+        text.push_str(&"\n".repeat(size - text.len()));
+        host::columns_set(&text);
+        assert_eq!(host::columns_get(), text);
+        assert_eq!(Columns::parse(&host::columns_get()), cols);
+    }
+}
+
+#[test]
+fn view_over_eight_kib_preserves_its_grouping() {
+    use crate::playlist::view::{Grouping, View};
+    fake::reset();
+    for size in [8191, 8192, 8193, 16384] {
+        let mut text = String::from("mdplay-view 1\ngroup album\n");
+        text.push_str(&"\n".repeat(size - text.len()));
+        host::view_set(&text);
+        assert_eq!(View::parse(&host::view_get()).grouping, Grouping::Album);
+    }
+}
+
+#[test]
+fn a_view_too_large_to_load_cannot_be_overwritten_by_a_toggle() {
+    fake::reset();
+    let text = "x".repeat(crate::playlist::view::MAX_TEXT + 1);
+    host::view_set(&text);
+    let mut a = App::new(1., 900, 600);
+    a.view.set_hide_single_tab(false);
+    a.save_view();
+    assert_eq!(host::view_get(), text);
+    assert!(a.status_text().contains("64 KiB"));
 }

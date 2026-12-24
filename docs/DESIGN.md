@@ -121,12 +121,15 @@ three answer otherwise:
 is formatted (static info, no playlist or playback fields), so a header reads as its key. Events
 from the shim are `MDP_EV_NEW_TRACK` (1), `MDP_EV_STOP` (2), `MDP_EV_PAUSE` (3), `MDP_EV_SEEK` (4),
 `MDP_EV_TIME` (5), `MDP_EV_VOLUME` (6), `MDP_EV_ORDER` (7), `MDP_EV_PLAYLIST` (8), `MDP_EV_SELECTION`
-(9), `MDP_EV_GROUPS` (10), `MDP_EV_ART` (11), `MDP_EV_PLAYLISTS` (12), `MDP_EV_DUI_ACTIVATE` (13) and
-`MDP_EV_TRACK_INFO` (14, the playing item's own info or stream title, which is no new track);
+(9), `MDP_EV_GROUPS` (10), `MDP_EV_ART` (11), `MDP_EV_PLAYLISTS` (12), `MDP_EV_DUI_ACTIVATE` (13),
+`MDP_EV_TRACK_INFO` (14, the playing item's own info or stream title), `MDP_EV_STATUS_TOTAL` (15),
+`MDP_EV_STATUS_FLAGS` (16), `MDP_EV_QUEUE` (17), `MDP_EV_DRAG_ORIGIN` (18), `MDP_EV_LYRICS` (19)
+and `MDP_EV_READY` (20).
 `MDP_EV_GROUPS` is raised from an `fb2k::inMainThread` callback, never inside another `mdp_host_*`
 call. `playlist/tests.rs` reads `mdplay_abi.h` with `include_str!` and fails if its event numbers
 and its two limits differ from `host.rs`'s constants.
-Everything is called on the main thread only.
+The main thread owns the UI and SDK snapshots. Workers handle art decoding and the jobs
+and HTTP calls described under Lyrics.
 
 When the ABI changes, change the header, the C++ side, `host.rs` and the fake in `host.rs`
 together; the fake is why a missed function fails to compile under test.
@@ -254,7 +257,7 @@ prototype.
 
 - **Saved** as one text in its own `cfg_string` (`mdp_host_look_get` / `mdp_host_look_set`, like
   the layout's): a header line `mdplay-look 1`, then `key value` lines (the toolkit's
-  `appearance::to_text` / `parse`). Read once when the window is made, at most 4 KiB; a key it
+  `appearance::to_text` / `parse`). Read at startup, up to 64 KiB with a 4 KiB first read; a key it
   does not know is kept and written back, a value out of reason keeps the default, and no input
   can panic it. Written on every change in the dialog, nothing else.
 - **Schemes:** Dark is mdplay's own palette (`theme::palette()`); Light, Warm and Cool are the
@@ -367,16 +370,16 @@ prototype.
 - **Presets** (D-252 and D-253). The Theme page's Preset dropdown and Save as… share an action
   row. The host supplies its native profile path. The dialog reads at most 48 names from
   `mdplay/looks` on opening and opening the dropdown. It reads the file only on selection,
-  with the existing 4 KiB cap and `mdplay-look` header. The app saves the applied look and its
+  with a 16 KiB cap and `mdplay-look` header. The app saves the applied look and its
   source and signature, then updates the current page's rows. A missing source shows Custom.
   Only known appearance keys affect the modified label. The preset keeps any omitted
-  behaviour key. Save as… writes all behaviour keys and sets
+  behaviour key. Save as… omits online consent, writes the other behaviour keys and sets
   the saved file as current. The two native file chooser calls run outside the app's borrow.
   The red error below Preset is also written to the console.
 - **Reset and Undo** (D-253 and D-254). The left footer applies Default or restores the
   last look replaced by Reset or a preset choice. The next edit, a successful Save as…,
   or closing the dialog discards the snapshot.
-  Reset keeps the six behaviour keys and the layout. The same apply path refreshes the
+  Reset keeps the behaviour settings, online consent and layout. The same apply path refreshes the
   toolbar, art, visualizer, status, title and hosted appearance as needed.
 - **Preset colours.** `colour.<name>` keys (`look::COLOURS`) are kept in `Look::colours`, in that order, and put over
   the scheme's palette by `Look::coloured` before the accent and again after it (which rewrites
@@ -922,8 +925,10 @@ no display row for F2. Stock Title and Track no edit `title` and
 `tracknumber` respectively. The shim captures foobar2000 track handles and reads raw metadata
 from the focused track, or from the selection when it includes the focus. The shared
 `FieldInput` handles caret and selection gestures, keys,
-clipboard, the edit menu and its deadlines. Mixed values show a placeholder. Only a changed
-draft submitted with Enter queues a write. Escape, a press outside, focus loss, and a structural
+clipboard, the edit menu and its deadlines. Remapped names in custom scripts have no raw edit target.
+Delete on the empty mixed-value placeholder arms removal and shows “Clear on Enter”.
+Only that explicit choice or a changed draft submitted with Enter queues a write.
+Both window teardown and shim quit release captured handles. Escape, a press outside, focus loss, and a structural
 playlist or selection change release the captured handles. Reloading also ends the edit if its
 row becomes folded or leaves the viewport. The editor shows the distinct handle
 count for a batch (D-187, D-189). The shim checks the local path at open and submit (D-189).
@@ -932,6 +937,12 @@ Other fields can be edited here when every target holds at most one value (D-188
 A field-only filter goes to `metadb_io_v2::update_info_async`.
 Foobar2000 handles current file permissions and writes on its updater thread, then reports
 the resulting metadata event to the playlist.
+
+**Playlist boundaries** (D-276). Header moves rotate the drawn columns and leave excess
+text scripts behind the first sixteen. Columns and view text have separate 64 KiB
+limits. A view longer than the initial 8 KiB read gets a second read. Beyond the limit,
+the app warns and leaves the stored view intact. A completed current group build sends
+the same event on success or failure. A stale generation sends none.
 
 **Groups** (D-059, D-060, D-190 to D-193). The column header and layout menus share
 the Group by choices. Artist / album is the default. Artist, then album has one
@@ -1076,7 +1087,19 @@ Playlist metadata, focus and retryable art failures have separate bits. `sync_wi
 through `deliver_latched`, playlist first, each once; still borrowed, they stay latched for the next
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
-Column resizing and the stored column editor remain future work.
+Header dragging and the column form share the v1 model (D-180, D-181, D-279).
+The draft owns its widths as text until Apply. It validates the whole model, including
+title and sort expressions via the SDK compiler, and checks a serialization round trip.
+An error selects its column and page. Escape, Close and outside clicks ask before
+dropping a changed draft. Reset keeps unknown settings. Changing a sort
+expression clears the old arrow. A repeated expression may need a fresh row load.
+
+Rating occupies a text cell in the existing batched row call. Paint and hit testing
+divide the same span into five. A release over the armed value queues a command for
+one item. A playlist change, focus loss or capture loss cancels the press. Double
+clicking a rating cannot play a row. The shim enumerates component filenames when
+needed and builds the full context tree only for the explicit command. It checks the
+complete enabled path and rejects ambiguity, truncation or absence.
 
 **Editing** (D-085 to D-088; `ui/pledit.rs`, the shim's `mdp_host_pl_select_mod`, `_remove`,
 `_copy`, `_can_paste`, `_paste`, `_undo`, `_queue`). *Keys:* win.rs sends a key `key_down` first
@@ -1177,14 +1200,15 @@ default offer is Copy. Holding Shift at the handoff adds Move if the source allo
 Releasing Shift cancels a Move-capable drag because OLE's offered effects are fixed. Removing
 the captured rows requires a Shift-held release and a successful, unambiguous Move. The shim
 rechecks the source playlist by GUID, the positions and handles of all captured rows, and the
-lock. A structural edit to the origin invalidates the snapshot and signals the OLE driver,
+lock. During an accepted Shift release one exact insertion of the payload into the source
+can shift those indices (D-277). Any other structural edit invalidates the snapshot and signals the driver,
 even if an identical duplicate remains at an old index or another playlist is now active.
 
 During OLE's main-thread message loop, mdplay leaves the Rust app unborrowed. The source's
 callbacks and the modal driver catch panics. The modal scope owns cleanup of the source,
-the borrowed host data object and the held press. Escape, a refused drop and errors end the
-press without a playlist edit. `WM_CLOSE` cancels and is reposted after the drag objects are
-released. `WM_NCDESTROY` proceeds and discards a pending close, while the driver's OLE reference
+the held press and the host data object. A held handback transfers the payload to the row
+drag for reuse. Escape and close can cancel until release. Once the target has accepted a
+drop its reported effect stands. Close is reposted after cleanup. `WM_NCDESTROY` proceeds and discards a pending close, while the driver's OLE reference
 keeps COM initialized until cleanup. Deactivation leaves the drag running. A selection change
 keeps the captured payload and clears the local handback, which would use the new selection.
 A handback over mdplay uses the point from the source and restores capture only if the drag
@@ -1510,6 +1534,108 @@ adds, before Undo, "Album art shows" on that pane and "Album art column" (Hidden
 88, Large 128, radio dots) on the playlist's, after its "Group by" (D-059). Both write the look and
 save it (`pane_command`). A pane hidden from ☰ Panes (D-071) is hidden like one behind another
 tab: its track is marked stale and read when it shows again.
+
+## ListenBrainz
+
+The optional `listenbrainz` element has no default slot. After `MDP_EV_READY`, a
+visible Profile uses the public user's count and either recent listens or one
+ranking and range. Playing keeps the title and album locally. For online details
+use the first valid tagged ID or a unique exact artist name. Resolve ties with
+matching release or recording credits. A separate opt-in allows
+a linked English Wikipedia introduction. User names stay local to the profile
+settings and go to ListenBrainz only for Profile. A Look in progress defers requests.
+
+`ui/listening.rs` owns the active request and scroll position. Visibility, tab,
+view and track changes retire obsolete work. A worker posts the existing completion
+event. No timer polls the service. Refresh bypasses public cache reads.
+`listening.rs` bounds JSON at 1 MiB and uses the shared admission gate. MusicBrainz
+requests share the artwork clock. The HTTP shim's optional four integers report
+status, remaining requests, reset delay and Retry-After. A long wait leaves the
+deadline in place and returns unavailable. Normal replies last 15 minutes, explicit
+misses one day, with an 8 MiB limit under `%TEMP%\mdplay\listenbrainz`.
+
+D-281 limits the exception to the two artist lists. The masked token is
+stored through DPAPI for the Windows user and read when first needed (D-282). The
+worker passes a validated artist ID and list index to the shim. WinHTTP connects to a
+fixed HTTPS host with redirects disabled. An abort closes the request, which ends a
+blocked call.
+Only these responses allow 4 MiB. Keep the three displayed rows per list for a
+day and hold failures in memory for ten minutes. A 401 blocks both lists until
+the token changes. Public requests never receive a credential.
+
+The article button checks the HTTPS English Wikipedia article address on release
+and again before ShellExecute. Love and Unlove use the same single-handle command
+path as Rating, with the playing item in place of a playlist row.
+
+## Lyrics
+
+D-272 to D-275. The optional `lyrics` slot uses the existing layout catalogue. The shipped
+tree stays the same. `ui/lyrics.rs` owns selection, the pane menu and scroll state.
+`lyrics.rs` reads local files and parses the text. `lyrics/online.rs` implements LRCLIB v1.
+
+**Lifecycle.** The shim's deferred post-init callback raises `MDP_EV_READY` (20). Only then
+can a visible Lyrics slot snapshot the playing item's identity, artist, title, album, duration
+and multiline tags. The core runs the owned job through `mdp_host_start_work` and
+`mdp_ui_work` under a panic guard. Source work is serialized by a worker-only mutex.
+A new request has its own reply slot and live flag. A track change, hiding the pane or
+changing the switch retires the old slot and aborts a running GET. `MDP_EV_LYRICS` (19)
+on the main thread drains only the current slot. Both notifications can be latched.
+
+**Sources.** A flat profile index records the normalized halves at each possible dash.
+The worker checks folder modification time on lookup, rebuilds on a miss and prefers
+LRC to TXT. Ambiguity passes the track to tags. A return to the window after five seconds
+rechecks automatic results without clearing the text. Equal answers keep the view. A manual
+choice lasts until a different track or an explicit lookup. Connection failures leave
+the previous result and show a failure note. UTF-8 with or without BOM, UTF-16LE and the Windows legacy
+code page are supported. A file or response is limited to 1 MiB. A parsed song holds
+at most 20,000 rows and 2 MiB of expanded text. Unstamped text stays with its preceding
+cue and timed empty rows clear the highlight. The saved source retains its original
+timestamps. User offsets live in a separate host configuration string, up to 4,096
+entries keyed by a hash of the playing identity and metadata.
+
+**Online.** The Advanced toggle is stored only in the profile. Presets cannot grant
+consent. Automatic lookup needs artist, title and a known duration. It checks the cache,
+tries `/api/get` with the album and length when supported and falls back to `/api/search`
+by artist and title. Search online goes straight to search. Both responses require matching
+normalized artist and title and at most three seconds' difference. The pane menu shows
+matching alternatives. A manual choice replaces the automatic cache entry. Results
+and one-day misses live under
+`%TEMP%\mdplay\lyrics`. The worker evicts old entries first. Missing cache files are
+ordinary misses. Only the explicit Save command writes the profile's lyrics folder.
+A new file uses exclusive creation. Replacing one requires a second menu choice naming
+the destination and writes a temporary file alongside it before renaming.
+
+Look for exact names before trying the same Windows substitutions as Save.
+Track information notifications compare the current identity, lookup tags and
+switch. A worker panic delivers a failure answer to the active generation.
+
+**Artwork.** The `lyrics` slot is labelled Artwork and lyrics. `ui/gallery.rs` takes one
+exact kind at a time through the existing art queue. Internal size zero requests the
+original instead of a thumbnail. Only this pane uses the 1024 px worker decode. The
+playlist and the other panes keep their 512 px maximum. The slideshow holds originals,
+16 px comparison samples and at most two display pictures. A ten-second deadline joins
+the frame clock only during visible, unpaused playback with multiple pictures. The
+animator follows the Look policy. Track changes and hiding retire jobs and pictures.
+
+`artwork.rs` matches normalized artist and album, keeps online portraits after album
+covers and reads and writes a 200 MiB temporary cache. Positive entries hold the
+original with a checksum. Cache directories hold at most 512 managed files each.
+Try CAA front-1200 first. Empty searches and all-404 candidates last a day.
+After a MusicBrainz 503, retry once respecting Retry-After. Suppress a repeated
+503 for five minutes. Probes allocate no original buffer until the exact byte
+count is known. Retry one evicted or failed extraction per kind. `network.rs` validates
+image authorities and serializes each service's requests. The SDK bridge admits two
+GETs across all panes and checks each borrowed live flag under the cancellation lock.
+Saving checks a local playing handle and requires explicit confirmation to replace
+the file for the front cover captured by the menu. The profile stores switches and overlay visibility
+separately from presets.
+
+**View.** The cover stays bright with lyrics off or missing. With text it is drawn
+at 17% opacity. The painter wraps each row in logical pixels, caching its line ranges
+until width or DPI changes. The seek bar's `shown_position` selects a line and the next
+deadline. A seek forces a new sample. Pause and hiding disarm the deadline. A wheel
+turn or a `BarPointer` drag or page defers following for five seconds. The existing
+animator drives `SmoothScroll` between positions. Plain mode has no playback deadline.
 
 ## The right-click menu
 
@@ -1977,7 +2103,7 @@ gets space first, within a cap that leaves room for the track text.
 
 Look > Bars stores three switches (playing track, playlist/selection and indicators) and
 the single-line title-format script with the look. At most 512 UTF-8 bytes (1536 escaped),
-plus the other fields and an escaped 1 KiB allowance for unknown keys, fit the 4 KiB look
+plus the other fields and an escaped 1 KiB allowance for unknown keys, fit the 16 KiB file
 limit. The status field decodes only `%25`, `%0A` and `%0D`, leaving hand-written fields such
 as `%date%` alone. Clearing the script restores the default;
 if foobar2000 cannot run a custom script, the default is tried. The Look field uses the shared
@@ -2133,3 +2259,14 @@ the bar; a move along the bar repaints only when the time or its place changes
 (`seek_tip_moved`), and the hosted elements' cuts are sent only when they change (`Hosted::sync`). The name and
 room each paint uses are shared with the tip (`pltabs::tab_label`, `list_label`,
 `stack_tab_label`), so a tip shows exactly when the text is cut.
+
+### Recovery at host boundaries (D-276 and D-277)
+
+A capture change while the app is borrowed defers full press cancellation to the next
+borrow. A refused external drop defers marker removal in the same way. Tray icon creation
+subtracts elapsed native time from the fallback budget. A typed visualizer limit is
+compared in double precision before storage in single precision. If the tap cannot open
+another section during format growth, the current ring can take a packet using the new
+head's format. Unread samples remain protected by its ordinary free-space check.
+Archive paths are unwrapped iteratively, including the SDK's length-prefixed spelling,
+before testing the source scheme.

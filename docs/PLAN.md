@@ -23,7 +23,8 @@ doing everything else, so its stock behaviour and every installed component come
 
 - Not a player: no audio engine, decoder, library database or playlist storage (D-001, D-008).
   The first mdplay was one; it is in `archive/standalone/`.
-- Not networked: nothing leaves the machine from mdplay itself.
+- Not online unless asked: lyrics, artwork and ListenBrainz lookups each have a switch, off by default
+  (D-270). Scrobbling is foo_scrobbler's (D-271.1).
 - Not a place for code another app could use: that goes to markdown-shared-rs first (D-012).
 - Not a copy of foobar2000's stock elements: they are hosted, not rewritten (Phase 4).
 
@@ -223,3 +224,33 @@ Kept as a record of what was dropped, not to be built:
 - [x] The repository made public (D-259)
 - [x] The owner's layout has no foo_webview2 panel left: mdplay's own panes, OpenLyrics and the
       hosted elements cover it. foo_webview2 can still be hosted (D-041)
+
+### 10. 1.2.0: lyrics and artwork (D-270)
+- [x] Online access: one switch per service, all off by default; lookups off the main thread, cancelled
+      on a track change, never on the launch path
+- [x] Lyrics element: foobar2000's lyrics folder first, then tags, then LRCLIB matched on artist, title
+      and length. Synced lines scroll over the dimmed cover with the current one marked; plain text;
+      an offset; a search for another version; "Save to lyrics folder"
+- [x] Artwork: the track's own covers first, then Deezer, MusicBrainz and TheAudioDB (D-275).
+      Artist and album must both match, in any script; the largest usable returned size; duplicates dropped; a
+      slideshow with artist pictures
+- [x] Downloads in a size-capped folder under Windows' temp folder; "Save to album folder"
+- [x] The "Show backdrop" fix held for 1.1.1 goes out here
+
+- [ ] Owner visual approval and live service checks. iTunes is excluded under its current terms (D-275).
+
+### 11. A scrobbler of our own: dropped (D-271.1), foo_scrobbler is used instead
+
+### 12. 1.3.0: ListenBrainz, ratings, columns
+- [x] Optional ListenBrainz Profile and Playing, linked Wikipedia biography and
+      foo_scrobbler Love command (D-271.1 to D-271.3, D-278)
+- [x] Optional Rating column through Playback Statistics (D-279)
+- [x] Column editor with draft validation and v1 persistence (D-279)
+- [ ] Check live service results, command paths and state updates in a Windows testbed
+
+### 13. 1.3.1: what is left
+- [x] F2, grouping, storage, header and drag corrections (D-276 and D-277)
+- [x] Tap spill recovery during format growth, remote archive filtering and a shared tray timeout
+- [ ] Correlate seeks with chain-edit flushes if the SDK provides ordering (D-245)
+- [ ] Check actual inter-window drops and Explorer on the owner's PC
+- [ ] One Wine check of everything since 1.0.0, last

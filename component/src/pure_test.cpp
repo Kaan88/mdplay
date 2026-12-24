@@ -221,6 +221,8 @@ static void check_group_fsm() {
         group_fsm f;
         const uint32_t g = f.begin(true);
         CHECK(f.complete(g, false) == group_fsm::fail);
+        CHECK(group_fsm::notify(group_fsm::fail));
+        CHECK(!group_fsm::notify(f.complete(g, true)));
         CHECK(f.st == group_fsm::failed);
     }
     {   // a full invalidate clears dirty
@@ -740,9 +742,53 @@ static void check_mm_all() {
     CHECK(rows.size() == 4096 && rows[4095].label == "File" && items.size() == 4094);
 }
 
+static void check_http_status() {
+    CHECK(http_status("HTTP/1.1 200 OK") == 200); // as foobar2000 returns it
+    CHECK(http_status("HTTP/1.1 503 Service Temporarily Unavailable") == 503);
+    CHECK(http_status("HTTP/2 404") == 404);
+    CHECK(http_status("200 OK") == 200); // as the SDK documents it
+    CHECK(http_status("204") == 204);
+    for (const char* bad : {"", "HTTP/1.1", "HTTP/1.1 ", "20", "2000 OK", "OK", "099 No", "600 No", "-20 No", "HTTP/1.1 2x0"})
+        CHECK(http_status(bad) == 0);
+}
+
+static void check_track_commands() {
+    CHECK(extension_bit("foo_playcount") == 1);
+    CHECK(extension_bit("foo_scrobbler") == 2);
+    CHECK(extension_bit("Foo_PlayCount") == 1);
+    CHECK(extension_bit("foo_scrobbler_other") == 0);
+    CHECK(extension_bit("") == 0);
+    const std::string id = "00112233-4455-6677-8899-aabbccddeeff";
+    CHECK(popularity_path(id, 0) == L"/1/popularity/top-recordings-for-artist/00112233-4455-6677-8899-aabbccddeeff");
+    CHECK(popularity_path(id, 1) == L"/1/popularity/top-release-groups-for-artist/00112233-4455-6677-8899-aabbccddeeff");
+    CHECK(popularity_path(id, 2).empty());
+    CHECK(popularity_path("/" + id.substr(1), 0).empty());
+    std::vector<ctx_row> rows{
+        {k_ctx_popup,0,0,-1,"Playback Statistics"}, {k_ctx_popup,1,0,-1,"Rating"},
+        {k_ctx_command,2,0,4,"4"}, {k_ctx_command,2,0,9,"<not set>"},
+        {k_ctx_popup,0,0,-1,"Scrobbler"}, {k_ctx_command,1,0,8,"Love"},
+        {k_ctx_command,1,k_ctx_disabled,7,"Unlove"}};
+    CHECK(track_command_id(rows,4)==4 && track_command_id(rows,0)==9);
+    CHECK(track_command_id(rows,6)==8 && track_command_id(rows,7)==-1);
+    rows.push_back({k_ctx_command,1,0,10,"Love"});
+    CHECK(track_command_id(rows,6)==-1);
+    rows.pop_back();
+    rows[1].label = "Other";
+    CHECK(track_command_id(rows,4)==-1);
+    rows[4].label = "Other";
+    CHECK(track_command_id(rows,6)==-1);
+    CHECK(track_command_id({},0)==-1);
+}
+
 // The art queue, its results table and the id rule (D-021 §3.1): LIFO order, the drop at 17, a
 // dropped id answering -1, a taken id forgotten, -2 while running, clear, and the int32 wrap.
 static void check_art() {
+    CHECK(art_network_url("WebDAV://host/a.mp3"));
+    CHECK(art_network_url("unpack://zip|18|https://host/a.zip|song.mp3"));
+    CHECK(art_network_url("unpack://zip|unpack://tar|webdavs://host/a.tar|b.zip|song.mp3"));
+    CHECK(!art_network_url("private://source|https://host/a.zip|song.mp3"));
+    CHECK(art_network_url("unpack://zip|https://host/a.zip|song.mp3"));
+    CHECK(!art_network_url("unpack://zip|file://C:/local.zip|song.mp3"));
     for (auto path : {"HTTP://host/cover.mp3", "https:track", "ftp://x", "FtPs://x", "sftp://x",
              "mms://x", "rtsp://x", "RTMPTS://x", "icy://x", "udp://x", "smb://x"})
         CHECK(art_network_url(path));
@@ -1859,6 +1905,20 @@ static void check_tap_racing_seeks_and_stale_front() {
 }
 
 static void check_tap_pcm_limit() {
+    {
+        tap_capture growing;
+        growing.start(3.25);
+        tap_head h;
+        h.rate = 524287;
+        h.channels = 8;
+        float samples[64] = {};
+        CHECK(growing.write(growing.ticket(), samples, 8, h));
+        h.rate++;
+        CHECK(growing.write(growing.ticket(), samples, 8, h));
+        CHECK(growing.sample_capacity() <= k_tap_pcm_limit);
+        if (auto* old = growing.front()) growing.take(*old, 0, old->frames);
+        CHECK(growing.front() && growing.front()->rate == h.rate && !growing.front()->gap);
+    }
     tap_capture capture;
     tap_head wide;
     wide.rate = 192000;
@@ -2275,6 +2335,24 @@ static void check_remove_dragged() {
         removed = m;
         return true;
     };
+    // A foreign view inserted an identical pair before the second original.
+    {
+        std::vector<size_t> at{1, 3};
+        const std::vector<int> payload{11,13};
+        bool dropping = false;
+        auto add = [&](int first) {
+            return drag_insert(dropping, 2, 2, 5, at, payload, [&](size_t i) { return i ? 13 : first; });
+        };
+        CHECK(!add(11));
+        dropping = true;
+        CHECK(!add(14));
+        CHECK(add(11) && !add(11));
+        pm.items = {10,11,11,13,12,13,14};
+        CHECK(remove_dragged(pm, 0, none, true, at, payload, 4u, remove) == 1);
+        CHECK((removed == std::vector<uint8_t>{0,1,0,0,0,1,0}));
+        pm = {};
+        removed.clear();
+    }
     // A move: the items carried go, one undo step first.
     CHECK(remove_dragged(pm, 0, none, true, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 1);
     CHECK((pm.calls == std::vector<std::string>{"backup"}));
@@ -2457,7 +2535,26 @@ static void check_timed_out_art_workers_stay_bounded() {
     CHECK(mixed.acquire("source-c://third", true, other));
 }
 
+static void check_http_gate() {
+    struct signal { bool set = false; void abort() { set = true; } };
+    signal lyrics, art, late;
+    http_gate<signal> gate;
+    bool first = true, second = true;
+    CHECK(gate.enter(&first, lyrics, [&] { return first; }));
+    CHECK(gate.enter(&second, art, [&] { return second; }));
+    first = false;
+    gate.cancel(&first);
+    CHECK(lyrics.set && !art.set);
+    gate.leave(lyrics);
+    CHECK(!gate.enter(&first, late, [&] { return first; }));
+    gate.cancel(nullptr);
+    CHECK(art.set);
+    gate.leave(art);
+    CHECK(!gate.enter(&second, late, [&] { return second; }));
+}
+
 int main() {
+    check_http_gate();
     check_timed_out_art_workers_stay_bounded();
     check_status_totals();
     check_status_jobs();
@@ -2502,6 +2599,8 @@ int main() {
     check_tap_stop_during_write();
     check_tap_stop_waits_for_writer_notification();
     check_mm_order();
+    check_http_status();
+    check_track_commands();
     check_art();
     check_art_kinds();
     check_dui_cuts();

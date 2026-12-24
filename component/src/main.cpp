@@ -2,7 +2,7 @@
 
 DECLARE_COMPONENT_VERSION(
 	"mdplay",
-	"1.1.0",
+	"1.2.0",
 	"mdplay user interface.\n"
 	"Choose it in Preferences > Display > User interface module.\n"
 	"Built with the foobar2000 SDK and markdown-shared-rs.");

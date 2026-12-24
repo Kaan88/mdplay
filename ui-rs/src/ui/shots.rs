@@ -10,7 +10,34 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 334] = [
+const NAMES: [&str; 431] = [
+    "lyrics-synced",
+    "lyrics-synced-light-150",
+    "lyrics-plain",
+    "lyrics-plain-light-150",
+    "lyrics-none",
+    "lyrics-none-light-150",
+    "lyrics-searching",
+    "lyrics-searching-light-150",
+    "lyrics-menu",
+    "lyrics-versions",
+    "lyrics-look",
+    "artwork-bright",
+    "artwork-bright-light-150",
+    "artwork-dim",
+    "artwork-dim-light-150",
+    "artwork-missing",
+    "artwork-missing-light-150",
+    "artwork-hover",
+    "artwork-hover-light-150",
+    "artwork-menu",
+    "artwork-menu-light-150",
+    "artwork-replace",
+    "artwork-replace-light-150",
+    "artwork-switches",
+    "artwork-switches-light-150",
+    "artwork-back-menu",
+    "artwork-back-menu-light-150",
     "stopped",
     "playing",
     "seek-drag",
@@ -72,12 +99,15 @@ const NAMES: [&str; 334] = [
     "playlist-tag-selected",
     "playlist-tag-menu",
     "playlist-tag-mixed",
+    "playlist-tag-clear",
     "playlist-tag-unwritable",
     "playlist-tag-needs-properties",
     "playlist-tag-open-light-150",
     "playlist-tag-mixed-light-150",
+    "playlist-tag-clear-light-150",
     "playlist-tag-unwritable-light-150",
     "playlist-tag-batch-500",
+    "playlist-view-limit",
     "playlist-sorted-asc",
     "playlist-sorted-desc",
     "playlist-sort-locked",
@@ -177,6 +207,7 @@ const NAMES: [&str; 334] = [
     "look-dialog-undo",
     "look-dialog-preset-modified",
     "look-dialog-preset-error",
+    "look-dialog-preset-limit",
     "look-dialog-window",
     "look-page-bars",
     "look-page-playlist",
@@ -345,6 +376,72 @@ const NAMES: [&str; 334] = [
     "tip-status",
     "seek-tip",
     "playlist-single-tab",
+    "listening-off",
+    "listening-off-light-150",
+    "listening-missing-user",
+    "listening-missing-user-light-150",
+    "listening-unknown",
+    "listening-unknown-light-150",
+    "listening-offline",
+    "listening-offline-light-150",
+    "listening-empty",
+    "listening-empty-light-150",
+    "listening-loading",
+    "listening-loading-light-150",
+    "listening-recent",
+    "listening-recent-light-150",
+    "listening-artists",
+    "listening-artists-light-150",
+    "listening-albums",
+    "listening-albums-light-150",
+    "listening-tracks",
+    "listening-tracks-light-150",
+    "listening-stopped",
+    "listening-stopped-light-150",
+    "listening-playing",
+    "listening-playing-light-150",
+    "listening-biography",
+    "listening-biography-light-150",
+    "listening-unlove",
+    "listening-unlove-light-150",
+    "listening-no-link",
+    "listening-no-link-light-150",
+    "listening-unavailable",
+    "listening-unavailable-light-150",
+    "listening-missing-artist",
+    "listening-missing-artist-light-150",
+    "listening-switches",
+    "listening-switches-light-150",
+    "listening-ratings",
+    "listening-ratings-light-150",
+    "listening-columns",
+    "listening-columns-light-150",
+    "listening-format",
+    "listening-format-light-150",
+    "listening-bad-title",
+    "listening-bad-title-light-150",
+    "listening-bad-display",
+    "listening-bad-display-light-150",
+    "listening-bad-sort",
+    "listening-bad-sort-light-150",
+    "listening-bad-width",
+    "listening-bad-width-light-150",
+    "listening-too-many",
+    "listening-too-many-light-150",
+    "listening-all-hidden",
+    "listening-all-hidden-light-150",
+    "listening-column-limit",
+    "listening-column-limit-light-150",
+    "listening-storage-limit",
+    "listening-storage-limit-light-150",
+    "listening-close-draft",
+    "listening-close-draft-light-150",
+    "listening-rejected",
+    "listening-rejected-light-150",
+    "listening-local",
+    "listening-local-light-150",
+    "listening-love-off",
+    "listening-love-off-light-150",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -1622,6 +1719,176 @@ fn render_every_shot() {
         frames.push((name, a.bitmap().pixels.clone(), ms));
     };
 
+    let verse = "A map of midnight in the rain\nOne hinge singing in the wind\nWe count the rooftops turning blue\nThe paper harbour folds in two\n\nI keep a lantern by the stairs\nAnd watch the sky unspool a thousand different shades of amber over sleeping rails and the rooftops beyond the harbour wall\nA silver thread across the square\n\nAnother wave of window light\nSmall clocks stir in painted towers\nTurn the key and let the morning in\nThe warm brass hums beneath my hand\nAnd every shadow finds a door\n\nThe empty platform fills with air\nA last grey ribbon on the hill\nWe mark the distance with a bell\nAnd leave the paper boats to sail";
+    for (i, name) in NAMES[..10].iter().enumerate() {
+        let light = i % 2 == 1;
+        let scale = if light { 1.5 } else { 1. };
+        host(Some((25., 128., false)));
+        let text = match i {
+            2 | 3 => verse.into(),
+            4..=7 => String::new(),
+            _ => verse
+                .lines()
+                .enumerate()
+                .map(|(i, s)| format!("[{:02}:{:02}]{s}\n", i * 5 / 60, i * 5 % 60))
+                .collect::<String>(),
+        };
+        fake::with(|h| {
+            if matches!(i, 0 | 3 | 5 | 6 | 8) {
+                h.np_art = Some(crate::art::fixtures::RGB.to_vec())
+            }
+            h.title_text.clear();
+            h.np_texts.insert(
+                panes::NOW_SCRIPT.into(),
+                "Rooftop Atlas\tSignal Paper\tNorth  ·  2026".into(),
+            );
+            h.np_texts
+                .insert(panes::CAPTION_SCRIPT.into(), "North\tSignal Paper".into());
+            h.np_texts.insert(
+                panes::LIVE_SCRIPT.into(),
+                "FLAC  ·  stereo\t0:25 / 2:08".into(),
+            );
+            h.profile_path = std::env::temp_dir()
+                .join("mdplay-shots-invented")
+                .to_string_lossy()
+                .into_owned();
+            h.np_texts
+                .insert(panes::KEY_SCRIPT.into(), "harbour".into());
+            h.np_texts
+                .insert("[$meta(artist)]".into(), "Signal Paper".into());
+            h.np_texts
+                .insert("[$meta(title)]".into(), "Rooftop Atlas".into());
+            h.np_texts.insert("[$meta(SYNCED LYRICS)]".into(), text);
+        });
+        let mut a = new_app((1100. * scale) as u32, (700. * scale) as u32, scale);
+        let mut tree = a.lay.clone();
+        assert!(tree.replace("playlist", "lyrics"));
+        a.set_layout(tree);
+        if light {
+            set_look(&mut a, |l| {
+                l.base.scheme = mdshared_ui::appearance::Scheme::Light
+            })
+        }
+        a.event(host::EV_READY, 0.);
+        a.event(host::EV_ART, 0.);
+        if !matches!(i, 6 | 7) {
+            a.event(host::EV_LYRICS, 0.)
+        }
+        a.paint();
+        frames_for(&mut a, 350);
+        if i >= 8 {
+            if i == 9 {
+                a.panes.lyrics.sample_choices()
+            }
+            let r = a.pane_rect("lyrics").unwrap();
+            a.open_lyrics_menu(r.x + 30., r.y + 20.);
+            frames_for(&mut a, 350);
+        }
+        shot(name, &mut a);
+    }
+
+    host(None);
+    let mut settings = new_app(1100, 700, 1.);
+    settings.open_look();
+    settings.paint();
+    settings.select_look_page(5);
+    settings.paint();
+    assert!(
+        settings
+            .look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_LRCLIB)
+    );
+    shot("lyrics-look", &mut settings);
+
+    // A generated paper landscape, also used for the exclusive Save question.
+    let dir = std::env::temp_dir().join(format!("mdplay-shot-cover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let track = dir.join("harbour.flac");
+    std::fs::write(&track, []).unwrap();
+    std::fs::write(dir.join("cover.png"), []).unwrap();
+    for (i, name) in NAMES[11..27].iter().enumerate() {
+        let scale = if i % 2 == 1 { 1.5 } else { 1. };
+        let state = i / 2;
+        host(Some((25., 128., false)));
+        fake::with(|h| {
+            h.title_text.clear();
+            h.playing_path = track.to_string_lossy().into_owned();
+            h.np_art = Some(crate::artwork::landscape(512));
+            h.np_art_kinds
+                .insert(1, crate::art::fixtures::WIDE.to_vec());
+            h.np_texts
+                .insert(panes::KEY_SCRIPT.into(), "Harbour".into());
+            h.np_texts.insert(
+                panes::NOW_SCRIPT.into(),
+                "Rooftop Atlas\tSignal Paper\tNorth".into(),
+            );
+            if state != 2 {
+                let lines = verse
+                    .lines()
+                    .enumerate()
+                    .map(|(j, s)| format!("[00:{:02}]{s}\n", j * 3))
+                    .collect();
+                h.np_texts.insert("[$meta(SYNCED LYRICS)]".into(), lines);
+            }
+        });
+        let mut a = new_app((1100. * scale) as u32, (760. * scale) as u32, scale);
+        set_look(&mut a, |l| {
+            l.show_lyrics = matches!(state, 1 | 2 | 4);
+            if scale > 1. {
+                l.base.scheme = mdshared_ui::appearance::Scheme::Light
+            }
+        });
+        let mut tree = a.lay.clone();
+        assert!(tree.replace("playlist", "lyrics"));
+        a.set_layout(tree);
+        a.event(host::EV_READY, 0.);
+        a.event(host::EV_LYRICS, 0.);
+        a.paint();
+        let r = a.pane_rect("lyrics").unwrap();
+        match state {
+            3 => hover_at(&mut a, r.right() - 46., r.bottom() - 18.),
+            4 | 5 | 7 => {
+                if state == 7 {
+                    a.gallery_command(super::gallery::NEXT);
+                    frames_for(&mut a, 350);
+                }
+                a.open_lyrics_menu(r.x + 22., r.y + 16.);
+                a.paint();
+                frames_for(&mut a, 350);
+                if state == 5 {
+                    let menu = cascade(&a).menu(0).unwrap();
+                    let row = menu.row_rect(
+                        menu.items
+                            .iter()
+                            .position(|item| item.label.replace('&', "") == "Save to album folder")
+                            .unwrap(),
+                    );
+                    click_actions(&mut a, row.cx(), row.cy());
+                    a.paint();
+                    assert_eq!(cascade(&a).levels(), 2);
+                }
+            }
+            6 => {
+                a.open_look();
+                a.paint();
+                a.select_look_page(5);
+                a.paint();
+                assert!(
+                    a.look_form
+                        .as_mut()
+                        .unwrap()
+                        .focus_row(crate::look::ID_AUDIO_DB)
+                );
+            }
+            _ => {}
+        }
+        frames_for(&mut a, 350);
+        shot(name, &mut a);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+
     // Stopped.
     host(None);
     let mut a = new_app(1100, 700, 1.0);
@@ -2206,6 +2473,8 @@ fn render_every_shot() {
     a.event(crate::host::EV_SELECTION, 0.0);
     assert!(a.key_down(0x71, Mods::NONE));
     shot("playlist-tag-mixed", &mut a);
+    assert!(a.key_down(0x2e, Mods::NONE));
+    shot("playlist-tag-clear", &mut a);
     a.key_down(0x1b, Mods::NONE);
     fake::with(|h| h.fields_stream.push(4));
     assert!(a.key_down(0x71, Mods::NONE));
@@ -2239,6 +2508,8 @@ fn render_every_shot() {
     assert!(a.key_down(0x71, Mods::NONE));
     assert!(a.tag_area().is_some());
     shot("playlist-tag-mixed-light-150", &mut a);
+    assert!(a.key_down(0x2e, Mods::NONE));
+    shot("playlist-tag-clear-light-150", &mut a);
     a.key_down(0x1b, Mods::NONE);
     fake::with(|h| h.fields_stream.push(8));
     assert!(a.key_down(0x71, Mods::NONE));
@@ -2261,6 +2532,13 @@ fn render_every_shot() {
     assert!(a.key_down(0x71, Mods::NONE));
     assert!(a.tag_area().is_some());
     shot("playlist-tag-batch-500", &mut a);
+    a.tag_cancel();
+    host(None);
+    fake::with(|h| h.view = "x".repeat(crate::playlist::view::MAX_TEXT + 1));
+    let mut limit = new_app(1100, 700, 1.);
+    limit.save_view();
+    shot("playlist-view-limit", &mut limit);
+    fake::with(|h| h.view.clear());
 
     // A click on Title / track artist sorts the playlist by it (D-058): foobar2000's order,
     // ascending, the arrow up on that column, its name in the text colour.
@@ -3448,6 +3726,8 @@ fn render_every_shot() {
     shot("look-dialog-preset-modified", &mut a);
     a.open_look_path(&folder.join("Broken.mdlook"));
     shot("look-dialog-preset-error", &mut a);
+    a.preset_error("The preset exceeds the 16 KiB file limit.".into());
+    shot("look-dialog-preset-limit", &mut a);
     std::fs::remove_dir_all(profile).unwrap();
 
     // Each left-hand category has its own page with the same footer.
@@ -4369,7 +4649,13 @@ fn render_every_shot() {
     let replace = a.edit_cascade().menu(0).expect("the top level").row_rect(0);
     click_actions(&mut a, replace.cx(), replace.cy());
     a.paint();
-    let group = a.edit_cascade().menu(1).expect("Replace with").row_rect(5);
+    let menu = a.edit_cascade().menu(1).expect("Replace with");
+    let group = menu.row_rect(
+        menu.items
+            .iter()
+            .position(|item| item.label.replace('&', "") == "Playback visualisation")
+            .expect("Playback visualisation"),
+    );
     click_actions(&mut a, group.cx(), group.cy());
     a.paint();
     assert_eq!(a.edit_cascade().levels(), 3, "the group opened");
@@ -5108,6 +5394,7 @@ fn render_every_shot() {
     // The menus', tips' and focus ring's states (D-063 to D-065), in a function of their own: the
     // runner's frame is large enough already.
     menu_and_tip_shots(&mut shot);
+    listening_shots(&mut shot);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();
@@ -5203,5 +5490,137 @@ fn shots_measure_look_open_and_navigation() {
             (navigate[9] + navigate[10]) / 2.0,
             navigate[19]
         );
+    }
+}
+
+fn listening_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
+    use crate::listening::{EMPTY, OFFLINE, Page, UNKNOWN};
+    for (i, name) in NAMES[365..].iter().enumerate() {
+        let light = i % 2 == 1;
+        let scale = if light { 1.5 } else { 1. };
+        let k = i / 2;
+        host((k != 10).then_some((25., 128., false)));
+        active_playlist(12, &[3], 3, 1);
+        let mut a = new_app((1100. * scale) as u32, (700. * scale) as u32, scale);
+        if light {
+            set_look(&mut a, |l| {
+                l.base.scheme = mdshared_ui::appearance::Scheme::Light
+            });
+        }
+        match k {
+            17 => {
+                set_look(&mut a, |l| {
+                    l.listenbrainz = true;
+                    l.biography = true;
+                    l.listen_user = "invented-listener".into();
+                });
+                a.open_look();
+                a.paint();
+                a.select_look_page(5);
+                a.paint();
+                assert!(a.look_form.as_mut().unwrap().focus_row(crate::look::ID_BIO));
+            }
+            18 => {
+                fake::with(|h| {
+                    h.extensions = 1;
+                    h.pl_cols.insert(
+                        "[%rating%]".into(),
+                        (0..12).map(|i| (i % 6).to_string()).collect(),
+                    );
+                });
+                a.columns.get_mut("rating").unwrap().shown = true;
+                a.playlist.set_columns(a.columns.shown());
+                a.reload_playlist();
+            }
+            19..=28 => a.column_fixture(k - 19),
+            29 => {
+                a.column_fixture(1);
+                a.column_outcome(mdshared_ui::settings::Outcome::Closed);
+            }
+            _ => {
+                let mut tree = a.lay.clone();
+                assert!(tree.replace("playlist", "listenbrainz"));
+                a.set_layout(tree);
+                let state = &mut a.panes.listening;
+                state.playing = k >= 10;
+                state.page = match k {
+                    0 => Page::note("ListenBrainz is off · Enable in Look > Advanced"),
+                    1 => Page::note("Enter a user name in Look > Advanced"),
+                    2 => Page::note(UNKNOWN),
+                    3 => Page::note(OFFLINE),
+                    4 => Page::note(EMPTY),
+                    5 => Page::note("Loading…"),
+                    6..=9 => {
+                        state.category = k - 6;
+                        state.period = k - 6;
+                        Page {
+                            title: "invented-listener   ·   128 listens".into(),
+                            rows: [
+                                "Signal Paper  ·  North",
+                                "28   Signal Paper",
+                                "11   Signal Paper  ·  A folded map",
+                                "6   Signal Paper  ·  North",
+                            ][k - 6]
+                                .lines()
+                                .map(String::from)
+                                .collect(),
+                            ..Page::default()
+                        }
+                    }
+                    10 => Page::note("Nothing playing"),
+                    16 => Page::note("No playing artist"),
+                    32 => {
+                        state.love = Some(false);
+                        Page {
+                            title: "Signal Paper".into(),
+                            rows: vec!["North".into(), "A folded map".into()],
+                            note: super::listening::LOVE_OFF.into(),
+                            ..Page::default()
+                        }
+                    }
+                    30 | 31 => Page {
+                        title: "Signal Paper".into(),
+                        rows: vec!["North".into(), "A folded map".into()],
+                        note: if k == 30 {
+                            crate::listening::DENIED.into()
+                        } else {
+                            String::new()
+                        },
+                        ..Page::default()
+                    },
+                    _ => {
+                        state.love = (k != 11).then_some(k == 13);
+                        let mut page = Page {
+                            title: "Signal Paper".into(),
+                            rows: [
+                                "North",
+                                "A folded map",
+                                "Top tracks",
+                                "North   ·   128 listens",
+                                "West   ·   98 listens",
+                                "Top albums",
+                                "A folded map   ·   300 listens",
+                            ]
+                            .map(String::from)
+                            .into(),
+                            ..Page::default()
+                        };
+                        match k {
+                            12 | 13 => {
+                                page.link =
+                                    Some("https://en.wikipedia.org/wiki/Signal_Paper".into());
+                                page.bio="Signal Paper is an invented trio. Their first album, A folded map, was recorded in a disused observatory. Each track takes its name from a point on the compass.".into();
+                            }
+                            14 => page.bio = "No linked biography".into(),
+                            15 => page.bio = "Biography unavailable".into(),
+                            _ => {}
+                        }
+                        page
+                    }
+                };
+            }
+        }
+        frames_for(&mut a, 350);
+        shot(name, &mut a);
     }
 }

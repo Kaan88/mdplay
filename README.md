@@ -16,15 +16,80 @@ so you can always switch back.
 
 - **Playlist:** album groups on up to two levels that fold, covers beside them, sorting, movable
   columns, tag editing with F2, type-to-find, drag and drop, and playlist tabs.
+  For different tag values, press Delete on the empty F2 field and then Enter to clear
+  the selection's tag. Enter alone leaves it unchanged. Escape discards the draft.
 - **Layout:** splits and tabs you arrange by dragging, saved layouts, import and export, undo.
 - **Other components' panels:** Default UI elements, both foobar2000's own and those of installed
   components, can sit in any pane.
 - **Visualizer:** spectrum bars or a spectrogram, with a loudness meter (EBU R 128).
 - **Look:** dark, light, warm and cool themes, an accent taken from the album art, presets,
-  Mica and Acrylic, and animations you can turn off.
+  Mica and Acrylic, and animations you can turn off. Presets can be up to 16 KiB.
 - **Keyboard:** foobar2000's own shortcuts, plus a command palette over the whole main menu.
+- **Artwork and lyrics** follows the playing track. Add it in Edit layout. Put
+  `Artist - Title.lrc` or `.txt` files in the `lyrics` folder of the foobar2000 profile.
+  The pane checks that folder first, then the track's synced and plain lyrics tags.
 
-mdplay makes no network connections of its own. It is built to use no CPU while playback is stopped.
+### Listening history and biographies
+
+Add **ListenBrainz** in Edit layout. In **Look > Advanced**, turn on ListenBrainz
+and enter a public user name for **Profile**. Click **Recent** to cycle through
+artists, albums and tracks, and click the period to change the time range. **Refresh**
+refreshes public data. No account key is needed for Profile. mdplay submits no listens.
+
+**Playing** shows the local title and album. For the artist's top tracks and albums,
+enter a ListenBrainz token in **Look > Advanced**. mdplay stores it in the profile, encrypted
+for your Windows user, so another user or computer has to enter it again. Use **Clear** to
+remove it and close Look to apply. Only these two
+requests use it. The lists refresh after a day. After rejection, change the token
+to try again. Biographies work without it. For online artist details, mdplay uses
+a tagged MusicBrainz artist ID or sends the artist name to MusicBrainz. It may
+also send the album and track titles to disambiguate artists.
+Enable **Wikipedia biographies** separately to follow the artist's link through
+Wikidata to English Wikipedia. The button opens the source article. Excerpts by
+Wikipedia contributors are under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+With [foo_scrobbler](https://www.foobar2000.org/components/view/foo_scrobbler)
+installed, **Love** and **Unlove** use that component's account and commands. Turn on
+**Enable "Love" and "Unlove"** in its preferences first; it is off by default.
+
+Both switches start off. The profile keeps them and the user name out of exported
+looks. Public replies may include listening history and use up to 8 MiB in
+`%TEMP%\mdplay\listenbrainz`. You can delete this cache while the player is closed.
+
+### Playlist columns
+
+Right-click the playlist header or the playlist in Edit layout and choose **Edit columns…**.
+Select a column to show, hide or move it. Choose **Add** for a custom column, then
+enter a title and a foobar2000 display script on **Format**. The optional sort script
+overrides the display script for sorting. **Apply** saves the draft. **Cancel** discards it.
+Closing a changed draft offers **Apply**, **Discard** or **Keep editing**.
+
+To rate tracks, install [Playback Statistics](https://www.foobar2000.org/components/view/foo_playcount)
+and show **Rating**. Click one of the five dots to set that row's rating. Click the
+current rating again to clear it. The component owns the rating. Both rating and
+Love require the corresponding English context commands to be available.
+
+### Artwork and lyrics
+
+Online lookup is **off by default**. Turn on **Look > Advanced > Look up lyrics online (LRCLIB)**
+to send artist, title, album and duration to [LRCLIB](https://lrclib.net/) when local lyrics
+are missing. Right-click the pane to search for another version, switch to plain text, adjust
+timing or save a copy. Only **Save to lyrics folder** writes there. Downloads otherwise stay
+in a 16 MiB temporary cache. Positive offsets show lines earlier. Click a timed line to seek.
+Scrolling by hand suspends follow for five seconds.
+
+Use **Lyrics** on the picture or **Show lyrics** in the menu to switch between bright art
+and text over a dimmed picture. The profile remembers your choice. With no text the cover
+stays bright. The pane asks for front, back, disc and artist pictures. In Look > Advanced
+you can separately allow [Deezer](https://www.deezer.com/), [MusicBrainz](https://musicbrainz.org/)
+with the [Cover Art Archive](https://coverartarchive.org/) and [TheAudioDB](https://www.theaudiodb.com/)
+to look up the album artist (otherwise artist) and album. Presets carry no consent. These
+services and the rights holders set their own terms. TheAudioDB's free access is for
+development projects and excludes app-store distribution.
+
+With multiple pictures the slideshow advances every ten seconds during visible playback.
+Right-click for Pause, Next, Previous and the picture source. Downloads use up to 200 MiB
+in `%TEMP%\mdplay\artwork`. **Save to album folder** writes the front cover selected when you opened the menu as
+`cover.jpg` or `cover.png` beside a local track. Confirm the named file to replace it.
 
 | | |
 |---|---|

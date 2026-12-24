@@ -10,6 +10,9 @@
 #include <shobjidl.h>
 #include "status_totals.h"
 #include "titleformat_cache.h"
+#include "token_store.h"
+#include "winhttp_get.h"
+#include <functional>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -17,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -24,6 +28,144 @@
 
 // {2B8E5C14-93D7-4F60-A1C8-7E0B3D6F9A42}
 static const GUID guid_cfg_placement = { 0x2b8e5c14, 0x93d7, 0x4f60, { 0xa1, 0xc8, 0x7e, 0x0b, 0x3d, 0x6f, 0x9a, 0x42 } };
+static int32_t copy_out(const char*, size_t, char*, int32_t);
+static cfg_string g_offsets({0xd6b7e14b,0xd463,0x42a2,{0x98,0x99,0x0a,0xff,0xa5,0xdd,0xee,0x00}}, "");
+int32_t mdp_host_offsets_get(char* buf, int32_t cap) { MDP_TRY
+    pfc::string8 v = g_offsets.get();
+    return copy_out(v.c_str(), v.length(), buf, cap);
+MDP_CATCH(-1)
+}
+void mdp_host_offsets_set(const char* text) { MDP_TRY
+    g_offsets.set(text ? text : "");
+MDP_CATCH_VOID
+}
+
+// The ListenBrainz token, encrypted for this Windows user (D-282). Never the plain text.
+static cfg_string g_cfg_token({0x5e0c7a93,0x41d8,0x4b6f,{0x9a,0x27,0xc3,0x1f,0x6d,0x82,0xb0,0x5e}}, "");
+int32_t mdp_host_token_get(char* buf, int32_t cap) { MDP_TRY
+    const pfc::string8 stored = g_cfg_token.get();
+    auto plain = token_store::unprotect({stored.c_str(), stored.length()});
+    if (!plain) return 0;
+    const auto n = copy_out(plain->c_str(), plain->size(), buf, cap);
+    SecureZeroMemory(plain->data(), plain->size());
+    return n;
+MDP_CATCH(0)
+}
+int32_t mdp_host_token_set(const char* text) { MDP_TRY
+    if (!text || !*text) {
+        g_cfg_token.set("");
+        return 1;
+    }
+    const auto stored = token_store::protect(text);
+    g_cfg_token.set(stored.c_str());
+    if (!stored.empty()) return 1;
+    console::print("mdplay: Could not encrypt the ListenBrainz token. It lasts until foobar2000 closes.");
+    return 0;
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_start_work(void* job) { MDP_TRY
+    fb2k::splitTask([job] {
+        mdp_ui_work(job);
+        try {
+            fb2k::inMainThread([] { mdp_ui_event(MDP_EV_LYRICS, 0); });
+        } catch (...) {}
+    });
+    return 1;
+MDP_CATCH(0)
+}
+
+namespace {
+    http_gate<abort_callback_impl> http;
+
+    void CALLBACK expire_http(void* context, BOOLEAN) noexcept {
+        try { static_cast<abort_callback_impl*>(context)->abort(); } catch (...) {}
+    }
+
+    // Never hold the mutex over a host call or wait for a timer on the UI thread.
+    struct http_scope {
+        abort_callback_impl abort;
+        HANDLE timer = nullptr;
+        bool registered = false;
+        bool start(const void* token) {
+            registered = http.enter(token, abort, [token] { return mdp_ui_http_live(token) != 0; });
+            return registered && CreateTimerQueueTimer(&timer, nullptr, expire_http, &abort,
+                10000, 0, WT_EXECUTEONLYONCE);
+        }
+        ~http_scope() {
+            if (registered) http.leave(abort);
+            if (timer) DeleteTimerQueueTimer(nullptr, timer, INVALID_HANDLE_VALUE);
+        }
+    };
+}
+void mdp_host_http_cancel(const void* token) { MDP_TRY
+    http.cancel(token);
+MDP_CATCH_VOID
+}
+int32_t mdp_host_http_get(const void* token, const char* url, const char* agent, uint8_t* data, int32_t cap, int32_t* status_rate) {
+    // Network errors may contain the URL. Do not log them.
+    try {
+        http_scope scope;
+        if (!url || !agent || !data || cap <= 0 || !token || !scope.start(token)) return -1;
+        fb2k::abort_notify shutdown(fb2k::mainAborter(), [&scope] { scope.abort.abort(); });
+        scope.abort.check();
+        auto request = http_client::get()->create_request("GET");
+        request->add_header("User-Agent", agent);
+        scope.abort.check();
+        auto stream = status_rate ? request->run_ex(url, scope.abort) : request->run(url, scope.abort);
+        if (status_rate) {
+            http_reply::ptr reply;
+            if (!stream->service_query_t(reply)) return -1;
+            pfc::string8 status;
+            reply->get_status(status);
+            const auto code = http_status({status.c_str(), status.length()});
+            if (!code) return -1;
+            status_rate[0] = code;
+            int slot = 1;
+            for (const char* name : {"X-RateLimit-Remaining", "X-RateLimit-Reset-In", "Retry-After"}) {
+                pfc::string8 text;
+                if (reply->get_http_header(name, text)) {
+                    char* end = nullptr;
+                    const auto n = strtol(text.c_str(), &end, 10);
+                    if (end != text.c_str() && n >= 0) status_rate[slot] = static_cast<int32_t>(n);
+                }
+                ++slot;
+            }
+            if (code < 200 || code >= 300) return 0;
+        }
+        size_t used = 0;
+        while (used < size_t(cap)) {
+            scope.abort.check();
+            const auto n = stream->read(data + used, size_t(cap) - used, scope.abort);
+            if (!n) return int32_t(used);
+            used += n;
+        }
+        uint8_t extra;
+        return stream->read(&extra, 1, scope.abort) ? -1 : cap;
+    } catch (...) { return -1; }
+}
+
+// The SDK does not specify redirect handling. For the two authenticated
+// reads only, load the operating system's WinHTTP on the worker. This entry
+// point takes an artist and list number, never a URL or arbitrary headers.
+int32_t mdp_host_popularity(const void* token, const char* agent, const char* artist, int32_t list,
+    const uint8_t* secret, int32_t length, uint8_t* data, int32_t cap, int32_t* status_rate) {
+    try {
+        if (!agent || !artist || !token || !secret || !data || !status_rate ||
+            length <= 0 || length > 512 || cap != 4 * 1024 * 1024) return -1;
+        const auto path = popularity_path(artist, list);
+        if (path.empty()) return -1;
+        for (int32_t i = 0; i < length; ++i) if (secret[i] < 33 || secret[i] > 126) return -1;
+        http_scope scope;
+        if (!scope.start(token)) return -1;
+        fb2k::abort_notify shutdown(fb2k::mainAborter(), [&scope] { scope.abort.abort(); });
+
+        return winhttp_get(L"api.listenbrainz.org", INTERNET_DEFAULT_HTTPS_PORT, true, agent, path.c_str(),
+            secret, length, data, cap, status_rate,
+            [&scope](std::function<void()> end) { return fb2k::abort_notify(scope.abort, std::move(end)); });
+    } catch (...) { return -1; }
+}
+
 static cfg_string g_cfg_placement(guid_cfg_placement, "");
 
 // The layout tree as text (D-015). Its own key, so the placement and the tree never overwrite each
@@ -344,7 +486,8 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 	std::shared_ptr<group_result> res, bool ok, size_t items, bool worker, bool batch,
 	bool first, std::chrono::steady_clock::time_point t0) {
 	if (abort && abort->is_aborting()) return;
-	switch (g_groups.fsm.complete(gen, ok)) {
+	const auto done = g_groups.fsm.complete(gen, ok);
+	switch (done) {
 	case group_fsm::install:
 		if (res) {
 			g_groups.starts = std::move(res->starts);
@@ -355,7 +498,6 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 		}
 		g_groups.abort.reset();
 		groups_log(items, g_groups.starts.size(), worker, batch, first, t0);
-		mdp_ui_event(MDP_EV_GROUPS, 0);
 		break;
 	case group_fsm::ask_again:
 		// An info-only change came while the build ran: its item list is still the playlist's, its
@@ -363,7 +505,6 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 		g_groups.starts.clear();
 		g_groups.blank.clear();
 		g_groups.abort.reset();
-		mdp_ui_event(MDP_EV_GROUPS, 0);
 		break;
 	case group_fsm::fail:
 		g_groups.starts.clear();
@@ -374,6 +515,7 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 	default:
 		break;
 	}
+	if (group_fsm::notify(done)) mdp_ui_event(MDP_EV_GROUPS, 0);
 }
 
 // The worker. fb2k::splitTask runs this body bare on a pfc::splitThread, so anything escaping it
@@ -1016,6 +1158,8 @@ struct drag_out {
 	pfc::com_ptr_t<IDataObject> obj;
 	GUID playlist = {};
 	bool origin_unchanged = true;
+	bool dropping = false;
+	size_t original_size = 0;
 	std::vector<size_t> at;
 	std::vector<metadb_handle_ptr> items;
 };
@@ -1053,6 +1197,7 @@ int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects) { MDP_TRY
 	pfc::bit_array_bittable sel(n);
 	pm->playlist_get_selection_mask(pl, sel);
 	drag_out d;
+	d.original_size = n;
 	metadb_handle_list items;
 	for (t_size i = 0; i < n; ++i) {
 		if (!sel.get(i)) continue;
@@ -1073,6 +1218,11 @@ int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects) { MDP_TRY
 	*effects = fx;
 	return 1;
 MDP_CATCH(-2)
+}
+
+void mdp_host_pl_drag_released(void) { MDP_TRY
+    if (g_drag.obj.is_valid() && g_drag.origin_unchanged) g_drag.dropping = true;
+MDP_CATCH_VOID
 }
 
 int32_t mdp_host_pl_drag_done(int32_t moved) { MDP_TRY
@@ -1365,6 +1515,48 @@ static int32_t ctx_keep(service_ptr_t<contextmenu_manager> m, std::chrono::stead
 	*gen = g_ctx_gen;
 	return (int32_t)g_ctx_rows.size();
 }
+int32_t mdp_host_tf_valid(const char* script) { MDP_TRY
+    return script && *script && tf_cached(script).is_valid() ? 1 : 0;
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_extensions(void) { MDP_TRY
+    int32_t result = 0;
+    for (auto entry : componentversion::enumerate()) {
+        pfc::string8 file;
+        entry->get_file_name(file);
+        result |= extension_bit(file.c_str());
+    }
+    return result;
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_track_command(int32_t row, int32_t command) { MDP_TRY
+    if (command < 0 || command > 7 || !(mdp_host_extensions() & (command < 6 ? 1 : 2))) return 0;
+    metadb_handle_ptr item;
+    if (command < 6) {
+        if (row < 0 || !has_active_playlist()) return 0;
+        auto pm = playlist_manager::get();
+        if (size_t(row) >= pm->activeplaylist_get_item_count() ||
+            !pm->activeplaylist_get_item_handle(item, size_t(row))) return 0;
+    } else if (!playback_control::get()->get_now_playing(item)) return 0;
+    if (!item.is_valid()) return 0;
+    metadb_handle_list items;
+    items.add_item(item);
+    auto m = contextmenu_manager::g_create();
+    m->init_context_ex(items, contextmenu_manager::flag_view_full,
+        command < 6 ? contextmenu_item::caller_playlist : contextmenu_item::caller_now_playing);
+    std::vector<ctx_row> rows;
+    if (ctx_flatten(m->get_root(), 0, rows)) return 0;
+    const auto id = track_command_id(rows, command);
+    if (id < 0) return 0;
+    auto* node = m->find_by_id(unsigned(id));
+    if (!node || int(node->get_type()) != k_sdk_command) return 0;
+    node->execute();
+    return 1;
+MDP_CATCH(0)
+}
+
 int32_t mdp_host_ctx_build(int32_t view, uint32_t* gen) { MDP_TRY
 	if (!gen) return -1;
 	*gen = 0;
@@ -1547,6 +1739,7 @@ struct art_request {
 	uint64_t token = 0;
 	fb2k::objRef timer; // delivery watchdog while dispatched, or the delayed startup reread
 	std::weak_ptr<art_reply> delivery;
+	std::weak_ptr<abort_callback_impl> cancel;
 	bool abandoned() const { return token && !timer.is_valid() && delivery.expired(); }
 };
 
@@ -1661,6 +1854,7 @@ static void art_start() {
 	try {
 		auto reply = std::make_shared<art_reply>();
 		request.delivery = reply;
+		request.cancel = abort;
 		request.timer = art_timer(60.0, [id, token] {
 			auto it = g_art.requests.find(id);
 			if (it == g_art.requests.end() || it->second.token != token) return;
@@ -1743,6 +1937,7 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 				};
 				auto decode = [&]() -> bool {
 					if (abort->is_aborting()) return false;
+					if (size == 0) return true; // Artwork takes the original.
 					const auto td = std::chrono::steady_clock::now();
 					out.assign(static_cast<size_t>(size) * static_cast<size_t>(size) * 4, 0);
 					w = 0;
@@ -1767,7 +1962,7 @@ static void art_worker(metadb_handle_ptr item, int32_t size, int32_t id,
 		reply->bytes = found >= 0 ? bytes.size() : 0;
 		if (found >= 0 && !abort->is_aborting()) {
 			out.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
-			reply->rgba = std::move(out);
+			reply->rgba = size == 0 ? std::move(bytes) : std::move(out);
 			reply->w = w;
 			reply->h = h;
 			reply->kind = found;
@@ -1897,6 +2092,50 @@ static metadb_handle_ptr art_track(int32_t which) {
 	return h;
 }
 } // extern "C++"
+int32_t mdp_host_playing_path(char* buf, int32_t cap) { MDP_TRY
+    auto h = art_track(MDP_ART_PLAYING);
+    if (!h.is_valid()) return -1;
+    const char* path = h->get_path();
+    if (!path || cap <= 0 || strlen(path) >= size_t(cap)) return -1;
+    return copy_out(path, strlen(path), buf, cap);
+MDP_CATCH(-1)
+}
+int32_t mdp_host_original_request(int32_t kind) { MDP_TRY
+    auto h = art_track(MDP_ART_PLAYING);
+    if (!h.is_valid() || kind < 0 || kind >= k_art_kinds) return 0;
+    return art_enqueue(h, 0, {kind});
+MDP_CATCH(0)
+}
+int32_t mdp_host_original_take(int32_t id, uint8_t* data, int32_t cap) { MDP_TRY
+    const bool probe = !data && cap == 0;
+    if (!probe && (!data || cap <= 0)) return -1;
+    art_check_delivery(id);
+    const auto it = g_art.results.m.find(id);
+    if (it == g_art.results.m.end()) return -1;
+    const auto n = it->second.rgba.size();
+    if (probe && it->second.st == art_done_art) return static_cast<int32_t>(n);
+    uint8_t unused = 0;
+    if (probe) data = &unused;
+    int32_t w = 0, h = 0;
+    const auto code = g_art.results.take(id, data, size_t(cap), &w, &h);
+    return code == 1 ? static_cast<int32_t>(n) : code;
+MDP_CATCH(-1)
+}
+void mdp_host_original_cancel(int32_t id) { MDP_TRY
+    auto it = g_art.requests.find(id);
+    if (it != g_art.requests.end() && it->second.size == 0) {
+        if (auto abort = it->second.cancel.lock()) abort->abort();
+        std::erase(g_art.queue.ids, id);
+        g_art.requests.erase(it);
+        if (g_art.active == id) {
+            g_art.active = 0;
+            g_art.handoff.release();
+        }
+    }
+    g_art.results.forget(id);
+    art_start();
+MDP_CATCH_VOID
+}
 int32_t mdp_host_art_request_track(int32_t which, int32_t size) { MDP_TRY
 	if (!art_size_ok(size)) return 0;
 	metadb_handle_ptr h = art_track(which);
@@ -2358,7 +2597,16 @@ namespace {
 	using drag_callbacks = drag_playlist_events<playlist_callback_impl_base, bit_array, metadb_handle_list_cref,
 		pfc::list_base_const_t<playlist_callback::t_on_items_replaced_entry>>;
 	class mdplay_playlists_callback : public drag_callbacks {
-		void origin_changed(size_t pl) override { drag_origin_changed(pl); }
+        void origin_added(size_t pl, size_t base, metadb_handle_list_cref items) override {
+            try {
+                if (g_drag.dropping && g_drag.origin_unchanged &&
+                    playlist_manager_v5::get()->find_playlist_by_guid(g_drag.playlist) == pl &&
+                    drag_insert(g_drag.dropping, base, items.get_count(), g_drag.original_size,
+                        g_drag.at, g_drag.items, [&](size_t i) { return items[i]; })) return;
+            } catch (...) {}
+            drag_origin_changed(pl);
+        }
+        void origin_changed(size_t pl) override { drag_origin_changed(pl); }
 		void origin_maybe_removed() override { drag_origin_changed(pfc::infinite_size); }
 		void playlist_counts_changed() override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
 	public:
@@ -2397,11 +2645,14 @@ namespace {
 			mdp_ui_host_initialized();
 			auto resume = [] {
 				g_art.shim_initialized = true;
+                mdp_ui_event(MDP_EV_READY, 0);
 				try { art_finish_init(); } catch (std::exception const& e) { mdplay_report_exception(e); } catch (...) {}
 			};
 			try { fb2k::inMainThread(resume); } catch (...) { resume(); }
 		}
 		void on_quit() override {
+            mdp_host_http_cancel(nullptr);
+            mdp_host_pl_field_end();
 			// The menu's manager is released on this thread too, when the UI shut down first or not
 			// at all; the earlier release leaves nothing here. Nothing may unwind out of a callback.
 			try { mdp_host_art_cancel_all(); } catch (...) {}

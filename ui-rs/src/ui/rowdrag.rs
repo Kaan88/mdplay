@@ -35,6 +35,7 @@ pub(super) struct RowDrag {
     pub(super) stepped: Option<Instant>,
     /// The drag is OLE's for now, out of mdplay's window (D-200): no marker, no edge steps.
     out: bool,
+    payload: Option<host::DragPayload>,
 }
 
 /// How a row drag that went out of the window as OLE's came to an end (D-200), told by the window.
@@ -72,7 +73,18 @@ impl App {
             y,
             stepped: None,
             out: false,
+            payload: None,
         });
+    }
+
+    pub(crate) fn take_payload(&mut self) -> Option<host::DragPayload> {
+        self.row_drag.as_mut()?.payload.take()
+    }
+
+    pub(crate) fn keep_payload(&mut self, payload: host::DragPayload) {
+        if let Some(d) = self.row_drag.as_mut().filter(|d| d.out) {
+            d.payload = Some(payload);
+        }
     }
 
     /// Whether a row drag is moving (past [`START`]).

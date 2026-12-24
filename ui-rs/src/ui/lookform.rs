@@ -66,20 +66,21 @@ fn typed_vis_range(
         ),
         _ => return None,
     };
-    let Ok(value) = text.trim().parse::<f32>() else {
+    let Ok(value) = text.trim().parse::<f64>() else {
         return Some(Err("Enter a number."));
     };
     if !value.is_finite() {
         return Some(Err("Enter a finite number."));
     }
-    let bounded = value.clamp(min, max);
+    let clamped = value.clamp(min, max);
+    let bounded = clamped as f32;
     if (is_low && bounded >= *high) || (!is_low && bounded <= *low) {
         return Some(Err("Low must be less than high."));
     }
     let target = if is_low { low } else { high };
     let changed = *target != bounded;
     *target = bounded;
-    Some(Ok((changed, (bounded != value).then_some(bounded))))
+    Some(Ok((changed, (clamped != value).then_some(bounded))))
 }
 
 #[cfg(test)]
@@ -295,12 +296,18 @@ pub(super) fn paint_form(
 impl App {
     /// Opens the dialog, built from the look as it is now.
     pub(super) fn open_look(&mut self) {
+        self.column_editor = None;
         self.tag_cancel();
         self.group_form = None;
         self.menu = None;
         self.close_context();
         self.close_edit_menu();
-        self.look_form = Some(look::form(&self.look).style(self.scaled_form_style()));
+        self.panes.listening.invalidate();
+        let mut form = look::form(&self.look).style(self.scaled_form_style());
+        if let Some(access) = self.panes.listening.stored_access() {
+            form.set_value(look::ID_TOKEN, Value::Text(access.value().to_owned()));
+        }
+        self.look_form = Some(form);
         self.open_look_presets();
         self.look_held = false;
         self.look_text_menu = None;
@@ -641,8 +648,21 @@ impl App {
     }
 
     fn look_outcome_with_commit(&mut self, out: Outcome, commit_colour: bool) {
+        if self.column_editor.is_some() {
+            self.column_outcome(out);
+            return;
+        }
         match out {
             Outcome::None | Outcome::Unused => {}
+            Outcome::Changed {
+                id: look::ID_TOKEN, ..
+            } => self.dirty = true,
+            Outcome::Action(look::ID_CLEAR_TOKEN) => {
+                if let Some(f) = &mut self.look_form {
+                    f.set_value(look::ID_TOKEN, Value::Text(String::new()));
+                }
+                self.dirty = true;
+            }
             Outcome::Action(look::ID_PRESET) => self.preset_action(),
             Outcome::Action(look::ID_LOOK_RESET) => self.reset_or_undo_look(),
             Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
@@ -762,8 +782,22 @@ impl App {
                 self.dirty = true;
             }
             Outcome::Closed => {
+                // Only commit complete input. Editing the same value does not
+                // reset a rejected credential or send partial values.
+                let state = &mut self.panes.listening;
+                if let Some(Value::Text(value)) = self
+                    .look_form
+                    .as_ref()
+                    .and_then(|f| f.value(look::ID_TOKEN))
+                    && value.trim() != state.access.as_ref().map_or("", |a| a.value())
+                {
+                    state.invalidate();
+                    state.access = crate::listening::Access::new(&value);
+                    host::token_set(value.trim());
+                }
                 self.look_form = None;
                 self.look_presets = None;
+                self.listening_sync(false);
                 self.look_held = false;
                 self.look_close_text_menu();
                 self.edit_chip_refresh();
@@ -839,6 +873,14 @@ impl App {
         self.apply_art_column();
         self.apply_motion();
         self.apply_vis_look();
+        self.lyrics_sync(false);
+        // Do not send partial account names while the form is being edited.
+        if self.look_form.is_none()
+            || !self.look.listenbrainz
+            || !self.look.biography && self.panes.listening.playing
+        {
+            self.listening_sync(false);
+        }
         // The strip comes or goes with the seek bar's place, its text read or dropped at once.
         if self.skin.seek != old.seek {
             self.read_np(host::pb_state().playing);
@@ -926,4 +968,13 @@ pub(super) fn key_name(vk: u32) -> Option<KeyName> {
         0x70..=0x7B => KeyName::F((vk - 0x6F) as u8),
         _ => return None,
     })
+}
+
+#[test]
+fn fine_overflow_warns_before_rounding_to_a_float() {
+    let mut look = crate::look::Look::default();
+    let result = typed_vis_range(&mut look.vis, crate::look::ID_VIS_HIGH, "24000.0001")
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.1, Some(24000.));
 }

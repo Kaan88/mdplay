@@ -1,20 +1,34 @@
 # State
 
-mdplay 1.1.0 was released on 2026-12-23. After 1.0.0 (2026-12-07) it adds D-261 to D-269: even
-spectrogram scrolling, partial repaints and sends, the visualizer's stream kept over a minimize,
-taskbar preview buttons, the backdrop through hosted elements, and popups over them without flicker
-or a blank band. It also has a newer toolkit pin, JPEG decoder and Windows bindings.
+The last release is 1.2.0. The optional Artwork and lyrics slot keeps its `lyrics`
+layout id. Local art, the profile lyrics folder and tags work without online services.
+Look > Advanced has independent opt-ins for LRCLIB, Deezer, MusicBrainz and TheAudioDB.
+The pane remembers overlay visibility. It offers synchronized text, manual choices,
+timing offsets, a slideshow and explicit front-cover saves.
+Information changes keep unchanged lyrics. Busy MusicBrainz requests retry once. The owner approved D-275 (D-283).
 
 The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playlists, library, title
 formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces pin
 `0c39faaa`. See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
+
+D-276 and D-277 cover the boundary fixes. A mixed F2 field requires Delete then Enter
+for removal. Header moves use visible gaps, grouping failures wake the playlist, and
+oversized views are protected. Preset files allow 16 KiB. The tray shares a one-second
+budget. The current tap ring can accept a larger format at the spill limit. WebDAV
+and remote archive transports are excluded from local art lookup.
+
+D-278, D-279 and D-281 add an optional ListenBrainz pane, Profile and Playing
+views, a stored, encrypted token for artist lists (D-282) and a column editor. ListenBrainz and Wikipedia are off
+by default. The profile keeps the name and both choices. Love requires foo_scrobbler.
+The hidden Rating column requires Playback Statistics for changes. The header and
+layout menus open the same column draft. Apply validates scripts and saves v1 text. Closing a changed draft asks first.
 
 ## Interface
 
 - Look has six category pages with a headed scroll below 700 logical px. Its Theme page applies
   built-in and profile presets. Reset and the dialog's single-step Undo preserve the pane layout. A
   later edit or successful Save as… disarms Undo. An omitted behaviour key retains its value. Save
-  as… writes a complete look. The preset row reports a missing source as Custom and marks changes to
+  as… omits online consent. The preset row reports a missing source as Custom and marks changes to
   known appearance keys (D-251 to D-255).
 - Header dividers resize columns and title drags reorder them by stable ID (D-180/D-181). F2 reveals
   the focused display row before editing its raw tag. Folded tracks have no display row. Escape,
@@ -29,12 +43,12 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
   requests wait for core initialization. Failed covers wait for a view change (D-021.3, D-021.6).
   Playlists support virtual rows, groups, art, sorting, editing, selection, queue marks, tabs and a
   manager. The playlist's own Remove uses danger ink (D-158). Layout editing supports splits, named
-  tabs, saved layouts, hidden panes, hosted elements and locked dividers. Playlist, saved-layout and
+  tabs with nested splits, saved layouts, empty panes, repeated hosted elements and locked dividers. Playlist, saved-layout and
   tab names have undo and redo (D-157). Accepting an unchanged automatic tab title leaves it
   automatic, clears errors and accepts long host titles (D-161/D-164).
 - Outgoing rows use foobar2000's OLE data object. A held Shift-drag can Move captured rows from a
-  valid source. Deactivation and selection changes leave the outgoing drag running. Structural
-  origin edits cancel it, and a close waits for cleanup (D-200/D-201, D-203 to D-205). Tab reorder
+  valid source. Deactivation and selection changes leave the outgoing drag running. Held handbacks reuse the object. An exact insertion during a Shift drop adjusts the source
+  indices. Other origin edits cancel removal. A close waits for cleanup (D-200/D-201, D-203 to D-205). Tab reorder
   uses the release point and honours the lock. Middle click closes a tab and double click on the
   empty strip creates a playlist (D-202).
 - Hosted Default UI panes use mdplay's page colour and edge. The SDK routes report the Look's
@@ -91,13 +105,9 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
 
 ## Verification and budgets
 
-1,625 UI tests, 398 mockup tests, the shim suites, 334 shots, fmt and release Clippy pass on 1.1.0;
-CI also runs the album art testbed. Against Default UI with 24 items, 1.1.0's first frame took 25 to
-38 ms over six starts, it added 5.5 MiB of private memory stopped and 8.4 to 11.2 MiB playing, and
-it used no CPU stopped (D-046's method, a busy machine).
-The portable
-fixture covers remote private sources, overlapping filesystem claims, pre-init requests, slow
-covers, blocked workers, live playback, lost replies and shutdown.
+The historical Lyrics measurements in CODE.md predate the combined pane.
+The current checks include loopback sources, a native HTTP gate test and 431 shots.
+CPU and memory with the new panes open are in CODE.md. Startup and Wine were not checked.
 
 Idle CPU, memory, first-frame samples and earlier fade, Preferences, tap and startup comparisons are
 in [CODE.md](CODE.md). D-166 and D-170 document the visualizer memory exceptions. The seek ordering
@@ -113,17 +123,11 @@ WebView2, dragging between programs, memory and idle CPU.
 
 ## Open items
 
-- The layout menu opened on a tab that is not in front can grey or offer "Show backdrop" wrongly when
-  the tab shares its pane with the album art or the playlist (`hosted_veil`, D-268).
-- Look at see-through panels at 150% DPI, and run 1.1.0 under Wine.
-- Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that
-  claims them by file extension. The usual web schemes are blocked (D-021.6).
-- f32 rounding can hide the clamp warning for `24000.0001`. A preset over 4 KiB cannot be saved.
-- Grouping still has edge cases around worker failure notification and the 8 KiB view read limit.
-  Startup registers playlist listeners before its first snapshot.
-- For F2, reject remapped field names, release captures on quit, allow clearing a mixed selection to
-  empty. Preserve stored columns at the 64 KiB boundary and keep header drop indices consistent with
-  more than 16 text columns configured.
+- Review the combined pane visually. Check live service terms, redirects, throughput,
+  large images and startup. Measure a minute of playback without a lyrics slot.
+- Check tempo changes, real DPI, external saves and focus rechecks in the Windows testbed.
+  Check Wine after phase 13. The Show backdrop fix accompanies the combined pane.
+- See-through panels held at a simulated 150% and back; a real 150% screen is open.
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so the picker can return
   to one form draw. Use the same helper for stock menu cards and make the fractional blend fast for
   all covered shadows, including the palette (D-175/D-176).
@@ -133,16 +137,12 @@ WebView2, dragging between programs, memory and idle CPU.
 - Handle a seek during a chain-edit flush. Burst confirmation now rejects a flush already published
   when the latest seek was notified; if the matching flush arrived before that notification, capture
   can stay on the core stream until a later flush or track change.
-- Handle a spill-cap hit during format growth. Bound the native-icon failure and fallback to 1 s.
-- Latch other held presses when capture is lost during a re-entrant host call.
 - Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150% DPI, manual Windows
   gestures and live Explorer restart. Visualizer review item 11 and owner visual approval remain
   open.
 - Check the returned effect for mdplay's object in Default UI and for Explorer on Shift-move. Also
   check actual OLE cursor feedback, handback and Escape.
-- Review edge cases: duplicates or stale indices when a foreign view targets the origin, Escape or
-  close during a target's `Drop` reporting Cancelled, a marker left when `dt_drop` finds the app
-  borrowed, and rebuilding the data object when the pointer repeatedly crosses the window edge.
-- A column editor, nested splits in tabs, repeat hosted elements and empty elements remain open.
-  Locked playlists and native playlist dialogs retain the gaps in D-080 to D-088.
+- Check the token's top lists with a real token, and smaller pane widths. Service replies, linked
+  biographies, Love and Rating ran live with foo_scrobbler 2.1.8 and Playback Statistics.
+- Locked playlists and native playlist dialogs retain the gaps in D-080 to D-088.

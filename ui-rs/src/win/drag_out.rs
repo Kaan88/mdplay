@@ -127,7 +127,7 @@ impl Drop for Modal {
     fn drop(&mut self) {
         OUT.set(None);
         CANCEL.set(false);
-        // The OLE call and HostDrag (including unwinding cleanup) have both finished. Post
+        // The OLE call and the payload (including unwinding cleanup) have both finished. Post
         // rather than dispatch so the current mouse message can finish before exit or hide.
         if CLOSE.replace(Close::None) == Close::Pending {
             post_close(self.0);
@@ -211,6 +211,7 @@ struct DropSource {
     back: Cell<Option<DragOutEnd>>,
     shift_move: bool,
     shift_release: Cell<bool>,
+    released: Cell<bool>,
     /// The client point of the pointer when it is over mdplay's own surface (`over_own`, a fake in
     /// the tests).
     over: fn(HWND) -> Option<(i32, i32)>,
@@ -296,6 +297,7 @@ unsafe extern "system" fn ds_query_continue_drag(
         // If the platform call panics, cancel without handing back or dropping anything.
         s.back.set(None);
         s.shift_release.set(false);
+        s.released.set(false);
         // OLE's allowed effects cannot be narrowed once the loop starts. Releasing Shift
         // cancels a Move-capable drag before a target can choose Move without that modifier.
         let shift_lost = s.shift_move && keys & MK_SHIFT == 0;
@@ -307,7 +309,11 @@ unsafe extern "system" fn ds_query_continue_drag(
         match step(cancel, keys, over) {
             Step::Go => S_OK,
             Step::Drop => {
+                s.released.set(true);
                 s.shift_release.set(s.shift_move && keys & MK_SHIFT != 0);
+                if s.shift_release.get() {
+                    host::pl_drag_released();
+                }
                 DRAGDROP_S_DROP
             }
             Step::Cancel(back) => {
@@ -345,6 +351,7 @@ fn new_source(hwnd: HWND, over: fn(HWND) -> Option<(i32, i32)>, shift_move: bool
         back: Cell::new(None),
         shift_move,
         shift_release: Cell::new(false),
+        released: Cell::new(false),
         over,
     })) as *mut c_void
 }
@@ -355,23 +362,6 @@ impl Drop for Source {
     fn drop(&mut self) {
         // SAFETY: this owns the initial reference from new_source.
         unsafe { ds_release(self.0) };
-    }
-}
-
-struct HostDrag(bool);
-
-impl HostDrag {
-    fn finish(mut self, moved: bool) -> Edited {
-        self.0 = false;
-        host::pl_drag_done(moved)
-    }
-}
-
-impl Drop for HostDrag {
-    fn drop(&mut self) {
-        if self.0 {
-            host::pl_drag_done(false);
-        }
     }
 }
 
@@ -418,10 +408,14 @@ fn drive(
     over: fn(HWND) -> Option<(i32, i32)>,
     ole: impl FnOnce(*mut c_void, *mut c_void, u32) -> (HRESULT, u32),
 ) -> (DragOutEnd, Option<Edited>) {
-    let session = HostDrag(true);
-    let Some((obj, effects)) = host::pl_drag_begin() else {
+    let Some(session) = with_app(|a| a.take_payload())
+        .flatten()
+        .or_else(host::DragPayload::begin)
+    else {
         return (DragOutEnd::Failed, None);
     };
+    let obj = session.object();
+    let effects = session.effects;
     let effects = if shift {
         effects
     } else {
@@ -429,11 +423,12 @@ fn drive(
     };
     let src = Source(new_source(hwnd, over, effects & DROPEFFECT_MOVE != 0));
     let (hr, effect) = ole(obj, src.0, effects);
-    let end = if CANCEL.get() {
+    // SAFETY: src still owns its initial reference. Once QueryContinueDrag
+    // voted to drop, an accepted effect cannot be undone by a late Escape.
+    let source = unsafe { &*(src.0 as *const DropSource) };
+    let end = if CANCEL.get() && !(source.released.get() && hr == DRAGDROP_S_DROP) {
         DragOutEnd::Cancelled
     } else {
-        // SAFETY: src still owns its initial reference.
-        let source = unsafe { &*(src.0 as *const DropSource) };
         let allowed = if source.shift_release.get() {
             effects
         } else {
@@ -447,6 +442,16 @@ fn drive(
         ));
     }
     let moved = matches!(end, DragOutEnd::Dropped { moved: true });
+    if matches!(
+        end,
+        DragOutEnd::Back {
+            released: false,
+            ..
+        }
+    ) {
+        with_app(|a| a.keep_payload(session));
+        return (end, None);
+    }
     let answer = session.finish(moved);
     (end, moved.then_some(answer))
 }

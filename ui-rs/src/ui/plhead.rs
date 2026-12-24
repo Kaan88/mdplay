@@ -37,6 +37,7 @@ pub const LOCKED_NOTE: &str = "This playlist is locked: foobar2000 does not let 
 // The header menu's commands.
 const CMD_ASC: u32 = 1;
 const CMD_DESC: u32 = 2;
+const CMD_EDIT_COLUMNS: u32 = 3;
 /// "Group by" item `k` of [`Grouping::ALL`] is `CMD_GROUP + k`.
 pub(super) const CMD_GROUP: u32 = 100;
 
@@ -368,6 +369,12 @@ impl App {
                     true,
                     Entry::Sub(grouping_menu(self.playlist.grouping(), CMD_GROUP)),
                 ),
+                node(
+                    "Edit columns…".into(),
+                    true,
+                    false,
+                    Entry::Command(CMD_EDIT_COLUMNS),
+                ),
             ],
         }
     }
@@ -377,6 +384,7 @@ impl App {
         match (id, col) {
             (CMD_ASC, Some(c)) => self.sort_by(c, Some(false)),
             (CMD_DESC, Some(c)) => self.sort_by(c, Some(true)),
+            (CMD_EDIT_COLUMNS, _) => self.open_columns(col),
             (CMD_GROUP.., _) => {
                 if let Some(g) = Grouping::ALL.get((id - CMD_GROUP) as usize) {
                     self.set_grouping(*g);
@@ -407,7 +415,7 @@ impl App {
     /// The view's grouping as it is now, given to the playlist; saved and the rows read again
     /// when that changed what is asked or drawn.
     pub(super) fn apply_grouping(&mut self) {
-        host::view_set(&self.view.to_text());
+        self.save_view();
         if !self
             .playlist
             .set_group_spec(self.view.grouping, self.view.spec())
@@ -422,3 +430,15 @@ impl App {
 #[cfg(test)]
 #[path = "plhead_tests.rs"]
 mod tests;
+
+impl App {
+    pub(super) fn save_view(&mut self) {
+        let text = self.view.to_text();
+        if self.view_oversized || text.len() > crate::playlist::view::MAX_TEXT {
+            self.playlist_note = Some("Playlist view exceeds 64 KiB. Changes are temporary.");
+            self.dirty = true;
+            return;
+        }
+        host::view_set(&text);
+    }
+}

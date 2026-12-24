@@ -147,6 +147,7 @@ inline void group_levels(const uint64_t* keys, const uint64_t* sub, size_t n,
 struct group_fsm {
     enum state { stale, building, ready, failed };
     enum done { ignore, install, ask_again, fail };
+    static bool notify(done d) { return d != ignore; }
 
     uint32_t gen = 0;
     state st = stale;
@@ -217,6 +218,71 @@ struct ctx_row {
     int32_t id = -1;
     std::string label;
 };
+
+// The code in http_reply::get_status, or 0. The SDK documents "200 OK", while foobar2000 2.x
+// returns the whole status line, "HTTP/1.1 200 OK". Both are read.
+inline int32_t http_status(std::string_view line) {
+    if (line.starts_with("HTTP/")) {
+        const auto space = line.find(' ');
+        if (space == std::string_view::npos) return 0;
+        line.remove_prefix(space);
+        while (line.starts_with(' ')) line.remove_prefix(1);
+    }
+    if (line.size() < 3 || (line.size() > 3 && line[3] != ' ')) return 0;
+    int32_t code = 0;
+    for (const char c : line.substr(0, 3)) {
+        if (c < '0' || c > '9') return 0;
+        code = code * 10 + (c - '0');
+    }
+    return code >= 100 && code <= 599 ? code : 0;
+}
+
+// Names reported by componentversion, compared without regard to ASCII case.
+inline int32_t extension_bit(std::string_view name) {
+    const auto same = [name](std::string_view expected) {
+        return std::equal(name.begin(), name.end(), expected.begin(), expected.end(), [](char a, char b) {
+            return (a >= 'A' && a <= 'Z' ? a + ('a' - 'A') : a) == b;
+        });
+    };
+    if (same("foo_playcount")) return 1;
+    if (same("foo_scrobbler")) return 2;
+    return 0;
+}
+
+inline std::wstring popularity_path(std::string_view id, int32_t list) noexcept try {
+    if ((list != 0 && list != 1) || id.size() != 36) return {};
+    for (size_t i = 0; i < id.size(); ++i) {
+        const char c = id[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return {};
+        } else if (!(('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F'))) return {};
+    }
+    return (list == 0 ? L"/1/popularity/top-recordings-for-artist/" :
+        L"/1/popularity/top-release-groups-for-artist/") + std::wstring(id.begin(), id.end());
+} catch (...) { return {}; }
+
+// Match an entire enabled menu path, never a caption in some other submenu.
+inline int32_t track_command_id(const std::vector<ctx_row>& rows, int32_t command) {
+    if (command < 0 || command > 7) return -1;
+    const char* names[] = {"<not set>", "1", "2", "3", "4", "5", "Love", "Unlove"};
+    const bool rating = command < 6;
+    bool root = false, group = false;
+    int32_t id = -1;
+    for (const auto& row : rows) {
+        const bool enabled = !(row.flags & k_ctx_disabled);
+        if (row.depth == 0) {
+            root = enabled && row.kind == k_ctx_popup && row.label == (rating ? "Playback Statistics" : "Scrobbler");
+            group = false;
+        } else if (rating && row.depth == 1) {
+            group = enabled && row.kind == k_ctx_popup && row.label == "Rating";
+        } else if (root && (!rating || group) && row.depth == (rating ? 2 : 1) &&
+                   row.kind == k_ctx_command && enabled && row.label == names[command]) {
+            if (id >= 0) return -1;
+            id = row.id;
+        }
+    }
+    return id;
+}
 
 // mdp_ctx_flag bits from the SDK's display flags: checked (a radio bit implies checked, as the SDK
 // documents it is set together with the checked bit), and disabled for either disabled or grayed.
@@ -381,12 +447,12 @@ protected:
         Base::flag_on_items_added | Base::flag_on_items_removed | Base::flag_on_items_reordered |
         Base::flag_on_items_replaced | Base::flag_on_playlists_removed) {}
     virtual void origin_changed(size_t playlist) = 0;
+    virtual void origin_added(size_t pl, size_t, Handles) { origin_changed(pl); }
     virtual void origin_maybe_removed() = 0;
     virtual void playlist_counts_changed() = 0;
 public:
-    void on_items_added(size_t pl, size_t, Handles items, const Mask&) override {
-        (void)items;
-        origin_changed(pl);
+    void on_items_added(size_t pl, size_t base, Handles items, const Mask&) override {
+        origin_added(pl, base, items);
         playlist_counts_changed();
     }
     void on_items_removed(size_t pl, const Mask&, size_t, size_t) override {
@@ -400,6 +466,20 @@ public:
         playlist_counts_changed();
     }
 };
+
+// A foreign view can synchronously insert the dragged rows back into the
+// source during Drop. Only that single, exact insertion has a proven mapping.
+template<class Handle, class Get>
+bool drag_insert(bool& dropping, size_t base, size_t count, size_t original_size,
+                 std::vector<size_t>& at, const std::vector<Handle>& items, Get get) {
+    if (!dropping || base > original_size || count != items.size() ||
+        count > size_t(-1) - original_size || at.size() != count) return false;
+    for (size_t i = 0; i < count; ++i)
+        if (at[i] >= original_size || get(i) != items[i]) return false;
+    for (auto& i : at) if (i >= base) i += count;
+    dropping = false;
+    return true;
+}
 
 // A successful OLE move removes its rows only if the source still exists, its contents were not
 // edited during the drag, and all the captured handles still match. `remove` backs up the playlist
@@ -627,15 +707,31 @@ inline bool art_size_ok(int32_t size) { return size >= 1 && size <= k_art_size_m
 
 // Compare the complete scheme, including for opaque URLs and mixed-case playlist entries.
 inline bool art_network_url(std::string_view path) {
+    // An unpack URL wraps the source after the archive type. Peel nested
+    // wrappers iteratively, leaving arbitrary private schemes opaque.
+    const auto same = [](std::string_view a, std::string_view b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char c, char lower) {
+            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
+        });
+    };
+    while (same(path.substr(0, 9), "unpack://")) {
+        const auto bar = path.find('|');
+        if (bar == path.npos) break;
+        path.remove_prefix(bar + 1);
+        // The SDK stores |byte count|source|member. Also handle the plain
+        // |source|member form. No integer conversion or recursive allocation.
+        const auto digits = path.find_first_not_of("0123456789");
+        if (digits != 0 && digits != path.npos && path[digits] == '|')
+            path.remove_prefix(digits + 1);
+    }
     const auto colon = path.find(':');
     if (colon == path.npos || colon < 2) return false;
     const auto scheme = path.substr(0, colon);
     for (std::string_view name : {"http", "https", "ftp", "ftps", "sftp", "mms", "mmsh", "mmst",
             "rtsp", "rtsps", "rtp", "rtmp", "rtmps", "rtmpt", "rtmpte", "rtmpts", "rtmpe",
-            "icy", "icyx", "udp", "tcp", "smb", "nfs", "ws", "wss"}) {
-        if (std::equal(scheme.begin(), scheme.end(), name.begin(), name.end(), [](char c, char lower) {
-            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
-        })) return true;
+            "icy", "icyx", "udp", "tcp", "smb", "nfs", "ws", "wss", "dav", "davs", "webdav", "webdavs",
+            "ssh", "scp", "s3", "smbs", "gopher", "srt", "httpicy"}) {
+        if (same(scheme, name)) return true;
     }
     return false;
 }
@@ -1634,8 +1730,14 @@ public:
         if (capacity > k_tap_pcm_limit) return reject_capacity();
         unsigned section_limit = max_sections;
         h.gap = dropped;
+        // A larger format normally starts a new section. If even one packet
+        // will not fit beside the current ring, use its free frames instead.
+        // The reader retains the last ring even when empty, so waiting for
+        // that allocation to disappear would drop the whole new format.
         if (writer && (capacity <= writer->ring.sample_count ||
-                       (writer->rate == h.rate && writer->channels == h.channels))) {
+                       (writer->rate == h.rate && writer->channels == h.channels) ||
+                       size_t(frames) * h.channels > k_tap_pcm_limit - allocated.load(std::memory_order_relaxed) ||
+                       sections.load(std::memory_order_acquire) >= max_sections)) {
             if (writer->ring.write(in, frames, h)) {
                 writer->rate = h.rate;
                 writer->channels = h.channels;
@@ -2179,3 +2281,35 @@ size_t submit_field_update(size_t count, Writable writable, Submit submit) {
     submit();
     return count;
 }
+
+// Register and cancel under one lock. The caller keeps the token alive throughout
+// enter/leave and clears its live flag BEFORE calling cancel. A late arrival or
+// a waiter therefore sees cancellation even if no abort was registered yet.
+template<class Abort>
+class http_gate {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::map<Abort*, const void*> active;
+    bool stopped = false;
+public:
+    template<class Live>
+    bool enter(const void* token, Abort& abort, Live live) {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return stopped || !live() || active.size() < 2; });
+        if (stopped || !live()) return false;
+        active.emplace(&abort, token);
+        return true;
+    }
+    void leave(Abort& abort) {
+        std::lock_guard lock(mutex);
+        active.erase(&abort);
+        changed.notify_all();
+    }
+    void cancel(const void* token) {
+        std::lock_guard lock(mutex);
+        if (!token) stopped = true;
+        for (const auto& [abort, owner] : active)
+            if (!token || token == owner) abort->abort();
+        changed.notify_all();
+    }
+};

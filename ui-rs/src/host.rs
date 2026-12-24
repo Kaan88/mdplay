@@ -2,6 +2,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::num::NonZeroIsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
 #[cfg(test)]
@@ -9,6 +10,34 @@ use fake::*;
 
 #[cfg(not(test))]
 unsafe extern "C" {
+    fn mdp_host_start_work(job: *mut c_void) -> i32;
+    fn mdp_host_http_get(
+        token: *const c_void,
+        url: *const c_char,
+        agent: *const c_char,
+        data: *mut u8,
+        cap: i32,
+        status_rate: *mut i32,
+    ) -> i32;
+    fn mdp_host_tf_valid(script: *const c_char) -> i32;
+    fn mdp_host_extensions() -> i32;
+    fn mdp_host_track_command(row: i32, command: i32) -> i32;
+    fn mdp_host_popularity(
+        token: *const c_void,
+        agent: *const c_char,
+        artist: *const c_char,
+        list: i32,
+        secret: *const u8,
+        length: i32,
+        data: *mut u8,
+        cap: i32,
+        status_rate: *mut i32,
+    ) -> i32;
+    fn mdp_host_http_cancel(token: *const c_void);
+    fn mdp_host_offsets_get(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_offsets_set(value: *const c_char);
+    fn mdp_host_token_get(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_token_set(value: *const c_char) -> i32;
     fn mdp_host_pb_command(cmd: i32);
     fn mdp_host_pb_state() -> i32;
     fn mdp_host_pb_position() -> f64;
@@ -59,6 +88,7 @@ unsafe extern "C" {
     fn mdp_host_pl_copy(cut: i32) -> i32;
     // Rows dragged out of mdplay (D-200).
     fn mdp_host_pl_drag_begin(obj: *mut *mut c_void, effects: *mut u32) -> i32;
+    fn mdp_host_pl_drag_released();
     fn mdp_host_pl_drag_done(moved: i32) -> i32;
     fn mdp_host_pl_drop_native_probe(obj: *mut c_void) -> i32;
     fn mdp_host_pl_drop_native(obj: *mut c_void, to: i32) -> i32;
@@ -108,6 +138,10 @@ unsafe extern "C" {
     fn mdp_host_mm_title(i: i32, buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_mm_build(menu: i32, view: i32, generation: *mut u32) -> i32;
     fn mdp_host_mm_build_all(view: i32, generation: *mut u32) -> i32;
+    fn mdp_host_original_request(kind: i32) -> i32;
+    fn mdp_host_original_take(id: i32, data: *mut u8, cap: i32) -> i32;
+    fn mdp_host_original_cancel(id: i32);
+    fn mdp_host_playing_path(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_art_request(item: i32, size: i32) -> i32;
     fn mdp_host_art_request_track(which: i32, size: i32) -> i32;
     fn mdp_host_art_take(id: i32, rgba: *mut u8, cap: i32, w: *mut i32, h: *mut i32) -> i32;
@@ -237,6 +271,7 @@ pub const CMD_SWITCH_DEFAULT_UI: i32 = 2;
 pub const EV_NEW_TRACK: i32 = 1;
 /// Playback stopped.
 pub const EV_STOP: i32 = 2;
+pub const EV_SEEK: i32 = 4;
 /// The active playlist's items changed: re-read and re-format the rows.
 /// The playback time's once-a-second event (`MDP_EV_TIME`): only what moves with time changes.
 pub const EV_TIME: i32 = 5;
@@ -279,6 +314,8 @@ pub const EV_STATUS_FLAGS: i32 = 16;
 /// foobar2000's playback queue changed: the queue marks are read again (D-085).
 pub const EV_QUEUE: i32 = 17;
 pub const EV_DRAG_ORIGIN: i32 = 18;
+pub const EV_LYRICS: i32 = 19;
+pub const EV_READY: i32 = 20;
 /// Elements the shim lists at most, `MDP_DUI_MAX`.
 pub const DUI_MAX: usize = 256;
 /// Bytes an element's name or group may take, its NUL included, `MDP_DUI_NAME_MAX`.
@@ -730,6 +767,209 @@ pub fn pb_state() -> PlayState {
         seekable: s & 4 != 0,
     }
 }
+type Job = Box<dyn FnOnce() + Send>;
+pub fn start_work(job: impl FnOnce() + Send + 'static) -> bool {
+    let job = Box::into_raw(Box::new(Box::new(job) as Job));
+    // SAFETY: on success the core worker takes this allocation exactly once.
+    unsafe {
+        if mdp_host_start_work(job.cast()) != 0 {
+            return true;
+        }
+        drop(Box::from_raw(job));
+        false
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mdp_ui_work(job: *mut c_void) {
+    let _ = std::panic::catch_unwind(|| {
+        // SAFETY: only called with a successful start_work allocation.
+        let task = unsafe { Box::from_raw(job.cast::<Job>()) };
+        task();
+    });
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mdp_ui_http_live(token: *const c_void) -> i32 {
+    std::panic::catch_unwind(|| {
+        // SAFETY: the caller borrows this flag for the entire synchronous GET.
+        unsafe { token.cast::<AtomicBool>().as_ref() }.is_some_and(|t| t.load(Ordering::Acquire))
+            as i32
+    })
+    .unwrap_or_default()
+}
+pub fn cancel_http(live: &AtomicBool) {
+    live.store(false, Ordering::Release);
+    unsafe { mdp_host_http_cancel(std::ptr::from_ref(live).cast()) }
+}
+pub fn extensions() -> i32 {
+    unsafe { mdp_host_extensions() }
+}
+pub fn tf_valid(script: &CStr) -> bool {
+    unsafe { mdp_host_tf_valid(script.as_ptr()) != 0 }
+}
+pub fn track_command(row: i32, command: i32) -> bool {
+    unsafe { mdp_host_track_command(row, command) != 0 }
+}
+
+/// A reply in an allocation of its own size. `truncate` would keep the whole receive buffer,
+/// 16 MiB for each picture, for as long as the reply lives.
+fn received(buffer: &[u8], n: i32) -> Option<Vec<u8>> {
+    Some(buffer.get(..usize::try_from(n).ok()?)?.to_vec())
+}
+pub fn http_get(live: &AtomicBool, url: &str, limit: usize) -> Option<Vec<u8>> {
+    http_reply(live, url, limit, None)
+}
+pub fn http_reply(
+    live: &AtomicBool,
+    url: &str,
+    limit: usize,
+    meta: Option<&mut [i32; 4]>,
+) -> Option<Vec<u8>> {
+    if !(url.starts_with("https://") || cfg!(test) && url.starts_with("http://127.0.0.1:"))
+        || !live.load(Ordering::Acquire)
+    {
+        return None;
+    }
+    let url = CString::new(url).ok()?;
+    let agent = c(concat!(
+        "mdplay/",
+        env!("CARGO_PKG_VERSION"),
+        " (https://github.com/Kaan88/mdplay)"
+    ));
+    let mut data = vec![0; limit];
+    let n = unsafe {
+        mdp_host_http_get(
+            std::ptr::from_ref(live).cast(),
+            url.as_ptr(),
+            agent.as_ptr(),
+            data.as_mut_ptr(),
+            limit.try_into().ok()?,
+            meta.map_or(std::ptr::null_mut(), |m| m.as_mut_ptr()),
+        )
+    };
+    received(&data, n)
+}
+pub const LIST_LIMIT: usize = 4 << 20;
+pub fn popularity(
+    live: &AtomicBool,
+    artist: &str,
+    list: i32,
+    secret: &str,
+    info: &mut [i32; 4],
+) -> Option<Vec<u8>> {
+    if !live.load(Ordering::Acquire)
+        || artist.len() != 36
+        || !(0..=1).contains(&list)
+        || secret.is_empty()
+        || secret.len() > 512
+        || !secret.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return None;
+    }
+    let agent = c(concat!(
+        "mdplay/",
+        env!("CARGO_PKG_VERSION"),
+        " (https://github.com/Kaan88/mdplay)"
+    ));
+    let id = CString::new(artist).ok()?;
+    let mut data = vec![0u8; LIST_LIMIT];
+    // SAFETY: the shim borrows all buffers synchronously and checks the fixed cap.
+    let n = unsafe {
+        mdp_host_popularity(
+            std::ptr::from_ref(live).cast(),
+            agent.as_ptr(),
+            id.as_ptr(),
+            list,
+            secret.as_ptr(),
+            secret.len() as i32,
+            data.as_mut_ptr(),
+            data.len() as i32,
+            info.as_mut_ptr(),
+        )
+    };
+    received(&data, n)
+}
+pub fn playing_path() -> Option<String> {
+    read_cap(32768, |b, n| unsafe { mdp_host_playing_path(b, n) })
+}
+pub struct Original {
+    id: i32,
+    retry: Option<ArtKind>,
+}
+impl Original {
+    pub fn request(kind: ArtKind) -> Option<Self> {
+        let id = unsafe { mdp_host_original_request(kind as i32) };
+        (id > 0).then_some(Self {
+            id,
+            retry: Some(kind),
+        })
+    }
+    pub fn take(&mut self) -> Option<Vec<u8>> {
+        loop {
+            // Only the copy consumes a ready picture. The probe allocates nothing.
+            let mut code = unsafe { mdp_host_original_take(self.id, std::ptr::null_mut(), 0) };
+            if code > 0 && code as usize <= crate::art::MAX_BYTES {
+                let mut data = vec![0; code as usize];
+                let copied = unsafe { mdp_host_original_take(self.id, data.as_mut_ptr(), code) };
+                if copied == code {
+                    self.id = 0;
+                    return Some(data);
+                }
+                code = copied;
+            }
+            if code == -2 {
+                return None;
+            }
+            if code > 0 {
+                unsafe { mdp_host_original_cancel(self.id) }
+            }
+            self.id = 0;
+            if matches!(code, -1 | -4)
+                && let Some(kind) = self.retry.take()
+            {
+                self.id = unsafe { mdp_host_original_request(kind as i32) };
+                if self.id > 0 {
+                    continue;
+                }
+            }
+            return Some(Vec::new());
+        }
+    }
+}
+impl Drop for Original {
+    fn drop(&mut self) {
+        if self.id > 0 {
+            unsafe { mdp_host_original_cancel(self.id) }
+        }
+    }
+}
+pub fn offsets_get() -> String {
+    read_cap(128 * 1024, |b, n| unsafe { mdp_host_offsets_get(b, n) }).unwrap_or_default()
+}
+pub fn offsets_set(text: &str) {
+    let s = c(text);
+    unsafe { mdp_host_offsets_set(s.as_ptr()) }
+}
+/// The stored ListenBrainz token; empty when there is none this Windows user can read.
+pub fn token_get() -> String {
+    read_cap(1024, |b, n| unsafe { mdp_host_token_get(b, n) }).unwrap_or_default()
+}
+/// Stores it encrypted, or forgets it when empty. False: it lasts for this session only.
+pub fn token_set(text: &str) -> bool {
+    let s = c(text);
+    unsafe { mdp_host_token_set(s.as_ptr()) == 1 }
+}
+pub fn lyric_tag(script: &str) -> Option<String> {
+    let s = c(script);
+    let read = |b, n| unsafe { mdp_host_format_playing(s.as_ptr(), b, n) };
+    let small = read_cap(8192, read);
+    let text = match small {
+        Some(t) if t.len() < 8188 => t,
+        _ => read_cap(1024 * 1024 + 1, read)?,
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
 pub fn pb_position() -> f64 {
     unsafe { mdp_host_pb_position() }
 }
@@ -1055,9 +1295,38 @@ pub fn pl_drag_begin() -> Option<(*mut c_void, u32)> {
 }
 
 /// Completes the outgoing drag. The shim removes a successful move's captured selection from an
-/// unchanged source playlist as one undo step and releases its data object in every case.
+/// index-verified source playlist as one undo step and releases its data object in every case.
 pub fn pl_drag_done(moved: bool) -> Edited {
     edited(unsafe { mdp_host_pl_drag_done(i32::from(moved)) })
+}
+
+pub fn pl_drag_released() {
+    unsafe { mdp_host_pl_drag_released() }
+}
+
+/// Owns the shim's reference for a whole row drag, including local handbacks.
+pub struct DragPayload {
+    object: *mut c_void,
+    pub effects: u32,
+}
+impl DragPayload {
+    pub fn begin() -> Option<Self> {
+        pl_drag_begin().map(|(object, effects)| Self { object, effects })
+    }
+    pub fn object(&self) -> *mut c_void {
+        self.object
+    }
+    pub fn finish(mut self, moved: bool) -> Edited {
+        self.object = std::ptr::null_mut();
+        pl_drag_done(moved)
+    }
+}
+impl Drop for DragPayload {
+    fn drop(&mut self) {
+        if !self.object.is_null() {
+            pl_drag_done(false);
+        }
+    }
 }
 
 /// `obj` is a live IDataObject borrowed from OLE for this call.
@@ -1609,11 +1878,11 @@ pub fn layout_set(value: &str) {
 /// parser's own limit.
 pub fn look_get() -> String {
     let read = |b, cap| unsafe { mdp_host_look_get(b, cap) };
-    let text = read_cap(crate::look::MAX_TEXT + 1, read).unwrap_or_default();
-    if text.len() >= crate::look::MAX_TEXT {
+    let text = read_cap(4097, read);
+    if text.as_ref().is_none_or(|s| s.len() >= 4096) {
         read_cap(crate::look::MAX_STORED_TEXT + 1, read).unwrap_or_default()
     } else {
-        text
+        text.unwrap_or_default()
     }
 }
 pub fn look_set(value: &str) {
@@ -1624,10 +1893,13 @@ pub fn look_set(value: &str) {
 /// to one byte past the parser's own limit, so a longer stored text arrives longer than it and is
 /// refused whole rather than read cut.
 pub fn view_get() -> String {
-    read_cap(crate::playlist::view::MAX_TEXT + 2, |b, cap| unsafe {
-        mdp_host_view_get(b, cap)
-    })
-    .unwrap_or_default()
+    let read = |b, cap| unsafe { mdp_host_view_get(b, cap) };
+    let text = read_cap(8194, read).unwrap_or_default();
+    if text.len() > 8192 {
+        read_cap(crate::playlist::view::MAX_TEXT + 2, read).unwrap_or_default()
+    } else {
+        text
+    }
 }
 pub fn view_set(value: &str) {
     let s = c(value);
@@ -1783,6 +2055,9 @@ pub mod fake {
 
     #[derive(Default)]
     pub struct Host {
+        pub extensions: i32,
+        pub popularity: Vec<(i32, Vec<u8>)>,
+        pub lists: Vec<i32>,
         /// Bits as `mdp_host_pb_state`: 1 playing, 2 paused, 4 seekable.
         pub state: i32,
         pub position: f64,
@@ -1867,6 +2142,10 @@ pub mod fake {
         /// The playing track's picture bytes for `art_request_track` (the item playing in the
         /// active playlist answers from `art` when this is None).
         pub np_art: Option<Vec<u8>>,
+        pub originals: Vec<i32>,
+        pub original_caps: Vec<i32>,
+        pub original_errors: Vec<i32>,
+        pub playing_path: String,
         /// Every `art_request_track` made: (which, size, id).
         pub track_art_calls: Vec<(i32, i32, i32)>,
         /// The pictures of other kinds than the front (D-120), by kind: the playing track's,
@@ -1901,6 +2180,11 @@ pub mod fake {
         /// The path the look file dialog answers with; empty: cancelled.
         pub look_file: String,
         pub profile_path: String,
+        pub offsets: String,
+        pub token: String,
+        pub token_reads: usize,
+        pub jobs: usize,
+        pub agents: Vec<String>,
         /// The saved layouts' text foobar2000 has stored (D-070).
         pub layout_presets: String,
         /// The path the layout file dialog answers with; empty: cancelled.
@@ -2135,6 +2419,182 @@ pub mod fake {
     }
     pub unsafe fn mdp_host_pb_state() -> i32 {
         with(|h| h.state)
+    }
+    pub unsafe fn mdp_host_playing_path(buf: *mut c_char, cap: i32) -> i32 {
+        with(|h| put(&h.playing_path, buf, cap))
+    }
+    pub unsafe fn mdp_host_original_request(kind: i32) -> i32 {
+        with(|h| h.originals.push(kind));
+        kind + 1
+    }
+    pub unsafe fn mdp_host_original_take(id: i32, data: *mut u8, cap: i32) -> i32 {
+        with(|h| {
+            h.original_caps.push(cap);
+            if let Some(n) = h.original_errors.pop() {
+                return n;
+            }
+            if h.art_pending {
+                return -2;
+            }
+            let Some(b) = (if id == 1 {
+                h.np_art.as_ref()
+            } else {
+                h.np_art_kinds.get(&(id - 1))
+            }) else {
+                return 0;
+            };
+            if data.is_null() && cap == 0 {
+                return b.len() as i32;
+            }
+            if b.len() > cap as usize {
+                return -4;
+            }
+            unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), data, b.len()) }
+            b.len() as i32
+        })
+    }
+    pub unsafe fn mdp_host_original_cancel(_: i32) {}
+    pub unsafe fn mdp_host_offsets_get(buf: *mut c_char, cap: i32) -> i32 {
+        with(|h| put(&h.offsets, buf, cap))
+    }
+    pub unsafe fn mdp_host_offsets_set(v: *const c_char) {
+        with(|h| {
+            h.offsets = unsafe { std::ffi::CStr::from_ptr(v) }
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+    pub unsafe fn mdp_host_token_get(buf: *mut c_char, cap: i32) -> i32 {
+        with(|h| {
+            h.token_reads += 1;
+            put(&h.token, buf, cap)
+        })
+    }
+    pub unsafe fn mdp_host_token_set(v: *const c_char) -> i32 {
+        with(|h| {
+            h.token = unsafe { std::ffi::CStr::from_ptr(v) }
+                .to_string_lossy()
+                .into_owned()
+        });
+        1
+    }
+    pub unsafe fn mdp_host_start_work(job: *mut std::ffi::c_void) -> i32 {
+        with(|h| h.jobs += 1);
+        unsafe { super::mdp_ui_work(job) };
+        1
+    }
+    pub unsafe extern "C" fn mdp_host_popularity(
+        _: *const std::ffi::c_void,
+        _: *const c_char,
+        _: *const c_char,
+        list: i32,
+        _: *const u8,
+        _: i32,
+        data: *mut u8,
+        cap: i32,
+        status_rate: *mut i32,
+    ) -> i32 {
+        with(|h| {
+            h.lists.push(list);
+            let Some((status, body)) = h.popularity.pop() else {
+                return -1;
+            };
+            if body.len() > cap as usize {
+                return -1;
+            }
+            unsafe {
+                *status_rate = status;
+                std::ptr::copy_nonoverlapping(body.as_ptr(), data, body.len());
+            }
+            body.len() as i32
+        })
+    }
+    pub unsafe fn mdp_host_http_cancel(_: *const std::ffi::c_void) {}
+    pub unsafe fn mdp_host_tf_valid(script: *const c_char) -> i32 {
+        let s = unsafe { std::ffi::CStr::from_ptr(script) }.to_string_lossy();
+        i32::from(!s.is_empty() && !s.contains("$invalid("))
+    }
+    pub unsafe fn mdp_host_extensions() -> i32 {
+        with(|h| h.extensions)
+    }
+    pub unsafe fn mdp_host_track_command(row: i32, command: i32) -> i32 {
+        with(|h| {
+            if h.extensions & (if command < 6 { 1 } else { 2 }) == 0 {
+                return 0;
+            }
+            h.calls.push(format!("track command {row} {command}"));
+            1
+        })
+    }
+    pub unsafe fn mdp_host_http_get(
+        token: *const std::ffi::c_void,
+        url: *const c_char,
+        agent: *const c_char,
+        data: *mut u8,
+        cap: i32,
+        status_rate: *mut i32,
+    ) -> i32 {
+        use std::io::{Read, Write};
+        if unsafe { super::mdp_ui_http_live(token) } == 0 {
+            return -1;
+        }
+        let url = unsafe { std::ffi::CStr::from_ptr(url) }.to_string_lossy();
+        let agent = unsafe { std::ffi::CStr::from_ptr(agent) }.to_string_lossy();
+        with(|h| h.agents.push(agent.to_string()));
+        let Some((port, path)) = url
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|s| s.split_once('/'))
+        else {
+            return -1;
+        };
+        let mut stream = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /{path} HTTP/1.1\r\nUser-Agent: {agent}\r\n\r\n"
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        stream
+            .take(cap as u64 + 4096)
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let Some(i) = bytes.windows(4).position(|s| s == b"\r\n\r\n") else {
+            return -1;
+        };
+        if !status_rate.is_null() {
+            let headers = String::from_utf8_lossy(&bytes[..i]);
+            let mut m = [-1; 4];
+            m[0] = headers
+                .split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(-1);
+            for line in headers.lines() {
+                if let Some((key, value)) = line.split_once(':')
+                    && let Some(k) = [
+                        "x-ratelimit-remaining",
+                        "x-ratelimit-reset-in",
+                        "retry-after",
+                    ]
+                    .iter()
+                    .position(|s| key.eq_ignore_ascii_case(s))
+                {
+                    m[k + 1] = value.trim().parse().unwrap_or(-1);
+                }
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(m.as_ptr(), status_rate, 4);
+            }
+        }
+        let body = &bytes[i + 4..];
+        if body.len() > cap as usize {
+            return -1;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), data, body.len()) }
+        body.len() as i32
     }
     pub unsafe fn mdp_host_pb_position() -> f64 {
         with(|h| h.position)
@@ -3322,7 +3782,10 @@ pub mod fake {
             1
         })
     }
-    /// A move removes the captured rows and preserves the selection of the surviving rows.
+    /// Record the release separately from completion, as the shim does.
+    pub unsafe fn mdp_host_pl_drag_released() {
+        with(|h| h.calls.push("pl_drag_released".into()));
+    }
     pub unsafe fn mdp_host_pl_drag_done(moved: i32) -> i32 {
         with(|h| {
             h.calls.push(format!("pl_drag_done {moved}"));

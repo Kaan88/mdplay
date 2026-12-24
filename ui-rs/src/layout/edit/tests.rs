@@ -89,7 +89,10 @@ fn default_layout_elements_and_free() {
         ]
     );
     // The empty element is always free: there may be any number (D-104).
-    assert_eq!(l.free_elements(), ["properties", "playlists", "empty"]);
+    assert_eq!(
+        l.free_elements(),
+        ["properties", "playlists", "lyrics", "listenbrainz", "empty"]
+    );
     assert!(l.contains("console"));
     assert!(!l.contains("properties"));
 }
@@ -691,4 +694,15 @@ fn an_edit_past_the_node_limit_is_refused() {
     assert!(!l.insert("e0", "one-too-many", Place::Tab));
     assert_eq!(l, before);
     check(&before);
+}
+
+#[test]
+fn listenbrainz_is_optional_and_single_instance() {
+    let mut layout = def();
+    assert!(!layout.contains("listenbrainz"));
+    assert!(layout.free_elements().contains(&"listenbrainz"));
+    assert!(layout.replace("album-art", "listenbrainz"));
+    assert!(!layout.free_elements().contains(&"listenbrainz"));
+    assert!(!layout.replace("playlist", "listenbrainz"));
+    check(&layout);
 }

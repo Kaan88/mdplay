@@ -119,6 +119,10 @@ mod layouts {
 }
 
 impl App {
+    // Component-only form. The shared layout menu omits this entry here.
+    const COLUMN_EDITOR: bool = false;
+    fn open_columns(&mut self, _: Option<usize>) {}
+
     /// MOCKUP: the layout menu's Group by (D-059) groups the mockup's playlist; nothing is saved
     /// (the real one is `ui/plhead.rs`'s, which this fork does not take).
     pub fn set_grouping(&mut self, g: crate::playlist::view::Grouping) {

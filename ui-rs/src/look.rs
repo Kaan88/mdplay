@@ -17,10 +17,10 @@ use mdshared_ui::settings::{Form, Row, RowControls, Style, Value};
 use mdshared_ui::textfield::EditLabels;
 use mdshared_ui::theme::Palette;
 
-/// A portable look file may contain up to 4 KiB.
-pub const MAX_TEXT: usize = 4096;
+/// A portable look file may contain up to 16 KiB.
+pub const MAX_TEXT: usize = 16 * 1024;
 /// Stored settings also keep the preset reference, which can include a long Windows path.
-pub const MAX_STORED_TEXT: usize = 16 * 1024;
+pub const MAX_STORED_TEXT: usize = 64 * 1024;
 pub(crate) mod presets;
 const NAME: &str = "mdplay-look";
 const VERSION: u32 = 1;
@@ -31,7 +31,7 @@ pub const STATUS_SUMMARY: u8 = 2;
 pub const STATUS_MARKS: u8 = 4;
 const STATUS_ALL: u8 = STATUS_TRACK | STATUS_SUMMARY | STATUS_MARKS;
 const STATUS_SCRIPT_MAX: usize = 512;
-const EXTRA_BYTES: usize = MAX_TEXT / 4;
+const EXTRA_BYTES: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatusLook {
@@ -236,6 +236,12 @@ pub struct Look {
     /// Whether the surface around a hosted Default UI element matches the background it is
     /// offered through the SDK (D-210).
     pub hosted_panel_style: bool,
+    pub lrclib: bool,
+    pub listenbrainz: bool,
+    pub listen_user: String,
+    pub biography: bool,
+    pub artwork: [bool; 3],
+    pub show_lyrics: bool,
     /// What minimize and close do, the icon, the title's script (D-110, D-113).
     pub window: WindowLook,
     /// The colour the Custom accent uses, kept while another accent is chosen.
@@ -283,6 +289,12 @@ impl Default for Look {
             art_kind: host::ArtKind::Front,
             status: StatusLook::default(),
             hosted_panel_style: true,
+            lrclib: false,
+            listenbrainz: false,
+            listen_user: String::new(),
+            biography: false,
+            artwork: [false; 3],
+            show_lyrics: true,
             window: WindowLook::default(),
             custom: theme::ACCENT,
             colours: Vec::new(),
@@ -320,7 +332,7 @@ impl Look {
     fn read_text(mut self, text: &str) -> Look {
         // Any version is read: the keys say what they are, and a later version's own are kept.
         if let Some((_version, pairs)) = appearance::parse(text, NAME) {
-            // Others' keys are kept as far as a quarter of the *serialized* text.
+            // Others' keys are kept as far as 1 KiB after escaping.
             let mut kept = 0;
             for (k, v) in self.base.read_all(pairs) {
                 if !self.read_own(&k, &v) {
@@ -391,6 +403,29 @@ impl Look {
     fn write_behaviour(&self, pairs: &mut Vec<(String, String)>, file: bool) {
         if file || self.status.script != DEFAULT_STATUS_SCRIPT {
             pairs.push(("status-format".into(), self.status.script.clone()));
+        }
+        // A preset must never opt another profile in.
+        if !file {
+            if self.listenbrainz {
+                pairs.push(("listenbrainz".into(), "on".into()));
+            }
+            if self.biography {
+                pairs.push(("biography".into(), "on".into()));
+            }
+            if !self.listen_user.is_empty() {
+                pairs.push(("listen-user".into(), self.listen_user.clone()));
+            }
+            for (key, on) in ART_KEYS.iter().zip(self.artwork) {
+                if on {
+                    pairs.push(((*key).into(), "on".into()))
+                }
+            }
+            if !self.show_lyrics {
+                pairs.push(("show-lyrics".into(), "off".into()))
+            }
+        }
+        if !file && self.lrclib {
+            pairs.push(("lrclib".into(), "on".into()));
         }
         // Keep the WIP's key so a saved opt-out still applies.
         if file || !self.hosted_panel_style {
@@ -485,6 +520,22 @@ impl Look {
                 }
             }
             "status-format" => self.status.set_script(value),
+            "show-lyrics" => self.show_lyrics = value != "off",
+            k if ART_KEYS.contains(&k) => {
+                if let Some(i) = ART_KEYS.iter().position(|&v| v == k) {
+                    self.artwork[i] = value == "on"
+                }
+            }
+            "listenbrainz" => self.listenbrainz = value == "on",
+            "biography" => self.biography = value == "on",
+            "listen-user" => {
+                self.listen_user = value
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(128)
+                    .collect()
+            }
+            "lrclib" => self.lrclib = value == "on",
             "hosted-controls" => match value {
                 "on" => self.hosted_panel_style = true,
                 "off" => self.hosted_panel_style = false,
@@ -548,6 +599,12 @@ impl Look {
         let tidy = tidy(text);
         appearance::parse(&tidy, NAME)?;
         let mut look = Self::reset_for(current).read_text(&tidy);
+        look.listenbrainz = current.listenbrainz;
+        look.biography = current.biography;
+        look.listen_user.clone_from(&current.listen_user);
+        look.lrclib = current.lrclib;
+        look.artwork = current.artwork;
+        look.show_lyrics = current.show_lyrics;
         look.preset = presets::Reference::default();
         Some(look)
     }
@@ -556,6 +613,12 @@ impl Look {
         let mut look = Self {
             window: current.window.clone(),
             hosted_panel_style: current.hosted_panel_style,
+            lrclib: current.lrclib,
+            listenbrainz: current.listenbrainz,
+            listen_user: current.listen_user.clone(),
+            biography: current.biography,
+            artwork: current.artwork,
+            show_lyrics: current.show_lyrics,
             ..Self::default()
         };
         look.status.script.clone_from(&current.status.script);
@@ -771,6 +834,15 @@ impl Look {
             (ID_STATUS_SUMMARY, Value::Bool(b)) => self.status.show(STATUS_SUMMARY, *b),
             (ID_STATUS_MARKS, Value::Bool(b)) => self.status.show(STATUS_MARKS, *b),
             (ID_STATUS_FORMAT, Value::Text(t)) => self.status.set_script(t),
+            (ID_DEEZER..=ID_AUDIO_DB, Value::Bool(b)) => {
+                self.artwork[(id - ID_DEEZER) as usize] = *b
+            }
+            (ID_LISTEN, Value::Bool(b)) => self.listenbrainz = *b,
+            (ID_BIO, Value::Bool(b)) => self.biography = *b,
+            (ID_LISTEN_USER, Value::Text(s)) => {
+                self.listen_user = s.chars().filter(|c| !c.is_control()).take(128).collect()
+            }
+            (ID_LRCLIB, Value::Bool(b)) => self.lrclib = *b,
             (ID_HOSTED_PANEL_STYLE, Value::Bool(b)) => self.hosted_panel_style = *b,
             (ID_WINDOW_CLOSE, Value::Choice(i)) => {
                 if let Some(c) = WindowClose::ALL.get(*i) {
@@ -1088,6 +1160,16 @@ pub(crate) const ID_VIS_FLOOR: u32 = 30;
 pub(crate) const ID_VIS_CEILING: u32 = 31;
 pub(crate) const ID_VIS_SPEC_FLOOR: u32 = 32;
 pub(crate) const ID_VIS_SPEC_CEILING: u32 = 33;
+const ART_KEYS: [&str; 3] = ["deezer", "musicbrainz", "theaudiodb"];
+pub(crate) const ID_DEEZER: u32 = 162;
+pub(crate) const ID_MUSICBRAINZ: u32 = 163;
+pub(crate) const ID_LISTEN: u32 = 165;
+pub(crate) const ID_LISTEN_USER: u32 = 166;
+pub(crate) const ID_TOKEN: u32 = 168;
+pub(crate) const ID_CLEAR_TOKEN: u32 = 169;
+pub(crate) const ID_BIO: u32 = 167;
+pub(crate) const ID_AUDIO_DB: u32 = 164;
+pub(crate) const ID_LRCLIB: u32 = 161;
 pub(crate) const ID_HOSTED_PANEL_STYLE: u32 = 160;
 // The Window section's (D-110, D-113): numbered apart, so other rows added meanwhile keep theirs.
 pub(crate) const ID_WINDOW_CLOSE: u32 = 110;
@@ -1374,6 +1456,28 @@ pub(crate) fn form_rows(look: &Look) -> Vec<Row> {
         )
         .placeholder("The window title")
         .help("Empty: the window title."),
+        Row::toggle(ID_LISTEN, "ListenBrainz", look.listenbrainz)
+            .help("Read public listens. Playing can use MusicBrainz for artist IDs."),
+        Row::text(
+            ID_LISTEN_USER,
+            "ListenBrainz user name",
+            look.listen_user.clone(),
+        )
+        .help("Profile only. No token needed."),
+        Row::text(ID_TOKEN, "ListenBrainz token", "")
+            .secret()
+            .help("Top tracks and albums. Saved encrypted."),
+        Row::action(ID_CLEAR_TOKEN, "Forget token", "Clear"),
+        Row::toggle(ID_BIO, "Wikipedia biographies", look.biography)
+            .help("Use artist links from MusicBrainz and Wikidata in Playing."),
+        Row::toggle(ID_LRCLIB, "Look up lyrics online (LRCLIB)", look.lrclib)
+            .help("Send artist, title, album and duration when local lyrics are missing."),
+        Row::toggle(ID_DEEZER, "Artwork from Deezer", look.artwork[0])
+            .help("Send artist and album for covers and artist pictures."),
+        Row::toggle(ID_MUSICBRAINZ, "Artwork from MusicBrainz", look.artwork[1])
+            .help("Send artist and album for the Cover Art Archive."),
+        Row::toggle(ID_AUDIO_DB, "Artwork from TheAudioDB", look.artwork[2])
+            .help("Send artist and album for covers and artist pictures."),
         Row::toggle(
             ID_HOSTED_PANEL_STYLE,
             "Match hosted panels",

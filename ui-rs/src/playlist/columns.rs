@@ -257,6 +257,15 @@ pub fn cstring(s: &str) -> CString {
 impl Col {
     /// The stock column of id `id` (one of [`STOCK_IDS`]), as shipped.
     pub fn stock(id: &str) -> Option<Col> {
+        if id == "rating" {
+            return Some(Col {
+                name: "Rating".into(),
+                script: cstring("[%rating%]"),
+                width: Width::Fixed(100.),
+                shown: false,
+                ..Col::custom(id)
+            });
+        }
         let k = STOCK_IDS.iter().position(|s| *s == id)?;
         let c = &COLUMNS[k];
         let (kind, script) = match c.cell {
@@ -276,6 +285,10 @@ impl Col {
             align: c.align,
             shown: true,
         })
+    }
+
+    pub fn is_rating(&self) -> bool {
+        self.id == "rating" && self.script.to_bytes() == b"[%rating%]" && self.kind == Kind::Text
     }
 
     /// A new column of the owner's: a text column sharing the room left, showing nothing yet.
@@ -333,7 +346,20 @@ impl Col {
 
 /// Fields foobar2000 makes up rather than reads from a tag (and `%track artist%`, made from two
 /// tags; `%rating%`, a play-count component's database): F2 does not edit them.
-const NOT_TAGS: [&str; 44] = [
+const NOT_TAGS: &[&str] = &[
+    // A title-format mapping can pick a fallback tag, derive a number, or use a file name.
+    "album artist",
+    "artist",
+    "album",
+    "title",
+    "track number",
+    "tracknumber",
+    "disc number",
+    "discnumber",
+    "totaltracks",
+    "totaldiscs",
+    "total tracks",
+    "total discs",
     "length",
     "length_ex",
     "length_seconds",
@@ -380,7 +406,7 @@ const NOT_TAGS: [&str; 44] = [
     "added",
 ];
 
-/// The field a script that is one field alone names (`%album%` or `[%album%]`, spaces around
+/// The field a script that is one field alone names (`%genre%` or `[%genre%]`, spaces around
 /// it allowed), lower case, when it is a tag; None for anything else.
 pub fn single_field(script: &str) -> Option<String> {
     let s = script.trim();
@@ -404,23 +430,31 @@ pub fn single_field(script: &str) -> Option<String> {
 /// version does not know.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Columns {
-    cols: Vec<Col>,
+    pub(crate) cols: Vec<Col>,
     extra: Vec<(String, String)>,
 }
 
 impl Default for Columns {
-    /// The stock five.
+    /// The stock five and an optional rating.
     fn default() -> Columns {
         Columns {
-            cols: STOCK_IDS.iter().filter_map(|id| Col::stock(id)).collect(),
+            cols: STOCK_IDS
+                .iter()
+                .copied()
+                .chain(["rating"])
+                .filter_map(Col::stock)
+                .collect(),
             extra: Vec::new(),
         }
     }
 }
 
 impl Columns {
+    pub(crate) fn reset_stock(&mut self) {
+        self.cols = Self::default().cols;
+    }
     pub fn get(&self, id: &str) -> Option<&Col> {
-        self.cols.iter().find(|c| c.id == id)
+        self.index_of(id).map(|i| &self.cols[i])
     }
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Col> {
@@ -453,23 +487,30 @@ impl Columns {
     /// last: after the last shown one), the hidden ones keeping their places among the rest.
     /// True when the order changed.
     pub fn move_shown(&mut self, id: &str, gap: usize) -> bool {
-        let Some(from) = self.index_of(id) else {
+        let visible = self.shown();
+        let Some(from) = visible.iter().position(|c| c.id == id) else {
             return false;
         };
-        let shown: Vec<usize> = (0..self.cols.len())
-            .filter(|&i| self.cols[i].shown)
-            .collect();
-        // Where in the whole list the gap is: before that shown column, or after the last one.
-        let to = match shown.get(gap) {
-            Some(&i) => i,
-            None => shown.last().map_or(self.cols.len(), |&i| i + 1),
-        };
-        if to == from || to == from + 1 {
+        let gap = gap.min(visible.len());
+        let to = gap - usize::from(gap > from);
+        if from == to {
             return false;
         }
-        let col = self.cols.remove(from);
-        let to = if to > from { to - 1 } else { to };
-        self.cols.insert(to.min(self.cols.len()), col);
+        // Rotate just the drawn entries. Keep text beyond the script cap behind the
+        // last drawn text even when the playing mark moves across that boundary.
+        let mut slots = self.cols.iter_mut().filter(|c| c.shown).collect::<Vec<_>>();
+        let mut ordered = visible;
+        let col = ordered.remove(from);
+        ordered.insert(to, col);
+        let mut overflow = slots
+            .iter()
+            .filter(|c| !ordered.iter().any(|v| v.id == c.id))
+            .map(|c| (**c).clone())
+            .collect::<Vec<_>>();
+        ordered.append(&mut overflow);
+        for (slot, col) in slots.drain(..).zip(ordered) {
+            *slot = col;
+        }
         true
     }
 
@@ -498,7 +539,9 @@ impl Columns {
         let pair = |k: &str, v: String| (k.to_string(), v);
         for c in &self.cols {
             pairs.push(pair("column", c.id.clone()));
-            let base = Col::stock(&c.id).unwrap_or_else(|| Col::custom(&c.id));
+            // Spell out Rating as a v1 text column. Older readers then retain
+            // its title, script, width and visibility like any custom column.
+            let base = stored_base(&c.id);
             if c.name != base.name {
                 pairs.push(pair("name", c.name.clone()));
             }
@@ -556,8 +599,7 @@ impl Columns {
                     && out.get(id).is_none()
                     && out.cols.len() < MAX_COLUMNS;
                 if current {
-                    out.cols
-                        .push(Col::stock(id).unwrap_or_else(|| Col::custom(id)));
+                    out.cols.push(stored_base(id));
                 }
                 continue;
             }
@@ -612,6 +654,14 @@ impl Columns {
             out.cols[0].shown = true;
         }
         out
+    }
+}
+
+fn stored_base(id: &str) -> Col {
+    if id == "rating" {
+        Col::custom(id)
+    } else {
+        Col::stock(id).unwrap_or_else(|| Col::custom(id))
     }
 }
 
@@ -736,10 +786,8 @@ mod tests {
 
     #[test]
     fn single_field_accepts_bare_tags_and_refuses_expressions_and_computed_fields() {
-        assert_eq!(
-            single_field(" [ %ALBUM ARTIST% ] ").as_deref(),
-            Some("album artist")
-        );
+        assert_eq!(single_field(" [ %ALBUM ARTIST% ] "), None);
+        assert_eq!(single_field(" [ %GENRE% ] ").as_deref(), Some("genre"));
         assert_eq!(
             single_field("%catalog-number%").as_deref(),
             Some("catalog-number")
@@ -773,4 +821,54 @@ mod tests {
         custom.script = c"$upper(%genre%)".into();
         assert_eq!(custom.edit_field(), None);
     }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn remapped_title_fields_cannot_be_edited_as_raw_custom_tags() {
+        for field in [
+            "album artist",
+            "artist",
+            "album",
+            "title",
+            "track number",
+            "tracknumber",
+            "discnumber",
+            "disc number",
+            "totaltracks",
+            "totaldiscs",
+        ] {
+            let mut col = Col::custom("custom");
+            col.script = cstring(&format!("[%{field}%]"));
+            assert_eq!(col.edit_field(), None, "{field}");
+        }
+    }
+    #[test]
+    fn move_only_the_columns_actually_drawn() {
+        let mut model = Columns {
+            cols: (0..18).map(|n| Col::custom(&format!("item{n}"))).collect(),
+            ..Columns::default()
+        };
+        model.cols.push(Col::stock("playing").unwrap());
+        let mut expected = model.shown();
+        let first = expected.remove(0);
+        expected.push(first);
+        assert!(model.move_shown("item0", 17));
+        assert_eq!(model.shown(), expected);
+        assert!(!model.move_shown("item17", 0));
+    }
+}
+
+#[test]
+fn stock_rating_is_available_without_changing_the_five_visible_columns() {
+    let cols = Columns::default();
+    assert_eq!(cols.shown().len(), 5);
+    let rating = cols.get("rating").expect("stock rating");
+    assert!(!rating.shown);
+    assert_eq!(rating.script.to_bytes(), b"[%rating%]");
+    assert_eq!(rating.edit_field(), None);
+    assert_eq!(Columns::parse(&cols.to_text()), cols);
 }

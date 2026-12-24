@@ -5483,3 +5483,269 @@ Not verified: an element that is layered in its own way, live; Wine; 150% scalin
 
 Would overturn it: panels that are hard to read on common backdrops, or a component that draws wrongly
 in a window with a constant alpha.
+
+## D-270. mdplay may go online, one switch per service, off by default
+
+**2026-12-24.** Replaces the "no network use of its own" part of the first decisions and of
+`docs/PLAN.md`. The owner wants lyrics, artwork and Last.fm in mdplay in place of the pages they ran
+in foo_webview2, and those need lookups.
+
+- **Off by default, a switch for each service.** With all of them off, nothing leaves the machine.
+- **What is sent** is the artist, album, title and length being looked up, and for Last.fm the user name.
+- **Never on the launch path, never on the main thread.** A lookup is cancelled when its track is gone.
+- **Local first**: the lyrics folder, tags and the track's own art are read before anything is asked.
+- **Downloads live under Windows' temp folder**, with a size cap (the owner's choice). Windows may
+  clear it, and then they are fetched again. Music folders are written only by an explicit command.
+- **Keys and tokens** are entered in the settings and never reach the repository, a log or a test.
+  Tests talk to a local server.
+- **New dependency: `serde_json`**, at the toolkit's version, for the replies. It adds `itoa` and
+  `zmij` to the lock. Its cost in the DLL is to be measured before it is kept.
+
+Would overturn it: a cost at idle or at startup that the switches do not remove.
+
+## D-271. Scrobbling is a separate component
+
+**2026-12-24.** The owner finds foo_scrobble (last released in September 2022) unreliable and wants
+Last.fm, Libre.fm and ListenBrainz. It is a component of its own rather than part of mdplay, so that
+it works under any user interface and mdplay stays a user interface. mdplay shows its status and a love
+button when it is installed.
+
+Would overturn it: the two needing so much of each other that a separate build only gets in the way.
+
+## D-271.1. No scrobbler of our own; foo_scrobbler is used instead
+
+**2026-12-24.** Replaces D-271. foo_scrobbler 2.1.8 (2026-12-07, in foobar2000's component repository)
+lists what was planned: Last.fm and ListenBrainz with a queue each, now playing, love, mappings and
+filters, on x64. It has no Libre.fm, which the owner does without. mdplay's Last.fm pane can use its love
+commands and `%lfm_love%`. Its page says Last.fm takes love and unlove only with a Pro account's API
+key since 2026-12-01.
+
+Would overturn it: foo_scrobbler failing in use, or no longer being maintained.
+
+## D-271.2. The listening pane uses ListenBrainz, not Last.fm
+
+**2026-12-24.** Changes D-270's Last.fm lookups and D-271.1's Last.fm pane. Since 2026-12-01 Last.fm
+gives new API keys, and full access to its API, only to Pro accounts. Its documentation lists the error
+"Non Pro API Key" for recent tracks too. The owner keeps both accounts in step and chose ListenBrainz,
+whose API has recent listens, top artists, releases and recordings, statistics and love or hate feedback.
+
+- **Last.fm is no artwork source either.** Deezer, iTunes, MusicBrainz and TheAudioDB remain.
+- **Scrobbling to both** stays foo_scrobbler's work (D-271.1).
+- **Biographies are open**: none were found in the parts of ListenBrainz's API that were read.
+
+Would overturn it: Last.fm opening its API again, or the owner taking a Pro account.
+
+## D-271.3. Artist biographies come from Wikipedia
+
+**2026-12-24.** Settles what D-271.2 left open: the owner wants biographies kept. They come from
+Wikipedia, with a switch of its own, off by default (D-270). The article is to be found through the
+artist's MusicBrainz entry rather than by a name search, so that a band is not mistaken for something
+else of the same name; with no such link, no biography is shown. The text names its source and links to it.
+
+Not verified: how many artists have that link. To be checked before it is built.
+
+Would overturn it: too few artists having one.
+
+## D-272. Core-managed workers and a bounded HTTP GET
+
+**2026-12-24.** Implements D-270 for Lyrics. At `0c39faaa` the toolkit's image
+fetcher expects images. Its updater's `fetch_file` accepts bytes, a User-Agent,
+size and time limits, but requires HTTPS and has no cancellation handle. Use
+foobar2000's `http_client` with `abort_callback_impl` instead. The worker-only
+ABI takes a URL, User-Agent and caller-owned byte buffer. It knows nothing about
+JSON, lyrics or image formats. One GET may run at once. A one-shot timer aborts
+it after ten seconds. Errors stay out of the console because they may include
+track data. A future artwork client can use the same transport and must share
+admission and cancellation with Lyrics.
+
+The lock adds `serde_json 1.0.157`, `itoa 1.0.19` and `zmij 1.0.23`. A release
+probe parsing and serializing a JSON value changed the baseline DLL from
+7,263,744 to 7,321,088 bytes (+56 KiB, including the probe). The resolver also
+reselected six existing windows-sys edges during that probe. The committed lock
+retains their original versions. No JSON work runs at launch.
+
+Revisit when the toolkit offers cancellable byte requests with local HTTP test support.
+
+## D-273. Lyrics timing and identity
+
+**2026-12-24.** Positive LRC offsets advance lyrics. Subtract milliseconds from the
+stamp, including for click-to-seek. This follows the [reported foobar2000 behaviour](https://forum.powerampapp.com/topic/26289-offset-value-in-lrc-files-and-embedded-synced-lyrics-is-not-respected/)
+and the [timedtext convention](https://pkg.go.dev/samuelks.com/timedtext/lrc).
+The pane adds the user's half-second adjustments to that offset and stores them
+per track. Blank timed lines mark pauses. Manual scrolling suspends following
+for five seconds. Use the existing playback position and motion scheduler.
+
+Match complete artist and title after NFKC, Unicode case folding and whitespace
+normalization. Keep punctuation, accents and non-Latin letters. Reject ambiguous
+local matches. Consult the flat directory on a worker, then tags. For
+[LRCLIB v1](https://lrclib.net/docs.txt) require a duration within three seconds,
+including for alternatives. Reject unknown lengths. Revisit with evidence of
+false matches or a service change.
+
+## D-274. Consent and storage belong to the profile
+
+**2026-12-24.** Narrows D-252's complete preset rule. Only the Advanced toggle
+enables LRCLIB. Look files cannot move that choice between profiles. Keep the
+cache in Windows temp, limited to 16 MiB. A manual choice replaces the automatic
+entry but local files and tags still win on the next lookup. A successful search without
+an acceptable result lasts one day. Look up again bypasses the cache. Save is
+explicit and asks before replacing a named file. Reuse a matched local name
+to avoid creating a second spelling of the same track. Revisit the limits if
+measured eviction or retry rates justify it.
+
+## D-275. Artwork and lyrics share the existing slot (owner's approval open)
+
+Amends D-021, D-270, D-271.2 and D-272 to D-274. Keep the layout id and the default
+layout. The overlay defaults on. Missing lyrics leave a bright picture with a note.
+Use the existing art scheduler for original bytes, the existing decoders with a
+separate 1024 px limit and the frame clock for ten-second changes. Keep only two
+display pictures. Compare original bytes first, then the small RGBA samples with
+mean squared channel error at most 16. Prefer more source pixels. The profile's
+overlay choice and consent survive imports and resets. Save only on explicit
+request with a second named choice for replacement.
+
+A borrowed live flag identifies each GET until it returns. Check it under the same
+lock as cancellation. Two requests can run together. Other workers wait. Keep the
+ten-second abort and identify the crate version and project URL. The pinned SDK's
+`http_client.h` exposes status and headers on replies but specifies no redirect policy,
+switch to disable following or final URL inspection. Validate every URL supplied to the
+SDK. Redirects followed inside the host remain outside this check.
+
+- [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) permits free non-commercial
+  use with a meaningful User-Agent. Space requests at least one second apart. For a
+  validated release id try [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API)
+  front original and smaller thumbnails. CAA documents 307s and no current throttle.
+- [TheAudioDB v1](https://www.theaudiodb.com/free_music_api) publishes shared free
+  developer access, original image URLs and 30 requests per minute. Wait at least
+  2.1 seconds. Its [terms](https://www.theaudiodb.com/docs_terms_of_use.php) exclude
+  free app-store distribution. Credit the source in the menu and README. The pricing
+  page places metadata search under paid access despite the free v1 examples. Verify
+  availability before distribution.
+- Deezer documentation returned HTTP 403. Album and artist URLs, sizes, rate, attribution
+  and permission remain unverified. Use returned XL first and space requests by at
+  least one second. Confirm terms before release.
+- Omit iTunes. Apple's [Search API terms](https://performance-partners.apple.com/search-api)
+  limit album art to promoting store content with a linked store badge. Independent
+  playback display and saving do not serve that purpose. Reconsider if licensed.
+
+Use FNV-1a over length-prefixed bytes for stable profile and cache keys. There is no
+released offset format to migrate. Revisit the cache and memory bounds after measurements.
+
+## D-276. Make destructive edits explicit and preserve settings at their limits
+
+Extends D-180 to D-183, D-191 and D-252. Keep the two explicit stock raw tag
+targets. Refuse mapped names in custom scripts. Delete on an empty mixed field arms
+removal until Enter. Quit discards the edit. Use the drawn column order for a header
+drop, retaining the overflow behind the last drawn text. Keep the 64 KiB column
+format. Raise view text to 64 KiB, protect longer stored values, and warn. Allow 16 KiB
+preset files and 64 KiB stored looks. Keep the small initial reads. A current worker
+failure wakes the view. Early playlist registration already latches events.
+
+Extends D-021.6, D-169 and D-240. Inspect the underlying archive transport, preserving
+opaque private schemes. Keep the 64 MiB PCM ceiling and try the current ring when
+growth cannot allocate a packet. The SDK identifies neither a seek-specific flush
+nor its order relative to the main-thread notification. Keep D-245 unchanged.
+Compare typed ranges before narrowing, and give both tray creation paths one second
+between them.
+
+## D-277. Hold the drag payload through a handback and respect an accepted drop
+
+Amends D-200, D-201 and D-203 to D-205. A held handback owns the original data object.
+Release, cancellation or teardown frees it. A successful Drop after the release vote
+stands even if Escape or close arrives during the call. For a Shift move, permit one
+synchronous insertion of precisely the captured items into the original playlist
+during Drop. Shift the original indices across the insertion and verify all handles,
+GUID and locks again before removal. Invalidate on any other structural edit.
+If a callback cannot borrow the app, remember capture loss and marker removal separately.
+
+## D-278. Read public listening data and only linked biographies
+
+Implements D-270 and D-271.1 to D-271.3. Leave both switches off and the pane
+out of the default layout. Keep consent and user name in the profile. Use the
+[public API](https://listenbrainz.readthedocs.io/en/latest/users/api/index.html)
+for listen count, recent listens, rankings and artist popularity. Omit authorized
+metadata lookup, private data and writes. Leave scrobbling to foo_scrobbler.
+Pace requests at least one second apart and honour server windows. Share the
+MusicBrainz rate limit across panes. Cap temporary replies at 8 MiB.
+
+Prefer the tagged artist ID. Otherwise require a single exact name in a complete
+MusicBrainz result. Follow a Wikidata sitelink or direct English Wikipedia link.
+Never search Wikipedia by name. Show a plain excerpt, identify Wikipedia
+contributors, state and give the address of [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+and open the source only on click. Link sample counts were 19 checked, 14 full
+chains confirmed and 5 unresolved. All 19 had reverse links and English sitelinks.
+
+## D-279. Delegate ratings and Love, edit columns as a draft
+
+Extends D-017, D-058 and D-180 to D-189. Require the installed component and one
+enabled English path in its context menu. Use Scrobbler/Love or Scrobbler/Unlove
+on the playing handle, and Playback Statistics/Rating with 1 through 5 or
+`<not set>` on the clicked handle. Missing, translated, disabled or ambiguous
+commands do nothing. Read `%lfm_love%` and `%rating%` from foobar2000. Store
+neither. Rating uses the existing per-row script batch.
+
+Keep the five visible defaults. Write hidden Rating with explicit v1 fields so
+an older reader treats it as a text column. Existing lists load as stored. Offer
+Rating in a draft if its ID and a slot are free. Reuse the Look form input path,
+whole text fields and the SDK compiler. Validate the 32-column, 16-visible-text
+and 64 KiB bounds before changing the playlist. Cancel discards the entire draft.
+
+## D-280. Preserve the displayed lyrics and save only the selected front cover
+
+Amends D-272 through D-275. Match the saved Windows spelling after exact lookup.
+Keep unchanged lyrics through information events. Workers publish failures on
+unwind. Remove partial writes and cap temporary directories at 512 managed files.
+Probe the original byte count before allocation. Retry an evicted or failed
+original once. Only the front image captured when opening the menu can be saved.
+Ask for the 1200 px front first. A full set of completed 404s is a one-day miss.
+A busy MusicBrainz response permits one cancellable retry after the server delay
+and rate floor. Hold a repeated failure for five minutes in memory.
+
+## D-281. Keep Playing local unless online details are requested
+
+Amends D-278 and D-279. ListenBrainz may require authorization for artist
+popularity. Omit both lists without a token. Use a masked, clearable field.
+Keep the value in memory until changed or the window session ends. Accept a
+complete edit on closing Look. A 401 stops both lists for that credential.
+Public history, rankings and linked biographies remain independent of the token.
+
+The SDK's http_client.h documents add_header and run_ex but leaves forwarding
+on redirects unspecified. For the two list reads only, load Windows WinHTTP
+from System32 on the worker. Require HTTPS to api.listenbrainz.org, one of
+two fixed paths and no redirects. Fail closed if these options cannot be set.
+A reply can exceed 1 MiB, so cap each at 4 MiB and retain at most three valid
+names and counts per list for one day. Remember failures for ten minutes in
+memory by artist and list. Limit server delays to ten minutes.
+
+Prefer the first valid artist tag, including Picard's spelling. A search count
+includes partial names. Use exact release or recording credits to narrow ties
+to one ID. Keep local information even if resolution or a service fails.
+Match component names as supplied by the SDK, without extensions. Ask before
+closing a changed column draft and keep unknown settings through Reset.
+
+## D-282. Keep the ListenBrainz token encrypted, and never wait long for a service
+
+Amends D-280 and D-281. The owner chose to enter the token once. The shim stores it in the
+profile with DPAPI for the current Windows user, and reads it when Look opens or Playing first
+needs it. Plain text is never stored: if encryption fails, the token lasts until foobar2000
+closes. Another user or computer cannot read it and enters it again. DPAPI does not protect it
+from other programs of the same user.
+
+A deadline over five seconds ends a MusicBrainz lookup at once, as for the other services, and
+the deadline stays in place. An abort closes the WinHTTP request, so quitting, a track change
+and the ten-second limit end a blocked call.
+
+foobar2000 returns the whole status line from `http_reply::get_status` ("HTTP/1.1 200 OK"), not
+the "200 OK" its SDK header documents. Both forms are read. Found in a live run; the loopback
+tests bypass the shim's HTTP path.
+
+## D-283. Ship Deezer, MusicBrainz and TheAudioDB artwork in 1.2.0
+
+Approves D-275, whose owner approval was open. The owner chose on 2026-12-24 to ship all three
+sources, each off by default, after a summary of the current terms. Deezer's terms of 27 October
+2026 reserve its API for developers it has approved and restrict local copies; mdplay has no such
+approval. TheAudioDB's free key excludes apps published to an app store. Review both before a
+foobar2000 component listing, and if a service objects or blocks mdplay.
+
+A downloaded reply is copied to its own size. Keeping the receive buffer held 16 MiB for each new
+picture until the track changed or the window was minimized.

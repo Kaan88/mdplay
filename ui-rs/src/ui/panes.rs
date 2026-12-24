@@ -226,6 +226,9 @@ pub enum Shown<'a> {
 }
 
 impl TrackArt {
+    pub(super) fn identity(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
     /// The track it is about from now on. The cover held stays until the new one's answer comes
     /// (drawn meanwhile only for a track of the same album); with no track it is let go.
     pub fn set_key(&mut self, key: Option<String>) {
@@ -588,6 +591,9 @@ impl TrackArt {
 /// The panes' state: the covers they draw and the text they show.
 #[derive(Default)]
 pub struct Panes {
+    pub(super) listening: super::listening::Listening,
+    pub(super) lyrics: super::lyrics::Lyrics,
+    pub(super) gallery: super::gallery::Gallery,
     /// The playing track's cover at the Album art pane's size: that pane's while it shows the
     /// playing track, else (pixels let go) only the accent's when nothing else gives one (D-025).
     pub playing: TrackArt,
@@ -820,13 +826,19 @@ impl App {
     /// The window was minimized, hidden or shown again (win.rs, before each event and on a size
     /// change): what the time's event reads follows it.
     pub fn set_window_hidden(&mut self, hidden: bool) {
-        self.panes.window_hidden = hidden;
+        if self.panes.window_hidden != hidden {
+            self.panes.window_hidden = hidden;
+            self.listening_sync(false);
+            self.lyrics_sync(false);
+        }
     }
 
     /// Asks for the covers the panes and the accent need at the sizes the panes are now: after
     /// an event, a resize, a tab or layout change. A pane that has come into view with its text
     /// unread reads it here. A cover no pane shows is let go (its accent kept).
     pub(super) fn panes_ask(&mut self) {
+        self.listening_sync(false);
+        self.lyrics_sync(false);
         let scale = self.scale;
         let playing = self.st.play.playing;
         let art_rect = self.pane_rect(ART_ELEMENT);
@@ -948,6 +960,7 @@ impl App {
         let gained = on && !self.focused;
         self.set_focused(on);
         if !on {
+            self.dirty |= self.panes.gallery.armed.cancel();
             if self.panes.away_since.is_none() {
                 self.panes.away_since = Some(now);
             }
@@ -959,6 +972,7 @@ impl App {
         }
         let long = away.is_some_and(|t| now.saturating_duration_since(t) >= AWAY_REREAD);
         if gained && long {
+            self.lyrics_sync(true);
             self.panes.playing.reread();
             self.panes.now_art.reread();
             self.panes.focus.reread();
@@ -1062,6 +1076,9 @@ impl App {
 
     /// Runs a pane command from either menu: the look changes, is saved and applied.
     pub(super) fn pane_command(&mut self, id: u32) {
+        if self.gallery_command(id) || self.lyrics_command(id) {
+            return;
+        }
         // The visualizer's menu runs through here too (D-147).
         if id >= super::vismenu::BASE {
             self.vis_command(id);
@@ -1120,6 +1137,10 @@ impl App {
 
     /// A right press on the Album art pane: kept for its release. True when it was the pane's.
     pub(super) fn pane_right_down(&mut self, x: f32, y: f32) -> bool {
+        if self.lyrics_at(x, y) {
+            self.panes.lyrics.right = true;
+            return true;
+        }
         let on = self
             .pane_rect(ART_ELEMENT)
             .is_some_and(|r| r.contains(x, y))
@@ -1131,6 +1152,12 @@ impl App {
     /// The right release: the pane's menu, if it is still over the pane. True when the press
     /// was the pane's.
     pub(super) fn pane_right_up(&mut self, x: f32, y: f32) -> bool {
+        if std::mem::take(&mut self.panes.lyrics.right) {
+            if self.lyrics_at(x, y) {
+                self.open_lyrics_menu(x, y)
+            }
+            return true;
+        }
         if !std::mem::take(&mut self.pane_right) {
             return false;
         }
@@ -1257,6 +1284,9 @@ impl App {
             first.sep_before = true;
         }
         nodes.extend(follow);
+        self.open_pane_nodes(x, y, nodes);
+    }
+    pub(super) fn open_pane_nodes(&mut self, x: f32, y: f32, nodes: Vec<MenuNode>) {
         let Some(cascade) = ctxmenu::Cascade::new(Level { nodes }, x, y, false)
             .map(|c| c.with_look(self.skin.menu))
         else {

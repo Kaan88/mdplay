@@ -89,7 +89,7 @@ const TARGETS: [(Option<f32>, &str); 4] = [
 const SPEEDS: [u32; 3] = [30, 60, 120];
 const FLAGS: [&str; 4] = ["Caps", "Grid", "Frequencies", "Hover readout"];
 
-fn cmd(label: &str, checked: bool, id: u32, radio: bool) -> MenuNode {
+pub(super) fn cmd(label: &str, checked: bool, id: u32, radio: bool) -> MenuNode {
     MenuNode {
         label: label.to_string(),
         hint: String::new(),
@@ -104,7 +104,7 @@ fn cmd(label: &str, checked: bool, id: u32, radio: bool) -> MenuNode {
     }
 }
 
-fn sub(label: &str, nodes: Vec<MenuNode>, sep: bool) -> MenuNode {
+pub(super) fn sub(label: &str, nodes: Vec<MenuNode>, sep: bool) -> MenuNode {
     MenuNode {
         label: label.to_string(),
         hint: String::new(),
