@@ -11,6 +11,13 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ## Unreleased
 
+### Added
+
+- A Lyrics pane for synced and plain text from the profile's lyrics folder or track tags.
+  Click a line to seek, adjust timing per track or scroll by hand over the softened cover.
+- Optional LRCLIB lookup in Look > Advanced, off by default. Search for other versions
+  and save a chosen copy to the lyrics folder from the pane menu.
+
 ### Fixed
 
 - Show backdrop is no longer greyed, or offered in vain, on a tab that is not in front.

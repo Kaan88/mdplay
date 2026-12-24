@@ -5511,3 +5511,50 @@ it works under any user interface and mdplay stays a user interface. mdplay show
 button when it is installed.
 
 Would overturn it: the two needing so much of each other that a separate build only gets in the way.
+
+## D-272. Core-managed workers and a bounded HTTP GET
+
+**2026-12-24.** Implements D-270 for Lyrics. At `0c39faaa` the toolkit's image
+fetcher expects images. Its updater's `fetch_file` accepts bytes, a User-Agent,
+size and time limits, but requires HTTPS and has no cancellation handle. Use
+foobar2000's `http_client` with `abort_callback_impl` instead. The worker-only
+ABI takes a URL, User-Agent and caller-owned byte buffer. It knows nothing about
+JSON, lyrics or image formats. One GET may run at once. A one-shot timer aborts
+it after ten seconds. Errors stay out of the console because they may include
+track data. A future artwork client can use the same transport and must share
+admission and cancellation with Lyrics.
+
+The lock adds `serde_json 1.0.157`, `itoa 1.0.19` and `zmij 1.0.23`. A release
+probe parsing and serializing a JSON value changed the baseline DLL from
+7,263,744 to 7,321,088 bytes (+56 KiB, including the probe). The resolver also
+reselected six existing windows-sys edges during that probe. The committed lock
+retains their original versions. No JSON work runs at launch.
+
+Revisit when the toolkit offers cancellable byte requests with local HTTP test support.
+
+## D-273. Lyrics timing and identity
+
+**2026-12-24.** Positive LRC offsets advance lyrics. Subtract milliseconds from the
+stamp, including for click-to-seek. This follows the [reported foobar2000 behaviour](https://forum.powerampapp.com/topic/26289-offset-value-in-lrc-files-and-embedded-synced-lyrics-is-not-respected/)
+and the [timedtext convention](https://pkg.go.dev/samuelks.com/timedtext/lrc).
+The pane adds the user's half-second adjustments to that offset and stores them
+per track. Blank timed lines mark pauses. Manual scrolling suspends following
+for five seconds. Use the existing playback position and motion scheduler.
+
+Match complete artist and title after NFKC, Unicode case folding and whitespace
+normalization. Keep punctuation, accents and non-Latin letters. Reject ambiguous
+local matches. Consult the flat directory on a worker, then tags. For
+[LRCLIB v1](https://lrclib.net/docs.txt) require a duration within three seconds,
+including for alternatives. Reject unknown lengths. Revisit with evidence of
+false matches or a service change.
+
+## D-274. Consent and storage belong to the profile
+
+**2026-12-24.** Narrows D-252's complete preset rule. Only the Advanced toggle
+enables LRCLIB. Look files cannot move that choice between profiles. Keep the
+cache in Windows temp, limited to 16 MiB. A manual choice replaces the automatic
+entry but local files and tags still win on the next lookup. A successful search without
+an acceptable result lasts one day. Look up again bypasses the cache. Save is
+explicit and asks before replacing a named file. Reuse a matched local name
+to avoid creating a second spelling of the same track. Revisit the limits if
+measured eviction or retry rates justify it.

@@ -121,12 +121,15 @@ three answer otherwise:
 is formatted (static info, no playlist or playback fields), so a header reads as its key. Events
 from the shim are `MDP_EV_NEW_TRACK` (1), `MDP_EV_STOP` (2), `MDP_EV_PAUSE` (3), `MDP_EV_SEEK` (4),
 `MDP_EV_TIME` (5), `MDP_EV_VOLUME` (6), `MDP_EV_ORDER` (7), `MDP_EV_PLAYLIST` (8), `MDP_EV_SELECTION`
-(9), `MDP_EV_GROUPS` (10), `MDP_EV_ART` (11), `MDP_EV_PLAYLISTS` (12), `MDP_EV_DUI_ACTIVATE` (13) and
-`MDP_EV_TRACK_INFO` (14, the playing item's own info or stream title, which is no new track);
+(9), `MDP_EV_GROUPS` (10), `MDP_EV_ART` (11), `MDP_EV_PLAYLISTS` (12), `MDP_EV_DUI_ACTIVATE` (13),
+`MDP_EV_TRACK_INFO` (14, the playing item's own info or stream title), `MDP_EV_STATUS_TOTAL` (15),
+`MDP_EV_STATUS_FLAGS` (16), `MDP_EV_QUEUE` (17), `MDP_EV_DRAG_ORIGIN` (18), `MDP_EV_LYRICS` (19)
+and `MDP_EV_READY` (20).
 `MDP_EV_GROUPS` is raised from an `fb2k::inMainThread` callback, never inside another `mdp_host_*`
 call. `playlist/tests.rs` reads `mdplay_abi.h` with `include_str!` and fails if its event numbers
 and its two limits differ from `host.rs`'s constants.
-Everything is called on the main thread only.
+The main thread owns the UI and SDK snapshots. Workers handle art decoding and the jobs
+and HTTP calls described under Lyrics.
 
 When the ABI changes, change the header, the C++ side, `host.rs` and the fake in `host.rs`
 together; the fake is why a missed function fails to compile under test.
@@ -370,13 +373,13 @@ prototype.
   with the existing 4 KiB cap and `mdplay-look` header. The app saves the applied look and its
   source and signature, then updates the current page's rows. A missing source shows Custom.
   Only known appearance keys affect the modified label. The preset keeps any omitted
-  behaviour key. Save as… writes all behaviour keys and sets
+  behaviour key. Save as… omits online consent, writes the other behaviour keys and sets
   the saved file as current. The two native file chooser calls run outside the app's borrow.
   The red error below Preset is also written to the console.
 - **Reset and Undo** (D-253 and D-254). The left footer applies Default or restores the
   last look replaced by Reset or a preset choice. The next edit, a successful Save as…,
   or closing the dialog discards the snapshot.
-  Reset keeps the six behaviour keys and the layout. The same apply path refreshes the
+  Reset keeps the behaviour settings, online consent and layout. The same apply path refreshes the
   toolbar, art, visualizer, status, title and hosted appearance as needed.
 - **Preset colours.** `colour.<name>` keys (`look::COLOURS`) are kept in `Look::colours`, in that order, and put over
   the scheme's palette by `Look::coloured` before the accent and again after it (which rewrites
@@ -1510,6 +1513,49 @@ adds, before Undo, "Album art shows" on that pane and "Album art column" (Hidden
 88, Large 128, radio dots) on the playlist's, after its "Group by" (D-059). Both write the look and
 save it (`pane_command`). A pane hidden from ☰ Panes (D-071) is hidden like one behind another
 tab: its track is marked stale and read when it shows again.
+
+## Lyrics
+
+D-272 to D-274. The optional `lyrics` slot uses the existing layout catalogue. The shipped
+tree stays the same. `ui/lyrics.rs` owns selection, the pane menu and scroll state.
+`lyrics.rs` reads local files and parses the text. `lyrics/online.rs` implements LRCLIB v1.
+
+**Lifecycle.** The shim's deferred post-init callback raises `MDP_EV_READY` (20). Only then
+can a visible Lyrics slot snapshot the playing item's identity, artist, title, album, duration
+and multiline tags. The core runs the owned job through `mdp_host_start_work` and
+`mdp_ui_work` under a panic guard. Source work is serialized by a worker-only mutex.
+A new request has its own reply slot and live flag. A track change, hiding the pane or
+changing the switch retires the old slot and aborts a running GET. `MDP_EV_LYRICS` (19)
+on the main thread drains only the current slot. Both notifications can be latched.
+
+**Sources.** A flat profile index records the normalized halves at each possible dash.
+The worker checks folder modification time on lookup, rebuilds on a miss and prefers
+LRC to TXT. Ambiguity passes the track to tags. A return to the window after five seconds
+rechecks automatic results. UTF-8 with or without BOM, UTF-16LE and the Windows legacy
+code page are supported. A file or response is limited to 1 MiB. A parsed song holds
+at most 20,000 rows and 2 MiB of expanded text. Unstamped text stays with its preceding
+cue and timed empty rows clear the highlight. The saved source retains its original
+timestamps. User offsets live in a separate host configuration string, up to 4,096
+entries keyed by a hash of the playing identity and metadata.
+
+**Online.** The Advanced toggle is stored only in the profile. Presets cannot grant
+consent. Automatic lookup needs artist, title and a known duration. It checks the cache,
+tries `/api/get` with the album and length when supported and falls back to `/api/search`
+by artist and title. Search online goes straight to search. Both responses require matching
+normalized artist and title and at most three seconds' difference. The pane menu shows
+matching alternatives. A manual choice replaces the automatic cache entry. Results
+and one-day misses live under
+`%TEMP%\mdplay\lyrics`. The worker evicts old entries first. Missing cache files are
+ordinary misses. Only the explicit Save command writes the profile's lyrics folder.
+A new file uses exclusive creation. Replacing one requires a second menu choice naming
+the destination and writes a temporary file alongside it before renaming.
+
+**View.** The Now playing cover supplies a small area-averaged image scaled over the page
+at 17% opacity. The painter wraps each row in logical pixels, caching its line ranges
+until width or DPI changes. The seek bar's `shown_position` selects a line and the next
+deadline. A seek forces a new sample. Pause and hiding disarm the deadline. A wheel
+turn or a `BarPointer` drag or page defers following for five seconds. The existing
+animator drives `SmoothScroll` between positions. Plain mode has no playback deadline.
 
 ## The right-click menu
 

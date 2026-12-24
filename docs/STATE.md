@@ -1,9 +1,9 @@
 # State
 
-mdplay 1.1.0 was released on 2026-12-23. After 1.0.0 (2026-12-07) it adds D-261 to D-269: even
-spectrogram scrolling, partial repaints and sends, the visualizer's stream kept over a minimize,
-taskbar preview buttons, the backdrop through hosted elements, and popups over them without flicker
-or a blank band. It also has a newer toolkit pin, JPEG decoder and Windows bindings.
+mdplay 1.1.0 was released on 2026-12-23. The 1.2.0 work adds an optional Lyrics pane
+(D-272 to D-274). The profile's lyrics folder takes priority over tags. LRCLIB is off by
+default. Look > Advanced enables it for this profile. The pane follows the seek bar's clock,
+can seek by line and offers per-track timing, alternative versions and explicit saving.
 
 The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playlists, library, title
 formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces pin
@@ -14,7 +14,7 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
 - Look has six category pages with a headed scroll below 700 logical px. Its Theme page applies
   built-in and profile presets. Reset and the dialog's single-step Undo preserve the pane layout. A
   later edit or successful Save as… disarms Undo. An omitted behaviour key retains its value. Save
-  as… writes a complete look. The preset row reports a missing source as Custom and marks changes to
+  as… omits online consent. The preset row reports a missing source as Custom and marks changes to
   known appearance keys (D-251 to D-255).
 - Header dividers resize columns and title drags reorder them by stable ID (D-180/D-181). F2 reveals
   the focused display row before editing its raw tag. Folded tracks have no display row. Escape,
@@ -91,13 +91,11 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
 
 ## Verification and budgets
 
-1,625 UI tests, 398 mockup tests, the shim suites, 334 shots, fmt and release Clippy pass on 1.1.0;
-CI also runs the album art testbed. Against Default UI with 24 items, 1.1.0's first frame took 25 to
-38 ms over six starts, it added 5.5 MiB of private memory stopped and 8.4 to 11.2 MiB playing, and
-it used no CPU stopped (D-046's method, a busy machine).
-The portable
-fixture covers remote private sources, overlapping filesystem claims, pre-init requests, slow
-covers, blocked workers, live playback, lost replies and shutdown.
+The Lyrics build has 1,643 UI tests plus the separate frame benchmark, 398 mockup tests,
+four shim suites and 345 shots. LRCLIB tests use loopback. A silent Windows testbed exercised
+local files, synced and plain tags, seeking and saving. With the default layout and 24 items,
+first frames took 18 to 29 ms over three starts. Private memory over Default UI was 4.9 MiB
+stopped and 7.7 MiB playing. Stopped CPU was zero over 60 seconds. See CODE.md for limits.
 
 Idle CPU, memory, first-frame samples and earlier fade, Preferences, tap and startup comparisons are
 in [CODE.md](CODE.md). D-166 and D-170 document the visualizer memory exceptions. The seek ordering
@@ -113,7 +111,8 @@ WebView2, dragging between programs, memory and idle CPU.
 
 ## Open items
 
-- Next: lyrics and artwork for 1.2.0, and the scrobbler beside it (PLAN phases 10 to 13, D-270, D-271).
+- Check live LRCLIB transport, tempo changes and real DPI with Lyrics.
+- Next are artwork for 1.2.0 and the separate scrobbler (PLAN phases 10 to 13, D-270, D-271).
   The "Show backdrop" fix after 1.1.0 goes out with 1.2.0. Wine is checked once, after phase 13.
 - See-through panels held at a simulated 150% and back; a real 150% screen is open.
 - Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that

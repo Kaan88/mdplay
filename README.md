@@ -23,8 +23,16 @@ so you can always switch back.
 - **Look:** dark, light, warm and cool themes, an accent taken from the album art, presets,
   Mica and Acrylic, and animations you can turn off.
 - **Keyboard:** foobar2000's own shortcuts, plus a command palette over the whole main menu.
+- **Lyrics** follows the playing track over a softened cover. Add it in Edit layout. Put
+  `Artist - Title.lrc` or `.txt` files in the `lyrics` folder of the foobar2000 profile.
+  The pane checks that folder first, then the track's synced and plain lyrics tags.
 
-mdplay makes no network connections of its own. It is built to use no CPU while playback is stopped.
+Online lookup is **off by default**. Turn on **Look > Advanced > Look up lyrics online (LRCLIB)**
+to send artist, title, album and duration to [LRCLIB](https://lrclib.net/) when local lyrics
+are missing. Right-click Lyrics to search for another version, switch to plain text, adjust
+timing or save a copy. Only **Save to lyrics folder** writes there. Downloads otherwise stay
+in a 16 MiB temporary cache. Positive offsets show lines earlier. Click a timed line to seek.
+Scrolling by hand suspends follow for five seconds.
 
 | | |
 |---|---|

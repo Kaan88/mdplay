@@ -228,7 +228,7 @@ Kept as a record of what was dropped, not to be built:
 ### 10. 1.2.0: lyrics and artwork (D-270)
 - [ ] Online access: one switch per service, all off by default; lookups off the main thread, cancelled
       on a track change, never on the launch path
-- [ ] Lyrics element: foobar2000's lyrics folder first, then tags, then LRCLIB matched on artist, title
+- [x] Lyrics element: foobar2000's lyrics folder first, then tags, then LRCLIB matched on artist, title
       and length. Synced lines scroll over the dimmed cover with the current one marked; plain text;
       an offset; a search for another version; "Save to lyrics folder"
 - [ ] Artwork: the track's own covers first, then Deezer, iTunes, MusicBrainz, TheAudioDB and Last.fm.
