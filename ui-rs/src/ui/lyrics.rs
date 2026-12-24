@@ -2,6 +2,7 @@
 //! snapshots and accepts the answer for the current generation.
 use super::*;
 use crate::lyrics::{self, Mode, Request, Song, Sources, Track, Version};
+use crate::network::Work;
 use mdshared_ui::anim::Clock;
 use mdshared_ui::{scroll, viewport::Viewport};
 use std::cell::RefCell;
@@ -66,6 +67,8 @@ pub(super) struct Lyrics {
     pub ready: bool,
     sources: Option<Arc<Mutex<Sources>>>,
     pending: Option<Pending>,
+    checking: Option<Work<Option<PathBuf>>>,
+    saving: Option<Work<bool>>,
     identity: Option<String>,
     online: bool,
     track: Track,
@@ -135,12 +138,14 @@ impl Lyrics {
     }
     fn cancel(&mut self) {
         self.pending = None;
+        self.checking = None;
         self.due = None;
     }
     fn set_song(&mut self, song: Song) {
         if song.local.is_some() {
             self.local = song.local.clone()
         }
+        self.saving = None;
         self.song = song;
         self.note = "";
         self.active = None;
@@ -305,8 +310,8 @@ impl Lyrics {
         let mut save = cmd("Save to lyrics folder", false, SAVE, false);
         save.enabled = !self.song.raw.is_empty() && self.path().is_some();
         if save.enabled
-            && let Some(p) = self.path()
-            && p.exists()
+            && let Some(p) = &self.replace_target
+            && self.path().as_ref() == Some(p)
         {
             let mut replace = cmd(
                 &format!(
@@ -331,8 +336,10 @@ impl App {
         if !self.panes.lyrics.ready {
             return;
         }
-        let visible =
-            !self.panes.window_hidden && self.st.play.playing && self.pane_rect(ELEMENT).is_some();
+        let visible = !self.panes.window_hidden
+            && self.st.play.playing
+            && self.lay.contains(ELEMENT)
+            && self.pane_rect(ELEMENT).is_some();
         self.gallery_sync(visible);
         let l = &mut self.panes.lyrics;
         if !visible || !self.look.show_lyrics {
@@ -401,6 +408,27 @@ impl App {
     }
     pub(super) fn lyrics_answer(&mut self) {
         let l = &mut self.panes.lyrics;
+        if let Some(saved) = l.saving.as_ref().and_then(Work::take) {
+            l.saving = None;
+            l.note = if saved {
+                "Saved to lyrics folder"
+            } else {
+                "Could not save"
+            };
+            self.dirty = true;
+        }
+        if let Some(target) = l.checking.as_ref().and_then(Work::take) {
+            l.checking = None;
+            l.replace_target = target;
+            let at = l.menu_at;
+            if let Some((x, y)) = at
+                && !self.popup_open()
+                && !self.modal_form_open()
+            {
+                self.show_lyrics_menu(x, y);
+            }
+        }
+        let l = &mut self.panes.lyrics;
         if !l.answer() {
             return;
         }
@@ -417,8 +445,25 @@ impl App {
         let l = &mut self.panes.lyrics;
         l.menu_at = Some((x, y));
         l.menu_key = l.identity.clone().map(|id| (id, l.track.clone()));
-        l.replace_target = l.path().filter(|p| p.is_file());
-        let mut nodes = l.nodes();
+        l.replace_target = None;
+        if self.look.show_lyrics
+            && !l.song.raw.is_empty()
+            && let Some(path) = l.path()
+        {
+            l.checking = Work::start(move |_| path.is_file().then_some(path));
+            if l.checking.is_some() {
+                self.lyrics_answer();
+                return;
+            }
+        }
+        self.show_lyrics_menu(x, y)
+    }
+    fn show_lyrics_menu(&mut self, x: f32, y: f32) {
+        let mut nodes = if self.look.show_lyrics {
+            self.panes.lyrics.nodes()
+        } else {
+            Vec::new()
+        };
         nodes.extend(self.panes.gallery.nodes());
         self.open_pane_nodes(x, y, nodes);
     }
@@ -456,8 +501,11 @@ impl App {
                 if let Some(path) = l.path()
                     && (id == SAVE || l.replace_target.as_ref() == Some(&path))
                 {
-                    l.note = if lyrics::save(&path, &l.song.raw, id == REPLACE).is_ok() {
-                        "Saved to lyrics folder"
+                    let raw = l.song.raw.clone();
+                    l.saving =
+                        Work::start(move |_| lyrics::save(&path, &raw, id == REPLACE).is_ok());
+                    l.note = if l.saving.is_some() {
+                        "Saving…"
                     } else {
                         "Could not save"
                     };
@@ -592,13 +640,17 @@ impl Lyrics {
             } else {
                 self.note
             };
-            super::gallery::note(p, r, pal, text);
+            if panes.gallery.notice.is_empty() {
+                super::gallery::note(p, r, pal, text);
+            }
             p.restore(clip);
             return;
         }
-        let footer = Rect::new(r.x, r.bottom() - 34., r.w, 34.);
+        let footer = Rect::new(r.x, r.bottom() - 34., (r.w - 100.).max(0.), 34.);
         let body = Rect::new(r.x, r.y, r.w, (r.h - 34.).max(0.));
-        let label = if self.note.is_empty() {
+        let label = if !panes.gallery.notice.is_empty() {
+            panes.gallery.notice.to_owned()
+        } else if self.note.is_empty() {
             format!(
                 "{}  ·  {}",
                 self.song.source,
@@ -607,7 +659,7 @@ impl Lyrics {
         } else {
             format!("{}  ·  {}", self.song.source, self.note)
         };
-        let label = p.elide(Face::Ui, 12., &label, (r.w - 20.).max(0.));
+        let label = p.elide(Face::Ui, 12., &label, (footer.w - 20.).max(0.));
         p.text_center(Face::Ui, 12., footer, &label, pal.muted);
         let cut = p.clip(body);
         v.layout(p, body, &self.song, self.synced(), pal);
@@ -1034,6 +1086,13 @@ mod tests {
         let l = &a.panes.lyrics;
         assert!(l.due.is_none() && l.bar_deadline().is_none());
         assert!(l.sources.is_none() && l.pending.is_none());
-        fake::with(|h| assert!(h.formats.is_empty() && h.jobs == 0 && h.agents.is_empty()));
+        fake::with(|h| {
+            assert!(
+                h.formats.is_empty()
+                    && h.jobs == 0
+                    && h.agents.is_empty()
+                    && h.originals.is_empty()
+            )
+        });
     }
 }

@@ -1776,7 +1776,7 @@ fn render_every_shot() {
         a.paint();
         let r = a.pane_rect("lyrics").unwrap();
         match state {
-            3 => hover_at(&mut a, r.right() - 46., r.y + 24.),
+            3 => hover_at(&mut a, r.right() - 46., r.bottom() - 18.),
             4 | 5 => {
                 a.open_lyrics_menu(r.x + 22., r.y + 16.);
                 a.paint();

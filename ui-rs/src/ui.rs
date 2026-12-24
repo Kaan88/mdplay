@@ -1510,6 +1510,9 @@ impl App {
             self.lyrics_answer();
             return;
         }
+        if kind == host::EV_NEW_TRACK {
+            self.gallery_retire()
+        }
         if matches!(kind, host::EV_NEW_TRACK | host::EV_TRACK_INFO) {
             self.panes.lyrics.invalidate();
         }

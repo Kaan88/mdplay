@@ -235,3 +235,49 @@ fn random_replies_are_bounded() {
         let _ = Photo::new(bytes, "", false);
     }
 }
+
+#[test]
+fn simultaneous_lyrics_and_artwork_requests_have_separate_lifetimes() {
+    use crate::lyrics::{Mode, Request, Track, online};
+    use std::sync::atomic::AtomicBool;
+    let root = folder("overlap");
+    let lyrics = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", lyrics.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let req = Request {
+            online: true,
+            mode: Mode::Search,
+            track: Track {
+                artist: "Rain Dial".into(),
+                title: "Colour".into(),
+                seconds: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        online::lookup(&req, &base, &root, &AtomicBool::new(true)).unwrap()
+    });
+    let (mut socket, _) = lyrics.accept().unwrap();
+    let request = BufReader::new(&socket)
+        .lines()
+        .map_while(Result::ok)
+        .take_while(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    assert!(request[0].starts_with("GET /api/search?"));
+    let live = AtomicBool::new(true);
+    let result = discover(Brainz, &album(), &|_, n| {
+        local_reply(br#"{"releases":[]}"#.to_vec(), n)
+    });
+    assert!(result.is_ok());
+    crate::host::cancel_http(&live);
+    assert!(!live.load(Ordering::Acquire));
+    assert!(crate::host::http_get(&live, "http://127.0.0.1:1/cancelled", JSON).is_none());
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
+    )
+    .unwrap();
+    drop(socket);
+    assert!(worker.join().unwrap().is_empty());
+    fs::remove_dir_all(folder("overlap")).unwrap();
+}

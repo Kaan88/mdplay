@@ -97,7 +97,12 @@ pub fn store(path: &Path, bytes: &[u8], budget: u64) -> std::io::Result<()> {
     let mut total = bytes.len() as u64;
     for e in fs::read_dir(root)? {
         let e = e?;
-        if !e.file_type()?.is_file() {
+        if !e.file_type()?.is_file()
+            || !matches!(
+                e.path().extension().and_then(|v| v.to_str()),
+                Some("art" | "part" | "json")
+            )
+        {
             continue;
         }
         let m = e.metadata()?;

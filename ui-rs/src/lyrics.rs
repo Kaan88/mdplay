@@ -388,23 +388,10 @@ pub fn destination(dir: &Path, t: &Track, synced: bool) -> Option<PathBuf> {
     Some(dir.join(format!("{} - {}.{ext}", clean(&t.artist), clean(&t.title))))
 }
 pub fn save(path: &Path, raw: &str, replace: bool) -> std::io::Result<()> {
-    use std::io::Write;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?
     }
-    if !replace {
-        return fs::File::create_new(path)?.write_all(raw.as_bytes());
-    }
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut f = fs::File::create_new(&tmp)?;
-    let result = f.write_all(raw.as_bytes()).and_then(|_| {
-        drop(f);
-        fs::rename(&tmp, path)
-    });
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
+    crate::network::write(path, raw.as_bytes(), replace)
 }
 
 #[cfg(test)]

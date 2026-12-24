@@ -123,7 +123,7 @@ fn cache(root: &Path, t: &Track, value: &Value) {
     }
 }
 
-pub(super) fn lookup(
+pub(crate) fn lookup(
     req: &Request,
     base: &str,
     root: &Path,

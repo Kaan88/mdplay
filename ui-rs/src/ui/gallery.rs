@@ -61,11 +61,11 @@ pub(super) struct Gallery {
     pub armed: Armed<()>,
     pub hover: bool,
     menu: Option<(Arc<Vec<u8>>, PathBuf, bool)>,
-    saving: Option<Work<&'static str>>,
-    notice: &'static str,
+    saving: Option<Work<(u64, PathBuf, bool, bool)>>,
+    pub notice: &'static str,
 }
 fn button_rect(r: Rect) -> Rect {
-    Rect::new(r.right() - 90., r.y + 10., 80., 28.)
+    Rect::new(r.right() - 90., r.bottom() - 32., 80., 28.)
 }
 fn deadline(now: Instant, old: Option<Instant>, running: bool, count: usize) -> Option<Instant> {
     (running && count >= 2).then(|| old.unwrap_or(now + Duration::from_secs(10)))
@@ -128,11 +128,19 @@ impl Gallery {
         self.notice = "";
     }
     fn pump(&mut self) {
-        if let Some(note) = self.saving.as_ref().and_then(Work::take) {
+        if let Some((serial, path, saved, exists)) = self.saving.as_ref().and_then(Work::take) {
             self.saving = None;
-            self.notice = note;
-            if let Some((_, exists)) = self.current.as_mut().and_then(|f| f.target.as_mut()) {
-                *exists = true
+            if let Some((target, known)) = self.current.as_mut().and_then(|f| f.target.as_mut())
+                && *target == path
+            {
+                *known = exists;
+                if self.serial == serial {
+                    self.notice = if saved {
+                        "Saved to album folder"
+                    } else {
+                        "Could not save"
+                    };
+                }
             }
         }
         if let Some(decoded) = self.decoding.as_ref().and_then(Work::take) {
@@ -222,14 +230,14 @@ impl Gallery {
                 ..Default::default()
             },
         );
-        if !self.notice.is_empty() {
+        if !dim && !self.notice.is_empty() {
             note(p, r, pal, self.notice)
         }
     }
     pub fn nodes(&mut self) -> Vec<ctxmenu::Node> {
         use super::vismenu::{cmd, sub};
         let mut toggle = cmd("Show lyrics", !self.off, TOGGLE, false);
-        toggle.sep_before = true;
+        toggle.sep_before = !self.off;
         let mut rows = vec![
             toggle,
             cmd("Pause slideshow", self.paused, PAUSE, false),
@@ -245,8 +253,10 @@ impl Gallery {
         });
         let label = "Save to album folder";
         let mut save = cmd(label, false, SAVE, false);
-        save.enabled = self.menu.is_some();
-        if let Some((_, p, true)) = &self.menu {
+        save.enabled = self.menu.is_some() && self.saving.is_none();
+        if save.enabled
+            && let Some((_, p, true)) = &self.menu
+        {
             let mut replace = cmd(
                 &format!(
                     "Replace {}?",
@@ -279,24 +289,33 @@ impl Gallery {
     }
 }
 pub(super) fn note(p: &mut Painter, r: Rect, pal: &Palette, text: &str) {
-    let area = Rect::new(r.cx() - 95., r.bottom() - 39., 190., 28.);
+    let area = Rect::new(
+        r.x + (r.w - 100. - 190.).max(0.) / 2.,
+        r.bottom() - 32.,
+        (r.w - 100.).clamp(0., 190.),
+        28.,
+    );
     p.rbox(area, 8., pal.page);
     p.text_center(Face::Ui, 12., area, text, pal.muted);
 }
 
 impl App {
+    pub(super) fn gallery_retire(&mut self) {
+        let g = &mut self.panes.gallery;
+        if g.identity.is_some() {
+            *g = Gallery {
+                off: g.off,
+                paused: g.paused,
+                ..Default::default()
+            };
+        }
+    }
     pub(super) fn gallery_sync(&mut self, visible: bool) {
         let id = self.panes.playing.identity();
         let g = &mut self.panes.gallery;
         g.off = !self.look.show_lyrics;
         if !visible {
-            if g.identity.is_some() {
-                *g = Gallery {
-                    off: g.off,
-                    paused: g.paused,
-                    ..Default::default()
-                }
-            }
+            self.gallery_retire();
             return;
         }
         let id = id.unwrap_or_default();
@@ -343,7 +362,8 @@ impl App {
         }
     }
     pub(super) fn gallery_hit(&self, x: f32, y: f32) -> bool {
-        !self.editing
+        self.lay.contains(lyrics::ELEMENT)
+            && !self.editing
             && !self.popup_open()
             && !self.modal_form_open()
             && self
@@ -370,15 +390,16 @@ impl App {
                         .is_some_and(|f| Arc::ptr_eq(&f.bytes, &bytes))
                     && let Some(file) = g.file.clone()
                 {
+                    let serial = g.serial;
                     g.saving = Work::start(move |_| {
-                        if artwork::destination(&file, &bytes).as_ref() == Some(&path)
-                            && network::write(&path, &bytes, replace).is_ok()
-                        {
-                            "Saved to album folder"
-                        } else {
-                            "Could not save"
-                        }
+                        let saved = artwork::destination(&file, &bytes).as_ref() == Some(&path)
+                            && network::write(&path, &bytes, replace).is_ok();
+                        let exists = path.is_file();
+                        (serial, path, saved, exists)
                     });
+                    if g.saving.is_none() {
+                        g.notice = "Could not save"
+                    }
                 }
             }
             _ => return false,
@@ -476,6 +497,11 @@ mod tests {
         a.mouse_up(x, y);
         assert!(a.look.show_lyrics);
         a.mouse_down(x, y);
+        assert!(a.panes.gallery.armed.is_armed());
+        a.focus_changed(false);
+        a.mouse_up(x, y);
+        assert!(a.look.show_lyrics);
+        a.mouse_down(x, y);
         a.mouse_up(x, y);
         assert!(!a.look.show_lyrics);
         fake::with(|h| {
@@ -485,5 +511,41 @@ mod tests {
         a.event(host::EV_NEW_TRACK, 0.);
         assert!(a.panes.gallery.current.is_none());
         assert!(a.panes.gallery.original.is_some());
+    }
+
+    #[test]
+    fn gallery_save_requires_the_named_picture_and_a_second_choice() {
+        use crate::{art::fixtures, host::fake};
+        let dir = std::env::temp_dir().join(format!("mdplay-save-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("test.flac");
+        let target = dir.join("cover.jpg");
+        std::fs::write(&track, []).unwrap();
+        std::fs::write(&target, b"old").unwrap();
+        fake::reset();
+        fake::play(0., 90., false);
+        fake::with(|h| {
+            h.playing_path = track.to_string_lossy().into_owned();
+            h.np_art = Some(fixtures::RGB.to_vec());
+            h.np_art_kinds.insert(1, fixtures::WIDE.to_vec());
+        });
+        let mut a = App::new(1., 900, 600);
+        a.set_layout(Layout::parse("(mdplay-layout 1 (slot lyrics))").unwrap());
+        a.event(host::EV_READY, 0.);
+        let rows = a.panes.gallery.nodes();
+        let ctxmenu::Entry::Sub(level) = &rows[4].kind else {
+            panic!("missing confirmation")
+        };
+        assert_eq!(level.nodes[0].label, "Replace cover.jpg?");
+        a.gallery_command(SAVE);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        a.panes.gallery.nodes();
+        a.gallery_command(NEXT);
+        a.gallery_command(REPLACE);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        a.panes.gallery.nodes();
+        a.gallery_command(REPLACE);
+        assert_eq!(std::fs::read(&target).unwrap(), fixtures::WIDE);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

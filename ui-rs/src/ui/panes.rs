@@ -957,6 +957,7 @@ impl App {
         let gained = on && !self.focused;
         self.set_focused(on);
         if !on {
+            self.dirty |= self.panes.gallery.armed.cancel();
             if self.panes.away_since.is_none() {
                 self.panes.away_since = Some(now);
             }
