@@ -2,6 +2,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::num::NonZeroIsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
 #[cfg(test)]
@@ -10,8 +11,14 @@ use fake::*;
 #[cfg(not(test))]
 unsafe extern "C" {
     fn mdp_host_start_work(job: *mut c_void) -> i32;
-    fn mdp_host_http_get(url: *const c_char, agent: *const c_char, data: *mut u8, cap: i32) -> i32;
-    fn mdp_host_http_cancel();
+    fn mdp_host_http_get(
+        token: *const c_void,
+        url: *const c_char,
+        agent: *const c_char,
+        data: *mut u8,
+        cap: i32,
+    ) -> i32;
+    fn mdp_host_http_cancel(token: *const c_void);
     fn mdp_host_offsets_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_offsets_set(value: *const c_char);
     fn mdp_host_pb_command(cmd: i32);
@@ -759,15 +766,35 @@ unsafe extern "C" fn mdp_ui_work(job: *mut c_void) {
         task();
     });
 }
-pub fn cancel_http() {
-    unsafe { mdp_host_http_cancel() }
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mdp_ui_http_live(token: *const c_void) -> i32 {
+    std::panic::catch_unwind(|| {
+        // SAFETY: the caller borrows this flag for the entire synchronous GET.
+        unsafe { token.cast::<AtomicBool>().as_ref() }.is_some_and(|t| t.load(Ordering::Acquire))
+            as i32
+    })
+    .unwrap_or_default()
 }
-pub fn http_get(url: &str, limit: usize) -> Option<Vec<u8>> {
+pub fn cancel_http(live: &AtomicBool) {
+    live.store(false, Ordering::Release);
+    unsafe { mdp_host_http_cancel(std::ptr::from_ref(live).cast()) }
+}
+pub fn http_get(live: &AtomicBool, url: &str, limit: usize) -> Option<Vec<u8>> {
+    if !(url.starts_with("https://") || cfg!(test) && url.starts_with("http://127.0.0.1:"))
+        || !live.load(Ordering::Acquire)
+    {
+        return None;
+    }
     let url = CString::new(url).ok()?;
-    let agent = c"mdplay/1.2.0 (https://github.com/Kaan88/mdplay)";
+    let agent = c(concat!(
+        "mdplay/",
+        env!("CARGO_PKG_VERSION"),
+        " (https://github.com/Kaan88/mdplay)"
+    ));
     let mut data = vec![0; limit];
     let n = unsafe {
         mdp_host_http_get(
+            std::ptr::from_ref(live).cast(),
             url.as_ptr(),
             agent.as_ptr(),
             data.as_mut_ptr(),
@@ -2219,14 +2246,18 @@ pub mod fake {
         unsafe { super::mdp_ui_work(job) };
         1
     }
-    pub unsafe fn mdp_host_http_cancel() {}
+    pub unsafe fn mdp_host_http_cancel(_: *const std::ffi::c_void) {}
     pub unsafe fn mdp_host_http_get(
+        token: *const std::ffi::c_void,
         url: *const c_char,
         agent: *const c_char,
         data: *mut u8,
         cap: i32,
     ) -> i32 {
         use std::io::{Read, Write};
+        if unsafe { super::mdp_ui_http_live(token) } == 0 {
+            return -1;
+        }
         let url = unsafe { std::ffi::CStr::from_ptr(url) }.to_string_lossy();
         let agent = unsafe { std::ffi::CStr::from_ptr(agent) }.to_string_lossy();
         with(|h| h.agents.push(agent.to_string()));

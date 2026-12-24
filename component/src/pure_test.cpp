@@ -2457,7 +2457,26 @@ static void check_timed_out_art_workers_stay_bounded() {
     CHECK(mixed.acquire("source-c://third", true, other));
 }
 
+static void check_http_gate() {
+    struct signal { bool set = false; void abort() { set = true; } };
+    signal lyrics, art, late;
+    http_gate<signal> gate;
+    bool first = true, second = true;
+    CHECK(gate.enter(&first, lyrics, [&] { return first; }));
+    CHECK(gate.enter(&second, art, [&] { return second; }));
+    first = false;
+    gate.cancel(&first);
+    CHECK(lyrics.set && !art.set);
+    gate.leave(lyrics);
+    CHECK(!gate.enter(&first, late, [&] { return first; }));
+    gate.cancel(nullptr);
+    CHECK(art.set);
+    gate.leave(art);
+    CHECK(!gate.enter(&second, late, [&] { return second; }));
+}
+
 int main() {
+    check_http_gate();
     check_timed_out_art_workers_stay_bounded();
     check_status_totals();
     check_status_jobs();

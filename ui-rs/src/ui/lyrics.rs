@@ -5,7 +5,6 @@ use crate::lyrics::{self, Mode, Request, Song, Sources, Track, Version};
 use mdshared_ui::anim::Clock;
 use mdshared_ui::{scroll, viewport::Viewport};
 use std::cell::RefCell;
-use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
@@ -28,14 +27,15 @@ const REPLACE: u32 = BASE + 9;
 const PICK: u32 = BASE + 10;
 const RESUME: Duration = Duration::from_secs(5);
 
+type Answer = Result<Vec<Version>, ()>;
 #[derive(Default)]
 struct Pending {
     live: Arc<AtomicBool>,
-    reply: Arc<Mutex<Option<Vec<Version>>>>,
+    reply: Arc<Mutex<Option<Answer>>>,
 }
 impl Drop for Pending {
     fn drop(&mut self) {
-        self.live.store(false, Ordering::Release)
+        host::cancel_http(&self.live)
     }
 }
 impl Pending {
@@ -50,7 +50,7 @@ impl Pending {
             if !current() {
                 return;
             }
-            let result = source.load(&req, &current);
+            let result = source.load(&req, &live);
             if current()
                 && let Ok(mut slot) = reply.lock()
             {
@@ -76,6 +76,7 @@ pub(super) struct Lyrics {
     pub due: Option<Instant>,
     offset: i32,
     manual: bool,
+    chosen: bool,
     plain: bool,
     active: Option<usize>,
     resume: Option<Instant>,
@@ -122,10 +123,7 @@ fn track() -> Track {
     }
 }
 fn offset_key(identity: &str, track: &Track) -> String {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    identity.hash(&mut h);
-    track.hash(&mut h);
-    format!("{:016x}", h.finish())
+    track.id(identity)
 }
 impl Lyrics {
     pub fn invalidate(&mut self) {
@@ -136,9 +134,7 @@ impl Lyrics {
         self.song.synced && !self.plain
     }
     fn cancel(&mut self) {
-        if self.pending.take().is_some() {
-            host::cancel_http()
-        }
+        self.pending = None;
         self.due = None;
     }
     fn set_song(&mut self, song: Song) {
@@ -204,7 +200,7 @@ impl Lyrics {
         };
     }
     fn answer(&mut self) -> bool {
-        let Some(mut result) = self
+        let Some(result) = self
             .pending
             .as_ref()
             .and_then(|p| p.reply.lock().ok()?.take())
@@ -212,6 +208,10 @@ impl Lyrics {
             return false;
         };
         self.pending = None;
+        let Ok(mut result) = result else {
+            self.note = "Lookup failed";
+            return true;
+        };
         if self.mode == Some(Mode::Search) {
             self.note = if result.is_empty() {
                 "No matching versions"
@@ -220,7 +220,10 @@ impl Lyrics {
             };
             self.choices = result;
         } else if let Some(v) = result.pop() {
-            self.set_song(v.song)
+            self.note = "";
+            if self.song != v.song {
+                self.set_song(v.song)
+            }
         } else {
             self.set_song(Song::default());
             self.note = "No lyrics"
@@ -340,6 +343,7 @@ impl App {
             if !self.st.play.playing && l.identity.is_some() {
                 l.mode = None;
                 l.identity = None;
+                l.chosen = false;
                 l.set_song(Song::default());
                 l.choices.clear()
             }
@@ -355,7 +359,22 @@ impl App {
         }
         let t = track();
         let changed = l.track != t || l.identity.as_deref() != identity;
-        if refresh && !changed && (l.pending.is_some() || l.mode == Some(Mode::Search)) {
+        if !changed && l.chosen {
+            l.online = self.look.lrclib;
+            if !l.online {
+                l.cancel();
+                l.choices.clear();
+            }
+            return;
+        }
+        if refresh && !changed && l.online == self.look.lrclib {
+            if l.pending.is_none() && l.choices.is_empty() {
+                let note = l.note;
+                l.request(Mode::Auto);
+                if l.pending.is_some() {
+                    l.note = note
+                }
+            }
             return;
         }
         if changed || l.online != self.look.lrclib || l.mode.is_none() || refresh {
@@ -363,6 +382,7 @@ impl App {
             l.online = self.look.lrclib;
             l.identity = identity.map(str::to_owned);
             l.track = t;
+            l.chosen = false;
             l.local = None;
             l.set_song(Song::default());
             let id = offset_key(identity.unwrap_or_default(), &l.track);
@@ -426,7 +446,10 @@ impl App {
                 *l.view.get_mut() = View::default()
             }
             SEARCH if l.online && self.look.lrclib => l.request(Mode::Search),
-            AGAIN if self.look.lrclib == l.online => l.request(Mode::Retry),
+            AGAIN if self.look.lrclib == l.online => {
+                l.chosen = false;
+                l.request(Mode::Retry)
+            }
             SAVE | REPLACE if !l.song.raw.is_empty() => {
                 if let Some(path) = l.path()
                     && (id == SAVE || l.replace_target.as_ref() == Some(&path))
@@ -445,6 +468,7 @@ impl App {
                     let v = l.choices.remove(i);
                     l.choices.clear();
                     l.set_song(v.song.clone());
+                    l.chosen = true;
                     l.plain = false;
                     if let Some(sources) = l.sources.clone() {
                         let track = l.track.clone();

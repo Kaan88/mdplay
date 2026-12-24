@@ -2179,3 +2179,35 @@ size_t submit_field_update(size_t count, Writable writable, Submit submit) {
     submit();
     return count;
 }
+
+// Register and cancel under one lock. The caller keeps the token alive throughout
+// enter/leave and clears its live flag BEFORE calling cancel. A late arrival or
+// a waiter therefore sees cancellation even if no abort was registered yet.
+template<class Abort>
+class http_gate {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::map<Abort*, const void*> active;
+    bool stopped = false;
+public:
+    template<class Live>
+    bool enter(const void* token, Abort& abort, Live live) {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return stopped || !live() || active.size() < 2; });
+        if (stopped || !live()) return false;
+        active.emplace(&abort, token);
+        return true;
+    }
+    void leave(Abort& abort) {
+        std::lock_guard lock(mutex);
+        active.erase(&abort);
+        changed.notify_all();
+    }
+    void cancel(const void* token) {
+        std::lock_guard lock(mutex);
+        if (!token) stopped = true;
+        for (const auto& [abort, owner] : active)
+            if (!token || token == owner) abort->abort();
+        changed.notify_all();
+    }
+};

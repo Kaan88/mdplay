@@ -67,7 +67,7 @@ fn version(v: &Value, track: &Track) -> Option<Version> {
         record: None,
     })
 }
-fn encode(input: &str) -> String {
+pub(crate) fn encode(input: &str) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     for b in input.bytes() {
@@ -80,10 +80,7 @@ fn encode(input: &str) -> String {
     out
 }
 fn file(root: &Path, t: &Track) -> PathBuf {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    t.hash(&mut hash);
-    root.join(format!("{:016x}.json", hash.finish()))
+    root.join(format!("{}.json", t.id("")))
 }
 fn cache(root: &Path, t: &Track, value: &Value) {
     let Ok(bytes) = serde_json::to_vec(value) else {
@@ -130,16 +127,16 @@ pub(super) fn lookup(
     req: &Request,
     base: &str,
     root: &Path,
-    live: &dyn Fn() -> bool,
-) -> Vec<Version> {
+    live: &AtomicBool,
+) -> Result<Vec<Version>, ()> {
     let t = &req.track;
     if !req.online
         || t.artist.trim().is_empty()
         || t.title.trim().is_empty()
         || t.seconds == 0
-        || !live()
+        || !live.load(Ordering::Acquire)
     {
-        return vec![];
+        return Ok(vec![]);
     }
     if req.mode == Mode::Auto {
         let path = file(root, t);
@@ -153,10 +150,10 @@ pub(super) fn lookup(
                     .and_then(|m| m.elapsed().ok())
                     .is_some_and(|age| age < Duration::from_secs(86400))
             {
-                return vec![];
+                return Ok(vec![]);
             }
             if let Some(hit) = version(&v, t) {
-                return vec![hit];
+                return Ok(vec![hit]);
             }
         }
     }
@@ -166,11 +163,11 @@ pub(super) fn lookup(
         encode(&t.title)
     );
     let fetch = |url: String| {
-        if !live() {
+        if !live.load(Ordering::Acquire) {
             return None;
         }
-        let data = crate::host::http_get(&url, LIMIT)?;
-        if !live() {
+        let data = crate::host::http_get(live, &url, LIMIT)?;
+        if !live.load(Ordering::Acquire) {
             return None;
         }
         serde_json::from_slice::<Value>(&data).ok()
@@ -187,14 +184,14 @@ pub(super) fn lookup(
         )) && let Some(hit) = version(&v, t)
         {
             cache(root, t, &v);
-            return vec![hit];
+            return Ok(vec![hit]);
         }
     }
     let Some(v) = fetch(format!("{base}/api/search?{query}")) else {
-        return vec![];
+        return Err(());
     };
     let Some(list) = v.as_array() else {
-        return vec![];
+        return Err(());
     };
     let mut hits = Vec::new();
     for v in list.iter().take(20) {
@@ -213,7 +210,7 @@ pub(super) fn lookup(
     if hits.is_empty() && req.mode != Mode::Search {
         cache(root, t, &Value::Null)
     }
-    hits
+    Ok(hits)
 }
 
 #[cfg(test)]
@@ -273,17 +270,37 @@ mod tests {
         let base = format!("http://{}", server.local_addr().unwrap());
         let mut r = request();
         r.online = false;
-        assert!(lookup(&r, &base, &root, &|| true).is_empty());
+        assert!(
+            lookup(&r, &base, &root, &AtomicBool::new(true))
+                .unwrap()
+                .is_empty()
+        );
         r.mode = Mode::Search;
-        assert!(lookup(&r, &base, &root, &|| true).is_empty());
+        assert!(
+            lookup(&r, &base, &root, &AtomicBool::new(true))
+                .unwrap()
+                .is_empty()
+        );
         r = request();
         r.track.artist.clear();
-        assert!(lookup(&r, &base, &root, &|| true).is_empty());
+        assert!(
+            lookup(&r, &base, &root, &AtomicBool::new(true))
+                .unwrap()
+                .is_empty()
+        );
         r = request();
         r.track.title.clear();
-        assert!(lookup(&r, &base, &root, &|| true).is_empty());
+        assert!(
+            lookup(&r, &base, &root, &AtomicBool::new(true))
+                .unwrap()
+                .is_empty()
+        );
         r = request();
-        assert!(lookup(&r, &base, &root, &|| false).is_empty());
+        assert!(
+            lookup(&r, &base, &root, &AtomicBool::new(false))
+                .unwrap()
+                .is_empty()
+        );
         server.set_nonblocking(true).unwrap();
         assert_eq!(
             server.accept().unwrap_err().kind(),
@@ -337,13 +354,27 @@ mod tests {
             }
         });
         for _ in 0..2 {
-            assert_eq!(lookup(&r, &base, &root, &|| true).len(), 1)
+            assert_eq!(
+                lookup(&r, &base, &root, &AtomicBool::new(true))
+                    .unwrap()
+                    .len(),
+                1
+            )
         }
         fs::remove_dir_all(&root).unwrap();
-        assert_eq!(lookup(&r, &base, &root, &|| true).len(), 1);
+        assert_eq!(
+            lookup(&r, &base, &root, &AtomicBool::new(true))
+                .unwrap()
+                .len(),
+            1
+        );
         r.track.seconds = 113;
         for _ in 0..2 {
-            assert!(lookup(&r, &base, &root, &|| true).is_empty())
+            assert!(
+                lookup(&r, &base, &root, &AtomicBool::new(true))
+                    .unwrap()
+                    .is_empty()
+            )
         }
         assert!(
             serde_json::from_slice::<Value>(&bounded_read(&file(&root, &r.track)).unwrap())
@@ -352,13 +383,13 @@ mod tests {
         );
         r.track.seconds = 123;
         r.mode = Mode::Search;
-        let choices = lookup(&r, &base, &root, &|| true);
+        let choices = lookup(&r, &base, &root, &AtomicBool::new(true)).unwrap();
         task.join().unwrap();
         assert_eq!(choices.len(), 2);
         assert!(choices[1].label.ends_with("Dawn · 2:03 · Synced"));
         choices[1].remember(&root, &r.track);
         r.mode = Mode::Auto;
-        let replay = lookup(&r, &base, &root, &|| true);
+        let replay = lookup(&r, &base, &root, &AtomicBool::new(true)).unwrap();
         assert_eq!(replay[0].song.raw, "[00:02]Paper maps");
         fs::remove_dir_all(root).unwrap();
     }

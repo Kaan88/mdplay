@@ -2,10 +2,11 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 use windows_sys::Win32::Globalization::{MultiByteToWideChar, NormalizationKC, NormalizeString};
 
-mod online;
+pub(crate) mod online;
 pub use online::Version;
 const LIMIT: usize = 1024 * 1024;
 
@@ -15,6 +16,34 @@ pub struct Track {
     pub title: String,
     pub album: String,
     pub seconds: u32,
+}
+
+// FNV-1a over length-prefixed fields. Persisted keys must not depend on
+// Rust's Hash implementations, pointer width or native byte order.
+pub(crate) fn fingerprint(fields: &[&[u8]]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for field in fields {
+        for b in (field.len() as u64)
+            .to_le_bytes()
+            .iter()
+            .chain(field.iter())
+        {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+impl Track {
+    pub fn id(&self, identity: &str) -> String {
+        let hash = fingerprint(&[
+            identity.as_bytes(),
+            self.artist.as_bytes(),
+            self.title.as_bytes(),
+            self.album.as_bytes(),
+            &self.seconds.to_le_bytes(),
+        ]);
+        format!("{hash:016x}")
+    }
 }
 
 fn nfkc(s: &str) -> String {
@@ -51,7 +80,7 @@ fn nfkc(s: &str) -> String {
 
 // Default (non-Turkic) full fold. Upper then lower expands ligatures, sharp s and
 // unifies final sigma. Preserve the dotless i and fold Cherokee to uppercase.
-fn key(s: &str) -> String {
+pub(crate) fn key(s: &str) -> String {
     let mut folded = String::new();
     for c in nfkc(s).chars() {
         match c {
@@ -150,7 +179,7 @@ fn stamp(tag: &str) -> Option<i64> {
     (sec < 60).then_some((minutes * 60 + sec) * 1000 + frac)
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Song {
     pub source: &'static str,
     pub local: Option<PathBuf>,
@@ -330,7 +359,7 @@ pub struct Sources {
     index: Index,
 }
 impl Sources {
-    pub fn load(&mut self, req: &Request, live: &dyn Fn() -> bool) -> Vec<Version> {
+    pub fn load(&mut self, req: &Request, live: &AtomicBool) -> Result<Vec<Version>, ()> {
         if req.mode != Mode::Search {
             let local = req
                 .dir
@@ -341,7 +370,7 @@ impl Sources {
                     .iter()
                     .find_map(|text| Song::parse(text.clone(), "Track tags"))
             }) {
-                return vec![Version::local(song)];
+                return Ok(vec![Version::local(song)]);
             }
         }
         online::lookup(req, "https://lrclib.net", &online::cache_root(), live)
@@ -459,15 +488,24 @@ mod tests {
         };
         let mut s = Sources::default();
         let path = destination(&dir, &req.track, true).unwrap();
-        assert!(s.load(&req, &|| true)[0].song.synced);
+        assert!(s.load(&req, &AtomicBool::new(true)).unwrap()[0].song.synced);
         req.tags.remove(0);
-        assert_eq!(s.load(&req, &|| true)[0].song.raw, "plain");
+        assert_eq!(
+            s.load(&req, &AtomicBool::new(true)).unwrap()[0].song.raw,
+            "plain"
+        );
         assert!(!path.exists());
         save(&path, "local", false).unwrap();
         assert!(save(&path, "other", false).is_err());
-        assert_eq!(s.load(&req, &|| true)[0].song.raw, "local");
+        assert_eq!(
+            s.load(&req, &AtomicBool::new(true)).unwrap()[0].song.raw,
+            "local"
+        );
         save(&path, "other", true).unwrap();
-        assert_eq!(s.load(&req, &|| true)[0].song.raw, "other");
+        assert_eq!(
+            s.load(&req, &AtomicBool::new(true)).unwrap()[0].song.raw,
+            "other"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

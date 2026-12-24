@@ -49,8 +49,7 @@ MDP_CATCH(0)
 }
 
 namespace {
-    std::mutex http_mutex;
-    abort_callback_impl* active_http = nullptr;
+    http_gate<abort_callback_impl> http;
 
     void CALLBACK expire_http(void* context, BOOLEAN) noexcept {
         try { static_cast<abort_callback_impl*>(context)->abort(); } catch (...) {}
@@ -60,35 +59,32 @@ namespace {
     struct http_scope {
         abort_callback_impl abort;
         HANDLE timer = nullptr;
-        bool start() {
-            std::lock_guard lock(http_mutex);
-            if (active_http || !CreateTimerQueueTimer(&timer, nullptr, expire_http, &abort,
-                10000, 0, WT_EXECUTEONLYONCE)) return false;
-            active_http = &abort;
-            return true;
+        bool registered = false;
+        bool start(const void* token) {
+            registered = http.enter(token, abort, [token] { return mdp_ui_http_live(token) != 0; });
+            return registered && CreateTimerQueueTimer(&timer, nullptr, expire_http, &abort,
+                10000, 0, WT_EXECUTEONLYONCE);
         }
         ~http_scope() {
-            if (!timer) return;
-            {
-                std::lock_guard lock(http_mutex);
-                active_http = nullptr;
-            }
-            DeleteTimerQueueTimer(nullptr, timer, INVALID_HANDLE_VALUE);
+            if (registered) http.leave(abort);
+            if (timer) DeleteTimerQueueTimer(nullptr, timer, INVALID_HANDLE_VALUE);
         }
     };
 }
-void mdp_host_http_cancel() { MDP_TRY
-    std::lock_guard lock(http_mutex);
-    if (active_http) active_http->abort();
+void mdp_host_http_cancel(const void* token) { MDP_TRY
+    http.cancel(token);
 MDP_CATCH_VOID
 }
-int32_t mdp_host_http_get(const char* url, const char* agent, uint8_t* data, int32_t cap) {
+int32_t mdp_host_http_get(const void* token, const char* url, const char* agent, uint8_t* data, int32_t cap) {
     // Network errors may contain the URL. Do not log them.
     try {
         http_scope scope;
-        if (!url || !agent || !data || cap <= 0 || !scope.start()) return -1;
+        if (!url || !agent || !data || cap <= 0 || !token || !scope.start(token)) return -1;
+        fb2k::abort_notify shutdown(fb2k::mainAborter(), [&scope] { scope.abort.abort(); });
+        scope.abort.check();
         auto request = http_client::get()->create_request("GET");
         request->add_header("User-Agent", agent);
+        scope.abort.check();
         auto stream = request->run(url, scope.abort);
         size_t used = 0;
         while (used < size_t(cap)) {
@@ -2481,7 +2477,7 @@ namespace {
 			try { fb2k::inMainThread(resume); } catch (...) { resume(); }
 		}
 		void on_quit() override {
-            mdp_host_http_cancel();
+            mdp_host_http_cancel(nullptr);
 			// The menu's manager is released on this thread too, when the UI shut down first or not
 			// at all; the earlier release leaves nothing here. Nothing may unwind out of a callback.
 			try { mdp_host_art_cancel_all(); } catch (...) {}
