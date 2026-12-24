@@ -2051,7 +2051,7 @@ gets space first, within a cap that leaves room for the track text.
 
 Look > Bars stores three switches (playing track, playlist/selection and indicators) and
 the single-line title-format script with the look. At most 512 UTF-8 bytes (1536 escaped),
-plus the other fields and an escaped 4 KiB allowance for unknown keys, fit the 16 KiB file
+plus the other fields and an escaped 1 KiB allowance for unknown keys, fit the 16 KiB file
 limit. The status field decodes only `%25`, `%0A` and `%0D`, leaving hand-written fields such
 as `%date%` alone. Clearing the script restores the default;
 if foobar2000 cannot run a custom script, the default is tried. The Look field uses the shared

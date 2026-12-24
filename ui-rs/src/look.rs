@@ -31,7 +31,7 @@ pub const STATUS_SUMMARY: u8 = 2;
 pub const STATUS_MARKS: u8 = 4;
 const STATUS_ALL: u8 = STATUS_TRACK | STATUS_SUMMARY | STATUS_MARKS;
 const STATUS_SCRIPT_MAX: usize = 512;
-const EXTRA_BYTES: usize = MAX_TEXT / 4;
+const EXTRA_BYTES: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatusLook {
@@ -326,7 +326,7 @@ impl Look {
     fn read_text(mut self, text: &str) -> Look {
         // Any version is read: the keys say what they are, and a later version's own are kept.
         if let Some((_version, pairs)) = appearance::parse(text, NAME) {
-            // Others' keys are kept as far as a quarter of the *serialized* text.
+            // Others' keys are kept as far as 1 KiB after escaping.
             let mut kept = 0;
             for (k, v) in self.base.read_all(pairs) {
                 if !self.read_own(&k, &v) {

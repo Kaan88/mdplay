@@ -482,7 +482,10 @@ scheme light
         let path = profile.file("Roomy.mdlook", "old");
         let mut app = App::new(1., 1100, 700);
         app.open_look();
-        app.look = Look::parse(&format!("mdplay-look 1\nfuture {}\n", "q".repeat(4050)));
+        let script = "%25".repeat(512);
+        app.look = Look::parse(&format!(
+            "mdplay-look 1\nstatus-format {script}\ntitle-format {script}\ntray-format {script}\n"
+        ));
         let expected = app.look.preset_text();
         assert!(expected.len() > 4096);
         app.save_look_path(&path);
