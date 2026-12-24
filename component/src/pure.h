@@ -219,6 +219,24 @@ struct ctx_row {
     std::string label;
 };
 
+// The code in http_reply::get_status, or 0. The SDK documents "200 OK", while foobar2000 2.x
+// returns the whole status line, "HTTP/1.1 200 OK". Both are read.
+inline int32_t http_status(std::string_view line) {
+    if (line.starts_with("HTTP/")) {
+        const auto space = line.find(' ');
+        if (space == std::string_view::npos) return 0;
+        line.remove_prefix(space);
+        while (line.starts_with(' ')) line.remove_prefix(1);
+    }
+    if (line.size() < 3 || (line.size() > 3 && line[3] != ' ')) return 0;
+    int32_t code = 0;
+    for (const char c : line.substr(0, 3)) {
+        if (c < '0' || c > '9') return 0;
+        code = code * 10 + (c - '0');
+    }
+    return code >= 100 && code <= 599 ? code : 0;
+}
+
 // Names reported by componentversion, compared without regard to ASCII case.
 inline int32_t extension_bit(std::string_view name) {
     const auto same = [name](std::string_view expected) {

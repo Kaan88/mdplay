@@ -742,6 +742,16 @@ static void check_mm_all() {
     CHECK(rows.size() == 4096 && rows[4095].label == "File" && items.size() == 4094);
 }
 
+static void check_http_status() {
+    CHECK(http_status("HTTP/1.1 200 OK") == 200); // as foobar2000 returns it
+    CHECK(http_status("HTTP/1.1 503 Service Temporarily Unavailable") == 503);
+    CHECK(http_status("HTTP/2 404") == 404);
+    CHECK(http_status("200 OK") == 200); // as the SDK documents it
+    CHECK(http_status("204") == 204);
+    for (const char* bad : {"", "HTTP/1.1", "HTTP/1.1 ", "20", "2000 OK", "OK", "099 No", "600 No", "-20 No", "HTTP/1.1 2x0"})
+        CHECK(http_status(bad) == 0);
+}
+
 static void check_track_commands() {
     CHECK(extension_bit("foo_playcount") == 1);
     CHECK(extension_bit("foo_scrobbler") == 2);
@@ -2589,6 +2599,7 @@ int main() {
     check_tap_stop_during_write();
     check_tap_stop_waits_for_writer_notification();
     check_mm_order();
+    check_http_status();
     check_track_commands();
     check_art();
     check_art_kinds();

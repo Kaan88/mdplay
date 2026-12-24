@@ -20,6 +20,31 @@ fn tagged_artist(field: impl Fn(&str) -> String) -> String {
     }
     String::new()
 }
+/// Why a Love click did nothing: foo_scrobbler offers the commands only with its own option on.
+pub(super) const LOVE_OFF: &str = "Turn on Love in foo_scrobbler's settings";
+/// The biography's lines without the space each wraps at: drawn along, it can push a full line
+/// over the width, and its last word is then cut.
+fn bio_lines<'a>(
+    p: &mut Painter,
+    bio: &'a str,
+    width: f32,
+    color: mdshared_ui::gfx::Rgb,
+) -> Vec<&'a str> {
+    if bio.is_empty() {
+        return Vec::new();
+    }
+    p.paragraph_lines_wrapped(
+        Face::Ui,
+        13.,
+        width,
+        bio,
+        color,
+        mdshared_ui::gfx::Wrap::Anywhere,
+    )
+    .into_iter()
+    .filter_map(|line| bio.get(line.range).map(str::trim_end))
+    .collect()
+}
 pub const ELEMENT: &str = "listenbrainz";
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Control {
@@ -124,7 +149,6 @@ impl Listening {
         v
     }
     pub fn paint(&self, p: &mut Painter, r: Rect, skin: &Skin) {
-        use mdshared_ui::gfx::Wrap;
         let pal = &skin.pal;
         let outer = p.clip(r);
         for (id, rect, label, active) in self.controls(r) {
@@ -154,11 +178,7 @@ impl Listening {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let wrapped = if bio.is_empty() {
-            Vec::new()
-        } else {
-            p.paragraph_lines_wrapped(Face::Ui, 13., width, &bio, pal.text, Wrap::Anywhere)
-        };
+        let wrapped = bio_lines(p, &bio, width, pal.text);
         let height = 36. * f64::from(!self.page.title.is_empty())
             + 25. * self.page.rows.len() as f64
             + 25. * f64::from(!self.page.note.is_empty())
@@ -206,10 +226,8 @@ impl Listening {
                 pal.muted,
             );
         }
-        for part in wrapped {
-            if let Some(s) = bio.get(part.range) {
-                line(s, 13., 20., false, pal.text);
-            }
+        for s in wrapped {
+            line(s, 13., 20., false, pal.text);
         }
         if let (_, Some((_, thumb))) = v.bars(area) {
             p.rbox_a(thumb, 2., pal.muted, 0.5);
@@ -373,6 +391,20 @@ impl App {
         self.listening_sync(id == Refresh);
         true
     }
+    /// What a Rating or Love command came to. A refused Love says why, once, in the pane.
+    pub fn track_command_done(&mut self, command: i32, ran: bool) {
+        if ran {
+            let kind = if command < 6 {
+                host::EV_PLAYLIST
+            } else {
+                host::EV_TRACK_INFO
+            };
+            self.event(kind, host::EV_PLAYLIST_INFO);
+        } else if command >= 6 && self.panes.listening.love.is_some() {
+            self.panes.listening.page.note = LOVE_OFF.into();
+            self.dirty = true;
+        }
+    }
     pub(super) fn listening_wheel(&mut self, x: f32, y: f32, notches: f32) -> bool {
         let Some(r) = self.pane_rect(ELEMENT).filter(|r| r.contains(x, y)) else {
             return false;
@@ -456,6 +488,40 @@ mod tests {
         a.listening_press(area.cx(), area.cy());
         a.listening_release(area.cx(), area.cy());
         assert!(a.pending.is_empty());
+    }
+
+    #[test]
+    fn a_refused_love_says_where_to_turn_it_on() {
+        fake::reset();
+        let mut a = App::new(1., 900, 620);
+        a.track_command_done(3, false);
+        a.track_command_done(6, false);
+        assert!(a.panes.listening.page.note.is_empty(), "no Love button");
+        a.panes.listening.love = Some(false);
+        a.dirty = false;
+        a.track_command_done(6, false);
+        assert_eq!(a.panes.listening.page.note, LOVE_OFF);
+        assert!(a.dirty);
+    }
+
+    #[test]
+    fn a_wrapped_biography_line_fits_without_the_space_it_wraps_at() {
+        let mut bmp = Bitmap::new(8, 8);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.);
+        let bio = "Their popularity and critical standing rose with The Bends in 1995. \
+                   Their third album is acclaimed as a landmark record.";
+        for width in 120..320 {
+            let width = width as f32;
+            let lines = bio_lines(&mut p, bio, width, crate::theme::LIGHT_PALETTE.text);
+            assert_eq!(lines.join(" "), bio, "nothing lost at {width}");
+            for s in lines {
+                assert!(
+                    p.measure(Face::Ui, 13., s) <= width + 0.01,
+                    "{s:?} at {width}"
+                );
+            }
+        }
     }
 
     #[test]

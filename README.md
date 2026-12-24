@@ -48,7 +48,8 @@ Enable **Wikipedia biographies** separately to follow the artist's link through
 Wikidata to English Wikipedia. The button opens the source article. Excerpts by
 Wikipedia contributors are under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 With [foo_scrobbler](https://www.foobar2000.org/components/view/foo_scrobbler)
-installed, **Love** and **Unlove** use that component's account and commands.
+installed, **Love** and **Unlove** use that component's account and commands. Turn on
+**Enable "Love" and "Unlove"** in its preferences first; it is off by default.
 
 Both switches start off. The profile keeps them and the user name out of exported
 looks. Public replies may include listening history and use up to 8 MiB in

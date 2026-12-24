@@ -118,9 +118,9 @@ int32_t mdp_host_http_get(const void* token, const char* url, const char* agent,
             if (!stream->service_query_t(reply)) return -1;
             pfc::string8 status;
             reply->get_status(status);
-            const auto code = strtol(status.c_str(), nullptr, 10);
-            if (code < 100 || code > 599) return -1;
-            status_rate[0] = static_cast<int32_t>(code);
+            const auto code = http_status({status.c_str(), status.length()});
+            if (!code) return -1;
+            status_rate[0] = code;
             int slot = 1;
             for (const char* name : {"X-RateLimit-Remaining", "X-RateLimit-Reset-In", "Retry-After"}) {
                 pfc::string8 text;

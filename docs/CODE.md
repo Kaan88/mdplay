@@ -238,11 +238,12 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-There are 429 states. The 64 `listening-*` shots pair normal and light 150%
+There are 431 states. The 66 `listening-*` shots pair normal and light 150%
 renderings. They cover disabled, missing user, unknown, offline, empty and loading
 notes, Profile rankings and recent listens, Playing with and without biographies,
 Love and Unlove, settings, all six rating values, both editor pages and validation
-errors, a changed draft on close, local playback details and rejected access.
+errors, a changed draft on close, local playback details, rejected access
+and a refused Love.
 They use invented content and no live requests.
 
 `playlist-tag-clear` and its light 150% counterpart show the

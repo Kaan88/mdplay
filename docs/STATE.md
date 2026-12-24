@@ -106,7 +106,7 @@ layout menus open the same column draft. Apply validates scripts and saves v1 te
 ## Verification and budgets
 
 The historical Lyrics measurements in CODE.md predate the combined pane.
-The current checks include loopback sources, a native HTTP gate test and 429 shots.
+The current checks include loopback sources, a native HTTP gate test and 431 shots.
 The current changes have no manual Windows, performance or Wine results.
 
 Idle CPU, memory, first-frame samples and earlier fade, Preferences, tap and startup comparisons are

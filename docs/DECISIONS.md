@@ -5734,3 +5734,7 @@ from other programs of the same user.
 A deadline over five seconds ends a MusicBrainz lookup at once, as for the other services, and
 the deadline stays in place. An abort closes the WinHTTP request, so quitting, a track change
 and the ten-second limit end a blocked call.
+
+foobar2000 returns the whole status line from `http_reply::get_status` ("HTTP/1.1 200 OK"), not
+the "200 OK" its SDK header documents. Both forms are read. Found in a live run; the loopback
+tests bypass the shim's HTTP path.

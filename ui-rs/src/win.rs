@@ -1131,18 +1131,8 @@ fn run_actions() {
                     }
                 }
                 Action::TrackCommand(row, cmd) => {
-                    if host::track_command(row, cmd) {
-                        with_app(|a| {
-                            a.event(
-                                if cmd < 6 {
-                                    host::EV_PLAYLIST
-                                } else {
-                                    host::EV_TRACK_INFO
-                                },
-                                host::EV_PLAYLIST_INFO,
-                            )
-                        });
-                    }
+                    let ran = host::track_command(row, cmd);
+                    with_app(|a| a.track_command_done(cmd, ran));
                 }
                 Action::Article(url) => {
                     if crate::listening::article(&url) {

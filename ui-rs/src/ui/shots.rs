@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 429] = [
+const NAMES: [&str; 431] = [
     "lyrics-synced",
     "lyrics-synced-light-150",
     "lyrics-plain",
@@ -440,6 +440,8 @@ const NAMES: [&str; 429] = [
     "listening-rejected-light-150",
     "listening-local",
     "listening-local-light-150",
+    "listening-love-off",
+    "listening-love-off-light-150",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -5567,6 +5569,15 @@ fn listening_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
                     }
                     10 => Page::note("Nothing playing"),
                     16 => Page::note("No playing artist"),
+                    32 => {
+                        state.love = Some(false);
+                        Page {
+                            title: "Signal Paper".into(),
+                            rows: vec!["North".into(), "A folded map".into()],
+                            note: super::listening::LOVE_OFF.into(),
+                            ..Page::default()
+                        }
+                    }
                     30 | 31 => Page {
                         title: "Signal Paper".into(),
                         rows: vec!["North".into(), "A folded map".into()],
