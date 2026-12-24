@@ -8301,3 +8301,30 @@ fn selection_events_tint_a_collapsed_header_and_delete_removes_its_hidden_track(
     assert!(!fake::with(|h| h.pl.contains(&removed)));
     assert_eq!(a.playlist.count(), 11);
 }
+
+#[test]
+fn stored_columns_round_trip_through_the_host_at_the_boundary() {
+    use crate::playlist::columns::{Columns, MAX_TEXT};
+    fake::reset();
+    let mut cols = Columns::default();
+    cols.set_width("track", 119.);
+    for size in MAX_TEXT - 4..=MAX_TEXT {
+        let mut text = cols.to_text();
+        text.push_str(&"\n".repeat(size - text.len()));
+        host::columns_set(&text);
+        assert_eq!(host::columns_get(), text);
+        assert_eq!(Columns::parse(&host::columns_get()), cols);
+    }
+}
+
+#[test]
+fn view_over_eight_kib_preserves_its_grouping() {
+    use crate::playlist::view::{Grouping, View};
+    fake::reset();
+    for size in [8191, 8192, 8193, 16384] {
+        let mut text = String::from("mdplay-view 1\ngroup album\n");
+        text.push_str(&"\n".repeat(size - text.len()));
+        host::view_set(&text);
+        assert_eq!(View::parse(&host::view_get()).grouping, Grouping::Album);
+    }
+}

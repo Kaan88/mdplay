@@ -774,3 +774,42 @@ mod tests {
         assert_eq!(custom.edit_field(), None);
     }
 }
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn remapped_title_fields_cannot_be_edited_as_raw_custom_tags() {
+        for field in [
+            "album artist",
+            "artist",
+            "album",
+            "title",
+            "track number",
+            "tracknumber",
+            "discnumber",
+            "disc number",
+            "totaltracks",
+            "totaldiscs",
+        ] {
+            let mut col = Col::custom("custom");
+            col.script = cstring(&format!("[%{field}%]"));
+            assert_eq!(col.edit_field(), None, "{field}");
+        }
+    }
+    #[test]
+    fn move_only_the_columns_actually_drawn() {
+        let mut model = Columns {
+            cols: (0..18).map(|n| Col::custom(&format!("item{n}"))).collect(),
+            ..Columns::default()
+        };
+        model.cols.push(Col::stock("playing").unwrap());
+        let mut expected = model.shown();
+        let first = expected.remove(0);
+        expected.push(first);
+        assert!(model.move_shown("item0", 17));
+        assert_eq!(model.shown(), expected);
+        assert!(!model.move_shown("item17", 0));
+    }
+}

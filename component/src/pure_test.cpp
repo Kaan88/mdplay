@@ -743,6 +743,9 @@ static void check_mm_all() {
 // The art queue, its results table and the id rule (D-021 §3.1): LIFO order, the drop at 17, a
 // dropped id answering -1, a taken id forgotten, -2 while running, clear, and the int32 wrap.
 static void check_art() {
+    CHECK(art_network_url("WebDAV://host/a.mp3"));
+    CHECK(art_network_url("unpack://zip|https://host/a.zip|song.mp3"));
+    CHECK(!art_network_url("unpack://zip|file://C:/local.zip|song.mp3"));
     for (auto path : {"HTTP://host/cover.mp3", "https:track", "ftp://x", "FtPs://x", "sftp://x",
              "mms://x", "rtsp://x", "RTMPTS://x", "icy://x", "udp://x", "smb://x"})
         CHECK(art_network_url(path));

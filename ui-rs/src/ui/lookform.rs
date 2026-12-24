@@ -928,3 +928,12 @@ pub(super) fn key_name(vk: u32) -> Option<KeyName> {
         _ => return None,
     })
 }
+
+#[test]
+fn fine_overflow_warns_before_rounding_to_a_float() {
+    let mut look = crate::look::Look::default();
+    let result = typed_vis_range(&mut look.vis, crate::look::ID_VIS_HIGH, "24000.0001")
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.1, Some(24000.));
+}

@@ -855,3 +855,10 @@ fn the_window_choices_and_scripts_round_trip_and_hand_written_percents_survive()
     assert!(bad.set(ID_TRAY_FORMAT, &Value::Text("%album%".into())));
     assert_eq!(bad.window.tray_script(), "%album%");
 }
+
+#[test]
+fn presets_larger_than_four_kib_keep_their_settings() {
+    let mut text = Look::default().preset_text();
+    text.push_str(&"\n".repeat(5000));
+    assert!(Look::preset_from_text(&text, &Look::default()).is_some());
+}
