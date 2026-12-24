@@ -82,6 +82,7 @@ pub(super) struct Lyrics {
     pub right: bool,
     menu_at: Option<(f32, f32)>,
     menu_key: Option<(String, Track)>,
+    replace_target: Option<PathBuf>,
     local: Option<PathBuf>,
     view: RefCell<View>,
 }
@@ -395,6 +396,7 @@ impl App {
         let l = &mut self.panes.lyrics;
         l.menu_at = Some((x, y));
         l.menu_key = l.identity.clone().map(|id| (id, l.track.clone()));
+        l.replace_target = l.path().filter(|p| p.is_file());
         let nodes = l.nodes();
         self.open_pane_nodes(x, y, nodes);
     }
@@ -424,9 +426,11 @@ impl App {
                 *l.view.get_mut() = View::default()
             }
             SEARCH if l.online && self.look.lrclib => l.request(Mode::Search),
-            AGAIN => l.request(Mode::Retry),
+            AGAIN if self.look.lrclib == l.online => l.request(Mode::Retry),
             SAVE | REPLACE if !l.song.raw.is_empty() => {
-                if let Some(path) = l.path() {
+                if let Some(path) = l.path()
+                    && (id == SAVE || l.replace_target.as_ref() == Some(&path))
+                {
                     l.note = if lyrics::save(&path, &l.song.raw, id == REPLACE).is_ok() {
                         "Saved to lyrics folder"
                     } else {
@@ -435,9 +439,22 @@ impl App {
                 }
             }
             _ => {
-                if let Some(v) = id.checked_sub(PICK).and_then(|i| l.choices.get(i as usize)) {
+                if let Some(i) = id.checked_sub(PICK).map(|n| n as usize)
+                    && i < l.choices.len()
+                {
+                    let v = l.choices.remove(i);
+                    l.choices.clear();
                     l.set_song(v.song.clone());
-                    l.plain = false
+                    l.plain = false;
+                    if let Some(sources) = l.sources.clone() {
+                        let track = l.track.clone();
+                        host::start_work(move || {
+                            sources
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remember(&track, &v);
+                        });
+                    }
                 }
             }
         }
@@ -704,9 +721,10 @@ impl Lyrics {
             "Signal Paper · Rooftop Atlas · North · 2:08 · Synced",
             "Signal Paper · Rooftop Atlas · Glass · 2:10 · Plain",
         ]
-        .map(|label| Version {
-            label: label.into(),
-            song: self.song.clone(),
+        .map(|label| {
+            let mut v = Version::local(self.song.clone());
+            v.label = label.into();
+            v
         })
         .to_vec();
     }
@@ -760,6 +778,20 @@ mod tests {
         a.paint();
         assert_eq!(a.panes.lyrics.active, Some(2));
         a.set_window_hidden(true);
+        assert!(a.panes.lyrics.due.is_none());
+    }
+    #[test]
+    fn clock_correction_and_stop() {
+        let mut a = app();
+        a.moving.clock.advance_ms(500);
+        fake::play(6.5, 90., false);
+        a.tick();
+        a.paint();
+        assert_eq!(a.panes.lyrics.active, Some(2));
+        fake::reset();
+        a.event(host::EV_STOP, 0.);
+        a.paint();
+        assert!(a.panes.lyrics.song.lines.is_empty());
         assert!(a.panes.lyrics.due.is_none());
     }
     #[test]
@@ -842,6 +874,19 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn choose_an_alternative() {
+        let mut a = app();
+        a.panes.lyrics.sample_choices();
+        a.panes.lyrics.choices[1].song = Song::parse("Silver sails".into(), "LRCLIB").unwrap();
+        a.open_lyrics_menu(50., 140.);
+        a.pane_command(PICK + 1);
+        assert_eq!(a.panes.lyrics.song.source, "LRCLIB");
+        assert_eq!(a.panes.lyrics.song.raw, "Silver sails");
+        assert!(a.panes.lyrics.choices.is_empty());
+        a.paint();
+        assert!(a.panes.lyrics.due.is_none());
     }
     #[test]
     fn stale() {

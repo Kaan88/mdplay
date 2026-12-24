@@ -394,10 +394,11 @@ impl Look {
         if file || self.status.script != DEFAULT_STATUS_SCRIPT {
             pairs.push(("status-format".into(), self.status.script.clone()));
         }
-        // Keep the WIP's key so a saved opt-out still applies.
+        // A preset must never opt another profile in.
         if !file && self.lrclib {
             pairs.push(("lrclib".into(), "on".into()));
         }
+        // Keep the WIP's key so a saved opt-out still applies.
         if file || !self.hosted_panel_style {
             pairs.push((
                 "hosted-controls".into(),

@@ -341,18 +341,10 @@ impl Sources {
                     .iter()
                     .find_map(|text| Song::parse(text.clone(), "Track tags"))
             }) {
-                return vec![Version {
-                    label: String::new(),
-                    song,
-                }];
+                return vec![Version::local(song)];
             }
         }
-        online::lookup(
-            req,
-            "https://lrclib.net",
-            &std::env::temp_dir().join("mdplay/lyrics"),
-            live,
-        )
+        online::lookup(req, "https://lrclib.net", &online::cache_root(), live)
     }
 }
 pub fn destination(dir: &Path, t: &Track, synced: bool) -> Option<PathBuf> {
@@ -434,7 +426,8 @@ mod tests {
         }
         assert_eq!(decode(b"A\0B\0"), "AB");
         assert_eq!(decode(b"\xff\xfe\0\xd8"), "�");
-        assert!(decode(b"Z\xfc").starts_with('Z'));
+        // ASCII followed by a non-UTF-8 byte. Its character depends on the Windows ACP.
+        assert_eq!(decode(b"Z\xfc").chars().count(), 2);
     }
     #[test]
     fn scripts() {
@@ -494,6 +487,9 @@ mod tests {
         fs::write(root.join("Soft-Dot - Rain.lrc"), "[00:01]Bell").unwrap();
         index.modified = None;
         assert!(index.local(&root, &track).unwrap().synced);
+        fs::write(root.join("Soft-Dot -Rain.lrc"), "[00:03]Twin").unwrap();
+        index.modified = None;
+        assert!(index.local(&root, &track).is_none());
         track.title = "Ra".into();
         assert!(index.local(&root, &track).is_none());
         fs::remove_dir_all(root).unwrap();

@@ -11,6 +11,34 @@ const CACHE_BYTES: u64 = 16 * 1024 * 1024;
 pub struct Version {
     pub label: String,
     pub song: Song,
+    // Keep the returned metadata for a manual choice, including its actual album and length.
+    pub(super) record: Option<Value>,
+}
+
+impl Version {
+    pub fn local(song: Song) -> Self {
+        Self {
+            song,
+            label: String::new(),
+            record: None,
+        }
+    }
+
+    fn remember(&self, root: &Path, track: &Track) {
+        if let Some(record) = &self.record {
+            cache(root, track, record)
+        }
+    }
+}
+
+pub(super) fn cache_root() -> PathBuf {
+    std::env::temp_dir().join("mdplay/lyrics")
+}
+
+impl Sources {
+    pub fn remember(&mut self, track: &Track, version: &Version) {
+        version.remember(&cache_root(), track)
+    }
 }
 
 fn version(v: &Value, track: &Track) -> Option<Version> {
@@ -33,7 +61,11 @@ fn version(v: &Value, track: &Track) -> Option<Version> {
         "{artist} · {title} · {album} · {} · {kind}",
         crate::ui::fmt_time(duration)
     );
-    Some(Version { song, label })
+    Some(Version {
+        song,
+        label,
+        record: None,
+    })
 }
 fn encode(input: &str) -> String {
     use std::fmt::Write;
@@ -166,8 +198,10 @@ pub(super) fn lookup(
     };
     let mut hits = Vec::new();
     for v in list.iter().take(20) {
-        if let Some(hit) = version(v, t) {
-            if hits.is_empty() && req.mode != Mode::Search {
+        if let Some(mut hit) = version(v, t) {
+            if req.mode == Mode::Search {
+                hit.record = Some(v.clone());
+            } else {
                 cache(root, t, v)
             }
             hits.push(hit);
@@ -218,6 +252,21 @@ mod tests {
         }
     }
     #[test]
+    fn eviction() {
+        let root = std::env::temp_dir().join(format!("mdplay-cap-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let full = root.join("0123456789abcdef.json");
+        fs::File::create(&full)
+            .unwrap()
+            .set_len(CACHE_BYTES)
+            .unwrap();
+        let t = request().track;
+        cache(&root, &t, &record());
+        assert!(!full.exists());
+        assert!(file(&root, &t).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn loopback() {
         let root = std::env::temp_dir().join(format!("mdplay-loopback-{}", std::process::id()));
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -225,7 +274,15 @@ mod tests {
         let mut r = request();
         r.online = false;
         assert!(lookup(&r, &base, &root, &|| true).is_empty());
-        r.online = true;
+        r.mode = Mode::Search;
+        assert!(lookup(&r, &base, &root, &|| true).is_empty());
+        r = request();
+        r.track.artist.clear();
+        assert!(lookup(&r, &base, &root, &|| true).is_empty());
+        r = request();
+        r.track.title.clear();
+        assert!(lookup(&r, &base, &root, &|| true).is_empty());
+        r = request();
         assert!(lookup(&r, &base, &root, &|| false).is_empty());
         server.set_nonblocking(true).unwrap();
         assert_eq!(
@@ -240,6 +297,17 @@ mod tests {
                 ("get", record().to_string()),
                 ("get", "{}".into()),
                 ("search", "[]".into()),
+                (
+                    "search",
+                    Value::Array(vec![
+                        record(),
+                        serde_json::json!({
+                            "artistName":"海 & ç","trackName":"луна","albumName":"Dawn",
+                            "duration":123,"syncedLyrics":"[00:02]Paper maps"
+                        }),
+                    ])
+                    .to_string(),
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -277,12 +345,21 @@ mod tests {
         for _ in 0..2 {
             assert!(lookup(&r, &base, &root, &|| true).is_empty())
         }
-        task.join().unwrap();
         assert!(
             serde_json::from_slice::<Value>(&bounded_read(&file(&root, &r.track)).unwrap())
                 .unwrap()
                 .is_null()
         );
+        r.track.seconds = 123;
+        r.mode = Mode::Search;
+        let choices = lookup(&r, &base, &root, &|| true);
+        task.join().unwrap();
+        assert_eq!(choices.len(), 2);
+        assert!(choices[1].label.ends_with("Dawn · 2:03 · Synced"));
+        choices[1].remember(&root, &r.track);
+        r.mode = Mode::Auto;
+        let replay = lookup(&r, &base, &root, &|| true);
+        assert_eq!(replay[0].song.raw, "[00:02]Paper maps");
         fs::remove_dir_all(root).unwrap();
     }
 }
