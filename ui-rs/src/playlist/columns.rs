@@ -831,3 +831,14 @@ mod boundary_tests {
         assert!(!model.move_shown("item17", 0));
     }
 }
+
+#[test]
+fn stock_rating_is_available_without_changing_the_five_visible_columns() {
+    let cols = Columns::default();
+    assert_eq!(cols.shown().len(), 5);
+    let rating = cols.get("rating").expect("stock rating");
+    assert!(!rating.shown);
+    assert_eq!(rating.script.to_bytes(), b"[%rating%]");
+    assert_eq!(rating.edit_field(), None);
+    assert_eq!(Columns::parse(&cols.to_text()), cols);
+}

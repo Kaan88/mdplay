@@ -695,3 +695,14 @@ fn an_edit_past_the_node_limit_is_refused() {
     assert_eq!(l, before);
     check(&before);
 }
+
+#[test]
+fn listenbrainz_is_optional_and_single_instance() {
+    let mut layout = def();
+    assert!(!layout.contains("listenbrainz"));
+    assert!(layout.free_elements().contains(&"listenbrainz"));
+    assert!(layout.replace("album-art", "listenbrainz"));
+    assert!(!layout.free_elements().contains(&"listenbrainz"));
+    assert!(!layout.replace("playlist", "listenbrainz"));
+    check(&layout);
+}
