@@ -8328,3 +8328,15 @@ fn view_over_eight_kib_preserves_its_grouping() {
         assert_eq!(View::parse(&host::view_get()).grouping, Grouping::Album);
     }
 }
+
+#[test]
+fn a_view_too_large_to_load_cannot_be_overwritten_by_a_toggle() {
+    fake::reset();
+    let text = "x".repeat(crate::playlist::view::MAX_TEXT + 1);
+    host::view_set(&text);
+    let mut a = App::new(1., 900, 600);
+    a.view.set_hide_single_tab(false);
+    a.save_view();
+    assert_eq!(host::view_get(), text);
+    assert!(a.status_text().contains("64 KiB"));
+}

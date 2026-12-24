@@ -71,6 +71,7 @@ unsafe extern "C" {
     fn mdp_host_pl_copy(cut: i32) -> i32;
     // Rows dragged out of mdplay (D-200).
     fn mdp_host_pl_drag_begin(obj: *mut *mut c_void, effects: *mut u32) -> i32;
+    fn mdp_host_pl_drag_released();
     fn mdp_host_pl_drag_done(moved: i32) -> i32;
     fn mdp_host_pl_drop_native_probe(obj: *mut c_void) -> i32;
     fn mdp_host_pl_drop_native(obj: *mut c_void, to: i32) -> i32;
@@ -1182,9 +1183,38 @@ pub fn pl_drag_begin() -> Option<(*mut c_void, u32)> {
 }
 
 /// Completes the outgoing drag. The shim removes a successful move's captured selection from an
-/// unchanged source playlist as one undo step and releases its data object in every case.
+/// index-verified source playlist as one undo step and releases its data object in every case.
 pub fn pl_drag_done(moved: bool) -> Edited {
     edited(unsafe { mdp_host_pl_drag_done(i32::from(moved)) })
+}
+
+pub fn pl_drag_released() {
+    unsafe { mdp_host_pl_drag_released() }
+}
+
+/// Owns the shim's reference for a whole row drag, including local handbacks.
+pub struct DragPayload {
+    object: *mut c_void,
+    pub effects: u32,
+}
+impl DragPayload {
+    pub fn begin() -> Option<Self> {
+        pl_drag_begin().map(|(object, effects)| Self { object, effects })
+    }
+    pub fn object(&self) -> *mut c_void {
+        self.object
+    }
+    pub fn finish(mut self, moved: bool) -> Edited {
+        self.object = std::ptr::null_mut();
+        pl_drag_done(moved)
+    }
+}
+impl Drop for DragPayload {
+    fn drop(&mut self) {
+        if !self.object.is_null() {
+            pl_drag_done(false);
+        }
+    }
 }
 
 /// `obj` is a live IDataObject borrowed from OLE for this call.
@@ -1736,11 +1766,11 @@ pub fn layout_set(value: &str) {
 /// parser's own limit.
 pub fn look_get() -> String {
     let read = |b, cap| unsafe { mdp_host_look_get(b, cap) };
-    let text = read_cap(crate::look::MAX_TEXT + 1, read).unwrap_or_default();
-    if text.len() >= crate::look::MAX_TEXT {
+    let text = read_cap(4097, read);
+    if text.as_ref().is_none_or(|s| s.len() >= 4096) {
         read_cap(crate::look::MAX_STORED_TEXT + 1, read).unwrap_or_default()
     } else {
-        text
+        text.unwrap_or_default()
     }
 }
 pub fn look_set(value: &str) {
@@ -1751,10 +1781,13 @@ pub fn look_set(value: &str) {
 /// to one byte past the parser's own limit, so a longer stored text arrives longer than it and is
 /// refused whole rather than read cut.
 pub fn view_get() -> String {
-    read_cap(crate::playlist::view::MAX_TEXT + 2, |b, cap| unsafe {
-        mdp_host_view_get(b, cap)
-    })
-    .unwrap_or_default()
+    let read = |b, cap| unsafe { mdp_host_view_get(b, cap) };
+    let text = read_cap(8194, read).unwrap_or_default();
+    if text.len() > 8192 {
+        read_cap(crate::playlist::view::MAX_TEXT + 2, read).unwrap_or_default()
+    } else {
+        text
+    }
 }
 pub fn view_set(value: &str) {
     let s = c(value);
@@ -3541,7 +3574,10 @@ pub mod fake {
             1
         })
     }
-    /// A move removes the captured rows and preserves the selection of the surviving rows.
+    /// Record the release separately from completion, as the shim does.
+    pub unsafe fn mdp_host_pl_drag_released() {
+        with(|h| h.calls.push("pl_drag_released".into()));
+    }
     pub unsafe fn mdp_host_pl_drag_done(moved: i32) -> i32 {
         with(|h| {
             h.calls.push(format!("pl_drag_done {moved}"));

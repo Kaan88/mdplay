@@ -418,7 +418,8 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 	std::shared_ptr<group_result> res, bool ok, size_t items, bool worker, bool batch,
 	bool first, std::chrono::steady_clock::time_point t0) {
 	if (abort && abort->is_aborting()) return;
-	switch (g_groups.fsm.complete(gen, ok)) {
+	const auto done = g_groups.fsm.complete(gen, ok);
+	switch (done) {
 	case group_fsm::install:
 		if (res) {
 			g_groups.starts = std::move(res->starts);
@@ -429,7 +430,6 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 		}
 		g_groups.abort.reset();
 		groups_log(items, g_groups.starts.size(), worker, batch, first, t0);
-		mdp_ui_event(MDP_EV_GROUPS, 0);
 		break;
 	case group_fsm::ask_again:
 		// An info-only change came while the build ran: its item list is still the playlist's, its
@@ -437,7 +437,6 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 		g_groups.starts.clear();
 		g_groups.blank.clear();
 		g_groups.abort.reset();
-		mdp_ui_event(MDP_EV_GROUPS, 0);
 		break;
 	case group_fsm::fail:
 		g_groups.starts.clear();
@@ -448,6 +447,7 @@ static void groups_complete(std::shared_ptr<abort_callback_impl> abort, uint32_t
 	default:
 		break;
 	}
+	if (group_fsm::notify(done)) mdp_ui_event(MDP_EV_GROUPS, 0);
 }
 
 // The worker. fb2k::splitTask runs this body bare on a pfc::splitThread, so anything escaping it
@@ -1090,6 +1090,8 @@ struct drag_out {
 	pfc::com_ptr_t<IDataObject> obj;
 	GUID playlist = {};
 	bool origin_unchanged = true;
+	bool dropping = false;
+	size_t original_size = 0;
 	std::vector<size_t> at;
 	std::vector<metadb_handle_ptr> items;
 };
@@ -1127,6 +1129,7 @@ int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects) { MDP_TRY
 	pfc::bit_array_bittable sel(n);
 	pm->playlist_get_selection_mask(pl, sel);
 	drag_out d;
+	d.original_size = n;
 	metadb_handle_list items;
 	for (t_size i = 0; i < n; ++i) {
 		if (!sel.get(i)) continue;
@@ -1147,6 +1150,11 @@ int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects) { MDP_TRY
 	*effects = fx;
 	return 1;
 MDP_CATCH(-2)
+}
+
+void mdp_host_pl_drag_released(void) { MDP_TRY
+    if (g_drag.obj.is_valid() && g_drag.origin_unchanged) g_drag.dropping = true;
+MDP_CATCH_VOID
 }
 
 int32_t mdp_host_pl_drag_done(int32_t moved) { MDP_TRY
@@ -2475,7 +2483,16 @@ namespace {
 	using drag_callbacks = drag_playlist_events<playlist_callback_impl_base, bit_array, metadb_handle_list_cref,
 		pfc::list_base_const_t<playlist_callback::t_on_items_replaced_entry>>;
 	class mdplay_playlists_callback : public drag_callbacks {
-		void origin_changed(size_t pl) override { drag_origin_changed(pl); }
+        void origin_added(size_t pl, size_t base, metadb_handle_list_cref items) override {
+            try {
+                if (g_drag.dropping && g_drag.origin_unchanged &&
+                    playlist_manager_v5::get()->find_playlist_by_guid(g_drag.playlist) == pl &&
+                    drag_insert(g_drag.dropping, base, items.get_count(), g_drag.original_size,
+                        g_drag.at, g_drag.items, [&](size_t i) { return items[i]; })) return;
+            } catch (...) {}
+            drag_origin_changed(pl);
+        }
+        void origin_changed(size_t pl) override { drag_origin_changed(pl); }
 		void origin_maybe_removed() override { drag_origin_changed(pfc::infinite_size); }
 		void playlist_counts_changed() override { mdp_ui_event(MDP_EV_PLAYLISTS, 0); }
 	public:
@@ -2521,6 +2538,7 @@ namespace {
 		}
 		void on_quit() override {
             mdp_host_http_cancel(nullptr);
+            mdp_host_pl_field_end();
 			// The menu's manager is released on this thread too, when the UI shut down first or not
 			// at all; the earlier release leaves nothing here. Nothing may unwind out of a callback.
 			try { mdp_host_art_cancel_all(); } catch (...) {}

@@ -248,5 +248,8 @@ Kept as a record of what was dropped, not to be built:
 - [ ] A column editor
 
 ### 13. 1.3.1: what is left
-- [ ] The F2, grouping and drag edge cases in `docs/STATE.md`
+- [x] F2, grouping, storage, header and drag corrections (D-276 and D-277)
+- [x] Tap spill recovery during format growth, remote archive filtering and a shared tray timeout
+- [ ] Correlate seeks with chain-edit flushes if the SDK provides ordering (D-245)
+- [ ] Check actual inter-window drops and Explorer on the owner's PC
 - [ ] One Wine check of everything since 1.0.0, last

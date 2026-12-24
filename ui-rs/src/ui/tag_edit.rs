@@ -32,6 +32,7 @@ pub(super) struct TagEdit {
     col: usize,
     original: String,
     mixed: bool,
+    clear_mixed: bool,
     batch: Option<BatchLabel>,
     field: TextField,
     pub(super) input: FieldInput,
@@ -92,6 +93,7 @@ impl App {
             col,
             original: read.value,
             mixed: read.multiple,
+            clear_mixed: false,
             batch,
             field: text,
             input: FieldInput::new().labels(EditLabels::ENGLISH),
@@ -100,7 +102,7 @@ impl App {
         true
     }
 
-    pub(super) fn tag_cancel(&mut self) {
+    pub(crate) fn tag_cancel(&mut self) {
         if let Some(mut edit) = self.tag_edit.take() {
             edit.input.cancel();
             host::pl_field_end();
@@ -118,7 +120,7 @@ impl App {
         };
         edit.input.cancel();
         let value = edit.field.text();
-        if value == edit.original {
+        if value == edit.original && !(edit.clear_mixed && value.is_empty()) {
             host::pl_field_end();
         } else if !valid_tag_value(value) {
             self.playlist_note = Some(VALUE_TOO_LONG);
@@ -199,6 +201,7 @@ impl App {
             return false;
         };
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
+        self.dirty |= std::mem::take(&mut edit.clear_mixed);
         let out = if right {
             edit.input
                 .secondary_press(&mut edit.field, &mut self.gfx, area, at, now)
@@ -286,6 +289,17 @@ impl App {
             self.tag_cancel();
             return false;
         }
+        // An empty draft is the initial state for different values. Require a
+        // separate Delete there, and make the pending removal visible before Enter.
+        if vk != 0x0d && !edit.input.menu_open() {
+            let clear =
+                vk == 0x2e && mods == Mods::NONE && edit.mixed && edit.field.text().is_empty();
+            self.dirty |= edit.clear_mixed != clear;
+            edit.clear_mixed = clear;
+            if clear {
+                return true;
+            }
+        }
         let menu_key = vk == 0x5d || (vk == 0x79 && mods.shift);
         let key = if menu_key {
             Some(KeyName::F(10))
@@ -316,6 +330,7 @@ impl App {
             return false;
         };
         if !ch.is_control() {
+            edit.clear_mixed = false;
             self.dirty |= edit.input.text(&mut edit.field, &ch.to_string()).redraw();
         }
         true
@@ -366,7 +381,13 @@ pub(super) fn paint(
         caret: pal.text,
     };
     let text = area.text();
-    let placeholder = if edit.mixed { "Multiple values" } else { "" };
+    let placeholder = if edit.clear_mixed {
+        "Clear on Enter"
+    } else if edit.mixed {
+        "Multiple values"
+    } else {
+        ""
+    };
     edit.field.draw(
         p,
         text.area,

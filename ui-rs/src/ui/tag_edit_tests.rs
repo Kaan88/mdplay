@@ -409,3 +409,13 @@ fn delete_then_enter_clears_a_mixed_selection_only() {
     enter(&mut a);
     assert_eq!(titles(), ["", "", "third"]);
 }
+
+#[test]
+fn closing_an_edit_releases_the_host_without_submitting() {
+    let mut a = app([true, true, false]);
+    begin(&mut a);
+    assert!(fake::with(|h| h.field_taken.is_some()));
+    a.key_down(0x2e, Mods::NONE);
+    a.tag_cancel();
+    no_write(&mut a);
+}

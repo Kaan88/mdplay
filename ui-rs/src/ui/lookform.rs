@@ -66,20 +66,21 @@ fn typed_vis_range(
         ),
         _ => return None,
     };
-    let Ok(value) = text.trim().parse::<f32>() else {
+    let Ok(value) = text.trim().parse::<f64>() else {
         return Some(Err("Enter a number."));
     };
     if !value.is_finite() {
         return Some(Err("Enter a finite number."));
     }
-    let bounded = value.clamp(min, max);
+    let clamped = value.clamp(min, max);
+    let bounded = clamped as f32;
     if (is_low && bounded >= *high) || (!is_low && bounded <= *low) {
         return Some(Err("Low must be less than high."));
     }
     let target = if is_low { low } else { high };
     let changed = *target != bounded;
     *target = bounded;
-    Some(Ok((changed, (bounded != value).then_some(bounded))))
+    Some(Ok((changed, (clamped != value).then_some(bounded))))
 }
 
 #[cfg(test)]

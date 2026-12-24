@@ -407,7 +407,7 @@ impl App {
     /// The view's grouping as it is now, given to the playlist; saved and the rows read again
     /// when that changed what is asked or drawn.
     pub(super) fn apply_grouping(&mut self) {
-        host::view_set(&self.view.to_text());
+        self.save_view();
         if !self
             .playlist
             .set_group_spec(self.view.grouping, self.view.spec())
@@ -422,3 +422,15 @@ impl App {
 #[cfg(test)]
 #[path = "plhead_tests.rs"]
 mod tests;
+
+impl App {
+    pub(super) fn save_view(&mut self) {
+        let text = self.view.to_text();
+        if self.view_oversized || text.len() > crate::playlist::view::MAX_TEXT {
+            self.playlist_note = Some("Playlist view exceeds 64 KiB. Changes are temporary.");
+            self.dirty = true;
+            return;
+        }
+        host::view_set(&text);
+    }
+}

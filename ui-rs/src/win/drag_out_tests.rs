@@ -494,7 +494,7 @@ fn escape_ends_the_drag_and_moves_nothing() {
 }
 
 #[test]
-fn escape_cancels_even_if_ole_returns_a_successful_move() {
+fn escape_during_an_accepted_drop_cannot_undo_the_move() {
     dragging();
     let hwnd = std::ptr::null_mut();
     let mut release = S_OK;
@@ -505,8 +505,13 @@ fn escape_cancels_even_if_ole_returns_a_successful_move() {
         (DRAGDROP_S_DROP, DROPEFFECT_MOVE)
     });
     assert_eq!(release, DRAGDROP_S_DROP);
-    assert!(calls().iter().any(|c| c == "pl_drag_done 0"));
-    assert_eq!(titles().len(), 10);
+    assert!(calls().iter().any(|c| c == "pl_drag_done 1"));
+    assert_eq!(
+        titles(),
+        [
+            "Item 0", "Item 3", "Item 4", "Item 5", "Item 6", "Item 7", "Item 8", "Item 9"
+        ]
+    );
     teardown();
 }
 
@@ -597,6 +602,8 @@ fn a_drag_back_over_the_window_goes_on_there_and_a_release_there_moves_the_rows(
     assert!(!with_app(|a| a.row_dragging()).unwrap());
     assert!(calls().contains(&"pl_move 7".to_string()), "{:?}", calls());
     assert_eq!(&titles()[5..7], ["Item 1", "Item 2"]);
+    assert_eq!(calls().iter().filter(|s| *s == "pl_drag_begin").count(), 1);
+    assert_eq!(calls().iter().filter(|s| *s == "pl_drag_done 0").count(), 1);
     teardown();
 }
 
@@ -724,5 +731,33 @@ fn a_held_handback_cannot_recapture_after_the_app_drag_ended() {
     assert_eq!(reply, DRAGDROP_S_CANCEL);
     assert_eq!(RECAPTURES.get(), 0);
     assert!(!with_app(|a| a.row_dragging()).unwrap());
+    teardown();
+}
+
+#[test]
+fn capture_loss_inside_a_host_call_ends_a_row_drag() {
+    dragging();
+    with_app(|_| {
+        handle(std::ptr::null_mut(), WM_CAPTURECHANGED, 0, 1);
+    });
+    assert_eq!(with_app(|a| a.row_dragging()), Some(false));
+    teardown();
+}
+
+#[test]
+fn close_inside_drop_preserves_an_accepted_copy() {
+    dragging();
+    let hwnd = std::ptr::null_mut();
+    let _modal = Modal::enter(hwnd);
+    let (end, answer) = drive(hwnd, false, NONE_POINT, |_, src, _| {
+        assert_eq!(ask(src, false, 0), DRAGDROP_S_DROP);
+        assert!(intercept(hwnd, WM_CLOSE, 0));
+        (DRAGDROP_S_DROP, DROPEFFECT_COPY)
+    });
+    assert_eq!(end, DragOutEnd::Dropped { moved: false });
+    assert!(answer.is_none());
+    assert_eq!(titles().len(), 10);
+    drop(_modal);
+    assert_eq!(POSTED_CLOSE.get(), 1);
     teardown();
 }

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 359] = [
+const NAMES: [&str; 363] = [
     "lyrics-synced",
     "lyrics-synced-light-150",
     "lyrics-plain",
@@ -97,12 +97,15 @@ const NAMES: [&str; 359] = [
     "playlist-tag-selected",
     "playlist-tag-menu",
     "playlist-tag-mixed",
+    "playlist-tag-clear",
     "playlist-tag-unwritable",
     "playlist-tag-needs-properties",
     "playlist-tag-open-light-150",
     "playlist-tag-mixed-light-150",
+    "playlist-tag-clear-light-150",
     "playlist-tag-unwritable-light-150",
     "playlist-tag-batch-500",
+    "playlist-view-limit",
     "playlist-sorted-asc",
     "playlist-sorted-desc",
     "playlist-sort-locked",
@@ -202,6 +205,7 @@ const NAMES: [&str; 359] = [
     "look-dialog-undo",
     "look-dialog-preset-modified",
     "look-dialog-preset-error",
+    "look-dialog-preset-limit",
     "look-dialog-window",
     "look-page-bars",
     "look-page-playlist",
@@ -2397,6 +2401,8 @@ fn render_every_shot() {
     a.event(crate::host::EV_SELECTION, 0.0);
     assert!(a.key_down(0x71, Mods::NONE));
     shot("playlist-tag-mixed", &mut a);
+    assert!(a.key_down(0x2e, Mods::NONE));
+    shot("playlist-tag-clear", &mut a);
     a.key_down(0x1b, Mods::NONE);
     fake::with(|h| h.fields_stream.push(4));
     assert!(a.key_down(0x71, Mods::NONE));
@@ -2430,6 +2436,8 @@ fn render_every_shot() {
     assert!(a.key_down(0x71, Mods::NONE));
     assert!(a.tag_area().is_some());
     shot("playlist-tag-mixed-light-150", &mut a);
+    assert!(a.key_down(0x2e, Mods::NONE));
+    shot("playlist-tag-clear-light-150", &mut a);
     a.key_down(0x1b, Mods::NONE);
     fake::with(|h| h.fields_stream.push(8));
     assert!(a.key_down(0x71, Mods::NONE));
@@ -2452,6 +2460,13 @@ fn render_every_shot() {
     assert!(a.key_down(0x71, Mods::NONE));
     assert!(a.tag_area().is_some());
     shot("playlist-tag-batch-500", &mut a);
+    a.tag_cancel();
+    host(None);
+    fake::with(|h| h.view = "x".repeat(crate::playlist::view::MAX_TEXT + 1));
+    let mut limit = new_app(1100, 700, 1.);
+    limit.save_view();
+    shot("playlist-view-limit", &mut limit);
+    fake::with(|h| h.view.clear());
 
     // A click on Title / track artist sorts the playlist by it (D-058): foobar2000's order,
     // ascending, the arrow up on that column, its name in the text colour.
@@ -3639,6 +3654,8 @@ fn render_every_shot() {
     shot("look-dialog-preset-modified", &mut a);
     a.open_look_path(&folder.join("Broken.mdlook"));
     shot("look-dialog-preset-error", &mut a);
+    a.preset_error("The preset exceeds the 16 KiB file limit.".into());
+    shot("look-dialog-preset-limit", &mut a);
     std::fs::remove_dir_all(profile).unwrap();
 
     // Each left-hand category has its own page with the same footer.

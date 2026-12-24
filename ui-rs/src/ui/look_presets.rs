@@ -200,9 +200,11 @@ impl App {
 
     pub fn save_look_path(&mut self, path: &Path) {
         let text = self.look.preset_text();
-        if text.len() > look::MAX_TEXT
-            || mdshared_app::files::replace(path, text.as_bytes()).is_err()
-        {
+        if text.len() > look::MAX_TEXT {
+            self.preset_error("The preset exceeds the 16 KiB file limit.".into());
+            return;
+        }
+        if mdshared_app::files::replace(path, text.as_bytes()).is_err() {
             let file = path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -472,6 +474,19 @@ scheme light
         app.save_look_path(&path);
         assert!(app.look_presets.as_ref().unwrap().undo.is_none());
         assert_eq!(app.look.preset_label(true), "My look");
+    }
+
+    #[test]
+    fn saving_a_preset_above_the_old_limit_keeps_the_whole_file() {
+        let profile = Profile::new("large");
+        let path = profile.file("Roomy.mdlook", "old");
+        let mut app = App::new(1., 1100, 700);
+        app.open_look();
+        app.look = Look::parse(&format!("mdplay-look 1\nfuture {}\n", "q".repeat(4050)));
+        let expected = app.look.preset_text();
+        assert!(expected.len() > 4096);
+        app.save_look_path(&path);
+        assert_eq!(Look::read_file(&path).as_deref(), Some(expected.as_str()));
     }
 
     #[test]

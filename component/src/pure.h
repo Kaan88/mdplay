@@ -147,6 +147,7 @@ inline void group_levels(const uint64_t* keys, const uint64_t* sub, size_t n,
 struct group_fsm {
     enum state { stale, building, ready, failed };
     enum done { ignore, install, ask_again, fail };
+    static bool notify(done d) { return d != ignore; }
 
     uint32_t gen = 0;
     state st = stale;
@@ -381,12 +382,12 @@ protected:
         Base::flag_on_items_added | Base::flag_on_items_removed | Base::flag_on_items_reordered |
         Base::flag_on_items_replaced | Base::flag_on_playlists_removed) {}
     virtual void origin_changed(size_t playlist) = 0;
+    virtual void origin_added(size_t pl, size_t, Handles) { origin_changed(pl); }
     virtual void origin_maybe_removed() = 0;
     virtual void playlist_counts_changed() = 0;
 public:
-    void on_items_added(size_t pl, size_t, Handles items, const Mask&) override {
-        (void)items;
-        origin_changed(pl);
+    void on_items_added(size_t pl, size_t base, Handles items, const Mask&) override {
+        origin_added(pl, base, items);
         playlist_counts_changed();
     }
     void on_items_removed(size_t pl, const Mask&, size_t, size_t) override {
@@ -400,6 +401,20 @@ public:
         playlist_counts_changed();
     }
 };
+
+// A foreign view can synchronously insert the dragged rows back into the
+// source during Drop. Only that single, exact insertion has a proven mapping.
+template<class Handle, class Get>
+bool drag_insert(bool& dropping, size_t base, size_t count, size_t original_size,
+                 std::vector<size_t>& at, const std::vector<Handle>& items, Get get) {
+    if (!dropping || base > original_size || count != items.size() ||
+        count > size_t(-1) - original_size || at.size() != count) return false;
+    for (size_t i = 0; i < count; ++i)
+        if (at[i] >= original_size || get(i) != items[i]) return false;
+    for (auto& i : at) if (i >= base) i += count;
+    dropping = false;
+    return true;
+}
 
 // A successful OLE move removes its rows only if the source still exists, its contents were not
 // edited during the drag, and all the captured handles still match. `remove` backs up the playlist
@@ -627,15 +642,31 @@ inline bool art_size_ok(int32_t size) { return size >= 1 && size <= k_art_size_m
 
 // Compare the complete scheme, including for opaque URLs and mixed-case playlist entries.
 inline bool art_network_url(std::string_view path) {
+    // An unpack URL wraps the source after the archive type. Peel nested
+    // wrappers iteratively, leaving arbitrary private schemes opaque.
+    const auto same = [](std::string_view a, std::string_view b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char c, char lower) {
+            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
+        });
+    };
+    while (same(path.substr(0, 9), "unpack://")) {
+        const auto bar = path.find('|');
+        if (bar == path.npos) break;
+        path.remove_prefix(bar + 1);
+        // The SDK stores |byte count|source|member. Also handle the plain
+        // |source|member form. No integer conversion or recursive allocation.
+        const auto digits = path.find_first_not_of("0123456789");
+        if (digits != 0 && digits != path.npos && path[digits] == '|')
+            path.remove_prefix(digits + 1);
+    }
     const auto colon = path.find(':');
     if (colon == path.npos || colon < 2) return false;
     const auto scheme = path.substr(0, colon);
     for (std::string_view name : {"http", "https", "ftp", "ftps", "sftp", "mms", "mmsh", "mmst",
             "rtsp", "rtsps", "rtp", "rtmp", "rtmps", "rtmpt", "rtmpte", "rtmpts", "rtmpe",
-            "icy", "icyx", "udp", "tcp", "smb", "nfs", "ws", "wss"}) {
-        if (std::equal(scheme.begin(), scheme.end(), name.begin(), name.end(), [](char c, char lower) {
-            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
-        })) return true;
+            "icy", "icyx", "udp", "tcp", "smb", "nfs", "ws", "wss", "dav", "davs", "webdav", "webdavs",
+            "ssh", "scp", "s3", "smbs", "gopher", "srt", "httpicy"}) {
+        if (same(scheme, name)) return true;
     }
     return false;
 }
@@ -1634,8 +1665,14 @@ public:
         if (capacity > k_tap_pcm_limit) return reject_capacity();
         unsigned section_limit = max_sections;
         h.gap = dropped;
+        // A larger format normally starts a new section. If even one packet
+        // will not fit beside the current ring, use its free frames instead.
+        // The reader retains the last ring even when empty, so waiting for
+        // that allocation to disappear would drop the whole new format.
         if (writer && (capacity <= writer->ring.sample_count ||
-                       (writer->rate == h.rate && writer->channels == h.channels))) {
+                       (writer->rate == h.rate && writer->channels == h.channels) ||
+                       size_t(frames) * h.channels > k_tap_pcm_limit - allocated.load(std::memory_order_relaxed) ||
+                       sections.load(std::memory_order_acquire) >= max_sections)) {
             if (writer->ring.write(in, frames, h)) {
                 writer->rate = h.rate;
                 writer->channels = h.channels;

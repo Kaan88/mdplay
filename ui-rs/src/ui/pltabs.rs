@@ -282,7 +282,7 @@ impl App {
             return;
         }
         self.view.set_hide_single_tab(on);
-        host::view_set(&self.view.to_text());
+        self.save_view();
         let strip = self.playlists.strip_shown();
         self.playlists.set_hide_single(on);
         if strip != self.playlists.strip_shown() {
@@ -813,7 +813,7 @@ impl App {
             (CMD_ORDER_LOCK, _) => {
                 let on = !self.view.reorder_locked;
                 self.view.reorder_locked = on;
-                host::view_set(&self.view.to_text());
+                self.save_view();
                 // A press held on a tab or a row does not start moving any more.
                 if on {
                     self.pls_press = None;

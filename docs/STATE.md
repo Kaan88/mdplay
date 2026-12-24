@@ -10,6 +10,12 @@ The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playl
 formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces pin
 `0c39faaa`. See [CODE.md](CODE.md), [DESIGN.md](DESIGN.md) and [DECISIONS.md](DECISIONS.md).
 
+D-276 and D-277 cover the boundary fixes. A mixed F2 field requires Delete then Enter
+for removal. Header moves use visible gaps, grouping failures wake the playlist, and
+oversized views are protected. Preset files allow 16 KiB. The tray shares a one-second
+budget. The current tap ring can accept a larger format at the spill limit. WebDAV
+and remote archive transports are excluded from local art lookup.
+
 ## Interface
 
 - Look has six category pages with a headed scroll below 700 logical px. Its Theme page applies
@@ -30,12 +36,12 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
   requests wait for core initialization. Failed covers wait for a view change (D-021.3, D-021.6).
   Playlists support virtual rows, groups, art, sorting, editing, selection, queue marks, tabs and a
   manager. The playlist's own Remove uses danger ink (D-158). Layout editing supports splits, named
-  tabs, saved layouts, hidden panes, hosted elements and locked dividers. Playlist, saved-layout and
+  tabs with nested splits, saved layouts, empty panes, repeated hosted elements and locked dividers. Playlist, saved-layout and
   tab names have undo and redo (D-157). Accepting an unchanged automatic tab title leaves it
   automatic, clears errors and accepts long host titles (D-161/D-164).
 - Outgoing rows use foobar2000's OLE data object. A held Shift-drag can Move captured rows from a
-  valid source. Deactivation and selection changes leave the outgoing drag running. Structural
-  origin edits cancel it, and a close waits for cleanup (D-200/D-201, D-203 to D-205). Tab reorder
+  valid source. Deactivation and selection changes leave the outgoing drag running. Held handbacks reuse the object. An exact insertion during a Shift drop adjusts the source
+  indices. Other origin edits cancel removal. A close waits for cleanup (D-200/D-201, D-203 to D-205). Tab reorder
   uses the release point and honours the lock. Middle click closes a tab and double click on the
   empty strip creates a playlist (D-202).
 - Hosted Default UI panes use mdplay's page colour and edge. The SDK routes report the Look's
@@ -93,7 +99,7 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
 ## Verification and budgets
 
 The historical Lyrics measurements in CODE.md predate the combined pane.
-The current checks include loopback sources, a native HTTP gate test and 359 shots.
+The current checks include loopback sources, a native HTTP gate test and 363 shots.
 The latest artwork changes have no local Windows, performance or Wine measurements.
 
 Idle CPU, memory, first-frame samples and earlier fade, Preferences, tap and startup comparisons are
@@ -115,14 +121,6 @@ WebView2, dragging between programs, memory and idle CPU.
 - Check tempo changes, real DPI, external saves and focus rechecks in the Windows testbed.
   Check Wine after phase 13. The Show backdrop fix accompanies the combined pane.
 - See-through panels held at a simulated 150% and back; a real 150% screen is open.
-- Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that
-  claims them by file extension. The usual web schemes are blocked (D-021.6).
-- f32 rounding can hide the clamp warning for `24000.0001`. A preset over 4 KiB cannot be saved.
-- Grouping still has edge cases around worker failure notification and the 8 KiB view read limit.
-  Startup registers playlist listeners before its first snapshot.
-- For F2, reject remapped field names, release captures on quit, allow clearing a mixed selection to
-  empty. Preserve stored columns at the 64 KiB boundary and keep header drop indices consistent with
-  more than 16 text columns configured.
 - Have toolkit `flyout::draw_card` call `shadow_under_frame` before `frame` so the picker can return
   to one form draw. Use the same helper for stock menu cards and make the fractional blend fast for
   all covered shadows, including the palette (D-175/D-176).
@@ -132,16 +130,11 @@ WebView2, dragging between programs, memory and idle CPU.
 - Handle a seek during a chain-edit flush. Burst confirmation now rejects a flush already published
   when the latest seek was notified; if the matching flush arrived before that notification, capture
   can stay on the core stream until a later flush or track change.
-- Handle a spill-cap hit during format growth. Bound the native-icon failure and fallback to 1 s.
-- Latch other held presses when capture is lost during a re-entrant host call.
 - Share card corner coverage with the toolkit.
 - Verify with a tempo or skip-silence DSP, physical monitor moves, real 150% DPI, manual Windows
   gestures and live Explorer restart. Visualizer review item 11 and owner visual approval remain
   open.
 - Check the returned effect for mdplay's object in Default UI and for Explorer on Shift-move. Also
   check actual OLE cursor feedback, handback and Escape.
-- Review edge cases: duplicates or stale indices when a foreign view targets the origin, Escape or
-  close during a target's `Drop` reporting Cancelled, a marker left when `dt_drop` finds the app
-  borrowed, and rebuilding the data object when the pointer repeatedly crosses the window edge.
-- A column editor, nested splits in tabs, repeat hosted elements and empty elements remain open.
+- A column editor is still open.
   Locked playlists and native playlist dialogs retain the gaps in D-080 to D-088.

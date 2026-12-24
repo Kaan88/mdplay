@@ -257,7 +257,7 @@ prototype.
 
 - **Saved** as one text in its own `cfg_string` (`mdp_host_look_get` / `mdp_host_look_set`, like
   the layout's): a header line `mdplay-look 1`, then `key value` lines (the toolkit's
-  `appearance::to_text` / `parse`). Read once when the window is made, at most 4 KiB; a key it
+  `appearance::to_text` / `parse`). Read at startup, up to 64 KiB with a 4 KiB first read; a key it
   does not know is kept and written back, a value out of reason keeps the default, and no input
   can panic it. Written on every change in the dialog, nothing else.
 - **Schemes:** Dark is mdplay's own palette (`theme::palette()`); Light, Warm and Cool are the
@@ -370,7 +370,7 @@ prototype.
 - **Presets** (D-252 and D-253). The Theme page's Preset dropdown and Save as… share an action
   row. The host supplies its native profile path. The dialog reads at most 48 names from
   `mdplay/looks` on opening and opening the dropdown. It reads the file only on selection,
-  with the existing 4 KiB cap and `mdplay-look` header. The app saves the applied look and its
+  with a 16 KiB cap and `mdplay-look` header. The app saves the applied look and its
   source and signature, then updates the current page's rows. A missing source shows Custom.
   Only known appearance keys affect the modified label. The preset keeps any omitted
   behaviour key. Save as… omits online consent, writes the other behaviour keys and sets
@@ -925,8 +925,10 @@ no display row for F2. Stock Title and Track no edit `title` and
 `tracknumber` respectively. The shim captures foobar2000 track handles and reads raw metadata
 from the focused track, or from the selection when it includes the focus. The shared
 `FieldInput` handles caret and selection gestures, keys,
-clipboard, the edit menu and its deadlines. Mixed values show a placeholder. Only a changed
-draft submitted with Enter queues a write. Escape, a press outside, focus loss, and a structural
+clipboard, the edit menu and its deadlines. Remapped names in custom scripts have no raw edit target.
+Delete on the empty mixed-value placeholder arms removal and shows “Clear on Enter”.
+Only that explicit choice or a changed draft submitted with Enter queues a write.
+Both window teardown and shim quit release captured handles. Escape, a press outside, focus loss, and a structural
 playlist or selection change release the captured handles. Reloading also ends the edit if its
 row becomes folded or leaves the viewport. The editor shows the distinct handle
 count for a batch (D-187, D-189). The shim checks the local path at open and submit (D-189).
@@ -935,6 +937,12 @@ Other fields can be edited here when every target holds at most one value (D-188
 A field-only filter goes to `metadb_io_v2::update_info_async`.
 Foobar2000 handles current file permissions and writes on its updater thread, then reports
 the resulting metadata event to the playlist.
+
+**Playlist boundaries** (D-276). Header moves rotate the drawn columns and leave excess
+text scripts behind the first sixteen. Columns and view text have separate 64 KiB
+limits. A view longer than the initial 8 KiB read gets a second read. Beyond the limit,
+the app warns and leaves the stored view intact. A completed current group build sends
+the same event on success or failure. A stale generation sends none.
 
 **Groups** (D-059, D-060, D-190 to D-193). The column header and layout menus share
 the Group by choices. Artist / album is the default. Artist, then album has one
@@ -1180,14 +1188,15 @@ default offer is Copy. Holding Shift at the handoff adds Move if the source allo
 Releasing Shift cancels a Move-capable drag because OLE's offered effects are fixed. Removing
 the captured rows requires a Shift-held release and a successful, unambiguous Move. The shim
 rechecks the source playlist by GUID, the positions and handles of all captured rows, and the
-lock. A structural edit to the origin invalidates the snapshot and signals the OLE driver,
+lock. During an accepted Shift release one exact insertion of the payload into the source
+can shift those indices (D-277). Any other structural edit invalidates the snapshot and signals the driver,
 even if an identical duplicate remains at an old index or another playlist is now active.
 
 During OLE's main-thread message loop, mdplay leaves the Rust app unborrowed. The source's
 callbacks and the modal driver catch panics. The modal scope owns cleanup of the source,
-the borrowed host data object and the held press. Escape, a refused drop and errors end the
-press without a playlist edit. `WM_CLOSE` cancels and is reposted after the drag objects are
-released. `WM_NCDESTROY` proceeds and discards a pending close, while the driver's OLE reference
+the held press and the host data object. A held handback transfers the payload to the row
+drag for reuse. Escape and close can cancel until release. Once the target has accepted a
+drop its reported effect stands. Close is reposted after cleanup. `WM_NCDESTROY` proceeds and discards a pending close, while the driver's OLE reference
 keeps COM initialized until cleanup. Deactivation leaves the drag running. A selection change
 keeps the captured payload and clears the local handback, which would use the new selection.
 A handback over mdplay uses the point from the source and restores capture only if the drag
@@ -2042,7 +2051,7 @@ gets space first, within a cap that leaves room for the track text.
 
 Look > Bars stores three switches (playing track, playlist/selection and indicators) and
 the single-line title-format script with the look. At most 512 UTF-8 bytes (1536 escaped),
-plus the other fields and an escaped 1 KiB allowance for unknown keys, fit the 4 KiB look
+plus the other fields and an escaped 4 KiB allowance for unknown keys, fit the 16 KiB file
 limit. The status field decodes only `%25`, `%0A` and `%0D`, leaving hand-written fields such
 as `%date%` alone. Clearing the script restores the default;
 if foobar2000 cannot run a custom script, the default is tried. The Look field uses the shared
@@ -2198,3 +2207,14 @@ the bar; a move along the bar repaints only when the time or its place changes
 (`seek_tip_moved`), and the hosted elements' cuts are sent only when they change (`Hosted::sync`). The name and
 room each paint uses are shared with the tip (`pltabs::tab_label`, `list_label`,
 `stack_tab_label`), so a tip shows exactly when the text is cut.
+
+### Recovery at host boundaries (D-276 and D-277)
+
+A capture change while the app is borrowed defers full press cancellation to the next
+borrow. A refused external drop defers marker removal in the same way. Tray icon creation
+subtracts elapsed native time from the fallback budget. A typed visualizer limit is
+compared in double precision before storage in single precision. If the tap cannot open
+another section during format growth, the current ring can take a packet using the new
+head's format. Unread samples remain protected by its ordinary free-space check.
+Archive paths are unwrapped iteratively, including the SDK's length-prefixed spelling,
+before testing the source scheme.

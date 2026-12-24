@@ -854,6 +854,7 @@ pub struct App {
     playlist_note: Option<&'static str>,
     /// The playlist view's own choices, as saved (D-058).
     view: crate::playlist::view::View,
+    view_oversized: bool,
     /// A middle press on a playlist, for its release.
     pls_middle: Option<usize>,
     /// The command palette, while it is open (D-038).
@@ -911,6 +912,11 @@ impl App {
     ) -> App {
         // Keep mdplay's Swash glyphs across the toolkit's Windows default change.
         gfx.set_directwrite(false);
+        let view_text = host::view_get();
+        let view_oversized = view_text.len() > crate::playlist::view::MAX_TEXT;
+        if view_oversized {
+            host::log("mdplay: playlist view exceeds 64 KiB, keeping stored settings unchanged");
+        }
         let mut app = App {
             gfx,
             bmp: Bitmap::new(1, 1),
@@ -1020,8 +1026,10 @@ impl App {
             head_right: None,
             head_menu: None,
             head_menu_gen: 0,
-            playlist_note: None,
-            view: crate::playlist::view::View::parse(&host::view_get()),
+            playlist_note: view_oversized
+                .then_some("Playlist view exceeds 64 KiB. Changes are temporary."),
+            view: crate::playlist::view::View::parse(&view_text),
+            view_oversized,
             pls_middle: None,
             palette: None,
             dui: dui::Hosted::default(),

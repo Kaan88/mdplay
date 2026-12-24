@@ -23,6 +23,15 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ### Fixed
 
+- F2 skips remapped custom fields and releases tracks on quit. Delete followed by Enter
+  clears mixed values. Header drags respect the visible column limit.
+- Grouping failures reach the view. Larger playlist views and Look presets round-trip.
+  Visualizer range warnings include small overruns.
+- The tap can reuse space during format growth. Tray icon attempts share one timeout.
+  Art lookup excludes WebDAV and archives on remote transports.
+- Capture loss and rejected drops clear their markers. A row drag keeps one data object
+  across handbacks and honours accepted drops even if the window is closing.
+
 - Focus rechecks preserve scrolling and manual lyrics choices. Lookups have independent
   cancellation, stable timing keys and a separate failure message.
 - Show backdrop is no longer greyed, or offered in vain, on a tab that is not in front.

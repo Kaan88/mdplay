@@ -210,6 +210,8 @@ int32_t mdp_host_pl_copy(int32_t cut);
 // window offers Move only for an explicit Shift-drag (D-205). The items and their places are kept
 // for the move. 1 begun; 0 nothing selected (or no active playlist); -2 a foobar2000 error.
 int32_t mdp_host_pl_drag_begin(void** obj, uint32_t* effects);
+// A Shift-held release before the target's Drop, while the captured rows are still held.
+void mdp_host_pl_drag_released(void);
 // The drag begun by mdp_host_pl_drag_begin ended; `moved` != 0 when its target moved the items
 // (DROPEFFECT_MOVE). If the source playlist still has the same rows at their original positions,
 // removes the entire captured selection with one undo step. Forgets the drag either way.

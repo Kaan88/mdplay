@@ -198,6 +198,8 @@ thread_local! {
     static TIP_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
     static SCROLLBAR_ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// A lost press delivered while the host has the app borrowed.
+    static CAPTURE_LOST: Cell<bool> = const { Cell::new(false) };
+    static DROP_LEFT: Cell<bool> = const { Cell::new(false) };
     static SCROLLBAR_CANCEL_PENDING: Cell<bool> = const { Cell::new(false) };
     /// mdplay draws the title bar (L6): the caption is taken out of the frame and hit-tested
     /// here. Read before the window exists, so its first frame is already the right one.
@@ -672,6 +674,7 @@ unsafe extern "system" fn dt_drop(
             *effect = out;
         }
         if out == DROPEFFECT_NONE {
+            DROP_LEFT.set(true);
             // Nothing to add: the marker a drag over the window still shows goes, and the data
             // object is not asked for names it would not be given.
             send_drag_message(t.hwnd, WM_DROP_LEAVE, 0, 0);
@@ -679,7 +682,10 @@ unsafe extern "system" fn dt_drop(
         }
         if native {
             let (x, y) = drag_client_point(t.hwnd, pt);
-            let to = with_app(|a| a.native_drop_at(x, y)).flatten();
+            let to = with_app(|a| a.native_drop_at(x, y)).unwrap_or_else(|| {
+                DROP_LEFT.set(true);
+                None
+            });
             let added = to.is_some_and(|to| host::pl_drop_native(data, to));
             if !effect.is_null() && !added {
                 *effect = DROPEFFECT_NONE;
@@ -927,6 +933,12 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| {
         a.try_borrow_mut().ok().and_then(|mut g| {
             g.as_mut().map(|app| {
+                if CAPTURE_LOST.replace(false) {
+                    app.cancel_drag();
+                }
+                if DROP_LEFT.replace(false) {
+                    app.files_drag_leave();
+                }
                 if SCROLLBAR_CANCEL_PENDING.replace(false) {
                     app.cancel_scrollbar();
                 }
@@ -2284,6 +2296,7 @@ pub fn destroy() {
     let _ = crate::warm::join();
     // The art jobs and their results belong to the window: they go before it does (D-021).
     if let Some(app) = app.as_mut() {
+        app.tag_cancel();
         app.art_cancel();
     }
     host::art_cancel_all();
@@ -3410,7 +3423,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             // SAFETY: the message's handle, released just after.
             let (paths, x, y) = unsafe { read_drop(hdrop) };
             unsafe { windows_sys::Win32::UI::Shell::DragFinish(hdrop) };
-            with_app(|a| a.files_dropped(paths, x, y));
+            if with_app(|a| a.files_dropped(paths, x, y)).is_none() {
+                DROP_LEFT.set(true);
+            }
             run_actions();
             sync_window();
             Some(0)
@@ -3425,7 +3440,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         // The drag left, or its source cancelled it (Escape is the source's): the marker goes.
         WM_DROP_LEAVE => {
-            with_app(|a| a.files_drag_leave());
+            if with_app(|a| a.files_drag_leave()).is_none() {
+                DROP_LEFT.set(true);
+            }
             sync_window();
             Some(0)
         }
@@ -3435,7 +3452,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             let paths = PENDING_DROP
                 .with(|p| p.borrow_mut().take())
                 .unwrap_or_default();
-            with_app(|a| a.files_dropped(paths, x, y));
+            if with_app(|a| a.files_dropped(paths, x, y)).is_none() {
+                DROP_LEFT.set(true);
+            }
             run_actions();
             sync_window();
             Some(0)
@@ -3446,7 +3465,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             if lp != hwnd as isize && !drag_out::running() {
                 TEST_DOWN.set(false);
                 if with_app(|a| a.cancel_drag()).is_none() {
-                    SCROLLBAR_CANCEL_PENDING.set(true);
+                    CAPTURE_LOST.set(true);
                 }
                 sync_cursor(hwnd);
                 sync_window();
@@ -3455,6 +3474,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_NCDESTROY => {
             thumb_buttons::shutdown();
+            CAPTURE_LOST.set(false);
+            DROP_LEFT.set(false);
             SCROLLBAR_CANCEL_PENDING.set(false);
             unsafe {
                 KillTimer(hwnd, TIMER_ID);
@@ -5016,6 +5037,20 @@ mod tests {
     }
 
     #[test]
+    fn playlist_events_during_the_first_snapshot_survive_installation() {
+        host::fake::reset();
+        install_startup_app(|| {
+            event(host::EV_PLAYLIST, 0.);
+            let app = App::new(1., 1100, 700);
+            event(host::EV_PLAYLIST, host::EV_PLAYLIST_INFO);
+            app
+        });
+        let mut delivered = Vec::new();
+        deliver_latched_with(|_, k, v| delivered.push((k, v)));
+        assert_eq!(delivered, [(host::EV_PLAYLIST, 0.)]);
+    }
+
+    #[test]
     fn a_maximized_restart_has_the_restore_caption_on_its_first_frame() {
         host::fake::reset();
         assert!(APP.with(|a| a.borrow().is_none()));
@@ -5340,6 +5375,12 @@ mod tests {
         handle(std::ptr::null_mut(), WM_DROP_OVER, x as WPARAM, y as LPARAM);
         assert!(with_app(|a| a.insert_marker()).flatten().is_some());
         assert_eq!(handle(std::ptr::null_mut(), WM_DROP_LEAVE, 0, 0), Some(0));
+        assert_eq!(with_app(|a| a.insert_marker()).flatten(), None);
+        handle(std::ptr::null_mut(), WM_DROP_OVER, x as WPARAM, y as LPARAM);
+        assert!(with_app(|a| a.insert_marker()).flatten().is_some());
+        with_app(|_| {
+            handle(std::ptr::null_mut(), WM_DROP_LEAVE, 0, 0);
+        });
         assert_eq!(with_app(|a| a.insert_marker()).flatten(), None);
     }
 

@@ -16,12 +16,14 @@ so you can always switch back.
 
 - **Playlist:** album groups on up to two levels that fold, covers beside them, sorting, movable
   columns, tag editing with F2, type-to-find, drag and drop, and playlist tabs.
+  For different tag values, press Delete on the empty F2 field and then Enter to clear
+  the selection's tag. Enter alone leaves it unchanged. Escape discards the draft.
 - **Layout:** splits and tabs you arrange by dragging, saved layouts, import and export, undo.
 - **Other components' panels:** Default UI elements, both foobar2000's own and those of installed
   components, can sit in any pane.
 - **Visualizer:** spectrum bars or a spectrogram, with a loudness meter (EBU R 128).
 - **Look:** dark, light, warm and cool themes, an accent taken from the album art, presets,
-  Mica and Acrylic, and animations you can turn off.
+  Mica and Acrylic, and animations you can turn off. Presets can be up to 16 KiB.
 - **Keyboard:** foobar2000's own shortcuts, plus a command palette over the whole main menu.
 - **Artwork and lyrics** follows the playing track. Add it in Edit layout. Put
   `Artist - Title.lrc` or `.txt` files in the `lyrics` folder of the foobar2000 profile.

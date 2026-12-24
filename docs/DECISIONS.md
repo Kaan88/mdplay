@@ -5630,3 +5630,30 @@ SDK. Redirects followed inside the host remain outside this check.
 
 Use FNV-1a over length-prefixed bytes for stable profile and cache keys. There is no
 released offset format to migrate. Revisit the cache and memory bounds after measurements.
+
+## D-276. Make destructive edits explicit and preserve settings at their limits
+
+Extends D-180 to D-183, D-191 and D-252. Keep the two explicit stock raw tag
+targets. Refuse mapped names in custom scripts. Delete on an empty mixed field arms
+removal until Enter. Quit discards the edit. Use the drawn column order for a header
+drop, retaining the overflow behind the last drawn text. Keep the 64 KiB column
+format. Raise view text to 64 KiB, protect longer stored values, and warn. Allow 16 KiB
+preset files and 64 KiB stored looks. Keep the small initial reads. A current worker
+failure wakes the view. Early playlist registration already latches events.
+
+Extends D-021.6, D-169 and D-240. Inspect the underlying archive transport, preserving
+opaque private schemes. Keep the 64 MiB PCM ceiling and try the current ring when
+growth cannot allocate a packet. The SDK identifies neither a seek-specific flush
+nor its order relative to the main-thread notification. Keep D-245 unchanged.
+Compare typed ranges before narrowing, and give both tray creation paths one second
+between them.
+
+## D-277. Hold the drag payload through a handback and respect an accepted drop
+
+Amends D-200, D-201 and D-203 to D-205. A held handback owns the original data object.
+Release, cancellation or teardown frees it. A successful Drop after the release vote
+stands even if Escape or close arrives during the call. For a Shift move, permit one
+synchronous insertion of precisely the captured items into the original playlist
+during Drop. Shift the original indices across the insertion and verify all handles,
+GUID and locks again before removal. Invalidate on any other structural edit.
+If a callback cannot borrow the app, remember capture loss and marker removal separately.

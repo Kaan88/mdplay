@@ -333,7 +333,20 @@ impl Col {
 
 /// Fields foobar2000 makes up rather than reads from a tag (and `%track artist%`, made from two
 /// tags; `%rating%`, a play-count component's database): F2 does not edit them.
-const NOT_TAGS: [&str; 44] = [
+const NOT_TAGS: &[&str] = &[
+    // A title-format mapping can pick a fallback tag, derive a number, or use a file name.
+    "album artist",
+    "artist",
+    "album",
+    "title",
+    "track number",
+    "tracknumber",
+    "disc number",
+    "discnumber",
+    "totaltracks",
+    "totaldiscs",
+    "total tracks",
+    "total discs",
     "length",
     "length_ex",
     "length_seconds",
@@ -380,7 +393,7 @@ const NOT_TAGS: [&str; 44] = [
     "added",
 ];
 
-/// The field a script that is one field alone names (`%album%` or `[%album%]`, spaces around
+/// The field a script that is one field alone names (`%genre%` or `[%genre%]`, spaces around
 /// it allowed), lower case, when it is a tag; None for anything else.
 pub fn single_field(script: &str) -> Option<String> {
     let s = script.trim();
@@ -420,7 +433,7 @@ impl Default for Columns {
 
 impl Columns {
     pub fn get(&self, id: &str) -> Option<&Col> {
-        self.cols.iter().find(|c| c.id == id)
+        self.index_of(id).map(|i| &self.cols[i])
     }
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Col> {
@@ -453,23 +466,30 @@ impl Columns {
     /// last: after the last shown one), the hidden ones keeping their places among the rest.
     /// True when the order changed.
     pub fn move_shown(&mut self, id: &str, gap: usize) -> bool {
-        let Some(from) = self.index_of(id) else {
+        let visible = self.shown();
+        let Some(from) = visible.iter().position(|c| c.id == id) else {
             return false;
         };
-        let shown: Vec<usize> = (0..self.cols.len())
-            .filter(|&i| self.cols[i].shown)
-            .collect();
-        // Where in the whole list the gap is: before that shown column, or after the last one.
-        let to = match shown.get(gap) {
-            Some(&i) => i,
-            None => shown.last().map_or(self.cols.len(), |&i| i + 1),
-        };
-        if to == from || to == from + 1 {
+        let gap = gap.min(visible.len());
+        let to = gap - usize::from(gap > from);
+        if from == to {
             return false;
         }
-        let col = self.cols.remove(from);
-        let to = if to > from { to - 1 } else { to };
-        self.cols.insert(to.min(self.cols.len()), col);
+        // Rotate just the drawn entries. Keep text beyond the script cap behind the
+        // last drawn text even when the playing mark moves across that boundary.
+        let mut slots = self.cols.iter_mut().filter(|c| c.shown).collect::<Vec<_>>();
+        let mut ordered = visible;
+        let col = ordered.remove(from);
+        ordered.insert(to, col);
+        let mut overflow = slots
+            .iter()
+            .filter(|c| !ordered.iter().any(|v| v.id == c.id))
+            .map(|c| (**c).clone())
+            .collect::<Vec<_>>();
+        ordered.append(&mut overflow);
+        for (slot, col) in slots.drain(..).zip(ordered) {
+            *slot = col;
+        }
         true
     }
 
@@ -736,10 +756,8 @@ mod tests {
 
     #[test]
     fn single_field_accepts_bare_tags_and_refuses_expressions_and_computed_fields() {
-        assert_eq!(
-            single_field(" [ %ALBUM ARTIST% ] ").as_deref(),
-            Some("album artist")
-        );
+        assert_eq!(single_field(" [ %ALBUM ARTIST% ] "), None);
+        assert_eq!(single_field(" [ %GENRE% ] ").as_deref(), Some("genre"));
         assert_eq!(
             single_field("%catalog-number%").as_deref(),
             Some("catalog-number")

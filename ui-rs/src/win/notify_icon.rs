@@ -126,6 +126,13 @@ fn let_go() {
     }
 }
 
+fn icon_budget(elapsed: Duration) -> io::Result<Duration> {
+    HIDE_WAIT
+        .checked_sub(elapsed)
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "tray deadline"))
+}
+
 fn make_with_fallback<T>(
     native: Option<impl FnOnce() -> io::Result<T>>,
     fallback: impl FnOnce() -> io::Result<T>,
@@ -148,6 +155,7 @@ fn start_make(hwnd: HWND) {
     if making() {
         return;
     }
+    let started = Instant::now();
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 256) as u32;
     // foobar2000's icon is read here, on the main thread, as the shim needs.
     let icon = host::main_icon(size);
@@ -177,9 +185,12 @@ fn start_make(hwnd: HWND) {
                         return Err(io::Error::other("CopyIcon refused"));
                     }
                     match icon.as_ref() {
-                        Some(icon) => {
-                            Tray::from_hicon(&identity, icon.handle(), wake, Some(HIDE_WAIT))
-                        }
+                        Some(icon) => Tray::from_hicon(
+                            &identity,
+                            icon.handle(),
+                            wake,
+                            Some(icon_budget(started.elapsed())?),
+                        ),
                         None => Err(io::Error::other("no native icon")),
                     }
                 }),
@@ -190,7 +201,12 @@ fn start_make(hwnd: HWND) {
                         return Err(io::Error::other("test fallback"));
                     }
                     match tray::fallback_icon(size) {
-                        Some(image) => Tray::new_within(&identity, &image, wake, HIDE_WAIT),
+                        Some(image) => Tray::new_within(
+                            &identity,
+                            &image,
+                            wake,
+                            icon_budget(started.elapsed())?,
+                        ),
                         None => Err(io::Error::other("no picture for it")),
                     }
                 },
@@ -518,6 +534,22 @@ mod tests {
         );
         TEST_FAKE_MAKER.set(false);
         shutdown();
+    }
+
+    #[test]
+    fn a_slow_refusal_leaves_only_the_rest_of_the_second() {
+        assert_eq!(
+            icon_budget(Duration::from_millis(930)).unwrap(),
+            Duration::from_millis(70)
+        );
+        for elapsed in [1000, 1010] {
+            assert_eq!(
+                icon_budget(Duration::from_millis(elapsed))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::TimedOut
+            );
+        }
     }
 
     #[test]

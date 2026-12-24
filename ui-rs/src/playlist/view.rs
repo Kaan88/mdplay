@@ -7,9 +7,8 @@ use super::rows::Shape;
 use mdshared_ui::appearance;
 use std::ffi::{CStr, CString};
 
-/// The stored text's size at most; a longer one is read as nothing. Twice what it was before the
-/// custom scripts (D-191): four of them, every `%` written as three bytes, have to fit.
-pub const MAX_TEXT: usize = 8192;
+/// Leave room for escaped custom scripts and keys from newer versions.
+pub const MAX_TEXT: usize = 64 * 1024;
 /// The maximum size of a custom script in UTF-8 bytes.
 pub const SCRIPT_MAX: usize = 400;
 /// What divides the group script from the subgroup script in the text the shim's groups are

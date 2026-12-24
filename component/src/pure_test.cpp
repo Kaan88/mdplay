@@ -221,6 +221,8 @@ static void check_group_fsm() {
         group_fsm f;
         const uint32_t g = f.begin(true);
         CHECK(f.complete(g, false) == group_fsm::fail);
+        CHECK(group_fsm::notify(group_fsm::fail));
+        CHECK(!group_fsm::notify(f.complete(g, true)));
         CHECK(f.st == group_fsm::failed);
     }
     {   // a full invalidate clears dirty
@@ -744,6 +746,9 @@ static void check_mm_all() {
 // dropped id answering -1, a taken id forgotten, -2 while running, clear, and the int32 wrap.
 static void check_art() {
     CHECK(art_network_url("WebDAV://host/a.mp3"));
+    CHECK(art_network_url("unpack://zip|18|https://host/a.zip|song.mp3"));
+    CHECK(art_network_url("unpack://zip|unpack://tar|webdavs://host/a.tar|b.zip|song.mp3"));
+    CHECK(!art_network_url("private://source|https://host/a.zip|song.mp3"));
     CHECK(art_network_url("unpack://zip|https://host/a.zip|song.mp3"));
     CHECK(!art_network_url("unpack://zip|file://C:/local.zip|song.mp3"));
     for (auto path : {"HTTP://host/cover.mp3", "https:track", "ftp://x", "FtPs://x", "sftp://x",
@@ -1862,6 +1867,20 @@ static void check_tap_racing_seeks_and_stale_front() {
 }
 
 static void check_tap_pcm_limit() {
+    {
+        tap_capture growing;
+        growing.start(3.25);
+        tap_head h;
+        h.rate = 524287;
+        h.channels = 8;
+        float samples[64] = {};
+        CHECK(growing.write(growing.ticket(), samples, 8, h));
+        h.rate++;
+        CHECK(growing.write(growing.ticket(), samples, 8, h));
+        CHECK(growing.sample_capacity() <= k_tap_pcm_limit);
+        if (auto* old = growing.front()) growing.take(*old, 0, old->frames);
+        CHECK(growing.front() && growing.front()->rate == h.rate && !growing.front()->gap);
+    }
     tap_capture capture;
     tap_head wide;
     wide.rate = 192000;
@@ -2278,6 +2297,24 @@ static void check_remove_dragged() {
         removed = m;
         return true;
     };
+    // A foreign view inserted an identical pair before the second original.
+    {
+        std::vector<size_t> at{1, 3};
+        const std::vector<int> payload{11,13};
+        bool dropping = false;
+        auto add = [&](int first) {
+            return drag_insert(dropping, 2, 2, 5, at, payload, [&](size_t i) { return i ? 13 : first; });
+        };
+        CHECK(!add(11));
+        dropping = true;
+        CHECK(!add(14));
+        CHECK(add(11) && !add(11));
+        pm.items = {10,11,11,13,12,13,14};
+        CHECK(remove_dragged(pm, 0, none, true, at, payload, 4u, remove) == 1);
+        CHECK((removed == std::vector<uint8_t>{0,1,0,0,0,1,0}));
+        pm = {};
+        removed.clear();
+    }
     // A move: the items carried go, one undo step first.
     CHECK(remove_dragged(pm, 0, none, true, {1, 3}, std::vector<int>{11, 13}, 4u, remove) == 1);
     CHECK((pm.calls == std::vector<std::string>{"backup"}));

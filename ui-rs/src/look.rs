@@ -17,10 +17,10 @@ use mdshared_ui::settings::{Form, Row, RowControls, Style, Value};
 use mdshared_ui::textfield::EditLabels;
 use mdshared_ui::theme::Palette;
 
-/// A portable look file may contain up to 4 KiB.
-pub const MAX_TEXT: usize = 4096;
+/// A portable look file may contain up to 16 KiB.
+pub const MAX_TEXT: usize = 16 * 1024;
 /// Stored settings also keep the preset reference, which can include a long Windows path.
-pub const MAX_STORED_TEXT: usize = 16 * 1024;
+pub const MAX_STORED_TEXT: usize = 64 * 1024;
 pub(crate) mod presets;
 const NAME: &str = "mdplay-look";
 const VERSION: u32 = 1;
