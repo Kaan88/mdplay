@@ -5512,6 +5512,40 @@ button when it is installed.
 
 Would overturn it: the two needing so much of each other that a separate build only gets in the way.
 
+## D-271.1. No scrobbler of our own; foo_scrobbler is used instead
+
+**2026-12-24.** Replaces D-271. foo_scrobbler 2.1.8 (2026-12-07, in foobar2000's component repository)
+lists what was planned: Last.fm and ListenBrainz with a queue each, now playing, love, mappings and
+filters, on x64. It has no Libre.fm, which the owner does without. mdplay's Last.fm pane can use its love
+commands and `%lfm_love%`. Its page says Last.fm takes love and unlove only with a Pro account's API
+key since 2026-12-01.
+
+Would overturn it: foo_scrobbler failing in use, or no longer being maintained.
+
+## D-271.2. The listening pane uses ListenBrainz, not Last.fm
+
+**2026-12-24.** Changes D-270's Last.fm lookups and D-271.1's Last.fm pane. Since 2026-12-01 Last.fm
+gives new API keys, and full access to its API, only to Pro accounts. Its documentation lists the error
+"Non Pro API Key" for recent tracks too. The owner keeps both accounts in step and chose ListenBrainz,
+whose API has recent listens, top artists, releases and recordings, statistics and love or hate feedback.
+
+- **Last.fm is no artwork source either.** Deezer, iTunes, MusicBrainz and TheAudioDB remain.
+- **Scrobbling to both** stays foo_scrobbler's work (D-271.1).
+- **Biographies are open**: none were found in the parts of ListenBrainz's API that were read.
+
+Would overturn it: Last.fm opening its API again, or the owner taking a Pro account.
+
+## D-271.3. Artist biographies come from Wikipedia
+
+**2026-12-24.** Settles what D-271.2 left open: the owner wants biographies kept. They come from
+Wikipedia, with a switch of its own, off by default (D-270). The article is to be found through the
+artist's MusicBrainz entry rather than by a name search, so that a band is not mistaken for something
+else of the same name; with no such link, no biography is shown. The text names its source and links to it.
+
+Not verified: how many artists have that link. To be checked before it is built.
+
+Would overturn it: too few artists having one.
+
 ## D-272. Core-managed workers and a bounded HTTP GET
 
 **2026-12-24.** Implements D-270 for Lyrics. At `0c39faaa` the toolkit's image

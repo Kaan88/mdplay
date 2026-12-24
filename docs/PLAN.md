@@ -23,8 +23,8 @@ doing everything else, so its stock behaviour and every installed component come
 
 - Not a player: no audio engine, decoder, library database or playlist storage (D-001, D-008).
   The first mdplay was one; it is in `archive/standalone/`.
-- Not online unless asked: lyrics, artwork and Last.fm lookups each have a switch, off by default
-  (D-270). Scrobbling is a separate component's (D-271).
+- Not online unless asked: lyrics, artwork and ListenBrainz lookups each have a switch, off by default
+  (D-270). Scrobbling is foo_scrobbler's (D-271.1).
 - Not a place for code another app could use: that goes to markdown-shared-rs first (D-012).
 - Not a copy of foobar2000's stock elements: they are hosted, not rewritten (Phase 4).
 
@@ -231,19 +231,17 @@ Kept as a record of what was dropped, not to be built:
 - [x] Lyrics element: foobar2000's lyrics folder first, then tags, then LRCLIB matched on artist, title
       and length. Synced lines scroll over the dimmed cover with the current one marked; plain text;
       an offset; a search for another version; "Save to lyrics folder"
-- [ ] Artwork: the track's own covers first, then Deezer, iTunes, MusicBrainz, TheAudioDB and Last.fm.
+- [ ] Artwork: the track's own covers first, then Deezer, iTunes, MusicBrainz and TheAudioDB.
       Artist and album must both match, in any script; the largest size; duplicates dropped; a
       slideshow with artist pictures
 - [ ] Downloads in a size-capped folder under Windows' temp folder; "Save to album folder"
 - [ ] The "Show backdrop" fix held for 1.1.1 goes out here
 
-### 11. The scrobbler, a component of its own (D-271)
-- [ ] Last.fm, Libre.fm and ListenBrainz: now playing, scrobbles, love, filters, a queue per service
-      that survives a restart
+### 11. A scrobbler of our own: dropped (D-271.1), foo_scrobbler is used instead
 
-### 12. 1.3.0: Last.fm, ratings, columns
-- [ ] Last.fm pane: profile (recent, top artists, albums and tracks, stats) and info on the playing
-      artist, album or track; the scrobbler's status and a love button when it is installed
+### 12. 1.3.0: ListenBrainz, ratings, columns
+- [ ] ListenBrainz pane (D-271.2): profile (recent, top artists, albums and tracks, stats) and info on
+      the playing artist, album or track, with the artist's biography from Wikipedia (D-271.3); a love button through foo_scrobbler's commands when it is installed
 - [ ] The rating column of Phase 3, through the Playback Statistics component
 - [ ] A column editor
 

@@ -38,7 +38,7 @@ with its own audio engine, replaced by the component.
   playlists, title formatting, Preferences, keyboard shortcuts and every other component.
   mdplay asks it through the shim's C ABI and draws the answer.
 - **No audio engine of its own**, no decoder, no library database, no playlist storage.
-- **Online only where the owner turns it on** (D-270). Lyrics, artwork and Last.fm lookups each have a
+- **Online only where the owner turns it on** (D-270). Lyrics, artwork and ListenBrainz lookups each have a
   switch, off by default; with them off nothing leaves the machine from mdplay. No key, token or
   account name goes into the repository, a log or a test. (Hosted components bring their own.)
 - Light, before anything else. It lives inside foobar2000's process and its main thread, so what
