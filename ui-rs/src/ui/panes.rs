@@ -104,6 +104,7 @@ pub fn is_pane_cmd(id: u32) -> bool {
 /// sum of its pixels so an answer with the same bytes changes nothing. `pic` is None once the
 /// pixels were let go (no pane shows them): the accent stays.
 pub struct Held {
+    soft: Option<RefCell<Picture>>,
     pic: Option<RefCell<Picture>>,
     pub w: u32,
     pub h: u32,
@@ -190,6 +191,7 @@ impl Job {
 /// last answered and for which track, and the jobs on their way.
 #[derive(Default)]
 pub struct TrackArt {
+    need_soft: bool,
     failed_size: Option<u32>,
     /// The track it is about now; None when there is none (stopped, nothing focused).
     key: Option<String>,
@@ -226,6 +228,22 @@ pub enum Shown<'a> {
 }
 
 impl TrackArt {
+    pub(super) fn identity(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+    pub(super) fn paint_soft(&self, p: &mut Painter, r: Rect) {
+        if let Shown::Art(h) = self.shown()
+            && let Some(pic) = &h.soft
+        {
+            let side = r.w.max(r.h);
+            pic.borrow_mut().draw(
+                p,
+                Rect::new(r.cx() - side / 2., r.cy() - side / 2., side, side),
+                0.,
+                0.17,
+            );
+        }
+    }
     /// The track it is about from now on. The cover held stays until the new one's answer comes
     /// (drawn meanwhile only for a track of the same album); with no track it is let go.
     pub fn set_key(&mut self, key: Option<String>) {
@@ -309,6 +327,7 @@ impl TrackArt {
         self.keep_pixels = keep;
         if !keep && let Some((_, Some(h))) = &mut self.held {
             h.pic = None;
+            h.soft = None;
         }
     }
 
@@ -468,6 +487,7 @@ impl TrackArt {
                         && old.sum == sum
                         && old.kind == found
                         && (old.pic.is_some() || !self.keep_pixels)
+                        && (!self.need_soft || old.soft.is_some())
                     {
                         // The same picture again (a re-read of an unchanged file, a cycle on a
                         // track with one picture, a kind missing that shows the front again).
@@ -485,7 +505,16 @@ impl TrackArt {
                         .then(|| Image::new(w, h, rgba.to_vec()))
                         .flatten()
                         .map(|i| RefCell::new(Picture::new(i)));
+                    let soft = self
+                        .need_soft
+                        .then(|| {
+                            let (sw, sh) = crate::art::fit(w, h, 10);
+                            Image::new(sw, sh, crate::art::scale_area(rgba, 4, w, h, sw, sh))
+                                .map(|i| RefCell::new(Picture::new(i)))
+                        })
+                        .flatten();
                     let held = Held {
+                        soft,
                         pic,
                         w,
                         h,
@@ -588,6 +617,7 @@ impl TrackArt {
 /// The panes' state: the covers they draw and the text they show.
 #[derive(Default)]
 pub struct Panes {
+    pub(super) lyrics: super::lyrics::Lyrics,
     /// The playing track's cover at the Album art pane's size: that pane's while it shows the
     /// playing track, else (pixels let go) only the accent's when nothing else gives one (D-025).
     pub playing: TrackArt,
@@ -820,13 +850,17 @@ impl App {
     /// The window was minimized, hidden or shown again (win.rs, before each event and on a size
     /// change): what the time's event reads follows it.
     pub fn set_window_hidden(&mut self, hidden: bool) {
-        self.panes.window_hidden = hidden;
+        if self.panes.window_hidden != hidden {
+            self.panes.window_hidden = hidden;
+            self.lyrics_sync(false);
+        }
     }
 
     /// Asks for the covers the panes and the accent need at the sizes the panes are now: after
     /// an event, a resize, a tab or layout change. A pane that has come into view with its text
     /// unread reads it here. A cover no pane shows is let go (its accent kept).
     pub(super) fn panes_ask(&mut self) {
+        self.lyrics_sync(false);
         let scale = self.scale;
         let playing = self.st.play.playing;
         let art_rect = self.pane_rect(ART_ELEMENT);
@@ -838,7 +872,12 @@ impl App {
             self.read_now(playing, true);
         }
         let art_side = art_rect.map(|r| art_square(r).0.w).filter(|s| *s >= 1.0);
-        let now_side = now_rect.and_then(now_cover).map(|c| c.w);
+        let lyrics_visible =
+            self.panes.lyrics.ready && self.pane_rect(super::lyrics::ELEMENT).is_some();
+        let now_side = now_rect
+            .and_then(now_cover)
+            .map(|c| c.w)
+            .or(lyrics_visible.then_some(64.));
         let subject = if art_side.is_some() {
             self.panes.subject
         } else {
@@ -877,6 +916,10 @@ impl App {
         p.focus.set_kind(kind);
         p.playing.keep_pixels(subject == Some(ArtTrack::Playing));
         p.focus.keep_pixels(subject == Some(ArtTrack::Focus));
+        if lyrics_visible && !p.now_art.need_soft && matches!(p.now_art.shown(), Shown::Art(_)) {
+            p.now_art.reread()
+        }
+        p.now_art.need_soft = lyrics_visible;
         p.now_art.keep_pixels(now_side.is_some());
         if subject == Some(ArtTrack::Playing) {
             p.playing.ask(ArtTrack::Playing, art_size);
@@ -959,6 +1002,7 @@ impl App {
         }
         let long = away.is_some_and(|t| now.saturating_duration_since(t) >= AWAY_REREAD);
         if gained && long {
+            self.lyrics_sync(true);
             self.panes.playing.reread();
             self.panes.now_art.reread();
             self.panes.focus.reread();
@@ -1062,6 +1106,9 @@ impl App {
 
     /// Runs a pane command from either menu: the look changes, is saved and applied.
     pub(super) fn pane_command(&mut self, id: u32) {
+        if self.lyrics_command(id) {
+            return;
+        }
         // The visualizer's menu runs through here too (D-147).
         if id >= super::vismenu::BASE {
             self.vis_command(id);
@@ -1120,6 +1167,10 @@ impl App {
 
     /// A right press on the Album art pane: kept for its release. True when it was the pane's.
     pub(super) fn pane_right_down(&mut self, x: f32, y: f32) -> bool {
+        if self.lyrics_at(x, y) {
+            self.panes.lyrics.right = true;
+            return true;
+        }
         let on = self
             .pane_rect(ART_ELEMENT)
             .is_some_and(|r| r.contains(x, y))
@@ -1131,6 +1182,12 @@ impl App {
     /// The right release: the pane's menu, if it is still over the pane. True when the press
     /// was the pane's.
     pub(super) fn pane_right_up(&mut self, x: f32, y: f32) -> bool {
+        if std::mem::take(&mut self.panes.lyrics.right) {
+            if self.lyrics_at(x, y) {
+                self.open_lyrics_menu(x, y)
+            }
+            return true;
+        }
         if !std::mem::take(&mut self.pane_right) {
             return false;
         }
@@ -1257,6 +1314,9 @@ impl App {
             first.sep_before = true;
         }
         nodes.extend(follow);
+        self.open_pane_nodes(x, y, nodes);
+    }
+    pub(super) fn open_pane_nodes(&mut self, x: f32, y: f32, nodes: Vec<MenuNode>) {
         let Some(cascade) = ctxmenu::Cascade::new(Level { nodes }, x, y, false)
             .map(|c| c.with_look(self.skin.menu))
         else {

@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -24,6 +25,83 @@
 
 // {2B8E5C14-93D7-4F60-A1C8-7E0B3D6F9A42}
 static const GUID guid_cfg_placement = { 0x2b8e5c14, 0x93d7, 0x4f60, { 0xa1, 0xc8, 0x7e, 0x0b, 0x3d, 0x6f, 0x9a, 0x42 } };
+static int32_t copy_out(const char*, size_t, char*, int32_t);
+static cfg_string g_offsets({0xd6b7e14b,0xd463,0x42a2,{0x98,0x99,0x0a,0xff,0xa5,0xdd,0xee,0x00}}, "");
+int32_t mdp_host_offsets_get(char* buf, int32_t cap) { MDP_TRY
+    pfc::string8 v = g_offsets.get();
+    return copy_out(v.c_str(), v.length(), buf, cap);
+MDP_CATCH(-1)
+}
+void mdp_host_offsets_set(const char* text) { MDP_TRY
+    g_offsets.set(text ? text : "");
+MDP_CATCH_VOID
+}
+
+int32_t mdp_host_start_work(void* job) { MDP_TRY
+    fb2k::splitTask([job] {
+        mdp_ui_work(job);
+        try {
+            fb2k::inMainThread([] { mdp_ui_event(MDP_EV_LYRICS, 0); });
+        } catch (...) {}
+    });
+    return 1;
+MDP_CATCH(0)
+}
+
+namespace {
+    std::mutex http_mutex;
+    abort_callback_impl* active_http = nullptr;
+
+    void CALLBACK expire_http(void* context, BOOLEAN) noexcept {
+        try { static_cast<abort_callback_impl*>(context)->abort(); } catch (...) {}
+    }
+
+    // Never hold the mutex over a host call or wait for a timer on the UI thread.
+    struct http_scope {
+        abort_callback_impl abort;
+        HANDLE timer = nullptr;
+        bool start() {
+            std::lock_guard lock(http_mutex);
+            if (active_http || !CreateTimerQueueTimer(&timer, nullptr, expire_http, &abort,
+                10000, 0, WT_EXECUTEONLYONCE)) return false;
+            active_http = &abort;
+            return true;
+        }
+        ~http_scope() {
+            if (!timer) return;
+            {
+                std::lock_guard lock(http_mutex);
+                active_http = nullptr;
+            }
+            DeleteTimerQueueTimer(nullptr, timer, INVALID_HANDLE_VALUE);
+        }
+    };
+}
+void mdp_host_http_cancel() { MDP_TRY
+    std::lock_guard lock(http_mutex);
+    if (active_http) active_http->abort();
+MDP_CATCH_VOID
+}
+int32_t mdp_host_http_get(const char* url, const char* agent, uint8_t* data, int32_t cap) {
+    // Network errors may contain the URL. Do not log them.
+    try {
+        http_scope scope;
+        if (!url || !agent || !data || cap <= 0 || !scope.start()) return -1;
+        auto request = http_client::get()->create_request("GET");
+        request->add_header("User-Agent", agent);
+        auto stream = request->run(url, scope.abort);
+        size_t used = 0;
+        while (used < size_t(cap)) {
+            scope.abort.check();
+            const auto n = stream->read(data + used, size_t(cap) - used, scope.abort);
+            if (!n) return int32_t(used);
+            used += n;
+        }
+        uint8_t extra;
+        return stream->read(&extra, 1, scope.abort) ? -1 : cap;
+    } catch (...) { return -1; }
+}
+
 static cfg_string g_cfg_placement(guid_cfg_placement, "");
 
 // The layout tree as text (D-015). Its own key, so the placement and the tree never overwrite each
@@ -2397,11 +2475,13 @@ namespace {
 			mdp_ui_host_initialized();
 			auto resume = [] {
 				g_art.shim_initialized = true;
+                mdp_ui_event(MDP_EV_READY, 0);
 				try { art_finish_init(); } catch (std::exception const& e) { mdplay_report_exception(e); } catch (...) {}
 			};
 			try { fb2k::inMainThread(resume); } catch (...) { resume(); }
 		}
 		void on_quit() override {
+            mdp_host_http_cancel();
 			// The menu's manager is released on this thread too, when the UI shut down first or not
 			// at all; the earlier release leaves nothing here. Nothing may unwind out of a callback.
 			try { mdp_host_art_cancel_all(); } catch (...) {}

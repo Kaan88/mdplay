@@ -1347,7 +1347,7 @@ fn sync_timer() {
 type LatchBits = u16;
 const _: () = assert!(LATCHED.len() <= LatchBits::BITS as usize);
 
-const LATCHED: [(i32, f64); 11] = [
+const LATCHED: [(i32, f64); 13] = [
     (host::EV_PLAYLIST, 0.0),
     (host::EV_PLAYLIST, host::EV_PLAYLIST_INFO),
     (host::EV_GROUPS, 0.0),
@@ -1361,6 +1361,8 @@ const LATCHED: [(i32, f64); 11] = [
     (host::EV_PLAYLISTS, 0.0),
     (host::EV_STATUS_TOTAL, 0.0),
     (host::EV_STATUS_FLAGS, 0.0),
+    (host::EV_READY, 0.0),
+    (host::EV_LYRICS, 0.0),
     // The queue's marks are read again only after its event (D-085).
     (host::EV_QUEUE, 0.0),
 ];

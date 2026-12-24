@@ -485,6 +485,7 @@ fn the_layout_menu_offers_foobar2000s_elements_by_group_and_places_them() {
             "Console",
             "Properties",
             "Playlists",
+            "Lyrics",
             "Empty",
             "Playback visualisation",
             "Utility"
@@ -493,8 +494,8 @@ fn the_layout_menu_offers_foobar2000s_elements_by_group_and_places_them() {
          mdplay's Console in use is left out, foobar2000's Console in use is offered again \
          as another instance (D-101)"
     );
-    assert!(replace.nodes[4].sep_before);
-    let vis = sub(&replace.nodes[4]);
+    assert!(replace.nodes[5].sep_before);
+    let vis = sub(&replace.nodes[5]);
     let names: Vec<&str> = vis.nodes.iter().map(|n| n.label.as_str()).collect();
     assert_eq!(names, ["Peak meter", "Spectrum"]);
 

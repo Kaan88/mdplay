@@ -9,6 +9,11 @@ use fake::*;
 
 #[cfg(not(test))]
 unsafe extern "C" {
+    fn mdp_host_start_work(job: *mut c_void) -> i32;
+    fn mdp_host_http_get(url: *const c_char, agent: *const c_char, data: *mut u8, cap: i32) -> i32;
+    fn mdp_host_http_cancel();
+    fn mdp_host_offsets_get(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_offsets_set(value: *const c_char);
     fn mdp_host_pb_command(cmd: i32);
     fn mdp_host_pb_state() -> i32;
     fn mdp_host_pb_position() -> f64;
@@ -237,6 +242,7 @@ pub const CMD_SWITCH_DEFAULT_UI: i32 = 2;
 pub const EV_NEW_TRACK: i32 = 1;
 /// Playback stopped.
 pub const EV_STOP: i32 = 2;
+pub const EV_SEEK: i32 = 4;
 /// The active playlist's items changed: re-read and re-format the rows.
 /// The playback time's once-a-second event (`MDP_EV_TIME`): only what moves with time changes.
 pub const EV_TIME: i32 = 5;
@@ -279,6 +285,8 @@ pub const EV_STATUS_FLAGS: i32 = 16;
 /// foobar2000's playback queue changed: the queue marks are read again (D-085).
 pub const EV_QUEUE: i32 = 17;
 pub const EV_DRAG_ORIGIN: i32 = 18;
+pub const EV_LYRICS: i32 = 19;
+pub const EV_READY: i32 = 20;
 /// Elements the shim lists at most, `MDP_DUI_MAX`.
 pub const DUI_MAX: usize = 256;
 /// Bytes an element's name or group may take, its NUL included, `MDP_DUI_NAME_MAX`.
@@ -730,6 +738,63 @@ pub fn pb_state() -> PlayState {
         seekable: s & 4 != 0,
     }
 }
+type Job = Box<dyn FnOnce() + Send>;
+pub fn start_work(job: impl FnOnce() + Send + 'static) -> bool {
+    let job = Box::into_raw(Box::new(Box::new(job) as Job));
+    // SAFETY: on success the core worker takes this allocation exactly once.
+    unsafe {
+        if mdp_host_start_work(job.cast()) != 0 {
+            return true;
+        }
+        drop(Box::from_raw(job));
+        false
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mdp_ui_work(job: *mut c_void) {
+    let _ = std::panic::catch_unwind(|| {
+        // SAFETY: only called with a successful start_work allocation.
+        let task = unsafe { Box::from_raw(job.cast::<Job>()) };
+        task();
+    });
+}
+pub fn cancel_http() {
+    unsafe { mdp_host_http_cancel() }
+}
+pub fn http_get(url: &str, limit: usize) -> Option<Vec<u8>> {
+    let url = CString::new(url).ok()?;
+    let agent = c"mdplay/1.2.0 (https://github.com/Kaan88/mdplay)";
+    let mut data = vec![0; limit];
+    let n = unsafe {
+        mdp_host_http_get(
+            url.as_ptr(),
+            agent.as_ptr(),
+            data.as_mut_ptr(),
+            limit.try_into().ok()?,
+        )
+    };
+    data.truncate(n.try_into().ok()?);
+    Some(data)
+}
+pub fn offsets_get() -> String {
+    read_cap(128 * 1024, |b, n| unsafe { mdp_host_offsets_get(b, n) }).unwrap_or_default()
+}
+pub fn offsets_set(text: &str) {
+    let s = c(text);
+    unsafe { mdp_host_offsets_set(s.as_ptr()) }
+}
+pub fn lyric_tag(script: &str) -> Option<String> {
+    let s = c(script);
+    let read = |b, n| unsafe { mdp_host_format_playing(s.as_ptr(), b, n) };
+    let small = read_cap(8192, read);
+    let text = match small {
+        Some(t) if t.len() < 8188 => t,
+        _ => read_cap(1024 * 1024 + 1, read)?,
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
 pub fn pb_position() -> f64 {
     unsafe { mdp_host_pb_position() }
 }
@@ -1901,6 +1966,7 @@ pub mod fake {
         /// The path the look file dialog answers with; empty: cancelled.
         pub look_file: String,
         pub profile_path: String,
+        pub offsets: String,
         /// The saved layouts' text foobar2000 has stored (D-070).
         pub layout_presets: String,
         /// The path the layout file dialog answers with; empty: cancelled.
@@ -2135,6 +2201,60 @@ pub mod fake {
     }
     pub unsafe fn mdp_host_pb_state() -> i32 {
         with(|h| h.state)
+    }
+    pub unsafe fn mdp_host_offsets_get(buf: *mut c_char, cap: i32) -> i32 {
+        with(|h| put(&h.offsets, buf, cap))
+    }
+    pub unsafe fn mdp_host_offsets_set(v: *const c_char) {
+        with(|h| {
+            h.offsets = unsafe { std::ffi::CStr::from_ptr(v) }
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+    pub unsafe fn mdp_host_start_work(job: *mut std::ffi::c_void) -> i32 {
+        unsafe { super::mdp_ui_work(job) };
+        1
+    }
+    pub unsafe fn mdp_host_http_cancel() {}
+    pub unsafe fn mdp_host_http_get(
+        url: *const c_char,
+        agent: *const c_char,
+        data: *mut u8,
+        cap: i32,
+    ) -> i32 {
+        use std::io::{Read, Write};
+        let url = unsafe { std::ffi::CStr::from_ptr(url) }.to_string_lossy();
+        let agent = unsafe { std::ffi::CStr::from_ptr(agent) }.to_string_lossy();
+        let Some((port, path)) = url
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|s| s.split_once('/'))
+        else {
+            return -1;
+        };
+        let mut stream = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /{path} HTTP/1.1\r\nUser-Agent: {agent}\r\n\r\n"
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        stream
+            .take(cap as u64 + 4096)
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let Some(i) = bytes.windows(4).position(|s| s == b"\r\n\r\n") else {
+            return -1;
+        };
+        let body = &bytes[i + 4..];
+        if body.len() > cap as usize {
+            return -1;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), data, body.len()) }
+        body.len() as i32
     }
     pub unsafe fn mdp_host_pb_position() -> f64 {
         with(|h| h.position)

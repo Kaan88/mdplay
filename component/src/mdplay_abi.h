@@ -1,7 +1,7 @@
 #pragma once
 // The C ABI between the C++ shim (this component) and the Rust UI staticlib (ui-rs/).
 // Strings are UTF-8, NUL-terminated. Every function is called on foobar2000's main thread only,
-// except mdp_ui_art_decode, which the shim calls on its art worker (see its comment).
+// except the worker calls below and mdp_ui_art_decode, which the shim calls on its art worker (see its comment).
 // Functions that fill a buffer return the number of bytes written (excluding the NUL) or -1.
 #include <stddef.h>
 #include <stdint.h>
@@ -28,7 +28,18 @@ void    mdp_ui_show_now_playing(void);                      // the playing playl
 int32_t mdp_ui_art_decode(const uint8_t* bytes, size_t len, int32_t size,
                           uint8_t* out, size_t cap, int32_t* w, int32_t* h);
 
+// On success, invokes mdp_ui_work once on a core-managed worker, then posts EV_LYRICS.
+int32_t mdp_host_start_work(void* job);
+void mdp_ui_work(void* job);
+// Worker only. GET returns byte count or -1. The shim owns the 10 second deadline.
+int32_t mdp_host_http_get(const char* url, const char* agent, uint8_t* data, int32_t cap);
+void mdp_host_http_cancel(void); // main thread
+int32_t mdp_host_offsets_get(char* buf, int32_t cap);
+void mdp_host_offsets_set(const char* text);
+
 enum mdp_event {
+    MDP_EV_LYRICS = 19, // worker completed
+    MDP_EV_READY = 20, // main loop after init
     MDP_EV_NEW_TRACK = 1,
     MDP_EV_STOP      = 2,   // value: stop reason (0 user, 1 eof, 2 starting another)
     MDP_EV_PAUSE     = 3,   // value: 1 paused, 0 resumed

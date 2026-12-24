@@ -2924,7 +2924,10 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
         }
         _ => panic!("a submenu"),
     };
-    assert_eq!(free("Split right"), ["Properties", "Playlists", "Empty"]);
+    assert_eq!(
+        free("Split right"),
+        ["Properties", "Playlists", "Lyrics", "Empty"]
+    );
     assert!(node("Split right").enabled && node("Cut").enabled && node("Remove").enabled);
     assert!(!node("Paste").enabled, "an empty clipboard");
     assert!(
@@ -2941,6 +2944,7 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
     let mut all = Layout::default_layout();
     assert!(all.insert("playlist", "properties", Place::Tab));
     assert!(all.insert("playlist", "playlists", Place::Tab));
+    assert!(all.insert("playlist", "lyrics", Place::Tab));
     assert_eq!(all.free_elements(), ["empty"]);
     b.set_layout(all);
     let level = b.build_edit_menu("playlist");

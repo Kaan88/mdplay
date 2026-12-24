@@ -27,6 +27,7 @@ mod edit;
 mod find;
 mod frost;
 mod layouts;
+mod lyrics;
 mod motion;
 mod panes;
 mod pledit;
@@ -1205,7 +1206,11 @@ impl App {
     }
 
     pub fn scrollbar_deadline(&self) -> Option<Instant> {
-        self.playlist.scrollbar_deadline()
+        self.playlist
+            .scrollbar_deadline()
+            .into_iter()
+            .chain(self.panes.lyrics.bar_deadline())
+            .min()
     }
 
     pub fn scrollbar_tick(&mut self, now: Instant) {
@@ -1213,11 +1218,13 @@ impl App {
             self.cancel_scrollbar();
             return;
         }
+        self.dirty |= self.panes.lyrics.drag(None, now);
         let scrolled = self.playlist.scrollbar_tick(self.playlist_rect(), now);
         self.scrollbar_changed(scrolled, scrolled);
     }
 
     pub fn cancel_scrollbar(&mut self) {
+        self.dirty |= self.panes.lyrics.cancel_bar();
         if self.playlist.scrollbar_held() {
             self.pressed = Hit::None;
         }
@@ -1490,6 +1497,27 @@ impl App {
     /// for a playlist change, 1 says only the items' info changed (a tag or statistics write), and
     /// the open right-click menu stays then, as a native one would (D-020).
     pub fn event(&mut self, kind: i32, value: f64) {
+        if kind == host::EV_READY {
+            self.panes.lyrics.ready = true;
+            if self.pane_rect(lyrics::ELEMENT).is_some() {
+                self.panes_ask();
+            }
+            return;
+        }
+        if kind == host::EV_LYRICS {
+            self.lyrics_answer();
+            return;
+        }
+        if matches!(kind, host::EV_NEW_TRACK | host::EV_TRACK_INFO) {
+            self.panes.lyrics.invalidate();
+        }
+        if kind == host::EV_SEEK
+            && self.panes.lyrics.ready
+            && self.pane_rect(lyrics::ELEMENT).is_some()
+        {
+            self.pos_base = None;
+            self.dirty = true;
+        }
         if matches!(
             kind,
             host::EV_NEW_TRACK | host::EV_PLAYLIST | host::EV_GROUPS
@@ -1767,6 +1795,7 @@ impl App {
         self.follow_bar_space();
         let now = mdshared_ui::anim::Clock::now(&self.moving.clock);
         let caret_on = self.caret_phase(now);
+        self.lyrics_clock(now);
         self.moving.anim.begin_frame(now);
         self.moving.anim.group(motion::MENUS);
         let mo = self.motions();
@@ -2512,6 +2541,7 @@ impl App {
 
     /// Abandons any drag or press in progress (capture lost, button no longer down).
     pub fn cancel_drag(&mut self) {
+        self.dirty |= self.panes.lyrics.cancel_bar();
         let had_drag = self.edit_drag.is_some()
             || self.split_drag.is_some()
             || self.vol_drag
@@ -2541,6 +2571,7 @@ impl App {
         self.pls_middle = None;
         self.tool_right = None;
         self.pane_right = false;
+        self.panes.lyrics.right = false;
         self.head_right = None;
         self.head_cancel();
         // A seek drag lost takes its time with it until the pointer moves over the bar (D-133).
@@ -2635,6 +2666,15 @@ impl App {
         }
         if self.modal_form_open() {
             self.look_pointer(x, y, mods);
+            return;
+        }
+        if left_down
+            && self.panes.lyrics.drag(
+                Some((x, y)),
+                mdshared_ui::anim::Clock::now(&self.moving.clock),
+            )
+        {
+            self.dirty = true;
             return;
         }
         if self.tag_pointer((x, y), false, left_down) || self.head_move(x, y) {
@@ -2915,7 +2955,10 @@ impl App {
         }
         // The Album art pane: its next picture (D-120). Not in Layout Editing Mode, which took
         // its presses above.
-        if h == Hit::None && !self.art_second_press && self.pane_left_down(x, y) {
+        if h == Hit::None
+            && !self.art_second_press
+            && (self.lyric_press(x, y) || self.pane_left_down(x, y))
+        {
             self.pressed = Hit::None;
             return;
         }
@@ -3145,6 +3188,14 @@ impl App {
 
     fn release(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self
+            .panes
+            .lyrics
+            .release(x, y, mdshared_ui::anim::Clock::now(&self.moving.clock))
+        {
+            self.dirty = true;
+            return;
+        }
         if self.tag_pointer((x, y), true, false) {
             return;
         }
@@ -3337,7 +3388,7 @@ impl App {
         if self.pls_wheel(x, y, notches) {
             return;
         }
-        if !self.editing && self.pane_wheel(x, y, notches) {
+        if !self.editing && (self.lyric_scroll(x, y, notches) || self.pane_wheel(x, y, notches)) {
             return;
         }
         if self.hit(x, y) == Hit::Volume {
@@ -3679,6 +3730,7 @@ impl App {
             self.pls_right = None;
             self.tool_right = None;
             self.pane_right = false;
+            self.panes.lyrics.right = false;
             self.right_armed = false;
             let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
             self.palette_right_press(x, y);
@@ -3689,6 +3741,7 @@ impl App {
         self.pls_right = None;
         self.tool_right = None;
         self.pane_right = false;
+        self.panes.lyrics.right = false;
         self.head_right = None;
         if self.tag_press((x, y), Mods::NONE, true) {
             return;
@@ -4016,6 +4069,7 @@ impl App {
         self.pls_middle = None;
         self.tool_right = None;
         self.pane_right = false;
+        self.panes.lyrics.right = false;
         self.palette_close();
         self.close_context();
         self.close_edit_menu();
@@ -4889,6 +4943,7 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Ski
         Some(s) if s.element == plists::ELEMENT => {
             pltabs::paint_list(p, r, el.pls, &el.pv, skin, m)
         }
+        Some(s) if s.element == lyrics::ELEMENT => el.panes.lyrics.paint(p, r, el.panes, skin, m),
         Some(s) if s.element == crate::spectrum::ELEMENT => el.vis.paint(p, r, skin),
         Some(s) if s.element == panes::ART_ELEMENT => panes::paint_art(p, r, el.panes, skin),
         Some(s) if s.element == panes::NOW_ELEMENT => {

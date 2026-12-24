@@ -89,7 +89,10 @@ fn default_layout_elements_and_free() {
         ]
     );
     // The empty element is always free: there may be any number (D-104).
-    assert_eq!(l.free_elements(), ["properties", "playlists", "empty"]);
+    assert_eq!(
+        l.free_elements(),
+        ["properties", "playlists", "lyrics", "empty"]
+    );
     assert!(l.contains("console"));
     assert!(!l.contains("properties"));
 }

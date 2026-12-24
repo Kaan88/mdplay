@@ -236,6 +236,7 @@ pub struct Look {
     /// Whether the surface around a hosted Default UI element matches the background it is
     /// offered through the SDK (D-210).
     pub hosted_panel_style: bool,
+    pub lrclib: bool,
     /// What minimize and close do, the icon, the title's script (D-110, D-113).
     pub window: WindowLook,
     /// The colour the Custom accent uses, kept while another accent is chosen.
@@ -283,6 +284,7 @@ impl Default for Look {
             art_kind: host::ArtKind::Front,
             status: StatusLook::default(),
             hosted_panel_style: true,
+            lrclib: false,
             window: WindowLook::default(),
             custom: theme::ACCENT,
             colours: Vec::new(),
@@ -393,6 +395,9 @@ impl Look {
             pairs.push(("status-format".into(), self.status.script.clone()));
         }
         // Keep the WIP's key so a saved opt-out still applies.
+        if !file && self.lrclib {
+            pairs.push(("lrclib".into(), "on".into()));
+        }
         if file || !self.hosted_panel_style {
             pairs.push((
                 "hosted-controls".into(),
@@ -485,6 +490,7 @@ impl Look {
                 }
             }
             "status-format" => self.status.set_script(value),
+            "lrclib" => self.lrclib = value == "on",
             "hosted-controls" => match value {
                 "on" => self.hosted_panel_style = true,
                 "off" => self.hosted_panel_style = false,
@@ -548,6 +554,7 @@ impl Look {
         let tidy = tidy(text);
         appearance::parse(&tidy, NAME)?;
         let mut look = Self::reset_for(current).read_text(&tidy);
+        look.lrclib = current.lrclib;
         look.preset = presets::Reference::default();
         Some(look)
     }
@@ -556,6 +563,7 @@ impl Look {
         let mut look = Self {
             window: current.window.clone(),
             hosted_panel_style: current.hosted_panel_style,
+            lrclib: current.lrclib,
             ..Self::default()
         };
         look.status.script.clone_from(&current.status.script);
@@ -771,6 +779,7 @@ impl Look {
             (ID_STATUS_SUMMARY, Value::Bool(b)) => self.status.show(STATUS_SUMMARY, *b),
             (ID_STATUS_MARKS, Value::Bool(b)) => self.status.show(STATUS_MARKS, *b),
             (ID_STATUS_FORMAT, Value::Text(t)) => self.status.set_script(t),
+            (ID_LRCLIB, Value::Bool(b)) => self.lrclib = *b,
             (ID_HOSTED_PANEL_STYLE, Value::Bool(b)) => self.hosted_panel_style = *b,
             (ID_WINDOW_CLOSE, Value::Choice(i)) => {
                 if let Some(c) = WindowClose::ALL.get(*i) {
@@ -1088,6 +1097,7 @@ pub(crate) const ID_VIS_FLOOR: u32 = 30;
 pub(crate) const ID_VIS_CEILING: u32 = 31;
 pub(crate) const ID_VIS_SPEC_FLOOR: u32 = 32;
 pub(crate) const ID_VIS_SPEC_CEILING: u32 = 33;
+pub(crate) const ID_LRCLIB: u32 = 161;
 pub(crate) const ID_HOSTED_PANEL_STYLE: u32 = 160;
 // The Window section's (D-110, D-113): numbered apart, so other rows added meanwhile keep theirs.
 pub(crate) const ID_WINDOW_CLOSE: u32 = 110;
@@ -1374,6 +1384,8 @@ pub(crate) fn form_rows(look: &Look) -> Vec<Row> {
         )
         .placeholder("The window title")
         .help("Empty: the window title."),
+        Row::toggle(ID_LRCLIB, "Look up lyrics online (LRCLIB)", look.lrclib)
+            .help("Send artist, title, album and duration when local lyrics are missing."),
         Row::toggle(
             ID_HOSTED_PANEL_STYLE,
             "Match hosted panels",

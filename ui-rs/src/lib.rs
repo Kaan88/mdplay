@@ -10,6 +10,7 @@ mod frameclock;
 mod host;
 pub mod layout;
 mod look;
+mod lyrics;
 mod menubar;
 mod playlist;
 mod playlists;

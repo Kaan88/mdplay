@@ -1,0 +1,288 @@
+//! LRCLIB v1. URLs come only from the application. A response cannot cause another
+//! request to an address it supplies.
+use super::*;
+use serde_json::Value;
+use std::io::Write;
+use std::time::Duration;
+
+const CACHE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct Version {
+    pub label: String,
+    pub song: Song,
+}
+
+fn version(v: &Value, track: &Track) -> Option<Version> {
+    let artist = v["artistName"].as_str()?;
+    let title = v["trackName"].as_str()?;
+    let album = v["albumName"].as_str().unwrap_or_default();
+    let duration = v["duration"].as_f64()?;
+    if track.seconds == 0
+        || (duration - f64::from(track.seconds)).abs() > 3.0
+        || key(artist) != key(&track.artist)
+        || key(title) != key(&track.title)
+    {
+        return None;
+    }
+    let song = ["syncedLyrics", "plainLyrics"]
+        .into_iter()
+        .find_map(|k| Song::parse(v[k].as_str()?.to_owned(), "LRCLIB"))?;
+    let kind = if song.synced { "Synced" } else { "Plain" };
+    let label = format!(
+        "{artist} · {title} · {album} · {} · {kind}",
+        crate::ui::fmt_time(duration)
+    );
+    Some(Version { song, label })
+}
+fn encode(input: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char)
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+fn file(root: &Path, t: &Track) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    t.hash(&mut hash);
+    root.join(format!("{:016x}.json", hash.finish()))
+}
+fn cache(root: &Path, t: &Track, value: &Value) {
+    let Ok(bytes) = serde_json::to_vec(value) else {
+        return;
+    };
+    if bytes.len() > LIMIT || fs::create_dir_all(root).is_err() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let mut files = Vec::new();
+    let mut size = bytes.len() as u64;
+    for e in entries.flatten() {
+        if !e.path().extension().is_some_and(|s| s == "json") {
+            continue;
+        }
+        if let Ok(m) = e.metadata() {
+            size = size.saturating_add(m.len());
+            files.push((m.modified().ok(), m.len(), e.path()));
+        }
+    }
+    files.sort_unstable();
+    for (_, n, path) in files {
+        if size <= CACHE_BYTES {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            size = size.saturating_sub(n)
+        }
+    }
+    if size <= CACHE_BYTES {
+        let path = file(root, t);
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+        if let Ok(mut f) = fs::File::create_new(path) {
+            let _ = f.write_all(&bytes);
+        }
+    }
+}
+
+pub(super) fn lookup(
+    req: &Request,
+    base: &str,
+    root: &Path,
+    live: &dyn Fn() -> bool,
+) -> Vec<Version> {
+    let t = &req.track;
+    if !req.online
+        || t.artist.trim().is_empty()
+        || t.title.trim().is_empty()
+        || t.seconds == 0
+        || !live()
+    {
+        return vec![];
+    }
+    if req.mode == Mode::Auto {
+        let path = file(root, t);
+        if let Some(bytes) = bounded_read(&path)
+            && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
+        {
+            if v.is_null()
+                && fs::metadata(path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|m| m.elapsed().ok())
+                    .is_some_and(|age| age < Duration::from_secs(86400))
+            {
+                return vec![];
+            }
+            if let Some(hit) = version(&v, t) {
+                return vec![hit];
+            }
+        }
+    }
+    let query = format!(
+        "artist_name={}&track_name={}",
+        encode(&t.artist),
+        encode(&t.title)
+    );
+    let fetch = |url: String| {
+        if !live() {
+            return None;
+        }
+        let data = crate::host::http_get(&url, LIMIT)?;
+        if !live() {
+            return None;
+        }
+        serde_json::from_slice::<Value>(&data).ok()
+    };
+    if req.mode != Mode::Search && t.seconds <= 3600 {
+        let album = if t.album.is_empty() {
+            String::new()
+        } else {
+            format!("&album_name={}", encode(&t.album))
+        };
+        if let Some(v) = fetch(format!(
+            "{base}/api/get?{query}{album}&duration={}",
+            t.seconds
+        )) && let Some(hit) = version(&v, t)
+        {
+            cache(root, t, &v);
+            return vec![hit];
+        }
+    }
+    let Some(v) = fetch(format!("{base}/api/search?{query}")) else {
+        return vec![];
+    };
+    let Some(list) = v.as_array() else {
+        return vec![];
+    };
+    let mut hits = Vec::new();
+    for v in list.iter().take(20) {
+        if let Some(hit) = version(v, t) {
+            if hits.is_empty() && req.mode != Mode::Search {
+                cache(root, t, v)
+            }
+            hits.push(hit);
+            if req.mode != Mode::Search {
+                break;
+            }
+        }
+    }
+    if hits.is_empty() && req.mode != Mode::Search {
+        cache(root, t, &Value::Null)
+    }
+    hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    fn request() -> Request {
+        Request {
+            online: true,
+            track: Track {
+                artist: "海 & Ç".into(),
+                title: "Луна".into(),
+                seconds: 123,
+                album: "Quartz".into(),
+            },
+            ..Default::default()
+        }
+    }
+    fn record() -> Value {
+        serde_json::json!({"artistName":"海 & ç","trackName":"луна","albumName":"Foam","duration":125,"plainLyrics":"Copper cloud"})
+    }
+    #[test]
+    fn acceptance() {
+        let t = request().track;
+        let v = record();
+        assert!(version(&v, &t).unwrap().label.contains("2:05 · Plain"));
+        for (k, bad) in [
+            ("artistName", Value::from("風 & Ç")),
+            ("trackName", Value::from("Лун")),
+            ("duration", Value::from(127)),
+        ] {
+            let mut r = v.clone();
+            r[k] = bad;
+            assert!(version(&r, &t).is_none())
+        }
+    }
+    #[test]
+    fn loopback() {
+        let root = std::env::temp_dir().join(format!("mdplay-loopback-{}", std::process::id()));
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let mut r = request();
+        r.online = false;
+        assert!(lookup(&r, &base, &root, &|| true).is_empty());
+        r.online = true;
+        assert!(lookup(&r, &base, &root, &|| false).is_empty());
+        server.set_nonblocking(true).unwrap();
+        assert_eq!(
+            server.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        server.set_nonblocking(false).unwrap();
+        let task = std::thread::spawn(move || {
+            for (i, (path, body)) in [
+                ("get", "{}".into()),
+                ("search", Value::Array(vec![record()]).to_string()),
+                ("get", record().to_string()),
+                ("get", "{}".into()),
+                ("search", "[]".into()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (mut socket, _) = server.accept().unwrap();
+                let headers = BufReader::new(&socket)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(headers.starts_with(&format!(
+                    "GET /api/{path}?artist_name=%E6%B5%B7%20%26%20%C3%87&track_name="
+                )));
+                assert!(headers.contains("User-Agent: mdplay"));
+                if path == "get" {
+                    let duration = if i == 3 { 113 } else { 123 };
+                    assert!(headers.contains(&format!("&album_name=Quartz&duration={duration}")))
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        for _ in 0..2 {
+            assert_eq!(lookup(&r, &base, &root, &|| true).len(), 1)
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(lookup(&r, &base, &root, &|| true).len(), 1);
+        r.track.seconds = 113;
+        for _ in 0..2 {
+            assert!(lookup(&r, &base, &root, &|| true).is_empty())
+        }
+        task.join().unwrap();
+        assert!(
+            serde_json::from_slice::<Value>(&bounded_read(&file(&root, &r.track)).unwrap())
+                .unwrap()
+                .is_null()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}
