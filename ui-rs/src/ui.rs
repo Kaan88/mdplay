@@ -22,12 +22,14 @@ use std::time::Instant;
 mod bar;
 mod caption;
 mod cmdpal;
+mod columnedit;
 mod dui;
 mod edit;
 mod find;
 mod frost;
 mod gallery;
 mod layouts;
+mod listening;
 mod lyrics;
 mod motion;
 mod panes;
@@ -85,6 +87,8 @@ pub enum Action {
     PlRange(usize, usize, usize),
     /// Play an item of the active playlist.
     PlPlay(usize),
+    TrackCommand(i32, i32),
+    Article(String),
     /// Make `count` items from `first` the selection, as a right press does (D-020).
     PlCtxSelect(usize, usize),
     /// Move the selection to before an item (the item count: the end), as a drop does (D-036).
@@ -680,6 +684,8 @@ pub struct App {
     look: crate::look::Look,
     /// The Look dialog, while it is open.
     look_form: Option<mdshared_ui::settings::Form>,
+    column_editor: Option<columnedit::Editor>,
+    rating_press: mdshared_ui::press::Armed<(usize, i32)>,
     look_presets: Option<Box<look_presets::PresetDialog>>,
     group_form: Option<groupform::GroupForm>,
     /// Applied to toolkit overlays whose strength mdplay does not set explicitly.
@@ -927,6 +933,8 @@ impl App {
             toolkit_shadow: look.base.shadow.min(1.0),
             look,
             look_form: None,
+            column_editor: None,
+            rating_press: Default::default(),
             look_presets: None,
             group_form: None,
             look_held: false,
@@ -1506,14 +1514,19 @@ impl App {
     /// for a playlist change, 1 says only the items' info changed (a tag or statistics write), and
     /// the open right-click menu stays then, as a native one would (D-020).
     pub fn event(&mut self, kind: i32, value: f64) {
+        if kind == host::EV_PLAYLIST {
+            self.rating_press.cancel();
+        }
         if kind == host::EV_READY {
             self.panes.lyrics.ready = true;
+            self.listening_sync(false);
             if self.pane_rect(lyrics::ELEMENT).is_some() {
                 self.panes_ask();
             }
             return;
         }
         if kind == host::EV_LYRICS {
+            self.listening_answer();
             self.gallery_answer();
             self.lyrics_answer();
             return;
@@ -1523,6 +1536,15 @@ impl App {
         }
         if matches!(kind, host::EV_NEW_TRACK | host::EV_TRACK_INFO) {
             self.panes.lyrics.invalidate();
+            if self.panes.listening.playing {
+                if kind == host::EV_NEW_TRACK {
+                    self.panes.listening.invalidate();
+                } else if self.panes.listening.love.is_some() {
+                    self.panes.listening.love =
+                        Some(host::format_playing("[%lfm_love%]").as_deref() == Some("1"));
+                    self.dirty = true;
+                }
+            }
         }
         if kind == host::EV_SEEK
             && self.panes.lyrics.ready
@@ -2555,6 +2577,8 @@ impl App {
 
     /// Abandons any drag or press in progress (capture lost, button no longer down).
     pub fn cancel_drag(&mut self) {
+        self.dirty |= self.panes.listening.armed.cancel();
+        self.dirty |= self.rating_press.cancel();
         self.dirty |= self.panes.gallery.armed.cancel();
         self.dirty |= self.panes.lyrics.cancel_bar();
         let had_drag = self.edit_drag.is_some()
@@ -2662,6 +2686,7 @@ impl App {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
         self.tip_pointer(x, y, left_down);
         self.vis_hover(x, y, left_down);
+        self.listening_hover(x, y);
         let over = self.gallery_hit(x, y);
         self.dirty |= self.panes.gallery.hover != over;
         self.panes.gallery.hover = over;
@@ -2979,7 +3004,7 @@ impl App {
         // its presses above.
         if h == Hit::None
             && !self.art_second_press
-            && (self.lyric_press(x, y) || self.pane_left_down(x, y))
+            && (self.listening_press(x, y) || self.lyric_press(x, y) || self.pane_left_down(x, y))
         {
             self.pressed = Hit::None;
             return;
@@ -3016,6 +3041,11 @@ impl App {
                         self.cancel_show_playing();
                         self.dirty |= self.playlist.toggle_header(row);
                         self.reload_playlist();
+                        return;
+                    }
+                    if let Some(hit) = self.rating_at(x, y) {
+                        self.rating_press.press(hit);
+                        self.pressed = Hit::None;
                         return;
                     }
                     if self.playlist.row_at(r, x, y).is_some() {
@@ -3145,7 +3175,7 @@ impl App {
             return;
         };
         // The scrollbar is not a row: a double click on it scrolls, it does not play.
-        if self.playlist.on_scrollbar(r, x, y) {
+        if self.playlist.on_scrollbar(r, x, y) || self.rating_at(x, y).is_some() {
             return;
         }
         // A header's double click plays its album's first item; with Shift or Ctrl it only
@@ -3210,6 +3240,18 @@ impl App {
 
     fn release(&mut self, px: i32, py: i32) {
         let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        if self.listening_release(x, y) {
+            return;
+        }
+        if self.rating_press.is_armed() {
+            let hit = self.rating_at(x, y);
+            if let Some((row, value)) = self.rating_press.release(hit.as_ref())
+                && let Ok(row) = i32::try_from(row)
+            {
+                self.pending.push(Action::TrackCommand(row, value));
+            }
+            return;
+        }
         if self.panes.gallery.armed.is_armed() {
             let over = self.gallery_hit(x, y);
             if self
@@ -3424,7 +3466,11 @@ impl App {
         if self.pls_wheel(x, y, notches) {
             return;
         }
-        if !self.editing && (self.lyric_scroll(x, y, notches) || self.pane_wheel(x, y, notches)) {
+        if !self.editing
+            && (self.listening_wheel(x, y, notches)
+                || self.lyric_scroll(x, y, notches)
+                || self.pane_wheel(x, y, notches))
+        {
             return;
         }
         if self.hit(x, y) == Hit::Volume {
@@ -4132,6 +4178,10 @@ impl App {
                     Action::PlSelect(i) => host::pl_select(*i),
                     Action::PlRange(f, n, i) => host::pl_select_range(*f, *n, *i),
                     Action::PlPlay(i) => host::pl_play(*i),
+                    Action::TrackCommand(row, cmd) => {
+                        host::track_command(*row, *cmd);
+                    }
+                    Action::Article(_) => {}
                     Action::PlCtxSelect(f, n) => host::pl_context_select(*f, *n),
                     Action::PlMove(to) => {
                         host::pl_move_selection(*to);
@@ -4979,6 +5029,7 @@ fn element(p: &mut Painter, slot: Option<&Slot>, r: Rect, el: &Elems, skin: &Ski
         Some(s) if s.element == plists::ELEMENT => {
             pltabs::paint_list(p, r, el.pls, &el.pv, skin, m)
         }
+        Some(s) if s.element == listening::ELEMENT => el.panes.listening.paint(p, r, skin),
         Some(s) if s.element == lyrics::ELEMENT => el.panes.lyrics.paint(p, r, el.panes, skin, m),
         Some(s) if s.element == crate::spectrum::ELEMENT => el.vis.paint(p, r, skin),
         Some(s) if s.element == panes::ART_ELEMENT => panes::paint_art(p, r, el.panes, skin),

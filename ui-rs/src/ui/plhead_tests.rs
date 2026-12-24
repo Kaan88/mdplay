@@ -330,7 +330,8 @@ fn the_headers_menu_names_its_column_and_checks_the_grouping_in_use() {
         [
             "Sort by Artist/album",
             "Sort by Artist/album, descending",
-            "Group by"
+            "Group by",
+            "Edit columns…"
         ]
     );
     let crate::ctxmenu::Entry::Sub(group) = &level.nodes[2].kind else {
@@ -505,4 +506,56 @@ fn an_unknown_grouping_is_written_back_until_one_is_chosen_here() {
         saved.contains("group album") && !saved.contains("by-mood"),
         "{saved}"
     );
+}
+
+#[test]
+fn rating_clicks_target_only_the_row_and_keep_the_selection() {
+    let mut a = titled_app(6);
+    fake::with(|h| {
+        h.extensions = 1;
+        h.pl_selected[3] = true;
+        h.pl_cols.insert("[%rating%]".into(), vec!["3".into(); 6]);
+        h.calls.clear();
+    });
+    a.columns.get_mut("rating").unwrap().shown = true;
+    a.playlist.set_columns(a.columns.shown());
+    a.reload_playlist();
+    let list = a.playlist_rect().unwrap();
+    let (sx, sw) = a.playlist.spans(list)[5];
+    let y = a.playlist.item_rect(list, 1).unwrap().cy();
+    assert_eq!(
+        fake::with(|h| h
+            .calls
+            .iter()
+            .filter(|s| s.as_str() == "pl_row 1 5")
+            .count()),
+        1
+    );
+    for i in 1..=5 {
+        let x = sx + (i as f32 - 0.5) * sw / 5.;
+        click(&mut a, (x, y));
+        a.double_click(x as i32, y as i32);
+        a.apply_actions();
+        assert!(fake::with(|h| h.calls.contains(&format!(
+            "track command 1 {}",
+            if i == 3 { 0 } else { i }
+        ))));
+    }
+    a.mouse_down((sx + 1.) as i32, y as i32);
+    a.cancel_drag();
+    a.mouse_up((sx + 1.) as i32, y as i32);
+    a.apply_actions();
+    fake::with(|h| {
+        assert_eq!(
+            h.calls
+                .iter()
+                .filter(|s| s.starts_with("track command"))
+                .count(),
+            5
+        );
+        assert!(h.pl_selected[3] && !h.pl_selected[1]);
+        assert!(!h.calls.iter().any(|s| s.starts_with("pl_play ")));
+        h.extensions = 0;
+    });
+    assert!(!host::track_command(1, 3));
 }

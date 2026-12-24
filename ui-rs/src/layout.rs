@@ -126,6 +126,7 @@ impl Slot {
             "now-playing" => "Now playing",
             "playlist" => "Playlist",
             "spectrum" => "Spectrum",
+            "listenbrainz" => "ListenBrainz",
             "lyrics" => "Artwork and lyrics",
             "console" => "Console",
             "properties" => "Properties",

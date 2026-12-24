@@ -123,7 +123,7 @@ pub struct Album {
     pub artist: String,
     pub title: String,
 }
-fn uuid(s: &str) -> bool {
+pub(crate) fn uuid(s: &str) -> bool {
     s.len() == 36
         && s.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {

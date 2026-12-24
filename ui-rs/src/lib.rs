@@ -10,6 +10,7 @@ mod ctxmenu;
 mod frameclock;
 mod host;
 pub mod layout;
+mod listening;
 mod look;
 mod lyrics;
 mod menubar;

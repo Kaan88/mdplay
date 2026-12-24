@@ -368,6 +368,7 @@ impl App {
                     true,
                     Entry::Sub(grouping_menu(self.playlist.grouping(), CMD_GROUP)),
                 ),
+                node("Edit columns…".into(), true, false, Entry::Command(3)),
             ],
         }
     }
@@ -377,6 +378,7 @@ impl App {
         match (id, col) {
             (CMD_ASC, Some(c)) => self.sort_by(c, Some(false)),
             (CMD_DESC, Some(c)) => self.sort_by(c, Some(true)),
+            (3, _) => self.open_columns(col),
             (CMD_GROUP.., _) => {
                 if let Some(g) = Grouping::ALL.get((id - CMD_GROUP) as usize) {
                     self.set_grouping(*g);

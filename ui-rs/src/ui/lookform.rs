@@ -296,6 +296,7 @@ pub(super) fn paint_form(
 impl App {
     /// Opens the dialog, built from the look as it is now.
     pub(super) fn open_look(&mut self) {
+        self.column_editor = None;
         self.tag_cancel();
         self.group_form = None;
         self.menu = None;
@@ -642,6 +643,10 @@ impl App {
     }
 
     fn look_outcome_with_commit(&mut self, out: Outcome, commit_colour: bool) {
+        if self.column_editor.is_some() {
+            self.column_outcome(out);
+            return;
+        }
         match out {
             Outcome::None | Outcome::Unused => {}
             Outcome::Action(look::ID_PRESET) => self.preset_action(),
@@ -765,6 +770,7 @@ impl App {
             Outcome::Closed => {
                 self.look_form = None;
                 self.look_presets = None;
+                self.listening_sync(false);
                 self.look_held = false;
                 self.look_close_text_menu();
                 self.edit_chip_refresh();
@@ -841,6 +847,13 @@ impl App {
         self.apply_motion();
         self.apply_vis_look();
         self.lyrics_sync(false);
+        // Do not send partial account names while the form is being edited.
+        if self.look_form.is_none()
+            || !self.look.listenbrainz
+            || !self.look.biography && self.panes.listening.playing
+        {
+            self.listening_sync(false);
+        }
         // The strip comes or goes with the seek bar's place, its text read or dropped at once.
         if self.skin.seek != old.seek {
             self.read_np(host::pb_state().playing);

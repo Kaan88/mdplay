@@ -862,3 +862,20 @@ fn presets_larger_than_four_kib_keep_their_settings() {
     text.push_str(&"\n".repeat(5000));
     assert!(Look::preset_from_text(&text, &Look::default()).is_some());
 }
+
+#[test]
+fn listening_consent_and_name_never_travel_with_looks() {
+    let off = Look::default();
+    assert!(!off.listenbrainz && !off.biography && off.listen_user.is_empty());
+    let mut on = off.clone();
+    on.set(ID_LISTEN, &Value::Bool(true));
+    on.set(ID_BIO, &Value::Bool(true));
+    on.set(ID_LISTEN_USER, &Value::Text("invented-cloud-17".into()));
+    assert_eq!(Look::parse(&on.to_text()), on);
+    assert_eq!(on.preset_text(), off.preset_text());
+    let imported = Look::preset_from_text(&on.to_text(), &off).unwrap();
+    assert!(!imported.listenbrainz && !imported.biography && imported.listen_user.is_empty());
+    let kept = Look::preset_from_text(&off.preset_text(), &on).unwrap();
+    assert!(kept.listenbrainz && kept.biography);
+    assert_eq!(kept.listen_user, on.listen_user);
+}

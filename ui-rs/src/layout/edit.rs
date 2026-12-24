@@ -17,6 +17,7 @@ pub const CATALOG: &[&str] = &[
     "properties",
     "playlists",
     "lyrics",
+    "listenbrainz",
     EMPTY,
 ];
 

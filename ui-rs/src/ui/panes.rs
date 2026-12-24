@@ -591,6 +591,7 @@ impl TrackArt {
 /// The panes' state: the covers they draw and the text they show.
 #[derive(Default)]
 pub struct Panes {
+    pub(super) listening: super::listening::Listening,
     pub(super) lyrics: super::lyrics::Lyrics,
     pub(super) gallery: super::gallery::Gallery,
     /// The playing track's cover at the Album art pane's size: that pane's while it shows the
@@ -827,6 +828,7 @@ impl App {
     pub fn set_window_hidden(&mut self, hidden: bool) {
         if self.panes.window_hidden != hidden {
             self.panes.window_hidden = hidden;
+            self.listening_sync(false);
             self.lyrics_sync(false);
         }
     }
@@ -835,6 +837,7 @@ impl App {
     /// an event, a resize, a tab or layout change. A pane that has come into view with its text
     /// unread reads it here. A cover no pane shows is let go (its accent kept).
     pub(super) fn panes_ask(&mut self) {
+        self.listening_sync(false);
         self.lyrics_sync(false);
         let scale = self.scale;
         let playing = self.st.play.playing;

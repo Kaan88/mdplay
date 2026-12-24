@@ -257,6 +257,15 @@ pub fn cstring(s: &str) -> CString {
 impl Col {
     /// The stock column of id `id` (one of [`STOCK_IDS`]), as shipped.
     pub fn stock(id: &str) -> Option<Col> {
+        if id == "rating" {
+            return Some(Col {
+                name: "Rating".into(),
+                script: cstring("[%rating%]"),
+                width: Width::Fixed(100.),
+                shown: false,
+                ..Col::custom(id)
+            });
+        }
         let k = STOCK_IDS.iter().position(|s| *s == id)?;
         let c = &COLUMNS[k];
         let (kind, script) = match c.cell {
@@ -276,6 +285,10 @@ impl Col {
             align: c.align,
             shown: true,
         })
+    }
+
+    pub fn is_rating(&self) -> bool {
+        self.id == "rating" && self.script.to_bytes() == b"[%rating%]" && self.kind == Kind::Text
     }
 
     /// A new column of the owner's: a text column sharing the room left, showing nothing yet.
@@ -417,15 +430,20 @@ pub fn single_field(script: &str) -> Option<String> {
 /// version does not know.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Columns {
-    cols: Vec<Col>,
+    pub(crate) cols: Vec<Col>,
     extra: Vec<(String, String)>,
 }
 
 impl Default for Columns {
-    /// The stock five.
+    /// The stock five and an optional rating.
     fn default() -> Columns {
         Columns {
-            cols: STOCK_IDS.iter().filter_map(|id| Col::stock(id)).collect(),
+            cols: STOCK_IDS
+                .iter()
+                .copied()
+                .chain(["rating"])
+                .filter_map(Col::stock)
+                .collect(),
             extra: Vec::new(),
         }
     }
@@ -518,7 +536,9 @@ impl Columns {
         let pair = |k: &str, v: String| (k.to_string(), v);
         for c in &self.cols {
             pairs.push(pair("column", c.id.clone()));
-            let base = Col::stock(&c.id).unwrap_or_else(|| Col::custom(&c.id));
+            // Spell out Rating as a v1 text column. Older readers then retain
+            // its title, script, width and visibility like any custom column.
+            let base = stored_base(&c.id);
             if c.name != base.name {
                 pairs.push(pair("name", c.name.clone()));
             }
@@ -576,8 +596,7 @@ impl Columns {
                     && out.get(id).is_none()
                     && out.cols.len() < MAX_COLUMNS;
                 if current {
-                    out.cols
-                        .push(Col::stock(id).unwrap_or_else(|| Col::custom(id)));
+                    out.cols.push(stored_base(id));
                 }
                 continue;
             }
@@ -632,6 +651,14 @@ impl Columns {
             out.cols[0].shown = true;
         }
         out
+    }
+}
+
+fn stored_base(id: &str) -> Col {
+    if id == "rating" {
+        Col::custom(id)
+    } else {
+        Col::stock(id).unwrap_or_else(|| Col::custom(id))
     }
 }
 

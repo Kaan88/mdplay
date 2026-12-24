@@ -237,6 +237,9 @@ pub struct Look {
     /// offered through the SDK (D-210).
     pub hosted_panel_style: bool,
     pub lrclib: bool,
+    pub listenbrainz: bool,
+    pub listen_user: String,
+    pub biography: bool,
     pub artwork: [bool; 3],
     pub show_lyrics: bool,
     /// What minimize and close do, the icon, the title's script (D-110, D-113).
@@ -287,6 +290,9 @@ impl Default for Look {
             status: StatusLook::default(),
             hosted_panel_style: true,
             lrclib: false,
+            listenbrainz: false,
+            listen_user: String::new(),
+            biography: false,
             artwork: [false; 3],
             show_lyrics: true,
             window: WindowLook::default(),
@@ -400,6 +406,15 @@ impl Look {
         }
         // A preset must never opt another profile in.
         if !file {
+            if self.listenbrainz {
+                pairs.push(("listenbrainz".into(), "on".into()));
+            }
+            if self.biography {
+                pairs.push(("biography".into(), "on".into()));
+            }
+            if !self.listen_user.is_empty() {
+                pairs.push(("listen-user".into(), self.listen_user.clone()));
+            }
             for (key, on) in ART_KEYS.iter().zip(self.artwork) {
                 if on {
                     pairs.push(((*key).into(), "on".into()))
@@ -511,6 +526,15 @@ impl Look {
                     self.artwork[i] = value == "on"
                 }
             }
+            "listenbrainz" => self.listenbrainz = value == "on",
+            "biography" => self.biography = value == "on",
+            "listen-user" => {
+                self.listen_user = value
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(128)
+                    .collect()
+            }
             "lrclib" => self.lrclib = value == "on",
             "hosted-controls" => match value {
                 "on" => self.hosted_panel_style = true,
@@ -575,6 +599,9 @@ impl Look {
         let tidy = tidy(text);
         appearance::parse(&tidy, NAME)?;
         let mut look = Self::reset_for(current).read_text(&tidy);
+        look.listenbrainz = current.listenbrainz;
+        look.biography = current.biography;
+        look.listen_user.clone_from(&current.listen_user);
         look.lrclib = current.lrclib;
         look.artwork = current.artwork;
         look.show_lyrics = current.show_lyrics;
@@ -587,6 +614,9 @@ impl Look {
             window: current.window.clone(),
             hosted_panel_style: current.hosted_panel_style,
             lrclib: current.lrclib,
+            listenbrainz: current.listenbrainz,
+            listen_user: current.listen_user.clone(),
+            biography: current.biography,
             artwork: current.artwork,
             show_lyrics: current.show_lyrics,
             ..Self::default()
@@ -806,6 +836,11 @@ impl Look {
             (ID_STATUS_FORMAT, Value::Text(t)) => self.status.set_script(t),
             (ID_DEEZER..=ID_AUDIO_DB, Value::Bool(b)) => {
                 self.artwork[(id - ID_DEEZER) as usize] = *b
+            }
+            (ID_LISTEN, Value::Bool(b)) => self.listenbrainz = *b,
+            (ID_BIO, Value::Bool(b)) => self.biography = *b,
+            (ID_LISTEN_USER, Value::Text(s)) => {
+                self.listen_user = s.chars().filter(|c| !c.is_control()).take(128).collect()
             }
             (ID_LRCLIB, Value::Bool(b)) => self.lrclib = *b,
             (ID_HOSTED_PANEL_STYLE, Value::Bool(b)) => self.hosted_panel_style = *b,
@@ -1128,6 +1163,9 @@ pub(crate) const ID_VIS_SPEC_CEILING: u32 = 33;
 const ART_KEYS: [&str; 3] = ["deezer", "musicbrainz", "theaudiodb"];
 pub(crate) const ID_DEEZER: u32 = 162;
 pub(crate) const ID_MUSICBRAINZ: u32 = 163;
+pub(crate) const ID_LISTEN: u32 = 165;
+pub(crate) const ID_LISTEN_USER: u32 = 166;
+pub(crate) const ID_BIO: u32 = 167;
 pub(crate) const ID_AUDIO_DB: u32 = 164;
 pub(crate) const ID_LRCLIB: u32 = 161;
 pub(crate) const ID_HOSTED_PANEL_STYLE: u32 = 160;
@@ -1416,6 +1454,16 @@ pub(crate) fn form_rows(look: &Look) -> Vec<Row> {
         )
         .placeholder("The window title")
         .help("Empty: the window title."),
+        Row::toggle(ID_LISTEN, "ListenBrainz", look.listenbrainz)
+            .help("Public listens and artist stats. Uses MusicBrainz for artist IDs."),
+        Row::text(
+            ID_LISTEN_USER,
+            "ListenBrainz user name",
+            look.listen_user.clone(),
+        )
+        .help("Profile only. No token needed."),
+        Row::toggle(ID_BIO, "Wikipedia biographies", look.biography)
+            .help("Use artist links from MusicBrainz and Wikidata in Playing."),
         Row::toggle(ID_LRCLIB, "Look up lyrics online (LRCLIB)", look.lrclib)
             .help("Send artist, title, album and duration when local lyrics are missing."),
         Row::toggle(ID_DEEZER, "Artwork from Deezer", look.artwork[0])

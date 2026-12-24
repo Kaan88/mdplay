@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 363] = [
+const NAMES: [&str; 415] = [
     "lyrics-synced",
     "lyrics-synced-light-150",
     "lyrics-plain",
@@ -374,6 +374,58 @@ const NAMES: [&str; 363] = [
     "tip-status",
     "seek-tip",
     "playlist-single-tab",
+    "listening-off",
+    "listening-off-light-150",
+    "listening-missing-user",
+    "listening-missing-user-light-150",
+    "listening-unknown",
+    "listening-unknown-light-150",
+    "listening-offline",
+    "listening-offline-light-150",
+    "listening-empty",
+    "listening-empty-light-150",
+    "listening-loading",
+    "listening-loading-light-150",
+    "listening-recent",
+    "listening-recent-light-150",
+    "listening-artists",
+    "listening-artists-light-150",
+    "listening-albums",
+    "listening-albums-light-150",
+    "listening-tracks",
+    "listening-tracks-light-150",
+    "listening-stopped",
+    "listening-stopped-light-150",
+    "listening-playing",
+    "listening-playing-light-150",
+    "listening-biography",
+    "listening-biography-light-150",
+    "listening-unlove",
+    "listening-unlove-light-150",
+    "listening-no-link",
+    "listening-no-link-light-150",
+    "listening-unavailable",
+    "listening-unavailable-light-150",
+    "listening-missing-artist",
+    "listening-missing-artist-light-150",
+    "listening-switches",
+    "listening-switches-light-150",
+    "listening-ratings",
+    "listening-ratings-light-150",
+    "listening-columns",
+    "listening-columns-light-150",
+    "listening-format",
+    "listening-format-light-150",
+    "listening-bad-title",
+    "listening-bad-title-light-150",
+    "listening-bad-display",
+    "listening-bad-display-light-150",
+    "listening-bad-sort",
+    "listening-bad-sort-light-150",
+    "listening-bad-width",
+    "listening-bad-width-light-150",
+    "listening-too-many",
+    "listening-too-many-light-150",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -5322,6 +5374,7 @@ fn render_every_shot() {
     // The menus', tips' and focus ring's states (D-063 to D-065), in a function of their own: the
     // runner's frame is large enough already.
     menu_and_tip_shots(&mut shot);
+    listening_shots(&mut shot);
 
     // The names above and the list tests/shots.ps1 checks agree.
     let names: Vec<&str> = frames.iter().map(|f| f.0).collect();
@@ -5417,5 +5470,114 @@ fn shots_measure_look_open_and_navigation() {
             (navigate[9] + navigate[10]) / 2.0,
             navigate[19]
         );
+    }
+}
+
+fn listening_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
+    use crate::listening::{EMPTY, OFFLINE, Page, UNKNOWN};
+    for (i, name) in NAMES[363..].iter().enumerate() {
+        let light = i % 2 == 1;
+        let scale = if light { 1.5 } else { 1. };
+        let k = i / 2;
+        host((k != 10).then_some((25., 128., false)));
+        active_playlist(12, &[3], 3, 1);
+        let mut a = new_app((1100. * scale) as u32, (700. * scale) as u32, scale);
+        if light {
+            set_look(&mut a, |l| {
+                l.base.scheme = mdshared_ui::appearance::Scheme::Light
+            });
+        }
+        match k {
+            17 => {
+                set_look(&mut a, |l| {
+                    l.listenbrainz = true;
+                    l.biography = true;
+                    l.listen_user = "invented-listener".into();
+                });
+                a.open_look();
+                a.paint();
+                a.select_look_page(5);
+                a.paint();
+                assert!(a.look_form.as_mut().unwrap().focus_row(crate::look::ID_BIO));
+            }
+            18 => {
+                fake::with(|h| {
+                    h.extensions = 1;
+                    h.pl_cols.insert(
+                        "[%rating%]".into(),
+                        (0..12).map(|i| (i % 6).to_string()).collect(),
+                    );
+                });
+                a.columns.get_mut("rating").unwrap().shown = true;
+                a.playlist.set_columns(a.columns.shown());
+                a.reload_playlist();
+            }
+            19.. => a.column_fixture(k - 19),
+            _ => {
+                let mut tree = a.lay.clone();
+                assert!(tree.replace("playlist", "listenbrainz"));
+                a.set_layout(tree);
+                let state = &mut a.panes.listening;
+                state.playing = k >= 10;
+                state.page = match k {
+                    0 => Page::note("ListenBrainz is off · Enable in Look > Advanced"),
+                    1 => Page::note("Enter a user name in Look > Advanced"),
+                    2 => Page::note(UNKNOWN),
+                    3 => Page::note(OFFLINE),
+                    4 => Page::note(EMPTY),
+                    5 => Page::note("Loading…"),
+                    6..=9 => {
+                        state.category = k - 6;
+                        state.period = k - 6;
+                        Page {
+                            title: "invented-listener   ·   128 listens".into(),
+                            rows: [
+                                "Signal Paper  ·  North",
+                                "28   Signal Paper",
+                                "11   Signal Paper  ·  A folded map",
+                                "6   Signal Paper  ·  North",
+                            ][k - 6]
+                                .lines()
+                                .map(String::from)
+                                .collect(),
+                            ..Page::default()
+                        }
+                    }
+                    10 => Page::note("Nothing playing"),
+                    16 => Page::note("No playing artist"),
+                    _ => {
+                        state.love = (k != 11).then_some(k == 13);
+                        let mut page = Page {
+                            title: "Signal Paper".into(),
+                            rows: [
+                                "North",
+                                "A folded map",
+                                "Top tracks",
+                                "North   ·   128 listens",
+                                "West   ·   98 listens",
+                                "Top albums",
+                                "A folded map   ·   300 listens",
+                            ]
+                            .map(String::from)
+                            .into(),
+                            ..Page::default()
+                        };
+                        match k {
+                            12 | 13 => {
+                                page.link =
+                                    Some("https://en.wikipedia.org/wiki/Signal_Paper".into());
+                                page.bio="Signal Paper is an invented trio. Their first album, A folded map, was recorded in a disused observatory. Each track takes its name from a point on the compass.".into();
+                            }
+                            14 => page.bio = "No linked biography".into(),
+                            15 => page.bio = "Biography unavailable".into(),
+                            _ => {}
+                        }
+                        page
+                    }
+                };
+            }
+        }
+        frames_for(&mut a, 350);
+        shot(name, &mut a);
     }
 }

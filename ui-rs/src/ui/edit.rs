@@ -45,6 +45,7 @@ pub const CMD_BACKDROP: u32 = 0x17;
 pub const CMD_GROUP: u32 = 0x40;
 /// The playlist's "Hide tabs with one playlist" (D-132).
 pub const CMD_SINGLE_TAB: u32 = 0x130;
+pub const CMD_COLUMNS: u32 = 0x18;
 pub const KIND_REPLACE: u32 = 1;
 pub const KIND_LEFT: u32 = 2;
 pub const KIND_RIGHT: u32 = 3;
@@ -387,6 +388,7 @@ impl App {
                 }
             }
             // The view's choice too (D-132).
+            CMD_COLUMNS => self.open_columns(None),
             CMD_SINGLE_TAB => self.set_hide_single_tab(!self.playlists.hides_single()),
             CMD_RESET => self.ask_reset(),
             CMD_DONE => self.leave_edit(),
@@ -609,6 +611,9 @@ impl App {
         if element == playlist::ELEMENT {
             let group = grouping_menu(self.playlist.grouping(), CMD_GROUP);
             nodes.insert(9, sub("Group by", group, true, true));
+            if Self::COLUMN_EDITOR {
+                nodes.insert(10, cmd("Edit columns…", "", true, CMD_COLUMNS, false));
+            }
             nodes.insert(
                 10,
                 MenuNode {

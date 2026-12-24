@@ -75,7 +75,7 @@ void mdp_host_http_cancel(const void* token) { MDP_TRY
     http.cancel(token);
 MDP_CATCH_VOID
 }
-int32_t mdp_host_http_get(const void* token, const char* url, const char* agent, uint8_t* data, int32_t cap) {
+int32_t mdp_host_http_get(const void* token, const char* url, const char* agent, uint8_t* data, int32_t cap, int32_t* status_rate) {
     // Network errors may contain the URL. Do not log them.
     try {
         http_scope scope;
@@ -85,7 +85,27 @@ int32_t mdp_host_http_get(const void* token, const char* url, const char* agent,
         auto request = http_client::get()->create_request("GET");
         request->add_header("User-Agent", agent);
         scope.abort.check();
-        auto stream = request->run(url, scope.abort);
+        auto stream = status_rate ? request->run_ex(url, scope.abort) : request->run(url, scope.abort);
+        if (status_rate) {
+            http_reply::ptr reply;
+            if (!stream->service_query_t(reply)) return -1;
+            pfc::string8 status;
+            reply->get_status(status);
+            const auto code = strtol(status.c_str(), nullptr, 10);
+            if (code < 100 || code > 599) return -1;
+            status_rate[0] = static_cast<int32_t>(code);
+            int slot = 1;
+            for (const char* name : {"X-RateLimit-Remaining", "X-RateLimit-Reset-In", "Retry-After"}) {
+                pfc::string8 text;
+                if (reply->get_http_header(name, text)) {
+                    char* end = nullptr;
+                    const auto n = strtol(text.c_str(), &end, 10);
+                    if (end != text.c_str() && n >= 0) status_rate[slot] = static_cast<int32_t>(n);
+                }
+                ++slot;
+            }
+            if (code < 200 || code >= 300) return 0;
+        }
         size_t used = 0;
         while (used < size_t(cap)) {
             scope.abort.check();
@@ -1447,6 +1467,49 @@ static int32_t ctx_keep(service_ptr_t<contextmenu_manager> m, std::chrono::stead
 	*gen = g_ctx_gen;
 	return (int32_t)g_ctx_rows.size();
 }
+int32_t mdp_host_tf_valid(const char* script) { MDP_TRY
+    return script && *script && tf_cached(script).is_valid() ? 1 : 0;
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_extensions(void) { MDP_TRY
+    int32_t result = 0;
+    for (auto entry : componentversion::enumerate()) {
+        pfc::string8 file;
+        entry->get_file_name(file);
+        if (!_stricmp(file.c_str(), "foo_playcount.dll")) result |= 1;
+        if (!_stricmp(file.c_str(), "foo_scrobbler.dll")) result |= 2;
+    }
+    return result;
+MDP_CATCH(0)
+}
+
+int32_t mdp_host_track_command(int32_t row, int32_t command) { MDP_TRY
+    if (command < 0 || command > 7 || !(mdp_host_extensions() & (command < 6 ? 1 : 2))) return 0;
+    metadb_handle_ptr item;
+    if (command < 6) {
+        if (row < 0 || !has_active_playlist()) return 0;
+        auto pm = playlist_manager::get();
+        if (size_t(row) >= pm->activeplaylist_get_item_count() ||
+            !pm->activeplaylist_get_item_handle(item, size_t(row))) return 0;
+    } else if (!playback_control::get()->get_now_playing(item)) return 0;
+    if (!item.is_valid()) return 0;
+    metadb_handle_list items;
+    items.add_item(item);
+    auto m = contextmenu_manager::g_create();
+    m->init_context_ex(items, contextmenu_manager::flag_view_full,
+        command < 6 ? contextmenu_item::caller_playlist : contextmenu_item::caller_now_playing);
+    std::vector<ctx_row> rows;
+    if (ctx_flatten(m->get_root(), 0, rows)) return 0;
+    const auto id = track_command_id(rows, command);
+    if (id < 0) return 0;
+    auto* node = m->find_by_id(unsigned(id));
+    if (!node || int(node->get_type()) != k_sdk_command) return 0;
+    node->execute();
+    return 1;
+MDP_CATCH(0)
+}
+
 int32_t mdp_host_ctx_build(int32_t view, uint32_t* gen) { MDP_TRY
 	if (!gen) return -1;
 	*gen = 0;

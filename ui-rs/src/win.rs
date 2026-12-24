@@ -1130,6 +1130,35 @@ fn run_actions() {
                         with_app(|a| a.edit_done(kind, answer));
                     }
                 }
+                Action::TrackCommand(row, cmd) => {
+                    if host::track_command(row, cmd) {
+                        with_app(|a| {
+                            a.event(
+                                if cmd < 6 {
+                                    host::EV_PLAYLIST
+                                } else {
+                                    host::EV_TRACK_INFO
+                                },
+                                host::EV_PLAYLIST_INFO,
+                            )
+                        });
+                    }
+                }
+                Action::Article(url) => {
+                    if crate::network::allowed(&url, &["wikipedia.org"]) {
+                        let path: Vec<_> = url.encode_utf16().chain([0]).collect();
+                        unsafe {
+                            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                                HWND_MAIN.get() as HWND,
+                                std::ptr::null(),
+                                path.as_ptr(),
+                                std::ptr::null(),
+                                std::ptr::null(),
+                                SW_SHOWNORMAL,
+                            );
+                        }
+                    }
+                }
                 Action::PlFieldCommit(value) => {
                     let answer = host::pl_field_commit(&value);
                     with_app(|a| a.tag_write_done(answer));

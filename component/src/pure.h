@@ -219,6 +219,29 @@ struct ctx_row {
     std::string label;
 };
 
+// Match an entire enabled menu path, never a caption in some other submenu.
+inline int32_t track_command_id(const std::vector<ctx_row>& rows, int32_t command) {
+    if (command < 0 || command > 7) return -1;
+    const char* names[] = {"<not set>", "1", "2", "3", "4", "5", "Love", "Unlove"};
+    const bool rating = command < 6;
+    bool root = false, group = false;
+    int32_t id = -1;
+    for (const auto& row : rows) {
+        const bool enabled = !(row.flags & k_ctx_disabled);
+        if (row.depth == 0) {
+            root = enabled && row.kind == k_ctx_popup && row.label == (rating ? "Playback Statistics" : "Scrobbler");
+            group = false;
+        } else if (rating && row.depth == 1) {
+            group = enabled && row.kind == k_ctx_popup && row.label == "Rating";
+        } else if (root && (!rating || group) && row.depth == (rating ? 2 : 1) &&
+                   row.kind == k_ctx_command && enabled && row.label == names[command]) {
+            if (id >= 0) return -1;
+            id = row.id;
+        }
+    }
+    return id;
+}
+
 // mdp_ctx_flag bits from the SDK's display flags: checked (a radio bit implies checked, as the SDK
 // documents it is set together with the checked bit), and disabled for either disabled or grayed.
 inline uint32_t ctx_flags(unsigned sdk) {

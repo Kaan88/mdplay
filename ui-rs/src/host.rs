@@ -17,7 +17,11 @@ unsafe extern "C" {
         agent: *const c_char,
         data: *mut u8,
         cap: i32,
+        status_rate: *mut i32,
     ) -> i32;
+    fn mdp_host_tf_valid(script: *const c_char) -> i32;
+    fn mdp_host_extensions() -> i32;
+    fn mdp_host_track_command(row: i32, command: i32) -> i32;
     fn mdp_host_http_cancel(token: *const c_void);
     fn mdp_host_offsets_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_offsets_set(value: *const c_char);
@@ -784,7 +788,25 @@ pub fn cancel_http(live: &AtomicBool) {
     live.store(false, Ordering::Release);
     unsafe { mdp_host_http_cancel(std::ptr::from_ref(live).cast()) }
 }
+pub fn extensions() -> i32 {
+    unsafe { mdp_host_extensions() }
+}
+pub fn tf_valid(script: &CStr) -> bool {
+    unsafe { mdp_host_tf_valid(script.as_ptr()) != 0 }
+}
+pub fn track_command(row: i32, command: i32) -> bool {
+    unsafe { mdp_host_track_command(row, command) != 0 }
+}
+
 pub fn http_get(live: &AtomicBool, url: &str, limit: usize) -> Option<Vec<u8>> {
+    http_reply(live, url, limit, None)
+}
+pub fn http_reply(
+    live: &AtomicBool,
+    url: &str,
+    limit: usize,
+    meta: Option<&mut [i32; 4]>,
+) -> Option<Vec<u8>> {
     if !(url.starts_with("https://") || cfg!(test) && url.starts_with("http://127.0.0.1:"))
         || !live.load(Ordering::Acquire)
     {
@@ -804,6 +826,7 @@ pub fn http_get(live: &AtomicBool, url: &str, limit: usize) -> Option<Vec<u8>> {
             agent.as_ptr(),
             data.as_mut_ptr(),
             limit.try_into().ok()?,
+            meta.map_or(std::ptr::null_mut(), |m| m.as_mut_ptr()),
         )
     };
     data.truncate(n.try_into().ok()?);
@@ -1943,6 +1966,7 @@ pub mod fake {
 
     #[derive(Default)]
     pub struct Host {
+        pub extensions: i32,
         /// Bits as `mdp_host_pb_state`: 1 playing, 2 paused, 4 seekable.
         pub state: i32,
         pub position: f64,
@@ -2344,12 +2368,29 @@ pub mod fake {
         1
     }
     pub unsafe fn mdp_host_http_cancel(_: *const std::ffi::c_void) {}
+    pub unsafe fn mdp_host_tf_valid(script: *const c_char) -> i32 {
+        let s = unsafe { std::ffi::CStr::from_ptr(script) }.to_string_lossy();
+        i32::from(!s.is_empty() && !s.contains("$invalid("))
+    }
+    pub unsafe fn mdp_host_extensions() -> i32 {
+        with(|h| h.extensions)
+    }
+    pub unsafe fn mdp_host_track_command(row: i32, command: i32) -> i32 {
+        with(|h| {
+            if h.extensions & (if command < 6 { 1 } else { 2 }) == 0 {
+                return 0;
+            }
+            h.calls.push(format!("track command {row} {command}"));
+            1
+        })
+    }
     pub unsafe fn mdp_host_http_get(
         token: *const std::ffi::c_void,
         url: *const c_char,
         agent: *const c_char,
         data: *mut u8,
         cap: i32,
+        status_rate: *mut i32,
     ) -> i32 {
         use std::io::{Read, Write};
         if unsafe { super::mdp_ui_http_live(token) } == 0 {
@@ -2381,6 +2422,31 @@ pub mod fake {
         let Some(i) = bytes.windows(4).position(|s| s == b"\r\n\r\n") else {
             return -1;
         };
+        if !status_rate.is_null() {
+            let headers = String::from_utf8_lossy(&bytes[..i]);
+            let mut m = [-1; 4];
+            m[0] = headers
+                .split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(-1);
+            for line in headers.lines() {
+                if let Some((key, value)) = line.split_once(':')
+                    && let Some(k) = [
+                        "x-ratelimit-remaining",
+                        "x-ratelimit-reset-in",
+                        "retry-after",
+                    ]
+                    .iter()
+                    .position(|s| key.eq_ignore_ascii_case(s))
+                {
+                    m[k + 1] = value.trim().parse().unwrap_or(-1);
+                }
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(m.as_ptr(), status_rate, 4);
+            }
+        }
         let body = &bytes[i + 4..];
         if body.len() > cap as usize {
             return -1;

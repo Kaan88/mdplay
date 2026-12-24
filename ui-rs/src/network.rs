@@ -17,6 +17,16 @@ impl Rate {
         Self(Mutex::new(None))
     }
     pub fn get(&self, live: &AtomicBool, url: &str, cap: usize, ms: u64) -> Option<Vec<u8>> {
+        self.fetch(live, url, cap, ms, None)
+    }
+    pub fn fetch(
+        &self,
+        live: &AtomicBool,
+        url: &str,
+        cap: usize,
+        ms: u64,
+        mut meta: Option<&mut [i32; 4]>,
+    ) -> Option<Vec<u8>> {
         // Pace from completion, so a wait for an HTTP slot cannot bunch requests.
         let mut next = self.0.lock().ok()?;
         while let Some(at) = *next {
@@ -32,10 +42,25 @@ impl Rate {
         if !live.load(Ordering::Acquire) {
             return None;
         }
-        let data = host::http_get(live, url, cap);
-        *next = Some(Instant::now() + Duration::from_millis(ms));
+        let data = match meta.as_deref_mut() {
+            Some(m) => host::http_reply(live, url, cap, Some(m)),
+            None => host::http_get(live, url, cap),
+        };
+        let pause = meta.map_or(ms, |m| rate_delay(ms, *m));
+        *next = Some(Instant::now() + Duration::from_millis(pause));
         data
     }
+}
+
+// ListenBrainz asks for both a one-per-second floor and server window
+// handling. A missing reset on a throttle gets a conservative minute.
+pub fn rate_delay(ms: u64, [status, left, reset, retry]: [i32; 4]) -> u64 {
+    let window = if left == 0 || status == 429 {
+        if reset > 0 { reset } else { 60 }
+    } else {
+        0
+    };
+    ms.max(1000 * window.max(retry).max(0) as u64)
 }
 
 // Accept only unambiguous DNS authorities. No userinfo, ports, escapes,
