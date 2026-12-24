@@ -5630,3 +5630,14 @@ SDK. Redirects followed inside the host remain outside this check.
 
 Use FNV-1a over length-prefixed bytes for stable profile and cache keys. There is no
 released offset format to migrate. Revisit the cache and memory bounds after measurements.
+
+## D-280. Preserve the displayed lyrics and save only the selected front cover
+
+Amends D-272 through D-275. Match the saved Windows spelling after exact lookup.
+Keep unchanged lyrics through information events. Workers publish failures on
+unwind. Remove partial writes and cap temporary directories at 512 managed files.
+Probe the original byte count before allocation. Retry an evicted or failed
+original once. Only the front image captured when opening the menu can be saved.
+Ask for the 1200 px front first. A full set of completed 404s is a one-day miss.
+A busy MusicBrainz response permits one cancellable retry after the server delay
+and rate floor. Hold a repeated failure for five minutes in memory.

@@ -306,3 +306,25 @@ fn only_complete_image_misses_are_remembered() {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[test]
+fn cancelled_candidate_cannot_publish_a_miss() {
+    let root = folder("cancelled-miss");
+    let live = AtomicBool::new(true);
+    lookup_live(
+        Brainz,
+        &album(),
+        &root,
+        &|_, n| {
+            if n == JSON {
+                Some(RELEASE.as_bytes().to_vec())
+            } else {
+                live.store(false, Ordering::Release);
+                Some(Vec::new())
+            }
+        },
+        &live,
+    );
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    fs::remove_dir_all(root).unwrap();
+}

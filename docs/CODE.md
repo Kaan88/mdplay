@@ -230,7 +230,8 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-There are 359 states. The 14 `artwork-*` pictures use an invented landscape.
+There are 361 states. The 16 `artwork-*` pictures include the disabled save command
+on a back cover in both themes.
 Bright, dim, missing lyrics, button hover, menu, replace and switches each have a
 light 150% counterpart. The `lyrics-*` shots include timed and plain text, empty and
 searching panes, both themes, the commands, alternative versions and the Look switch.

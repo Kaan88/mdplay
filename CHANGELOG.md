@@ -23,6 +23,10 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ### Fixed
 
+- Find saved lyrics with Windows filename substitutions and keep the view through
+  unrelated track updates. Save only the chosen front cover. Recover from busy
+  MusicBrainz replies, failed artwork requests and interrupted writes.
+
 - Focus rechecks preserve scrolling and manual lyrics choices. Lookups have independent
   cancellation, stable timing keys and a separate failure message.
 - Show backdrop is no longer greyed, or offered in vain, on a tab that is not in front.

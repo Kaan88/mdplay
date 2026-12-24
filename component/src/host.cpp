@@ -75,7 +75,7 @@ void mdp_host_http_cancel(const void* token) { MDP_TRY
     http.cancel(token);
 MDP_CATCH_VOID
 }
-int32_t mdp_host_http_get(const void* token, const char* url, const char* agent, uint8_t* data, int32_t cap) {
+int32_t mdp_host_http_get(const void* token, const char* url, const char* agent, uint8_t* data, int32_t cap, int32_t* status_rate) {
     // Network errors may contain the URL. Do not log them.
     try {
         http_scope scope;
@@ -85,7 +85,27 @@ int32_t mdp_host_http_get(const void* token, const char* url, const char* agent,
         auto request = http_client::get()->create_request("GET");
         request->add_header("User-Agent", agent);
         scope.abort.check();
-        auto stream = request->run(url, scope.abort);
+        auto stream = status_rate ? request->run_ex(url, scope.abort) : request->run(url, scope.abort);
+        if (status_rate) {
+            http_reply::ptr reply;
+            if (!stream->service_query_t(reply)) return -1;
+            pfc::string8 status;
+            reply->get_status(status);
+            const auto code = strtol(status.c_str(), nullptr, 10);
+            if (code < 100 || code > 599) return -1;
+            status_rate[0] = static_cast<int32_t>(code);
+            int slot = 1;
+            for (const char* name : {"X-RateLimit-Remaining", "X-RateLimit-Reset-In", "Retry-After"}) {
+                pfc::string8 text;
+                if (reply->get_http_header(name, text)) {
+                    char* end = nullptr;
+                    const auto n = strtol(text.c_str(), &end, 10);
+                    if (end != text.c_str() && n >= 0) status_rate[slot] = static_cast<int32_t>(n);
+                }
+                ++slot;
+            }
+            if (code < 200 || code >= 300) return 0;
+        }
         size_t used = 0;
         while (used < size_t(cap)) {
             scope.abort.check();
@@ -1989,11 +2009,15 @@ int32_t mdp_host_original_request(int32_t kind) { MDP_TRY
 MDP_CATCH(0)
 }
 int32_t mdp_host_original_take(int32_t id, uint8_t* data, int32_t cap) { MDP_TRY
-    if (!data || cap <= 0) return -1;
+    const bool probe = !data && cap == 0;
+    if (!probe && (!data || cap <= 0)) return -1;
     art_check_delivery(id);
     const auto it = g_art.results.m.find(id);
     if (it == g_art.results.m.end()) return -1;
     const auto n = it->second.rgba.size();
+    if (probe && it->second.st == art_done_art) return static_cast<int32_t>(n);
+    uint8_t unused = 0;
+    if (probe) data = &unused;
     int32_t w = 0, h = 0;
     const auto code = g_art.results.take(id, data, size_t(cap), &w, &h);
     return code == 1 ? static_cast<int32_t>(n) : code;

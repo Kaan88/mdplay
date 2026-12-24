@@ -11,7 +11,7 @@ use std::{cell::RefCell, path::PathBuf, sync::Arc, time::Duration};
 
 const TOGGLE: u32 = 0x5180;
 const PAUSE: u32 = TOGGLE + 1;
-const NEXT: u32 = TOGGLE + 2;
+pub(super) const NEXT: u32 = TOGGLE + 2;
 const PREV: u32 = TOGGLE + 3;
 const SAVE: u32 = TOGGLE + 4;
 const REPLACE: u32 = TOGGLE + 5;
@@ -36,6 +36,7 @@ impl Frame {
     }
 }
 type Pixels = (Vec<u8>, u32, u32, u64);
+#[derive(Default)]
 struct Decoded {
     bytes: Arc<Vec<u8>>,
     pixels: Option<Pixels>,
@@ -60,7 +61,7 @@ pub(super) struct Gallery {
     pub off: bool,
     pub armed: Armed<()>,
     pub hover: bool,
-    menu: Option<(Arc<Vec<u8>>, PathBuf, bool)>,
+    menu: Option<(Arc<Vec<u8>>, PathBuf, bool, u64)>,
     saving: Option<Work<(u64, PathBuf, bool, bool)>>,
     pub notice: &'static str,
 }
@@ -84,7 +85,7 @@ impl Gallery {
         };
         self.previous = None;
         let bytes = photo.original.clone();
-        let file = self.file.clone();
+        let file = self.file.clone().filter(|_| photo.front);
         self.due = None;
         self.decoding = Work::start(move |_| {
             let pixels = crate::art::artwork(&bytes, 1024);
@@ -171,8 +172,15 @@ impl Gallery {
                 let Some(bytes) = req.take() else { break };
                 self.original = None;
                 if !bytes.is_empty() {
+                    let kind = host::ArtKind::ALL[self.step - 1];
                     self.lookup = Work::start(move |_| {
-                        Photo::new(bytes, "Track", false).into_iter().collect()
+                        Photo::new(bytes, "Track", kind == host::ArtKind::Artist)
+                            .map(|mut photo| {
+                                photo.front = kind == host::ArtKind::Front;
+                                photo
+                            })
+                            .into_iter()
+                            .collect()
                     });
                 }
                 continue;
@@ -249,13 +257,13 @@ impl Gallery {
         }
         self.menu = self.current.as_ref().and_then(|f| {
             let (p, exists) = f.target.clone()?;
-            Some((f.bytes.clone(), p, exists))
+            Some((f.bytes.clone(), p, exists, self.serial))
         });
         let label = "Save to album folder";
         let mut save = cmd(label, false, SAVE, false);
         save.enabled = self.menu.is_some() && self.saving.is_none();
         if save.enabled
-            && let Some((_, p, true)) = &self.menu
+            && let Some((_, p, true, _)) = &self.menu
         {
             let mut replace = cmd(
                 &format!(
@@ -383,14 +391,10 @@ impl App {
             PAUSE => g.paused = !g.paused,
             NEXT | PREV => g.advance(id == PREV),
             SAVE | REPLACE => {
-                if let Some((bytes, path, replace)) = g.menu.take()
+                if let Some((bytes, path, replace, serial)) = g.menu.take()
                     && replace == (id == REPLACE)
-                    && g.current
-                        .as_ref()
-                        .is_some_and(|f| Arc::ptr_eq(&f.bytes, &bytes))
                     && let Some(file) = g.file.clone()
                 {
-                    let serial = g.serial;
                     g.saving = Work::start(move |_| {
                         let saved = artwork::destination(&file, &bytes).as_ref() == Some(&path)
                             && network::write(&path, &bytes, replace).is_ok();
@@ -542,10 +546,16 @@ mod tests {
         a.panes.gallery.nodes();
         a.gallery_command(NEXT);
         a.gallery_command(REPLACE);
-        assert_eq!(std::fs::read(&target).unwrap(), b"old");
-        a.panes.gallery.nodes();
+        assert_eq!(std::fs::read(&target).unwrap(), fixtures::RGB);
+        assert!(!a.panes.gallery.nodes()[4].enabled);
         a.gallery_command(REPLACE);
-        assert_eq!(std::fs::read(&target).unwrap(), fixtures::WIDE);
+        assert_eq!(std::fs::read(&target).unwrap(), fixtures::RGB);
+        a.gallery_command(PREV);
+        a.panes.gallery.nodes();
+        std::fs::write(&target, b"old").unwrap();
+        a.event(host::EV_NEW_TRACK, 0.);
+        a.gallery_command(REPLACE);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

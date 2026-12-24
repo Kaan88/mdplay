@@ -17,11 +17,74 @@ impl Rate {
         Self(Mutex::new(None))
     }
     pub fn musicbrainz(&self, live: &AtomicBool, url: &str, cap: usize) -> Option<Vec<u8>> {
-        self.get(live, url, cap, 1000)
+        // Keep busy responses separate from persistent negative results.
+        static BUSY: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
+        let key = crate::lyrics::fingerprint(&[url.as_bytes()]);
+        {
+            let mut busy = BUSY.lock().ok()?;
+            busy.retain(|(_, until)| *until > Instant::now());
+            if busy.iter().any(|(k, _)| *k == key) {
+                return None;
+            }
+        }
+        for attempt in 0..2 {
+            let mut info = [-1; 4];
+            let data = self.fetch(live, url, cap, 1000, Some(&mut info))?;
+            if !live.load(Ordering::Acquire) {
+                return None;
+            }
+            match info[0] {
+                200 => return Some(data),
+                503 if attempt == 0 => continue,
+                503 => {
+                    let mut busy = BUSY.lock().ok()?;
+                    if busy.len() >= 128 {
+                        busy.remove(0);
+                    }
+                    busy.push((key, Instant::now() + Duration::from_secs(300)));
+                }
+                _ => {}
+            }
+            break;
+        }
+        None
     }
+
+    // Only a completed 404 may become an empty candidate. A damaged 200
+    // or an interrupted request must leave the candidate eligible for retry.
     pub fn get(&self, live: &AtomicBool, url: &str, cap: usize, ms: u64) -> Option<Vec<u8>> {
+        let mut info = [-1; 4];
+        let bytes = self.fetch(live, url, cap, ms, Some(&mut info))?;
+        if !live.load(Ordering::Acquire) {
+            return None;
+        }
+        match info[0] {
+            200 if !bytes.is_empty() => Some(bytes),
+            404 => Some(Vec::new()),
+            _ => None,
+        }
+    }
+    pub fn fetch(
+        &self,
+        live: &AtomicBool,
+        url: &str,
+        cap: usize,
+        ms: u64,
+        mut meta: Option<&mut [i32; 4]>,
+    ) -> Option<Vec<u8>> {
         // Pace from completion, so a wait for an HTTP slot cannot bunch requests.
-        let mut next = self.0.lock().ok()?;
+        let mut next = loop {
+            if !live.load(Ordering::Acquire) {
+                return None;
+            }
+            match self.0.try_lock() {
+                Ok(slot) => break slot,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+            }
+        };
         while let Some(at) = *next {
             let wait = at.saturating_duration_since(Instant::now());
             if wait.is_zero() {
@@ -35,10 +98,25 @@ impl Rate {
         if !live.load(Ordering::Acquire) {
             return None;
         }
-        let data = host::http_get(live, url, cap);
-        *next = Some(Instant::now() + Duration::from_millis(ms));
+        let data = match meta.as_deref_mut() {
+            Some(m) => host::http_reply(live, url, cap, Some(m)),
+            None => host::http_get(live, url, cap),
+        };
+        let pause = meta.map_or(ms, |m| rate_delay(ms, *m));
+        *next = Some(Instant::now() + Duration::from_millis(pause.min(600_000)));
         data
     }
+}
+
+// ListenBrainz asks for both a one-per-second floor and server window
+// handling. A missing reset on a throttle gets a conservative minute.
+pub fn rate_delay(ms: u64, [status, left, reset, retry]: [i32; 4]) -> u64 {
+    let window = if left == 0 || status == 429 {
+        if reset > 0 { reset } else { 60 }
+    } else {
+        0
+    };
+    ms.max(1000 * window.max(retry).max(0) as u64)
 }
 
 // Accept only unambiguous DNS authorities. No userinfo, ports, escapes,
@@ -82,18 +160,28 @@ fn write_with(
     replace: bool,
     put: impl FnOnce(&mut File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    if !replace {
-        return put(&mut File::create_new(path)?);
+    struct Incomplete<'a>(Option<&'a Path>);
+    impl Drop for Incomplete<'_> {
+        fn drop(&mut self) {
+            if let Some(path) = self.0 {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
     let tmp = path.with_extension(format!("{}.part", std::process::id()));
-    let mut f = File::create_new(&tmp)?;
-    let result = put(&mut f).and_then(|_| f.flush());
+    let dest = if replace { &tmp } else { path };
+    let file = File::create_new(dest)?;
+    let mut guard = Incomplete(Some(dest));
+    // This binding closes before the cleanup guard runs, even on unwind.
+    let mut f = file;
+    put(&mut f)?;
+    f.flush()?;
     drop(f);
-    let result = result.and_then(|_| fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
+    if replace {
+        fs::rename(dest, path)?;
     }
-    result
+    guard.0 = None;
+    Ok(())
 }
 
 pub fn store(path: &Path, bytes: &[u8], budget: u64) -> std::io::Result<()> {
@@ -107,7 +195,8 @@ pub fn store(path: &Path, bytes: &[u8], budget: u64) -> std::io::Result<()> {
     let mut total = bytes.len() as u64;
     for e in fs::read_dir(root)? {
         let e = e?;
-        if !e.file_type()?.is_file()
+        if e.path() == path
+            || !e.file_type()?.is_file()
             || !matches!(
                 e.path().extension().and_then(|v| v.to_str()),
                 Some("art" | "part" | "json")
@@ -120,15 +209,17 @@ pub fn store(path: &Path, bytes: &[u8], budget: u64) -> std::io::Result<()> {
         files.push((m.modified()?, e.path(), m.len()));
     }
     files.sort_unstable();
+    let mut count = files.len();
     for (_, old, len) in files {
-        if total <= budget {
+        if total <= budget && count < 512 {
             break;
         }
         if fs::remove_file(old).is_ok() {
+            count -= 1;
             total = total.saturating_sub(len)
         }
     }
-    if total <= budget {
+    if total <= budget && count < 512 {
         write(path, bytes, true)?
     }
     Ok(())
@@ -137,11 +228,20 @@ pub fn store(path: &Path, bytes: &[u8], budget: u64) -> std::io::Result<()> {
 /// Each generation owns its flag and reply. A notification for a retired
 /// generation can only drain a completed reply from the current one.
 pub struct Work<T> {
-    live: std::sync::Arc<AtomicBool>,
+    pub(crate) live: std::sync::Arc<AtomicBool>,
     reply: std::sync::Arc<Mutex<Option<T>>>,
 }
 impl<T: Send + 'static> Work<T> {
-    pub fn start(run: impl FnOnce(&AtomicBool) -> T + Send + 'static) -> Option<Self> {
+    pub fn start(run: impl FnOnce(&AtomicBool) -> T + Send + 'static) -> Option<Self>
+    where
+        T: Default,
+    {
+        Self::start_or(run, T::default)
+    }
+    pub fn start_or(
+        run: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+        failure: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<Self> {
         use std::sync::Arc;
         let live = Arc::new(AtomicBool::new(true));
         let reply = Arc::new(Mutex::new(None));
@@ -150,7 +250,8 @@ impl<T: Send + 'static> Work<T> {
             reply: reply.clone(),
         };
         host::start_work(move || {
-            let result = run(&live);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&live)))
+                .unwrap_or_else(|_| failure());
             if live.load(Ordering::Acquire)
                 && let Ok(mut slot) = reply.lock()
             {
@@ -197,7 +298,14 @@ mod tests {
             !p.with_extension(format!("{}.part", std::process::id()))
                 .exists()
         );
-        fs::remove_file(p).unwrap();
+        fs::remove_file(&p).unwrap();
+        fs::create_dir(&p).unwrap();
+        assert!(write(&p, b"other", true).is_err());
+        assert!(
+            !p.with_extension(format!("{}.part", std::process::id()))
+                .exists()
+        );
+        fs::remove_dir(p).unwrap();
     }
     #[test]
     fn miss_files_are_counted() {
@@ -249,5 +357,23 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_secs(1));
         worker.join().unwrap();
         assert!(r.musicbrainz(&live, &url, JSON).is_none());
+    }
+
+    #[test]
+    fn cancellation_interrupts_a_service_deadline() {
+        let r = Rate::new();
+        *r.0.lock().unwrap() = Some(Instant::now() + Duration::from_secs(5));
+        let live = std::sync::Arc::new(AtomicBool::new(true));
+        let stop = live.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            stop.store(false, Ordering::Release);
+        });
+        assert!(
+            r.musicbrainz(&live, "http://127.0.0.1:1/cancel", JSON)
+                .is_none()
+        );
+        t.join().unwrap();
+        assert!(crate::host::fake::with(|h| h.agents.is_empty()));
     }
 }

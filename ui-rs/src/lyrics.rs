@@ -317,16 +317,26 @@ impl Index {
         if a.is_empty() || t.is_empty() {
             return None;
         }
+        let find = |index: &Self| {
+            index.find(&a, &t).or_else(|| {
+                let safe = (key(&clean(&track.artist)), key(&clean(&track.title)));
+                if a == safe.0 && t == safe.1 {
+                    None
+                } else {
+                    index.find(&safe.0, &safe.1)
+                }
+            })
+        };
         let modified = fs::metadata(dir).and_then(|m| m.modified()).ok();
         if self.folder == dir
             && modified.is_some()
             && self.modified == modified
-            && let Some(song) = self.find(&a, &t)
+            && let Some(song) = find(self)
         {
             return Some(song);
         }
         self.scan(dir, modified);
-        self.find(&a, &t)
+        find(self)
     }
 }
 fn bounded_read(path: &Path) -> Option<Vec<u8>> {
@@ -376,14 +386,14 @@ impl Sources {
         online::lookup(req, "https://lrclib.net", &online::cache_root(), live)
     }
 }
+fn clean(s: &str) -> String {
+    s.trim()
+        .replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_")
+}
 pub fn destination(dir: &Path, t: &Track, synced: bool) -> Option<PathBuf> {
     if t.artist.trim().is_empty() || t.title.trim().is_empty() {
         return None;
     }
-    let clean = |s: &str| {
-        s.trim()
-            .replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_")
-    };
     let ext = if synced { "lrc" } else { "txt" };
     Some(dir.join(format!("{} - {}.{ext}", clean(&t.artist), clean(&t.title))))
 }

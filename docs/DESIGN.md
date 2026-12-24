@@ -1552,6 +1552,10 @@ ordinary misses. Only the explicit Save command writes the profile's lyrics fold
 A new file uses exclusive creation. Replacing one requires a second menu choice naming
 the destination and writes a temporary file alongside it before renaming.
 
+Look for exact names before trying the same Windows substitutions as Save.
+Track information notifications compare the current identity, lookup tags and
+switch. A worker panic delivers a failure answer to the active generation.
+
 **Artwork.** The `lyrics` slot is labelled Artwork and lyrics. `ui/gallery.rs` takes one
 exact kind at a time through the existing art queue. Internal size zero requests the
 original instead of a thumbnail. Only this pane uses the 1024 px worker decode. The
@@ -1562,11 +1566,15 @@ animator follows the Look policy. Track changes and hiding retire jobs and pictu
 
 `artwork.rs` matches normalized artist and album, keeps online portraits after album
 covers and reads and writes a 200 MiB temporary cache. Positive entries hold the
-original with a checksum. A successful empty result lasts a day. `network.rs` validates
+original with a checksum. Cache directories hold at most 512 managed files each.
+Try CAA front-1200 first. Empty searches and all-404 candidates last a day.
+After a MusicBrainz 503, retry once respecting Retry-After. Suppress a repeated
+503 for five minutes. Probes allocate no original buffer until the exact byte
+count is known. Retry one evicted or failed extraction per kind. `network.rs` validates
 image authorities and serializes each service's requests. The SDK bridge admits two
 GETs across all panes and checks each borrowed live flag under the cancellation lock.
 Saving checks a local playing handle and requires explicit confirmation to replace
-the file for the displayed image. The profile stores switches and overlay visibility
+the file for the front cover captured by the menu. The profile stores switches and overlay visibility
 separately from presets.
 
 **View.** The cover stays bright with lyrics off or missing. With text it is drawn

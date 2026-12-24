@@ -64,6 +64,7 @@ pub struct Photo {
     pub original: Arc<Vec<u8>>,
     pub source: &'static str,
     pub artist: bool,
+    pub front: bool,
     pixels: u64,
     sample: Vec<u8>,
 }
@@ -85,6 +86,7 @@ impl Photo {
             original: Arc::new(bytes),
             source,
             artist,
+            front: !artist,
             pixels,
             sample,
         })
@@ -228,7 +230,7 @@ fn discover(service: Service, a: &Album, fetch: &Fetch<'_>) -> Result<[Vec<Strin
                 }
                 let id = row["id"].as_str().filter(|s| uuid(s)).ok_or(())?;
                 let base = format!("https://coverartarchive.org/release/{id}/front");
-                cover = vec![base.clone(), format!("{base}-1200"), format!("{base}-500")];
+                cover = vec![format!("{base}-1200"), base.clone(), format!("{base}-500")];
                 break;
             }
         }
@@ -276,7 +278,17 @@ fn cached(path: &Path, source: &'static str, artist: bool) -> Option<Option<Phot
     Photo::new(body.to_vec(), source, artist).map(Some)
 }
 
+#[cfg(test)]
 fn lookup(service: Service, album: &Album, root: &Path, fetch: &Fetch<'_>) -> Vec<Photo> {
+    lookup_live(service, album, root, fetch, &AtomicBool::new(true))
+}
+fn lookup_live(
+    service: Service,
+    album: &Album,
+    root: &Path,
+    fetch: &Fetch<'_>,
+    live: &AtomicBool,
+) -> Vec<Photo> {
     let tag = fingerprint(&[
         service.name().as_bytes(),
         key(&album.artist).as_bytes(),
@@ -295,21 +307,27 @@ fn lookup(service: Service, album: &Album, root: &Path, fetch: &Fetch<'_>) -> Ve
             continue;
         };
         let candidates = &choices[usize::from(artist)];
-        if candidates.is_empty() {
-            let _ = network::store(&file, b"miss", BUDGET);
-            continue;
-        }
+        let mut all_missing = true;
         for url in candidates {
-            if service.allows(url)
-                && let Some(data) = fetch(url, art::MAX_BYTES)
-                && let Some(photo) = Photo::new(data, service.name(), artist)
-            {
+            let data = service
+                .allows(url)
+                .then(|| fetch(url, art::MAX_BYTES))
+                .flatten();
+            // The transport reserves an empty vector for a completed HTTP 404.
+            if matches!(&data,Some(bytes) if bytes.is_empty()) {
+                continue;
+            }
+            all_missing = false;
+            if let Some(photo) = data.and_then(|data| Photo::new(data, service.name(), artist)) {
                 let mut bytes = fingerprint(&[&photo.original]).to_le_bytes().to_vec();
                 bytes.extend_from_slice(&photo.original);
                 let _ = network::store(&file, &bytes, BUDGET);
                 found.push(photo);
                 break;
             }
+        }
+        if all_missing && live.load(Ordering::Acquire) {
+            let _ = network::store(&file, b"miss", BUDGET);
         }
     }
     found
@@ -322,11 +340,12 @@ pub fn online(service: Service, album: &Album, live: &AtomicBool) -> Vec<Photo> 
     {
         return vec![];
     }
-    lookup(
+    lookup_live(
         service,
         album,
         &std::env::temp_dir().join("mdplay/artwork"),
         &|url, cap| service.get(live, url, cap),
+        live,
     )
 }
 

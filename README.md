@@ -45,7 +45,7 @@ development projects and excludes app-store distribution.
 
 With multiple pictures the slideshow advances every ten seconds during visible playback.
 Right-click for Pause, Next, Previous and the picture source. Downloads use up to 200 MiB
-in `%TEMP%\mdplay\artwork`. **Save to album folder** writes the current original as
+in `%TEMP%\mdplay\artwork`. **Save to album folder** writes the front cover selected when you opened the menu as
 `cover.jpg` or `cover.png` beside a local track. Confirm the named file to replace it.
 
 | | |
