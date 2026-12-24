@@ -13,6 +13,13 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ### Added
 
+- Add ListenBrainz in Edit layout for public listening history, rankings and the
+  playing artist's most popular music. Online access and linked Wikipedia biographies
+  each require opt-in. Playing can use foo_scrobbler's Love and Unlove commands.
+- Edit playlist columns from the header or layout menu. Add custom title formats,
+  reorder or hide columns, and choose fixed widths or shares of the remaining space.
+  The optional Rating column uses Playback Statistics.
+
 - Artwork and lyrics shares one pane. View full-brightness covers, dim them behind
   lyrics, pause or step through the slideshow and explicitly save the original picture.
   Deezer, MusicBrainz with the Cover Art Archive and TheAudioDB each require opt-in.

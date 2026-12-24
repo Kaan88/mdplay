@@ -242,10 +242,11 @@ Kept as a record of what was dropped, not to be built:
 ### 11. A scrobbler of our own: dropped (D-271.1), foo_scrobbler is used instead
 
 ### 12. 1.3.0: ListenBrainz, ratings, columns
-- [ ] ListenBrainz pane (D-271.2): profile (recent, top artists, albums and tracks, stats) and info on
-      the playing artist, album or track, with the artist's biography from Wikipedia (D-271.3); a love button through foo_scrobbler's commands when it is installed
-- [ ] The rating column of Phase 3, through the Playback Statistics component
-- [ ] A column editor
+- [x] Optional ListenBrainz Profile and Playing, linked Wikipedia biography and
+      foo_scrobbler Love command (D-271.1 to D-271.3, D-278)
+- [x] Optional Rating column through Playback Statistics (D-279)
+- [x] Column editor with draft validation and v1 persistence (D-279)
+- [ ] Check live service results, command paths and state updates in a Windows testbed
 
 ### 13. 1.3.1: what is left
 - [x] F2, grouping, storage, header and drag corrections (D-276 and D-277)

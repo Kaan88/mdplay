@@ -1087,7 +1087,18 @@ Playlist metadata, focus and retryable art failures have separate bits. `sync_wi
 through `deliver_latched`, playlist first, each once; still borrowed, they stay latched for the next
 turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view without its headers.
 
-Column resizing and the stored column editor remain future work.
+Header dragging and the column form share the v1 model (D-180, D-181, D-279).
+The draft owns its widths as text until Apply. It validates the whole model, including
+title and sort expressions via the SDK compiler, and checks a serialization round trip.
+An error selects its column and page. Closing the form drops the draft. Changing a sort
+expression clears the old arrow. A repeated expression may need a fresh row load.
+
+Rating occupies a text cell in the existing batched row call. Paint and hit testing
+divide the same span into five. A release over the armed value queues a command for
+one item. A playlist change, focus loss or capture loss cancels the press. Double
+clicking a rating cannot play a row. The shim enumerates component filenames when
+needed and builds the full context tree only for the explicit command. It checks the
+complete enabled path and rejects ambiguity, truncation or absence.
 
 **Editing** (D-085 to D-088; `ui/pledit.rs`, the shim's `mdp_host_pl_select_mod`, `_remove`,
 `_copy`, `_can_paste`, `_paste`, `_undo`, `_queue`). *Keys:* win.rs sends a key `key_down` first
@@ -1522,6 +1533,28 @@ adds, before Undo, "Album art shows" on that pane and "Album art column" (Hidden
 88, Large 128, radio dots) on the playlist's, after its "Group by" (D-059). Both write the look and
 save it (`pane_command`). A pane hidden from ☰ Panes (D-071) is hidden like one behind another
 tab: its track is marked stale and read when it shows again.
+
+## ListenBrainz
+
+The optional `listenbrainz` element has no default slot. After `MDP_EV_READY`, a
+visible Profile uses the public user's count and either recent listens or one
+ranking and range. Playing uses the tagged ID or a unique exact artist match and
+reads the popularity of recordings and release groups. A separate opt-in allows
+a linked English Wikipedia introduction. User names stay local to the profile
+settings and go to ListenBrainz only for Profile. A Look in progress defers requests.
+
+`ui/listening.rs` owns the active request and scroll position. Visibility, tab,
+view and track changes retire obsolete work. A worker posts the existing completion
+event. No timer polls the service. Refresh bypasses reads from the temporary cache.
+`listening.rs` bounds JSON at 1 MiB and uses the shared admission gate. MusicBrainz
+requests share the artwork clock. The HTTP shim's optional four integers report
+status, remaining requests, reset delay and Retry-After. A long wait leaves the
+deadline in place and returns unavailable. Normal replies last 15 minutes, explicit
+misses one day, with an 8 MiB limit under `%TEMP%\mdplay\listenbrainz`.
+
+The article button checks the HTTPS English Wikipedia article address on release
+and again before ShellExecute. Love and Unlove use the same single-handle command
+path as Rating, with the playing item in place of a playlist row.
 
 ## Lyrics
 

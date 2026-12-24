@@ -5657,3 +5657,35 @@ synchronous insertion of precisely the captured items into the original playlist
 during Drop. Shift the original indices across the insertion and verify all handles,
 GUID and locks again before removal. Invalidate on any other structural edit.
 If a callback cannot borrow the app, remember capture loss and marker removal separately.
+
+## D-278. Read public listening data and only linked biographies
+
+Implements D-270 and D-271.1 to D-271.3. Leave both switches off and the pane
+out of the default layout. Keep consent and user name in the profile. Use the
+[public API](https://listenbrainz.readthedocs.io/en/latest/users/api/index.html)
+for listen count, recent listens, rankings and artist popularity. Omit authorized
+metadata lookup, private data and writes. Leave scrobbling to foo_scrobbler.
+Pace requests at least one second apart and honour server windows. Share the
+MusicBrainz rate limit across panes. Cap temporary replies at 8 MiB.
+
+Prefer the tagged artist ID. Otherwise require a single exact name in a complete
+MusicBrainz result. Follow a Wikidata sitelink or direct English Wikipedia link.
+Never search Wikipedia by name. Show a plain excerpt, identify Wikipedia
+contributors, state and give the address of [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+and open the source only on click. Link sample counts were 19 checked, 14 full
+chains confirmed and 5 unresolved. All 19 had reverse links and English sitelinks.
+
+## D-279. Delegate ratings and Love, edit columns as a draft
+
+Extends D-017, D-058 and D-180 to D-189. Require the installed component and one
+enabled English path in its context menu. Use Scrobbler/Love or Scrobbler/Unlove
+on the playing handle, and Playback Statistics/Rating with 1 through 5 or
+`<not set>` on the clicked handle. Missing, translated, disabled or ambiguous
+commands do nothing. Read `%lfm_love%` and `%rating%` from foobar2000. Store
+neither. Rating uses the existing per-row script batch.
+
+Keep the five visible defaults. Write hidden Rating with explicit v1 fields so
+an older reader treats it as a text column. Existing lists load as stored. Offer
+Rating in a draft if its ID and a slot are free. Reuse the Look form input path,
+whole text fields and the SDK compiler. Validate the 32-column, 16-visible-text
+and 64 KiB bounds before changing the playlist. Cancel discards the entire draft.

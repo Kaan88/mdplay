@@ -16,6 +16,12 @@ oversized views are protected. Preset files allow 16 KiB. The tray shares a one-
 budget. The current tap ring can accept a larger format at the spill limit. WebDAV
 and remote archive transports are excluded from local art lookup.
 
+D-278 and D-279 add an optional ListenBrainz pane, public Profile and Playing
+views, linked biographies and a column editor. ListenBrainz and Wikipedia are off
+by default. The profile keeps the name and both choices. Love requires foo_scrobbler.
+The hidden Rating column requires Playback Statistics for changes. The header and
+layout menus open the same column draft. Apply validates scripts and saves v1 text.
+
 ## Interface
 
 - Look has six category pages with a headed scroll below 700 logical px. Its Theme page applies
@@ -99,8 +105,8 @@ and remote archive transports are excluded from local art lookup.
 ## Verification and budgets
 
 The historical Lyrics measurements in CODE.md predate the combined pane.
-The current checks include loopback sources, a native HTTP gate test and 363 shots.
-The latest artwork changes have no local Windows, performance or Wine measurements.
+The current checks include loopback sources, a native HTTP gate test and 421 shots.
+The current changes have no manual Windows, performance or Wine results.
 
 Idle CPU, memory, first-frame samples and earlier fade, Preferences, tap and startup comparisons are
 in [CODE.md](CODE.md). D-166 and D-170 document the visualizer memory exceptions. The seek ordering
@@ -136,5 +142,6 @@ WebView2, dragging between programs, memory and idle CPU.
   open.
 - Check the returned effect for mdplay's object in Default UI and for Explorer on Shift-move. Also
   check actual OLE cursor feedback, handback and Escape.
-- A column editor is still open.
-  Locked playlists and native playlist dialogs retain the gaps in D-080 to D-088.
+- Check public service replies, linked biographies and smaller pane widths.
+  Verify command paths, love flags and rating updates with the real components.
+- Locked playlists and native playlist dialogs retain the gaps in D-080 to D-088.

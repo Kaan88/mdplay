@@ -29,6 +29,40 @@ so you can always switch back.
   `Artist - Title.lrc` or `.txt` files in the `lyrics` folder of the foobar2000 profile.
   The pane checks that folder first, then the track's synced and plain lyrics tags.
 
+### Listening history and biographies
+
+Add **ListenBrainz** in Edit layout. In **Look > Advanced**, turn on ListenBrainz
+and enter a public user name for **Profile**. Click **Recent** to cycle through
+artists, albums and tracks, and click the period to change the time range. **Refresh**
+bypasses the cache. mdplay asks for no token and submits no listens.
+
+**Playing** shows the artist's popular recordings and albums. It uses a tagged
+MusicBrainz artist ID or sends the artist name to MusicBrainz for an exact match.
+Enable **Wikipedia biographies** separately to follow the artist's link through
+Wikidata to English Wikipedia. The button opens the source article. Excerpts by
+Wikipedia contributors are under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+With [foo_scrobbler](https://www.foobar2000.org/components/view/foo_scrobbler)
+installed, **Love** and **Unlove** use that component's account and commands.
+
+Both switches start off. The profile keeps them and the user name out of exported
+looks. Public replies may include listening history and use up to 8 MiB in
+`%TEMP%\mdplay\listenbrainz`. You can delete this cache while the player is closed.
+
+### Playlist columns
+
+Right-click the playlist header or the playlist in Edit layout and choose **Edit columns…**.
+Select a column to show, hide or move it. Choose **Add** for a custom column, then
+enter a title and a foobar2000 display script on **Format**. The optional sort script
+overrides the display script for sorting. **Apply** saves the draft. **Cancel** or
+closing the form discards it, including any reset.
+
+To rate tracks, install [Playback Statistics](https://www.foobar2000.org/components/view/foo_playcount)
+and show **Rating**. Click one of the five dots to set that row's rating. Click the
+current rating again to clear it. The component owns the rating. Both rating and
+Love require the corresponding English context commands to be available.
+
+### Artwork and lyrics
+
 Online lookup is **off by default**. Turn on **Look > Advanced > Look up lyrics online (LRCLIB)**
 to send artist, title, album and duration to [LRCLIB](https://lrclib.net/) when local lyrics
 are missing. Right-click the pane to search for another version, switch to plain text, adjust

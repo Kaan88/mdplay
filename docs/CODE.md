@@ -85,6 +85,14 @@ tests and `cargo test --release gallery` for pane and deadline tests. The servic
 route requests to a loopback server. The native admission and cancel checks live in
 `component/src/pure_test.cpp`. The lists below cover the main files.
 
+`cargo test --release listening` covers the profile, artist and biography workers,
+loopback HTTP, cancellation and consent. `ui/listening.rs` handles the pane and
+`listening.rs` handles the replies. Use `cargo test --release columnedit` for the
+form and `cargo test --release rating` for row input and persistence. The fake in
+`host.rs` supplies the extension bits, compiler and action recorder. The SDK-free
+shim tests exercise full command paths. Manually check installed and missing
+components, English menu paths and actual field updates in a Windows testbed.
+
 `ui-rs/src/ui/tests.rs` covers the volume curve and its wheel, seek math and
 drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag` (a cancelled
 drag keeps and saves what it moved to), status override and title, layout at several sizes and at
@@ -230,7 +238,13 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-There are 363 states. `playlist-tag-clear` and its light 150% counterpart show the
+There are 421 states. The 58 `listening-*` shots pair normal and light 150%
+renderings. They cover disabled, missing user, unknown, offline, empty and loading
+notes, Profile rankings and recent listens, Playing with and without biographies,
+Love and Unlove, settings, all six rating values, both editor pages and validation
+errors. They use invented content and no live requests.
+
+`playlist-tag-clear` and its light 150% counterpart show the
 confirmation before clearing mixed values. `playlist-view-limit` and
 `look-dialog-preset-limit` show the two size warnings.
 The SDK-free checks exercise a format increase with under one packet left below the
