@@ -317,16 +317,26 @@ impl Index {
         if a.is_empty() || t.is_empty() {
             return None;
         }
+        let find = |index: &Self| {
+            index.find(&a, &t).or_else(|| {
+                let safe = (key(&clean(&track.artist)), key(&clean(&track.title)));
+                if a == safe.0 && t == safe.1 {
+                    None
+                } else {
+                    index.find(&safe.0, &safe.1)
+                }
+            })
+        };
         let modified = fs::metadata(dir).and_then(|m| m.modified()).ok();
         if self.folder == dir
             && modified.is_some()
             && self.modified == modified
-            && let Some(song) = self.find(&a, &t)
+            && let Some(song) = find(self)
         {
             return Some(song);
         }
         self.scan(dir, modified);
-        self.find(&a, &t)
+        find(self)
     }
 }
 fn bounded_read(path: &Path) -> Option<Vec<u8>> {
@@ -376,14 +386,14 @@ impl Sources {
         online::lookup(req, "https://lrclib.net", &online::cache_root(), live)
     }
 }
+fn clean(s: &str) -> String {
+    s.trim()
+        .replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_")
+}
 pub fn destination(dir: &Path, t: &Track, synced: bool) -> Option<PathBuf> {
     if t.artist.trim().is_empty() || t.title.trim().is_empty() {
         return None;
     }
-    let clean = |s: &str| {
-        s.trim()
-            .replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_")
-    };
     let ext = if synced { "lrc" } else { "txt" };
     Some(dir.join(format!("{} - {}.{ext}", clean(&t.artist), clean(&t.title))))
 }
@@ -518,5 +528,27 @@ mod tests {
         track.title = "Ra".into();
         assert!(index.local(&root, &track).is_none());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saved_windows_names_load_in_a_fresh_index() {
+        let dir = std::env::temp_dir().join(format!("mdplay-safe-name-{}", std::process::id()));
+        let req = Request {
+            dir: Some(dir.clone()),
+            track: Track {
+                artist: "AC/DC".into(),
+                title: "Why?".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!req.online);
+        let p = destination(&dir, &req.track, true).unwrap();
+        save(&p, "[00:01]invented", false).unwrap();
+        let answer = Sources::default()
+            .load(&req, &AtomicBool::new(true))
+            .unwrap();
+        assert_eq!(answer[0].song.local.as_ref(), Some(&p));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

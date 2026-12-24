@@ -2060,11 +2060,15 @@ int32_t mdp_host_original_request(int32_t kind) { MDP_TRY
 MDP_CATCH(0)
 }
 int32_t mdp_host_original_take(int32_t id, uint8_t* data, int32_t cap) { MDP_TRY
-    if (!data || cap <= 0) return -1;
+    const bool probe = !data && cap == 0;
+    if (!probe && (!data || cap <= 0)) return -1;
     art_check_delivery(id);
     const auto it = g_art.results.m.find(id);
     if (it == g_art.results.m.end()) return -1;
     const auto n = it->second.rgba.size();
+    if (probe && it->second.st == art_done_art) return static_cast<int32_t>(n);
+    uint8_t unused = 0;
+    if (probe) data = &unused;
     int32_t w = 0, h = 0;
     const auto code = g_art.results.take(id, data, size_t(cap), &w, &h);
     return code == 1 ? static_cast<int32_t>(n) : code;

@@ -4,7 +4,8 @@ The last release is 1.1.0. The optional Artwork and lyrics slot keeps its `lyric
 layout id. Local art, the profile lyrics folder and tags work without online services.
 Look > Advanced has independent opt-ins for LRCLIB, Deezer, MusicBrainz and TheAudioDB.
 The pane remembers overlay visibility. It offers synchronized text, manual choices,
-timing offsets, a slideshow and explicit saves. D-275 awaits owner approval.
+timing offsets, a slideshow and explicit front-cover saves.
+Information changes keep unchanged lyrics. Busy MusicBrainz requests retry once. D-275 awaits owner approval.
 
 The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playlists, library, title
 formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces pin
@@ -105,7 +106,7 @@ layout menus open the same column draft. Apply validates scripts and saves v1 te
 ## Verification and budgets
 
 The historical Lyrics measurements in CODE.md predate the combined pane.
-The current checks include loopback sources, a native HTTP gate test and 421 shots.
+The current checks include loopback sources, a native HTTP gate test and 423 shots.
 The current changes have no manual Windows, performance or Wine results.
 
 Idle CPU, memory, first-frame samples and earlier fade, Preferences, tap and startup comparisons are

@@ -544,6 +544,7 @@ int32_t mdp_host_art_request_track(int32_t which, int32_t size);
 // One exact kind for Artwork. Take returns original byte count, 0 missing,
 // -2 pending, or another negative code for a lost or failed request.
 int32_t mdp_host_original_request(int32_t kind);
+// A null buffer with cap zero consumes only terminal errors and misses. Positive size is retained for copying.
 int32_t mdp_host_original_take(int32_t id, uint8_t* data, int32_t cap);
 void mdp_host_original_cancel(int32_t id);
 int32_t mdp_host_playing_path(char* buf, int32_t cap);

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 421] = [
+const NAMES: [&str; 423] = [
     "lyrics-synced",
     "lyrics-synced-light-150",
     "lyrics-plain",
@@ -36,6 +36,8 @@ const NAMES: [&str; 421] = [
     "artwork-replace-light-150",
     "artwork-switches",
     "artwork-switches-light-150",
+    "artwork-back-menu",
+    "artwork-back-menu-light-150",
     "stopped",
     "playing",
     "seek-drag",
@@ -1798,7 +1800,7 @@ fn render_every_shot() {
     let track = dir.join("harbour.flac");
     std::fs::write(&track, []).unwrap();
     std::fs::write(dir.join("cover.png"), []).unwrap();
-    for (i, name) in NAMES[11..25].iter().enumerate() {
+    for (i, name) in NAMES[11..27].iter().enumerate() {
         let scale = if i % 2 == 1 { 1.5 } else { 1. };
         let state = i / 2;
         host(Some((25., 128., false)));
@@ -1839,7 +1841,11 @@ fn render_every_shot() {
         let r = a.pane_rect("lyrics").unwrap();
         match state {
             3 => hover_at(&mut a, r.right() - 46., r.bottom() - 18.),
-            4 | 5 => {
+            4 | 5 | 7 => {
+                if state == 7 {
+                    a.gallery_command(super::gallery::NEXT);
+                    frames_for(&mut a, 350);
+                }
                 a.open_lyrics_menu(r.x + 22., r.y + 16.);
                 a.paint();
                 frames_for(&mut a, 350);
@@ -5481,7 +5487,7 @@ fn shots_measure_look_open_and_navigation() {
 
 fn listening_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
     use crate::listening::{EMPTY, OFFLINE, Page, UNKNOWN};
-    for (i, name) in NAMES[363..].iter().enumerate() {
+    for (i, name) in NAMES[365..].iter().enumerate() {
         let light = i % 2 == 1;
         let scale = if light { 1.5 } else { 1. };
         let k = i / 2;

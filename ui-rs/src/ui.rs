@@ -1534,16 +1534,17 @@ impl App {
         if kind == host::EV_NEW_TRACK {
             self.gallery_retire()
         }
-        if matches!(kind, host::EV_NEW_TRACK | host::EV_TRACK_INFO) {
+        if kind == host::EV_NEW_TRACK {
             self.panes.lyrics.invalidate();
             if self.panes.listening.playing {
-                if kind == host::EV_NEW_TRACK {
-                    self.panes.listening.invalidate();
-                } else if self.panes.listening.love.is_some() {
-                    self.panes.listening.love =
-                        Some(host::format_playing("[%lfm_love%]").as_deref() == Some("1"));
-                    self.dirty = true;
-                }
+                self.panes.listening.invalidate();
+            }
+        } else if kind == host::EV_TRACK_INFO {
+            self.panes.lyrics.info_dirty = true;
+            if self.panes.listening.playing && self.panes.listening.love.is_some() {
+                self.panes.listening.love =
+                    Some(host::format_playing("[%lfm_love%]").as_deref() == Some("1"));
+                self.dirty = true;
             }
         }
         if kind == host::EV_SEEK
