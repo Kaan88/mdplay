@@ -67,8 +67,11 @@ fn request(url: &str, rate: &Rate, live: &AtomicBool) -> Result<Value> {
     let data = rate
         .fetch(live, url, JSON, 1000, Some(&mut info))
         .ok_or(OFFLINE)?;
-    match info[0] {
-        200 => parse(&data).ok_or(OFFLINE),
+    response(url, info[0], &data)
+}
+fn response(url: &str, status: i32, data: &[u8]) -> Result<Value> {
+    match status {
+        200 => parse(data).ok_or(OFFLINE),
         204 => Err(EMPTY),
         404 if url.starts_with(&format!("{LB}/user/"))
             || url.starts_with(&format!("{LB}/stats/user/")) =>
@@ -608,5 +611,102 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 8);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn local_artist(id: &str, bio: bool) -> Query {
+        Query::Playing {
+            artist: "Signal Paper".into(),
+            id: id.into(),
+            title: "North".into(),
+            album: "Map".into(),
+            bio,
+        }
+    }
+    #[test]
+    fn no_credential_does_not_request_popularity() {
+        let page = query(local_artist(ID, false), &|_| panic!("unexpected request")).unwrap();
+        assert!(page.note.is_empty());
+        assert_eq!(page.rows, ["North", "Map"]);
+    }
+    #[test]
+    fn artist_lookup_failure_keeps_local_fields() {
+        for failure in [EMPTY, OFFLINE] {
+            let p = query(local_artist("", true), &|_| Err(failure)).unwrap();
+            assert_eq!(p.title, "Signal Paper");
+            assert_eq!(p.rows, ["North", "Map"]);
+        }
+    }
+    #[test]
+    fn artist_evidence_narrows_a_large_result() {
+        let page=query(local_artist("",true),&|url|{
+            if url.contains("/artist?") {return Ok(json!({"count":831,"artists":[{"name":"Signal Paper","id":ID},{"name":"Signal Paper","id":"abcd1234-1234-1234-1234-123456789012"}]}));}
+            if url.contains("/release?") {return Ok(json!({"releases":[{"title":"Map","artist-credit":[{"artist":{"name":"Signal Paper","id":ID}}]}]}));}
+            if url.contains("/recording?"){return Err(EMPTY);}
+            if url.contains("/artist/"){assert!(url.contains(ID));return Ok(json!({"id":ID,"relations":[{"type":"wikipedia","url":{"resource":"https://en.wikipedia.org/wiki/Signal_Paper"}}]}));}
+            if url.starts_with(WP) {return Ok(json!({"query":{"pages":[{"extract":"Invented."}]}}));}
+            Err(EMPTY)
+        }).unwrap();
+        assert_eq!(page.bio, "Invented.");
+    }
+    #[test]
+    fn mixed_profile_rows_retain_good_data() {
+        let url = format!("{LB}/user/invented/listens?count=20");
+        let data = json!({"payload":{"listens":[{},{"track_metadata":{"artist_name":"Fold","track_name":"Cloud"}}]}});
+        assert_eq!(check_reply(&url, &data), Ok(()));
+        let page = query(Query::Profile("invented".into(), 0, 0), &|path| {
+            if path == url {
+                Ok(data.clone())
+            } else {
+                Ok(json!({"payload":{"count":2}}))
+            }
+        })
+        .unwrap();
+        assert_eq!(page.rows, ["Fold  ·  Cloud"]);
+    }
+    #[test]
+    fn popularity_limit_is_scoped_to_the_two_routes() {
+        let mut bytes = br#"[{"recording_name":"North","total_listen_count":17}]"#.to_vec();
+        bytes.resize(JSON + 1, b' ');
+        assert!(parse(&bytes).is_none());
+        for kind in ["recordings", "release-groups"] {
+            let path = format!("{LB}/popularity/top-{kind}-for-artist/{ID}");
+            assert!(response(&path, 200, &bytes).is_ok());
+            assert!(response(&path, 200, &vec![b' '; 4 * JSON + 1]).is_err());
+        }
+    }
+    #[test]
+    fn unauthorized_is_distinct_from_offline() {
+        let path = format!("{LB}/popularity/top-recordings-for-artist/{ID}");
+        assert_eq!(
+            response(&path, 401, &[]),
+            Err("ListenBrainz did not accept the token")
+        );
+    }
+
+    #[test]
+    fn biography_transport_recovers_from_a_busy_musicbrainz() {
+        use std::io::{BufRead, BufReader};
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/artist", server.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            for (socket, status) in server.incoming().take(2).zip([503, 200]) {
+                let mut socket = socket.unwrap();
+                for line in BufReader::new(&socket).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} Fixture\r\nContent-Length: 2\r\n\r\n{{}}"
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(
+            request(&url, &network::BRAINZ, &AtomicBool::new(true)),
+            Ok(json!({}))
+        );
+        worker.join().unwrap();
     }
 }

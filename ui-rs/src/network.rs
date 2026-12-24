@@ -380,4 +380,11 @@ mod tests {
         t.join().unwrap();
         assert!(crate::host::fake::with(|h| h.agents.is_empty()));
     }
+
+    #[test]
+    fn server_delays_cannot_overflow_or_run_forever() {
+        assert_eq!(rate_delay(1000, [429, 0, i32::MAX, i32::MAX]), 600_000);
+        assert_eq!(rate_delay(1000, [200, 2, i32::MIN, i32::MIN]), 1000);
+        assert_eq!(rate_delay(1000, [429, 0, -2, -3]), 60_000);
+    }
 }

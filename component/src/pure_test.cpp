@@ -743,6 +743,11 @@ static void check_mm_all() {
 }
 
 static void check_track_commands() {
+    CHECK(extension_bit("foo_playcount") == 1);
+    CHECK(extension_bit("foo_scrobbler") == 2);
+    CHECK(extension_bit("Foo_PlayCount") == 1);
+    CHECK(extension_bit("foo_scrobbler_other") == 0);
+    CHECK(extension_bit("") == 0);
     std::vector<ctx_row> rows{
         {k_ctx_popup,0,0,-1,"Playback Statistics"}, {k_ctx_popup,1,0,-1,"Rating"},
         {k_ctx_command,2,0,4,"4"}, {k_ctx_command,2,0,9,"<not set>"},

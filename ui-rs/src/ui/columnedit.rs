@@ -467,4 +467,43 @@ mod tests {
         assert_eq!(Columns::parse(&host::columns_get()), a.columns);
         assert!(!a.columns.cols[0].shown);
     }
+
+    #[test]
+    fn dirty_close_keeps_the_draft_for_confirmation() {
+        host::fake::reset();
+        let mut a = App::new(1., 1100, 700);
+        a.open_columns(None);
+        a.column_outcome(Outcome::Closed);
+        assert!(a.column_editor.is_none());
+        a.open_columns(None);
+        a.column_outcome(Outcome::Action(ADD));
+        a.column_outcome(Outcome::Closed);
+        assert!(a.column_editor.is_some());
+        assert!(host::columns_get().is_empty());
+    }
+    #[test]
+    fn reset_keeps_unknown_settings() {
+        let text = mdshared_ui::appearance::to_text(
+            "mdplay-columns",
+            1,
+            &[
+                ("future-key".into(), "fixture".into()),
+                ("column".into(), "title".into()),
+            ],
+        );
+        let mut e = Editor::new(Columns::parse(&text), 0, true);
+        assert!(e.model.to_text().contains("future-key"));
+        e.action(RESET).unwrap();
+        assert!(e.model.to_text().contains("future-key"));
+        assert_eq!(e.model.shown(), Columns::default().shown());
+    }
+    #[test]
+    fn round_trip_mismatch_is_not_reported_as_a_size_error() {
+        let mut e = Editor::new(Columns::default(), 0, true);
+        e.action(ADD).unwrap();
+        e.model.cols[e.selected].id.clear();
+        assert!(e.model.to_text().len() < columns::MAX_TEXT);
+        let (_, _, err) = e.validate().unwrap_err();
+        assert!(!err.contains("64 KiB"));
+    }
 }

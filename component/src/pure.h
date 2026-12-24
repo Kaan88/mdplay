@@ -219,6 +219,18 @@ struct ctx_row {
     std::string label;
 };
 
+// Names reported by componentversion, compared without regard to ASCII case.
+inline int32_t extension_bit(std::string_view name) {
+    const auto same = [name](std::string_view expected) {
+        return std::equal(name.begin(), name.end(), expected.begin(), expected.end(), [](char a, char b) {
+            return (a >= 'A' && a <= 'Z' ? a + ('a' - 'A') : a) == b;
+        });
+    };
+    if (same("foo_playcount.dll")) return 1;
+    if (same("foo_scrobbler.dll")) return 2;
+    return 0;
+}
+
 // Match an entire enabled menu path, never a caption in some other submenu.
 inline int32_t track_command_id(const std::vector<ctx_row>& rows, int32_t command) {
     if (command < 0 || command > 7) return -1;

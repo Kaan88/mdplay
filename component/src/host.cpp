@@ -1477,8 +1477,7 @@ int32_t mdp_host_extensions(void) { MDP_TRY
     for (auto entry : componentversion::enumerate()) {
         pfc::string8 file;
         entry->get_file_name(file);
-        if (!_stricmp(file.c_str(), "foo_playcount.dll")) result |= 1;
-        if (!_stricmp(file.c_str(), "foo_scrobbler.dll")) result |= 2;
+        result |= extension_bit(file.c_str());
     }
     return result;
 MDP_CATCH(0)

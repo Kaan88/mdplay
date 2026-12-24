@@ -5,6 +5,9 @@ use crate::network::Work;
 use mdshared_ui::{controls::button, press::Armed, viewport::Viewport};
 use std::cell::Cell;
 
+fn tagged_artist(field: impl Fn(&str) -> String) -> String {
+    field("[$meta(musicbrainz artist id)]")
+}
 pub const ELEMENT: &str = "listenbrainz";
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Control {
@@ -236,7 +239,7 @@ impl App {
                 state.page = Page::note("Nothing playing");
                 return;
             }
-            let field = |s| {
+            let field = |s: &str| {
                 host::format_playing(s)
                     .unwrap_or_default()
                     .trim()
@@ -247,7 +250,7 @@ impl App {
             }
             Query::Playing {
                 artist: field("[$meta(artist)]"),
-                id: field("[$meta(musicbrainz artist id)]"),
+                id: tagged_artist(field),
                 album: field("[$meta(album)]"),
                 title: field("[$meta(title)]"),
                 bio: self.look.biography,
@@ -417,5 +420,20 @@ mod tests {
         a.listening_press(area.cx(), area.cy());
         a.listening_release(area.cx(), area.cy());
         assert!(a.pending.is_empty());
+    }
+
+    #[test]
+    fn picard_uses_the_first_valid_value() {
+        let first = "00112233-4455-6677-8899-aabbccddeeff";
+        let later = "12345678-1234-1234-1234-123456789012";
+        let id = tagged_artist(|script| {
+            if script.contains("musicbrainz_artistid") {
+                format!("bad;{first};{later}")
+            } else {
+                "bad".into()
+            }
+        });
+        assert_eq!(id, first);
+        assert_eq!(tagged_artist(|_| format!("{first}, {later}")), first);
     }
 }
