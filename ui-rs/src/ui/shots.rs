@@ -10,7 +10,18 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 334] = [
+const NAMES: [&str; 345] = [
+    "lyrics-synced",
+    "lyrics-synced-light-150",
+    "lyrics-plain",
+    "lyrics-plain-light-150",
+    "lyrics-none",
+    "lyrics-none-light-150",
+    "lyrics-searching",
+    "lyrics-searching-light-150",
+    "lyrics-menu",
+    "lyrics-versions",
+    "lyrics-look",
     "stopped",
     "playing",
     "seek-drag",
@@ -1621,6 +1632,89 @@ fn render_every_shot() {
         }
         frames.push((name, a.bitmap().pixels.clone(), ms));
     };
+
+    let verse = "A map of midnight in the rain\nOne hinge singing in the wind\nWe count the rooftops turning blue\nThe paper harbour folds in two\n\nI keep a lantern by the stairs\nAnd watch the sky unspool a thousand different shades of amber over sleeping rails and the rooftops beyond the harbour wall\nA silver thread across the square\n\nAnother wave of window light\nSmall clocks stir in painted towers\nTurn the key and let the morning in\nThe warm brass hums beneath my hand\nAnd every shadow finds a door\n\nThe empty platform fills with air\nA last grey ribbon on the hill\nWe mark the distance with a bell\nAnd leave the paper boats to sail";
+    for (i, name) in NAMES[..10].iter().enumerate() {
+        let light = i % 2 == 1;
+        let scale = if light { 1.5 } else { 1. };
+        host(Some((25., 128., false)));
+        let text = match i {
+            2 | 3 => verse.into(),
+            4..=7 => String::new(),
+            _ => verse
+                .lines()
+                .enumerate()
+                .map(|(i, s)| format!("[{:02}:{:02}]{s}\n", i * 5 / 60, i * 5 % 60))
+                .collect::<String>(),
+        };
+        fake::with(|h| {
+            if matches!(i, 0 | 3 | 5 | 6 | 8) {
+                h.np_art = Some(crate::art::fixtures::RGB.to_vec())
+            }
+            h.title_text.clear();
+            h.np_texts.insert(
+                panes::NOW_SCRIPT.into(),
+                "Rooftop Atlas\tSignal Paper\tNorth  ·  2026".into(),
+            );
+            h.np_texts
+                .insert(panes::CAPTION_SCRIPT.into(), "North\tSignal Paper".into());
+            h.np_texts.insert(
+                panes::LIVE_SCRIPT.into(),
+                "FLAC  ·  stereo\t0:25 / 2:08".into(),
+            );
+            h.profile_path = std::env::temp_dir()
+                .join("mdplay-shots-invented")
+                .to_string_lossy()
+                .into_owned();
+            h.np_texts
+                .insert(panes::KEY_SCRIPT.into(), "harbour".into());
+            h.np_texts
+                .insert("[$meta(artist)]".into(), "Signal Paper".into());
+            h.np_texts
+                .insert("[$meta(title)]".into(), "Rooftop Atlas".into());
+            h.np_texts.insert("[$meta(SYNCED LYRICS)]".into(), text);
+        });
+        let mut a = new_app((1100. * scale) as u32, (700. * scale) as u32, scale);
+        let mut tree = a.lay.clone();
+        assert!(tree.replace("playlist", "lyrics"));
+        a.set_layout(tree);
+        if light {
+            set_look(&mut a, |l| {
+                l.base.scheme = mdshared_ui::appearance::Scheme::Light
+            })
+        }
+        a.event(host::EV_READY, 0.);
+        a.event(host::EV_ART, 0.);
+        if !matches!(i, 6 | 7) {
+            a.event(host::EV_LYRICS, 0.)
+        }
+        a.paint();
+        frames_for(&mut a, 350);
+        if i >= 8 {
+            if i == 9 {
+                a.panes.lyrics.sample_choices()
+            }
+            let r = a.pane_rect("lyrics").unwrap();
+            a.open_lyrics_menu(r.x + 30., r.y + 20.);
+            frames_for(&mut a, 350);
+        }
+        shot(name, &mut a);
+    }
+
+    host(None);
+    let mut settings = new_app(1100, 700, 1.);
+    settings.open_look();
+    settings.paint();
+    settings.select_look_page(5);
+    settings.paint();
+    assert!(
+        settings
+            .look_form
+            .as_mut()
+            .unwrap()
+            .focus_row(crate::look::ID_LRCLIB)
+    );
+    shot("lyrics-look", &mut settings);
 
     // Stopped.
     host(None);
@@ -4369,7 +4463,13 @@ fn render_every_shot() {
     let replace = a.edit_cascade().menu(0).expect("the top level").row_rect(0);
     click_actions(&mut a, replace.cx(), replace.cy());
     a.paint();
-    let group = a.edit_cascade().menu(1).expect("Replace with").row_rect(5);
+    let menu = a.edit_cascade().menu(1).expect("Replace with");
+    let group = menu.row_rect(
+        menu.items
+            .iter()
+            .position(|item| item.label.replace('&', "") == "Playback visualisation")
+            .expect("Playback visualisation"),
+    );
     click_actions(&mut a, group.cx(), group.cy());
     a.paint();
     assert_eq!(a.edit_cascade().levels(), 3, "the group opened");
