@@ -614,6 +614,26 @@ every 2 s, which is not what playing costs. The first `pl_count` of a start load
 contents in foobar2000, probably (11 ms at 100 000 items in a probe build): it is counted in
 mdplay's `ui_init`. D-046 records the timings with the earlier message-loop paint.
 
+### The 1.2.0 panes
+
+One silent track in a testbed on a never-shown desktop, 1100 by 700, every online source on, on a
+PC busy with other work. The base has only the playlist. The other two add the ListenBrainz pane
+and the Artwork and lyrics pane, with lyrics hidden or shown. CPU is process time over 30 seconds
+at `55fd4ce`, in two runs each with two playing samples.
+
+| | Playlist only | Artwork | Lyrics over artwork |
+|---|---|---|---|
+| CPU stopped, ms | 0-16 | 0-16 | 0-31 |
+| CPU playing, ms | 156-422 | 234-516 | 500-813 |
+| CPU paused, ms | 31-47 | 0-31 | 16-31 |
+| CPU playing minimized, ms | 63-359 | 109-125 | 63-78 |
+| Private MiB playing | 22-23 | 30-31 | 30-31, or 95 with new downloads |
+
+Each downloaded picture kept its 16 MiB receive buffer. With an empty picture cache, private memory
+after 80 seconds of playback was 94-111 MiB in three runs. With replies copied to their own size it
+was 31 MiB in two runs, as with a filled cache. A sample during a download can show 16 MiB more.
+Startup and first-frame time were not measured again.
+
 ### Lyrics against eda0f62
 
 Windows x64, installed Rust 1.100, default layout, 24 silent items, one three-start

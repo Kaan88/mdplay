@@ -5,7 +5,7 @@ layout id. Local art, the profile lyrics folder and tags work without online ser
 Look > Advanced has independent opt-ins for LRCLIB, Deezer, MusicBrainz and TheAudioDB.
 The pane remembers overlay visibility. It offers synchronized text, manual choices,
 timing offsets, a slideshow and explicit front-cover saves.
-Information changes keep unchanged lyrics. Busy MusicBrainz requests retry once. D-275 awaits owner approval.
+Information changes keep unchanged lyrics. Busy MusicBrainz requests retry once. The owner approved D-275 (D-283).
 
 The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playlists, library, title
 formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces pin
@@ -107,7 +107,7 @@ layout menus open the same column draft. Apply validates scripts and saves v1 te
 
 The historical Lyrics measurements in CODE.md predate the combined pane.
 The current checks include loopback sources, a native HTTP gate test and 431 shots.
-The current changes have no manual Windows, performance or Wine results.
+CPU and memory with the new panes open are in CODE.md. Startup and Wine were not checked.
 
 Idle CPU, memory, first-frame samples and earlier fade, Preferences, tap and startup comparisons are
 in [CODE.md](CODE.md). D-166 and D-170 document the visualizer memory exceptions. The seek ordering
@@ -124,7 +124,7 @@ WebView2, dragging between programs, memory and idle CPU.
 ## Open items
 
 - Review the combined pane visually. Check live service terms, redirects, throughput,
-  large images, memory and startup. Measure a minute of playback without a lyrics slot.
+  large images and startup. Measure a minute of playback without a lyrics slot.
 - Check tempo changes, real DPI, external saves and focus rechecks in the Windows testbed.
   Check Wine after phase 13. The Show backdrop fix accompanies the combined pane.
 - See-through panels held at a simulated 150% and back; a real 150% screen is open.

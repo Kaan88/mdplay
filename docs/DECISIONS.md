@@ -5738,3 +5738,14 @@ and the ten-second limit end a blocked call.
 foobar2000 returns the whole status line from `http_reply::get_status` ("HTTP/1.1 200 OK"), not
 the "200 OK" its SDK header documents. Both forms are read. Found in a live run; the loopback
 tests bypass the shim's HTTP path.
+
+## D-283. Ship Deezer, MusicBrainz and TheAudioDB artwork in 1.2.0
+
+Approves D-275, whose owner approval was open. The owner chose on 2026-12-24 to ship all three
+sources, each off by default, after a summary of the current terms. Deezer's terms of 27 October
+2026 reserve its API for developers it has approved and restrict local copies; mdplay has no such
+approval. TheAudioDB's free key excludes apps published to an app store. Review both before a
+foobar2000 component listing, and if a service objects or blocks mdplay.
+
+A downloaded reply is copied to its own size. Keeping the receive buffer held 16 MiB for each new
+picture until the track changed or the window was minimized.

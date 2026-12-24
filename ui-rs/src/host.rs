@@ -811,6 +811,11 @@ pub fn track_command(row: i32, command: i32) -> bool {
     unsafe { mdp_host_track_command(row, command) != 0 }
 }
 
+/// A reply in an allocation of its own size. `truncate` would keep the whole receive buffer,
+/// 16 MiB for each picture, for as long as the reply lives.
+fn received(buffer: &[u8], n: i32) -> Option<Vec<u8>> {
+    Some(buffer.get(..usize::try_from(n).ok()?)?.to_vec())
+}
 pub fn http_get(live: &AtomicBool, url: &str, limit: usize) -> Option<Vec<u8>> {
     http_reply(live, url, limit, None)
 }
@@ -842,8 +847,7 @@ pub fn http_reply(
             meta.map_or(std::ptr::null_mut(), |m| m.as_mut_ptr()),
         )
     };
-    data.truncate(n.try_into().ok()?);
-    Some(data)
+    received(&data, n)
 }
 pub const LIST_LIMIT: usize = 4 << 20;
 pub fn popularity(
@@ -883,8 +887,7 @@ pub fn popularity(
             info.as_mut_ptr(),
         )
     };
-    data.truncate(n.try_into().ok()?);
-    Some(data)
+    received(&data, n)
 }
 pub fn playing_path() -> Option<String> {
     read_cap(32768, |b, n| unsafe { mdp_host_playing_path(b, n) })

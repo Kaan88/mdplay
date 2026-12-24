@@ -168,6 +168,19 @@ fn local_reply(data: Vec<u8>, cap: usize) -> Option<Vec<u8>> {
     result
 }
 #[test]
+fn a_reply_does_not_keep_its_receive_buffer() {
+    use crate::host::{fake, popularity};
+    let picture = local_reply(fixtures::RGB.to_vec(), crate::art::MAX_BYTES).unwrap();
+    assert_eq!(picture, fixtures::RGB);
+    assert!(picture.capacity() < 1 << 20, "{}", picture.capacity());
+    fake::reset();
+    fake::with(|h| h.popularity = vec![(200, b"[]".to_vec())]);
+    let id = "00000000-0000-0000-0000-000000000001";
+    let list = popularity(&AtomicBool::new(true), id, 0, "test", &mut [-1; 4]).unwrap();
+    assert_eq!(list, b"[]");
+    assert!(list.capacity() < 1 << 20, "{}", list.capacity());
+}
+#[test]
 fn services_over_loopback() {
     for service in Service::ALL {
         let root = folder(service.name());
