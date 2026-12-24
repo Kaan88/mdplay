@@ -5700,3 +5700,25 @@ original once. Only the front image captured when opening the menu can be saved.
 Ask for the 1200 px front first. A full set of completed 404s is a one-day miss.
 A busy MusicBrainz response permits one cancellable retry after the server delay
 and rate floor. Hold a repeated failure for five minutes in memory.
+
+## D-281. Keep Playing local unless online details are requested
+
+Amends D-278 and D-279. ListenBrainz may require authorization for artist
+popularity. Omit both lists without a token. Use a masked, clearable field.
+Keep the value in memory until changed or the window session ends. Accept a
+complete edit on closing Look. A 401 stops both lists for that credential.
+Public history, rankings and linked biographies remain independent of the token.
+
+The SDK's http_client.h documents add_header and run_ex but leaves forwarding
+on redirects unspecified. For the two list reads only, load Windows WinHTTP
+from System32 on the worker. Require HTTPS to api.listenbrainz.org, one of
+two fixed paths and no redirects. Fail closed if these options cannot be set.
+A reply can exceed 1 MiB, so cap each at 4 MiB and retain at most three valid
+names and counts per list for one day. Remember failures for ten minutes in
+memory by artist and list. Limit server delays to ten minutes.
+
+Prefer the first valid artist tag, including Picard's spelling. A search count
+includes partial names. Use exact release or recording credits to narrow ties
+to one ID. Keep local information even if resolution or a service fails.
+Match component names as supplied by the SDK, without extensions. Ask before
+closing a changed column draft and keep unknown settings through Reset.

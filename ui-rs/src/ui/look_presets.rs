@@ -257,7 +257,11 @@ impl App {
         self.look_close_text_menu();
         self.look_held = false;
         if let Some(form) = &mut self.look_form {
+            let draft = form.value(look::ID_TOKEN);
             form.set_rows(look::form_rows(&self.look));
+            if let Some(value) = draft {
+                form.set_value(look::ID_TOKEN, value);
+            }
             look::update_glass_rows(form, &self.look);
             for id in [
                 look::ID_PRESET,

@@ -34,6 +34,9 @@ void mdp_ui_work(void* job);
 // Worker only. GET returns byte count or -1. The shim owns the 10 second deadline.
 int32_t mdp_host_http_get(const void* token, const char* url, const char* agent, uint8_t* data, int32_t cap, int32_t* status_rate);
 // Optional status_rate[4] receives HTTP status, remaining, reset-in and retry-after seconds.
+// Worker only. List 0 = recordings, 1 = release groups. No caller-supplied URL.
+int32_t mdp_host_popularity(const void* token, const char* agent, const char* artist, int32_t list,
+    const uint8_t* secret, int32_t length, uint8_t* data, int32_t cap, int32_t* status_rate);
 // Component bits 1 = Playback Statistics, 2 = Scrobbler. Commands 0..5 rate one row,
 // 6 and 7 love or unlove the playing handle. No selection changes.
 int32_t mdp_host_extensions(void);

@@ -6,7 +6,19 @@ use mdshared_ui::{controls::button, press::Armed, viewport::Viewport};
 use std::cell::Cell;
 
 fn tagged_artist(field: impl Fn(&str) -> String) -> String {
-    field("[$meta(musicbrainz artist id)]")
+    for tag in ["musicbrainz artist id", "musicbrainz_artistid"] {
+        for script in [format!("[$meta_sep({tag},';')]"), format!("[$meta({tag})]")] {
+            let values = field(&script);
+            if let Some(id) = values
+                .split([',', ';', '|'])
+                .map(str::trim)
+                .find(|s| crate::artwork::uuid(s))
+            {
+                return id.to_owned();
+            }
+        }
+    }
+    String::new()
 }
 pub const ELEMENT: &str = "listenbrainz";
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,6 +35,7 @@ pub(super) enum Control {
 
 #[derive(Default)]
 pub(super) struct Listening {
+    pub(super) access: Option<std::sync::Arc<crate::listening::Access>>,
     pub playing: bool,
     pub category: usize,
     pub period: usize,
@@ -251,6 +264,7 @@ impl App {
             Query::Playing {
                 artist: field("[$meta(artist)]"),
                 id: tagged_artist(field),
+                access: state.access.clone(),
                 album: field("[$meta(album)]"),
                 title: field("[$meta(title)]"),
                 bio: self.look.biography,
@@ -262,12 +276,26 @@ impl App {
             }
             Query::Profile(self.look.listen_user.clone(), state.category, state.period)
         };
-        state.job = Work::start(move |live| crate::listening::load(query, refresh, live));
-        state.page = Page::note(if state.job.is_some() {
-            "Loading…"
-        } else {
-            crate::listening::OFFLINE
-        });
+        state.page = query.local_page();
+        if matches!(
+            &query,
+            Query::Playing {
+                bio: false,
+                access: None,
+                ..
+            }
+        ) {
+            return;
+        }
+        state.page.note = crate::listening::OFFLINE.into();
+        let fallback = state.page.clone();
+        state.job = Work::start_or(
+            move |live| crate::listening::load(query, refresh, live),
+            move || fallback,
+        );
+        if state.job.is_some() {
+            state.page.note = "Loading…".into();
+        }
     }
     pub(super) fn listening_answer(&mut self) {
         let state = &mut self.panes.listening;
@@ -435,5 +463,55 @@ mod tests {
         });
         assert_eq!(id, first);
         assert_eq!(tagged_artist(|_| format!("{first}, {later}")), first);
+    }
+
+    #[test]
+    fn session_only_secret_survives_reopen_and_clears() {
+        use crate::look::{ID_CLEAR_TOKEN, ID_TOKEN};
+        use mdshared_ui::settings::{Outcome, Value};
+        host::fake::reset();
+        let mut a = App::new(1., 1100, 700);
+        a.open_look();
+        let fake = "OBVIOUSLY-FAKE";
+        assert!(
+            a.look_form
+                .as_ref()
+                .unwrap()
+                .rows()
+                .iter()
+                .any(|row| matches!(
+                    row,
+                    mdshared_ui::settings::Row::Text {
+                        id: ID_TOKEN,
+                        secret: true,
+                        ..
+                    }
+                ))
+        );
+        a.look_form
+            .as_mut()
+            .unwrap()
+            .set_value(ID_TOKEN, Value::Text(fake.into()));
+        a.look_outcome(Outcome::Changed {
+            id: ID_TOKEN,
+            value: Value::Text(fake.into()),
+        });
+        assert!(a.panes.listening.access.is_none());
+        a.look_outcome(Outcome::Closed);
+        assert!(!a.look.to_text().contains(fake));
+        assert!(!a.look.preset_text().contains(fake));
+        assert!(!host::look_get().contains(fake));
+        let saved = a.panes.listening.access.clone().unwrap();
+        assert!(saved.value() == fake);
+        a.open_look();
+        a.look_outcome(Outcome::Closed);
+        assert!(std::sync::Arc::ptr_eq(
+            &saved,
+            a.panes.listening.access.as_ref().unwrap()
+        ));
+        a.open_look();
+        a.look_outcome(Outcome::Action(ID_CLEAR_TOKEN));
+        a.look_outcome(Outcome::Closed);
+        assert!(a.panes.listening.access.is_none());
     }
 }

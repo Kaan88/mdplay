@@ -23,9 +23,12 @@ const ALIGN: u32 = 312;
 const FLEX: u32 = 313;
 const SIZE: u32 = 314;
 const CANCEL: u32 = 315;
+const KEEP: u32 = 316;
 
 pub(super) struct Editor {
     model: Columns,
+    baseline: Columns,
+    confirming: Option<usize>,
     selected: usize,
     available: bool,
     widths: Vec<String>,
@@ -48,11 +51,21 @@ impl Editor {
         }
         let widths = model.cols.iter().map(width).collect();
         Self {
+            baseline: model.clone(),
+            confirming: None,
             model,
             selected,
             available,
             widths,
         }
+    }
+    fn dirty(&self) -> bool {
+        self.baseline != self.model
+            || self
+                .widths
+                .iter()
+                .zip(&self.model.cols)
+                .any(|(draft, col)| *draft != width(col))
     }
     fn form(&self) -> Form {
         let names: Vec<_> = self
@@ -217,7 +230,11 @@ impl Editor {
                 self.widths.remove(i);
                 self.selected = i.min(cols.len() - 1);
             }
-            RESET => *self = Self::new(Columns::default(), 0, self.available),
+            RESET => {
+                self.model.reset_stock();
+                self.widths = self.model.cols.iter().map(width).collect();
+                self.selected = 0;
+            }
             _ => {}
         }
         Ok(())
@@ -230,8 +247,10 @@ impl Editor {
                 "Cannot save these columns within 64 KiB.",
             ));
         }
+        // A later invalid field must not leave parsed widths in the draft.
+        let mut model = self.model.clone();
         let mut shown = 0;
-        for (i, c) in self.model.cols.iter_mut().enumerate() {
+        for (i, c) in model.cols.iter_mut().enumerate() {
             if c.shown && c.has_script() {
                 shown += 1;
             }
@@ -258,13 +277,48 @@ impl Editor {
                 _ => return Err((i, SIZE, "Enter a positive width within the range.")),
             };
         }
-        if !self.model.cols.iter().any(|c| c.shown) {
+        if !model.cols.iter().any(|c| c.shown) {
             return Err((0, SHOW, "Show at least one column."));
         }
-        let text = self.model.to_text();
-        if text.len() > columns::MAX_TEXT || Columns::parse(&text) != self.model {
-            return Err((0, PICK, "Cannot save these columns within 64 KiB."));
+        let text = model.to_text();
+        if text.len() > columns::MAX_TEXT {
+            return Err((
+                self.selected,
+                PICK,
+                "Cannot save these columns within 64 KiB.",
+            ));
         }
+        let saved = Columns::parse(&text);
+        for (i, c) in model.cols.iter().enumerate() {
+            let Some(other) = saved.cols.get(i).filter(|k| k.id == c.id) else {
+                return Err((i, PICK, "The column ID is invalid or duplicated."));
+            };
+            if other.name != c.name {
+                return Err((i, NAME, "The title changes when saved."));
+            }
+            if other.script != c.script {
+                return Err((i, SCRIPT, "The display script changes when saved."));
+            }
+            if other.sort != c.sort {
+                return Err((i, SORT, "The sort script changes when saved."));
+            }
+            if other.width != c.width {
+                return Err((i, SIZE, "The width changes when saved."));
+            }
+            if other.shown != c.shown {
+                return Err((i, SHOW, "The visibility changes when saved."));
+            }
+            if other.align != c.align {
+                return Err((i, ALIGN, "The alignment changes when saved."));
+            }
+            if other.kind != c.kind {
+                return Err((i, PICK, "The column type changes when saved."));
+            }
+        }
+        if saved != model {
+            return Err((0, PICK, "Extra column settings cannot be preserved."));
+        }
+        self.model = model;
         Ok(())
     }
 }
@@ -316,6 +370,26 @@ impl App {
         let mut page = self.look_form.as_ref().map_or(0, Form::current_category);
         let mut error = None;
         let rebuild = match out {
+            Outcome::Closed | Outcome::Action(KEEP) if e.confirming.is_some() => {
+                page = e.confirming.take().unwrap_or_default();
+                true
+            }
+            Outcome::Closed if e.dirty() => {
+                e.confirming = Some(page);
+                self.look_form = Some(
+                    Form::new(
+                        "Apply changes to playlist columns?",
+                        vec![
+                            Row::action(APPLY, "Save these columns", "Apply"),
+                            Row::action(CANCEL, "Leave the playlist unchanged", "Discard"),
+                            Row::action(KEEP, "Return to the draft", "Keep editing"),
+                        ],
+                    )
+                    .style(self.scaled_form_style()),
+                );
+                self.column_editor = Some(e);
+                return;
+            }
             Outcome::Closed | Outcome::Action(CANCEL) => {
                 self.finish_columns();
                 return;
@@ -330,6 +404,7 @@ impl App {
                     return;
                 }
                 Err((i, id, msg)) => {
+                    e.confirming = None;
                     e.selected = i;
                     page = usize::from(matches!(id, NAME | SCRIPT | SORT | SIZE));
                     error = Some((id, msg));
@@ -441,6 +516,8 @@ mod tests {
         assert!(a.column_editor.is_some());
         assert_eq!(a.columns, before);
         a.column_outcome(Outcome::Closed);
+        assert!(a.column_editor.as_ref().unwrap().confirming.is_some());
+        a.column_outcome(Outcome::Action(CANCEL));
         assert_eq!(a.columns, before);
         assert!(host::columns_get().is_empty());
         let mut e = Editor::new(before.clone(), 0, true);
@@ -503,7 +580,53 @@ mod tests {
         e.action(ADD).unwrap();
         e.model.cols[e.selected].id.clear();
         assert!(e.model.to_text().len() < columns::MAX_TEXT);
-        let (_, _, err) = e.validate().unwrap_err();
+        let (i, field, err) = e.validate().unwrap_err();
         assert!(!err.contains("64 KiB"));
+        assert_eq!((i, field), (e.selected, PICK));
+        assert!(err.contains("ID"));
+    }
+
+    #[test]
+    fn escape_and_outside_preserve_unapplied_width() {
+        host::fake::reset();
+        let mut a = App::new(1., 1100, 700);
+        a.open_columns(None);
+        a.column_outcome(Outcome::Changed {
+            id: SIZE,
+            value: Value::Text("bad".into()),
+        });
+        a.paint();
+        assert!(a.look_key(0x1b, Mods::default()));
+        assert!(a.column_editor.as_ref().unwrap().confirming.is_some());
+        a.column_outcome(Outcome::Action(KEEP));
+        assert_eq!(a.column_editor.as_ref().unwrap().widths[0], "bad");
+        a.paint();
+        a.look_press(1., 1., Mods::default(), 1);
+        assert!(a.column_editor.as_ref().unwrap().confirming.is_some());
+        a.column_outcome(Outcome::Action(APPLY));
+        assert!(a.column_editor.as_ref().unwrap().confirming.is_none());
+        assert!(host::columns_get().is_empty());
+        a.column_outcome(Outcome::Action(RESET));
+        a.column_outcome(Outcome::Action(ADD));
+        a.column_outcome(Outcome::Closed);
+        a.column_outcome(Outcome::Closed);
+        assert!(a.column_editor.as_ref().unwrap().confirming.is_none());
+        a.column_outcome(Outcome::Closed);
+        a.column_outcome(Outcome::Action(APPLY));
+        assert!(a.column_editor.is_none());
+        assert!(a.columns.get("custom-1").is_some());
+        assert_eq!(Columns::parse(&host::columns_get()), a.columns);
+    }
+
+    #[test]
+    fn reverting_widths_after_a_failed_apply_is_clean() {
+        let mut e = Editor::new(Columns::default(), 0, true);
+        let saved = e.widths.clone();
+        e.widths[0] = "57".into();
+        e.widths[1] = "bad".into();
+        let (i, field, _) = e.validate().unwrap_err();
+        assert_eq!((i, field), (1, SIZE));
+        e.widths = saved;
+        assert!(!e.dirty());
     }
 }

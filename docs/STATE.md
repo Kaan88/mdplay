@@ -17,11 +17,11 @@ oversized views are protected. Preset files allow 16 KiB. The tray shares a one-
 budget. The current tap ring can accept a larger format at the spill limit. WebDAV
 and remote archive transports are excluded from local art lookup.
 
-D-278 and D-279 add an optional ListenBrainz pane, public Profile and Playing
-views, linked biographies and a column editor. ListenBrainz and Wikipedia are off
+D-278, D-279 and D-281 add an optional ListenBrainz pane, Profile and Playing
+views, a session token for artist lists and a column editor. ListenBrainz and Wikipedia are off
 by default. The profile keeps the name and both choices. Love requires foo_scrobbler.
 The hidden Rating column requires Playback Statistics for changes. The header and
-layout menus open the same column draft. Apply validates scripts and saves v1 text.
+layout menus open the same column draft. Apply validates scripts and saves v1 text. Closing a changed draft asks first.
 
 ## Interface
 
@@ -106,7 +106,7 @@ layout menus open the same column draft. Apply validates scripts and saves v1 te
 ## Verification and budgets
 
 The historical Lyrics measurements in CODE.md predate the combined pane.
-The current checks include loopback sources, a native HTTP gate test and 423 shots.
+The current checks include loopback sources, a native HTTP gate test and 429 shots.
 The current changes have no manual Windows, performance or Wine results.
 
 Idle CPU, memory, first-frame samples and earlier fade, Preferences, tap and startup comparisons are

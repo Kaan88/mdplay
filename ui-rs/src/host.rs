@@ -22,6 +22,17 @@ unsafe extern "C" {
     fn mdp_host_tf_valid(script: *const c_char) -> i32;
     fn mdp_host_extensions() -> i32;
     fn mdp_host_track_command(row: i32, command: i32) -> i32;
+    fn mdp_host_popularity(
+        token: *const c_void,
+        agent: *const c_char,
+        artist: *const c_char,
+        list: i32,
+        secret: *const u8,
+        length: i32,
+        data: *mut u8,
+        cap: i32,
+        status_rate: *mut i32,
+    ) -> i32;
     fn mdp_host_http_cancel(token: *const c_void);
     fn mdp_host_offsets_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_offsets_set(value: *const c_char);
@@ -827,6 +838,47 @@ pub fn http_reply(
             data.as_mut_ptr(),
             limit.try_into().ok()?,
             meta.map_or(std::ptr::null_mut(), |m| m.as_mut_ptr()),
+        )
+    };
+    data.truncate(n.try_into().ok()?);
+    Some(data)
+}
+pub const LIST_LIMIT: usize = 4 << 20;
+pub fn popularity(
+    live: &AtomicBool,
+    artist: &str,
+    list: i32,
+    secret: &str,
+    info: &mut [i32; 4],
+) -> Option<Vec<u8>> {
+    if !live.load(Ordering::Acquire)
+        || artist.len() != 36
+        || !(0..=1).contains(&list)
+        || secret.is_empty()
+        || secret.len() > 512
+        || !secret.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return None;
+    }
+    let agent = c(concat!(
+        "mdplay/",
+        env!("CARGO_PKG_VERSION"),
+        " (https://github.com/Kaan88/mdplay)"
+    ));
+    let id = CString::new(artist).ok()?;
+    let mut data = vec![0u8; LIST_LIMIT];
+    // SAFETY: the shim borrows all buffers synchronously and checks the fixed cap.
+    let n = unsafe {
+        mdp_host_popularity(
+            std::ptr::from_ref(live).cast(),
+            agent.as_ptr(),
+            id.as_ptr(),
+            list,
+            secret.as_ptr(),
+            secret.len() as i32,
+            data.as_mut_ptr(),
+            data.len() as i32,
+            info.as_mut_ptr(),
         )
     };
     data.truncate(n.try_into().ok()?);
@@ -1990,6 +2042,8 @@ pub mod fake {
     #[derive(Default)]
     pub struct Host {
         pub extensions: i32,
+        pub popularity: Vec<(i32, Vec<u8>)>,
+        pub lists: Vec<i32>,
         /// Bits as `mdp_host_pb_state`: 1 playing, 2 paused, 4 seekable.
         pub state: i32,
         pub position: f64,
@@ -2398,6 +2452,32 @@ pub mod fake {
         with(|h| h.jobs += 1);
         unsafe { super::mdp_ui_work(job) };
         1
+    }
+    pub unsafe extern "C" fn mdp_host_popularity(
+        _: *const std::ffi::c_void,
+        _: *const c_char,
+        _: *const c_char,
+        list: i32,
+        _: *const u8,
+        _: i32,
+        data: *mut u8,
+        cap: i32,
+        status_rate: *mut i32,
+    ) -> i32 {
+        with(|h| {
+            h.lists.push(list);
+            let Some((status, body)) = h.popularity.pop() else {
+                return -1;
+            };
+            if body.len() > cap as usize {
+                return -1;
+            }
+            unsafe {
+                *status_rate = status;
+                std::ptr::copy_nonoverlapping(body.as_ptr(), data, body.len());
+            }
+            body.len() as i32
+        })
     }
     pub unsafe fn mdp_host_http_cancel(_: *const std::ffi::c_void) {}
     pub unsafe fn mdp_host_tf_valid(script: *const c_char) -> i32 {

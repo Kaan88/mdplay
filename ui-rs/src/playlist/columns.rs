@@ -450,6 +450,9 @@ impl Default for Columns {
 }
 
 impl Columns {
+    pub(crate) fn reset_stock(&mut self) {
+        self.cols = Self::default().cols;
+    }
     pub fn get(&self, id: &str) -> Option<&Col> {
         self.index_of(id).map(|i| &self.cols[i])
     }

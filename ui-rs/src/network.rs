@@ -70,7 +70,18 @@ impl Rate {
         url: &str,
         cap: usize,
         ms: u64,
-        mut meta: Option<&mut [i32; 4]>,
+        meta: Option<&mut [i32; 4]>,
+    ) -> Option<Vec<u8>> {
+        self.paced(live, ms, meta.unwrap_or(&mut [-1; 4]), |info| {
+            host::http_reply(live, url, cap, Some(info))
+        })
+    }
+    pub fn paced(
+        &self,
+        live: &AtomicBool,
+        ms: u64,
+        meta: &mut [i32; 4],
+        run: impl FnOnce(&mut [i32; 4]) -> Option<Vec<u8>>,
     ) -> Option<Vec<u8>> {
         // Pace from completion, so a wait for an HTTP slot cannot bunch requests.
         let mut next = loop {
@@ -102,12 +113,8 @@ impl Rate {
         if !live.load(Ordering::Acquire) {
             return None;
         }
-        let data = match meta.as_deref_mut() {
-            Some(m) => host::http_reply(live, url, cap, Some(m)),
-            None => host::http_get(live, url, cap),
-        };
-        let pause = meta.map_or(ms, |m| rate_delay(ms, *m));
-        *next = Some(Instant::now() + Duration::from_millis(pause.min(600_000)));
+        let data = run(meta);
+        *next = Some(Instant::now() + Duration::from_millis(rate_delay(ms, *meta)));
         data
     }
 }
@@ -120,7 +127,7 @@ pub fn rate_delay(ms: u64, [status, left, reset, retry]: [i32; 4]) -> u64 {
     } else {
         0
     };
-    ms.max(1000 * window.max(retry).max(0) as u64)
+    ms.max(1000 * window.max(retry).max(0) as u64).min(600_000)
 }
 
 // Accept only unambiguous DNS authorities. No userinfo, ports, escapes,

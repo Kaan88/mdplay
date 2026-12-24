@@ -1090,7 +1090,8 @@ turn. So an `MDP_EV_GROUPS` that came at the wrong moment cannot leave the view 
 Header dragging and the column form share the v1 model (D-180, D-181, D-279).
 The draft owns its widths as text until Apply. It validates the whole model, including
 title and sort expressions via the SDK compiler, and checks a serialization round trip.
-An error selects its column and page. Closing the form drops the draft. Changing a sort
+An error selects its column and page. Escape, Close and outside clicks ask before
+dropping a changed draft. Reset keeps unknown settings. Changing a sort
 expression clears the old arrow. A repeated expression may need a fresh row load.
 
 Rating occupies a text cell in the existing batched row call. Paint and hit testing
@@ -1538,19 +1539,27 @@ tab: its track is marked stale and read when it shows again.
 
 The optional `listenbrainz` element has no default slot. After `MDP_EV_READY`, a
 visible Profile uses the public user's count and either recent listens or one
-ranking and range. Playing uses the tagged ID or a unique exact artist match and
-reads the popularity of recordings and release groups. A separate opt-in allows
+ranking and range. Playing keeps the title and album locally. For online details
+use the first valid tagged ID or a unique exact artist name. Resolve ties with
+matching release or recording credits. A separate opt-in allows
 a linked English Wikipedia introduction. User names stay local to the profile
 settings and go to ListenBrainz only for Profile. A Look in progress defers requests.
 
 `ui/listening.rs` owns the active request and scroll position. Visibility, tab,
 view and track changes retire obsolete work. A worker posts the existing completion
-event. No timer polls the service. Refresh bypasses reads from the temporary cache.
+event. No timer polls the service. Refresh bypasses public cache reads.
 `listening.rs` bounds JSON at 1 MiB and uses the shared admission gate. MusicBrainz
 requests share the artwork clock. The HTTP shim's optional four integers report
 status, remaining requests, reset delay and Retry-After. A long wait leaves the
 deadline in place and returns unavailable. Normal replies last 15 minutes, explicit
 misses one day, with an 8 MiB limit under `%TEMP%\mdplay\listenbrainz`.
+
+D-281 limits the exception to the two artist lists. The masked token lives
+only in the window session. The worker passes a validated artist ID and list
+index to the shim. WinHTTP connects to a fixed HTTPS host with redirects disabled.
+Only these responses allow 4 MiB. Keep the three displayed rows per list for a
+day and hold failures in memory for ten minutes. A 401 blocks both lists until
+the token changes. Public requests never receive a credential.
 
 The article button checks the HTTPS English Wikipedia article address on release
 and again before ShellExecute. Love and Unlove use the same single-handle command

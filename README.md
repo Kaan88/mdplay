@@ -34,10 +34,15 @@ so you can always switch back.
 Add **ListenBrainz** in Edit layout. In **Look > Advanced**, turn on ListenBrainz
 and enter a public user name for **Profile**. Click **Recent** to cycle through
 artists, albums and tracks, and click the period to change the time range. **Refresh**
-bypasses the cache. mdplay asks for no token and submits no listens.
+refreshes public data. No account key is needed for Profile. mdplay submits no listens.
 
-**Playing** shows the artist's popular recordings and albums. It uses a tagged
-MusicBrainz artist ID or sends the artist name to MusicBrainz for an exact match.
+**Playing** shows the local title and album. For the artist's top tracks and albums,
+enter a ListenBrainz token in **Look > Advanced**. The masked value lasts for this
+session only. Use **Clear** to remove it and close Look to apply. Only these two
+requests use it. The lists refresh after a day. After rejection, change the token
+to try again. Biographies work without it. For online artist details, mdplay uses
+a tagged MusicBrainz artist ID or sends the artist name to MusicBrainz. It may
+also send the album and track titles to disambiguate artists.
 Enable **Wikipedia biographies** separately to follow the artist's link through
 Wikidata to English Wikipedia. The button opens the source article. Excerpts by
 Wikipedia contributors are under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
@@ -53,8 +58,8 @@ looks. Public replies may include listening history and use up to 8 MiB in
 Right-click the playlist header or the playlist in Edit layout and choose **Edit columns…**.
 Select a column to show, hide or move it. Choose **Add** for a custom column, then
 enter a title and a foobar2000 display script on **Format**. The optional sort script
-overrides the display script for sorting. **Apply** saves the draft. **Cancel** or
-closing the form discards it, including any reset.
+overrides the display script for sorting. **Apply** saves the draft. **Cancel** discards it.
+Closing a changed draft offers **Apply**, **Discard** or **Keep editing**.
 
 To rate tracks, install [Playback Statistics](https://www.foobar2000.org/components/view/foo_playcount)
 and show **Rating**. Click one of the five dots to set that row's rating. Click the

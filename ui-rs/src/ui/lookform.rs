@@ -302,7 +302,12 @@ impl App {
         self.menu = None;
         self.close_context();
         self.close_edit_menu();
-        self.look_form = Some(look::form(&self.look).style(self.scaled_form_style()));
+        self.panes.listening.invalidate();
+        let mut form = look::form(&self.look).style(self.scaled_form_style());
+        if let Some(access) = &self.panes.listening.access {
+            form.set_value(look::ID_TOKEN, Value::Text(access.value().to_owned()));
+        }
+        self.look_form = Some(form);
         self.open_look_presets();
         self.look_held = false;
         self.look_text_menu = None;
@@ -649,6 +654,15 @@ impl App {
         }
         match out {
             Outcome::None | Outcome::Unused => {}
+            Outcome::Changed {
+                id: look::ID_TOKEN, ..
+            } => self.dirty = true,
+            Outcome::Action(look::ID_CLEAR_TOKEN) => {
+                if let Some(f) = &mut self.look_form {
+                    f.set_value(look::ID_TOKEN, Value::Text(String::new()));
+                }
+                self.dirty = true;
+            }
             Outcome::Action(look::ID_PRESET) => self.preset_action(),
             Outcome::Action(look::ID_LOOK_RESET) => self.reset_or_undo_look(),
             Outcome::Redraw | Outcome::Action(_) => self.dirty = true,
@@ -768,6 +782,18 @@ impl App {
                 self.dirty = true;
             }
             Outcome::Closed => {
+                // Only commit complete input. Editing the same value does not
+                // reset a rejected credential or send partial values.
+                let state = &mut self.panes.listening;
+                if let Some(Value::Text(value)) = self
+                    .look_form
+                    .as_ref()
+                    .and_then(|f| f.value(look::ID_TOKEN))
+                    && value != state.access.as_ref().map_or("", |a| a.value())
+                {
+                    state.invalidate();
+                    state.access = crate::listening::Access::new(value);
+                }
                 self.look_form = None;
                 self.look_presets = None;
                 self.listening_sync(false);

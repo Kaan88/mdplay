@@ -226,10 +226,22 @@ inline int32_t extension_bit(std::string_view name) {
             return (a >= 'A' && a <= 'Z' ? a + ('a' - 'A') : a) == b;
         });
     };
-    if (same("foo_playcount.dll")) return 1;
-    if (same("foo_scrobbler.dll")) return 2;
+    if (same("foo_playcount")) return 1;
+    if (same("foo_scrobbler")) return 2;
     return 0;
 }
+
+inline std::wstring popularity_path(std::string_view id, int32_t list) noexcept try {
+    if ((list != 0 && list != 1) || id.size() != 36) return {};
+    for (size_t i = 0; i < id.size(); ++i) {
+        const char c = id[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return {};
+        } else if (!(('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F'))) return {};
+    }
+    return (list == 0 ? L"/1/popularity/top-recordings-for-artist/" :
+        L"/1/popularity/top-release-groups-for-artist/") + std::wstring(id.begin(), id.end());
+} catch (...) { return {}; }
 
 // Match an entire enabled menu path, never a caption in some other submenu.
 inline int32_t track_command_id(const std::vector<ctx_row>& rows, int32_t command) {

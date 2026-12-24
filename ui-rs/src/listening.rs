@@ -2,6 +2,7 @@
 //! reused in requests are validated IDs and percent-encoded Wikipedia titles.
 use crate::{
     artwork::uuid,
+    host::LIST_LIMIT,
     lyrics::{fingerprint, key, online::encode},
     network::{self, JSON, Rate},
 };
@@ -49,7 +50,178 @@ pub enum Query {
         album: String,
         title: String,
         bio: bool,
+        access: Option<std::sync::Arc<Access>>,
     },
+}
+
+impl Query {
+    pub fn local_page(&self) -> Page {
+        match self {
+            Self::Playing {
+                artist,
+                album,
+                title,
+                ..
+            } => Page {
+                title: artist.clone(),
+                rows: [title, album]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .collect(),
+                ..Page::default()
+            },
+            Self::Profile(..) => Page::default(),
+        }
+    }
+}
+
+// Session-only. No Debug, no profile serialization and no credential-derived keys.
+// A replacement gets an independent rejection flag, even if the old job finishes late.
+pub struct Access {
+    value: String,
+    rejected: AtomicBool,
+    failures: std::sync::Mutex<Vec<(String, std::time::Instant)>>,
+}
+
+impl Access {
+    pub fn new(value: String) -> Option<std::sync::Arc<Self>> {
+        if value.is_empty() {
+            return None;
+        }
+        Some(std::sync::Arc::new(Self {
+            value,
+            rejected: AtomicBool::new(false),
+            failures: Default::default(),
+        }))
+    }
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+pub const DENIED: &str = "ListenBrainz did not accept the token";
+fn route(url: &str) -> Option<(&str, i32)> {
+    let path = url.strip_prefix("https://api.listenbrainz.org/1/popularity/")?;
+    let (list, id) = path.split_once('/')?;
+    if !uuid(id) {
+        return None;
+    }
+    match list {
+        "top-recordings-for-artist" => Some((id, 0)),
+        "top-release-groups-for-artist" => Some((id, 1)),
+        _ => None,
+    }
+}
+
+fn popular_row(row: &Value) -> Option<(&str, u64)> {
+    Some((
+        text(row, "recording_name").or_else(|| text(&row["release_group"], "name"))?,
+        row["total_listen_count"].as_u64()?,
+    ))
+}
+
+// Parse the large reply once off the UI thread. Never persist the response,
+// only a projection of the fields in the three rows we display.
+fn compact(v: &Value) -> Result<Value> {
+    let list = v.as_array().ok_or(OFFLINE)?;
+    let rows: Vec<_> = list
+        .iter()
+        .filter_map(popular_row)
+        .take(3)
+        .map(|(name, n)| serde_json::json!({"recording_name":clean(name),"total_listen_count":n}))
+        .collect();
+    if rows.is_empty() && !list.is_empty() {
+        return Err(OFFLINE);
+    }
+    Ok(Value::Array(rows))
+}
+
+fn popularity(url: &str, access: &Access, root: &Path, live: &AtomicBool) -> Result<Value> {
+    use std::time::Instant;
+    let (artist, list) = route(url).ok_or(OFFLINE)?;
+    if access.rejected.load(Ordering::Acquire) {
+        return Err(DENIED);
+    }
+    if !live.load(Ordering::Acquire) {
+        return Err(OFFLINE);
+    }
+    let path = root.join(format!("top-{artist}-{list}.json"));
+    if let Some(age) = path
+        .metadata()
+        .ok()
+        .and_then(|m| m.modified().ok()?.elapsed().ok())
+        && age < Duration::from_secs(86400)
+        && let Some(record) = network::read(&path, 16384)
+        && let Some((sum, data)) = record.split_at_checked(8)
+        && sum == fingerprint(&[data]).to_le_bytes()
+        && let Some(v) = parse(data)
+        && let Ok(rows) = compact(&v)
+    {
+        return Ok(rows);
+    }
+    {
+        let mut failures = access.failures.lock().map_err(|_| OFFLINE)?;
+        failures.retain(|(_, until)| *until > Instant::now());
+        if failures.iter().any(|(key, _)| key == url) {
+            return Err(OFFLINE);
+        }
+    }
+    let mut info = [-1; 4];
+    let data = LISTENS.paced(live, 1000, &mut info, |info| {
+        if access.rejected.load(Ordering::Acquire) {
+            return None;
+        }
+        let data = crate::host::popularity(live, artist, list, &access.value, info);
+        if info[0] == 401 {
+            access.rejected.store(true, Ordering::Release);
+        }
+        data
+    });
+    if access.rejected.load(Ordering::Acquire) {
+        return Err(DENIED);
+    }
+    if !live.load(Ordering::Acquire) {
+        return Err(OFFLINE);
+    }
+    let answer = data
+        .ok_or(OFFLINE)
+        .and_then(|body| response(url, info[0], &body))
+        .and_then(|v| compact(&v))
+        .and_then(|v| {
+            // Reject even a reflected credential in a display field.
+            if v.as_array().is_some_and(|rows| {
+                rows.iter()
+                    .filter_map(popular_row)
+                    .any(|(name, _)| name.contains(access.value()))
+            }) {
+                Err(OFFLINE)
+            } else {
+                Ok(v)
+            }
+        });
+    match &answer {
+        Ok(v) => {
+            if let Ok(bytes) = serde_json::to_vec(v)
+                && !bytes
+                    .windows(access.value.len())
+                    .any(|s| s == access.value.as_bytes())
+            {
+                let mut record = fingerprint(&[&bytes]).to_le_bytes().to_vec();
+                record.extend(bytes);
+                let _ = network::store(&path, &record, BUDGET);
+            }
+        }
+        Err(_) => {
+            if let Ok(mut failures) = access.failures.lock() {
+                if failures.len() >= 128 {
+                    failures.remove(0);
+                }
+                failures.push((url.into(), Instant::now() + Duration::from_secs(600)));
+            }
+        }
+    }
+    answer
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -63,6 +235,12 @@ fn parse(body: &[u8]) -> Option<Value> {
         .filter(|v| v.is_array() || v.is_object())
 }
 fn request(url: &str, rate: &Rate, live: &AtomicBool) -> Result<Value> {
+    if std::ptr::eq(rate, &network::BRAINZ) {
+        return rate
+            .musicbrainz(live, url, JSON)
+            .and_then(|bytes| parse(&bytes))
+            .ok_or(OFFLINE);
+    }
     let mut info = [-1; 4];
     let data = rate
         .fetch(live, url, JSON, 1000, Some(&mut info))
@@ -70,6 +248,17 @@ fn request(url: &str, rate: &Rate, live: &AtomicBool) -> Result<Value> {
     response(url, info[0], &data)
 }
 fn response(url: &str, status: i32, data: &[u8]) -> Result<Value> {
+    if route(url).is_some() {
+        return match status {
+            401 => Err(DENIED),
+            204 => Ok(Value::Array(Vec::new())),
+            200 if data.len() <= LIST_LIMIT => serde_json::from_slice::<Value>(data)
+                .ok()
+                .filter(Value::is_array)
+                .ok_or(OFFLINE),
+            _ => Err(OFFLINE),
+        };
+    }
     match status {
         200 => parse(data).ok_or(OFFLINE),
         204 => Err(EMPTY),
@@ -136,6 +325,22 @@ fn cached(url: &str, root: &Path, refresh: bool, live: &AtomicBool) -> Result<Va
     }
     value
 }
+fn valid_row(row: &Value, kind: &str) -> bool {
+    if kind == "listens" {
+        let v = &row["track_metadata"];
+        return text(v, "artist_name").is_some() && text(v, "track_name").is_some();
+    }
+    text(row, "artist_name").is_some()
+        && row["listen_count"].is_u64()
+        && match kind {
+            "artists" => true,
+            "releases" => text(row, "release_name").is_some(),
+            "recordings" => text(row, "track_name")
+                .or_else(|| text(row, "recording_name"))
+                .is_some(),
+            _ => false,
+        }
+}
 fn check_reply(url: &str, v: &Value) -> Result<()> {
     if v.get("error").is_some() {
         return Err(OFFLINE);
@@ -144,39 +349,30 @@ fn check_reply(url: &str, v: &Value) -> Result<()> {
         if url.ends_with("/listen-count") {
             return v["payload"]["count"].as_u64().map(|_| ()).ok_or(OFFLINE);
         }
-        let rows = if url.contains("/popularity/") {
-            v.as_array()
-        } else {
-            let kind = PAGES
-                .iter()
-                .find(|p| url.contains(&format!("/{p}?")))
-                .ok_or(OFFLINE)?;
-            v["payload"][*kind].as_array()
-        }
-        .ok_or(OFFLINE)?;
+        let kind = *PAGES
+            .iter()
+            .find(|p| url.contains(&format!("/{p}?")))
+            .ok_or(OFFLINE)?;
+        let rows = v["payload"][kind].as_array().ok_or(OFFLINE)?;
         if rows.is_empty() {
             return Err(EMPTY);
         }
         return rows
             .iter()
-            .all(|row| {
-                if url.contains("/popularity/") {
-                    row["total_listen_count"].is_u64()
-                        && (text(row, "recording_name").is_some()
-                            || text(&row["release_group"], "name").is_some())
-                } else if url.contains("/listens?") {
-                    text(&row["track_metadata"], "artist_name").is_some()
-                        && text(&row["track_metadata"], "track_name").is_some()
-                } else {
-                    text(row, "artist_name").is_some() && row["listen_count"].is_u64()
-                }
-            })
+            .any(|row| valid_row(row, kind))
             .then_some(())
             .ok_or(OFFLINE);
     }
     let valid = if url.starts_with(MB) {
         if url.contains("?query=") {
-            v["count"].is_u64() && v["artists"].is_array()
+            let field = if url.contains("/release?") {
+                "releases"
+            } else if url.contains("/recording?") {
+                "recordings"
+            } else {
+                "artists"
+            };
+            v["count"].is_u64() && v[field].is_array()
         } else {
             text(v, "id").is_some_and(|id| uuid(id) && url.contains(id))
                 && v["relations"].is_array()
@@ -193,7 +389,18 @@ fn check_reply(url: &str, v: &Value) -> Result<()> {
 }
 pub fn load(q: Query, refresh: bool, live: &AtomicBool) -> Page {
     let root = std::env::temp_dir().join("mdplay/listenbrainz");
-    query(q, &|url| cached(url, &root, refresh, live)).unwrap_or_else(Page::note)
+    let access = match &q {
+        Query::Playing { access, .. } => access.clone(),
+        _ => None,
+    };
+    query(q, &|url| {
+        if route(url).is_some() {
+            popularity(url, access.as_deref().ok_or(OFFLINE)?, &root, live)
+        } else {
+            cached(url, &root, refresh, live)
+        }
+    })
+    .unwrap_or_else(Page::note)
 }
 fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(200).collect()
@@ -202,6 +409,7 @@ fn text<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k)?.as_str().filter(|s| !s.trim().is_empty())
 }
 fn query(q: Query, get: &Fetch<'_>) -> Result<Page> {
+    let local = q.local_page();
     match q {
         Query::Profile(name, page, span) => {
             let name = name.trim();
@@ -234,7 +442,7 @@ fn query(q: Query, get: &Fetch<'_>) -> Result<Page> {
                 other => other?,
             };
             let list = stats["payload"][kind].as_array().ok_or(OFFLINE)?;
-            for row in list.iter().take(20) {
+            for row in list.iter().filter(|row| valid_row(row, kind)).take(20) {
                 let v = if page == 0 {
                     &row["track_metadata"]
                 } else {
@@ -269,55 +477,71 @@ fn query(q: Query, get: &Fetch<'_>) -> Result<Page> {
             title,
             album,
             bio,
+            access,
         } => {
-            if artist.trim().is_empty() {
-                return Err("No playing artist");
+            let mut result = local;
+            let rejected = access
+                .as_ref()
+                .is_some_and(|a| a.rejected.load(Ordering::Acquire));
+            if rejected {
+                result.note = DENIED.into();
+            }
+            if !bio && (access.is_none() || rejected) {
+                return Ok(result);
             }
             let id = if uuid(&id) {
                 id
-            } else {
-                resolve(&artist, get)?
-            };
-            let mut result = Page {
-                title: artist,
-                rows: vec![title, album],
-                ..Page::default()
-            };
-            result.rows.retain(|s| !s.is_empty());
-            for (path, label) in [
-                ("recordings", "Top tracks"),
-                ("release-groups", "Top albums"),
-            ] {
-                match get(&format!("{LB}/popularity/top-{path}-for-artist/{id}")) {
-                    Ok(data) => {
-                        let list = data.as_array().ok_or(OFFLINE)?;
-                        for (i, row) in list.iter().take(3).enumerate() {
-                            let Some(name) = text(row, "recording_name")
-                                .or_else(|| text(&row["release_group"], "name"))
-                            else {
-                                continue;
-                            };
-                            let Some(n) = row["total_listen_count"].as_u64() else {
-                                continue;
-                            };
-                            if i == 0 {
-                                result.rows.push(label.into());
-                            }
-                            result
-                                .rows
-                                .push(format!("{}   ·   {n} listens", clean(name)));
-                        }
-                    }
-                    Err(msg) => result.note = msg.into(),
+            } else if artist.trim().is_empty() {
+                if !rejected {
+                    result.note = "No playing artist".into();
                 }
-            }
-            if !result
-                .rows
-                .iter()
-                .any(|s| matches!(s.as_str(), "Top albums" | "Top tracks"))
-                && result.note.is_empty()
-            {
-                result.note = EMPTY.into();
+                return Ok(result);
+            } else {
+                match resolve(&artist, &album, &title, get) {
+                    Ok(id) => id,
+                    Err(reason) => {
+                        if !rejected {
+                            result.note = reason.into();
+                        }
+                        return Ok(result);
+                    }
+                }
+            };
+            if access.is_some() && !rejected {
+                let mut added = false;
+                for (path, label) in [
+                    ("recordings", "Top tracks"),
+                    ("release-groups", "Top albums"),
+                ] {
+                    match get(&format!("{LB}/popularity/top-{path}-for-artist/{id}")) {
+                        Ok(data) => {
+                            let Some(rows) = data.as_array() else {
+                                result.note = OFFLINE.into();
+                                continue;
+                            };
+                            for (i, (name, n)) in
+                                rows.iter().filter_map(popular_row).take(3).enumerate()
+                            {
+                                if i == 0 {
+                                    result.rows.push(label.into());
+                                }
+                                result
+                                    .rows
+                                    .push(format!("{}   ·   {n} listens", clean(name)));
+                                added = true;
+                            }
+                        }
+                        Err(DENIED) => {
+                            result.note = DENIED.into();
+                            break;
+                        }
+                        Err(EMPTY) => {}
+                        Err(msg) => result.note = msg.into(),
+                    }
+                }
+                if !added && result.note.is_empty() {
+                    result.note = EMPTY.into();
+                }
             }
             if bio {
                 match biography(&id, get) {
@@ -334,24 +558,81 @@ fn query(q: Query, get: &Fetch<'_>) -> Result<Page> {
     }
 }
 
-fn resolve(artist: &str, get: &Fetch<'_>) -> Result<String> {
-    let escaped = artist.replace('\\', "\\\\").replace('"', "\\\"");
+fn quoted(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+fn resolve(artist: &str, album: &str, title: &str, get: &Fetch<'_>) -> Result<String> {
+    use std::collections::BTreeSet;
+    let name = key(artist);
+    let escaped = quoted(artist);
     let query = encode(&format!("artist:\"{escaped}\""));
-    let data = get(&format!("{MB}/artist?query={query}&limit=10&fmt=json"))?;
+    let data = get(&format!("{MB}/artist?query={query}&limit=100&fmt=json"))?;
     let rows = data["artists"].as_array().ok_or(OFFLINE)?;
-    if data["count"].as_u64() != Some(rows.len() as u64) {
-        return Err(EMPTY);
-    }
-    let mut matches = rows
+    let exact: Vec<_> = rows
         .iter()
-        .filter(|v| text(v, "name").is_some_and(|s| key(s) == key(artist)));
-    let id = text(matches.next().ok_or(EMPTY)?, "id")
-        .filter(|s| uuid(s))
-        .ok_or(EMPTY)?;
-    if matches.next().is_some() {
-        return Err(EMPTY);
+        .filter(|v| text(v, "name").is_some_and(|s| key(s) == name))
+        .filter_map(|v| text(v, "id").filter(|id| uuid(id)))
+        .collect();
+    if let [id] = exact.as_slice() {
+        return Ok((*id).into());
     }
-    Ok(id.into())
+    // Hit count includes partial names. For a tie or a missing page, use
+    // exact credits on the playing release or recording, never result rank.
+    let mut evidence: Option<BTreeSet<String>> = None;
+    let mut failed = false;
+    for (kind, field, value) in [
+        ("release", "releases", album),
+        ("recording", "recordings", title),
+    ] {
+        if value.trim().is_empty() {
+            continue;
+        }
+        let query = encode(&format!(
+            "artist:\"{escaped}\" AND {kind}:\"{}\"",
+            quoted(value)
+        ));
+        let data = match get(&format!("{MB}/{kind}?query={query}&limit=100&fmt=json")) {
+            Ok(v) => v,
+            Err(EMPTY) => continue,
+            Err(_) => {
+                failed = true;
+                continue;
+            }
+        };
+        let mut ids = BTreeSet::new();
+        let target = key(value);
+        for row in data[field].as_array().ok_or(OFFLINE)? {
+            if !text(row, "title").is_some_and(|v| key(v) == target) {
+                continue;
+            }
+            let Some(credits) = row["artist-credit"].as_array() else {
+                continue;
+            };
+            for credit in credits {
+                let who = &credit["artist"];
+                if text(who, "name")
+                    .or_else(|| text(credit, "name"))
+                    .is_some_and(|s| key(s) == name)
+                    && let Some(id) = text(who, "id").filter(|s| uuid(s))
+                {
+                    ids.insert(id.to_owned());
+                }
+            }
+        }
+        if !ids.is_empty() {
+            evidence = Some(match evidence {
+                Some(old) => old.intersection(&ids).cloned().collect(),
+                None => ids,
+            });
+        }
+    }
+    if let Some(mut ids) = evidence
+        && ids.len() == 1
+        && (exact.is_empty() || ids.iter().all(|id| exact.contains(&id.as_str())))
+    {
+        return ids.pop_first().ok_or(EMPTY);
+    }
+    Err(if failed { OFFLINE } else { EMPTY })
 }
 
 pub fn article(url: &str) -> bool {
@@ -495,6 +776,7 @@ mod tests {
             fixture(json!([{"recording_name":"夜","total_listen_count":70}]))
         };
         let q = |bio| Query::Playing {
+            access: Access::new("OBVIOUSLY-FAKE".into()),
             artist: "Paper Fog".into(),
             id: ID.into(),
             title: "夜".into(),
@@ -534,13 +816,13 @@ mod tests {
             );
         }
         assert_eq!(
-            resolve("名", &|_| fixture(
+            resolve("名", "", "", &|_| fixture(
                 json!({"count":2,"artists":[{"name":"名","id":ID},{"name":"名","id":ID}]})
             )),
             Err(EMPTY)
         );
         assert_eq!(
-            resolve("名", &|_| fixture(
+            resolve("名", "", "", &|_| fixture(
                 json!({"count":1,"artists":[{"name":"別","id":ID}]})
             )),
             Err(EMPTY)
@@ -616,6 +898,7 @@ mod tests {
     fn local_artist(id: &str, bio: bool) -> Query {
         Query::Playing {
             artist: "Signal Paper".into(),
+            access: None,
             id: id.into(),
             title: "North".into(),
             album: "Map".into(),
@@ -708,5 +991,116 @@ mod tests {
             Ok(json!({}))
         );
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn tied_or_contradictory_credits_are_not_guesses() {
+        let other = "12345678-1234-1234-1234-123456789012";
+        let search =
+            |id| json!({"count":831,"artists":[{"name":"Fold","id":ID},{"name":id,"id":other}]});
+        assert_eq!(
+            resolve("Fold", "", "", &|_| Ok(search("Folded"))),
+            Ok(ID.into())
+        );
+        let credit = |id: &str| json!({"artist":{"name":"Fold","id":id}});
+        assert_eq!(
+            resolve("Fold", "Map", "North", &|url| {
+                if url.contains("/artist?") {
+                    return Ok(search("Fold"));
+                }
+                if url.contains("/release?") {
+                    return Ok(json!({"releases":[{"title":"Map","artist-credit":[credit(ID)]}]}));
+                }
+                Ok(json!({"recordings":[{"title":"North","artist-credit":[credit(other)]}]}))
+            }),
+            Err(EMPTY)
+        );
+        for tie in [true, false] {
+            let credits = if tie {
+                vec![credit(ID), credit(other)]
+            } else {
+                vec![credit(other)]
+            };
+            assert_eq!(
+                resolve("Fold", "", "North", &|url| {
+                    if url.contains("/artist?") {
+                        return Ok(search("Fold"));
+                    }
+                    Ok(json!({"recordings":[{"title":"North","artist-credit":credits}]}))
+                }),
+                if tie { Err(EMPTY) } else { Ok(other.into()) }
+            );
+        }
+    }
+    #[test]
+    fn private_lists_reject_once_and_cache_only_displayed_data() {
+        use crate::host::{fake, popularity as send};
+        fake::reset();
+        let live = AtomicBool::new(true);
+        let root = std::env::temp_dir().join(format!("mdplay-list-fixture-{}", std::process::id()));
+        let path = format!("{LB}/popularity/top-recordings-for-artist/{ID}");
+        let album = path.replace("recordings", "release-groups");
+        let rejected = Access::new("OBVIOUSLY-FAKE".into()).unwrap();
+        let access = Access::new("SECOND-FAKE".into()).unwrap();
+        let row = json!({"recording_name":"North","total_listen_count":1,"ignored":access.value()});
+        let data = json!([{},row,row,row,{"recording_name":"Gone","total_listen_count":3}]);
+        fake::with(|h| {
+            h.popularity = vec![
+                (500, vec![]),
+                (200, data.to_string().into_bytes()),
+                (401, vec![]),
+            ]
+        });
+        let get = |url: &str, a: &Access| popularity(url, a, &root, &live);
+        for invalid in [
+            format!("{path}?x"),
+            path.replace("api.", "other."),
+            path.replace("recordings", "tracks"),
+        ] {
+            assert_eq!(get(&invalid, &access), Err(OFFLINE));
+        }
+        assert!(send(&live, ID, 0, "FAKE\r\n", &mut [-1; 4]).is_none());
+        assert_eq!(get(&path, &rejected), Err(DENIED));
+        assert_eq!(get(&album, &rejected), Err(DENIED));
+        let mut q = local_artist("", false);
+        if let Query::Playing { access, .. } = &mut q {
+            *access = Some(rejected);
+        }
+        let page = query(q, &|_| panic!("unexpected request for rejected access")).unwrap();
+        assert_eq!(page.note, DENIED);
+        assert_eq!(page.rows, ["North", "Map"]);
+        let answer = get(&path, &access).unwrap();
+        assert_eq!(answer.as_array().unwrap().len(), 3);
+        assert_eq!(get(&path, &access), Ok(answer));
+        assert_eq!(get(&album, &access), Err(OFFLINE));
+        assert_eq!(get(&album, &access), Err(OFFLINE));
+        fake::with(|h| assert_eq!(h.lists, [0, 0, 1]));
+        let file = root.join(format!("top-{ID}-0.json"));
+        let bytes = std::fs::read(&file).unwrap();
+        let raw = String::from_utf8_lossy(&bytes);
+        for field in ["Gone", "ignored", access.value()] {
+            assert!(!raw.contains(field));
+        }
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn conflicting_artist_outside_the_tie_is_not_a_match() {
+        let other = "12345678-1234-1234-1234-123456789012";
+        let third = "abcdef12-1234-1234-1234-123456789012";
+        assert_eq!(
+            resolve("Fold", "", "North", &|url| {
+                if url.contains("/artist?") {
+                    return Ok(
+                        json!({"artists":[{"name":"Fold","id":ID},{"name":"Fold","id":other}]}),
+                    );
+                }
+                Ok(
+                    json!({"recordings":[{"title":"North","artist-credit":[{"artist":{"id":third,"name":"Fold"}}]}]}),
+                )
+            }),
+            Err(EMPTY)
+        );
     }
 }

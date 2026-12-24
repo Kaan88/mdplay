@@ -1165,6 +1165,8 @@ pub(crate) const ID_DEEZER: u32 = 162;
 pub(crate) const ID_MUSICBRAINZ: u32 = 163;
 pub(crate) const ID_LISTEN: u32 = 165;
 pub(crate) const ID_LISTEN_USER: u32 = 166;
+pub(crate) const ID_TOKEN: u32 = 168;
+pub(crate) const ID_CLEAR_TOKEN: u32 = 169;
 pub(crate) const ID_BIO: u32 = 167;
 pub(crate) const ID_AUDIO_DB: u32 = 164;
 pub(crate) const ID_LRCLIB: u32 = 161;
@@ -1455,13 +1457,17 @@ pub(crate) fn form_rows(look: &Look) -> Vec<Row> {
         .placeholder("The window title")
         .help("Empty: the window title."),
         Row::toggle(ID_LISTEN, "ListenBrainz", look.listenbrainz)
-            .help("Public listens and artist stats. Uses MusicBrainz for artist IDs."),
+            .help("Read public listens. Playing can use MusicBrainz for artist IDs."),
         Row::text(
             ID_LISTEN_USER,
             "ListenBrainz user name",
             look.listen_user.clone(),
         )
         .help("Profile only. No token needed."),
+        Row::text(ID_TOKEN, "ListenBrainz token", "")
+            .secret()
+            .help("Optional for top tracks and albums in Playing. This session only."),
+        Row::action(ID_CLEAR_TOKEN, "Forget token", "Clear"),
         Row::toggle(ID_BIO, "Wikipedia biographies", look.biography)
             .help("Use artist links from MusicBrainz and Wikidata in Playing."),
         Row::toggle(ID_LRCLIB, "Look up lyrics online (LRCLIB)", look.lrclib)

@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 423] = [
+const NAMES: [&str; 429] = [
     "lyrics-synced",
     "lyrics-synced-light-150",
     "lyrics-plain",
@@ -434,6 +434,12 @@ const NAMES: [&str; 423] = [
     "listening-column-limit-light-150",
     "listening-storage-limit",
     "listening-storage-limit-light-150",
+    "listening-close-draft",
+    "listening-close-draft-light-150",
+    "listening-rejected",
+    "listening-rejected-light-150",
+    "listening-local",
+    "listening-local-light-150",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.
@@ -5524,7 +5530,11 @@ fn listening_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
                 a.playlist.set_columns(a.columns.shown());
                 a.reload_playlist();
             }
-            19.. => a.column_fixture(k - 19),
+            19..=28 => a.column_fixture(k - 19),
+            29 => {
+                a.column_fixture(1);
+                a.column_outcome(mdshared_ui::settings::Outcome::Closed);
+            }
             _ => {
                 let mut tree = a.lay.clone();
                 assert!(tree.replace("playlist", "listenbrainz"));
@@ -5557,6 +5567,16 @@ fn listening_shots(shot: &mut dyn FnMut(&'static str, &mut App)) {
                     }
                     10 => Page::note("Nothing playing"),
                     16 => Page::note("No playing artist"),
+                    30 | 31 => Page {
+                        title: "Signal Paper".into(),
+                        rows: vec!["North".into(), "A folded map".into()],
+                        note: if k == 30 {
+                            crate::listening::DENIED.into()
+                        } else {
+                            String::new()
+                        },
+                        ..Page::default()
+                    },
                     _ => {
                         state.love = (k != 11).then_some(k == 13);
                         let mut page = Page {
