@@ -1516,7 +1516,7 @@ tab: its track is marked stale and read when it shows again.
 
 ## Lyrics
 
-D-272 to D-274. The optional `lyrics` slot uses the existing layout catalogue. The shipped
+D-272 to D-275. The optional `lyrics` slot uses the existing layout catalogue. The shipped
 tree stays the same. `ui/lyrics.rs` owns selection, the pane menu and scroll state.
 `lyrics.rs` reads local files and parses the text. `lyrics/online.rs` implements LRCLIB v1.
 
@@ -1531,7 +1531,9 @@ on the main thread drains only the current slot. Both notifications can be latch
 **Sources.** A flat profile index records the normalized halves at each possible dash.
 The worker checks folder modification time on lookup, rebuilds on a miss and prefers
 LRC to TXT. Ambiguity passes the track to tags. A return to the window after five seconds
-rechecks automatic results. UTF-8 with or without BOM, UTF-16LE and the Windows legacy
+rechecks automatic results without clearing the text. Equal answers keep the view. A manual
+choice lasts until a different track or an explicit lookup. Connection failures leave
+the previous result and show a failure note. UTF-8 with or without BOM, UTF-16LE and the Windows legacy
 code page are supported. A file or response is limited to 1 MiB. A parsed song holds
 at most 20,000 rows and 2 MiB of expanded text. Unstamped text stays with its preceding
 cue and timed empty rows clear the highlight. The saved source retains its original
@@ -1550,7 +1552,24 @@ ordinary misses. Only the explicit Save command writes the profile's lyrics fold
 A new file uses exclusive creation. Replacing one requires a second menu choice naming
 the destination and writes a temporary file alongside it before renaming.
 
-**View.** The Now playing cover supplies a small area-averaged image scaled over the page
+**Artwork.** The `lyrics` slot is labelled Artwork and lyrics. `ui/gallery.rs` takes one
+exact kind at a time through the existing art queue. Internal size zero requests the
+original instead of a thumbnail. Only this pane uses the 1024 px worker decode. The
+playlist and the other panes keep their 512 px maximum. The slideshow holds originals,
+16 px comparison samples and at most two display pictures. A ten-second deadline joins
+the frame clock only during visible, unpaused playback with multiple pictures. The
+animator follows the Look policy. Track changes and hiding retire jobs and pictures.
+
+`artwork.rs` matches normalized artist and album, keeps online portraits after album
+covers and reads and writes a 200 MiB temporary cache. Positive entries hold the
+original with a checksum. A successful empty result lasts a day. `network.rs` validates
+image authorities and serializes each service's requests. The SDK bridge admits two
+GETs across all panes and checks each borrowed live flag under the cancellation lock.
+Saving checks a local playing handle and requires explicit confirmation to replace
+the file for the displayed image. The profile stores switches and overlay visibility
+separately from presets.
+
+**View.** The cover stays bright with lyrics off or missing. With text it is drawn
 at 17% opacity. The painter wraps each row in logical pixels, caching its line ranges
 until width or DPI changes. The seek bar's `shown_position` selects a line and the next
 deadline. A seek forces a new sample. Pause and hiding disarm the deadline. A wheel

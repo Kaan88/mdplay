@@ -1,9 +1,10 @@
 # State
 
-mdplay 1.1.0 was released on 2026-12-23. The 1.2.0 work adds an optional Lyrics pane
-(D-272 to D-274). The profile's lyrics folder takes priority over tags. LRCLIB is off by
-default. Look > Advanced enables it for this profile. The pane follows the seek bar's clock,
-can seek by line and offers per-track timing, alternative versions and explicit saving.
+The last release is 1.1.0. The optional Artwork and lyrics slot keeps its `lyrics`
+layout id. Local art, the profile lyrics folder and tags work without online services.
+Look > Advanced has independent opt-ins for LRCLIB, Deezer, MusicBrainz and TheAudioDB.
+The pane remembers overlay visibility. It offers synchronized text, manual choices,
+timing offsets, a slideshow and explicit saves. D-275 awaits owner approval.
 
 The x64 UI uses Rust, Swash and GDI. The C++ shim delegates playback, DSP, playlists, library, title
 formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust workspaces pin
@@ -91,11 +92,9 @@ formatting, shortcuts and hosted Default UI elements to foobar2000. Both Rust wo
 
 ## Verification and budgets
 
-The Lyrics build has 1,643 UI tests plus the separate frame benchmark, 398 mockup tests,
-four shim suites and 345 shots. LRCLIB tests use loopback. A silent Windows testbed exercised
-local files, synced and plain tags, seeking and saving. With the default layout and 24 items,
-first frames took 18 to 29 ms over three starts. Private memory over Default UI was 4.9 MiB
-stopped and 7.7 MiB playing. Stopped CPU was zero over 60 seconds. See CODE.md for limits.
+The historical Lyrics measurements in CODE.md predate the combined pane.
+The current checks include loopback sources, a native HTTP gate test and 359 shots.
+The latest artwork changes have no local Windows, performance or Wine measurements.
 
 Idle CPU, memory, first-frame samples and earlier fade, Preferences, tap and startup comparisons are
 in [CODE.md](CODE.md). D-166 and D-170 document the visualizer memory exceptions. The seek ordering
@@ -111,11 +110,10 @@ WebView2, dragging between programs, memory and idle CPU.
 
 ## Open items
 
-- In the cloud: `cloud/1.2.0-artwork`, prepared on `4338681` (`TASK.md`): the rest of 1.2.0, the edge
-  cases, 1.3.0. Each of 3 draft PRs gets an independent review and checks on the owner's PC before merging.
-- Check live LRCLIB transport, tempo changes and real DPI with Lyrics.
-- Next: artwork for 1.2.0 (PLAN phases 10 to 13, D-270).
-  The "Show backdrop" fix after 1.1.0 goes out with 1.2.0. Wine is checked once, after phase 13.
+- Review the combined pane visually. Check live service terms, redirects, throughput,
+  large images, memory and startup. Measure a minute of playback without a lyrics slot.
+- Check tempo changes, real DPI, external saves and focus rechecks in the Windows testbed.
+  Check Wine after phase 13. The Show backdrop fix accompanies the combined pane.
 - See-through panels held at a simulated 150% and back; a real 150% screen is open.
 - Rarer remote schemes (`webdav://`, an archive inside a URL) can still reach an art source that
   claims them by file extension. The usual web schemes are blocked (D-021.6).

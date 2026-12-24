@@ -23,16 +23,30 @@ so you can always switch back.
 - **Look:** dark, light, warm and cool themes, an accent taken from the album art, presets,
   Mica and Acrylic, and animations you can turn off.
 - **Keyboard:** foobar2000's own shortcuts, plus a command palette over the whole main menu.
-- **Lyrics** follows the playing track over a softened cover. Add it in Edit layout. Put
+- **Artwork and lyrics** follows the playing track. Add it in Edit layout. Put
   `Artist - Title.lrc` or `.txt` files in the `lyrics` folder of the foobar2000 profile.
   The pane checks that folder first, then the track's synced and plain lyrics tags.
 
 Online lookup is **off by default**. Turn on **Look > Advanced > Look up lyrics online (LRCLIB)**
 to send artist, title, album and duration to [LRCLIB](https://lrclib.net/) when local lyrics
-are missing. Right-click Lyrics to search for another version, switch to plain text, adjust
+are missing. Right-click the pane to search for another version, switch to plain text, adjust
 timing or save a copy. Only **Save to lyrics folder** writes there. Downloads otherwise stay
 in a 16 MiB temporary cache. Positive offsets show lines earlier. Click a timed line to seek.
 Scrolling by hand suspends follow for five seconds.
+
+Use **Lyrics** on the picture or **Show lyrics** in the menu to switch between bright art
+and text over a dimmed picture. The profile remembers your choice. With no text the cover
+stays bright. The pane asks for front, back, disc and artist pictures. In Look > Advanced
+you can separately allow [Deezer](https://www.deezer.com/), [MusicBrainz](https://musicbrainz.org/)
+with the [Cover Art Archive](https://coverartarchive.org/) and [TheAudioDB](https://www.theaudiodb.com/)
+to look up the album artist (otherwise artist) and album. Presets carry no consent. These
+services and the rights holders set their own terms. TheAudioDB's free access is for
+development projects and excludes app-store distribution.
+
+With multiple pictures the slideshow advances every ten seconds during visible playback.
+Right-click for Pause, Next, Previous and the picture source. Downloads use up to 200 MiB
+in `%TEMP%\mdplay\artwork`. **Save to album folder** writes the current original as
+`cover.jpg` or `cover.png` beside a local track. Confirm the named file to replace it.
 
 | | |
 |---|---|

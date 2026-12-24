@@ -5592,3 +5592,41 @@ an acceptable result lasts one day. Look up again bypasses the cache. Save is
 explicit and asks before replacing a named file. Reuse a matched local name
 to avoid creating a second spelling of the same track. Revisit the limits if
 measured eviction or retry rates justify it.
+
+## D-275. Artwork and lyrics share the existing slot (owner's approval open)
+
+Amends D-021, D-270, D-271.2 and D-272 to D-274. Keep the layout id and the default
+layout. The overlay defaults on. Missing lyrics leave a bright picture with a note.
+Use the existing art scheduler for original bytes, the existing decoders with a
+separate 1024 px limit and the frame clock for ten-second changes. Keep only two
+display pictures. Compare original bytes first, then the small RGBA samples with
+mean squared channel error at most 16. Prefer more source pixels. The profile's
+overlay choice and consent survive imports and resets. Save only on explicit
+request with a second named choice for replacement.
+
+A borrowed live flag identifies each GET until it returns. Check it under the same
+lock as cancellation. Two requests can run together. Other workers wait. Keep the
+ten-second abort and identify the crate version and project URL. The pinned SDK's
+`http_client.h` exposes status and headers on replies but specifies no redirect policy,
+switch to disable following or final URL inspection. Validate every URL supplied to the
+SDK. Redirects followed inside the host remain outside this check.
+
+- [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) permits free non-commercial
+  use with a meaningful User-Agent. Space requests at least one second apart. For a
+  validated release id try [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API)
+  front original and smaller thumbnails. CAA documents 307s and no current throttle.
+- [TheAudioDB v1](https://www.theaudiodb.com/free_music_api) publishes shared free
+  developer access, original image URLs and 30 requests per minute. Wait at least
+  2.1 seconds. Its [terms](https://www.theaudiodb.com/docs_terms_of_use.php) exclude
+  free app-store distribution. Credit the source in the menu and README. The pricing
+  page places metadata search under paid access despite the free v1 examples. Verify
+  availability before distribution.
+- Deezer documentation returned HTTP 403. Album and artist URLs, sizes, rate, attribution
+  and permission remain unverified. Use returned XL first and space requests by at
+  least one second. Confirm terms before release.
+- Omit iTunes. Apple's [Search API terms](https://performance-partners.apple.com/search-api)
+  limit album art to promoting store content with a linked store badge. Independent
+  playback display and saving do not serve that purpose. Reconsider if licensed.
+
+Use FNV-1a over length-prefixed bytes for stable profile and cache keys. There is no
+released offset format to migrate. Revisit the cache and memory bounds after measurements.

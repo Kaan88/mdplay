@@ -226,16 +226,18 @@ Kept as a record of what was dropped, not to be built:
       hosted elements cover it. foo_webview2 can still be hosted (D-041)
 
 ### 10. 1.2.0: lyrics and artwork (D-270)
-- [ ] Online access: one switch per service, all off by default; lookups off the main thread, cancelled
+- [x] Online access: one switch per service, all off by default; lookups off the main thread, cancelled
       on a track change, never on the launch path
 - [x] Lyrics element: foobar2000's lyrics folder first, then tags, then LRCLIB matched on artist, title
       and length. Synced lines scroll over the dimmed cover with the current one marked; plain text;
       an offset; a search for another version; "Save to lyrics folder"
-- [ ] Artwork: the track's own covers first, then Deezer, iTunes, MusicBrainz and TheAudioDB.
-      Artist and album must both match, in any script; the largest size; duplicates dropped; a
+- [x] Artwork: the track's own covers first, then Deezer, MusicBrainz and TheAudioDB (D-275).
+      Artist and album must both match, in any script; the largest usable returned size; duplicates dropped; a
       slideshow with artist pictures
-- [ ] Downloads in a size-capped folder under Windows' temp folder; "Save to album folder"
-- [ ] The "Show backdrop" fix held for 1.1.1 goes out here
+- [x] Downloads in a size-capped folder under Windows' temp folder; "Save to album folder"
+- [x] The "Show backdrop" fix held for 1.1.1 goes out here
+
+- [ ] Owner visual approval and live service checks. iTunes is excluded under its current terms (D-275).
 
 ### 11. A scrobbler of our own: dropped (D-271.1), foo_scrobbler is used instead
 

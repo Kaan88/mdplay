@@ -13,13 +13,18 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 
 ### Added
 
-- A Lyrics pane for synced and plain text from the profile's lyrics folder or track tags.
+- Artwork and lyrics shares one pane. View full-brightness covers, dim them behind
+  lyrics, pause or step through the slideshow and explicitly save the original picture.
+  Deezer, MusicBrainz with the Cover Art Archive and TheAudioDB each require opt-in.
+- Synced and plain text from the profile's lyrics folder or track tags.
   Click a line to seek, adjust timing per track or scroll by hand over the softened cover.
 - Optional LRCLIB lookup in Look > Advanced, off by default. Search for other versions
   and save a chosen copy to the lyrics folder from the pane menu.
 
 ### Fixed
 
+- Focus rechecks preserve scrolling and manual lyrics choices. Lookups have independent
+  cancellation, stable timing keys and a separate failure message.
 - Show backdrop is no longer greyed, or offered in vain, on a tab that is not in front.
 
 ## 1.1.0 - 2026-12-23

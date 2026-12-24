@@ -1803,7 +1803,7 @@ fn render_every_shot() {
                     a.look_form
                         .as_mut()
                         .unwrap()
-                        .focus_row(crate::look::ID_MUSICBRAINZ)
+                        .focus_row(crate::look::ID_AUDIO_DB)
                 );
             }
             _ => {}

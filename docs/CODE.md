@@ -80,7 +80,10 @@ calls, and `layout.rs`, `playlist/columns.rs` and `playlist/rows.rs`, `ctxmenu.r
 are pure. The Lyrics tests use invented text, temporary files and an HTTP fake restricted to
 IPv4 loopback. Run them with `cargo test --release lyrics`. The fake implements the GET ABI,
 so these tests exercise URL construction and reply handling independently of the SDK client.
-The lists below cover the main files.
+Use `cargo test --release artwork` for service, size, cache, matching and file
+tests and `cargo test --release gallery` for pane and deadline tests. The service tests
+route requests to a loopback server. The native admission and cancel checks live in
+`component/src/pure_test.cpp`. The lists below cover the main files.
 
 `ui-rs/src/ui/tests.rs` covers the volume curve and its wheel, seek math and
 drags, `fmt_time`, the order list and dropdown, popup keys and clicks, `cancel_drag` (a cancelled
@@ -227,7 +230,9 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-There are 345 states. The `lyrics-*` shots include timed and plain text, empty and
+There are 359 states. The 14 `artwork-*` pictures use an invented landscape.
+Bright, dim, missing lyrics, button hover, menu, replace and switches each have a
+light 150% counterpart. The `lyrics-*` shots include timed and plain text, empty and
 searching panes, both themes, the commands, alternative versions and the Look switch.
 `NAMES` is the full list. The other shots include
 `stopped`, `playing`, `seek-drag`,
