@@ -5722,3 +5722,15 @@ includes partial names. Use exact release or recording credits to narrow ties
 to one ID. Keep local information even if resolution or a service fails.
 Match component names as supplied by the SDK, without extensions. Ask before
 closing a changed column draft and keep unknown settings through Reset.
+
+## D-282. Keep the ListenBrainz token encrypted, and never wait long for a service
+
+Amends D-280 and D-281. The owner chose to enter the token once. The shim stores it in the
+profile with DPAPI for the current Windows user, and reads it when Look opens or Playing first
+needs it. Plain text is never stored: if encryption fails, the token lasts until foobar2000
+closes. Another user or computer cannot read it and enters it again. DPAPI does not protect it
+from other programs of the same user.
+
+A deadline over five seconds ends a MusicBrainz lookup at once, as for the other services, and
+the deadline stays in place. An abort closes the WinHTTP request, so quitting, a track change
+and the ten-second limit end a blocked call.

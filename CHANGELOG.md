@@ -14,7 +14,8 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
 ### Added
 
 - Add ListenBrainz in Edit layout for public listening history, rankings and the
-  playing track. Top tracks and albums in Playing require a session token.
+  playing track. Top tracks and albums in Playing require a
+  ListenBrainz token, stored encrypted for the Windows user.
   Online access and linked Wikipedia biographies
   each require opt-in. Playing can use foo_scrobbler's Love and Unlove commands.
 - Edit playlist columns from the header or layout menu. Add custom title formats,

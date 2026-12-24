@@ -36,6 +36,8 @@ unsafe extern "C" {
     fn mdp_host_http_cancel(token: *const c_void);
     fn mdp_host_offsets_get(buf: *mut c_char, cap: i32) -> i32;
     fn mdp_host_offsets_set(value: *const c_char);
+    fn mdp_host_token_get(buf: *mut c_char, cap: i32) -> i32;
+    fn mdp_host_token_set(value: *const c_char) -> i32;
     fn mdp_host_pb_command(cmd: i32);
     fn mdp_host_pb_state() -> i32;
     fn mdp_host_pb_position() -> f64;
@@ -944,6 +946,15 @@ pub fn offsets_get() -> String {
 pub fn offsets_set(text: &str) {
     let s = c(text);
     unsafe { mdp_host_offsets_set(s.as_ptr()) }
+}
+/// The stored ListenBrainz token; empty when there is none this Windows user can read.
+pub fn token_get() -> String {
+    read_cap(1024, |b, n| unsafe { mdp_host_token_get(b, n) }).unwrap_or_default()
+}
+/// Stores it encrypted, or forgets it when empty. False: it lasts for this session only.
+pub fn token_set(text: &str) -> bool {
+    let s = c(text);
+    unsafe { mdp_host_token_set(s.as_ptr()) == 1 }
 }
 pub fn lyric_tag(script: &str) -> Option<String> {
     let s = c(script);
@@ -2167,6 +2178,8 @@ pub mod fake {
         pub look_file: String,
         pub profile_path: String,
         pub offsets: String,
+        pub token: String,
+        pub token_reads: usize,
         pub jobs: usize,
         pub agents: Vec<String>,
         /// The saved layouts' text foobar2000 has stored (D-070).
@@ -2447,6 +2460,20 @@ pub mod fake {
                 .to_string_lossy()
                 .into_owned()
         })
+    }
+    pub unsafe fn mdp_host_token_get(buf: *mut c_char, cap: i32) -> i32 {
+        with(|h| {
+            h.token_reads += 1;
+            put(&h.token, buf, cap)
+        })
+    }
+    pub unsafe fn mdp_host_token_set(v: *const c_char) -> i32 {
+        with(|h| {
+            h.token = unsafe { std::ffi::CStr::from_ptr(v) }
+                .to_string_lossy()
+                .into_owned()
+        });
+        1
     }
     pub unsafe fn mdp_host_start_work(job: *mut std::ffi::c_void) -> i32 {
         with(|h| h.jobs += 1);

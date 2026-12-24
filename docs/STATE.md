@@ -18,7 +18,7 @@ budget. The current tap ring can accept a larger format at the spill limit. WebD
 and remote archive transports are excluded from local art lookup.
 
 D-278, D-279 and D-281 add an optional ListenBrainz pane, Profile and Playing
-views, a session token for artist lists and a column editor. ListenBrainz and Wikipedia are off
+views, a stored, encrypted token for artist lists (D-282) and a column editor. ListenBrainz and Wikipedia are off
 by default. The profile keeps the name and both choices. Love requires foo_scrobbler.
 The hidden Rating column requires Playback Statistics for changes. The header and
 layout menus open the same column draft. Apply validates scripts and saves v1 text. Closing a changed draft asks first.

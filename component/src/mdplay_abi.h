@@ -46,6 +46,10 @@ int32_t mdp_ui_http_live(const void* token); // borrowed only during GET
 void mdp_host_http_cancel(const void* token); // main thread
 int32_t mdp_host_offsets_get(char* buf, int32_t cap);
 void mdp_host_offsets_set(const char* text);
+// The ListenBrainz token, kept encrypted for the Windows user. get: 0 when there is none or it
+// cannot be read here. set: "" forgets it; 0 when it could not be encrypted, and none is kept.
+int32_t mdp_host_token_get(char* buf, int32_t cap);
+int32_t mdp_host_token_set(const char* text);
 
 enum mdp_event {
     MDP_EV_LYRICS = 19, // worker completed

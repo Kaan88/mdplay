@@ -36,6 +36,7 @@ pub(super) enum Control {
 #[derive(Default)]
 pub(super) struct Listening {
     pub(super) access: Option<std::sync::Arc<crate::listening::Access>>,
+    access_read: bool,
     pub playing: bool,
     pub category: usize,
     pub period: usize,
@@ -49,6 +50,13 @@ pub(super) struct Listening {
     height: Cell<f64>,
 }
 impl Listening {
+    /// The token, read from the profile the first time something needs it.
+    pub(super) fn stored_access(&mut self) -> Option<std::sync::Arc<crate::listening::Access>> {
+        if !std::mem::replace(&mut self.access_read, true) {
+            self.access = crate::listening::Access::new(&host::token_get());
+        }
+        self.access.clone()
+    }
     pub fn invalidate(&mut self) {
         self.job = None;
         self.current = None;
@@ -264,7 +272,7 @@ impl App {
             Query::Playing {
                 artist: field("[$meta(artist)]"),
                 id: tagged_artist(field),
-                access: state.access.clone(),
+                access: state.stored_access(),
                 album: field("[$meta(album)]"),
                 title: field("[$meta(title)]"),
                 bio: self.look.biography,
@@ -466,11 +474,13 @@ mod tests {
     }
 
     #[test]
-    fn session_only_secret_survives_reopen_and_clears() {
+    fn the_token_is_stored_once_read_back_after_a_restart_and_clears() {
         use crate::look::{ID_CLEAR_TOKEN, ID_TOKEN};
         use mdshared_ui::settings::{Outcome, Value};
         host::fake::reset();
         let mut a = App::new(1., 1100, 700);
+        a.event(host::EV_READY, 0.);
+        assert_eq!(host::fake::with(|h| h.token_reads), 0, "not read at start");
         a.open_look();
         let fake = "OBVIOUSLY-FAKE";
         assert!(
@@ -491,12 +501,13 @@ mod tests {
         a.look_form
             .as_mut()
             .unwrap()
-            .set_value(ID_TOKEN, Value::Text(fake.into()));
+            .set_value(ID_TOKEN, Value::Text(format!(" {fake} ")));
         a.look_outcome(Outcome::Changed {
             id: ID_TOKEN,
-            value: Value::Text(fake.into()),
+            value: Value::Text(format!(" {fake} ")),
         });
         assert!(a.panes.listening.access.is_none());
+        assert!(host::fake::with(|h| h.token.is_empty()));
         a.look_outcome(Outcome::Closed);
         assert!(!a.look.to_text().contains(fake));
         assert!(!a.look.preset_text().contains(fake));
@@ -509,9 +520,13 @@ mod tests {
             &saved,
             a.panes.listening.access.as_ref().unwrap()
         ));
+        assert_eq!(host::fake::with(|h| h.token.clone()), fake);
+        let mut a = App::new(1., 1100, 700);
+        assert_eq!(a.panes.listening.stored_access().unwrap().value(), fake);
         a.open_look();
         a.look_outcome(Outcome::Action(ID_CLEAR_TOKEN));
         a.look_outcome(Outcome::Closed);
         assert!(a.panes.listening.access.is_none());
+        assert!(host::fake::with(|h| h.token.is_empty()));
     }
 }

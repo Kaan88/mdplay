@@ -1554,9 +1554,11 @@ status, remaining requests, reset delay and Retry-After. A long wait leaves the
 deadline in place and returns unavailable. Normal replies last 15 minutes, explicit
 misses one day, with an 8 MiB limit under `%TEMP%\mdplay\listenbrainz`.
 
-D-281 limits the exception to the two artist lists. The masked token lives
-only in the window session. The worker passes a validated artist ID and list
-index to the shim. WinHTTP connects to a fixed HTTPS host with redirects disabled.
+D-281 limits the exception to the two artist lists. The masked token is
+stored through DPAPI for the Windows user and read when first needed (D-282). The
+worker passes a validated artist ID and list index to the shim. WinHTTP connects to a
+fixed HTTPS host with redirects disabled. An abort closes the request, which ends a
+blocked call.
 Only these responses allow 4 MiB. Keep the three displayed rows per list for a
 day and hold failures in memory for ten minutes. A 401 blocks both lists until
 the token changes. Public requests never receive a credential.

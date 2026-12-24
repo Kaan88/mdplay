@@ -1466,7 +1466,7 @@ pub(crate) fn form_rows(look: &Look) -> Vec<Row> {
         .help("Profile only. No token needed."),
         Row::text(ID_TOKEN, "ListenBrainz token", "")
             .secret()
-            .help("Top tracks and albums for this session."),
+            .help("Top tracks and albums. Saved encrypted."),
         Row::action(ID_CLEAR_TOKEN, "Forget token", "Clear"),
         Row::toggle(ID_BIO, "Wikipedia biographies", look.biography)
             .help("Use artist links from MusicBrainz and Wikidata in Playing."),

@@ -16,6 +16,10 @@ impl Rate {
     pub const fn new() -> Self {
         Self(Mutex::new(None))
     }
+    #[cfg(test)]
+    pub fn hold(&self, wait: Option<Duration>) {
+        *self.0.lock().unwrap() = wait.map(|d| Instant::now() + d);
+    }
     pub fn musicbrainz(&self, live: &AtomicBool, url: &str, cap: usize) -> Option<Vec<u8>> {
         // Keep busy responses separate from persistent negative results.
         static BUSY: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
@@ -103,9 +107,7 @@ impl Rate {
             }
             // Preserve long server deadlines, but release the worker promptly.
             // A later user refresh can try again after the window expires.
-            if (wait > Duration::from_secs(5) && !std::ptr::eq(self, &BRAINZ))
-                || !live.load(Ordering::Acquire)
-            {
+            if wait > Duration::from_secs(5) || !live.load(Ordering::Acquire) {
                 return None;
             }
             std::thread::sleep(wait.min(Duration::from_millis(50)));

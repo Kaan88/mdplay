@@ -304,7 +304,7 @@ impl App {
         self.close_edit_menu();
         self.panes.listening.invalidate();
         let mut form = look::form(&self.look).style(self.scaled_form_style());
-        if let Some(access) = &self.panes.listening.access {
+        if let Some(access) = self.panes.listening.stored_access() {
             form.set_value(look::ID_TOKEN, Value::Text(access.value().to_owned()));
         }
         self.look_form = Some(form);
@@ -789,10 +789,11 @@ impl App {
                     .look_form
                     .as_ref()
                     .and_then(|f| f.value(look::ID_TOKEN))
-                    && value != state.access.as_ref().map_or("", |a| a.value())
+                    && value.trim() != state.access.as_ref().map_or("", |a| a.value())
                 {
                     state.invalidate();
-                    state.access = crate::listening::Access::new(value);
+                    state.access = crate::listening::Access::new(&value);
+                    host::token_set(value.trim());
                 }
                 self.look_form = None;
                 self.look_presets = None;

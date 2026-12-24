@@ -10,8 +10,9 @@
 #include <shobjidl.h>
 #include "status_totals.h"
 #include "titleformat_cache.h"
-#include <winhttp.h>
-#include <bit>
+#include "token_store.h"
+#include "winhttp_get.h"
+#include <functional>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -37,6 +38,30 @@ MDP_CATCH(-1)
 void mdp_host_offsets_set(const char* text) { MDP_TRY
     g_offsets.set(text ? text : "");
 MDP_CATCH_VOID
+}
+
+// The ListenBrainz token, encrypted for this Windows user (D-282). Never the plain text.
+static cfg_string g_cfg_token({0x5e0c7a93,0x41d8,0x4b6f,{0x9a,0x27,0xc3,0x1f,0x6d,0x82,0xb0,0x5e}}, "");
+int32_t mdp_host_token_get(char* buf, int32_t cap) { MDP_TRY
+    const pfc::string8 stored = g_cfg_token.get();
+    auto plain = token_store::unprotect({stored.c_str(), stored.length()});
+    if (!plain) return 0;
+    const auto n = copy_out(plain->c_str(), plain->size(), buf, cap);
+    SecureZeroMemory(plain->data(), plain->size());
+    return n;
+MDP_CATCH(0)
+}
+int32_t mdp_host_token_set(const char* text) { MDP_TRY
+    if (!text || !*text) {
+        g_cfg_token.set("");
+        return 1;
+    }
+    const auto stored = token_store::protect(text);
+    g_cfg_token.set(stored.c_str());
+    if (!stored.empty()) return 1;
+    console::print("mdplay: Could not encrypt the ListenBrainz token. It lasts until foobar2000 closes.");
+    return 0;
+MDP_CATCH(0)
 }
 
 int32_t mdp_host_start_work(void* job) { MDP_TRY
@@ -135,78 +160,9 @@ int32_t mdp_host_popularity(const void* token, const char* agent, const char* ar
         if (!scope.start(token)) return -1;
         fb2k::abort_notify shutdown(fb2k::mainAborter(), [&scope] { scope.abort.abort(); });
 
-        struct module {
-            HMODULE h = LoadLibraryExW(L"winhttp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-            ~module() { if (h) FreeLibrary(h); }
-        } lib;
-        if (!lib.h) return -1;
-#define MDP_WINHTTP(name) \
-        const auto name = std::bit_cast<decltype(&::WinHttp##name)>(GetProcAddress(lib.h, "WinHttp" #name)); \
-        if (!name) return -1
-        MDP_WINHTTP(Open);
-        MDP_WINHTTP(CloseHandle);
-        MDP_WINHTTP(SetTimeouts);
-        MDP_WINHTTP(Connect);
-        MDP_WINHTTP(OpenRequest);
-        MDP_WINHTTP(SetOption);
-        MDP_WINHTTP(SendRequest);
-        MDP_WINHTTP(ReceiveResponse);
-        MDP_WINHTTP(QueryHeaders);
-        MDP_WINHTTP(ReadData);
-#undef MDP_WINHTTP
-
-        using handle = std::unique_ptr<void, decltype(&::WinHttpCloseHandle)>;
-        const std::wstring user_agent(agent, agent + strlen(agent));
-        handle session(Open(user_agent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0), CloseHandle);
-        if (!session || !SetTimeouts(session.get(), 3000, 3000, 3000, 5000)) return -1;
-        handle conn(Connect(session.get(), L"api.listenbrainz.org", INTERNET_DEFAULT_HTTPS_PORT, 0), CloseHandle);
-        if (!conn) return -1;
-        handle req(OpenRequest(conn.get(), L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE), CloseHandle);
-        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        DWORD disable = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_REDIRECTS;
-        if (!req || !SetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy))
-            || !SetOption(req.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable))) return -1;
-        scope.abort.check();
-        {
-            struct header {
-                wchar_t text[560] = L"Authorization: Token ";
-                ~header() { SecureZeroMemory(text, sizeof(text)); }
-            } auth;
-            auto pos = wcslen(auth.text);
-            for (int32_t i = 0; i < length; ++i) auth.text[pos++] = secret[i];
-            if (!SendRequest(req.get(), auth.text, static_cast<DWORD>(pos), nullptr, 0, 0, 0)) return -1;
-        }
-        scope.abort.check();
-        if (!ReceiveResponse(req.get(), nullptr)) return -1;
-        DWORD size = sizeof(DWORD), status = 0;
-        if (!QueryHeaders(req.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            nullptr, &status, &size, nullptr)) return -1;
-        status_rate[0] = static_cast<int32_t>(status);
-        int slot = 1;
-        for (auto key : {L"X-RateLimit-Remaining", L"X-RateLimit-Reset-In", L"Retry-After"}) {
-            wchar_t value[64]{};
-            size = sizeof(value);
-            if (QueryHeaders(req.get(), WINHTTP_QUERY_CUSTOM, key, value, &size, nullptr)) {
-                wchar_t* end = nullptr;
-                const long n = wcstol(value, &end, 10);
-                if (end != value && n >= 0) status_rate[slot] = static_cast<int32_t>(n);
-            }
-            ++slot;
-        }
-        if (status != 200) return 0;
-        DWORD used = 0;
-        for (;;) {
-            scope.abort.check();
-            DWORD got = 0;
-            uint8_t extra = 0;
-            const DWORD room = static_cast<DWORD>(cap) - used;
-            if (!ReadData(req.get(), room ? data + used : &extra, room ? room : 1, &got)) return -1;
-            if (got == 0) return static_cast<int32_t>(used);
-            if (!room) return -1;
-            used += got;
-        }
+        return winhttp_get(L"api.listenbrainz.org", INTERNET_DEFAULT_HTTPS_PORT, true, agent, path.c_str(),
+            secret, length, data, cap, status_rate,
+            [&scope](std::function<void()> end) { return fb2k::abort_notify(scope.abort, std::move(end)); });
     } catch (...) { return -1; }
 }
 

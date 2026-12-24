@@ -84,6 +84,8 @@
     <ClInclude Include="src\mdplay_abi.h" />
     <ClInclude Include="src\shim_guards.h" />
     <ClInclude Include="src\status_totals.h" />
+    <ClInclude Include="src\token_store.h" />
+    <ClInclude Include="src\winhttp_get.h" />
     <ClInclude Include="src\titleformat_cache.h" />
     <ClInclude Include="src\dui.h" />
     <ClInclude Include="src\dui_appearance.h" />

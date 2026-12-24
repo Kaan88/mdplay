@@ -37,8 +37,9 @@ artists, albums and tracks, and click the period to change the time range. **Ref
 refreshes public data. No account key is needed for Profile. mdplay submits no listens.
 
 **Playing** shows the local title and album. For the artist's top tracks and albums,
-enter a ListenBrainz token in **Look > Advanced**. The masked value lasts for this
-session only. Use **Clear** to remove it and close Look to apply. Only these two
+enter a ListenBrainz token in **Look > Advanced**. mdplay stores it in the profile, encrypted
+for your Windows user, so another user or computer has to enter it again. Use **Clear** to
+remove it and close Look to apply. Only these two
 requests use it. The lists refresh after a day. After rejection, change the token
 to try again. Biographies work without it. For online artist details, mdplay uses
 a tagged MusicBrainz artist ID or sends the artist name to MusicBrainz. It may

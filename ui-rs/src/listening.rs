@@ -76,7 +76,8 @@ impl Query {
     }
 }
 
-// Session-only. No Debug, no profile serialization and no credential-derived keys.
+// No Debug, no look or preset text and no credential-derived keys. The shim keeps the value,
+// encrypted for the Windows user (D-282).
 // A replacement gets an independent rejection flag, even if the old job finishes late.
 pub struct Access {
     value: String,
@@ -85,12 +86,14 @@ pub struct Access {
 }
 
 impl Access {
-    pub fn new(value: String) -> Option<std::sync::Arc<Self>> {
+    pub fn new(value: &str) -> Option<std::sync::Arc<Self>> {
+        // A pasted token often brings a space or a line end along.
+        let value = value.trim();
         if value.is_empty() {
             return None;
         }
         Some(std::sync::Arc::new(Self {
-            value,
+            value: value.to_owned(),
             rejected: AtomicBool::new(false),
             failures: Default::default(),
         }))
@@ -776,7 +779,7 @@ mod tests {
             fixture(json!([{"recording_name":"夜","total_listen_count":70}]))
         };
         let q = |bio| Query::Playing {
-            access: Access::new("OBVIOUSLY-FAKE".into()),
+            access: Access::new("OBVIOUSLY-FAKE"),
             artist: "Paper Fog".into(),
             id: ID.into(),
             title: "夜".into(),
@@ -969,6 +972,21 @@ mod tests {
     #[test]
     fn biography_transport_recovers_from_a_busy_musicbrainz() {
         use std::io::{BufRead, BufReader};
+        // A long deadline ends the lookup at once. It must not hold "Loading…" and a worker.
+        let live = std::sync::Arc::new(AtomicBool::new(true));
+        let stop = live.clone();
+        network::BRAINZ.hold(Some(Duration::from_secs(300)));
+        let guard = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            stop.store(false, Ordering::Release);
+        });
+        let start = std::time::Instant::now();
+        let held = request("http://127.0.0.1:1/held", &network::BRAINZ, &live);
+        let waited = start.elapsed();
+        network::BRAINZ.hold(None);
+        guard.join().unwrap();
+        assert_eq!(held, Err(OFFLINE));
+        assert!(waited < Duration::from_secs(2), "{waited:?}");
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/artist", server.local_addr().unwrap());
         let worker = std::thread::spawn(move || {
@@ -1040,8 +1058,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("mdplay-list-fixture-{}", std::process::id()));
         let path = format!("{LB}/popularity/top-recordings-for-artist/{ID}");
         let album = path.replace("recordings", "release-groups");
-        let rejected = Access::new("OBVIOUSLY-FAKE".into()).unwrap();
-        let access = Access::new("SECOND-FAKE".into()).unwrap();
+        let rejected = Access::new("OBVIOUSLY-FAKE").unwrap();
+        let access = Access::new("SECOND-FAKE").unwrap();
         let row = json!({"recording_name":"North","total_listen_count":1,"ignored":access.value()});
         let data = json!([{},row,row,row,{"recording_name":"Gone","total_listen_count":3}]);
         fake::with(|h| {
