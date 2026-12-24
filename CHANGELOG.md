@@ -31,6 +31,9 @@ entry. While the first heading is `## Unreleased` nothing is released. `docs/CI.
   Art lookup excludes WebDAV and archives on remote transports.
 - Capture loss and rejected drops clear their markers. A row drag keeps one data object
   across handbacks and honours accepted drops even if the window is closing.
+- Find saved lyrics with Windows filename substitutions and keep the view through
+  unrelated track updates. Save only the chosen front cover. Recover from busy
+  MusicBrainz replies, failed artwork requests and interrupted writes.
 
 - Focus rechecks preserve scrolling and manual lyrics choices. Lookups have independent
   cancellation, stable timing keys and a separate failure message.

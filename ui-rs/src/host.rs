@@ -17,6 +17,7 @@ unsafe extern "C" {
         agent: *const c_char,
         data: *mut u8,
         cap: i32,
+        status_rate: *mut i32,
     ) -> i32;
     fn mdp_host_http_cancel(token: *const c_void);
     fn mdp_host_offsets_get(buf: *mut c_char, cap: i32) -> i32;
@@ -785,6 +786,14 @@ pub fn cancel_http(live: &AtomicBool) {
     unsafe { mdp_host_http_cancel(std::ptr::from_ref(live).cast()) }
 }
 pub fn http_get(live: &AtomicBool, url: &str, limit: usize) -> Option<Vec<u8>> {
+    http_reply(live, url, limit, None)
+}
+pub fn http_reply(
+    live: &AtomicBool,
+    url: &str,
+    limit: usize,
+    meta: Option<&mut [i32; 4]>,
+) -> Option<Vec<u8>> {
     if !(url.starts_with("https://") || cfg!(test) && url.starts_with("http://127.0.0.1:"))
         || !live.load(Ordering::Acquire)
     {
@@ -804,6 +813,7 @@ pub fn http_get(live: &AtomicBool, url: &str, limit: usize) -> Option<Vec<u8>> {
             agent.as_ptr(),
             data.as_mut_ptr(),
             limit.try_into().ok()?,
+            meta.map_or(std::ptr::null_mut(), |m| m.as_mut_ptr()),
         )
     };
     data.truncate(n.try_into().ok()?);
@@ -812,31 +822,54 @@ pub fn http_get(live: &AtomicBool, url: &str, limit: usize) -> Option<Vec<u8>> {
 pub fn playing_path() -> Option<String> {
     read_cap(32768, |b, n| unsafe { mdp_host_playing_path(b, n) })
 }
-pub struct Original(i32);
+pub struct Original {
+    id: i32,
+    retry: Option<ArtKind>,
+}
 impl Original {
     pub fn request(kind: ArtKind) -> Option<Self> {
         let id = unsafe { mdp_host_original_request(kind as i32) };
-        if id > 0 { Some(Self(id)) } else { None }
+        (id > 0).then_some(Self {
+            id,
+            retry: Some(kind),
+        })
     }
     pub fn take(&mut self) -> Option<Vec<u8>> {
-        let mut data = Vec::with_capacity(crate::art::MAX_BYTES);
-        // SAFETY: successful take initializes exactly n bytes within cap.
-        let n =
-            unsafe { mdp_host_original_take(self.0, data.as_mut_ptr(), data.capacity() as i32) };
-        if n == -2 {
-            return None;
+        loop {
+            // Only the copy consumes a ready picture. The probe allocates nothing.
+            let mut code = unsafe { mdp_host_original_take(self.id, std::ptr::null_mut(), 0) };
+            if code > 0 && code as usize <= crate::art::MAX_BYTES {
+                let mut data = vec![0; code as usize];
+                let copied = unsafe { mdp_host_original_take(self.id, data.as_mut_ptr(), code) };
+                if copied == code {
+                    self.id = 0;
+                    return Some(data);
+                }
+                code = copied;
+            }
+            if code == -2 {
+                return None;
+            }
+            if code > 0 {
+                unsafe { mdp_host_original_cancel(self.id) }
+            }
+            self.id = 0;
+            if matches!(code, -1 | -4)
+                && let Some(kind) = self.retry.take()
+            {
+                self.id = unsafe { mdp_host_original_request(kind as i32) };
+                if self.id > 0 {
+                    continue;
+                }
+            }
+            return Some(Vec::new());
         }
-        if n > 0 && n as usize <= data.capacity() {
-            unsafe { data.set_len(n as usize) }
-        }
-        self.0 = 0;
-        Some(data)
     }
 }
 impl Drop for Original {
     fn drop(&mut self) {
-        if self.0 > 0 {
-            unsafe { mdp_host_original_cancel(self.0) }
+        if self.id > 0 {
+            unsafe { mdp_host_original_cancel(self.id) }
         }
     }
 }
@@ -2028,6 +2061,8 @@ pub mod fake {
         /// active playlist answers from `art` when this is None).
         pub np_art: Option<Vec<u8>>,
         pub originals: Vec<i32>,
+        pub original_caps: Vec<i32>,
+        pub original_errors: Vec<i32>,
         pub playing_path: String,
         /// Every `art_request_track` made: (which, size, id).
         pub track_art_calls: Vec<(i32, i32, i32)>,
@@ -2310,6 +2345,10 @@ pub mod fake {
     }
     pub unsafe fn mdp_host_original_take(id: i32, data: *mut u8, cap: i32) -> i32 {
         with(|h| {
+            h.original_caps.push(cap);
+            if let Some(n) = h.original_errors.pop() {
+                return n;
+            }
             if h.art_pending {
                 return -2;
             }
@@ -2320,6 +2359,9 @@ pub mod fake {
             }) else {
                 return 0;
             };
+            if data.is_null() && cap == 0 {
+                return b.len() as i32;
+            }
             if b.len() > cap as usize {
                 return -4;
             }
@@ -2350,6 +2392,7 @@ pub mod fake {
         agent: *const c_char,
         data: *mut u8,
         cap: i32,
+        status_rate: *mut i32,
     ) -> i32 {
         use std::io::{Read, Write};
         if unsafe { super::mdp_ui_http_live(token) } == 0 {
@@ -2381,6 +2424,31 @@ pub mod fake {
         let Some(i) = bytes.windows(4).position(|s| s == b"\r\n\r\n") else {
             return -1;
         };
+        if !status_rate.is_null() {
+            let headers = String::from_utf8_lossy(&bytes[..i]);
+            let mut m = [-1; 4];
+            m[0] = headers
+                .split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(-1);
+            for line in headers.lines() {
+                if let Some((key, value)) = line.split_once(':')
+                    && let Some(k) = [
+                        "x-ratelimit-remaining",
+                        "x-ratelimit-reset-in",
+                        "retry-after",
+                    ]
+                    .iter()
+                    .position(|s| key.eq_ignore_ascii_case(s))
+                {
+                    m[k + 1] = value.trim().parse().unwrap_or(-1);
+                }
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(m.as_ptr(), status_rate, 4);
+            }
+        }
         let body = &bytes[i + 4..];
         if body.len() > cap as usize {
             return -1;

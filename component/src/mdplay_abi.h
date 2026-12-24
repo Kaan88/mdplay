@@ -32,7 +32,8 @@ int32_t mdp_ui_art_decode(const uint8_t* bytes, size_t len, int32_t size,
 int32_t mdp_host_start_work(void* job);
 void mdp_ui_work(void* job);
 // Worker only. GET returns byte count or -1. The shim owns the 10 second deadline.
-int32_t mdp_host_http_get(const void* token, const char* url, const char* agent, uint8_t* data, int32_t cap);
+int32_t mdp_host_http_get(const void* token, const char* url, const char* agent, uint8_t* data, int32_t cap, int32_t* status_rate);
+// Optional status_rate[4] receives HTTP status, remaining, reset-in and retry-after seconds.
 int32_t mdp_ui_http_live(const void* token); // borrowed only during GET
 void mdp_host_http_cancel(const void* token); // main thread
 int32_t mdp_host_offsets_get(char* buf, int32_t cap);
@@ -538,6 +539,7 @@ int32_t mdp_host_art_request_track(int32_t which, int32_t size);
 // One exact kind for Artwork. Take returns original byte count, 0 missing,
 // -2 pending, or another negative code for a lost or failed request.
 int32_t mdp_host_original_request(int32_t kind);
+// A null buffer with cap zero consumes only terminal errors and misses. Positive size is retained for copying.
 int32_t mdp_host_original_take(int32_t id, uint8_t* data, int32_t cap);
 void mdp_host_original_cancel(int32_t id);
 int32_t mdp_host_playing_path(char* buf, int32_t cap);

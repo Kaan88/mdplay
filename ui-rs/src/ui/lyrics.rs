@@ -7,10 +7,7 @@ use mdshared_ui::anim::Clock;
 use mdshared_ui::{scroll, viewport::Viewport};
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, atomic::Ordering};
 use std::time::Duration;
 
 pub const ELEMENT: &str = "lyrics";
@@ -29,44 +26,28 @@ const PICK: u32 = BASE + 10;
 const RESUME: Duration = Duration::from_secs(5);
 
 type Answer = Result<Vec<Version>, ()>;
-#[derive(Default)]
-struct Pending {
-    live: Arc<AtomicBool>,
-    reply: Arc<Mutex<Option<Answer>>>,
+fn lyric_tags() -> Vec<String> {
+    [
+        "[$meta(SYNCED LYRICS)]",
+        "[$meta(SYNCEDLYRICS)]",
+        "[$meta(LYRICS)]",
+        "[$meta(UNSYNCED LYRICS)]",
+        "[$meta(UNSYNCEDLYRICS)]",
+    ]
+    .iter()
+    .filter_map(|s| host::lyric_tag(s))
+    .collect()
 }
-impl Drop for Pending {
-    fn drop(&mut self) {
-        host::cancel_http(&self.live)
-    }
+fn tag_key(tags: &[String]) -> u64 {
+    lyrics::fingerprint(&tags.iter().map(|s| s.as_bytes()).collect::<Vec<_>>())
 }
-impl Pending {
-    fn start(sources: Arc<Mutex<Sources>>, req: Request) -> Option<Self> {
-        let job = Self::default();
-        job.live.store(true, Ordering::Release);
-        let live = job.live.clone();
-        let reply = job.reply.clone();
-        host::start_work(move || {
-            let mut source = sources.lock().unwrap_or_else(|e| e.into_inner());
-            let current = || live.load(Ordering::Acquire);
-            if !current() {
-                return;
-            }
-            let result = source.load(&req, &live);
-            if current()
-                && let Ok(mut slot) = reply.lock()
-            {
-                *slot = Some(result)
-            }
-        })
-        .then_some(job)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Lyrics {
     pub ready: bool,
     sources: Option<Arc<Mutex<Sources>>>,
-    pending: Option<Pending>,
+    pending: Option<Work<Answer>>,
+    pub info_dirty: bool,
+    tags: u64,
     checking: Option<Work<Option<PathBuf>>>,
     saving: Option<Work<bool>>,
     identity: Option<String>,
@@ -131,6 +112,7 @@ fn offset_key(identity: &str, track: &Track) -> String {
 impl Lyrics {
     pub fn invalidate(&mut self) {
         self.mode = None;
+        self.chosen = false;
         self.cancel()
     }
     fn synced(&self) -> bool {
@@ -176,16 +158,9 @@ impl Lyrics {
         let tags = if mode == Mode::Search {
             Vec::new()
         } else {
-            [
-                "[$meta(SYNCED LYRICS)]",
-                "[$meta(SYNCEDLYRICS)]",
-                "[$meta(LYRICS)]",
-                "[$meta(UNSYNCED LYRICS)]",
-                "[$meta(UNSYNCEDLYRICS)]",
-            ]
-            .iter()
-            .filter_map(|s| host::lyric_tag(s))
-            .collect()
+            let tags = lyric_tags();
+            self.tags = tag_key(&tags);
+            tags
         };
         let req = Request {
             track: self.track.clone(),
@@ -194,9 +169,16 @@ impl Lyrics {
             online: self.online,
             mode,
         };
-        self.pending = Pending::start(
-            self.sources.get_or_insert_with(Default::default).clone(),
-            req,
+        let sources = self.sources.get_or_insert_with(Default::default).clone();
+        self.pending = Work::start_or(
+            move |live| {
+                let mut source = sources.lock().unwrap_or_else(|e| e.into_inner());
+                if !live.load(Ordering::Acquire) {
+                    return Err(());
+                }
+                source.load(&req, live)
+            },
+            || Err(()),
         );
         self.note = if self.pending.is_some() {
             "Searching…"
@@ -205,11 +187,7 @@ impl Lyrics {
         };
     }
     fn answer(&mut self) -> bool {
-        let Some(result) = self
-            .pending
-            .as_ref()
-            .and_then(|p| p.reply.lock().ok()?.take())
-        else {
+        let Some(result) = self.pending.as_ref().and_then(Work::take) else {
             return false;
         };
         self.pending = None;
@@ -358,7 +336,9 @@ impl App {
             return;
         }
         let identity = self.panes.playing.identity();
+        let info = std::mem::take(&mut l.info_dirty);
         if !refresh
+            && !info
             && l.mode.is_some()
             && l.online == self.look.lrclib
             && l.identity.as_deref() == identity
@@ -374,6 +354,20 @@ impl App {
                 l.choices.clear();
             }
             return;
+        }
+        if info && !changed && l.online == self.look.lrclib && l.mode.is_some() {
+            if tag_key(&lyric_tags()) == l.tags && !refresh {
+                return;
+            }
+            // Re-read changed embedded lyrics without blanking the current view.
+            if !refresh {
+                let note = l.note;
+                l.request(Mode::Auto);
+                if l.pending.is_some() {
+                    l.note = note;
+                }
+                return;
+            }
         }
         if refresh && !changed && l.online == self.look.lrclib {
             if l.pending.is_none() && l.choices.is_empty() {
@@ -1094,5 +1088,42 @@ mod tests {
                     && h.originals.is_empty()
             )
         });
+    }
+
+    #[test]
+    fn unrelated_info_keeps_lyrics_and_position() {
+        let mut a = app();
+        let resume = a.moving.clock.now() + RESUME;
+        a.panes.lyrics.resume = Some(resume);
+        let jobs = fake::with(|h| h.jobs);
+        a.event(host::EV_TRACK_INFO, 0.);
+        assert_eq!(a.panes.lyrics.song.source, "Track tags");
+        assert_eq!(a.panes.lyrics.resume, Some(resume));
+        assert_eq!(fake::with(|h| h.jobs), jobs);
+        fake::with(|h| {
+            h.np_texts
+                .insert("[$meta(title)]".into(), "A second song".into());
+        });
+        a.event(host::EV_TRACK_INFO, 0.);
+        assert_eq!(a.panes.lyrics.track.title, "A second song");
+        assert!(a.panes.lyrics.pending.is_some());
+        a.event(host::EV_LYRICS, 0.);
+        fake::with(|h| {
+            h.np_texts
+                .insert("[$meta(LYRICS)]".into(), "new tag".into());
+        });
+        a.event(host::EV_TRACK_INFO, 0.);
+        assert!(a.panes.lyrics.pending.is_some());
+    }
+
+    #[test]
+    fn panic_finishes_the_lyrics_search() {
+        let mut a = app();
+        let l = &mut a.panes.lyrics;
+        l.note = "Searching…";
+        l.pending = Work::start_or(|_| panic!("fixture"), || Err(()));
+        a.event(host::EV_LYRICS, 0.);
+        assert_eq!(a.panes.lyrics.note, "Lookup failed");
+        assert!(a.panes.lyrics.pending.is_none());
     }
 }

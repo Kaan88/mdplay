@@ -1521,8 +1521,10 @@ impl App {
         if kind == host::EV_NEW_TRACK {
             self.gallery_retire()
         }
-        if matches!(kind, host::EV_NEW_TRACK | host::EV_TRACK_INFO) {
+        if kind == host::EV_NEW_TRACK {
             self.panes.lyrics.invalidate();
+        } else if kind == host::EV_TRACK_INFO {
+            self.panes.lyrics.info_dirty = true;
         }
         if kind == host::EV_SEEK
             && self.panes.lyrics.ready

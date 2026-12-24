@@ -230,13 +230,14 @@ The wrapper reads the names from `NAMES` in `ui-rs/src/ui/shots.rs`, sets `MDPLA
 `cargo test --release shots -- --nocapture` in `ui-rs/`, then checks that every named PNG exists, is
 a PNG and is not empty. There is no pixel comparison: fonts differ between machines.
 
-There are 363 states. `playlist-tag-clear` and its light 150% counterpart show the
+There are 365 states. `playlist-tag-clear` and its light 150% counterpart show the
 confirmation before clearing mixed values. `playlist-view-limit` and
 `look-dialog-preset-limit` show the two size warnings.
 The SDK-free checks exercise a format increase with under one packet left below the
 64 MiB PCM cap, archive wrappers, grouping notifications and drag index adjustment.
 The Rust window tests simulate lost capture and close during a target's drop.
- The 14 `artwork-*` pictures use an invented landscape.
+The 16 `artwork-*` pictures include the disabled save command
+on a back cover in both themes.
 Bright, dim, missing lyrics, button hover, menu, replace and switches each have a
 light 150% counterpart. The `lyrics-*` shots include timed and plain text, empty and
 searching panes, both themes, the commands, alternative versions and the Look switch.

@@ -5657,3 +5657,14 @@ synchronous insertion of precisely the captured items into the original playlist
 during Drop. Shift the original indices across the insertion and verify all handles,
 GUID and locks again before removal. Invalidate on any other structural edit.
 If a callback cannot borrow the app, remember capture loss and marker removal separately.
+
+## D-280. Preserve the displayed lyrics and save only the selected front cover
+
+Amends D-272 through D-275. Match the saved Windows spelling after exact lookup.
+Keep unchanged lyrics through information events. Workers publish failures on
+unwind. Remove partial writes and cap temporary directories at 512 managed files.
+Probe the original byte count before allocation. Retry an evicted or failed
+original once. Only the front image captured when opening the menu can be saved.
+Ask for the 1200 px front first. A full set of completed 404s is a one-day miss.
+A busy MusicBrainz response permits one cancellable retry after the server delay
+and rate floor. Hold a repeated failure for five minutes in memory.
