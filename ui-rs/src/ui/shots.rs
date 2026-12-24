@@ -10,7 +10,7 @@ use crate::theme::{MenuBar, SeekBar, Transport};
 use std::time::Instant;
 
 /// Every shot, in the order they are rendered.
-const NAMES: [&str; 415] = [
+const NAMES: [&str; 421] = [
     "lyrics-synced",
     "lyrics-synced-light-150",
     "lyrics-plain",
@@ -426,6 +426,12 @@ const NAMES: [&str; 415] = [
     "listening-bad-width-light-150",
     "listening-too-many",
     "listening-too-many-light-150",
+    "listening-all-hidden",
+    "listening-all-hidden-light-150",
+    "listening-column-limit",
+    "listening-column-limit-light-150",
+    "listening-storage-limit",
+    "listening-storage-limit-light-150",
 ];
 
 /// Ctrl+Shift, the palette's key's modifiers.

@@ -37,6 +37,7 @@ pub const LOCKED_NOTE: &str = "This playlist is locked: foobar2000 does not let 
 // The header menu's commands.
 const CMD_ASC: u32 = 1;
 const CMD_DESC: u32 = 2;
+const CMD_EDIT_COLUMNS: u32 = 3;
 /// "Group by" item `k` of [`Grouping::ALL`] is `CMD_GROUP + k`.
 pub(super) const CMD_GROUP: u32 = 100;
 
@@ -368,7 +369,12 @@ impl App {
                     true,
                     Entry::Sub(grouping_menu(self.playlist.grouping(), CMD_GROUP)),
                 ),
-                node("Edit columns…".into(), true, false, Entry::Command(3)),
+                node(
+                    "Edit columns…".into(),
+                    true,
+                    false,
+                    Entry::Command(CMD_EDIT_COLUMNS),
+                ),
             ],
         }
     }
@@ -378,7 +384,7 @@ impl App {
         match (id, col) {
             (CMD_ASC, Some(c)) => self.sort_by(c, Some(false)),
             (CMD_DESC, Some(c)) => self.sort_by(c, Some(true)),
-            (3, _) => self.open_columns(col),
+            (CMD_EDIT_COLUMNS, _) => self.open_columns(col),
             (CMD_GROUP.., _) => {
                 if let Some(g) = Grouping::ALL.get((id - CMD_GROUP) as usize) {
                     self.set_grouping(*g);

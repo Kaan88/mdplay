@@ -34,7 +34,9 @@ impl Rate {
             if wait.is_zero() {
                 break;
             }
-            if !live.load(Ordering::Acquire) {
+            // Preserve long server deadlines, but release the worker promptly.
+            // A later user refresh can try again after the window expires.
+            if wait > Duration::from_secs(5) || !live.load(Ordering::Acquire) {
                 return None;
             }
             std::thread::sleep(wait.min(Duration::from_millis(50)));

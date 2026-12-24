@@ -1145,7 +1145,7 @@ fn run_actions() {
                     }
                 }
                 Action::Article(url) => {
-                    if crate::network::allowed(&url, &["wikipedia.org"]) {
+                    if crate::listening::article(&url) {
                         let path: Vec<_> = url.encode_utf16().chain([0]).collect();
                         unsafe {
                             windows_sys::Win32::UI::Shell::ShellExecuteW(

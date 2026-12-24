@@ -36,6 +36,7 @@ impl Listening {
     pub fn invalidate(&mut self) {
         self.job = None;
         self.current = None;
+        self.love = None;
         self.armed.cancel();
         self.hover = None;
         self.offset.set(0.);
@@ -66,14 +67,19 @@ impl Listening {
             buttons.push((
                 Category,
                 rect(0., 43., 1.5),
-                ["Recent", "Top artists", "Top albums", "Top tracks"][self.category],
+                [
+                    "Recent  ›",
+                    "Top artists  ›",
+                    "Top albums  ›",
+                    "Top tracks  ›",
+                ][self.category],
                 false,
             ));
             if self.category > 0 {
                 buttons.push((
                     Period,
                     rect(1.5, 43., 1.5),
-                    ["Week", "Month", "Year", "All time"][self.period],
+                    ["Week  ›", "Month  ›", "Year  ›", "All time  ›"][self.period],
                     false,
                 ));
             }
@@ -221,7 +227,6 @@ impl App {
         }
         state.invalidate();
         state.current = Some(key);
-        state.love = None;
         self.dirty = true;
         let query = if !self.look.listenbrainz {
             state.page = Page::note("ListenBrainz is off · Enable in Look > Advanced");
@@ -312,12 +317,7 @@ impl App {
             Period => s.period = (s.period + 1) % 4,
             Refresh => {}
             Article => {
-                if let Some(url) = s
-                    .page
-                    .link
-                    .clone()
-                    .filter(|v| crate::network::allowed(v, &["en.wikipedia.org"]))
-                {
+                if let Some(url) = s.page.link.clone().filter(|v| crate::listening::article(v)) {
                     self.pending.push(Action::Article(url));
                 }
                 return true;
@@ -365,8 +365,13 @@ mod tests {
         a.look.listen_user = "invented-listener".into();
         a.listening_sync(true);
         assert_eq!(fake::with(|h| h.jobs), before);
-        a.look.listenbrainz = false;
+        a.open_look();
         a.set_window_hidden(false);
+        a.listening_sync(false);
+        assert_eq!(fake::with(|h| h.jobs), before);
+        a.look.listenbrainz = false;
+        a.look_outcome(mdshared_ui::settings::Outcome::Closed);
+        assert!(a.panes.listening.page.note.contains("is off"));
         let r = a.pane_rect(ELEMENT).unwrap();
         let hit = a.panes.listening.controls(r)[1].1;
         a.listening_press(hit.cx(), hit.cy());

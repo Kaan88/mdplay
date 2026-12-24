@@ -127,7 +127,7 @@ impl Editor {
             Row::text(
                 SIZE,
                 if matches!(c.width, Width::Flex(_)) {
-                    "Share (0–100)"
+                    "Share (>0 to 100)"
                 } else {
                     "Width (16–4000 px)"
                 },
@@ -223,6 +223,13 @@ impl Editor {
         Ok(())
     }
     fn validate(&mut self) -> Result<(), (usize, u32, &'static str)> {
+        if self.model.to_text().len() > columns::MAX_TEXT {
+            return Err((
+                self.selected,
+                PICK,
+                "Cannot save these columns within 64 KiB.",
+            ));
+        }
         let mut shown = 0;
         for (i, c) in self.model.cols.iter_mut().enumerate() {
             if c.shown && c.has_script() {
@@ -337,7 +344,12 @@ impl App {
                 }
                 true
             }
-            Outcome::Changed { id, value } => e.change(id, value),
+            Outcome::Changed { id, value } => {
+                if let Some(f) = &mut self.look_form {
+                    f.set_status(id, None);
+                }
+                e.change(id, value)
+            }
             _ => false,
         };
         if rebuild {
@@ -360,7 +372,25 @@ impl App {
         if k == 1 {
             return;
         }
-        if k == 6 {
+        if k == 7 {
+            let e = self.column_editor.as_mut().unwrap();
+            for c in &mut e.model.cols {
+                c.shown = false;
+            }
+        } else if k == 8 {
+            let e = self.column_editor.as_mut().unwrap();
+            while e.model.cols.len() < columns::MAX_COLUMNS {
+                e.action(ADD).unwrap();
+            }
+            self.look_form.as_mut().unwrap().jump_to_category(0);
+            self.column_outcome(Outcome::Action(ADD));
+            return;
+        } else if k == 9 {
+            self.column_outcome(Outcome::Changed {
+                id: SCRIPT,
+                value: Value::Text("x".repeat(columns::MAX_TEXT)),
+            });
+        } else if k == 6 {
             for _ in 0..12 {
                 self.column_outcome(Outcome::Action(ADD));
             }
@@ -395,6 +425,12 @@ mod tests {
         host::fake::reset();
         let mut a = App::new(1., 1100, 700);
         let before = a.columns.clone();
+        let mut visible = before.shown();
+        a.playlist.set_sorted(Some((3, true)));
+        visible[3].sort = Some(cstring("[%composer%]"));
+        a.playlist.set_columns(visible);
+        assert!(a.playlist.sorted().is_none());
+        a.playlist.set_columns(before.shown());
         a.open_columns(None);
         a.column_outcome(Outcome::Action(ADD));
         a.column_outcome(Outcome::Changed {

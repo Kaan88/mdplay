@@ -1094,11 +1094,13 @@ impl Playlist {
             }
             self.scripts = scripts;
         }
-        let sorted_id = self
-            .sorted
-            .and_then(|(k, d)| self.cols.get(k).map(|c| (c.id.clone(), d)));
-        self.sorted =
-            sorted_id.and_then(|(id, d)| cols.iter().position(|c| c.id == id).map(|k| (k, d)));
+        // Reordering preserves the arrow, changing its sort expression does not.
+        self.sorted = self.sorted.and_then(|(k, d)| {
+            let old = self.cols.get(k)?;
+            cols.iter()
+                .position(|c| c.id == old.id && c.sort_script() == old.sort_script())
+                .map(|i| (i, d))
+        });
         self.cols = cols;
         // The cover column's room depends on the columns' least width.
         self.groups_stale = true;

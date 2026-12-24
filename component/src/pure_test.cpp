@@ -742,8 +742,6 @@ static void check_mm_all() {
     CHECK(rows.size() == 4096 && rows[4095].label == "File" && items.size() == 4094);
 }
 
-// The art queue, its results table and the id rule (D-021 §3.1): LIFO order, the drop at 17, a
-// dropped id answering -1, a taken id forgotten, -2 while running, clear, and the int32 wrap.
 static void check_track_commands() {
     std::vector<ctx_row> rows{
         {k_ctx_popup,0,0,-1,"Playback Statistics"}, {k_ctx_popup,1,0,-1,"Rating"},
@@ -752,6 +750,9 @@ static void check_track_commands() {
         {k_ctx_command,1,k_ctx_disabled,7,"Unlove"}};
     CHECK(track_command_id(rows,4)==4 && track_command_id(rows,0)==9);
     CHECK(track_command_id(rows,6)==8 && track_command_id(rows,7)==-1);
+    rows.push_back({k_ctx_command,1,0,10,"Love"});
+    CHECK(track_command_id(rows,6)==-1);
+    rows.pop_back();
     rows[1].label = "Other";
     CHECK(track_command_id(rows,4)==-1);
     rows[4].label = "Other";
@@ -759,6 +760,8 @@ static void check_track_commands() {
     CHECK(track_command_id({},0)==-1);
 }
 
+// The art queue, its results table and the id rule (D-021 §3.1): LIFO order, the drop at 17, a
+// dropped id answering -1, a taken id forgotten, -2 while running, clear, and the int32 wrap.
 static void check_art() {
     CHECK(art_network_url("WebDAV://host/a.mp3"));
     CHECK(art_network_url("unpack://zip|18|https://host/a.zip|song.mp3"));

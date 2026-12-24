@@ -2910,6 +2910,7 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
             // The playlist's own choice (D-058).
             "Group by",
             "Hide tabs with one playlist",
+            "Edit columns…",
             "Album art column",
             "Undo",
             "Redo",
@@ -2926,7 +2927,13 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
     };
     assert_eq!(
         free("Split right"),
-        ["Properties", "Playlists", "Artwork and lyrics", "Empty"]
+        [
+            "Properties",
+            "Playlists",
+            "Artwork and lyrics",
+            "ListenBrainz",
+            "Empty"
+        ]
     );
     assert!(node("Split right").enabled && node("Cut").enabled && node("Remove").enabled);
     assert!(!node("Paste").enabled, "an empty clipboard");
@@ -2945,6 +2952,7 @@ fn the_menu_lists_free_elements_and_disables_what_cannot_be_done() {
     assert!(all.insert("playlist", "properties", Place::Tab));
     assert!(all.insert("playlist", "playlists", Place::Tab));
     assert!(all.insert("playlist", "lyrics", Place::Tab));
+    assert!(all.insert("playlist", "listenbrainz", Place::Tab));
     assert_eq!(all.free_elements(), ["empty"]);
     b.set_layout(all);
     let level = b.build_edit_menu("playlist");

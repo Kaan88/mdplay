@@ -105,14 +105,18 @@ fn cached(url: &str, root: &Path, refresh: bool, live: &AtomicBool) -> Result<Va
             && let Some((sum, body)) = data.split_at_checked(8)
             && sum == fingerprint(&[body]).to_le_bytes()
             && let Some(value) = parse(body)
+            && check_reply(url, &value).is_ok()
         {
             return Ok(value);
         }
     }
-    let value = request(url, rate, live);
+    let value = request(url, rate, live).and_then(|v| {
+        check_reply(url, &v)?;
+        Ok(v)
+    });
     if live.load(Ordering::Acquire) {
         match &value {
-            Ok(v) if valid_reply(url, v) => {
+            Ok(v) => {
                 if let Ok(data) = serde_json::to_vec(v)
                     && data.len() <= JSON
                 {
@@ -129,24 +133,60 @@ fn cached(url: &str, root: &Path, refresh: bool, live: &AtomicBool) -> Result<Va
     }
     value
 }
-fn valid_reply(url: &str, v: &Value) -> bool {
-    if url.starts_with(LB) {
-        if url.contains("/popularity/") {
-            v.is_array()
-        } else if url.ends_with("/listen-count") {
-            v["payload"]["count"].is_u64()
-        } else {
-            PAGES
-                .iter()
-                .any(|p| url.contains(&format!("/{p}?")) && v["payload"][p].is_array())
-        }
-    } else if url.starts_with(MB) {
-        v["artists"].is_array() || v["relations"].is_array()
-    } else if url.starts_with(WD) {
-        v["entities"].is_object()
-    } else {
-        v["query"]["pages"].is_array()
+fn check_reply(url: &str, v: &Value) -> Result<()> {
+    if v.get("error").is_some() {
+        return Err(OFFLINE);
     }
+    if url.starts_with(LB) {
+        if url.ends_with("/listen-count") {
+            return v["payload"]["count"].as_u64().map(|_| ()).ok_or(OFFLINE);
+        }
+        let rows = if url.contains("/popularity/") {
+            v.as_array()
+        } else {
+            let kind = PAGES
+                .iter()
+                .find(|p| url.contains(&format!("/{p}?")))
+                .ok_or(OFFLINE)?;
+            v["payload"][*kind].as_array()
+        }
+        .ok_or(OFFLINE)?;
+        if rows.is_empty() {
+            return Err(EMPTY);
+        }
+        return rows
+            .iter()
+            .all(|row| {
+                if url.contains("/popularity/") {
+                    row["total_listen_count"].is_u64()
+                        && (text(row, "recording_name").is_some()
+                            || text(&row["release_group"], "name").is_some())
+                } else if url.contains("/listens?") {
+                    text(&row["track_metadata"], "artist_name").is_some()
+                        && text(&row["track_metadata"], "track_name").is_some()
+                } else {
+                    text(row, "artist_name").is_some() && row["listen_count"].is_u64()
+                }
+            })
+            .then_some(())
+            .ok_or(OFFLINE);
+    }
+    let valid = if url.starts_with(MB) {
+        if url.contains("?query=") {
+            v["count"].is_u64() && v["artists"].is_array()
+        } else {
+            text(v, "id").is_some_and(|id| uuid(id) && url.contains(id))
+                && v["relations"].is_array()
+        }
+    } else if url.starts_with(WD) {
+        v["entities"].as_object().is_some_and(|e| {
+            e.iter()
+                .any(|(k, o)| url.contains(&format!("ids={k}&")) && o["sitelinks"].is_object())
+        })
+    } else {
+        v["query"]["pages"][0].is_object()
+    };
+    valid.then_some(()).ok_or(OFFLINE)
 }
 pub fn load(q: Query, refresh: bool, live: &AtomicBool) -> Page {
     let root = std::env::temp_dir().join("mdplay/listenbrainz");
@@ -268,7 +308,12 @@ fn query(q: Query, get: &Fetch<'_>) -> Result<Page> {
                     Err(msg) => result.note = msg.into(),
                 }
             }
-            if result.rows.len() <= 2 && result.note.is_empty() {
+            if !result
+                .rows
+                .iter()
+                .any(|s| matches!(s.as_str(), "Top albums" | "Top tracks"))
+                && result.note.is_empty()
+            {
                 result.note = EMPTY.into();
             }
             if bio {
@@ -306,6 +351,17 @@ fn resolve(artist: &str, get: &Fetch<'_>) -> Result<String> {
     Ok(id.into())
 }
 
+pub fn article(url: &str) -> bool {
+    network::allowed(url, &["en.wikipedia.org"])
+        && url
+            .strip_prefix("https://en.wikipedia.org/wiki/")
+            .is_some_and(|s| {
+                !s.is_empty()
+                    && !s.split('/').any(|p| matches!(p, "." | ".."))
+                    && !s.contains(['?', '&', '"', '<', '>', '|'])
+            })
+}
+
 fn biography(id: &str, get: &Fetch<'_>) -> Result<(String, String)> {
     let v = get(&format!("{MB}/artist/{id}?inc=url-rels&fmt=json"))?;
     if text(&v, "id") != Some(id) {
@@ -336,7 +392,7 @@ fn biography(id: &str, get: &Fetch<'_>) -> Result<(String, String)> {
             .to_owned()
     };
     let link = format!("{WP}/wiki/{title}");
-    if !network::allowed(&link, &["en.wikipedia.org"]) || matches!(title.as_str(), "." | "..") {
+    if !article(&link) {
         return Err(EMPTY);
     }
     let url = format!(
@@ -362,7 +418,16 @@ mod tests {
         std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let mut request = [0; 1024];
-            let _ = s.read(&mut request);
+            // Windows resets a socket closed with unread request bytes. A GET
+            // can span several packets even on the loopback adapter.
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut used = 0;
+            while !request[..used].ends_with(b"\r\n\r\n") {
+                let n = s.read(&mut request[used..]).unwrap();
+                assert!(n > 0, "incomplete fixture request");
+                used += n;
+            }
+            assert!(request.starts_with(b"GET /fixture HTTP/1.1\r\n"));
             let _ = write!(
                 s,
                 "HTTP/1.1 {status} Fixture\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset-In: 3\r\nContent-Length: {}\r\n\r\n",
@@ -477,6 +542,25 @@ mod tests {
             )),
             Err(EMPTY)
         );
+    }
+    #[test]
+    fn malformed_results_are_not_misses_or_cached_answers() {
+        let url = format!("{LB}/user/invented/listens?count=20");
+        assert_eq!(
+            check_reply(&url, &json!({"payload":{"listens":[]}})),
+            Err(EMPTY)
+        );
+        for v in [
+            json!({"payload":{"listens":[{}]}}),
+            json!({"error":"bad"}),
+            json!([]),
+        ] {
+            assert_eq!(check_reply(&url, &v), Err(OFFLINE));
+        }
+        assert!(check_reply(&url,&json!({"payload":{"listens":[{"track_metadata":{"artist_name":"Fold","track_name":"North"}}]}})).is_ok());
+        assert!(!article("https://sub.en.wikipedia.org/wiki/Fold"));
+        assert!(!article("https://en.wikipedia.org/wiki/Fold?other"));
+        assert!(!article("https://en.wikipedia.org/wiki/../"));
     }
     #[test]
     fn transport_bounds_status_windows_and_cancel() {
