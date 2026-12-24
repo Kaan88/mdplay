@@ -915,4 +915,77 @@ mod tests {
                 .lrclib
         );
     }
+
+    #[test]
+    fn focus_recheck_preserves_the_view() {
+        let mut a = app();
+        let resume = a.moving.clock.now() + RESUME;
+        a.panes.lyrics.resume = Some(resume);
+        a.lyrics_sync(true);
+        assert_eq!(a.panes.lyrics.song.source, "Track tags");
+        assert_eq!(a.panes.lyrics.note, "");
+        a.event(host::EV_LYRICS, 0.);
+        assert_eq!(a.panes.lyrics.resume, Some(resume));
+        fake::with(|h| {
+            h.np_texts
+                .insert("[$meta(SYNCED LYRICS)]".into(), "Chimes".into());
+        });
+        a.lyrics_sync(true);
+        a.event(host::EV_LYRICS, 0.);
+        assert_eq!(a.panes.lyrics.song.raw, "Chimes");
+    }
+    #[test]
+    fn chosen_version_survives_focus() {
+        let mut a = app();
+        a.panes.lyrics.sample_choices();
+        a.panes.lyrics.choices[0].song = Song::parse("Sails".into(), "LRCLIB").unwrap();
+        a.look.lrclib = true;
+        a.open_lyrics_menu(50., 140.);
+        a.pane_command(PICK);
+        a.lyrics_sync(true);
+        a.event(host::EV_LYRICS, 0.);
+        assert_eq!(a.panes.lyrics.song.raw, "Sails");
+    }
+    #[test]
+    fn persistent_key_has_a_fixed_encoding() {
+        assert_eq!(offset_key("slot", &Track::default()), "8917a5049555b0f1");
+    }
+    fn failed_search() -> App {
+        let mut a = app();
+        let l = &mut a.panes.lyrics;
+        l.track.artist = "Paper Spring".into();
+        l.track.title = "Porch".into();
+        l.online = true;
+        l.request(Mode::Search);
+        a.event(host::EV_LYRICS, 0.);
+        a
+    }
+    #[test]
+    fn user_agent_tracks_the_crate() {
+        failed_search();
+        fake::with(|h| {
+            assert!(h.agents[0].starts_with(concat!("mdplay/", env!("CARGO_PKG_VERSION"), " ")))
+        });
+    }
+    #[test]
+    fn transport_error_is_not_a_miss() {
+        assert_eq!(failed_search().panes.lyrics.note, "Lookup failed");
+    }
+    #[test]
+    fn no_slot_does_no_lyrics_work() {
+        fake::reset();
+        fake::play(4., 90., false);
+        let mut a = App::new(1., 900, 560);
+        a.look.lrclib = true;
+        a.event(host::EV_READY, 0.);
+        a.tick();
+        a.paint();
+        fake::with(|h| h.formats.clear());
+        a.lyrics_sync(true);
+        a.lyrics_clock(a.moving.clock.now());
+        let l = &a.panes.lyrics;
+        assert!(l.due.is_none() && l.bar_deadline().is_none());
+        assert!(l.sources.is_none() && l.pending.is_none());
+        fake::with(|h| assert!(h.formats.is_empty() && h.jobs == 0 && h.agents.is_empty()));
+    }
 }

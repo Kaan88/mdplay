@@ -1967,6 +1967,8 @@ pub mod fake {
         pub look_file: String,
         pub profile_path: String,
         pub offsets: String,
+        pub jobs: usize,
+        pub agents: Vec<String>,
         /// The saved layouts' text foobar2000 has stored (D-070).
         pub layout_presets: String,
         /// The path the layout file dialog answers with; empty: cancelled.
@@ -2213,6 +2215,7 @@ pub mod fake {
         })
     }
     pub unsafe fn mdp_host_start_work(job: *mut std::ffi::c_void) -> i32 {
+        with(|h| h.jobs += 1);
         unsafe { super::mdp_ui_work(job) };
         1
     }
@@ -2226,6 +2229,7 @@ pub mod fake {
         use std::io::{Read, Write};
         let url = unsafe { std::ffi::CStr::from_ptr(url) }.to_string_lossy();
         let agent = unsafe { std::ffi::CStr::from_ptr(agent) }.to_string_lossy();
+        with(|h| h.agents.push(agent.to_string()));
         let Some((port, path)) = url
             .strip_prefix("http://127.0.0.1:")
             .and_then(|s| s.split_once('/'))
